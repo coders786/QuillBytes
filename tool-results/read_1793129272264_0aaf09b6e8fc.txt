@@ -1,0 +1,652 @@
+     1→"use client";
+     2→
+     3→import { useState, useEffect } from "react";
+     4→import { useParams, useRouter } from "next/navigation";
+     5→import Link from "next/link";
+     6→import {
+     7→  ArrowLeft,
+     8→  RefreshCw,
+     9→  CheckCircle2,
+    10→  AlertTriangle,
+    11→  ZoomIn,
+    12→  ZoomOut,
+    13→  Maximize2,
+    14→  FileText,
+    15→  FileCheck,
+    16→  Save,
+    17→  Download,
+    18→  Database,
+    19→  ChevronRight,
+    20→  ChevronLeft,
+    21→  Sparkles,
+    22→  Info,
+    23→  Layers,
+    24→} from "lucide-react";
+    25→import {
+    26→  fetchBatch,
+    27→  fetchPageExtraction,
+    28→  updateFieldCorrection,
+    29→  triggerExtraction,
+    30→  approveBatch,
+    31→  generateBatchPdf,
+    32→  storageUrl,
+    33→} from "@/lib/api";
+    34→import { Batch, DocumentPage, ExamPaperExtraction, ValidationIssue } from "@/lib/types";
+    35→
+    36→export default function BatchReviewPage() {
+    37→  const params = useParams();
+    38→  const router = useRouter();
+    39→  const batchId = params.id as string;
+    40→
+    41→  const [batch, setBatch] = useState<Batch | null>(null);
+    42→  const [selectedPageIndex, setSelectedPageIndex] = useState(0);
+    43→  const [pageExtraction, setPageExtraction] = useState<any | null>(null);
+    44→  const [loading, setLoading] = useState(true);
+    45→  const [extracting, setExtracting] = useState(false);
+    46→  const [zoomLevel, setZoomLevel] = useState(1);
+    47→  const [viewProcessed, setViewProcessed] = useState(true);
+    48→  const [activeTab, setActiveTab] = useState<"review" | "audit">("review");
+    49→  const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+    50→
+    51→  // Field editing modal / state
+    52→  const [editingPath, setEditingPath] = useState<string | null>(null);
+    53→  const [editValue, setEditValue] = useState("");
+    54→  const [originalValue, setOriginalValue] = useState("");
+    55→  const [promoteToMemory, setPromoteToMemory] = useState(false);
+    56→  const [memoryCategory, setMemoryCategory] = useState("handwriting_confusion");
+    57→
+    58→  useEffect(() => {
+    59→    loadBatch();
+    60→  }, [batchId]);
+    61→
+    62→  useEffect(() => {
+    63→    if (batch && batch.pages.length > 0) {
+    64→      const page = batch.pages[selectedPageIndex];
+    65→      if (page) {
+    66→        loadPageExtraction(page.id);
+    67→      }
+    68→    }
+    69→  }, [batch, selectedPageIndex]);
+    70→
+    71→  async function loadBatch() {
+    72→    setLoading(true);
+    73→    try {
+    74→      const b = await fetchBatch(batchId);
+    75→      setBatch(b);
+    76→    } catch (e) {
+    77→      console.error(e);
+    78→    } finally {
+    79→      setLoading(false);
+    80→    }
+    81→  }
+    82→
+    83→  async function loadPageExtraction(pageId: string) {
+    84→    try {
+    85→      const ext = await fetchPageExtraction(batchId, pageId);
+    86→      setPageExtraction(ext);
+    87→    } catch (e) {
+    88→      setPageExtraction(null);
+    89→    }
+    90→  }
+    91→
+    92→  async function handleStartExtraction() {
+    93→    setExtracting(true);
+    94→    try {
+    95→      await triggerExtraction(batchId);
+    96→      await loadBatch();
+    97→      // Poll status every 3 seconds
+    98→      const interval = setInterval(async () => {
+    99→        const updated = await fetchBatch(batchId);
+   100→        setBatch(updated);
+   101→        if (updated.status === "needs_review" || updated.status === "failed") {
+   102→          clearInterval(interval);
+   103→          setExtracting(false);
+   104→        }
+   105→      }, 3000);
+   106→    } catch (e: any) {
+   107→      alert(e.message || "Extraction trigger failed");
+   108→      setExtracting(false);
+   109→    }
+   110→  }
+   111→
+   112→  async function handleFieldSave(fieldPath: string, origVal: string, newVal: string) {
+   113→    if (!batch) return;
+   114→    const page = batch.pages[selectedPageIndex];
+   115→    try {
+   116→      await updateFieldCorrection(batch.id, page.id, {
+   117→        field_path: fieldPath,
+   118→        original_value: origVal,
+   119→        corrected_value: newVal,
+   120→        promoted_to_memory: promoteToMemory,
+   121→        memory_category: memoryCategory,
+   122→        memory_title: `Correction: ${origVal} -> ${newVal}`,
+   123→      });
+   124→      setSaveSuccessMsg("Correction saved & institutional rule updated!");
+   125→      setTimeout(() => setSaveSuccessMsg(null), 3000);
+   126→      setEditingPath(null);
+   127→      await loadPageExtraction(page.id);
+   128→    } catch (e: any) {
+   129→      alert("Failed to save correction: " + e.message);
+   130→    }
+   131→  }
+   132→
+   133→  async function handleApprove() {
+   134→    if (!batch) return;
+   135→    try {
+   136→      await approveBatch(batch.id);
+   137→      await loadBatch();
+   138→      alert("Batch successfully approved! You can now generate the Sindhi PDF.");
+   139→    } catch (e: any) {
+   140→      alert(e.message);
+   141→    }
+   142→  }
+   143→
+   144→  async function handleGeneratePdf() {
+   145→    if (!batch) return;
+   146→    try {
+   147→      await generateBatchPdf(batch.id);
+   148→      await loadBatch();
+   149→      alert("Publication-grade Sindhi PDF generated successfully!");
+   150→    } catch (e: any) {
+   151→      alert(e.message);
+   152→    }
+   153→  }
+   154→
+   155→  if (loading || !batch) {
+   156→    return (
+   157→      <div className="py-20 text-center text-slate-500 flex items-center justify-center gap-2">
+   158→        <RefreshCw className="w-5 h-5 animate-spin" />
+   159→        Loading review workspace...
+   160→      </div>
+   161→    );
+   162→  }
+   163→
+   164→  const currentPage = batch.pages[selectedPageIndex];
+   165→  const structuredData: ExamPaperExtraction | null = pageExtraction?.structured_data || null;
+   166→  const validationFlags: ValidationIssue[] = pageExtraction?.validation_flags || [];
+   167→
+   168→  return (
+   169→    <div className="space-y-4">
+   170→      {/* Top Breadcrumb & Workflow Action Header */}
+   171→      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
+   172→        <div className="flex items-center gap-3">
+   173→          <Link
+   174→            href="/"
+   175→            className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition"
+   176→          >
+   177→            <ArrowLeft className="w-4 h-4" />
+   178→          </Link>
+   179→          <div>
+   180→            <div className="flex items-center gap-2">
+   181→              <h1 className="text-base font-bold text-slate-900">{batch.title}</h1>
+   182→              <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
+   183→                {batch.status}
+   184→              </span>
+   185→            </div>
+   186→            <p className="text-xs text-slate-500 mt-0.5">
+   187→              Reviewing Page {selectedPageIndex + 1} of {batch.total_pages} &bull;{" "}
+   188→              {currentPage?.original_filename}
+   189→            </p>
+   190→          </div>
+   191→        </div>
+   192→
+   193→        <div className="flex items-center gap-2">
+   194→          {batch.status === "preprocessed" || batch.status === "ordering_confirmed" ? (
+   195→            <button
+   196→              onClick={handleStartExtraction}
+   197→              disabled={extracting}
+   198→              className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
+   199→            >
+   200→              <Sparkles className="w-4 h-4" />
+   201→              {extracting ? "Extracting with Gemini..." : "Extract with Gemini 3.5 Flash"}
+   202→            </button>
+   203→          ) : null}
+   204→
+   205→          {batch.status === "needs_review" && (
+   206→            <button
+   207→              onClick={handleApprove}
+   208→              className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-blue-600 hover:bg-blue-700 text-white flex items-center gap-1.5 shadow-sm transition"
+   209→            >
+   210→              <FileCheck className="w-4 h-4" />
+   211→              Approve Document Batch
+   212→            </button>
+   213→          )}
+   214→
+   215→          {(batch.status === "approved" || batch.status === "pdf_generated") && (
+   216→            <button
+   217→              onClick={handleGeneratePdf}
+   218→              className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white flex items-center gap-1.5 shadow-sm transition"
+   219→            >
+   220→              <FileText className="w-4 h-4" />
+   221→              {batch.status === "pdf_generated" ? "Re-generate PDF" : "Generate Sindhi PDF"}
+   222→            </button>
+   223→          )}
+   224→
+   225→          {batch.status === "pdf_generated" && (
+   226→            <a
+   227→              href={`/api/batches/${batch.id}/download/pdf`}
+   228→              download
+   229→              className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 shadow-sm transition"
+   230→            >
+   231→              <Download className="w-4 h-4" />
+   232→              Download PDF
+   233→            </a>
+   234→          )}
+   235→        </div>
+   236→      </div>
+   237→
+   238→      {saveSuccessMsg && (
+   239→        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
+   240→          <CheckCircle2 className="w-4 h-4" />
+   241→          <span>{saveSuccessMsg}</span>
+   242→        </div>
+   243→      )}
+   244→
+   245→      {/* Main Dual-Pane Workspace */}
+   246→      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4 h-[calc(100vh-210px)] min-h-[580px]">
+   247→        {/* Left Pane: Image Viewer */}
+   248→        <div className="bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
+   249→          {/* Viewer toolbar */}
+   250→          <div className="p-2.5 border-b border-slate-100 flex items-center justify-between bg-slate-50 text-xs">
+   251→            <div className="flex items-center gap-2">
+   252→              <span className="font-semibold text-slate-700">Source Scan:</span>
+   253→              <button
+   254→                onClick={() => setViewProcessed(false)}
+   255→                className={`px-2 py-1 rounded ${
+   256→                  !viewProcessed ? "bg-white shadow-xs font-semibold text-slate-900" : "text-slate-500"
+   257→                }`}
+   258→              >
+   259→                Original
+   260→              </button>
+   261→              <button
+   262→                onClick={() => setViewProcessed(true)}
+   263→                className={`px-2 py-1 rounded ${
+   264→                  viewProcessed ? "bg-white shadow-xs font-semibold text-slate-900" : "text-slate-500"
+   265→                }`}
+   266→              >
+   267→                Preprocessed (Deskewed)
+   268→              </button>
+   269→            </div>
+   270→
+   271→            <div className="flex items-center gap-1">
+   272→              <button
+   273→                onClick={() => setZoomLevel((z) => Math.max(0.6, z - 0.2))}
+   274→                className="p-1 rounded hover:bg-slate-200 text-slate-600"
+   275→                title="Zoom Out"
+   276→              >
+   277→                <ZoomOut className="w-4 h-4" />
+   278→              </button>
+   279→              <span className="text-[11px] font-mono px-1">{Math.round(zoomLevel * 100)}%</span>
+   280→              <button
+   281→                onClick={() => setZoomLevel((z) => Math.min(2.5, z + 0.2))}
+   282→                className="p-1 rounded hover:bg-slate-200 text-slate-600"
+   283→                title="Zoom In"
+   284→              >
+   285→                <ZoomIn className="w-4 h-4" />
+   286→              </button>
+   287→              <button
+   288→                onClick={() => setZoomLevel(1)}
+   289→                className="p-1 rounded hover:bg-slate-200 text-slate-600"
+   290→                title="Reset Zoom"
+   291→              >
+   292→                <Maximize2 className="w-4 h-4" />
+   293→              </button>
+   294→            </div>
+   295→          </div>
+   296→
+   297→          {/* Image Canvas container */}
+   298→          <div className="flex-1 overflow-auto p-4 bg-slate-100 flex items-center justify-center">
+   299→            {currentPage ? (
+   300→              <img
+   301→                src={
+   302→                  viewProcessed && currentPage.processed_file_path
+   303→                    ? storageUrl(currentPage.processed_file_path)
+   304→                    : storageUrl(currentPage.file_path)
+   305→                }
+   306→                alt="Document Scan"
+   307→                style={{ transform: `scale(${zoomLevel})`, transformOrigin: "top center" }}
+   308→                className="max-w-full rounded shadow-md object-contain transition-transform duration-150"
+   309→              />
+   310→            ) : (
+   311→              <div className="text-slate-400 text-xs">No image loaded</div>
+   312→            )}
+   313→          </div>
+   314→
+   315→          {/* Bottom Thumbnail Strip */}
+   316→          <div className="p-2 border-t border-slate-100 bg-white flex items-center gap-2 overflow-x-auto">
+   317→            {batch.pages.map((p, idx) => (
+   318→              <button
+   319→                key={p.id}
+   320→                onClick={() => setSelectedPageIndex(idx)}
+   321→                className={`flex-shrink-0 px-3 py-1.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition ${
+   322→                  selectedPageIndex === idx
+   323→                    ? "border-emerald-600 bg-emerald-50 text-emerald-800"
+   324→                    : "border-slate-200 hover:bg-slate-50 text-slate-600"
+   325→                }`}
+   326→              >
+   327→                <span>Page {p.sequence_order}</span>
+   328→                {p.is_blurry && (
+   329→                  <span className="w-2 h-2 rounded-full bg-amber-500" title="Blur Warning" />
+   330→                )}
+   331→              </button>
+   332→            ))}
+   333→          </div>
+   334→        </div>
+   335→
+   336→        {/* Right Pane: Structured Sindhi RTL Editor */}
+   337→        <div className="bg-white rounded-xl border border-slate-200 shadow-sm flex flex-col overflow-hidden">
+   338→          {/* Header tabs */}
+   339→          <div className="p-2.5 border-b border-slate-100 bg-slate-50 flex items-center justify-between text-xs">
+   340→            <div className="flex items-center gap-2">
+   341→              <button
+   342→                onClick={() => setActiveTab("review")}
+   343→                className={`px-3 py-1 rounded font-semibold ${
+   344→                  activeTab === "review"
+   345→                    ? "bg-white text-emerald-700 shadow-xs"
+   346→                    : "text-slate-500 hover:text-slate-900"
+   347→                }`}
+   348→              >
+   349→                Structured Sindhi Fields
+   350→              </button>
+   351→              <button
+   352→                onClick={() => setActiveTab("audit")}
+   353→                className={`px-3 py-1 rounded font-semibold ${
+   354→                  activeTab === "audit"
+   355→                    ? "bg-white text-emerald-700 shadow-xs"
+   356→                    : "text-slate-500 hover:text-slate-900"
+   357→                }`}
+   358→              >
+   359→                Verification & Audit History
+   360→              </button>
+   361→            </div>
+   362→
+   363→            <div className="flex items-center gap-1.5">
+   364→              <span className="text-[11px] text-slate-500">Confidence:</span>
+   365→              <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800">
+   366→                {pageExtraction?.overall_confidence || "Unextracted"}
+   367→              </span>
+   368→            </div>
+   369→          </div>
+   370→
+   371→          {/* Right Editor Body */}
+   372→          <div className="flex-1 overflow-y-auto p-4 space-y-5">
+   373→            {/* Deterministic Validation Alerts */}
+   374→            {validationFlags.length > 0 && (
+   375→              <div className="space-y-1.5">
+   376→                {validationFlags.map((flag, idx) => (
+   377→                  <div
+   378→                    key={idx}
+   379→                    className={`p-2.5 rounded-lg text-xs flex items-start gap-2 border ${
+   380→                      flag.severity === "error"
+   381→                        ? "bg-red-50 border-red-200 text-red-800"
+   382→                        : "bg-amber-50 border-amber-200 text-amber-800"
+   383→                    }`}
+   384→                  >
+   385→                    <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+   386→                    <div>
+   387→                      <span className="font-bold font-mono">[{flag.field_path}]</span>: {flag.message}
+   388→                    </div>
+   389→                  </div>
+   390→                ))}
+   391→              </div>
+   392→            )}
+   393→
+   394→            {!pageExtraction ? (
+   395→              <div className="py-20 text-center text-slate-400 text-sm space-y-3">
+   396→                <FileText className="w-8 h-8 mx-auto text-slate-300" />
+   397→                <p>This page has not been extracted yet.</p>
+   398→                <button
+   399→                  onClick={handleStartExtraction}
+   400→                  disabled={extracting}
+   401→                  className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
+   402→                >
+   403→                  <Sparkles className="w-4 h-4" />
+   404→                  Run Gemini 3.5 Flash Vision
+   405→                </button>
+   406→              </div>
+   407→            ) : activeTab === "audit" ? (
+   408→              /* Audit Tab */
+   409→              <div className="space-y-3">
+   410→                <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+   411→                  Audit Trail of Human Corrections
+   412→                </h3>
+   413→                {pageExtraction.corrections?.length === 0 ? (
+   414→                  <p className="text-xs text-slate-400">No manual corrections made on this page.</p>
+   415→                ) : (
+   416→                  <div className="divide-y divide-slate-100">
+   417→                    {pageExtraction.corrections?.map((c: any, idx: number) => (
+   418→                      <div key={idx} className="py-2 text-xs space-y-1">
+   419→                        <div className="flex items-center justify-between text-slate-500">
+   420→                          <span className="font-mono font-bold text-slate-700">{c.field_path}</span>
+   421→                          <span>{new Date(c.created_at).toLocaleTimeString()}</span>
+   422→                        </div>
+   423→                        <div className="flex items-center gap-2">
+   424→                          <span className="line-through text-red-600">{c.original_value}</span>
+   425→                          <span>&rarr;</span>
+   426→                          <span className="font-bold text-emerald-700 sindhi-text text-sm">
+   427→                            {c.corrected_value}
+   428→                          </span>
+   429→                        </div>
+   430→                        {c.promoted_to_memory && (
+   431→                          <span className="inline-flex items-center gap-1 text-[10px] bg-emerald-100 text-emerald-800 font-semibold px-2 py-0.5 rounded">
+   432→                            <Database className="w-3 h-3" /> Promoted to Institutional Memory
+   433→                          </span>
+   434→                        )}
+   435→                      </div>
+   436→                    ))}
+   437→                  </div>
+   438→                )}
+   439→              </div>
+   440→            ) : (
+   441→              /* Structured Field Editor */
+   442→              <div className="space-y-6">
+   443→                {/* 1. Header Information */}
+   444→                {structuredData?.header && (
+   445→                  <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-3">
+   446→                    <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
+   447→                      دستاويز / امتحاني هيڊر (Document Header)
+   448→                    </span>
+   449→                    <div className="grid grid-cols-2 gap-3 text-xs">
+   450→                      <div>
+   451→                        <span className="text-slate-500 block mb-1">شاگرد جو نالو (Student Name):</span>
+   452→                        <div
+   453→                          onClick={() => {
+   454→                            setEditingPath("header.student_name");
+   455→                            setOriginalValue(structuredData.header.student_name || "");
+   456→                            setEditValue(structuredData.header.student_name || "");
+   457→                          }}
+   458→                          className="p-2 bg-white rounded border border-slate-200 hover:border-emerald-500 cursor-pointer sindhi-text text-sm font-semibold"
+   459→                        >
+   460→                          {structuredData.header.student_name || "--- (Click to edit)"}
+   461→                        </div>
+   462→                      </div>
+   463→
+   464→                      <div>
+   465→                        <span className="text-slate-500 block mb-1">سيٽ / رول نمبر (Roll No):</span>
+   466→                        <div
+   467→                          onClick={() => {
+   468→                            setEditingPath("header.roll_number");
+   469→                            setOriginalValue(structuredData.header.roll_number || "");
+   470→                            setEditValue(structuredData.header.roll_number || "");
+   471→                          }}
+   472→                          className="p-2 bg-white rounded border border-slate-200 hover:border-emerald-500 cursor-pointer sindhi-text text-sm font-semibold"
+   473→                        >
+   474→                          {structuredData.header.roll_number || "---"}
+   475→                        </div>
+   476→                      </div>
+   477→
+   478→                      <div>
+   479→                        <span className="text-slate-500 block mb-1">ڪل مارڪون (Total Marks):</span>
+   480→                        <div className="p-2 bg-white rounded border border-slate-200 font-mono">
+   481→                          {structuredData.header.total_marks ?? "---"}
+   482→                        </div>
+   483→                      </div>
+   484→
+   485→                      <div>
+   486→                        <span className="text-slate-500 block mb-1">حاصل ڪيل (Obtained Marks):</span>
+   487→                        <div className="p-2 bg-white rounded border border-slate-200 font-mono font-bold text-emerald-700">
+   488→                          {structuredData.header.obtained_marks ?? "---"}
+   489→                        </div>
+   490→                      </div>
+   491→                    </div>
+   492→                  </div>
+   493→                )}
+   494→
+   495→                {/* 2. Natural Exam Sections & Items */}
+   496→                {structuredData?.sections?.map((sec, secIdx) => (
+   497→                  <div key={secIdx} className="space-y-3">
+   498→                    <div className="border-b border-slate-200 pb-1.5 flex items-center justify-between">
+   499→                      <h4 className="text-sm font-bold text-slate-800 sindhi-text">
+   500→                        {sec.section_title}
+   501→                      </h4>
+   502→                      {sec.section_instructions && (
+   503→                        <span className="text-xs text-slate-500 sindhi-text">
+   504→                          {sec.section_instructions}
+   505→                        </span>
+   506→                      )}
+   507→                    </div>
+   508→
+   509→                    <div className="space-y-3">
+   510→                      {sec.items?.map((item, itemIdx) => {
+   511→                        const fieldPath = `sections.${secIdx}.items.${itemIdx}.student_answer_verbatim`;
+   512→                        return (
+   513→                          <div
+   514→                            key={itemIdx}
+   515→                            className="p-3 rounded-lg border border-slate-200 hover:border-slate-300 bg-white space-y-2 text-xs transition"
+   516→                          >
+   517→                            <div className="flex items-center justify-between">
+   518→                              <span className="font-bold text-slate-800 sindhi-text text-sm">
+   519→                                {item.question_number || `سوال ${itemIdx + 1}`}: {item.question_text_verbatim}
+   520→                              </span>
+   521→                              <span className="px-2 py-0.5 rounded bg-slate-100 font-mono text-[11px]">
+   522→                                {item.obtained_marks ?? 0} / {item.assigned_marks ?? 0} Marks
+   523→                              </span>
+   524→                            </div>
+   525→
+   526→                            {/* Student's answer */}
+   527→                            <div className="space-y-1">
+   528→                              <span className="text-[11px] text-slate-500 block">شاگرد جو جواب (Verified Answer):</span>
+   529→                              <div
+   530→                                onClick={() => {
+   531→                                  setEditingPath(fieldPath);
+   532→                                  setOriginalValue(item.student_answer_verbatim || "");
+   533→                                  setEditValue(item.student_answer_verbatim || "");
+   534→                                }}
+   535→                                className="p-2.5 bg-slate-50 hover:bg-white rounded border border-slate-200 hover:border-emerald-500 cursor-pointer sindhi-text text-sm text-slate-900"
+   536→                              >
+   537→                                {item.student_answer_verbatim || "--- (Click to transcribe/correct)"}
+   538→                              </div>
+   539→                            </div>
+   540→
+   541→                            {/* Alternative readings pill if present */}
+   542→                            {item.alternative_readings && item.alternative_readings.length > 0 && (
+   543→                              <div className="text-[11px] text-amber-700 bg-amber-50 p-2 rounded border border-amber-200 flex items-center gap-1.5">
+   544→                                <Info className="w-3.5 h-3.5 flex-shrink-0" />
+   545→                                <span>
+   546→                                  متبادل پڙهڻي:{" "}
+   547→                                  {item.alternative_readings.map((a) => `${a.reading} (${a.reason})`).join(", ")}
+   548→                                </span>
+   549→                              </div>
+   550→                            )}
+   551→                          </div>
+   552→                        );
+   553→                      })}
+   554→                    </div>
+   555→                  </div>
+   556→                ))}
+   557→              </div>
+   558→            )}
+   559→          </div>
+   560→        </div>
+   561→      </div>
+   562→
+   563→      {/* Field Correction Modal */}
+   564→      {editingPath && (
+   565→        <div className="fixed inset-0 bg-black/50 z-50 flex items-center justify-center p-4">
+   566→          <div className="bg-white rounded-xl max-w-lg w-full p-5 shadow-xl space-y-4">
+   567→            <div className="flex items-center justify-between border-b pb-2">
+   568→              <h3 className="text-sm font-bold text-slate-900">
+   569→                Correct Extracted Field &bull; <span className="font-mono text-xs">{editingPath}</span>
+   570→              </h3>
+   571→              <button onClick={() => setEditingPath(null)} className="text-slate-400 hover:text-slate-600">
+   572→                &times;
+   573→              </button>
+   574→            </div>
+   575→
+   576→            <div className="space-y-3 text-xs">
+   577→              <div>
+   578→                <span className="text-slate-500 block mb-1">Original Transcription:</span>
+   579→                <div className="p-2 bg-slate-100 rounded text-slate-600 sindhi-text text-sm">
+   580→                  {originalValue || "(empty)"}
+   581→                </div>
+   582→              </div>
+   583→
+   584→              <div>
+   585→                <span className="text-slate-700 font-semibold block mb-1">
+   586→                  Verified Correction (Sindhi RTL):
+   587→                </span>
+   588→                <textarea
+   589→                  rows={3}
+   590→                  value={editValue}
+   591→                  onChange={(e) => setEditValue(e.target.value)}
+   592→                  className="w-full p-2.5 rounded-lg border border-slate-300 focus:ring-2 focus:ring-emerald-500 sindhi-text text-base"
+   593→                />
+   594→              </div>
+   595→
+   596→              {/* Institutional Memory Promotion Toggle */}
+   597→              <div className="p-3 bg-emerald-50 rounded-lg border border-emerald-200 space-y-2">
+   598→                <label className="flex items-center gap-2 cursor-pointer font-medium text-emerald-900">
+   599→                  <input
+   600→                    type="checkbox"
+   601→                    checked={promoteToMemory}
+   602→                    onChange={(e) => setPromoteToMemory(e.target.checked)}
+   603→                    className="rounded text-emerald-600 focus:ring-emerald-500"
+   604→                  />
+   605→                  <span>Save this correction to Institutional Memory (ChatGPT-style)</span>
+   606→                </label>
+   607→                <p className="text-[11px] text-emerald-700">
+   608→                  Prevents the model from repeating this error on future exam papers for this institution.
+   609→                </p>
+   610→
+   611→                {promoteToMemory && (
+   612→                  <div>
+   613→                    <label className="block text-[11px] text-slate-600 mb-1">Category:</label>
+   614→                    <select
+   615→                      value={memoryCategory}
+   616→                      onChange={(e) => setMemoryCategory(e.target.value)}
+   617→                      className="w-full text-xs p-1.5 rounded border border-slate-300 bg-white"
+   618→                    >
+   619→                      <option value="handwriting_confusion">Handwriting Confusion (Letter strokes)</option>
+   620→                      <option value="alias">Institution / Name Alias</option>
+   621→                      <option value="spelling_preference">Spelling Preference</option>
+   622→                      <option value="date_format">Date Format</option>
+   623→                    </select>
+   624→                  </div>
+   625→                )}
+   626→              </div>
+   627→            </div>
+   628→
+   629→            <div className="flex items-center justify-end gap-2 pt-2 border-t">
+   630→              <button
+   631→                type="button"
+   632→                onClick={() => setEditingPath(null)}
+   633→                className="px-3 py-1.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100"
+   634→              >
+   635→                Cancel
+   636→              </button>
+   637→              <button
+   638→                type="button"
+   639→                onClick={() => handleFieldSave(editingPath, originalValue, editValue)}
+   640→                className="px-4 py-1.5 rounded-lg text-xs font-semibold bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1 shadow-sm"
+   641→              >
+   642→                <Save className="w-3.5 h-3.5" />
+   643→                Apply Correction
+   644→              </button>
+   645→            </div>
+   646→          </div>
+   647→        </div>
+   648→      )}
+   649→    </div>
+   650→  );
+   651→}
+   652→

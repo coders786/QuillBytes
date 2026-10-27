@@ -1,0 +1,625 @@
+ M ../backend/app/api/batches.py
+ M ../backend/app/config.py
+ M ../backend/app/main.py
+ M ../backend/app/services/gemini_provider.py
+ M ../backend/app/services/image_processing.py
+ M ../backend/app/services/pdf_generator.py
+ M ../backend/sonardocs.db
+ M .next/app-build-manifest.json
+ M .next/build-manifest.json
+ M .next/cache/webpack/client-development/0.pack.gz
+ M .next/cache/webpack/client-development/1.pack.gz
+ M .next/cache/webpack/client-development/2.pack.gz
+ M .next/cache/webpack/client-development/index.pack.gz
+ M .next/cache/webpack/client-development/index.pack.gz.old
+ M .next/cache/webpack/server-development/0.pack.gz
+ M .next/cache/webpack/server-development/1.pack.gz
+ M .next/cache/webpack/server-development/index.pack.gz
+ M .next/cache/webpack/server-development/index.pack.gz.old
+ M .next/prerender-manifest.json
+ M .next/react-loadable-manifest.json
+ M .next/routes-manifest.json
+ M .next/server/app/batches/[id]/review/page.js
+ M .next/server/app/batches/[id]/review/page_client-reference-manifest.js
+ M .next/server/app/page.js
+ M .next/server/app/page_client-reference-manifest.js
+ M .next/server/middleware-build-manifest.js
+ M .next/server/middleware-react-loadable-manifest.js
+ M .next/server/pages-manifest.json
+ M .next/server/server-reference-manifest.json
+ M .next/server/vendor-chunks/@swc.js
+ M .next/server/vendor-chunks/lucide-react.js
+ M .next/server/vendor-chunks/next.js
+ M .next/server/webpack-runtime.js
+ D .next/static/chunks/_app-pages-browser_node_modules_next_dist_client_dev_noop-turbopack-hmr_js.js
+ M .next/static/chunks/app-pages-internals.js
+ M .next/static/chunks/app/batches/[id]/review/page.js
+ M .next/static/chunks/app/layout.js
+ M .next/static/chunks/app/page.js
+ M .next/static/chunks/main-app.js
+ M .next/static/chunks/webpack.js
+ M .next/static/css/app/layout.css
+ M .next/static/development/_buildManifest.js
+ D .next/static/webpack/6681622dcf1306f6.webpack.hot-update.json
+ D .next/static/webpack/68355970699d5d57.webpack.hot-update.json
+ D .next/static/webpack/app/layout.68355970699d5d57.hot-update.js
+ D .next/static/webpack/webpack.6681622dcf1306f6.hot-update.js
+ D .next/static/webpack/webpack.68355970699d5d57.hot-update.js
+ M .next/trace
+ M .next/types/app/batches/[id]/review/page.ts
+ M .next/types/app/layout.ts
+ M .next/types/app/page.ts
+ M .next/types/routes.d.ts
+ M .next/types/validator.ts
+ M next.config.ts
+ T node_modules/.bin/autoprefixer
+ D node_modules/.bin/autoprefixer.cmd
+ D node_modules/.bin/autoprefixer.ps1
+ T node_modules/.bin/baseline-browser-mapping
+ D node_modules/.bin/baseline-browser-mapping.cmd
+ D node_modules/.bin/baseline-browser-mapping.ps1
+ T node_modules/.bin/browserslist
+ D node_modules/.bin/browserslist.cmd
+ D node_modules/.bin/browserslist.ps1
+ T node_modules/.bin/cssesc
+ D node_modules/.bin/cssesc.cmd
+ D node_modules/.bin/cssesc.ps1
+ T node_modules/.bin/jiti
+ D node_modules/.bin/jiti.cmd
+ D node_modules/.bin/jiti.ps1
+ T node_modules/.bin/nanoid
+ D node_modules/.bin/nanoid.cmd
+ D node_modules/.bin/nanoid.ps1
+ T node_modules/.bin/next
+ D node_modules/.bin/next.cmd
+ D node_modules/.bin/next.ps1
+ T node_modules/.bin/resolve
+ D node_modules/.bin/resolve.cmd
+ D node_modules/.bin/resolve.ps1
+ T node_modules/.bin/semver
+ D node_modules/.bin/semver.cmd
+ D node_modules/.bin/semver.ps1
+ T node_modules/.bin/sucrase
+ T node_modules/.bin/sucrase-node
+ D node_modules/.bin/sucrase-node.cmd
+ D node_modules/.bin/sucrase-node.ps1
+ D node_modules/.bin/sucrase.cmd
+ D node_modules/.bin/sucrase.ps1
+ T node_modules/.bin/tailwind
+ D node_modules/.bin/tailwind.cmd
+ D node_modules/.bin/tailwind.ps1
+ T node_modules/.bin/tailwindcss
+ D node_modules/.bin/tailwindcss.cmd
+ D node_modules/.bin/tailwindcss.ps1
+ T node_modules/.bin/tsc
+ D node_modules/.bin/tsc.cmd
+ D node_modules/.bin/tsc.ps1
+ T node_modules/.bin/tsserver
+ D node_modules/.bin/tsserver.cmd
+ D node_modules/.bin/tsserver.ps1
+ T node_modules/.bin/update-browserslist-db
+ D node_modules/.bin/update-browserslist-db.cmd
+ D node_modules/.bin/update-browserslist-db.ps1
+ D node_modules/.package-lock.json
+ D node_modules/@img/sharp-win32-x64/LICENSE
+ D node_modules/@img/sharp-win32-x64/README.md
+ D node_modules/@img/sharp-win32-x64/index.cjs
+ D node_modules/@img/sharp-win32-x64/lib/libvips-42.dll
+ D node_modules/@img/sharp-win32-x64/lib/libvips-cpp-8.18.7.dll
+ D node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64-0.35.5.node
+ D node_modules/@img/sharp-win32-x64/package.json
+ D node_modules/@img/sharp-win32-x64/versions.json
+ D node_modules/@next/swc-win32-x64-msvc/README.md
+ D node_modules/@next/swc-win32-x64-msvc/package.json
+ M node_modules/@types/node/README.md
+ M node_modules/@types/react-dom/README.md
+ M node_modules/@types/react/README.md
+ M node_modules/autoprefixer/bin/autoprefixer
+ M node_modules/baseline-browser-mapping/dist/cli.cjs
+ M node_modules/browserslist/cli.js
+ M node_modules/cssesc/bin/cssesc
+ M node_modules/didyoumean/package.json
+ M node_modules/jiti/bin/jiti.js
+ M node_modules/micromatch/LICENSE
+ M node_modules/nanoid/bin/nanoid.cjs
+ M node_modules/next/dist/bin/next
+ M node_modules/next/node_modules/postcss/package.json
+ M node_modules/postcss-import/LICENSE
+ M node_modules/postcss-import/index.js
+ M node_modules/queue-microtask/LICENSE
+ M node_modules/resolve/bin/resolve
+ M node_modules/semver/bin/semver.js
+ M node_modules/styled-jsx/dist/webpack/index.js
+ M node_modules/sucrase/bin/sucrase
+ M node_modules/sucrase/bin/sucrase-node
+ M node_modules/tailwindcss/lib/cli.js
+ D node_modules/tailwindcss/stubs/.npmignore
+ D node_modules/tinyglobby/node_modules/fdir/LICENSE
+ D node_modules/tinyglobby/node_modules/fdir/README.md
+ D node_modules/tinyglobby/node_modules/fdir/dist/index.cjs
+ D node_modules/tinyglobby/node_modules/fdir/dist/index.d.cts
+ D node_modules/tinyglobby/node_modules/fdir/dist/index.d.mts
+ D node_modules/tinyglobby/node_modules/fdir/dist/index.mjs
+ D node_modules/tinyglobby/node_modules/fdir/package.json
+ M node_modules/tslib/CopyrightNotice.txt
+ M node_modules/tslib/LICENSE.txt
+ M node_modules/tslib/README.md
+ M node_modules/tslib/modules/index.js
+ M node_modules/tslib/modules/package.json
+ M node_modules/tslib/tslib.d.ts
+ M node_modules/tslib/tslib.es6.js
+ M node_modules/tslib/tslib.js
+ M node_modules/typescript/LICENSE.txt
+ M node_modules/typescript/README.md
+ M node_modules/typescript/ThirdPartyNoticeText.txt
+ M node_modules/typescript/bin/tsc
+ M node_modules/typescript/bin/tsserver
+ M node_modules/update-browserslist-db/cli.js
+ M src/app/batches/[id]/review/page.tsx
+ M src/app/page.tsx
+ M src/lib/api.ts
+?? ../assets/fonts/Amiri-Regular.ttf
+?? ../backend/package.json
+?? ../backend/storage/pdfs/
+?? ../backend/storage/uploads/02d585a0-c1c9-4d2a-b5d6-c257956245f1/
+?? ../backend/storage/uploads/097d7614-1b1a-4d37-b4e6-7d8d5007cbe2/
+?? ../backend/storage/uploads/c42e4343-1d1b-49de-8e8c-66378a1caf45/
+?? ../backend/storage/uploads/fde44975-7f52-47c8-8f51-b7a001aaa3b5/
+?? .next/cache/config.json
+?? .next/cache/webpack/client-development/3.pack.gz
+?? .next/cache/webpack/client-development/4.pack.gz
+?? .next/cache/webpack/client-development/5.pack.gz
+?? .next/cache/webpack/client-development/6.pack.gz
+?? .next/cache/webpack/client-development/7.pack.gz
+?? .next/cache/webpack/client-development/8.pack.gz
+?? .next/cache/webpack/server-development/2.pack.gz
+?? .next/cache/webpack/server-development/3.pack.gz
+?? .next/cache/webpack/server-development/4.pack.gz
+?? .next/cache/webpack/server-development/5.pack.gz
+?? .next/cache/webpack/server-development/6.pack.gz
+?? .next/cache/webpack/server-development/7.pack.gz
+?? .next/cache/webpack/server-development/8.pack.gz
+?? .next/server/_error.js
+?? .next/server/app/api/
+?? .next/server/app/memory/
+?? .next/server/pages/
+?? .next/static/chunks/_error.js
+?? .next/static/chunks/app/api/
+?? .next/static/chunks/app/memory/
+?? .next/static/chunks/main.js
+?? .next/static/chunks/pages/
+?? .next/static/chunks/react-refresh.js
+?? .next/static/webpack/165eeb32761fb8a1.webpack.hot-update.json
+?? .next/static/webpack/41ef6c599315027a.webpack.hot-update.json
+?? .next/static/webpack/5b9c348a239b1994.webpack.hot-update.json
+?? .next/static/webpack/86fb6b7932d359e3.webpack.hot-update.json
+?? .next/static/webpack/967fce0882df6366.webpack.hot-update.json
+?? .next/static/webpack/a9b7c2568cd19baf.webpack.hot-update.json
+?? .next/static/webpack/adbe4ff08ab78037.webpack.hot-update.json
+?? .next/static/webpack/aef89c4e7bec9ade.webpack.hot-update.json
+?? .next/static/webpack/app/batches/
+?? .next/static/webpack/app/layout.165eeb32761fb8a1.hot-update.js
+?? .next/static/webpack/app/layout.86fb6b7932d359e3.hot-update.js
+?? .next/static/webpack/app/layout.967fce0882df6366.hot-update.js
+?? .next/static/webpack/app/layout.a9b7c2568cd19baf.hot-update.js
+?? .next/static/webpack/app/layout.adbe4ff08ab78037.hot-update.js
+?? .next/static/webpack/app/layout.d228e56a7d67e0df.hot-update.js
+?? .next/static/webpack/app/memory/
+?? .next/static/webpack/app/page.e2ff45699e7c5760.hot-update.js
+?? .next/static/webpack/d228e56a7d67e0df.webpack.hot-update.json
+?? .next/static/webpack/de6a1572a72b2800.webpack.hot-update.json
+?? .next/static/webpack/e2ff45699e7c5760.webpack.hot-update.json
+?? .next/static/webpack/e5e52cc5fca91608.webpack.hot-update.json
+?? .next/static/webpack/main.41ef6c599315027a.hot-update.js
+?? .next/static/webpack/webpack.165eeb32761fb8a1.hot-update.js
+?? .next/static/webpack/webpack.41ef6c599315027a.hot-update.js
+?? .next/static/webpack/webpack.5b9c348a239b1994.hot-update.js
+?? .next/static/webpack/webpack.86fb6b7932d359e3.hot-update.js
+?? .next/static/webpack/webpack.967fce0882df6366.hot-update.js
+?? .next/static/webpack/webpack.a9b7c2568cd19baf.hot-update.js
+?? .next/static/webpack/webpack.adbe4ff08ab78037.hot-update.js
+?? .next/static/webpack/webpack.aef89c4e7bec9ade.hot-update.js
+?? .next/static/webpack/webpack.d228e56a7d67e0df.hot-update.js
+?? .next/static/webpack/webpack.de6a1572a72b2800.hot-update.js
+?? .next/static/webpack/webpack.e2ff45699e7c5760.hot-update.js
+?? .next/static/webpack/webpack.e5e52cc5fca91608.hot-update.js
+?? .next/types/app/api/
+?? .next/types/app/memory/
+?? bun.lock
+?? node_modules/@img/sharp-libvips-linux-x64/
+?? node_modules/@img/sharp-libvips-linuxmusl-x64/
+?? node_modules/@img/sharp-linux-x64/
+?? node_modules/@img/sharp-linuxmusl-x64/
+?? node_modules/@next/swc-linux-x64-gnu/
+?? node_modules/@next/swc-linux-x64-musl/
+?? node_modules/fdir/
+?? node_modules/tailwindcss/stubs/.gitignore
+?? src/app/api/
+?? src/components/
+?? tsconfig.tsbuildinfo
+?? ../mini-services/
+?? ../prompts/sindhi_ocr_master_full.md
+?? ../prompts/sindhi_ocr_master_v2.md
+?? ../storage/pdfs/sonardocs_b4423683-9389-4adb-9135-6c72393a1a1b.pdf
+?? ../storage/uploads/32ba0bda-5eb1-440b-8b97-7caf5d0a1145/
+?? ../storage/uploads/99e18bce-2299-4e76-a4d0-8e2243fc5a05/
+?? ../storage/uploads/b4423683-9389-4adb-9135-6c72393a1a1b/
+?? ../storage/uploads/d00dc3df-95de-43a2-a507-1efc3e8254a7/
+ backend/app/api/batches.py                         |   12 +-
+ backend/app/config.py                              |   44 +-
+ backend/app/main.py                                |   11 +-
+ backend/app/services/gemini_provider.py            |  433 ++++-
+ backend/app/services/image_processing.py           |   79 +
+ backend/app/services/pdf_generator.py              |   37 +-
+ backend/sonardocs.db                               |  Bin 122880 -> 172032 bytes
+ frontend/.next/app-build-manifest.json             |   10 +
+ frontend/.next/build-manifest.json                 |   15 +-
+ .../cache/webpack/client-development/0.pack.gz     |  Bin 44266 -> 44289 bytes
+ .../cache/webpack/client-development/1.pack.gz     |  Bin 11970106 -> 3991 bytes
+ .../cache/webpack/client-development/2.pack.gz     |  Bin 581875 -> 427 bytes
+ .../cache/webpack/client-development/index.pack.gz |  Bin 75434 -> 127195 bytes
+ .../webpack/client-development/index.pack.gz.old   |  Bin 71487 -> 127079 bytes
+ .../cache/webpack/server-development/0.pack.gz     |  Bin 3599098 -> 6392 bytes
+ .../cache/webpack/server-development/1.pack.gz     |  Bin 7967733 -> 2643 bytes
+ .../cache/webpack/server-development/index.pack.gz |  Bin 146046 -> 183319 bytes
+ .../webpack/server-development/index.pack.gz.old   |  Bin 140666 -> 183213 bytes
+ frontend/.next/prerender-manifest.json             |    6 +-
+ frontend/.next/react-loadable-manifest.json        |    9 +-
+ frontend/.next/routes-manifest.json                |    2 +-
+ .../.next/server/app/batches/[id]/review/page.js   |   93 +-
+ .../[id]/review/page_client-reference-manifest.js  |    2 +-
+ frontend/.next/server/app/page.js                  |   82 +-
+ .../server/app/page_client-reference-manifest.js   |    2 +-
+ frontend/.next/server/middleware-build-manifest.js |   15 +-
+ .../server/middleware-react-loadable-manifest.js   |    2 +-
+ frontend/.next/server/pages-manifest.json          |    6 +-
+ .../.next/server/server-reference-manifest.json    |    2 +-
+ frontend/.next/server/vendor-chunks/@swc.js        |   28 +-
+ .../.next/server/vendor-chunks/lucide-react.js     |  212 ++-
+ frontend/.next/server/vendor-chunks/next.js        | 1737 ++++++++++++++++----
+ frontend/.next/server/webpack-runtime.js           |    4 +-
+ ...s_next_dist_client_dev_noop-turbopack-hmr_js.js |   22 -
+ .../.next/static/chunks/app-pages-internals.js     |   40 +-
+ .../static/chunks/app/batches/[id]/review/page.js  |  248 ++-
+ frontend/.next/static/chunks/app/layout.js         |   28 +-
+ frontend/.next/static/chunks/app/page.js           |   60 +-
+ frontend/.next/static/chunks/main-app.js           |  349 ++--
+ frontend/.next/static/chunks/webpack.js            |    6 +-
+ frontend/.next/static/css/app/layout.css           |  426 +++++
+ .../.next/static/development/_buildManifest.js     |    2 +-
+ .../6681622dcf1306f6.webpack.hot-update.json       |    1 -
+ .../68355970699d5d57.webpack.hot-update.json       |    1 -
+ .../app/layout.68355970699d5d57.hot-update.js      |   22 -
+ .../webpack/webpack.6681622dcf1306f6.hot-update.js |   12 -
+ .../webpack/webpack.68355970699d5d57.hot-update.js |   12 -
+ frontend/.next/trace                               |   50 +-
+ .../.next/types/app/batches/[id]/review/page.ts    |    2 +-
+ frontend/.next/types/app/layout.ts                 |    2 +-
+ frontend/.next/types/app/page.ts                   |    2 +-
+ frontend/.next/types/routes.d.ts                   |   24 +-
+ frontend/.next/types/validator.ts                  |   22 +-
+ frontend/next.config.ts                            |   11 +
+ frontend/node_modules/.bin/autoprefixer            |   34 +-
+ frontend/node_modules/.bin/autoprefixer.cmd        |   16 -
+ frontend/node_modules/.bin/autoprefixer.ps1        |   28 -
+ .../node_modules/.bin/baseline-browser-mapping     |   34 +-
+ .../node_modules/.bin/baseline-browser-mapping.cmd |   16 -
+ .../node_modules/.bin/baseline-browser-mapping.ps1 |   28 -
+ frontend/node_modules/.bin/browserslist            |   34 +-
+ frontend/node_modules/.bin/browserslist.cmd        |   16 -
+ frontend/node_modules/.bin/browserslist.ps1        |   28 -
+ frontend/node_modules/.bin/cssesc                  |   34 +-
+ frontend/node_modules/.bin/cssesc.cmd              |   16 -
+ frontend/node_modules/.bin/cssesc.ps1              |   28 -
+ frontend/node_modules/.bin/jiti                    |   34 +-
+ frontend/node_modules/.bin/jiti.cmd                |   16 -
+ frontend/node_modules/.bin/jiti.ps1                |   28 -
+ frontend/node_modules/.bin/nanoid                  |   34 +-
+ frontend/node_modules/.bin/nanoid.cmd              |   16 -
+ frontend/node_modules/.bin/nanoid.ps1              |   28 -
+ frontend/node_modules/.bin/next                    |   34 +-
+ frontend/node_modules/.bin/next.cmd                |   16 -
+ frontend/node_modules/.bin/next.ps1                |   28 -
+ frontend/node_modules/.bin/resolve                 |   34 +-
+ frontend/node_modules/.bin/resolve.cmd             |   16 -
+ frontend/node_modules/.bin/resolve.ps1             |   28 -
+ frontend/node_modules/.bin/semver                  |   34 +-
+ frontend/node_modules/.bin/semver.cmd              |   16 -
+ frontend/node_modules/.bin/semver.ps1              |   28 -
+ frontend/node_modules/.bin/sucrase                 |   34 +-
+ frontend/node_modules/.bin/sucrase-node            |   34 +-
+ frontend/node_modules/.bin/sucrase-node.cmd        |   16 -
+ frontend/node_modules/.bin/sucrase-node.ps1        |   28 -
+ frontend/node_modules/.bin/sucrase.cmd             |   16 -
+ frontend/node_modules/.bin/sucrase.ps1             |   28 -
+ frontend/node_modules/.bin/tailwind                |   34 +-
+ frontend/node_modules/.bin/tailwind.cmd            |   16 -
+ frontend/node_modules/.bin/tailwind.ps1            |   28 -
+ frontend/node_modules/.bin/tailwindcss             |   34 +-
+ frontend/node_modules/.bin/tailwindcss.cmd         |   16 -
+ frontend/node_modules/.bin/tailwindcss.ps1         |   28 -
+ frontend/node_modules/.bin/tsc                     |   34 +-
+ frontend/node_modules/.bin/tsc.cmd                 |   16 -
+ frontend/node_modules/.bin/tsc.ps1                 |   28 -
+ frontend/node_modules/.bin/tsserver                |   34 +-
+ frontend/node_modules/.bin/tsserver.cmd            |   16 -
+ frontend/node_modules/.bin/tsserver.ps1            |   28 -
+ frontend/node_modules/.bin/update-browserslist-db  |   34 +-
+ .../node_modules/.bin/update-browserslist-db.cmd   |   16 -
+ .../node_modules/.bin/update-browserslist-db.ps1   |   28 -
+ frontend/node_modules/.package-lock.json           | 1527 -----------------
+ frontend/node_modules/@img/sharp-win32-x64/LICENSE |  191 ---
+ .../node_modules/@img/sharp-win32-x64/README.md    |   59 -
+ .../node_modules/@img/sharp-win32-x64/index.cjs    |    1 -
+ .../@img/sharp-win32-x64/lib/libvips-42.dll        |  Bin 19018240 -> 0 bytes
+ .../sharp-win32-x64/lib/libvips-cpp-8.18.7.dll     |  Bin 333312 -> 0 bytes
+ .../lib/sharp-win32-x64-0.35.5.node                |  Bin 443904 -> 0 bytes
+ .../node_modules/@img/sharp-win32-x64/package.json |   40 -
+ .../@img/sharp-win32-x64/versions.json             |   30 -
+ .../@next/swc-win32-x64-msvc/README.md             |    3 -
+ .../@next/swc-win32-x64-msvc/package.json          |   23 -
+ .../node_modules/autoprefixer/bin/autoprefixer     |    0
+ .../baseline-browser-mapping/dist/cli.cjs          |    0
+ frontend/node_modules/browserslist/cli.js          |    0
+ frontend/node_modules/cssesc/bin/cssesc            |    0
+ frontend/node_modules/didyoumean/package.json      |    0
+ frontend/node_modules/jiti/bin/jiti.js             |    0
+ frontend/node_modules/micromatch/LICENSE           |    0
+ frontend/node_modules/nanoid/bin/nanoid.cjs        |    0
+ frontend/node_modules/next/dist/bin/next           |    0
+ .../next/node_modules/postcss/package.json         |    0
+ frontend/node_modules/postcss-import/LICENSE       |    0
+ frontend/node_modules/postcss-import/index.js      |    0
+ frontend/node_modules/queue-microtask/LICENSE      |    0
+ frontend/node_modules/resolve/bin/resolve          |    0
+ frontend/node_modules/semver/bin/semver.js         |    0
+ frontend/node_modules/sucrase/bin/sucrase          |    0
+ frontend/node_modules/sucrase/bin/sucrase-node     |    0
+ frontend/node_modules/tailwindcss/lib/cli.js       |    0
+ frontend/node_modules/tailwindcss/stubs/.npmignore |    1 -
+ .../tinyglobby/node_modules/fdir/LICENSE           |    7 -
+ .../tinyglobby/node_modules/fdir/README.md         |   91 -
+ .../tinyglobby/node_modules/fdir/dist/index.cjs    |  588 -------
+ .../tinyglobby/node_modules/fdir/dist/index.d.cts  |  155 --
+ .../tinyglobby/node_modules/fdir/dist/index.d.mts  |  155 --
+ .../tinyglobby/node_modules/fdir/dist/index.mjs    |  570 -------
+ .../tinyglobby/node_modules/fdir/package.json      |  103 --
+ frontend/node_modules/typescript/bin/tsc           |    0
+ frontend/node_modules/typescript/bin/tsserver      |    0
+ .../node_modules/update-browserslist-db/cli.js     |    0
+ frontend/src/app/batches/[id]/review/page.tsx      |   95 +-
+ frontend/src/app/page.tsx                          |    2 +-
+ frontend/src/lib/api.ts                            |   49 +-
+ 145 files changed, 3394 insertions(+), 5729 deletions(-)
+Saved working directory and index state WIP on main: 2f6e2d9 Initial OG commit by antigravity
+sh: 1: tsc: Permission denied
+On branch main
+Your branch is up to date with 'origin/main'.
+
+Changes not staged for commit:
+  (use "git add/rm <file>..." to update what will be committed)
+  (use "git restore <file>..." to discard changes in working directory)
+	modified:   ../backend/app/api/batches.py
+	modified:   ../backend/app/config.py
+	modified:   ../backend/app/main.py
+	modified:   ../backend/app/services/gemini_provider.py
+	modified:   ../backend/app/services/image_processing.py
+	modified:   ../backend/app/services/pdf_generator.py
+	modified:   ../backend/sonardocs.db
+	deleted:    .next/app-build-manifest.json
+	deleted:    .next/build-manifest.json
+	modified:   .next/cache/webpack/client-development/0.pack.gz
+	modified:   .next/cache/webpack/client-development/1.pack.gz
+	modified:   .next/cache/webpack/client-development/2.pack.gz
+	modified:   .next/cache/webpack/client-development/index.pack.gz
+	modified:   .next/cache/webpack/client-development/index.pack.gz.old
+	modified:   .next/cache/webpack/server-development/0.pack.gz
+	modified:   .next/cache/webpack/server-development/1.pack.gz
+	modified:   .next/cache/webpack/server-development/index.pack.gz
+	modified:   .next/cache/webpack/server-development/index.pack.gz.old
+	deleted:    .next/prerender-manifest.json
+	deleted:    .next/react-loadable-manifest.json
+	deleted:    .next/routes-manifest.json
+	deleted:    .next/server/app/batches/[id]/review/page.js
+	deleted:    .next/server/app/batches/[id]/review/page_client-reference-manifest.js
+	deleted:    .next/server/app/page.js
+	deleted:    .next/server/app/page_client-reference-manifest.js
+	deleted:    .next/server/middleware-build-manifest.js
+	deleted:    .next/server/middleware-react-loadable-manifest.js
+	deleted:    .next/server/pages-manifest.json
+	deleted:    .next/server/server-reference-manifest.json
+	deleted:    .next/server/vendor-chunks/@swc.js
+	deleted:    .next/server/vendor-chunks/lucide-react.js
+	deleted:    .next/server/vendor-chunks/next.js
+	deleted:    .next/server/webpack-runtime.js
+	deleted:    .next/static/chunks/_app-pages-browser_node_modules_next_dist_client_dev_noop-turbopack-hmr_js.js
+	deleted:    .next/static/chunks/app-pages-internals.js
+	deleted:    .next/static/chunks/app/batches/[id]/review/page.js
+	deleted:    .next/static/chunks/app/layout.js
+	deleted:    .next/static/chunks/app/page.js
+	deleted:    .next/static/chunks/main-app.js
+	deleted:    .next/static/chunks/webpack.js
+	deleted:    .next/static/css/app/layout.css
+	deleted:    .next/static/development/_buildManifest.js
+	deleted:    .next/static/webpack/6681622dcf1306f6.webpack.hot-update.json
+	deleted:    .next/static/webpack/68355970699d5d57.webpack.hot-update.json
+	deleted:    .next/static/webpack/app/layout.68355970699d5d57.hot-update.js
+	deleted:    .next/static/webpack/webpack.6681622dcf1306f6.hot-update.js
+	deleted:    .next/static/webpack/webpack.68355970699d5d57.hot-update.js
+	deleted:    .next/trace
+	deleted:    .next/types/app/batches/[id]/review/page.ts
+	deleted:    .next/types/app/layout.ts
+	deleted:    .next/types/app/page.ts
+	deleted:    .next/types/routes.d.ts
+	deleted:    .next/types/validator.ts
+	modified:   next.config.ts
+	typechange: node_modules/.bin/autoprefixer
+	deleted:    node_modules/.bin/autoprefixer.cmd
+	deleted:    node_modules/.bin/autoprefixer.ps1
+	typechange: node_modules/.bin/baseline-browser-mapping
+	deleted:    node_modules/.bin/baseline-browser-mapping.cmd
+	deleted:    node_modules/.bin/baseline-browser-mapping.ps1
+	typechange: node_modules/.bin/browserslist
+	deleted:    node_modules/.bin/browserslist.cmd
+	deleted:    node_modules/.bin/browserslist.ps1
+	typechange: node_modules/.bin/cssesc
+	deleted:    node_modules/.bin/cssesc.cmd
+	deleted:    node_modules/.bin/cssesc.ps1
+	typechange: node_modules/.bin/jiti
+	deleted:    node_modules/.bin/jiti.cmd
+	deleted:    node_modules/.bin/jiti.ps1
+	typechange: node_modules/.bin/nanoid
+	deleted:    node_modules/.bin/nanoid.cmd
+	deleted:    node_modules/.bin/nanoid.ps1
+	typechange: node_modules/.bin/next
+	deleted:    node_modules/.bin/next.cmd
+	deleted:    node_modules/.bin/next.ps1
+	typechange: node_modules/.bin/resolve
+	deleted:    node_modules/.bin/resolve.cmd
+	deleted:    node_modules/.bin/resolve.ps1
+	typechange: node_modules/.bin/semver
+	deleted:    node_modules/.bin/semver.cmd
+	deleted:    node_modules/.bin/semver.ps1
+	typechange: node_modules/.bin/sucrase
+	typechange: node_modules/.bin/sucrase-node
+	deleted:    node_modules/.bin/sucrase-node.cmd
+	deleted:    node_modules/.bin/sucrase-node.ps1
+	deleted:    node_modules/.bin/sucrase.cmd
+	deleted:    node_modules/.bin/sucrase.ps1
+	typechange: node_modules/.bin/tailwind
+	deleted:    node_modules/.bin/tailwind.cmd
+	deleted:    node_modules/.bin/tailwind.ps1
+	typechange: node_modules/.bin/tailwindcss
+	deleted:    node_modules/.bin/tailwindcss.cmd
+	deleted:    node_modules/.bin/tailwindcss.ps1
+	typechange: node_modules/.bin/tsc
+	deleted:    node_modules/.bin/tsc.cmd
+	deleted:    node_modules/.bin/tsc.ps1
+	typechange: node_modules/.bin/tsserver
+	deleted:    node_modules/.bin/tsserver.cmd
+	deleted:    node_modules/.bin/tsserver.ps1
+	typechange: node_modules/.bin/update-browserslist-db
+	deleted:    node_modules/.bin/update-browserslist-db.cmd
+	deleted:    node_modules/.bin/update-browserslist-db.ps1
+	deleted:    node_modules/.package-lock.json
+	deleted:    node_modules/@img/sharp-win32-x64/LICENSE
+	deleted:    node_modules/@img/sharp-win32-x64/README.md
+	deleted:    node_modules/@img/sharp-win32-x64/index.cjs
+	deleted:    node_modules/@img/sharp-win32-x64/lib/libvips-42.dll
+	deleted:    node_modules/@img/sharp-win32-x64/lib/libvips-cpp-8.18.7.dll
+	deleted:    node_modules/@img/sharp-win32-x64/lib/sharp-win32-x64-0.35.5.node
+	deleted:    node_modules/@img/sharp-win32-x64/package.json
+	deleted:    node_modules/@img/sharp-win32-x64/versions.json
+	deleted:    node_modules/@next/swc-win32-x64-msvc/README.md
+	deleted:    node_modules/@next/swc-win32-x64-msvc/package.json
+	modified:   node_modules/autoprefixer/bin/autoprefixer
+	modified:   node_modules/baseline-browser-mapping/dist/cli.cjs
+	modified:   node_modules/browserslist/cli.js
+	modified:   node_modules/cssesc/bin/cssesc
+	modified:   node_modules/didyoumean/package.json
+	modified:   node_modules/jiti/bin/jiti.js
+	modified:   node_modules/micromatch/LICENSE
+	modified:   node_modules/nanoid/bin/nanoid.cjs
+	modified:   node_modules/next/dist/bin/next
+	modified:   node_modules/next/node_modules/postcss/package.json
+	modified:   node_modules/postcss-import/LICENSE
+	modified:   node_modules/postcss-import/index.js
+	modified:   node_modules/queue-microtask/LICENSE
+	modified:   node_modules/resolve/bin/resolve
+	modified:   node_modules/semver/bin/semver.js
+	modified:   node_modules/sucrase/bin/sucrase
+	modified:   node_modules/sucrase/bin/sucrase-node
+	modified:   node_modules/tailwindcss/lib/cli.js
+	deleted:    node_modules/tailwindcss/stubs/.npmignore
+	deleted:    node_modules/tinyglobby/node_modules/fdir/LICENSE
+	deleted:    node_modules/tinyglobby/node_modules/fdir/README.md
+	deleted:    node_modules/tinyglobby/node_modules/fdir/dist/index.cjs
+	deleted:    node_modules/tinyglobby/node_modules/fdir/dist/index.d.cts
+	deleted:    node_modules/tinyglobby/node_modules/fdir/dist/index.d.mts
+	deleted:    node_modules/tinyglobby/node_modules/fdir/dist/index.mjs
+	deleted:    node_modules/tinyglobby/node_modules/fdir/package.json
+	modified:   node_modules/typescript/bin/tsc
+	modified:   node_modules/typescript/bin/tsserver
+	modified:   node_modules/update-browserslist-db/cli.js
+	modified:   src/app/batches/[id]/review/page.tsx
+	modified:   src/app/page.tsx
+	modified:   src/lib/api.ts
+
+Untracked files:
+  (use "git add <file>..." to include in what will be committed)
+	../assets/fonts/Amiri-Regular.ttf
+	../backend/package.json
+	../backend/storage/pdfs/
+	../backend/storage/uploads/02d585a0-c1c9-4d2a-b5d6-c257956245f1/
+	../backend/storage/uploads/097d7614-1b1a-4d37-b4e6-7d8d5007cbe2/
+	../backend/storage/uploads/c42e4343-1d1b-49de-8e8c-66378a1caf45/
+	../backend/storage/uploads/fde44975-7f52-47c8-8f51-b7a001aaa3b5/
+	.next/cache/config.json
+	.next/cache/webpack/client-development/3.pack.gz
+	.next/cache/webpack/client-development/4.pack.gz
+	.next/cache/webpack/client-development/5.pack.gz
+	.next/cache/webpack/client-development/6.pack.gz
+	.next/cache/webpack/client-development/7.pack.gz
+	.next/cache/webpack/client-development/8.pack.gz
+	.next/cache/webpack/server-development/2.pack.gz
+	.next/cache/webpack/server-development/3.pack.gz
+	.next/cache/webpack/server-development/4.pack.gz
+	.next/cache/webpack/server-development/5.pack.gz
+	.next/cache/webpack/server-development/6.pack.gz
+	.next/cache/webpack/server-development/7.pack.gz
+	.next/cache/webpack/server-development/8.pack.gz
+	bun.lock
+	node_modules/@img/sharp-libvips-linux-x64/
+	node_modules/@img/sharp-libvips-linuxmusl-x64/
+	node_modules/@img/sharp-linux-x64/
+	node_modules/@img/sharp-linuxmusl-x64/
+	node_modules/@next/swc-linux-x64-gnu/
+	node_modules/@next/swc-linux-x64-musl/
+	node_modules/fdir/
+	node_modules/tailwindcss/stubs/.gitignore
+	src/app/api/
+	src/components/
+	tsconfig.tsbuildinfo
+	../mini-services/
+	../prompts/sindhi_ocr_master_full.md
+	../prompts/sindhi_ocr_master_v2.md
+	../storage/pdfs/sonardocs_b4423683-9389-4adb-9135-6c72393a1a1b.pdf
+	../storage/uploads/32ba0bda-5eb1-440b-8b97-7caf5d0a1145/
+	../storage/uploads/99e18bce-2299-4e76-a4d0-8e2243fc5a05/
+	../storage/uploads/b4423683-9389-4adb-9135-6c72393a1a1b/
+	../storage/uploads/d00dc3df-95de-43a2-a507-1efc3e8254a7/
+
+no changes added to commit (use "git add" and/or "git commit -a")
+Dropped refs/stash@{0} (fd92e15be8130d6075af989822f8b411dd498b95)
+
+stderr:
+warning: in the working copy of 'frontend/node_modules/@types/node/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/@types/react-dom/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/@types/react/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/styled-jsx/dist/webpack/index.js', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/CopyrightNotice.txt', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/LICENSE.txt', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/modules/index.js', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/modules/package.json', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/tslib.d.ts', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/tslib.es6.js', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/tslib.js', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/typescript/LICENSE.txt', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/typescript/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/typescript/ThirdPartyNoticeText.txt', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/@types/node/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/@types/react-dom/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/@types/react/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/styled-jsx/dist/webpack/index.js', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/CopyrightNotice.txt', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/LICENSE.txt', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/modules/index.js', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/modules/package.json', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/tslib.d.ts', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/tslib.es6.js', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/tslib/tslib.js', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/typescript/LICENSE.txt', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/typescript/README.md', CRLF will be replaced by LF the next time Git touches it
+warning: in the working copy of 'frontend/node_modules/typescript/ThirdPartyNoticeText.txt', CRLF will be replaced by LF the next time Git touches it

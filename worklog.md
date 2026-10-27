@@ -78,3 +78,48 @@ Stage Summary:
 - Backend persistence pattern established: spawn via POST /api/spawn-backend on the SonarDocs frontend (hot-reloadable, idempotent, port-8000-aware)
 - Fallback OCR is now resilient to cold-start timeouts (3-attempt retry)
 - Full chain verified end-to-end: UI upload -> preprocess -> 2-pass local VLM OCR (v2 prompt, thinking on) -> validator -> review workspace -> RTL PDF
+---
+Task ID: 5-b
+Agent: frontend-styling-expert
+Task: Build the LiveOcrConsole "AI Transparency Console" (SSE client) and wire it into the batch review page's extraction flow.
+
+Work Log:
+- Read worklog + all frontend source; found the batch detail page is actually src/app/batches/[id]/review/page.tsx (no [id]/page.tsx exists) — wired there (its handleStartExtraction is the "Run Vision" trigger)
+- Added src/lib/api.ts helpers: startExtractStream(batchId) -> { job_id } via POST /api/batches/{id}/extract-stream (same getHeaders pattern) and jobEventsUrl(jobId) for the SSE endpoint; legacy triggerExtraction left intact; also fixed pre-existing typecheck failure by adding the missing `import type { Batch, MemoryCategory, MemoryEntry }` (api.ts never imported them; tsc --noEmit failed on HEAD before this)
+- Created src/components/LiveOcrConsole.tsx (client component, zero new deps): strict-typed discriminated union for all 12 SSE event types (stage/code/code_result/crop/thought/transcription/correction/validator/usage/page/done/error) with defensive parsing; one EventSource per jobId (no reconnect), terminatedRef guards double done/error, transport-loss surfaces "stream lost" banner + onError
+- Terminal design: slate-950 panel, emerald/amber/rose/teal accents (no indigo/blue), pulsing LIVE dot + status label (STANDBY/LIVE/COMPLETE/FAILED), event counter, monospace everything, vertical timeline (dot + connector rail), dark slim scrollbars via Tailwind arbitrary selectors, max-h-[50vh] scroll area, auto-scroll only when user is near bottom + "Jump to latest" floating button, empty state with blinking cursor
+- Renderers: stage rows with phase-aware lucide icons + RUNNING/DONE state (a `stage:done` event updates its matching pending start row in place instead of appending); PYTHON code blocks with copy button + max-h scroll; pretty-printed OUTPUT JSON blocks; consecutive crop events grouped into one horizontal scrollable thumbnail row (storageUrl(), h-28 object-contain); thoughts as quoted dir="auto" lines; transcription in dir="rtl" sindhi-text (Lateef/Amiri) emerald panel; amber correction cards original→corrected + reason + confidence chip; validator rows colored rose/amber/slate by severity; usage stat chips; page dividers; emerald done summary bar (pages + elapsed); rose error bar
+- Wired page: handleStartExtraction now calls startExtractStream, sets consoleJobId, keeps 3s batch-status polling as fallback (ref-tracked, cleared on unmount/complete/error); onComplete/onError stop polling, setExtracting(false) and loadBatch() (existing [batch, selectedPageIndex] effect reloads page extraction); both Run Vision buttons disabled while extracting; dual-pane grid height shrinks (h-[calc(100vh-430px)] min-h-[420px]) while console is open so it stays above the fold
+- Responsiveness: console grid is full-width on mobile; on lg+ it is a 2/3 panel with a desktop-only dark "Run Stats" side card (events/stages/pages/crops/corrections/validator/tokens/elapsed derived from the stream)
+- Verification: npx tsc --noEmit -> exit 0 (strict); smoke-hit http://localhost:3000/batches/x/review on the running dev server -> 200 + normal SSR loading state (hot reload compiled the new component cleanly); no servers started/stopped
+
+Stage Summary:
+- New: frontend/src/components/LiveOcrConsole.tsx; Modified: frontend/src/lib/api.ts (+startExtractStream, +jobEventsUrl, +missing type imports), frontend/src/app/batches/[id]/review/page.tsx (extract-stream wiring + console mount + polling refactors)
+- Console is code-ready for the parallel backend agent's SSE contract at /api/jobs/{jobId}/events; frontend hot-reloads, so it will light up as soon as the backend endpoint lands
+- Props interface: LiveOcrConsoleProps { jobId: string | null; onComplete?: (result: { elapsed_seconds: number; pages: number }) => void; onError?: (message: string) => void; className?: string }
+- Assumes backend emits the exact event payloads in the contract; stage done events are merged into their start rows; crop urls resolved via storageUrl(); Sindhi text uses existing .sindhi-text CSS + dir attributes
+---
+Task ID: 5
+Agent: Z.ai Code (main orchestrator) + frontend-styling-expert (5-b)
+Task: Pass the FULL master prompt verbatim (+ Python-cropping mandate), and build a fully transparent live stream of AI thoughts and Python execution; make the AI actually emit corrections ("not even a single corrected thing" complaint).
+
+Work Log:
+- Recovered the user's original 50,742-char master prompt from upload/Pasted Content_1793125862082.txt -> prompts/sindhi_ocr_master_full.md, appended a "SONARDOCS RUNTIME ADDENDUM" (R1 Python-cropping mandate, R2 mandatory transparency output shape ###VISUAL ANALYSIS/###DUCTUS/###FINAL TRANSCRIPTION/###UNCERTAINTY MATRIX, R3 never-silent corrections contract, R4 JSON target); load_system_instruction() now prefers FULL -> v2 -> v1
+- backend/app/services/ocr_stream.py (NEW): thread-safe in-memory event bus + JSONL sidecar persistence (storage/uploads/jobs/<id>.jsonl)
+- backend/app/api/jobs.py (NEW): GET /api/jobs/{id}/events (SSE, replays from 0, pings, closes on done/error), GET /api/jobs/{id}/log
+- backend/app/services/python_crops.py (NEW): REAL OpenCV stages — inspect_page (blur/ink/skew metrics) + segment_lines (Otsu + connected-component despeckle + ink-projection bands; v1 adaptive-threshold merged everything into 1 band, fixed to 12 bands) + zoom_lines (3x re-crops of flagged lines); code emitted to console as `code` events
+- gemini_provider.py: extract_document(..., job_id) emits events; Gemini path now STREAMS thought summaries + executable_code + code_execution_result parts (thinking_level=medium + Tool(code_execution) kept, degrades to non-streaming if unsupported); fallback path rebuilt as 5 transparent stages (python inspect -> line crops -> VLM transcribe w/ ### sections -> zoom flagged -> structure w/ mandatory ===AUDIT===/===JSON===); raw reasoning_content from ocr-service also streamed
+- _parse_audit_bullets hardened (strips original:/corrected:/reason: labels, drops template-echo + no-op entries); audit bullets merged+deduped into structured_data.corrections (real deviations only)
+- schemas/extraction.py: added CorrectionAuditItem + ExamPaperExtraction.corrections
+- batches.py: POST /batches/{id}/extract-stream (threading worker, returns job_id); worker emits queued/prompt/page/validator/done/error; legacy /extract kept
+- ocr-service: returns model reasoning_content for the thought stream
+- Frontend (Task 5-b, subagent): LiveOcrConsole.tsx (~1,050 lines, dark terminal UI, LIVE badge, run-stats sidebar, crop thumbnails via storageUrl, RTL-aware thoughts/transcription, amber correction cards, validator rows) wired into batches/[id]/review/page.tsx via startExtractStream()
+- BUGFIX (found via browser E2E + ES instrumentation): finished-job SSE replay re-fired done -> onComplete -> loadBatch -> console remount -> replay = infinite remount loop (12,978 onmsg for 103 events; console always wiped to STANDBY). FIX: console fetches /api/jobs/{id}/log first; finished jobs render statically from the log (no EventSource, no callbacks); live jobs open SSE; + sessionStorage restore of last job per batch so the console survives reloads
+- Review UI: new "AI Corrections Audit (vision model)" section in Verification & Audit History tab rendering structured_data.corrections with RTL original->corrected, reason, confidence chip
+- E2E verified 3x in real browser: live stream (python code + 13 crops incl. red-box overview, 51-61 thoughts, transcription RTL, corrections, validator rows, usage), console persists after done AND across reload, corrections persisted (e.g. اهنس -> اهُن with ductus-based reason), PDF generated + downloaded OK (26.9KB)
+
+Stage Summary:
+- The pipeline now passes the user's full 50KB master prompt verbatim, mandates Python cropping (real OpenCV on every page; Gemini can also self-crop via code_execution), and streams every thought + python step + crop + correction live in the review UI
+- "Zero corrected things" fixed: mandatory ===AUDIT=== + corrections schema field + UI panel; verified real corrections like اهنس -> اهُن
+- Console remount loop root-caused and fixed (static log replay for finished jobs)
+- To use real Gemini: GEMINI_API_KEY in backend/.env — streaming thoughts/code execution already wired
