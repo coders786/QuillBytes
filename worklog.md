@@ -170,3 +170,39 @@ Stage Summary:
 - The pipeline is fully honest again: every executed Python line is model-authored; the only harness touch is a compile-gated, stream-disclosed newline transport repair — zero analysis logic.
 - All fixes verified against the exact failed artifacts, then browser-verified end-to-end through the user's repo web app.
 - Remaining known limit (capability, not pipeline): the fallback VLM (glm-5v-turbo; no GEMINI_API_KEY in sandbox) still misreads some low-legibility words. Same pipeline runs unchanged on gemini-3.5-flash once GEMINI_API_KEY is set.
+
+---
+Task ID: 1
+Agent: Z.ai Code (main)
+Task: User reported app "running but AI can't interpret Sindhi / can't perform OCR" and suspected it uses GLM instead of Gemini 3.5 Flash. Audit + honest fix.
+
+Work Log:
+- Audited running stack: uvicorn (port 8000) from /home/z/repos/SonarDocs-AntigravityVer/backend, Next.js (3000), Bun ocr-service (3030).
+- CONFIRMED user's suspicion with evidence: extraction_results.model_id = "glm-5v-turbo + AI-written python (agentic sandbox)". GEMINI_API_KEY absent (no .env anywhere; only .env.example). config.py OCR_FALLBACK_ENABLED=true → silent fallback to local GLM VLM service at 127.0.0.1:3030 (z-ai-web-dev-sdk).
+- Health endpoint previously reported gemini_model unconditionally → UI showed "Model: gemini-3.5-flash" + button "Extract with Gemini 3.5 Flash" while GLM ran. Root cause of "fraud" perception.
+- Verified google-genai SDK 2.33.0 installed and generativelanguage.googleapis.com reachable (400 INVALID_ARGUMENT with dummy key = network fine, only key missing).
+- Fixes: (1) /api/health now returns gemini_configured + active_engine honestly; (2) provider emits "Engine: glm-5v-turbo (local fallback — GEMINI_API_KEY not configured)" banner event at extraction start; (3) frontend page.tsx shows real engine + amber warning banner with instructions; (4) review page button labels dynamic via fetchHealth (engineLabel); (5) created backend/.env with empty GEMINI_API_KEY= slot + instructions; (6) added _SINDHI_OCR_GUARD to fallback prompts (anti شنڊي/سنڌي confusion, dot verification, no invented harakat, ڪ vs ك, ه vs ھ) injected in round prompts + force prompt; verified % formatting round 1/2.
+- Restarted backend via double-fork daemon (setsid reaped by sandbox otherwise). Health now: {"gemini_configured": false, "active_engine": "glm-5v-turbo (local fallback)"}.
+- Started E2E extraction job ec543ee4caaf on batch e5a153f1 ("E2E Fraud Check", page WhatsApp Image 2026-10-17 at 12.36.10 AM.jpeg) to verify pipeline + banner event.
+
+Stage Summary:
+- User's suspicion CONFIRMED: engine is GLM (glm-5v-turbo), not Gemini — because no GEMINI_API_KEY exists in sandbox.
+- UI no longer lies: engine badge, buttons, banner all reflect the real engine; console shows engine banner per job.
+- TRUE Gemini 3.5 Flash requires the user's key pasted into backend/.env (GEMINI_API_KEY=...), then restart backend — code path is ready (SDK installed, endpoint reachable).
+- GLM fallback prompts hardened with Sindhi orthography guard.
+
+---
+Task ID: 1-completion
+Agent: Z.ai Code (main)
+Task: E2E verification of honest-engine fix + extraction quality retest.
+
+Work Log:
+- Cleared stale extraction (worker skips already-extracted pages) and re-ran stream job 65fb1f4b8604.
+- Console event stream confirmed: "Engine: glm-5v-turbo (local fallback — GEMINI_API_KEY not configured)" banner present; genuine agentic loop (rounds, real exit codes, real crops).
+- Job completed: 212s, 105 events, medium confidence. Transcription starts with correct سنڌي (guard fixed شنڊي confusion); coherent grade-7 Sindhi grammar questions; 2 legitimate corrections audit entries.
+- Browser-verified: home page shows engine badge + amber key-missing banner; review page shows extracted data + validation warnings; console replay shows honest model label + stats (196,730 in / 13,803 out tokens); sticky footer OK.
+
+Stage Summary:
+- All layers (health API, header badge, buttons, console) now tell the truth about which engine runs.
+- Extraction pipeline verified end-to-end with the user's real Sindhi page.
+- Remaining dependency for TRUE Gemini 3.5 Flash: user must paste GEMINI_API_KEY into backend/.env and restart backend (double-fork daemon currently running, pid visible via ss :8000).
