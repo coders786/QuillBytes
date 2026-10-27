@@ -1,0 +1,1203 @@
+     1→import os
+     2→import json
+     3→import re
+     4→import time
+     5→import random
+     6→import base64
+     7→import shutil
+     8→from typing import List, Dict, Any, Optional, Callable, Tuple
+     9→
+    10→import httpx
+    11→from pydantic import BaseModel, ValidationError
+    12→
+    13→from app.config import settings
+    14→from app.schemas.extraction import ExamPaperExtraction, ConfidenceBand, CorrectionAuditItem
+    15→from app.services import ocr_stream
+    16→from app.services import sandbox_exec
+    17→
+    18→
+    19→class GeminiAuthError(Exception):
+    20→    """Raised when GEMINI_API_KEY is missing or invalid."""
+    21→    pass
+    22→
+    23→
+    24→class GeminiExtractionError(Exception):
+    25→    """Raised when Gemini extraction encounters a fatal or unrecoverable error."""
+    26→    pass
+    27→
+    28→
+    29→class ExtractionResultPayload(BaseModel):
+    30→    model_id: str
+    31→    prompt_version: str
+    32→    thinking_level: str
+    33→    execution_time_seconds: float
+    34→    input_tokens: int
+    35→    output_tokens: int
+    36→    cost_usd_estimate: float
+    37→    verbatim_transcription: str
+    38→    extraction: ExamPaperExtraction
+    39→    raw_response_text: str
+    40→
+    41→
+    42→# --------------------------------------------------------------------------- #
+    43→# Shared helpers
+    44→# --------------------------------------------------------------------------- #
+    45→
+    46→def _emitter(job_id: Optional[str]) -> Callable[..., None]:
+    47→    """Returns an emit() closure; a no-op when no stream job is attached."""
+    48→    if not job_id:
+    49→        return lambda *a, **k: None
+    50→
+    51→    def emit(event_type: str, data: Optional[Dict[str, Any]] = None,
+    52→             title: Optional[str] = None) -> None:
+    53→        try:
+    54→            ocr_stream.emit(job_id, event_type, data, title)
+    55→        except Exception:
+    56→            pass  # transparency must never break extraction
+    57→
+    58→    return emit
+    59→
+    60→
+    61→def _clean_json_text(raw_text: str) -> str:
+    62→    """Strip markdown code fences / stray prose wrappers from a JSON payload."""
+    63→    clean = raw_text.strip()
+    64→    if clean.startswith("```json"):
+    65→        clean = clean[7:]
+    66→    elif clean.startswith("```"):
+    67→        clean = clean[3:]
+    68→    # Drop anything before the first '{' and after the last '}' (models sometimes
+    69→    # prepend a sentence like "Here is the extraction:").
+    70→    first = clean.find("{")
+    71→    last = clean.rfind("}")
+    72→    if first != -1 and last != -1 and last > first:
+    73→        clean = clean[first:last + 1]
+    74→    return clean.strip()
+    75→
+    76→
+    77→def _autoclose_truncated_json(s: str) -> str:
+    78→    """Deterministically closes strings/brackets of a JSON document that was
+    79→    cut off mid-output (typical 'EOF while parsing' truncation). Returns a
+    80→    syntactically valid JSON prefix of the original."""
+    81→    stack: List[str] = []
+    82→    in_str = False
+    83→    esc = False
+    84→    for ch in s:
+    85→        if in_str:
+    86→            if esc:
+    87→                esc = False
+    88→            elif ch == "\\":
+    89→                esc = True
+    90→            elif ch == '"':
+    91→                in_str = False
+    92→            continue
+    93→        if ch == '"':
+    94→            in_str = True
+    95→        elif ch in "{[":
+    96→            stack.append(ch)
+    97→        elif ch in "}]":
+    98→            if stack:
+    99→                stack.pop()
+   100→    out = s
+   101→    if in_str:
+   102→        out += '"'
+   103→    out = re.sub(r",\s*$", "", out)
+   104→    # A dangling key like  "confidence":  needs a value to stay parseable.
+   105→    if re.search(r'":\s*$', out):
+   106→        out += "null"
+   107→    for ch in reversed(stack):
+   108→        out += "}" if ch == "{" else "]"
+   109→    return out
+   110→
+   111→
+   112→def _parse_extraction(raw_text: str) -> ExamPaperExtraction:
+   113→    """Parse with progressively stronger repair: raw → cleaned → light JSON
+   114→    repair (trailing commas / smart quotes) → truncation auto-close.
+   115→    Raises ValidationError if all attempts fail so the caller can run a
+   116→    corrective model retry."""
+   117→    try:
+   118→        return ExamPaperExtraction.model_validate_json(raw_text)
+   119→    except ValidationError:
+   120→        pass
+   121→    cleaned = _clean_json_text(raw_text)
+   122→    try:
+   123→        return ExamPaperExtraction.model_validate_json(cleaned)
+   124→    except ValidationError:
+   125→        pass
+   126→    repaired = re.sub(r",\s*([}\]])", r"\1", cleaned)
+   127→    repaired = (
+   128→        repaired.replace("\u201c", '"').replace("\u201d", '"')
+   129→        .replace("\u2018", "'").replace("\u2019", "'")
+   130→    )
+   131→    try:
+   132→        return ExamPaperExtraction.model_validate_json(repaired)
+   133→    except ValidationError:
+   134→        pass
+   135→    return ExamPaperExtraction.model_validate_json(_autoclose_truncated_json(repaired))
+   136→
+   137→
+   138→def _build_verbatim(structured: ExamPaperExtraction) -> str:
+   139→    lines: List[str] = []
+   140→    if structured.header.institution_name_verbatim:
+   141→        lines.append(f"ادارو: {structured.header.institution_name_verbatim}")
+   142→    if structured.header.student_name:
+   143→        lines.append(f"شاگرد: {structured.header.student_name}")
+   144→    for sec in structured.sections:
+   145→        lines.append(f"[{sec.section_title}]")
+   146→        for item in sec.items:
+   147→            if item.question_text_verbatim:
+   148→                lines.append(f"{item.question_number or 'سوال'}: {item.question_text_verbatim}")
+   149→            if item.student_answer_verbatim:
+   150→                lines.append(f"جواب: {item.student_answer_verbatim}")
+   151→    return "\n".join(lines)
+   152→
+   153→
+   154→def _mime_for_image(image_path: str) -> str:
+   155→    ext = os.path.splitext(image_path)[1].lower()
+   156→    return {".png": "image/png", ".webp": "image/webp"}.get(ext, "image/jpeg")
+   157→
+   158→
+   159→def _post_with_retry(url: str, payload: Dict[str, Any], attempts: int = 3, timeout: float = 600.0) -> Dict[str, Any]:
+   160→    """POST JSON with retry on transient failures (timeouts, 5xx, disconnects).
+   161→
+   162→    The local VLM service occasionally hits cold-start/model-load timeouts on
+   163→    its first request; a single attempt made the whole batch fail spuriously.
+   164→    """
+   165→    last_exc: Optional[Exception] = None
+   166→    for attempt in range(attempts):
+   167→        try:
+   168→            resp = httpx.post(url, json=payload, timeout=timeout)
+   169→            if resp.status_code >= 500 and attempt < attempts - 1:
+   170→                last_exc = GeminiExtractionError(
+   171→                    f"OCR service {resp.status_code}: {resp.text[:200]}"
+   172→                )
+   173→                time.sleep((2 ** attempt) + random.uniform(0.5, 1.5))
+   174→                continue
+   175→            resp.raise_for_status()
+   176→            return resp.json()
+   177→        except (httpx.TimeoutException, httpx.TransportError) as e:
+   178→            last_exc = e
+   179→            if attempt < attempts - 1:
+   180→                time.sleep((2 ** attempt) + random.uniform(0.5, 1.5))
+   181→                continue
+   182→            raise
+   183→    raise GeminiExtractionError(f"OCR service failed after {attempts} attempts: {last_exc}")
+   184→
+   185→
+   186→def _memory_section(institutional_context: Optional[List[str]]) -> str:
+   187→    if not institutional_context:
+   188→        return ""
+   189→    return (
+   190→        "\n\n### APPROVED INSTITUTIONAL CONTEXT & ALIASES (Use as evidence aid):\n"
+   191→        + "\n".join(f"- {ctx}" for ctx in institutional_context)
+   192→    )
+   193→
+   194→
+   195→# --------------------------------------------------------------------------- #
+   196→# Model-output section parsing (transparency protocol)
+   197→# --------------------------------------------------------------------------- #
+   198→
+   199→_SECTION_RE = re.compile(r"^#{2,4}\s*(.+?)\s*$", re.MULTILINE)
+   200→_FLAGGED_LINE_RE = re.compile(r"(?:line|سطر)\s*0*(\d{1,2})", re.IGNORECASE)
+   201→_UNCLEAR_MARKS = ("[غير واضح]", "[غير واضع]", "[لفظ؟]", "[مطموس]")
+   202→
+   203→
+   204→def _split_master_sections(text: str) -> Dict[str, str]:
+   205→    """
+   206→    Splits a model answer following the master-prompt transparency shape:
+   207→      ### VISUAL ANALYSIS / ### LINE-BY-LINE DUCTUS REASONING /
+   208→      ### FINAL TRANSCRIPTION / ### UNCERTAINTY AUDIT MATRIX
+   209→    Missing sections fall back to treating the whole text as transcription.
+   210→    """
+   211→    headers: List[Tuple[int, str]] = []
+   212→    for m in _SECTION_RE.finditer(text):
+   213→        title = m.group(1).strip().upper()
+   214→        headers.append((m.start(), title))
+   215→
+   216→    def find(*keywords: str) -> Optional[int]:
+   217→        for pos, title in headers:
+   218→            if all(k in title for k in keywords):
+   219→                return pos
+   220→        return None
+   221→
+   222→    starts = {
+   223→        "visual": find("VISUAL", "ANALYSIS"),
+   224→        "ductus": find("DUCTUS") or find("LINE-BY-LINE"),
+   225→        "final": find("FINAL", "TRANSCRIPTION"),
+   226→        "audit": find("UNCERTAINTY") or find("AUDIT"),
+   227→    }
+   228→
+   229→    def section_from(start: Optional[int], end_candidates: List[Optional[int]]) -> str:
+   230→        if start is None:
+   231→            return ""
+   232→        ends = [e for e in end_candidates if e is not None and e > start]
+   233→        return text[start: min(ends) if ends else len(text)].strip()
+   234→
+   235→    visual = section_from(starts["visual"], [starts["ductus"], starts["final"], starts["audit"]])
+   236→    ductus = section_from(starts["ductus"], [starts["final"], starts["audit"]])
+   237→    final = section_from(starts["final"], [starts["audit"]])
+   238→    audit = section_from(starts["audit"], [])
+   239→
+   240→    # strip the header line itself
+   241→    def drop_header(block: str) -> str:
+   242→        return "\n".join(block.splitlines()[1:]).strip() if block else ""
+   243→
+   244→    if final:
+   245→        return {
+   246→            "visual": drop_header(visual),
+   247→            "ductus": drop_header(ductus),
+   248→            "final": drop_header(final),
+   249→            "audit": drop_header(audit),
+   250→            "followed": "true",
+   251→        }
+   252→    return {"visual": "", "ductus": "", "final": text.strip(), "audit": "", "followed": "false"}
+   253→
+   254→
+   255→def _flagged_line_numbers(*blocks: str) -> List[int]:
+   256→    """Extract 1-based line numbers mentioned near unclear-marker rows."""
+   257→    flagged: List[int] = []
+   258→    for block in blocks:
+   259→        for raw_line in (block or "").splitlines():
+   260→            if any(mark in raw_line for mark in _UNCLEAR_MARKS):
+   261→                m = _FLAGGED_LINE_RE.search(raw_line)
+   262→                if m:
+   263→                    n = int(m.group(1))
+   264→                    if 0 < n <= 60 and n not in flagged:
+   265→                        flagged.append(n)
+   266→    return flagged
+   267→
+   268→
+   269→def _strip_field_label(s: str) -> str:
+   270→    """Remove 'original:'/'corrected:'/'reason:'/'confidence:' labels the model
+   271→    tends to copy from the output template."""
+   272→    return re.sub(r"^(original|corrected|reason|confidence)\s*:\s*", "", s.strip(),
+   273→                  flags=re.IGNORECASE).strip()
+   274→
+   275→
+   276→def _parse_audit_bullets(audit_text: str) -> List[Dict[str, Any]]:
+   277→    """
+   278→    Parses `===AUDIT===` bullets of the shape:
+   279→        - original → corrected | reason | confidence
+   280→    Tolerates label-prefixed fields and the literal template-echo bullet.
+   281→    """
+   282→    items: List[Dict[str, Any]] = []
+   283→    for raw in (audit_text or "").splitlines():
+   284→        line = raw.strip().lstrip("-•* ").strip()
+   285→        if not line or "→" not in line:
+   286→            continue
+   287→        head, _, rest = line.partition("→")
+   288→        head = _strip_field_label(head)
+   289→        parts = [_strip_field_label(p) for p in rest.split("|")]
+   290→        corrected = parts[0] if parts else ""
+   291→        if corrected.lower() in {"null", "none", "-", "—", "dropped", ""}:
+   292→            corrected_val = None
+   293→        else:
+   294→            corrected_val = corrected
+   295→        reason = parts[1] if len(parts) > 1 else None
+   296→        conf = (parts[2].lower() if len(parts) > 2 else "medium").strip()
+   297→        if conf not in {"high", "medium", "low"}:
+   298→            conf = "medium"
+   299→
+   300→        # Skip the template echo bullet ("- original → corrected | reason | confidence")
+   301→        if head.lower() in {"original", "original text", ""} and (corrected or "").lower() in {"corrected", "corrected text", ""}:
+   302→            continue
+   303→        # Skip verified-unchanged (no-op) entries — only real deviations count.
+   304→        if corrected_val is not None and head and corrected_val.strip() == head.strip():
+   305→            continue
+   306→        if reason and reason.lower().startswith("no normalization required"):
+   307→            continue
+   308→        if not head and not corrected_val:
+   309→            continue
+   310→
+   311→        items.append({
+   312→            "original": head or None,
+   313→            "corrected": corrected_val,
+   314→            "reason": reason,
+   315→            "confidence": conf,
+   316→        })
+   317→    return items
+   318→
+   319→
+   320→def _split_audit_and_json(raw: str) -> Tuple[str, str]:
+   321→    if "===JSON===" in raw:
+   322→        audit_part, _, json_part = raw.partition("===JSON===")
+   323→        return audit_part.replace("===AUDIT===", "").strip(), json_part.strip()
+   324→    return "", raw.strip()
+   325→
+   326→
+   327→# --------------------------------------------------------------------------- #
+   328→# Agentic sandbox protocol helpers (the AI writes the Python, never us)
+   329→# --------------------------------------------------------------------------- #
+   330→
+   331→_PY_FENCE_RE = re.compile(r"```(?:python|py)?\s*\n(.*?)```", re.DOTALL | re.IGNORECASE)
+   332→_VIEW_RE = re.compile(
+   333→    r"^\s*(?:VIEW|view)\s*[:\uFF1A]\s*(\S+\.(?:png|jpg|jpeg|webp|bmp))\s*$",
+   334→    re.MULTILINE,
+   335→)
+   336→
+   337→
+   338→def _extract_python_blocks(text: str) -> List[str]:
+   339→    """Fenced ```python blocks authored BY THE MODEL in its reply."""
+   340→    return [b.strip() for b in _PY_FENCE_RE.findall(text or "") if b.strip()]
+   341→
+   342→
+   343→def _extract_view_requests(text: str) -> List[str]:
+   344→    """`VIEW: file.png` requests authored BY THE MODEL (deduped, in order)."""
+   345→    seen: set = set()
+   346→    out: List[str] = []
+   347→    for m in _VIEW_RE.finditer(text or ""):
+   348→        name = m.group(1)
+   349→        if name not in seen:
+   350→            seen.add(name)
+   351→            out.append(name)
+   352→    return out
+   353→
+   354→
+   355→def _job_ai_dir(job_id: str) -> str:
+   356→    path = os.path.join(settings.STORAGE_DIR, "jobs", job_id, "ai")
+   357→    os.makedirs(path, exist_ok=True)
+   358→    return path
+   359→
+   360→
+   361→def _save_stream_artifact(job_id: Optional[str], stem: str, data: bytes,
+   362→                          ext: str = ".png") -> Optional[str]:
+   363→    """Persists an image produced by the AI itself (e.g. a Gemini code_execution
+   364→    crop) so the transparency console can display it. Returns its public URL."""
+   365→    if not job_id or not data:
+   366→        return None
+   367→    try:
+   368→        d = _job_ai_dir(job_id)
+   369→        name = f"{stem}_{uuid_hex()[:6]}{ext}"
+   370→        with open(os.path.join(d, name), "wb") as f:
+   371→            f.write(data)
+   372→        return f"/storage/uploads/jobs/{job_id}/ai/{name}"
+   373→    except Exception:
+   374→        return None
+   375→
+   376→
+   377→class GeminiDocumentProvider:
+   378→    def __init__(self, api_key: Optional[str] = None):
+   379→        self.api_key = api_key or settings.GEMINI_API_KEY
+   380→        self.model_id = settings.GEMINI_MODEL
+   381→        self.thinking_level = settings.GEMINI_THINKING_LEVEL
+   382→        self.enable_code_execution = settings.GEMINI_ENABLE_CODE_EXECUTION
+   383→
+   384→    # ------------------------------------------------------------------ public
+   385→    def extract_document(
+   386→        self,
+   387→        image_path: str,
+   388→        system_instruction: str,
+   389→        institutional_context: Optional[List[str]] = None,
+   390→        max_retries: int = 3,
+   391→        job_id: Optional[str] = None,
+   392→    ) -> ExtractionResultPayload:
+   393→        """
+   394→        Executes vision-grounded document extraction.
+   395→
+   396→        Engine selection:
+   397→          1. Gemini (google-genai SDK) when GEMINI_API_KEY is configured.
+   398→             Streams thought summaries + Python code_execution steps to the
+   399→             transparency stream.
+   400→          2. Local VLM OCR fallback microservice when Gemini is unconfigured or
+   401→             fails. Runs a transparent Python/OpenCV crop pipeline (page
+   402→             inspection, line segmentation, flagged-line zooms) around a
+   403→             two-pass VLM extraction with a mandatory corrections audit.
+   404→          Both engines return the identical ExtractionResultPayload contract,
+   405→          so validation, review UI and the PDF engine are agnostic.
+   406→        """
+   407→        if not os.path.exists(image_path):
+   408→            raise FileNotFoundError(f"Image not found at path: {image_path}")
+   409→
+   410→        with open(image_path, "rb") as f:
+   411→            image_bytes = f.read()
+   412→        mime_type = _mime_for_image(image_path)
+   413→
+   414→        if self.api_key:
+   415→            try:
+   416→                return self._extract_with_gemini(
+   417→                    image_bytes, mime_type, system_instruction, institutional_context,
+   418→                    max_retries, job_id
+   419→                )
+   420→            except (GeminiAuthError, GeminiExtractionError) as gemini_err:
+   421→                if not settings.OCR_FALLBACK_ENABLED:
+   422→                    raise
+   423→                print(
+   424→                    f"[SonarDocs] Gemini extraction failed ({gemini_err}); "
+   425→                    "falling back to local VLM OCR service."
+   426→                )
+   427→                emit = _emitter(job_id)
+   428→                emit("stage", {"phase": "engine", "label": "Gemini failed → local VLM fallback",
+   429→                               "status": "done", "note": str(gemini_err)[:300]})
+   430→        else:
+   431→            if not settings.OCR_FALLBACK_ENABLED:
+   432→                raise GeminiAuthError(
+   433→                    "GEMINI_API_KEY is not configured. Please provide a valid Gemini API key "
+   434→                    "in your environment variables or backend .env file to enable extraction."
+   435→                )
+   436→            print("[SonarDocs] GEMINI_API_KEY not configured; using local VLM OCR fallback service.")
+   437→
+   438→        return self._extract_via_local_vlm(
+   439→            image_path, image_bytes, mime_type, system_instruction, institutional_context, job_id
+   440→        )
+   441→
+   442→    # ------------------------------------------------------------------ gemini
+   443→    def _extract_with_gemini(
+   444→        self,
+   445→        image_bytes: bytes,
+   446→        mime_type: str,
+   447→        system_instruction: str,
+   448→        institutional_context: Optional[List[str]],
+   449→        max_retries: int,
+   450→        job_id: Optional[str] = None,
+   451→    ) -> ExtractionResultPayload:
+   452→        from google import genai
+   453→        from google.genai import types
+   454→
+   455→        emit = _emitter(job_id)
+   456→        client = genai.Client(api_key=self.api_key)
+   457→        memory_section = _memory_section(institutional_context)
+   458→
+   459→        full_prompt = (
+   460→            "Analyze this handwritten Sindhi exam paper photograph with high fidelity. "
+   461→            "Follow the Operational Framework and the SONARDOCS RUNTIME ADDENDUM in your "
+   462→            "instructions exactly: think in visible steps and use YOUR OWN Python code "
+   463→            "execution environment to inspect the image — the uploaded photograph is "
+   464→            "available in your sandbox as a file (locate it with os.listdir/glob, then "
+   465→            "open it with PIL or cv2). Write and run your own Python to crop and zoom "
+   466→            "(2x-4x) any uncertain region — single words, dot clusters, ligature "
+   467→            "junctions — and re-read the zoomed crops BEFORE committing to a reading. "
+   468→            "Never finalize a disputed letter (dot count/position, kaash joining, heh "
+   469→            "variants, bari ye vs choti ye) from the full-page view alone. "
+   470→            "Transcribe visible Sindhi strokes faithfully. Preserve page sections, questions, "
+   471→            "student answers, tabular marks, rubrics, and examiner marginal notes. "
+   472→            "Do not fabricate text or force math consistency if the paper is unclear."
+   473→            f"{memory_section}"
+   474→        )
+   475→
+   476→        last_exception: Optional[Exception] = None
+   477→        for attempt in range(max_retries):
+   478→            start_time = time.time()
+   479→            try:
+   480→                config = types.GenerateContentConfig(
+   481→                    system_instruction=system_instruction,
+   482→                    response_mime_type="application/json",
+   483→                    response_schema=ExamPaperExtraction,
+   484→                    temperature=0.1,  # Faithful non-hallucinatory extraction
+   485→                )
+   486→
+   487→                # Medium thinking + code execution tool (Gemini 3.x). The old
+   488→                # hardcoded thinking_budget=2048 was rejected by Gemini 3.x
+   489→                # with HTTP 400 — thinking_level is the supported knob.
+   490→                # include_thoughts=True streams the model's reasoning summary
+   491→                # as parts with thought=True so the console shows its thinking.
+   492→                if self.thinking_level:
+   493→                    try:
+   494→                        if self.model_id.lower().startswith("gemini-3"):
+   495→                            config.thinking_config = types.ThinkingConfig(
+   496→                                thinking_level=self.thinking_level,
+   497→                                include_thoughts=True,
+   498→                            )
+   499→                        else:
+   500→                            config.thinking_config = types.ThinkingConfig(
+   501→                                thinking_budget=2048,
+   502→                                include_thoughts=True,
+   503→                            )
+   504→                    except Exception:
+   505→                        pass  # Graceful fallback if SDK changes thinking parameter syntax
+   506→
+   507→                if self.enable_code_execution:
+   508→                    config.tools = [types.Tool(code_execution=types.ToolCodeExecution())]
+   509→
+   510→                emit("stage", {"phase": "gemini_call", "label": f"Gemini {self.model_id} (thinking={self.thinking_level}, code_execution={self.enable_code_execution})", "status": "start"})
+   511→
+   512→                def _handle_part(part) -> None:
+   513→                    """Routes one streamed model part to the transparency
+   514→                    stream: thoughts, AI-written Python, its execution
+   515→                    results, and image crops the model's own code produced."""
+   516→                    nonlocal raw_text
+   517→                    text = getattr(part, "text", None)
+   518→                    if getattr(part, "thought", False):
+   519→                        if text and text.strip():
+   520→                            emit("thought", {"text": text.strip()})
+   521→                        return
+   522→                    if getattr(part, "executable_code", None) is not None:
+   523→                        ec = part.executable_code
+   524→                        emit("code", {
+   525→                            "language": str(getattr(ec, "language", "python") or "python").lower(),
+   526→                            "code": getattr(ec, "code", "") or "",
+   527→                            "label": "AI-written Python — Gemini code_execution",
+   528→                        })
+   529→                        return
+   530→                    if getattr(part, "code_execution_result", None) is not None:
+   531→                        cr = part.code_execution_result
+   532→                        outcome = str(getattr(cr, "outcome", "") or "")
+   533→                        emit("code_result", {
+   534→                            "output": (getattr(cr, "output", "") or "")[:4000],
+   535→                            "label": f"Gemini sandbox result ({outcome or 'executed'})",
+   536→                        })
+   537→                        return
+   538→                    blob = getattr(part, "inline_data", None)
+   539→                    if blob is not None and getattr(blob, "data", None):
+   540→                        data = blob.data
+   541→                        if isinstance(data, str):
+   542→                            try:
+   543→                                data = base64.b64decode(data)
+   544→                            except Exception:
+   545→                                data = None
+   546→                        if data:
+   547→                            mime = str(getattr(blob, "mime_type", "") or "image/png")
+   548→                            ext = ".png" if "png" in mime else (".jpg" if "jpeg" in mime or "jpg" in mime else ".png")
+   549→                            url = _save_stream_artifact(job_id, "gemini_crop", data, ext)
+   550→                            if url:
+   551→                                emit("crop", {
+   552→                                    "label": "AI crop (model's own Python output)",
+   553→                                    "url": url,
+   554→                                    "note": "Image produced by the model's own code in its sandbox",
+   555→                                })
+   556→                        return
+   557→                    if text:
+   558→                        raw_text += text
+   559→
+   560→                raw_text = ""
+   561→                in_tokens = out_tokens = 0
+   562→                try:
+   563→                    # Streaming: emit thought summaries and executed Python
+   564→                    # (code_execution tool) parts live to the transparency stream.
+   565→                    usage = None
+   566→                    stream = client.models.generate_content_stream(
+   567→                        model=self.model_id,
+   568→                        contents=[
+   569→                            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+   570→                            full_prompt,
+   571→                        ],
+   572→                        config=config,
+   573→                    )
+   574→                    for chunk in stream:
+   575→                        chunk_usage = getattr(chunk, "usage_metadata", None)
+   576→                        if chunk_usage:
+   577→                            usage = chunk_usage
+   578→                        for cand in (getattr(chunk, "candidates", None) or []):
+   579→                            for part in (getattr(getattr(cand, "content", None), "parts", None) or []):
+   580→                                _handle_part(part)
+   581→                    if usage:
+   582→                        in_tokens = getattr(usage, "prompt_token_count", 0) or 0
+   583→                        out_tokens = getattr(usage, "candidates_token_count", 0) or 0
+   584→                except Exception as stream_err:
+   585→                    # Streaming with tools+schema is not supported by every
+   586→                    # model/SDK combination: degrade to a non-streaming call
+   587→                    # (keeping tools off only if they caused the failure).
+   588→                    emit("stage", {"phase": "gemini_stream", "label": "Streaming unavailable, retrying non-streaming", "status": "done", "note": str(stream_err)[:200]})
+   589→                    config.tools = None if "tool" in str(stream_err).lower() else config.tools
+   590→                    response = client.models.generate_content(
+   591→                        model=self.model_id,
+   592→                        contents=[
+   593→                            types.Part.from_bytes(data=image_bytes, mime_type=mime_type),
+   594→                            full_prompt,
+   595→                        ],
+   596→                        config=config,
+   597→                    )
+   598→                    raw_text = ""
+   599→                    for cand in (getattr(response, "candidates", None) or []):
+   600→                        for part in (getattr(getattr(cand, "content", None), "parts", None) or []):
+   601→                            _handle_part(part)
+   602→                    if not raw_text:
+   603→                        try:
+   604→                            raw_text = response.text or ""
+   605→                        except Exception:
+   606→                            raw_text = ""
+   607→                    usage = getattr(response, "usage_metadata", None)
+   608→                    in_tokens = getattr(usage, "prompt_token_count", 0) if usage else 0
+   609→                    out_tokens = getattr(usage, "candidates_token_count", 0) if usage else 0
+   610→
+   611→                elapsed = round(time.time() - start_time, 2)
+   612→                if not raw_text.strip():
+   613→                    raise GeminiExtractionError("Gemini returned an empty response")
+   614→
+   615→                structured = _parse_extraction(raw_text)
+   616→                emit("stage", {"phase": "gemini_call", "label": f"Gemini {self.model_id}", "status": "done", "note": f"{elapsed}s, {in_tokens}→{out_tokens} tokens"})
+   617→
+   618→                # Estimated cost for Gemini Flash-class: $0.15/1M input, $0.60/1M output
+   619→                cost = (in_tokens * 0.00000015) + (out_tokens * 0.00000060)
+   620→
+   621→                # Surface the model's own corrections audit in the stream.
+   622→                for c in structured.corrections:
+   623→                    emit("correction", c.model_dump())
+   624→
+   625→                emit("usage", {
+   626→                    "model_id": self.model_id,
+   627→                    "prompt_version": "sindhi_ocr_master_full",
+   628→                    "execution_time_seconds": elapsed,
+   629→                    "input_tokens": in_tokens,
+   630→                    "output_tokens": out_tokens,
+   631→                    "cost_usd_estimate": round(cost, 6),
+   632→                })
+   633→
+   634→                return ExtractionResultPayload(
+   635→                    model_id=self.model_id,
+   636→                    prompt_version="sindhi_ocr_master_full",
+   637→                    thinking_level=self.thinking_level or "default",
+   638→                    execution_time_seconds=elapsed,
+   639→                    input_tokens=in_tokens,
+   640→                    output_tokens=out_tokens,
+   641→                    cost_usd_estimate=round(cost, 6),
+   642→                    verbatim_transcription=_build_verbatim(structured),
+   643→                    extraction=structured,
+   644→                    raw_response_text=raw_text,
+   645→                )
+   646→
+   647→            except (GeminiAuthError, GeminiExtractionError):
+   648→                raise
+   649→            except Exception as e:
+   650→                last_exception = e
+   651→                err_str = str(e).lower()
+   652→                is_transient = (
+   653→                    "429" in err_str or "503" in err_str or "resource_exhausted" in err_str
+   654→                )
+   655→                if is_transient and attempt < max_retries - 1:
+   656→                    sleep_time = (2 ** attempt) + random.uniform(0.1, 0.5)
+   657→                    time.sleep(sleep_time)
+   658→                    continue
+   659→                break
+   660→
+   661→        raise GeminiExtractionError(
+   662→            f"Extraction failed after {max_retries} attempts: {last_exception}"
+   663→        )
+   664→
+   665→    # ---------------------------------------------------------------- fallback
+   666→    @staticmethod
+   667→    def _split_tall_page(image_bytes: bytes, mime_type: str) -> List[Dict[str, str]]:
+   668→        """
+   669→        Tall page photographs carry too few pixels per stroke for a single VLM
+   670→        pass (models downscale large images). Split very tall pages into two
+   671→        overlapping halves so each stroke gets roughly twice the resolution.
+   672→        Returns a list of {base64, mime} payloads for the OCR service.
+   673→        """
+   674→        try:
+   675→            import cv2
+   676→            import numpy as np
+   677→
+   678→            buf = np.frombuffer(image_bytes, dtype=np.uint8)
+   679→            img = cv2.imdecode(buf, cv2.IMREAD_COLOR)
+   680→            if img is None:
+   681→                return [{"base64": base64.b64encode(image_bytes).decode("ascii"), "mime": mime_type}]
+   682→            h, w = img.shape[:2]
+   683→            if h <= 1.6 * w:
+   684→                return [{"base64": base64.b64encode(image_bytes).decode("ascii"), "mime": mime_type}]
+   685→
+   686→            overlap = int(h * 0.08)
+   687→            top = img[0 : h // 2 + overlap, :]
+   688→            bottom = img[h // 2 - overlap :, :]
+   689→            ok1, enc1 = cv2.imencode(".jpg", top, [cv2.IMWRITE_JPEG_QUALITY, 92])
+   690→            ok2, enc2 = cv2.imencode(".jpg", bottom, [cv2.IMWRITE_JPEG_QUALITY, 92])
+   691→            if not (ok1 and ok2):
+   692→                return [{"base64": base64.b64encode(image_bytes).decode("ascii"), "mime": mime_type}]
+   693→            return [
+   694→                {"base64": base64.b64encode(enc1.tobytes()).decode("ascii"), "mime": "image/jpeg"},
+   695→                {"base64": base64.b64encode(enc2.tobytes()).decode("ascii"), "mime": "image/jpeg"},
+   696→            ]
+   697→        except Exception:
+   698→            return [{"base64": base64.b64encode(image_bytes).decode("ascii"), "mime": mime_type}]
+   699→
+   700→    def _ocr_call(
+   701→        self,
+   702→        image_bytes: bytes,
+   703→        mime_type: str,
+   704→        system_prompt: str,
+   705→        user_prompt: str,
+   706→        extra_images: Optional[List[Dict[str, str]]] = None,
+   707→    ) -> Dict[str, Any]:
+   708→        images = self._split_tall_page(image_bytes, mime_type)
+   709→        # Images the AI itself produced and asked to see again (VIEW requests).
+   710→        for img in (extra_images or []):
+   711→            images.append({"base64": img["base64"], "mime": img.get("mime", "image/png")})
+   712→        payload = {
+   713→            "images": images,
+   714→            "systemPrompt": system_prompt,
+   715→            "userPrompt": user_prompt,
+   716→            "thinking": True,
+   717→        }
+   718→        data = _post_with_retry(settings.OCR_SERVICE_URL, payload)
+   719→        if data.get("error"):
+   720→            raise GeminiExtractionError(f"Local VLM OCR fallback error: {data.get('error')}")
+   721→        return data
+   722→
+   723→    def _complete_call(self, system_prompt: str, user_prompt: str) -> Dict[str, Any]:
+   724→        payload = {
+   725→            "systemPrompt": system_prompt,
+   726→            "userPrompt": user_prompt,
+   727→            "thinking": True,
+   728→        }
+   729→        data = _post_with_retry(
+   730→            settings.OCR_SERVICE_URL.rsplit("/ocr", 1)[0] + "/complete", payload
+   731→        )
+   732→        if data.get("error"):
+   733→            raise GeminiExtractionError(f"Local VLM structuring error: {data.get('error')}")
+   734→        return data
+   735→
+   736→    # ------------------------------------------------------------------ #
+   737→    # Local VLM fallback: AGENTIC code execution (the AI writes all Python)
+   738→    # ------------------------------------------------------------------ #
+   739→    def _extract_via_local_vlm(
+   740→        self,
+   741→        image_path: str,
+   742→        image_bytes: bytes,
+   743→        mime_type: str,
+   744→        system_instruction: str,
+   745→        institutional_context: Optional[List[str]],
+   746→        job_id: Optional[str] = None,
+   747→    ) -> ExtractionResultPayload:
+   748→        """
+   749→        Agentic fallback extraction through the local VLM microservice
+   750→        (mini-services/ocr-service) plus the model's OWN sandboxed Python.
+   751→
+   752→        There is NO pre-made image-analysis script in this pipeline. The model
+   753→        itself decides how to inspect the page: it writes Python (cv2 / PIL /
+   754→        numpy) in fenced ```python blocks, the SonarDocs sandbox executes
+   755→        exactly that code and returns stdout/stderr + the files its code
+   756→        created, and the model can `VIEW: file.png` its own crops to receive
+   757→        them as images in the next round. Every thought, every AI-written
+   758→        line of Python and every execution result is streamed live to the
+   759→        transparency console.
+   760→
+   761→        Stage 1  ai:explore     — model-authored Python rounds (measure,
+   762→                                  crop, zoom, enhance) until it has enough
+   763→                                  visual evidence
+   764→        Stage 2  ai:transcribe  — model delivers the full R2 transparency
+   765→                                  structure (VISUAL ANALYSIS / DUCTUS /
+   766→                                  FINAL TRANSCRIPTION / AUDIT MATRIX)
+   767→        Stage 3  ai:structure   — JSON structuring + mandatory ===AUDIT===
+   768→        """
+   769→        emit = _emitter(job_id)
+   770→        stream_id = job_id or uuid_hex()
+   771→        memory_section = _memory_section(institutional_context)
+   772→        start_time = time.time()
+   773→
+   774→        # ------------- The AI's own workspace (its sandbox env) ---------- #
+   775→        # Environment provisioning only — no analysis logic lives here.
+   776→        workdir = _job_ai_dir(stream_id)
+   777→        url_base = f"/storage/uploads/jobs/{stream_id}/ai"
+   778→        page_file = os.path.join(workdir, "page.jpg")
+   779→        if not os.path.exists(page_file):
+   780→            with open(page_file, "wb") as f:
+   781→                f.write(image_bytes)
+   782→
+   783→        emit("stage", {
+   784→            "phase": "sandbox",
+   785→            "label": "AI sandbox ready (Python 3.12 + cv2/PIL/numpy — no pre-made scripts)",
+   786→            "status": "done",
+   787→            "note": "The model writes and runs its own inspection code; page.jpg is its working file.",
+   788→        })
+   789→
+   790→        # ---------------- Stage 1+2: agentic rounds ---------------------- #
+   791→        round_no = 0
+   792→        transcript = ""
+   793→        attachments: List[Dict[str, str]] = []   # AI-requested crops for the next vision call
+   794→        final_analysis = ""
+   795→        MAX_ROUNDS = 5
+   796→        usage_totals = {"prompt_tokens": 0, "completion_tokens": 0}
+   797→        first_model_name: Optional[str] = None
+   798→
+   799→        while round_no < MAX_ROUNDS:
+   800→            round_no += 1
+   801→            emit("stage", {
+   802→                "phase": "ai:explore",
+   803→                "label": f"Round {round_no}: model-authored Python / analysis",
+   804→                "status": "start",
+   805→            })
+   806→
+   807→            user_prompt = (
+   808→                "FORENSIC OCR WORKSPACE — AGENTIC PYTHON SANDBOX (ROUND %d)\n\n"
+   809→                "You are the AI operator. You have your OWN Python 3.12 environment "
+   810→                "(numpy, opencv-python `import cv2`, pillow `PIL`, scipy are installed). "
+   811→                "There is NO pre-made analysis script — you write every line yourself.\n\n"
+   812→                "Working directory contains:\n"
+   813→                "- page.jpg — the photographed handwritten Sindhi exam page\n"
+   814→                "%s\n\n"
+   815→                "HOW TO RUN CODE: reply with one or more fenced ```python blocks. Each block "
+   816→                "is executed in your working directory and you receive its stdout/stderr and "
+   817→                "the list of files your code created. print() everything you want to see.\n"
+   818→                "HOW TO LOOK AT IMAGES: after saving an image (e.g. a 3x zoomed crop of a "
+   819→                "suspect word), print a line `VIEW: filename.png` (one per image, max 6 per "
+   820→                "round). Those files are attached to your next input as images.\n\n"
+   821→                "%s\n"
+   822→                "Follow the Operational Framework and the SONARDOCS RUNTIME ADDENDUM in your "
+   823→                "instructions exactly.%s\n\n"
+   824→                "=== ROUNDS SO FAR (your previous replies, code and its outputs) ===\n"
+   825→                "%s\n"
+   826→                "=== END HISTORY ===\n\n"
+   827→                "NOW: either (a) write the next ```python block(s) and/or VIEW lines to gather "
+   828→                "more evidence, or (b) — when your analysis is complete — output the FULL "
+   829→                "transparency structure (### VISUAL ANALYSIS, ### LINE-BY-LINE DUCTUS "
+   830→                "REASONING, ### FINAL TRANSCRIPTION, ### UNCERTAINTY AUDIT MATRIX) and stop "
+   831→                "writing code." % (
+   832→                    round_no,
+   833→                    ("- plus crop_XX.png … — images YOU produced in earlier rounds"
+   834→                     if round_no > 1 else ""),
+   835→                    (
+   836→                        "MANDATORY ROUND 1 PROTOCOL: this round MUST be a CODE round. Do NOT "
+   837→                        "transcribe yet. Your reply MUST contain at least one ```python block "
+   838→                        "that (1) prints the page dimensions and a sharpness/ink measure, and "
+   839→                        "(2) crops the page into horizontal TEXT-LINE strips at 2-3x zoom "
+   840→                        "(saved as line_01.png, line_02.png, …), then prints `VIEW: line_01.png` "
+   841→                        "lines for the strips. Transcription without your own crops is a "
+   842→                        "protocol violation."
+   843→                        if round_no == 1
+   844→                        else "You may now continue coding or deliver your analysis."
+   845→                    ),
+   846→                    memory_section,
+   847→                    transcript or "(none — this is round 1)",
+   848→                )
+   849→            )
+   850→
+   851→            try:
+   852→                reply_data = self._ocr_call(
+   853→                    image_bytes, mime_type, system_instruction, user_prompt,
+   854→                    extra_images=attachments,
+   855→                )
+   856→            except GeminiExtractionError:
+   857→                raise
+   858→            except Exception as e:
+   859→                raise GeminiExtractionError(
+   860→                    f"Local VLM OCR fallback failed ({settings.OCR_SERVICE_URL}): {e}"
+   861→                )
+   862→
+   863→            first_model_name = first_model_name or reply_data.get("model")
+   864→            r_usage = reply_data.get("usage") or {}
+   865→            usage_totals["prompt_tokens"] += int(r_usage.get("prompt_tokens") or 0)
+   866→            usage_totals["completion_tokens"] += int(r_usage.get("completion_tokens") or 0)
+   867→
+   868→            reply = (reply_data.get("text") or "").strip()
+   869→            if not reply:
+   870→                raise GeminiExtractionError(
+   871→                    f"Local VLM OCR fallback returned empty text in round {round_no}"
+   872→                )
+   873→
+   874→            raw_reasoning = (reply_data.get("reasoning") or "").strip()
+   875→            if raw_reasoning:
+   876→                emit("thought", {"text": f"[round {round_no}] internal thinking (raw):"})
+   877→                for ln in raw_reasoning.splitlines():
+   878→                    if ln.strip():
+   879→                        emit("thought", {"text": ln.strip()})
+   880→                        if job_id:
+   881→                            time.sleep(0.02)
+   882→
+   883→            # Delivered the final structure? Then the exploration is done.
+   884→            if "### FINAL TRANSCRIPTION" in reply and round_no > 1:
+   885→                final_analysis = reply
+   886→                emit("stage", {
+   887→                    "phase": "ai:explore",
+   888→                    "label": f"Round {round_no}: model delivered its analysis",
+   889→                    "status": "done",
+   890→                })
+   891→                break
+   892→
+   893→            blocks = _extract_python_blocks(reply)
+   894→            view_names = _extract_view_requests(reply)
+   895→
+   896→            if not blocks and not view_names:
+   897→                if round_no == 1:
+   898→                    # Round 1 is a mandatory code round — reject a text-only
+   899→                    # reply and demand the model's own Python now.
+   900→                    transcript = (
+   901→                        f"=== ROUND 1 — YOUR REPLY (rejected) ===\n{reply[:800]}\n"
+   902→                        "RUNTIME RESPONSE: REJECTED. You did not write any Python. "
+   903→                        "ROUND 1 IS A MANDATORY CODE ROUND: reply with a ```python block "
+   904→                        "that measures the page and crops it into text-line strips "
+   905→                        "(line_01.png, …), then prints VIEW: lines."
+   906→                    )
+   907→                    emit("stage", {
+   908→                        "phase": "ai:explore",
+   909→                        "label": "Round 1 rejected: no model-authored Python — demanding crops",
+   910→                        "status": "done",
+   911→                        "note": "The model must write and run its own code before transcribing.",
+   912→                    })
+   913→                    continue
+   914→                # Later rounds: no code and no crop requests → analysis done.
+   915→                final_analysis = reply
+   916→                emit("stage", {
+   917→                    "phase": "ai:explore",
+   918→                    "label": f"Round {round_no}: model delivered its analysis (no code requested)",
+   919→                    "status": "done",
+   920→                })
+   921→                break
+   922→
+   923→            round_log = [f"=== ROUND {round_no} — YOUR REPLY (excerpt) ===", reply[:2000]]
+   924→
+   925→            for bi, block in enumerate(blocks, start=1):
+   926→                emit("code", {
+   927→                    "language": "python",
+   928→                    "code": block,
+   929→                    "label": f"AI-written Python — round {round_no}.{bi}",
+   930→                })
+   931→                result = sandbox_exec.run_model_code(
+   932→                    block, workdir, script_index=round_no * 10 + bi
+   933→                )
+   934→                emit("code_result", {
+   935→                    "output": {
+   936→                        "exit_code": result["exit_code"],
+   937→                        "timed_out": result["timed_out"],
+   938→                        "elapsed_seconds": result["elapsed_seconds"],
+   939→                        "stdout": result["stdout"],
+   940→                        "stderr": result["stderr"],
+   941→                        "files": result["files"],
+   942→                    },
+   943→                    "label": f"execution of round {round_no}.{bi}",
+   944→                })
+   945→                round_log += [
+   946→                    f"--- YOUR CODE {round_no}.{bi} (executed, exit={result['exit_code']}, {result['elapsed_seconds']}s) ---",
+   947→                    "stdout:",
+   948→                    result["stdout"] or "(empty)",
+   949→                    "stderr:",
+   950→                    result["stderr"] or "(empty)",
+   951→                    "FILES NOW IN WORKDIR: " + (", ".join(result["files"]) or "(none)"),
+   952→                ]
+   953→
+   954→            # Attach the AI's own requested crops to the next vision call.
+   955→            new_attachments: List[Dict[str, str]] = []
+   956→            for name in view_names[:6]:
+   957→                path = sandbox_exec.resolve_view_file(workdir, name)
+   958→                if not path:
+   959→                    round_log.append(f"VIEW: {name} → NOT FOUND (check your filename)")
+   960→                    continue
+   961→                with open(path, "rb") as f:
+   962→                    new_attachments.append({
+   963→                        "base64": base64.b64encode(f.read()).decode("ascii"),
+   964→                        "mime": "image/png",
+   965→                    })
+   966→                emit("crop", {
+   967→                    "label": f"AI crop: {os.path.basename(path)}",
+   968→                    "url": f"{url_base}/{os.path.basename(path)}",
+   969→                    "note": "Cropped by code the model itself wrote (its VIEW request)",
+   970→                })
+   971→                round_log.append(
+   972→                    f"VIEW: {os.path.basename(path)} → attached as an image to your next input."
+   973→                )
+   974→
+   975→            transcript = "\n".join(transcript.split("\n") + round_log)[-24000:]
+   976→            attachments = new_attachments
+   977→
+   978→            emit("stage", {
+   979→                "phase": "ai:explore",
+   980→                "label": f"Round {round_no}: executed {len(blocks)} AI code block(s), "
+   981→                         f"{len(new_attachments)} crop(s) attached",
+   982→                "status": "done",
+   983→            })
+   984→
+   985→        if not final_analysis:
+   986→            # Round budget exhausted — force the final analysis now.
+   987→            emit("stage", {
+   988→                "phase": "ai:transcribe",
+   989→                "label": "Round budget reached — requesting final transparency structure",
+   990→                "status": "start",
+   991→            })
+   992→            force_prompt = (
+   993→                "STOP writing code. Using ALL the evidence you gathered (your crops, "
+   994→                "measurements and previous rounds below), output the FULL transparency "
+   995→                "structure now: ### VISUAL ANALYSIS, ### LINE-BY-LINE DUCTUS REASONING, "
+   996→                "### FINAL TRANSCRIPTION, ### UNCERTAINTY AUDIT MATRIX.\n\n"
+   997→                "=== HISTORY ===\n" + transcript + "\n=== END HISTORY ==="
+   998→            )
+   999→            final_data = self._ocr_call(
+  1000→                image_bytes, mime_type, system_instruction, force_prompt,
+  1001→                extra_images=attachments,
+  1002→            )
+  1003→            f_usage = final_data.get("usage") or {}
+  1004→            usage_totals["prompt_tokens"] += int(f_usage.get("prompt_tokens") or 0)
+  1005→            usage_totals["completion_tokens"] += int(f_usage.get("completion_tokens") or 0)
+  1006→            final_analysis = (final_data.get("text") or "").strip()
+  1007→
+  1008→        if not final_analysis:
+  1009→            raise GeminiExtractionError("Local VLM OCR fallback produced no final analysis")
+  1010→
+  1011→        sections = _split_master_sections(final_analysis)
+  1012→        verbatim_text = sections["final"]
+  1013→
+  1014→        reasoning_lines = [
+  1015→            ln for ln in (sections["visual"] + "\n" + sections["ductus"]).splitlines()
+  1016→            if ln.strip()
+  1017→        ]
+  1018→        emit("thought", {"text": f"Visual analysis + ductus reasoning ({len(reasoning_lines)} notes):"})
+  1019→        for ln in reasoning_lines:
+  1020→            emit("thought", {"text": ln.strip()})
+  1021→            if job_id:
+  1022→                time.sleep(0.03)
+  1023→
+  1024→        emit("transcription", {"text": verbatim_text}, title="Diplomatic transcription")
+  1025→        emit("stage", {
+  1026→            "phase": "ai:transcribe",
+  1027→            "label": "Transparency structure complete",
+  1028→            "status": "done",
+  1029→            "note": f"{len(verbatim_text.splitlines())} lines; sections_followed={sections['followed']}",
+  1030→        })
+  1031→
+  1032→        # ---------------- Stage 3: structuring + corrections audit ------- #
+  1033→        emit("stage", {"phase": "ai:structure", "label": "Structuring into exam schema + corrections audit", "status": "start"})
+  1034→
+  1035→        schema_json = json.dumps(ExamPaperExtraction.model_json_schema(), ensure_ascii=False)
+  1036→        audit_matrix = sections["audit"] or "(none provided)"
+  1037→        structure_prompt = (
+  1038→            "You are the verification & structuring stage of a forensic OCR pipeline for a "
+  1039→            "handwritten Sindhi exam page. Below are (1) the vision model's line-by-line "
+  1040→            "reasoning, (2) its UNCERTAINTY AUDIT MATRIX, and (3) the diplomatic "
+  1041→            "transcription. Convert the transcription into ONE JSON object conforming "
+  1042→            "EXACTLY to this JSON schema:\n"
+  1043→            f"{schema_json}\n\n"
+  1044→            "<ductus_reasoning>\n"
+  1045→            f"{sections['ductus']}\n"
+  1046→            "</ductus_reasoning>\n\n"
+  1047→            "<uncertainty_audit_matrix>\n"
+  1048→            f"{audit_matrix}\n"
+  1049→            "</uncertainty_audit_matrix>\n\n"
+  1050→            "<transcription>\n"
+  1051→            f"{verbatim_text}\n"
+  1052→            "</transcription>\n\n"
+  1053→            "MANDATORY CORRECTIONS AUDIT — the schema has a top-level `corrections` array "
+  1054→            "(original, corrected, reason, confidence). You MUST list EVERY deviation "
+  1055→            "between the diplomatic transcription and your normalized JSON: resolved "
+  1056→            "[غير واضح]/[لفظ؟]/[مطموس] markers, letter/dot fixes justified by the ductus "
+  1057→            "reasoning, digit/mark normalizations, header field standardizations. If the "
+  1058→            "uncertainty matrix has rows, `corrections` MUST have matching entries. An "
+  1059→            "empty corrections array is only acceptable if literally nothing was "
+  1060→            "normalized — re-check before leaving it empty.\n\n"
+  1061→            "Rules:\n"
+  1062→            "- Use ONLY text present in the transcription. NEVER invent institutions, dates, "
+  1063→            "names, roll numbers, marks or questions; if a header field is absent use null.\n"
+  1064→            "- Confidence calibration: use 'high' ONLY for clean printed text; use 'medium' "
+  1065→            "by default for handwritten content; use 'low' whenever the line contains "
+  1066→            "[غير واضح], [لفظ؟], [مطموس], odd fragments, or looks garbled. Set "
+  1067→            "review_flag=true with an evidence_note for every 'low' item.\n"
+  1068→            "- Group the questions into one section in transcription order; use the visible "
+  1069→            "section title if any, otherwise 'سوال'.\n"
+  1070→            "- Preserve blanks as '____________' and keep option words inside "
+  1071→            "question_text_verbatim exactly as transcribed.\n\n"
+  1072→            "OUTPUT FORMAT (mandatory):\n"
+  1073→            "===AUDIT===\n"
+  1074→            "- <original text> → <corrected text, or DROPPED if removed> | <reason> | <confidence>\n"
+  1075→            "  (one bullet per REAL deviation — text actually changed, normalized or "
+  1076→            "removed. Do NOT list entries you verified unchanged. Do not copy the "
+  1077→            "template labels 'original:'/'corrected:' — paste the actual text.)\n"
+  1078→            "===JSON===\n"
+  1079→            "{the JSON object, nothing else — write it COMPACTLY on ONE line, "
+  1080→            "no indentation and no newlines, so it can never be truncated}"
+  1081→        )
+  1082→
+  1083→        try:
+  1084→            pass2 = self._complete_call(system_instruction, structure_prompt)
+  1085→        except GeminiExtractionError:
+  1086→            raise
+  1087→        except Exception as e:
+  1088→            raise GeminiExtractionError(f"Local VLM structuring pass failed: {e}")
+  1089→
+  1090→        raw_text = (pass2.get("text") or "").strip()
+  1091→        if not raw_text:
+  1092→            raise GeminiExtractionError("Local VLM structuring pass returned an empty response")
+  1093→
+  1094→        p2_usage = pass2.get("usage") or {}
+  1095→        usage_totals["prompt_tokens"] += int(p2_usage.get("prompt_tokens") or 0)
+  1096→        usage_totals["completion_tokens"] += int(p2_usage.get("completion_tokens") or 0)
+  1097→
+  1098→        audit_text, json_text = _split_audit_and_json(raw_text)
+  1099→        audit_items = _parse_audit_bullets(audit_text)
+  1100→
+  1101→        if audit_text:
+  1102→            emit("thought", {"text": f"Corrections audit: {len(audit_items)} deviation(s) resolved:"})
+  1103→            for item in audit_items:
+  1104→                emit("correction", item)
+  1105→        else:
+  1106→            emit("thought", {"text": "Structuring stage reported zero corrections — flagging for review scan."})
+  1107→
+  1108→        try:
+  1109→            structured = _parse_extraction(json_text)
+  1110→        except ValidationError as ve:
+  1111→            # Corrective retry: feed the exact validation error back to the
+  1112→            # model and demand strictly valid JSON (one retry only).
+  1113→            emit("stage", {
+  1114→                "phase": "ai:structure",
+  1115→                "label": "JSON invalid — corrective retry",
+  1116→                "status": "start",
+  1117→                "note": str(ve)[:220],
+  1118→            })
+  1119→            repair_prompt = (
+  1120→                structure_prompt
+  1121→                + "\n\nYOUR PREVIOUS ATTEMPT WAS INVALID JSON: "
+  1122→                + str(ve)[:600]
+  1123→                + "\nReturn ONLY corrected, STRICTLY valid JSON matching the schema "
+  1124→                "(double-quoted keys, no trailing commas, no comments, all arrays "
+  1125→                "comma-separated). Keep the same content."
+  1126→            )
+  1127→            try:
+  1128→                pass2b = self._complete_call(system_instruction, repair_prompt)
+  1129→                raw2 = (pass2b.get("text") or "").strip()
+  1130→                if not raw2:
+  1131→                    raise GeminiExtractionError("repair retry returned empty text")
+  1132→                a2, j2 = _split_audit_and_json(raw2)
+  1133→                structured = _parse_extraction(j2 or raw2)
+  1134→                raw_text = raw2
+  1135→                if a2:
+  1136→                    for item in _parse_audit_bullets(a2):
+  1137→                        if item not in audit_items:
+  1138→                            audit_items.append(item)
+  1139→                    emit("thought", {"text": f"Repair retry recovered the JSON (+{len(audit_items)} audit bullets total)."})
+  1140→                p2b_usage = pass2b.get("usage") or {}
+  1141→                usage_totals["prompt_tokens"] += int(p2b_usage.get("prompt_tokens") or 0)
+  1142→                usage_totals["completion_tokens"] += int(p2b_usage.get("completion_tokens") or 0)
+  1143→            except ValidationError as ve2:
+  1144→                raise GeminiExtractionError(
+  1145→                    f"Local VLM structuring pass returned invalid extraction JSON (after retry): {ve2}"
+  1146→                )
+  1147→            except Exception as re_err:
+  1148→                raise GeminiExtractionError(
+  1149→                    f"Local VLM structuring pass returned invalid extraction JSON: {ve} | retry failed: {re_err}"
+  1150→                )
+  1151→
+  1152→        # Corrections contract: union the ===AUDIT=== bullets (real deviations
+  1153→        # narrated by the model) with the JSON `corrections` array, dropping
+  1154→        # no-op "verified unchanged" entries and duplicates. Audit bullets are
+  1155→        # the authoritative corrections record; JSON-only entries follow.
+  1156→        def _is_noop(o: Optional[str], c: Optional[str]) -> bool:
+  1157→            return bool(o and c and o.strip() == c.strip())
+  1158→
+  1159→        merged: List[Dict[str, Any]] = []
+  1160→        seen_keys: set = set()
+  1161→        for item in audit_items + [c.model_dump() for c in structured.corrections]:
+  1162→            if _is_noop(item.get("original"), item.get("corrected")):
+  1163→                continue
+  1164→            key = (item.get("original"), item.get("corrected"))
+  1165→            if key in seen_keys:
+  1166→                continue
+  1167→            seen_keys.add(key)
+  1168→            merged.append(item)
+  1169→        try:
+  1170→            structured.corrections = [CorrectionAuditItem(**item) for item in merged[:40]]
+  1171→        except Exception:
+  1172→            pass
+  1173→
+  1174→        emit("stage", {"phase": "ai:structure", "label": "Structuring complete", "status": "done",
+  1175→                       "note": f"{len(structured.corrections)} correction(s) recorded"})
+  1176→
+  1177→        elapsed = round(time.time() - start_time, 2)
+  1178→        model_label = f"{first_model_name or settings.OCR_FALLBACK_MODEL} + AI-written python (agentic sandbox)"
+  1179→
+  1180→        emit("usage", {
+  1181→            "model_id": model_label,
+  1182→            "prompt_version": "sindhi_ocr_master_full+agentic_python",
+  1183→            "execution_time_seconds": elapsed,
+  1184→            "input_tokens": usage_totals["prompt_tokens"],
+  1185→            "output_tokens": usage_totals["completion_tokens"],
+  1186→        })
+  1187→
+  1188→        return ExtractionResultPayload(
+  1189→            model_id=model_label,
+  1190→            prompt_version="sindhi_ocr_master_full+agentic_python",
+  1191→            thinking_level="thinking+agentic_python",
+  1192→            execution_time_seconds=elapsed,
+  1193→            input_tokens=usage_totals["prompt_tokens"],
+  1194→            output_tokens=usage_totals["completion_tokens"],
+  1195→            cost_usd_estimate=0.0,  # local engine: no per-token billing
+  1196→            verbatim_transcription=verbatim_text,
+  1197→            extraction=structured,
+  1198→            raw_response_text=final_analysis + "\n\n===STRUCTURE PASS===\n" + raw_text,
+  1199→        )
+  1200→def uuid_hex() -> str:
+  1201→    import uuid
+  1202→    return uuid.uuid4().hex[:12]
+  1203→

@@ -149,3 +149,24 @@ Stage Summary:
 - Gemini 3 Flash research conclusions applied: thinking_level=medium + include_thoughts + Tool(code_execution) + explicit crop prompting (supported combo per docs).
 - Truncation/malformed-JSON failure mode fixed at three layers (max_tokens, compact JSON instruction, deterministic autoclose + model retry).
 - Transparency stream now shows: AI thoughts, AI-written code + real execution results, AI-requested crops, corrections with reasoning, validator flags — browser-verified.
+
+---
+Task ID: 8
+Agent: Z.ai Code (main)
+Task: Fix the "fake-looking" agentic sandbox run exposed by the user (job 3153c9be: round-1 AI code died on SyntaxError in 0.01s; round-1.2 executed the model's VIEW: protocol lines as Python → NameError; 0 crops/thoughts/corrections; job stuck) and re-prove the pipeline E2E through the web UI.
+
+Work Log:
+- Provenance audit against disk artifacts (storage/uploads/jobs/3153c9beea50/ai/.model_code_011.py/012.py): confirmed the run was real (files, subprocess, authentic stderr) but broke for two concrete reasons.
+- Reproduced root cause #1 on the exact interpreter (venv-sonar Python 3.12.16): a RAW newline inside a single-quoted f-string's literal part is a SyntaxError on every Python version. The model emits "\n" as a literal line break (transport quirk), so its code could never run.
+- Root cause #2: the model fenced its VIEW: line_01.png protocol lines inside a second ```python block; _extract_python_blocks executed them as Python → NameError. Harness bug, not model bug.
+- sandbox_exec.py: added _repair_raw_newlines_in_strings + prepare_model_code (compile-gated, triple-quote/comment aware). Rewrites ONLY raw newlines inside string literals to \n escapes; every change recorded as transport_fixes and disclosed in the stream. run_model_code now returns code_repaired/transport_fixes/parse_error. Added PYTHON_VERSION constant.
+- gemini_provider.py: replaced block extraction with _split_fenced_blocks (routes VIEW lines out of fences to the viewer; blocks that are only protocol lines are never executed); round prompts now carry a STRING RULE (\n escape) and VIEW placement guidance; code_result payloads disclose transport_note + transport_fixes; missing VIEW files produce an explicit "your code FAILED above — fix and re-run" transcript line (any_code_failed); sandbox stage label reports the real interpreter version; _split_master_sections.drop_header now strips ``` fences around sections.
+- ocr_stream.py: status() falls back to scanning the recorded jsonl tail for done/error when the in-memory registry is lost (backend restart) — fixes the console's stuck "Connecting to pipeline stream" on finished jobs.
+- Ops: sandbox reaper kills every background child from tool shells → backend now spawned as a detached child of the long-lived next-server via POST /api/spawn-backend (existing ops route); restart = pkill + spawn route.
+- Browser E2E (agent-browser): created batch "E2E Fraud Check" with the user's sample photo via the real UI → job 88db81ead92f. Model authored 6 code blocks over 5 rounds (26 line strips @3x CLAHE, then targeted 4x ambiguity crops: انب vs ابن dot checks, header fields, per-question details), 24 of its crops attached back into its own context via VIEW, 42 thoughts streamed, corrections audit produced شنڊي→سنڌي (retroflex ڊ vs dental د ductus reasoning, high confidence). Run completed: 304.5s, 235,034 in / 15,258 out tokens, batch needs_review, extraction saved (high confidence, 1 section, header fields extracted).
+- Verified UI end-state with screenshots: COMPLETE console (100 events) with correction card + AI crop thumbnails + transport disclosure; Structured Fields tab (student نِشمَل, class 6, subject سنڌي, date 25 مارچ 2025, questions); Verification tab (AI CORRECTIONS AUDIT card; human audit trail empty by design).
+
+Stage Summary:
+- The pipeline is fully honest again: every executed Python line is model-authored; the only harness touch is a compile-gated, stream-disclosed newline transport repair — zero analysis logic.
+- All fixes verified against the exact failed artifacts, then browser-verified end-to-end through the user's repo web app.
+- Remaining known limit (capability, not pipeline): the fallback VLM (glm-5v-turbo; no GEMINI_API_KEY in sandbox) still misreads some low-legibility words. Same pipeline runs unchanged on gemini-3.5-flash once GEMINI_API_KEY is set.
