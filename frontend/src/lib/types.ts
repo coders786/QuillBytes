@@ -1,0 +1,129 @@
+export type ConfidenceBand = "high" | "medium" | "low";
+
+export interface AlternativeReading {
+  reading: string;
+  reason: string;
+}
+
+export interface ExamItem {
+  item_type: string;
+  question_number?: string;
+  question_text_verbatim?: string;
+  student_answer_verbatim?: string;
+  student_answer_normalized?: string;
+  assigned_marks?: number;
+  obtained_marks?: number;
+  confidence: ConfidenceBand;
+  evidence_note?: string;
+  alternative_readings?: AlternativeReading[];
+  review_flag: boolean;
+  flag_reason?: string;
+}
+
+export interface ExamSection {
+  section_title: string;
+  section_instructions?: string;
+  items: ExamItem[];
+}
+
+export interface TableCell {
+  text_verbatim: string;
+  confidence: ConfidenceBand;
+  review_flag: boolean;
+}
+
+export interface ExamTable {
+  table_title?: string;
+  headers: string[];
+  rows: TableCell[][];
+}
+
+export interface InstitutionHeader {
+  institution_name_verbatim?: string;
+  institution_name_normalized?: string;
+  exam_title?: string;
+  class_or_grade?: string;
+  subject_name?: string;
+  date_or_session?: string;
+  roll_number?: string;
+  student_name?: string;
+  father_name?: string;
+  total_marks?: number;
+  obtained_marks?: number;
+}
+
+export interface ExamPaperExtraction {
+  header: InstitutionHeader;
+  sections: ExamSection[];
+  tables: ExamTable[];
+  examiner_remarks?: string;
+  page_level_notes?: string;
+}
+
+export interface ValidationIssue {
+  field_path: string;
+  severity: "error" | "warning" | "info";
+  message: string;
+  observed_value: any;
+  expected_rule: string;
+}
+
+export interface DocumentPage {
+  id: string;
+  batch_id: string;
+  original_filename: string;
+  file_path: string;
+  processed_file_path?: string;
+  file_size_bytes: number;
+  image_width: number;
+  image_height: number;
+  sequence_order: number;
+  suggested_page_number?: number;
+  order_confidence: string;
+  order_evidence?: string;
+  is_order_confirmed: boolean;
+  blur_score: number;
+  skew_angle: number;
+  is_blurry: boolean;
+  is_duplicate: boolean;
+  preprocessing_log: string[];
+  created_at: string;
+}
+
+export interface Batch {
+  id: string;
+  institution_id: string;
+  title: string;
+  template_type: string;
+  status: string;
+  total_pages: number;
+  pdf_path?: string;
+  error_message?: string;
+  created_at: string;
+  updated_at: string;
+  pages: DocumentPage[];
+}
+
+export type MemoryCategory =
+  | "alias"
+  | "spelling_preference"
+  | "handwriting_confusion"
+  | "date_format"
+  | "mark_rule"
+  | "general";
+
+export interface MemoryEntry {
+  id: string;
+  institution_id: string;
+  category: MemoryCategory;
+  title: string;
+  key_pattern: string;
+  canonical_value: string;
+  context_guidance?: string;
+  is_active: boolean;
+  source_batch_id?: string;
+  source_page_id?: string;
+  verified_by: string;
+  created_at: string;
+  updated_at: string;
+}
