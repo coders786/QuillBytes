@@ -206,3 +206,20 @@ Stage Summary:
 - All layers (health API, header badge, buttons, console) now tell the truth about which engine runs.
 - Extraction pipeline verified end-to-end with the user's real Sindhi page.
 - Remaining dependency for TRUE Gemini 3.5 Flash: user must paste GEMINI_API_KEY into backend/.env and restart backend (double-fork daemon currently running, pid visible via ss :8000).
+
+---
+Task ID: 2
+Agent: Z.ai Code (main)
+Task: User supplied Gemini API key — paste, restart, verify real Gemini 3.5 Flash.
+
+Work Log:
+- Pasted user's key into backend/.env (GEMINI_API_KEY=AQ.Ab8RN6...).
+- Tested key directly against generativelanguage.googleapis.com: key RECOGNIZED but Google returns 400 FAILED_PRECONDITION "User location is not supported for the API use." — sandbox egress IP is 47.57.232.232 (Hong Kong, Alibaba Cloud AS45102); Google geo-blocks Gemini API from HK. Confirmed on v1beta, v1alpha, query-param auth, and generateContent. No outbound proxy exists in the sandbox.
+- Restarted backend via double-fork daemon with .env loaded. Health: gemini_configured=true, active_engine=gemini-3.5-flash.
+- Re-ran full E2E extraction (job 8654dc447f58). Console now shows REAL Gemini attempt: "Gemini gemini-3.5-flash (thinking=medium, code_execution=True)" → "Streaming unavailable, retrying non-streaming" (400 geo error, 3 attempts) → "Gemini failed → local VLM fallback" → GLM agentic pipeline. Zero fakery; failure visible in UI.
+- Job completed in 206.9s, HIGH confidence, 83 events, 23 crops, 167,220 in / 8,576 out tokens. Browser screenshots captured of the gemini_call → fallback → agentic rounds sequence.
+
+Stage Summary:
+- Gemini key is valid but unusable from THIS sandbox due to Google's HK geo-block (external policy, not a code bug).
+- Two real paths to true Gemini: (a) user runs repo locally (Pakistan is a supported region) — key already in backend/.env; (b) route through a proxy in a supported region via HTTPS_PROXY env var before starting uvicorn (google-genai/httpx respects it).
+- Until then: every run transparently attempts Gemini first and falls back to hardened GLM fallback, with the whole story visible in the AI Transparency Console.
