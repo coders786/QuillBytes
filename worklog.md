@@ -39,3 +39,23 @@ Work Log:
 Stage Summary:
 - 3 boot blockers + 1 confirmed Gemini killer (thinking_budget on Gemini 3.5) + ~15 logic/security bugs documented with file:line and repros
 - Full report delivered in chat; venv at /home/z/venv-sonar, repro artifacts in /tmp
+---
+Task ID: 3
+Agent: Z.ai Code (main orchestrator)
+Task: Run SonarDocs web app end-to-end in sandbox and OCR the user's sample handwritten Sindhi picture through it; iterate and fix everything blocking that goal.
+
+Work Log:
+- Confirmed zero GEMINI_API_KEY anywhere (repo, env) => Gemini path can never succeed here; reproduced prior findings (thinking_budget=2048 invalid on Gemini 3.x, .env CWD bug, ambient DATABASE_URL crash)
+- Fixed backend/app/config.py: .env loaded from backend/ + repo root, ambient invalid DATABASE_URL sanitized to SQLite, storage paths anchored to backend dir, added OCR fallback settings
+- Fixed backend/app/services/gemini_provider.py: thinking_config now uses thinking_level for gemini-3.x (kills the guaranteed-400 bug); added automatic two-pass local VLM fallback (pass1 vision transcription incl. tall-page split into 2 overlapping halves, pass2 text-only JSON structuring) returning identical payload contract
+- Fixed backend/app/services/image_processing.py: added crop_paper_region (guarded perspective paper crop) + legibility upscale; review-page image 404 mount bug fixed in main.py (mount parent of STORAGE_DIR)
+- Created mini-services/ocr-service (Bun, port 3030) wrapping z-ai-web-dev-sdk createVision (/ocr multi-image + /complete text) as the OCR engine
+- Fixed frontend: API_BASE -> same-origin /api, storageUrl() helper, next.config.ts rewrites /api/* and /storage/* to backend, removed all hardcoded http://localhost:8000 links
+- E2E via agent-browser: created batch "Sindhi Worksheet Class 6 - Sample Page" through real UI, uploaded user's WhatsApp picture, pipeline preprocessed (deskew+crop+upscale+CLAHE), extraction completed (~50s, 25 items, medium confidence), validator warnings shown, approved, PDF generated
+- Found+fixed PDF tofu bug: bundled SIL Lateef maps ZERO Arabic Presentation Forms (fontTools-verified) => all reshaped letters were .notdef; added Amiri-Regular.ttf (full presentation forms + Sindhi coverage) as primary font with candidate chain in pdf_generator.py
+- Final PDF verified visually: proper RTL cursive Sindhi, 25 numbered items, header labels, blanks
+
+Stage Summary:
+- GOAL ACHIEVED: user's repo web app (frontend :3000 + backend :8000 + ocr-service :3030) OCRs the sample picture end-to-end with human-review workflow and produces a correct Sindhi RTL PDF
+- Note: word-level OCR accuracy on this barely-legible cursive is imperfect by nature; app's review workflow (edit + promote corrections to institutional memory) is the designed remedy
+- To use real Gemini instead: put GEMINI_API_KEY in backend/.env (thinking_budget bug already fixed)
