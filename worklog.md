@@ -123,3 +123,29 @@ Stage Summary:
 - "Zero corrected things" fixed: mandatory ===AUDIT=== + corrections schema field + UI panel; verified real corrections like اهنس -> اهُن
 - Console remount loop root-caused and fixed (static log replay for finished jobs)
 - To use real Gemini: GEMINI_API_KEY in backend/.env — streaming thoughts/code execution already wired
+
+---
+Task ID: post-feedback-2
+Agent: Z.ai Code (main)
+Task: User directive — "don't fucking use a python pre made script let AI use it's python env to do these things, research code execution capabilities of gemini 3.5 flash."
+
+Work Log:
+- Researched Gemini code execution (fetched ai.google.dev/gemini-api/docs/code-execution + introspected installed google-genai 2.33.0):
+  * "Code Execution with images" is officially supported on Gemini 3 Flash (model writes Python to crop/zoom regions; requires Code Execution tool + Thinking enabled)
+  * Sandbox libraries include numpy, opencv-python, pillow, matplotlib, pandas, scipy; no custom installs
+  * Response parts: executable_code / code_execution_result / inline_data (model-produced images) / thought (include_thoughts=True)
+  * ThinkingConfig supports thinking_level (LOW/MEDIUM/HIGH) for Gemini 3; thinking_budget is the legacy 2.5 knob
+- Created backend/app/services/sandbox_exec.py — executes AI-authored Python in an isolated double-guarded subprocess (temp cwd, 90s timeout, output capture, file inventory, VIEW-file traversal guard). Contains ZERO analysis logic.
+- DELETED backend/app/services/python_crops.py (the pre-made OpenCV segmentation/zoom script) and removed all references.
+- Rewrote GeminiDocumentProvider._extract_via_local_vlm as an AGENTIC LOOP: model writes its own ```python blocks → sandbox executes → stdout/stderr + created files returned → model may `VIEW: file.png` to receive its crops as images next round (max 5 rounds). Round 1 is an enforced code round: a text-only reply is REJECTED and code demanded.
+- Upgraded Gemini native path: include_thoughts=True, capture of inline_data crops the model's own code produces (saved + streamed as crop events), honest "AI-written Python — Gemini code_execution" labels, part-walk also in the non-streaming degrade path.
+- Updated prompts/sindhi_ocr_master_full.md R1: no more "runtime pre-segments lines" — the AI owns all cropping via its own env in both runtimes.
+- Hardened structuring pass after E2E failures: _parse_extraction now does progressive repair (raw → cleaned → trailing-comma/smart-quote repair → _autoclose_truncated_json for EOF truncation) + one corrective model retry fed back the exact validation error; ocr-service now sends max_tokens=16000 and requests compact single-line JSON.
+- Backend restarted (double-fork daemonized to survive sandbox process reaping); 4 browser E2E iterations via agent-browser.
+- Final browser E2E (job 3d7c18ec2e40): UI upload → Extract → 3 AI-authored cv2 blocks executed live → 81 thoughts + correction '[لفظ؟] دائمال'→'دائمال' streamed → extraction saved (high confidence) → console renders "PYTHON | AI-written Python — round 1.1" with OUTPUT blocks.
+
+Stage Summary:
+- Zero pre-made analysis scripts remain; every executed line of Python is authored by the AI itself in both engines (Gemini native code_execution / local agentic sandbox).
+- Gemini 3 Flash research conclusions applied: thinking_level=medium + include_thoughts + Tool(code_execution) + explicit crop prompting (supported combo per docs).
+- Truncation/malformed-JSON failure mode fixed at three layers (max_tokens, compact JSON instruction, deterministic autoclose + model retry).
+- Transparency stream now shows: AI thoughts, AI-written code + real execution results, AI-requested crops, corrections with reasoning, validator flags — browser-verified.

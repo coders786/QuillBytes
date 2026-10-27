@@ -1,0 +1,1230 @@
+     1→"use client";
+     2→
+     3→/**
+     4→ * LiveOcrConsole — "AI Transparency Console".
+     5→ *
+     6→ * Subscribes to the backend's Server-Sent-Events stream for a streaming OCR
+     7→ * extraction job (`POST /api/batches/{id}/extract-stream` → { job_id } then
+     8→ * `new EventSource(/api/jobs/{jobId}/events)`) and renders every pipeline
+     9→ * event in real time on a dark terminal-style vertical timeline:
+    10→ *
+    11→ *   stage         → phase header rows (icon + label + start/done state)
+    12→ *   code          → python source block ("PYTHON" badge + copy button)
+    13→ *   code_result   → pretty-printed JSON metrics block
+    14→ *   crop          → labeled line-crop thumbnails (grouped in a horizontal row)
+    15→ *   thought       → quoted AI reasoning lines (dir="auto", Sindhi-safe)
+    16→ *   transcription → final verbatim RTL Sindhi panel
+    17→ *   correction    → amber "original → corrected" cards w/ confidence chip
+    18→ *   validator     → severity-colored validation issues
+    19→ *   usage         → model/prompt/tokens stat chips
+    20→ *   page          → page divider
+    21→ *   done / error  → terminal summary bars
+    22→ *
+    23→ * Dependency-free: only Tailwind + lucide-react. Reconnect is NOT attempted —
+    24→ * the backend closes the stream on done/error.
+    25→ */
+    26→
+    27→import { useEffect, useMemo, useRef, useState } from "react";
+    28→import {
+    29→  Activity,
+    30→  AlertOctagon,
+    31→  AlertTriangle,
+    32→  ArrowDownToLine,
+    33→  BrainCircuit,
+    34→  Check,
+    35→  CheckCircle2,
+    36→  Copy,
+    37→  Cpu,
+    38→  FileText,
+    39→  Image as ImageIcon,
+    40→  Info,
+    41→  Loader2,
+    42→  PenLine,
+    43→  Quote,
+    44→  ScanText,
+    45→  Scissors,
+    46→  ShieldCheck,
+    47→  Terminal,
+    48→  type LucideIcon,
+    49→} from "lucide-react";
+    50→import { jobEventsUrl, jobLogUrl, storageUrl } from "@/lib/api";
+    51→import type { ConfidenceBand } from "@/lib/types";
+    52→
+    53→// ---------------------------------------------------------------------------
+    54→// Event model (mirrors the backend SSE contract exactly)
+    55→// ---------------------------------------------------------------------------
+    56→
+    57→interface EventBase {
+    58→  i: number;
+    59→  ts?: string;
+    60→  title?: string;
+    61→}
+    62→
+    63→interface StageEvent extends EventBase {
+    64→  kind: "stage";
+    65→  phase: string;
+    66→  label: string;
+    67→  status: "start" | "done";
+    68→}
+    69→interface CodeEvent extends EventBase {
+    70→  kind: "code";
+    71→  language: string;
+    72→  code: string;
+    73→  label: string;
+    74→}
+    75→interface CodeResultEvent extends EventBase {
+    76→  kind: "code_result";
+    77→  output: unknown;
+    78→  label: string;
+    79→}
+    80→interface CropEvent extends EventBase {
+    81→  kind: "crop";
+    82→  label: string;
+    83→  url: string;
+    84→  note?: string;
+    85→}
+    86→interface ThoughtEvent extends EventBase {
+    87→  kind: "thought";
+    88→  text: string;
+    89→}
+    90→interface TranscriptionEvent extends EventBase {
+    91→  kind: "transcription";
+    92→  text: string;
+    93→}
+    94→interface CorrectionEvent extends EventBase {
+    95→  kind: "correction";
+    96→  original: string;
+    97→  corrected: string;
+    98→  reason: string;
+    99→  confidence: ConfidenceBand;
+   100→}
+   101→interface ValidatorEvent extends EventBase {
+   102→  kind: "validator";
+   103→  severity: "warning" | "error" | "info";
+   104→  message: string;
+   105→  field?: string;
+   106→}
+   107→interface UsageEvent extends EventBase {
+   108→  kind: "usage";
+   109→  model_id: string;
+   110→  prompt_version: string;
+   111→  execution_time_seconds: number;
+   112→  input_tokens: number;
+   113→  output_tokens: number;
+   114→}
+   115→interface PageEvent extends EventBase {
+   116→  kind: "page";
+   117→  page_index: number;
+   118→  filename: string;
+   119→}
+   120→interface DoneEvent extends EventBase {
+   121→  kind: "done";
+   122→  elapsed_seconds: number;
+   123→  pages: number;
+   124→}
+   125→interface ErrorEvent extends EventBase {
+   126→  kind: "error";
+   127→  message: string;
+   128→}
+   129→
+   130→export type OcrStreamEvent =
+   131→  | StageEvent
+   132→  | CodeEvent
+   133→  | CodeResultEvent
+   134→  | CropEvent
+   135→  | ThoughtEvent
+   136→  | TranscriptionEvent
+   137→  | CorrectionEvent
+   138→  | ValidatorEvent
+   139→  | UsageEvent
+   140→  | PageEvent
+   141→  | DoneEvent
+   142→  | ErrorEvent;
+   143→
+   144→export type OcrStreamStatus = "idle" | "streaming" | "done" | "error";
+   145→
+   146→export interface LiveOcrConsoleProps {
+   147→  /**
+   148→   * Job id returned by `startExtractStream(batchId)`. Mounting with a new id
+   149→   * resets the console and opens the SSE stream; `null` shows the idle state.
+   150→   */
+   151→  jobId: string | null;
+   152→  /** Fired once when the pipeline sends a `done` event. */
+   153→  onComplete?: (result: { elapsed_seconds: number; pages: number }) => void;
+   154→  /** Fired once when the pipeline sends an `error` event or the stream dies. */
+   155→  onError?: (message: string) => void;
+   156→  className?: string;
+   157→}
+   158→
+   159→// ---------------------------------------------------------------------------
+   160→// SSE parsing helpers
+   161→// ---------------------------------------------------------------------------
+   162→
+   163→interface RawSseEvent {
+   164→  i?: unknown;
+   165→  ts?: unknown;
+   166→  title?: unknown;
+   167→  type?: unknown;
+   168→  data?: Record<string, unknown>;
+   169→}
+   170→
+   171→const asString = (v: unknown, fallback = ""): string =>
+   172→  typeof v === "string" ? v : fallback;
+   173→
+   174→const asNumber = (v: unknown): number | undefined =>
+   175→  typeof v === "number" && Number.isFinite(v) ? v : undefined;
+   176→
+   177→const asConfidence = (v: unknown): ConfidenceBand =>
+   178→  v === "high" || v === "medium" || v === "low" ? v : "medium";
+   179→
+   180→function parseSseEvent(raw: string): OcrStreamEvent | null {
+   181→  let parsed: RawSseEvent;
+   182→  try {
+   183→    parsed = JSON.parse(raw) as RawSseEvent;
+   184→  } catch {
+   185→    return null;
+   186→  }
+   187→  const base: EventBase = {
+   188→    i: asNumber(parsed.i) ?? 0,
+   189→    ts: typeof parsed.ts === "string" ? parsed.ts : undefined,
+   190→    title: typeof parsed.title === "string" ? parsed.title : undefined,
+   191→  };
+   192→  const d = parsed.data ?? {};
+   193→
+   194→  switch (parsed.type) {
+   195→    case "stage":
+   196→      return {
+   197→        ...base,
+   198→        kind: "stage",
+   199→        phase: asString(d.phase, "unknown"),
+   200→        label: asString(d.label) || asString(d.phase, "Stage"),
+   201→        status: d.status === "done" ? "done" : "start",
+   202→      };
+   203→    case "code":
+   204→      return {
+   205→        ...base,
+   206→        kind: "code",
+   207→        language: asString(d.language, "python"),
+   208→        code: asString(d.code),
+   209→        label: asString(d.label),
+   210→      };
+   211→    case "code_result":
+   212→      return {
+   213→        ...base,
+   214→        kind: "code_result",
+   215→        output: d.output ?? "",
+   216→        label: asString(d.label),
+   217→      };
+   218→    case "crop":
+   219→      return {
+   220→        ...base,
+   221→        kind: "crop",
+   222→        label: asString(d.label, "crop"),
+   223→        url: asString(d.url),
+   224→        note: asString(d.note) || undefined,
+   225→      };
+   226→    case "thought":
+   227→      return { ...base, kind: "thought", text: asString(d.text) };
+   228→    case "transcription":
+   229→      return { ...base, kind: "transcription", text: asString(d.text) };
+   230→    case "correction":
+   231→      return {
+   232→        ...base,
+   233→        kind: "correction",
+   234→        original: asString(d.original),
+   235→        corrected: asString(d.corrected),
+   236→        reason: asString(d.reason),
+   237→        confidence: asConfidence(d.confidence),
+   238→      };
+   239→    case "validator":
+   240→      return {
+   241→        ...base,
+   242→        kind: "validator",
+   243→        severity:
+   244→          d.severity === "error" || d.severity === "info" ? d.severity : "warning",
+   245→        message: asString(d.message),
+   246→        field: asString(d.field) || undefined,
+   247→      };
+   248→    case "usage":
+   249→      return {
+   250→        ...base,
+   251→        kind: "usage",
+   252→        model_id: asString(d.model_id, "unknown-model"),
+   253→        prompt_version: asString(d.prompt_version, "—"),
+   254→        execution_time_seconds: asNumber(d.execution_time_seconds) ?? 0,
+   255→        input_tokens: asNumber(d.input_tokens) ?? 0,
+   256→        output_tokens: asNumber(d.output_tokens) ?? 0,
+   257→      };
+   258→    case "page":
+   259→      return {
+   260→        ...base,
+   261→        kind: "page",
+   262→        page_index: asNumber(d.page_index) ?? 0,
+   263→        filename: asString(d.filename, "page"),
+   264→      };
+   265→    case "done":
+   266→      return {
+   267→        ...base,
+   268→        kind: "done",
+   269→        elapsed_seconds: asNumber(d.elapsed_seconds) ?? 0,
+   270→        pages: asNumber(d.pages) ?? 0,
+   271→      };
+   272→    case "error":
+   273→      return {
+   274→        ...base,
+   275→        kind: "error",
+   276→        message: asString(d.message, "Unknown pipeline error"),
+   277→      };
+   278→    default:
+   279→      return null;
+   280→  }
+   281→}
+   282→
+   283→// ---------------------------------------------------------------------------
+   284→// Small view helpers
+   285→// ---------------------------------------------------------------------------
+   286→
+   287→function fmtTime(ts?: string): string {
+   288→  if (!ts) return "";
+   289→  const d = new Date(ts);
+   290→  if (Number.isNaN(d.getTime())) return "";
+   291→  return d.toLocaleTimeString([], {
+   292→    hour: "2-digit",
+   293→    minute: "2-digit",
+   294→    second: "2-digit",
+   295→    hour12: false,
+   296→  });
+   297→}
+   298→
+   299→function stageIconFor(phase: string): LucideIcon {
+   300→  const p = phase.toLowerCase();
+   301→  if (p.startsWith("python")) return Terminal;
+   302→  if (p.includes("transcribe") || p.includes("ocr")) return ScanText;
+   303→  if (p.startsWith("ai") || p.includes("structure") || p.includes("llm"))
+   304→    return BrainCircuit;
+   305→  if (p.includes("validat")) return ShieldCheck;
+   306→  if (p.includes("line") || p.includes("crop") || p.includes("segment"))
+   307→    return Scissors;
+   308→  if (p.includes("image") || p.includes("analysis")) return ImageIcon;
+   309→  return Cpu;
+   310→}
+   311→
+   312→/** Timeline gutter dot color per event kind. */
+   313→function dotClassFor(e: OcrStreamEvent): string {
+   314→  switch (e.kind) {
+   315→    case "stage":
+   316→      return e.status === "done" ? "bg-emerald-500" : "bg-amber-400 animate-pulse";
+   317→    case "code":
+   318→      return "bg-amber-500/80";
+   319→    case "code_result":
+   320→      return "bg-emerald-500/80";
+   321→    case "crop":
+   322→      return "bg-teal-400";
+   323→    case "thought":
+   324→      return "bg-slate-600";
+   325→    case "transcription":
+   326→      return "bg-emerald-400";
+   327→    case "correction":
+   328→      return "bg-amber-400";
+   329→    case "validator":
+   330→      return e.severity === "error"
+   331→        ? "bg-rose-500"
+   332→        : e.severity === "warning"
+   333→          ? "bg-amber-400"
+   334→          : "bg-slate-500";
+   335→    case "usage":
+   336→      return "bg-slate-600";
+   337→    case "page":
+   338→      return "bg-slate-400";
+   339→    case "done":
+   340→      return "bg-emerald-500";
+   341→    case "error":
+   342→      return "bg-rose-500";
+   343→  }
+   344→}
+   345→
+   346→/** Consecutive `crop` events are grouped into one horizontal thumbnail row. */
+   347→type TimelineItem =
+   348→  | { kind: "event"; event: OcrStreamEvent }
+   349→  | { kind: "crops"; crops: CropEvent[] };
+   350→
+   351→function groupTimeline(events: OcrStreamEvent[]): TimelineItem[] {
+   352→  const items: TimelineItem[] = [];
+   353→  for (const e of events) {
+   354→    if (e.kind === "crop") {
+   355→      const last = items[items.length - 1];
+   356→      if (last && last.kind === "crops") last.crops.push(e);
+   357→      else items.push({ kind: "crops", crops: [e] });
+   358→    } else {
+   359→      items.push({ kind: "event", event: e });
+   360→    }
+   361→  }
+   362→  return items;
+   363→}
+   364→
+   365→const DARK_SCROLLBAR =
+   366→  "[scrollbar-width:thin] [scrollbar-color:#334155_transparent] [&::-webkit-scrollbar]:w-1.5 [&::-webkit-scrollbar]:h-1.5 [&::-webkit-scrollbar-track]:bg-transparent [&::-webkit-scrollbar-thumb]:bg-slate-700/80 [&::-webkit-scrollbar-thumb]:rounded-full [&::-webkit-scrollbar-thumb:hover]:bg-slate-600";
+   367→
+   368→// ---------------------------------------------------------------------------
+   369→// Timeline building blocks (module scope so they don't remount per render)
+   370→// ---------------------------------------------------------------------------
+   371→
+   372→function TimelineRow({
+   373→  dotClass,
+   374→  isLast,
+   375→  children,
+   376→}: {
+   377→  dotClass: string;
+   378→  isLast: boolean;
+   379→  children: React.ReactNode;
+   380→}) {
+   381→  return (
+   382→    <div className="flex gap-2.5 items-stretch">
+   383→      <div className="flex flex-col items-center flex-shrink-0 pt-[7px]">
+   384→        <span className={`w-2 h-2 rounded-full flex-shrink-0 ${dotClass}`} />
+   385→        {!isLast && <span className="w-px flex-1 bg-slate-800/80 mt-1" />}
+   386→      </div>
+   387→      <div className="min-w-0 flex-1 pb-3">{children}</div>
+   388→    </div>
+   389→  );
+   390→}
+   391→
+   392→function CodeBlock({ event }: { event: CodeEvent }) {
+   393→  const [copied, setCopied] = useState(false);
+   394→
+   395→  async function handleCopy() {
+   396→    try {
+   397→      await navigator.clipboard.writeText(event.code);
+   398→    } catch {
+   399→      // Fallback for non-secure contexts
+   400→      const ta = document.createElement("textarea");
+   401→      ta.value = event.code;
+   402→      document.body.appendChild(ta);
+   403→      ta.select();
+   404→      try {
+   405→        document.execCommand("copy");
+   406→      } catch {
+   407→        /* clipboard unavailable */
+   408→      }
+   409→      document.body.removeChild(ta);
+   410→    }
+   411→    setCopied(true);
+   412→    setTimeout(() => setCopied(false), 1600);
+   413→  }
+   414→
+   415→  return (
+   416→    <div className="rounded-lg border border-slate-800 bg-black/50 overflow-hidden">
+   417→      <div className="flex items-center justify-between gap-2 px-2.5 py-1.5 border-b border-slate-800 bg-slate-900/70">
+   418→        <div className="flex items-center gap-2 min-w-0">
+   419→          <span className="text-[9px] font-bold font-mono tracking-widest px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-400 border border-amber-500/30 uppercase">
+   420→            {event.language || "Python"}
+   421→          </span>
+   422→          <span className="text-[11px] text-slate-400 truncate">
+   423→            {event.title || event.label || "executing…"}
+   424→          </span>
+   425→        </div>
+   426→        <button
+   427→          onClick={handleCopy}
+   428→          title="Copy source"
+   429→          className="p-1 rounded text-slate-500 hover:text-slate-200 hover:bg-slate-800 transition flex-shrink-0"
+   430→        >
+   431→          {copied ? (
+   432→            <Check className="w-3.5 h-3.5 text-emerald-400" />
+   433→          ) : (
+   434→            <Copy className="w-3.5 h-3.5" />
+   435→          )}
+   436→        </button>
+   437→      </div>
+   438→      <pre className="px-3 py-2.5 font-mono text-[11px] leading-relaxed text-emerald-300/90 whitespace-pre overflow-x-auto max-h-64 overflow-y-auto">
+   439→        {event.code}
+   440→      </pre>
+   441→    </div>
+   442→  );
+   443→}
+   444→
+   445→function ResultBlock({ event }: { event: CodeResultEvent }) {
+   446→  const pretty =
+   447→    typeof event.output === "string"
+   448→      ? event.output
+   449→      : JSON.stringify(event.output, null, 2);
+   450→  return (
+   451→    <div className="rounded-lg border border-emerald-900/50 bg-emerald-950/20 overflow-hidden">
+   452→      <div className="flex items-center gap-2 px-2.5 py-1.5 border-b border-emerald-900/40 bg-emerald-950/30">
+   453→        <span className="text-[9px] font-bold font-mono tracking-widest px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-400 border border-emerald-500/30">
+   454→          OUTPUT
+   455→        </span>
+   456→        <span className="text-[11px] text-slate-400 truncate">
+   457→          {event.title || event.label || "python run result"}
+   458→        </span>
+   459→      </div>
+   460→      <pre className="px-3 py-2 font-mono text-[11px] leading-relaxed text-emerald-200/90 whitespace-pre-wrap break-words max-h-52 overflow-y-auto">
+   461→        {pretty || "(empty output)"}
+   462→      </pre>
+   463→    </div>
+   464→  );
+   465→}
+   466→
+   467→function CropGroup({ crops }: { crops: CropEvent[] }) {
+   468→  const first = crops[0];
+   469→  return (
+   470→    <div className="rounded-lg border border-slate-800 bg-slate-900/40 p-2.5">
+   471→      <div className="flex items-center gap-2 mb-2">
+   472→        <ImageIcon className="w-3.5 h-3.5 text-teal-400 flex-shrink-0" />
+   473→        <span className="text-[11px] font-semibold text-slate-300 truncate" dir="auto">
+   474→          {first.title || first.label}
+   475→        </span>
+   476→        <span className="font-mono text-[10px] text-slate-500 flex-shrink-0">
+   477→          {crops.length} crop{crops.length > 1 ? "s" : ""}
+   478→        </span>
+   479→      </div>
+   480→      <div className={`flex gap-2.5 overflow-x-auto pb-1.5 ${DARK_SCROLLBAR}`}>
+   481→        {crops.map((c, idx) => (
+   482→          <figure key={`${c.i}-${idx}`} className="flex-shrink-0 w-fit max-w-[240px]">
+   483→            <img
+   484→              src={storageUrl(c.url)}
+   485→              alt={c.label}
+   486→              loading="lazy"
+   487→              className="h-28 w-auto max-w-[240px] object-contain rounded border border-slate-700 bg-black/60"
+   488→            />
+   489→            <figcaption className="mt-1 font-mono text-[10px] text-slate-500 truncate">
+   490→              {c.label}
+   491→              {c.note ? ` · ${c.note}` : ""}
+   492→            </figcaption>
+   493→          </figure>
+   494→        ))}
+   495→      </div>
+   496→    </div>
+   497→  );
+   498→}
+   499→
+   500→function CorrectionCard({ event }: { event: CorrectionEvent }) {
+   501→  const chipClass =
+   502→    event.confidence === "high"
+   503→      ? "bg-emerald-500/15 text-emerald-400 border-emerald-600/40"
+   504→      : event.confidence === "medium"
+   505→        ? "bg-amber-500/15 text-amber-400 border-amber-600/40"
+   506→        : "bg-rose-500/15 text-rose-400 border-rose-600/40";
+   507→  return (
+   508→    <div className="rounded-lg border border-amber-600/40 bg-amber-950/20 p-3 space-y-1.5">
+   509→      <div className="flex items-center justify-between gap-2">
+   510→        <span className="inline-flex items-center gap-1.5 text-[10px] font-bold font-mono tracking-widest text-amber-400 uppercase">
+   511→          <PenLine className="w-3 h-3" />
+   512→          Auto-corrected
+   513→        </span>
+   514→        <span
+   515→          className={`text-[9px] font-mono font-bold uppercase px-1.5 py-0.5 rounded border ${chipClass}`}
+   516→        >
+   517→          {event.confidence}
+   518→        </span>
+   519→      </div>
+   520→      <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+   521→        <span
+   522→          dir="auto"
+   523→          className="sindhi-text text-slate-500 line-through decoration-rose-500/70"
+   524→        >
+   525→          {event.original}
+   526→        </span>
+   527→        <span className="text-amber-500 font-mono flex-shrink-0">&rarr;</span>
+   528→        <span dir="rtl" className="sindhi-text text-amber-200 font-semibold">
+   529→          {event.corrected}
+   530→        </span>
+   531→      </div>
+   532→      {event.reason && (
+   533→        <p className="text-[11px] text-amber-500/80 leading-snug" dir="auto">
+   534→          {event.reason}
+   535→        </p>
+   536→      )}
+   537→    </div>
+   538→  );
+   539→}
+   540→
+   541→const VALIDATOR_STYLES: Record<
+   542→  ValidatorEvent["severity"],
+   543→  { wrap: string; icon: LucideIcon; label: string }
+   544→> = {
+   545→  error: {
+   546→    wrap: "border-rose-600/40 bg-rose-950/20 text-rose-300",
+   547→    icon: AlertOctagon,
+   548→    label: "text-rose-400",
+   549→  },
+   550→  warning: {
+   551→    wrap: "border-amber-600/40 bg-amber-950/20 text-amber-300",
+   552→    icon: AlertTriangle,
+   553→    label: "text-amber-400",
+   554→  },
+   555→  info: {
+   556→    wrap: "border-slate-700 bg-slate-900/60 text-slate-300",
+   557→    icon: Info,
+   558→    label: "text-slate-400",
+   559→  },
+   560→};
+   561→
+   562→function ValidatorRow({ event }: { event: ValidatorEvent }) {
+   563→  const style = VALIDATOR_STYLES[event.severity];
+   564→  const Icon = style.icon;
+   565→  return (
+   566→    <div
+   567→      className={`flex items-start gap-2 rounded-lg border p-2.5 text-xs leading-relaxed ${style.wrap}`}
+   568→    >
+   569→      <Icon className="w-4 h-4 mt-0.5 flex-shrink-0" />
+   570→      <div className="min-w-0 flex-1" dir="auto">
+   571→        {event.field && (
+   572→          <span className="font-mono font-bold mr-1">[{event.field}]</span>
+   573→        )}
+   574→        {event.message}
+   575→      </div>
+   576→      <span
+   577→        className={`text-[9px] font-mono font-bold uppercase tracking-widest flex-shrink-0 mt-0.5 ${style.label}`}
+   578→      >
+   579→        {event.severity}
+   580→      </span>
+   581→    </div>
+   582→  );
+   583→}
+   584→
+   585→function TranscriptionPanel({ event }: { event: TranscriptionEvent }) {
+   586→  return (
+   587→    <div className="rounded-lg border border-emerald-800/50 bg-gradient-to-b from-emerald-950/30 to-transparent overflow-hidden">
+   588→      <div className="flex items-center justify-between gap-2 px-3 py-1.5 border-b border-emerald-900/40">
+   589→        <span className="text-[10px] font-bold font-mono tracking-widest text-emerald-400">
+   590→          TRANSCRIPTION &middot; VERBATIM
+   591→        </span>
+   592→        <span className="font-mono text-[10px] text-slate-600">
+   593→          {fmtTime(event.ts)}
+   594→        </span>
+   595→      </div>
+   596→      <p
+   597→        dir="rtl"
+   598→        lang="sd"
+   599→        className="sindhi-text px-4 py-3 text-base text-emerald-50 whitespace-pre-wrap break-words"
+   600→      >
+   601→        {event.text}
+   602→      </p>
+   603→    </div>
+   604→  );
+   605→}
+   606→
+   607→function UsageBar({ event }: { event: UsageEvent }) {
+   608→  return (
+   609→    <div className="rounded-lg border border-slate-800 bg-slate-900/60 px-3 py-2 flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-[10px] text-slate-500">
+   610→      <span className="text-[9px] font-bold tracking-widest text-slate-400 uppercase w-full sm:w-auto">
+   611→        Usage
+   612→      </span>
+   613→      <span>
+   614→        model <span className="text-slate-300">{event.model_id}</span>
+   615→      </span>
+   616→      <span>
+   617→        prompt <span className="text-slate-300">{event.prompt_version}</span>
+   618→      </span>
+   619→      <span>
+   620→        exec{" "}
+   621→        <span className="text-emerald-400">{event.execution_time_seconds}s</span>
+   622→      </span>
+   623→      <span>
+   624→        tokens{" "}
+   625→        <span className="text-slate-300">
+   626→          {event.input_tokens} in / {event.output_tokens} out
+   627→        </span>
+   628→      </span>
+   629→    </div>
+   630→  );
+   631→}
+   632→
+   633→function PageDivider({ event }: { event: PageEvent }) {
+   634→  return (
+   635→    <div className="flex items-center gap-2 py-0.5">
+   636→      <span className="h-px flex-1 bg-slate-800" />
+   637→      <span className="inline-flex items-center gap-1.5 font-mono text-[10px] tracking-widest text-slate-500 uppercase">
+   638→        <FileText className="w-3 h-3 text-slate-600" />
+   639→        Page {(event.page_index ?? 0) + 1} &middot; {event.filename}
+   640→      </span>
+   641→      <span className="h-px flex-1 bg-slate-800" />
+   642→    </div>
+   643→  );
+   644→}
+   645→
+   646→function DoneBar({ event }: { event: DoneEvent }) {
+   647→  return (
+   648→    <div className="rounded-lg border border-emerald-700/50 bg-emerald-950/40 px-3.5 py-3 flex flex-col sm:flex-row sm:items-center gap-2 sm:gap-4">
+   649→      <div className="flex items-center gap-2.5 min-w-0">
+   650→        <CheckCircle2 className="w-5 h-5 text-emerald-400 flex-shrink-0" />
+   651→        <div className="min-w-0">
+   652→          <p className="text-sm font-bold text-emerald-300">
+   653→            Extraction pipeline completed
+   654→          </p>
+   655→          <p className="text-[11px] text-emerald-600 font-mono">
+   656→            Structured results are ready in the review workspace.
+   657→          </p>
+   658→        </div>
+   659→      </div>
+   660→      <div className="flex items-center gap-2 sm:ml-auto flex-shrink-0">
+   661→        <span className="font-mono text-[10px] px-2 py-1 rounded bg-emerald-500/10 border border-emerald-700/40 text-emerald-300">
+   662→          {event.pages} page{event.pages === 1 ? "" : "s"}
+   663→        </span>
+   664→        <span className="font-mono text-[10px] px-2 py-1 rounded bg-emerald-500/10 border border-emerald-700/40 text-emerald-300">
+   665→          {event.elapsed_seconds}s
+   666→        </span>
+   667→      </div>
+   668→    </div>
+   669→  );
+   670→}
+   671→
+   672→function ErrorBar({ event }: { event: ErrorEvent }) {
+   673→  return (
+   674→    <div className="rounded-lg border border-rose-700/50 bg-rose-950/30 px-3.5 py-3 flex items-start gap-2.5">
+   675→      <AlertOctagon className="w-5 h-5 text-rose-400 flex-shrink-0 mt-0.5" />
+   676→      <div className="min-w-0">
+   677→        <p className="text-sm font-bold text-rose-300">Pipeline error</p>
+   678→        <p
+   679→          dir="auto"
+   680→          className="text-xs text-rose-400/90 leading-relaxed break-words"
+   681→        >
+   682→          {event.message}
+   683→        </p>
+   684→      </div>
+   685→    </div>
+   686→  );
+   687→}
+   688→
+   689→function EventBody({ event }: { event: OcrStreamEvent }) {
+   690→  switch (event.kind) {
+   691→    case "stage": {
+   692→      const Icon = stageIconFor(event.phase);
+   693→      return (
+   694→        <div
+   695→          className={`flex items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 border ${
+   696→            event.status === "done"
+   697→              ? "border-slate-800/60 bg-slate-900/30"
+   698→              : "border-slate-800 bg-slate-900/80"
+   699→          }`}
+   700→        >
+   701→          <div className="flex items-center gap-2 min-w-0">
+   702→            <Icon
+   703→              className={`w-4 h-4 flex-shrink-0 ${
+   704→                event.status === "done" ? "text-emerald-500" : "text-amber-400"
+   705→              }`}
+   706→            />
+   707→            <span
+   708→              className="text-xs font-semibold text-slate-200 truncate"
+   709→              dir="auto"
+   710→            >
+   711→              {event.label}
+   712→            </span>
+   713→            <span className="font-mono text-[10px] text-slate-600 truncate hidden sm:inline">
+   714→              {event.phase}
+   715→            </span>
+   716→          </div>
+   717→          <div className="flex items-center gap-2 flex-shrink-0">
+   718→            <span className="font-mono text-[10px] text-slate-600">
+   719→              {fmtTime(event.ts)}
+   720→            </span>
+   721→            {event.status === "done" ? (
+   722→              <span className="inline-flex items-center gap-1 text-[9px] font-mono font-bold tracking-widest text-emerald-500">
+   723→                <CheckCircle2 className="w-3 h-3" />
+   724→                DONE
+   725→              </span>
+   726→            ) : (
+   727→              <span className="inline-flex items-center gap-1 text-[9px] font-mono font-bold tracking-widest text-amber-400">
+   728→                <Loader2 className="w-3 h-3 animate-spin" />
+   729→                RUNNING
+   730→              </span>
+   731→            )}
+   732→          </div>
+   733→        </div>
+   734→      );
+   735→    }
+   736→    case "code":
+   737→      return <CodeBlock event={event} />;
+   738→    case "code_result":
+   739→      return <ResultBlock event={event} />;
+   740→    case "thought":
+   741→      return (
+   742→        <div className="flex items-start gap-2">
+   743→          <Quote className="w-3.5 h-3.5 text-slate-600 mt-0.5 flex-shrink-0" />
+   744→          <p
+   745→            dir="auto"
+   746→            className="text-xs text-slate-400 leading-relaxed border-l-2 border-slate-700/70 pl-2.5 whitespace-pre-wrap break-words"
+   747→          >
+   748→            {event.text}
+   749→          </p>
+   750→        </div>
+   751→      );
+   752→    case "transcription":
+   753→      return <TranscriptionPanel event={event} />;
+   754→    case "correction":
+   755→      return <CorrectionCard event={event} />;
+   756→    case "validator":
+   757→      return <ValidatorRow event={event} />;
+   758→    case "usage":
+   759→      return <UsageBar event={event} />;
+   760→    case "page":
+   761→      return <PageDivider event={event} />;
+   762→    case "done":
+   763→      return <DoneBar event={event} />;
+   764→    case "error":
+   765→      return <ErrorBar event={event} />;
+   766→    case "crop":
+   767→      // Single (ungrouped) crop — normally grouped by groupTimeline()
+   768→      return <CropGroup crops={[event]} />;
+   769→  }
+   770→}
+   771→
+   772→// ---------------------------------------------------------------------------
+   773→// Main component
+   774→// ---------------------------------------------------------------------------
+   775→
+   776→export default function LiveOcrConsole({
+   777→  jobId,
+   778→  onComplete,
+   779→  onError,
+   780→  className = "",
+   781→}: LiveOcrConsoleProps) {
+   782→  const [events, setEvents] = useState<OcrStreamEvent[]>([]);
+   783→  const [status, setStatus] = useState<OcrStreamStatus>("idle");
+   784→  const [streamLost, setStreamLost] = useState(false);
+   785→  const [showJump, setShowJump] = useState(false);
+   786→
+   787→  const scrollRef = useRef<HTMLDivElement>(null);
+   788→  const nearBottomRef = useRef(true);
+   789→  const terminatedRef = useRef(false);
+   790→  const onCompleteRef = useRef(onComplete);
+   791→  const onErrorRef = useRef(onError);
+   792→  onCompleteRef.current = onComplete;
+   793→  onErrorRef.current = onError;
+   794→
+   795→  // ---- Stream lifecycle: one connection per jobId, no reconnect -----------
+   796→  // Finished jobs (status done/error) are rendered STATICALLY from the
+   797→  // recorded log instead of a live SSE replay. A live replay of a finished
+   798→  // job re-fires `done` -> onComplete -> parent reload -> remount -> replay,
+   799→  // i.e. an infinite remount loop that wiped the console every cycle.
+   800→  useEffect(() => {
+   801→    if (!jobId) {
+   802→      setEvents([]);
+   803→      setStreamLost(false);
+   804→      setStatus("idle");
+   805→      return;
+   806→    }
+   807→
+   808→    let cancelled = false;
+   809→    setEvents([]);
+   810→    setStreamLost(false);
+   811→    setStatus("streaming");
+   812→    nearBottomRef.current = true;
+   813→    setShowJump(false);
+   814→    terminatedRef.current = false;
+   815→
+   816→    let disposeLive: (() => void) | null = null;
+   817→
+   818→    const openLiveStream = () => {
+   819→      if (cancelled) return;
+   820→      const es = new EventSource(jobEventsUrl(jobId));
+   821→
+   822→      const append = (evt: OcrStreamEvent) => {
+   823→        // `stage: done` updates the matching pending `stage: start` row in place
+   824→        // instead of appending a duplicate header (everything else appends).
+   825→        setEvents((prev) => {
+   826→          if (evt.kind === "stage" && evt.status === "done") {
+   827→            for (let k = prev.length - 1; k >= 0; k--) {
+   828→              const e = prev[k];
+   829→              if (e.kind === "stage" && e.phase === evt.phase && e.status === "start") {
+   830→                const copy = prev.slice();
+   831→                copy[k] = { ...e, status: "done" };
+   832→                return copy;
+   833→              }
+   834→            }
+   835→          }
+   836→          return [...prev, evt];
+   837→        });
+   838→      };
+   839→
+   840→      es.onmessage = (msg: MessageEvent<string>) => {
+   841→        const evt = parseSseEvent(msg.data);
+   842→        if (!evt) return;
+   843→        append(evt);
+   844→        if (terminatedRef.current) return;
+   845→        if (evt.kind === "done") {
+   846→          terminatedRef.current = true;
+   847→          es.close();
+   848→          setStatus("done");
+   849→          onCompleteRef.current?.({
+   850→            elapsed_seconds: evt.elapsed_seconds,
+   851→            pages: evt.pages,
+   852→          });
+   853→        } else if (evt.kind === "error") {
+   854→          terminatedRef.current = true;
+   855→          es.close();
+   856→          setStatus("error");
+   857→          onErrorRef.current?.(evt.message);
+   858→        }
+   859→      };
+   860→
+   861→      es.onerror = () => {
+   862→        // A graceful server close after done/error also fires onerror — ignore.
+   863→        if (terminatedRef.current) return;
+   864→        terminatedRef.current = true;
+   865→        es.close();
+   866→        setStreamLost(true);
+   867→        setStatus("error");
+   868→        onErrorRef.current?.("Live event stream disconnected before completion.");
+   869→      };
+   870→
+   871→      disposeLive = () => {
+   872→        terminatedRef.current = true;
+   873→        es.close();
+   874→      };
+   875→    };
+   876→
+   877→    // Finished job? Render the recorded log statically (no live connection,
+   878→    // no completion callbacks — replays must never re-trigger the parent).
+   879→    fetch(jobLogUrl(jobId))
+   880→      .then((r) => (r.ok ? r.json() : null))
+   881→      .then((log: { status?: string; events?: unknown[] } | null) => {
+   882→        if (cancelled) return;
+   883→        if (
+   884→          log &&
+   885→          (log.status === "done" || log.status === "error") &&
+   886→          Array.isArray(log.events) &&
+   887→          log.events.length > 0
+   888→        ) {
+   889→          const evts = (log.events as unknown[])
+   890→            .map((e) => parseSseEvent(JSON.stringify(e)))
+   891→            .filter((e): e is OcrStreamEvent => e !== null);
+   892→          setEvents(evts);
+   893→          setStatus(log.status === "done" ? "done" : "error");
+   894→          return;
+   895→        }
+   896→        openLiveStream();
+   897→      })
+   898→      .catch(() => {
+   899→        openLiveStream();
+   900→      });
+   901→
+   902→    return () => {
+   903→      cancelled = true;
+   904→      disposeLive?.();
+   905→    };
+   906→  }, [jobId]);
+   907→
+   908→  // ---- Auto-scroll: only when the user is already near the bottom ---------
+   909→  const handleScroll = () => {
+   910→    const el = scrollRef.current;
+   911→    if (!el) return;
+   912→    const near = el.scrollHeight - el.scrollTop - el.clientHeight < 96;
+   913→    nearBottomRef.current = near;
+   914→    setShowJump(!near && events.length > 0);
+   915→  };
+   916→
+   917→  useEffect(() => {
+   918→    if (!nearBottomRef.current) return;
+   919→    const el = scrollRef.current;
+   920→    if (el) el.scrollTop = el.scrollHeight;
+   921→  }, [events]);
+   922→
+   923→  const jumpToLatest = () => {
+   924→    const el = scrollRef.current;
+   925→    if (!el) return;
+   926→    nearBottomRef.current = true;
+   927→    setShowJump(false);
+   928→    el.scrollTo({ top: el.scrollHeight, behavior: "smooth" });
+   929→  };
+   930→
+   931→  // ---- Derived stats for the desktop side card ----------------------------
+   932→  const timeline = useMemo(() => groupTimeline(events), [events]);
+   933→
+   934→  const stats = useMemo(() => {
+   935→    let stagesStarted = 0;
+   936→    let stagesDone = 0;
+   937→    let corrections = 0;
+   938→    let warnings = 0;
+   939→    let errors = 0;
+   940→    let crops = 0;
+   941→    let thoughts = 0;
+   942→    let pagesSeen = 0;
+   943→    let usage: UsageEvent | null = null;
+   944→    let done: DoneEvent | null = null;
+   945→    for (const e of events) {
+   946→      switch (e.kind) {
+   947→        case "stage":
+   948→          if (e.status === "done") stagesDone++;
+   949→          else stagesStarted++;
+   950→          break;
+   951→        case "correction":
+   952→          corrections++;
+   953→          break;
+   954→        case "validator":
+   955→          if (e.severity === "error") errors++;
+   956→          else if (e.severity === "warning") warnings++;
+   957→          break;
+   958→        case "crop":
+   959→          crops++;
+   960→          break;
+   961→        case "thought":
+   962→          thoughts++;
+   963→          break;
+   964→        case "page":
+   965→          pagesSeen = Math.max(pagesSeen, e.page_index + 1);
+   966→          break;
+   967→        case "usage":
+   968→          usage = e;
+   969→          break;
+   970→        case "done":
+   971→          done = e;
+   972→          break;
+   973→        default:
+   974→          break;
+   975→      }
+   976→    }
+   977→    return {
+   978→      stagesStarted,
+   979→      stagesDone,
+   980→      corrections,
+   981→      warnings,
+   982→      errors,
+   983→      crops,
+   984→      thoughts,
+   985→      pagesSeen,
+   986→      usage,
+   987→      done,
+   988→    };
+   989→  }, [events]);
+   990→
+   991→  const statusMeta: Record<
+   992→    OcrStreamStatus,
+   993→    { text: string; dot: string; textClass: string }
+   994→  > = {
+   995→    idle: { text: "STANDBY", dot: "bg-slate-600", textClass: "text-slate-500" },
+   996→    streaming: {
+   997→      text: "LIVE",
+   998→      dot: "bg-emerald-500",
+   999→      textClass: "text-emerald-400",
+  1000→    },
+  1001→    done: {
+  1002→      text: "COMPLETE",
+  1003→      dot: "bg-emerald-500",
+  1004→      textClass: "text-emerald-400",
+  1005→    },
+  1006→    error: { text: "FAILED", dot: "bg-rose-500", textClass: "text-rose-400" },
+  1007→  };
+  1008→  const meta = statusMeta[status];
+  1009→
+  1010→  const StatRow = ({
+  1011→    k,
+  1012→    v,
+  1013→    vClass = "text-slate-300",
+  1014→  }: {
+  1015→    k: string;
+  1016→    v: string;
+  1017→    vClass?: string;
+  1018→  }) => (
+  1019→    <div className="flex items-center justify-between gap-2">
+  1020→      <dt className="text-slate-500">{k}</dt>
+  1021→      <dd className={`truncate ${vClass}`}>{v}</dd>
+  1022→    </div>
+  1023→  );
+  1024→
+  1025→  return (
+  1026→    <div
+  1027→      className={`grid grid-cols-1 lg:grid-cols-3 gap-4 items-start ${className}`}
+  1028→    >
+  1029→      {/* ---------------- Console panel (2/3 width on desktop) --------------- */}
+  1030→      <section
+  1031→        aria-label="AI Transparency Console"
+  1032→        className="lg:col-span-2 rounded-xl border border-slate-800 bg-slate-950 shadow-lg overflow-hidden"
+  1033→      >
+  1034→        {/* Header row */}
+  1035→        <div className="flex items-center justify-between gap-3 px-4 py-2.5 border-b border-slate-800 bg-slate-900/60">
+  1036→          <div className="flex items-center gap-2.5 min-w-0">
+  1037→            <span className="relative flex h-2.5 w-2.5 flex-shrink-0">
+  1038→              {status === "streaming" && (
+  1039→                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
+  1040→              )}
+  1041→              <span
+  1042→                className={`relative inline-flex rounded-full h-2.5 w-2.5 ${meta.dot}`}
+  1043→              />
+  1044→            </span>
+  1045→            <span
+  1046→              className={`font-mono text-xs font-bold tracking-widest ${meta.textClass}`}
+  1047→            >
+  1048→              {meta.text}
+  1049→            </span>
+  1050→            <span className="text-xs font-semibold text-slate-300 hidden sm:inline whitespace-nowrap">
+  1051→              AI Transparency Console
+  1052→            </span>
+  1053→            {jobId && (
+  1054→              <span className="font-mono text-[10px] text-slate-600 truncate hidden md:inline">
+  1055→                job:{jobId.slice(0, 8)}
+  1056→              </span>
+  1057→            )}
+  1058→          </div>
+  1059→          <div className="flex items-center gap-2 flex-shrink-0">
+  1060→            {status === "streaming" && (
+  1061→              <span className="text-[10px] font-mono text-amber-400 animate-pulse">
+  1062→                streaming&hellip;
+  1063→              </span>
+  1064→            )}
+  1065→            <span className="font-mono text-[10px] px-2 py-0.5 rounded-full border border-slate-700 text-slate-400">
+  1066→              {events.length} event{events.length === 1 ? "" : "s"}
+  1067→            </span>
+  1068→          </div>
+  1069→        </div>
+  1070→
+  1071→        {/* Timeline body */}
+  1072→        <div className="relative">
+  1073→          <div
+  1074→            ref={scrollRef}
+  1075→            onScroll={handleScroll}
+  1076→            className={`overflow-y-auto max-h-[50vh] min-h-[220px] px-3.5 py-3 bg-[radial-gradient(ellipse_at_top,rgba(16,185,129,0.04),transparent_60%)] ${DARK_SCROLLBAR}`}
+  1077→          >
+  1078→            {streamLost && (
+  1079→              <div className="mb-3 rounded-lg border border-rose-700/50 bg-rose-950/30 px-3 py-2 text-xs text-rose-300 flex items-start gap-2">
+  1080→                <AlertOctagon className="w-4 h-4 flex-shrink-0 mt-0.5" />
+  1081→                <span>
+  1082→                  Connection to the event stream was lost. Batch status will
+  1083→                  still update via background polling.
+  1084→                </span>
+  1085→              </div>
+  1086→            )}
+  1087→
+  1088→            {timeline.length === 0 ? (
+  1089→              <div className="min-h-[190px] flex flex-col items-center justify-center text-center gap-2 py-10">
+  1090→                <Terminal className="w-6 h-6 text-slate-700" />
+  1091→                <p className="font-mono text-xs text-slate-500">
+  1092→                  {status === "streaming"
+  1093→                    ? "Connecting to pipeline stream"
+  1094→                    : "Waiting for pipeline events"}
+  1095→                  <span className="animate-pulse text-emerald-500">&#9612;</span>
+  1096→                </p>
+  1097→                <p className="text-[11px] text-slate-600 max-w-xs">
+  1098→                  Every preprocessing step, python run, AI thought, correction
+  1099→                  and validation will appear here in real time.
+  1100→                </p>
+  1101→              </div>
+  1102→            ) : (
+  1103→              timeline.map((item, idx) => {
+  1104→                const isLast = idx === timeline.length - 1;
+  1105→                if (item.kind === "crops") {
+  1106→                  return (
+  1107→                    <TimelineRow
+  1108→                      key={`crops-${item.crops[0]?.i ?? idx}`}
+  1109→                      dotClass="bg-teal-400"
+  1110→                      isLast={isLast}
+  1111→                    >
+  1112→                      <CropGroup crops={item.crops} />
+  1113→                    </TimelineRow>
+  1114→                  );
+  1115→                }
+  1116→                const event = item.event;
+  1117→                return (
+  1118→                  <TimelineRow
+  1119→                    key={`${event.kind}-${event.i}-${idx}`}
+  1120→                    dotClass={dotClassFor(event)}
+  1121→                    isLast={isLast}
+  1122→                  >
+  1123→                    <EventBody event={event} />
+  1124→                  </TimelineRow>
+  1125→                );
+  1126→              })
+  1127→            )}
+  1128→          </div>
+  1129→
+  1130→          {/* Jump to latest */}
+  1131→          {showJump && (
+  1132→            <button
+  1133→              onClick={jumpToLatest}
+  1134→              className="absolute bottom-3 right-4 z-10 inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-full bg-slate-800 border border-slate-600 text-[11px] font-semibold text-slate-200 shadow-lg hover:bg-slate-700 transition"
+  1135→            >
+  1136→              <ArrowDownToLine className="w-3.5 h-3.5 text-emerald-400" />
+  1137→              Jump to latest
+  1138→            </button>
+  1139→          )}
+  1140→        </div>
+  1141→      </section>
+  1142→
+  1143→      {/* ---------------- Desktop-only run stats card (1/3) ------------------ */}
+  1144→      <aside
+  1145→        aria-label="Run statistics"
+  1146→        className="hidden lg:block rounded-xl border border-slate-800 bg-slate-950 p-4 space-y-3 shadow-lg"
+  1147→      >
+  1148→        <div className="flex items-center gap-2">
+  1149→          <Activity className="w-4 h-4 text-emerald-400" />
+  1150→          <h3 className="font-mono text-[11px] font-bold tracking-widest text-slate-300 uppercase">
+  1151→            Run Stats
+  1152→          </h3>
+  1153→        </div>
+  1154→        <dl className="space-y-1.5 font-mono text-[11px]">
+  1155→          <StatRow
+  1156→            k="status"
+  1157→            v={meta.text}
+  1158→            vClass={
+  1159→              status === "error"
+  1160→                ? "text-rose-400"
+  1161→                : status === "streaming"
+  1162→                  ? "text-emerald-400"
+  1163→                  : "text-slate-300"
+  1164→            }
+  1165→          />
+  1166→          <StatRow k="events" v={String(events.length)} />
+  1167→          <StatRow
+  1168→            k="stages"
+  1169→            v={`${stats.stagesDone} done / ${stats.stagesStarted} running`}
+  1170→          />
+  1171→          <StatRow
+  1172→            k="pages"
+  1173→            v={String(Math.max(stats.pagesSeen, stats.done?.pages ?? 0))}
+  1174→          />
+  1175→          <StatRow
+  1176→            k="crops"
+  1177→            v={String(stats.crops)}
+  1178→            vClass={stats.crops > 0 ? "text-teal-400" : "text-slate-300"}
+  1179→          />
+  1180→          <StatRow k="thoughts" v={String(stats.thoughts)} />
+  1181→          <StatRow
+  1182→            k="corrections"
+  1183→            v={String(stats.corrections)}
+  1184→            vClass={stats.corrections > 0 ? "text-amber-400" : "text-slate-300"}
+  1185→          />
+  1186→          <StatRow
+  1187→            k="validator"
+  1188→            v={`${stats.errors} err / ${stats.warnings} warn`}
+  1189→            vClass={
+  1190→              stats.errors > 0
+  1191→                ? "text-rose-400"
+  1192→                : stats.warnings > 0
+  1193→                  ? "text-amber-400"
+  1194→                  : "text-slate-300"
+  1195→            }
+  1196→          />
+  1197→          <StatRow
+  1198→            k="tokens"
+  1199→            v={
+  1200→              stats.usage
+  1201→                ? `${stats.usage.input_tokens} in / ${stats.usage.output_tokens} out`
+  1202→                : "—"
+  1203→            }
+  1204→          />
+  1205→          <StatRow
+  1206→            k="elapsed"
+  1207→            v={stats.done ? `${stats.done.elapsed_seconds}s` : "—"}
+  1208→            vClass={stats.done ? "text-emerald-400" : "text-slate-300"}
+  1209→          />
+  1210→        </dl>
+  1211→        {stats.usage && (
+  1212→          <div className="pt-2 border-t border-slate-800/80 space-y-1 font-mono text-[10px] text-slate-500">
+  1213→            <p className="truncate">
+  1214→              model <span className="text-slate-400">{stats.usage.model_id}</span>
+  1215→            </p>
+  1216→            <p className="truncate">
+  1217→              prompt{" "}
+  1218→              <span className="text-slate-400">{stats.usage.prompt_version}</span>
+  1219→            </p>
+  1220→          </div>
+  1221→        )}
+  1222→        <p className="text-[10px] text-slate-600 leading-relaxed border-t border-slate-800/80 pt-2">
+  1223→          This console shows the raw OCR pipeline as it happens — code it runs,
+  1224→          lines it crops, what it &ldquo;thinks&rdquo;, and every correction.
+  1225→        </p>
+  1226→      </aside>
+  1227→    </div>
+  1228→  );
+  1229→}
+  1230→
