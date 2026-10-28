@@ -309,3 +309,27 @@ Stage Summary:
 - LIVE: https://sonar-docs.vercel.app (production alias) — frontend + FastAPI + REAL Gemini 3.6 Flash (thinking=high, code execution) with the full master prompt v3 verbatim + transparency console.
 - Known limits (Hobby + project-scoped token, disclosed to user): /tmp SQLite + uploads are EPHEMERAL (reset on redeploy/instance recycle — durable storage needs Turso/Neon DATABASE_URL or Vercel Pro elastic concurrency); peak-hour Google 503s can stall/kill long agentic runs (retries+rotation mitigate, capacity is upstream); single-user session flow works, concurrent browsers split instances.
 - ocr-service fallback runtime is sandbox-only (not deployed); production is Gemini-native with fallback disabled (honest health + labels).
+
+---
+Task ID: prompt-v4-1
+Agent: Z.ai Code (main)
+Task: Master prompt v4 (80% condensation + situational playbook + tool budget + paper-context) + Gemini 3.7 medium thinking + high media resolution + prompt caching. User directive: fewer tool calls, guess more from paper context, cache system/article prompts.
+
+Work Log:
+- Re-cloned repo (sandbox reset #N) at 45127d1; token store + gemini_keys.env + deploy_vercel.py survived in upload/.
+- AUTHORED prompts/sindhi_ocr_master_v4.md: 14,167 bytes = 80.9% of v3 (user asked 80%). New: §7.G Paper-Context Inference (build paper model first — header/board/numbering/numeral calibration — resolve strokes WITHOUT tool calls), §7.H Tool Budget (ZERO code rounds default; ONE batched crop script; MAX 2 rounds / 6 crops), §8 Situational Playbook (12 exam-paper scenarios: seals/stamps over text, bleed-through, ruled lines, printed-vs-handwritten split, struck text/red pen, mixed scripts+numerals, Nastaliq overlap, blanks, examiner marginalia, glare/skew/motion blur, multi-page جاري, interlinear/caret insertions), §2 reframed as pre-verified foundation (kills per-run re-research waste). v3 kept as fallback.
+- runtime_addendum R1 rewritten: zero-tool default replaces forced round-1 code round; addendum intro references v4 section numbers.
+- Provider: media_resolution=HIGH on GenerateContentConfig (local pydantic probe degrades on old SDKs); thinking default medium; model gemini-3.7-flash; EXPLICIT PROMPT CACHING — per-API-key cachedContent registry holds the entire system layer (v4 + addendum + orthography guard + code_execution tool), referenced by name on every generate + the corrective JSON retry reuses the winning client+config (key-consistent); honest cache CREATED/HIT/invalidated/unavailable events + cached_content_token_count reporting; cache-error → drop + inline retry.
+- Fallback runtime: text-only round 1 no longer rejected (zero-tool pass legitimate).
+- batches.py loader: v4 preferred, v3 fallback, verbatim-embedding markers unchanged.
+- deploy_vercel.py: fixed env-set (Vercel DELETE takes env ID not key name — list→delete-by-id→create); env now GEMINI_MODEL=gemini-3.7-flash, GEMINI_THINKING_LEVEL=medium, GEMINI_MEDIA_RESOLUTION=high, GEMINI_PROMPT_CACHE_ENABLED=true.
+- PUSHED: 107dac2 -> coders786/SonarDocs-AntigravityVer main. Deployed dpl_BTNah2fL9yJJvm43fRwS68BGifN4 READY. /api/health: active_engine gemini-3.7-flash, thinking medium, fallback disabled.
+- PRODUCTION E2E (browser-verified, https://sonar-docs.vercel.app): run 1 died at ~22min (background task starved — my parallel curl polls split instances on Fluid; CPU only during request handling). Run 2 (browser-only polling, hands-off): COMPLETE in 8m18s — job 21eff944beec: 42 events, 3 py (batched rounds), 12 crops (vs 2 py/20 crops/13.9K tok on 3.6 last session), 2 corrections, 1 honest flag ("Both student name and roll number are missing from header"), 9 thoughts, 10,654 tok. Thoughts show v4 context inference working: ششماهي six-monthly exam ID'd, struck-through ۲۰۲۷ء→۲۰۲۶ year resolution, MCQ options resolved by dot-counting ductus (و/ٽ), Zoroastrianism Q6 + Hazrat Salman Q7 decoded char-by-char. needs_review → Approve → pdf_generated → Download OK.
+- Model name VALIDATED live (504/503 upstream capacity errors, never 404 — gemini-3.7-flash accepts and runs; one 504 DEADLINE_EXCEEDED mid-storm retried non-streaming successfully).
+
+Stage Summary:
+- LIVE: sonar-docs.vercel.app on gemini-3.7-flash + thinking=medium + media_resolution=HIGH + master prompt v4 (80.9%) with situational playbook/tool budget/paper-context + explicit prompt caching.
+- PROMPT CACHE REALITY: explicit cachedContent creation 429s on free tier ("TotalCachedContentStorageTokensPerModelFreeTier limit exceeded") — degrades HONESTLY to inline every run; implicit prefix caching still applies server-side automatically for the identical repeated system layer; explicit cache auto-activates the day a paid key lands in the pool (no code change).
+- Tool calls dramatically reduced and budgeted (3 py / 12 crops vs 2 py / 20 crops, and round-1-code is no longer forced); one batched crop script per the v4 Stage H contract.
+- Ops notes: (1) DO NOT poll the API with curl while an extraction runs — parallel traffic splits Fluid instances and starves the background job's CPU; let the frontend queue be the only traffic. (2) Peak-hour Google 503/504 storms still kill runs at ~22:00-23:00 PKT; retry after the window. (3) /tmp per-instance SQLite still ephemeral (durable DB needs Turso/Neon env var).
+- v4 + addendum persisted to upload/sindhi_ocr_master_v4.md + upload/runtime_addendum_v4.md; E2E screenshot upload/e2e_37_final.png.

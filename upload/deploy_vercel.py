@@ -90,6 +90,13 @@ def stage():
 
 def set_env(envs):
     for k, v in envs.items():
+        # DELETE takes the env ID (not the key name); remove every existing
+        # binding of this key first, then create fresh across all targets
+        code, lst = api('GET', f'/v9/projects/{PROJECT}/env')
+        for e in (lst.get('envs', []) if isinstance(lst, dict) else []):
+            if e.get('key') == k:
+                dc, _ = api('DELETE', f'/v9/projects/{PROJECT}/env/{e["id"]}')
+                print(f'  env {k}: removed old binding {e["id"]} -> {dc}')
         code, resp = api('POST', f'/v9/projects/{PROJECT}/env?upsert=true',
                          body={'key': k, 'value': v, 'type': 'encrypted',
                                'target': ['production', 'preview', 'development']})
@@ -162,8 +169,10 @@ if __name__ == '__main__':
             'OCR_FALLBACK_ENABLED': 'false',
             'SECRET_KEY': secrets.token_hex(24),
             'ALLOWED_ORIGINS': 'https://sonar-docs.vercel.app,http://localhost:3000',
-            'GEMINI_MODEL': 'gemini-3.6-flash',
-            'GEMINI_THINKING_LEVEL': 'high',
+            'GEMINI_MODEL': 'gemini-3.7-flash',
+            'GEMINI_THINKING_LEVEL': 'medium',
+            'GEMINI_MEDIA_RESOLUTION': 'high',
+            'GEMINI_PROMPT_CACHE_ENABLED': 'true',
             'GEMINI_ENABLE_CODE_EXECUTION': 'true',
         })
     if action in ('all', 'unlink'):
