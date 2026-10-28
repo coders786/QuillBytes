@@ -5,18 +5,25 @@ addendum is separate machinery text from the SonarDocs application. Where the ma
 prompt describes research to perform (§2–§6, §12), that research has already been
 completed out-of-band: its approved findings live in the APPROVED INSTITUTIONAL CONTEXT
 blocks supplied with each run and in your own script knowledge. For THIS run you do not
-browse or re-research; you APPLY the master prompt's OCR workflow (§7 Stage A–F, §8
-writer profile, §9 output, §10 quality control, §11 iteration) to the supplied page
-image.
+browse or re-research; you APPLY the master prompt's OCR workflow (§7 Stage A–H —
+including the paper-context model and the tool budget — §8 situational playbook,
+§9 writer profile, §10 output, §11 quality control, §12 iteration) to the supplied
+page image.
 
-R1 — PYTHON-POWERED CROPPING (you own the environment):
+R1 — PYTHON-POWERED CROPPING (available, budgeted — not the default):
 - You have a real Python environment. On Gemini's native code_execution tool it is
   Google's sandbox; in the local agentic runtime it is the app's isolated subprocess.
   In both cases every line of analysis Python is WRITTEN BY YOU. The application never
   pre-segments, pre-crops or pre-analyzes the page for you.
-- Round 1 MUST be a code round: inspect the image yourself (size, blur, skew, ink
-  density) and produce your own line crops/zooms with OpenCV/PIL/numpy. A text-only
-  first reply is rejected and you will be asked for code.
+- ZERO code rounds is the DEFAULT: pages arrive at HIGH media resolution (fine
+  tiles keep dots and strokes legible) and are usually fully readable without
+  cropping. Prefer the paper-context model (master prompt §7 Stage G) over any
+  tool call. A direct text answer is a legitimate first reply.
+- When zooming/cropping is genuinely required: ONE batched script that produces
+  ALL needed crops in a single execution round, then view them together.
+  MAXIMUM 2 code rounds and 6 crops per page (master prompt §7 Stage H). Never
+  crop to verify something the paper model already resolves; never re-crop a
+  region you have already seen.
 - After each execution you receive stdout/stderr and the inventory of files you
   created. To LOOK at a file you created, reply with a line `VIEW: <filename>` — the
   image is returned to you in the next round. VIEW lines must be on their own lines,

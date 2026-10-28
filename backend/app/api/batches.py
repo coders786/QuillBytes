@@ -38,19 +38,24 @@ PROMPTS_CANDIDATES = [
     os.path.join(_BACKEND_ROOT, "prompts"),
 ]
 PROMPTS_DIR = next((p for p in PROMPTS_CANDIDATES if os.path.isdir(p)), PROMPTS_CANDIDATES[0])
+MASTER_V4_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v4.md")
 MASTER_V3_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v3.md")
 ADDENDUM_PATH = os.path.join(PROMPTS_DIR, "runtime_addendum.md")
 SYSTEM_PROMPT_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_system.md")
 
 def load_system_instruction() -> str:
-    """Prompt preference: MASTER PROMPT v3 (verbatim) + runtime addendum ->
-    legacy v1. The master prompt file is embedded VERBATIM — never edit,
-    summarize or reflow it (user directive)."""
+    """Prompt preference: MASTER PROMPT v4 (condensed to ~80% of v3 with the
+    situational playbook, tool budget and paper-context stages) + runtime
+    addendum -> v3 verbatim -> legacy v1. The active master prompt file is
+    embedded VERBATIM (user directive)."""
     try:
         master = ""
-        if os.path.exists(MASTER_V3_PATH):
-            with open(MASTER_V3_PATH, "r", encoding="utf-8") as f:
-                master = f.read().strip()
+        for path in (MASTER_V4_PATH, MASTER_V3_PATH):
+            if os.path.exists(path):
+                with open(path, "r", encoding="utf-8") as f:
+                    master = f.read().strip()
+                if master:
+                    break
         if master:
             addendum = ""
             if os.path.exists(ADDENDUM_PATH):

@@ -9,9 +9,12 @@ class Settings(BaseSettings):
     # API Security & Gemini
     GEMINI_API_KEY: str = Field(default="", description="Google Gemini API Key")
     GEMINI_API_KEYS: str = Field(default="", description="Optional comma-separated Gemini key pool — rotates on transient capacity errors")
-    GEMINI_MODEL: str = Field(default="gemini-3.6-flash", description="Gemini model identifier")
-    GEMINI_THINKING_LEVEL: str = Field(default="high", description="Thinking level: low, medium, high (Gemini 3 knob)")
-    GEMINI_ENABLE_CODE_EXECUTION: bool = Field(default=True, description="Enable code execution tool for vision crops")
+    GEMINI_MODEL: str = Field(default="gemini-3.7-flash", description="Gemini model identifier")
+    GEMINI_THINKING_LEVEL: str = Field(default="medium", description="Thinking level: low, medium, high (Gemini 3 knob)")
+    GEMINI_ENABLE_CODE_EXECUTION: bool = Field(default=True, description="Enable code execution tool — available but budget-limited by the master prompt")
+    GEMINI_MEDIA_RESOLUTION: str = Field(default="high", description="Image media resolution: low, medium, high (high = fine tiles, fewer crops needed)")
+    GEMINI_PROMPT_CACHE_ENABLED: bool = Field(default=True, description="Store the system layer (master prompt + addendum + guard) as an explicit Gemini cachedContent and reuse it")
+    GEMINI_PROMPT_CACHE_TTL_SECONDS: int = Field(default=3600, description="TTL of the explicit prompt cache")
 
     # Fallback pipeline (local VLM via ocr-service) — used when Gemini is not
     # configured or fails; every fallback use is disclosed in the stream + UI.
