@@ -223,3 +223,20 @@ Stage Summary:
 - Gemini key is valid but unusable from THIS sandbox due to Google's HK geo-block (external policy, not a code bug).
 - Two real paths to true Gemini: (a) user runs repo locally (Pakistan is a supported region) — key already in backend/.env; (b) route through a proxy in a supported region via HTTPS_PROXY env var before starting uvicorn (google-genai/httpx respects it).
 - Until then: every run transparently attempts Gemini first and falls back to hardened GLM fallback, with the whole story visible in the AI Transparency Console.
+
+---
+Task ID: 3
+Agent: Z.ai Code (main)
+Task: User requested gemini-3.6-flash + thinking=high + new Deep-Research master prompt verbatim. DISCOVERY: sandbox was reset; /home/z/repos wiped.
+
+Work Log:
+- Found /home/z/repos/SonarDocs-AntigravityVer GONE (sandbox reset): repo clone with ALL fixes (agentic sandbox_exec, ocr_stream, jobs SSE, LiveOcrConsole, honest engine labels, _SINDHI_OCR_GUARD, .env with Gemini key) unrecoverable. /home/z/venv-sonar also wiped. Only my-project + /home/z/my-project/upload survived.
+- Searched for GitHub PAT: ~/.git-credentials (absent), git config, env, bash history, tool-results, worklog — NOT stored anywhere. Private repo cannot be re-cloned anonymously (git clone fails: auth required).
+- RECOVERED assets: /home/z/my-project/upload/{WhatsApp Image...jpeg (user test photo, backed up as sindhi_test_page_backup.jpg), Pasted Content_1793125862082.txt (50,742-char original master prompt)}.
+- SAVED user's NEW master prompt (Deep Research version, 13 sections) verbatim to /home/z/my-project/upload/master_prompt_v3_deep_research.md.
+- REBUILT /home/z/venv-sonar (Python 3.12.16) with full dep set: fastapi, uvicorn[standard], sqlalchemy, pydantic-settings, google-genai 2.33.0, httpx, arabic-reshaper, python-bidi, reportlab, opencv-python-headless 5.0.0, pillow, numpy, scipy, python-multipart, fonttools. All imports verified.
+- VERIFIED /home/z/my-project/src/app/api/spawn-backend/route.ts survived (spawns uvicorn from /home/z/repos/SonarDocs-AntigravityVer/backend as child of long-lived next-server; idempotent, port-8000-aware).
+
+Stage Summary:
+- BLOCKER: need the user's GitHub PAT re-pasted to re-clone coders786/SonarDocs-AntigravityVer (private).
+- Once cloned, rebuild sequence (all documented in this worklog): (1) re-apply config.py/main.py hardening; (2) recreate gemini_provider.py agentic fallback + sandbox_exec.py + ocr_stream.py + jobs.py + extract-stream endpoint; (3) recreate mini-services/ocr-service (node_modules are committed in repo, will restore); (4) frontend: api.ts, LiveOcrConsole.tsx, review/page.tsx, page.tsx, next.config rewrites; (5) wire NEW settings: GEMINI_MODEL=gemini-3.6-flash, GEMINI_THINKING_LEVEL=high, GEMINI_ENABLE_CODE_EXECUTION=true, system prompt = master_prompt_v3_deep_research.md verbatim (+ RUNTIME ADDENDUM for pipeline mechanics); (6) restore .env with user's Gemini key (AQ.Ab8RN6...); (7) restart backend (spawn route) + ocr-service; (8) E2E with backed-up test image.
