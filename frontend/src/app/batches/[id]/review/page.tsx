@@ -32,7 +32,9 @@ import {
   approveBatch,
   generateBatchPdf,
   storageUrl,
+  downloadBatchPdf,
 } from "@/lib/api";
+import { BackendImage } from "@/components/BackendImage";
 import type { BackendHealth } from "@/lib/api";
 import LiveOcrConsole from "@/components/LiveOcrConsole";
 import { Batch, DocumentPage, ExamPaperExtraction, ValidationIssue } from "@/lib/types";
@@ -105,6 +107,14 @@ export default function BatchReviewPage() {
       setPageExtraction(ext);
     } catch (e) {
       setPageExtraction(null);
+    }
+  }
+
+  async function handleDownloadPdf() {
+    try {
+      await downloadBatchPdf(batchId);
+    } catch (e: any) {
+      setExtractError(e?.message || "PDF download failed");
     }
   }
 
@@ -282,14 +292,13 @@ export default function BatchReviewPage() {
           )}
 
           {batch.status === "pdf_generated" && (
-            <a
-              href={`/api/batches/${batch.id}/download/pdf`}
-              download
+            <button
+              onClick={handleDownloadPdf}
               className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 shadow-sm transition"
             >
               <Download className="w-4 h-4" />
               Download PDF
-            </a>
+            </button>
           )}
         </div>
       </div>
@@ -401,11 +410,11 @@ export default function BatchReviewPage() {
           {/* Image Canvas container */}
           <div className="flex-1 overflow-auto p-4 bg-slate-100 flex items-center justify-center">
             {currentPage ? (
-              <img
-                src={
+              <BackendImage
+                path={
                   viewProcessed && currentPage.processed_file_path
-                    ? storageUrl(currentPage.processed_file_path)
-                    : storageUrl(currentPage.file_path)
+                    ? currentPage.processed_file_path
+                    : currentPage.file_path
                 }
                 alt="Document Scan"
                 style={{ transform: `scale(${zoomLevel})`, transformOrigin: "top center" }}

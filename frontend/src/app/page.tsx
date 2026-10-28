@@ -17,7 +17,7 @@ import {
   FileCode,
   FileSpreadsheet,
 } from "lucide-react";
-import { fetchBatches, createBatch, fetchHealth } from "@/lib/api";
+import { fetchBatches, createBatch, fetchHealth, downloadBatchPdf } from "@/lib/api";
 import type { BackendHealth } from "@/lib/api";
 import { Batch } from "@/lib/types";
 
@@ -354,15 +354,14 @@ export default function DashboardPage() {
                     </Link>
 
                     {batch.status === "pdf_generated" && (
-                      <a
-                        href={`/api/batches/${batch.id}/download/pdf`}
-                        download
+                      <button
+                        onClick={() => downloadBatchPdf(batch.id).catch(() => undefined)}
                         className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1 transition"
                         title="Download PDF"
                       >
                         <FileText className="w-3.5 h-3.5 text-red-600" />
                         PDF
-                      </a>
+                      </button>
                     )}
                   </div>
                 </div>

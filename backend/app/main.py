@@ -37,9 +37,14 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-# Mount storage directory for document image viewing
-if os.path.exists(settings.STORAGE_DIR):
-    app.mount("/storage", StaticFiles(directory=settings.STORAGE_DIR), name="storage")
+# Mount storage for document image/PDF viewing. The DB persists full paths
+# like "<STORAGE_DIR>/uploads/<batch>/processed/x.jpeg" — i.e. relative to the
+# PARENT of STORAGE_DIR — so the mount must expose that parent at /storage
+# for URLs of the form /storage/uploads/... to resolve (STORAGE_DIR itself
+# already ends in /uploads; mounting it directly would double the segment).
+_storage_parent = os.path.dirname(os.path.abspath(settings.STORAGE_DIR))
+if os.path.exists(_storage_parent):
+    app.mount("/storage", StaticFiles(directory=_storage_parent), name="storage")
 
 # Include API Routers
 app.include_router(institutions_router, prefix="/api")

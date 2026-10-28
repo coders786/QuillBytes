@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchJobLog, storageUrl, JobEvent } from "@/lib/api";
+import { fetchJobLog, JobEvent } from "@/lib/api";
+import { BackendImage } from "@/components/BackendImage";
 
 export interface LiveOcrConsoleProps {
   jobId: string | null;
@@ -700,10 +701,9 @@ export default function LiveOcrConsole({
                   key={`${row.key}-${i}`}
                   className="space-y-1 rounded-lg border border-stone-800 bg-neutral-900/70 p-1.5"
                 >
-                  <img
-                    src={storageUrl(c.url)}
+                  <BackendImage
+                    path={c.url}
                     alt={c.label || "AI evidence crop"}
-                    loading="lazy"
                     className="h-24 w-full rounded object-cover border border-stone-800 bg-black/40"
                   />
                   <figcaption className="flex items-center justify-between gap-1 text-[9.5px] text-stone-400">

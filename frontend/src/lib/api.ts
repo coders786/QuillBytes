@@ -195,6 +195,42 @@ export function storageUrl(p: string): string {
   return p;
 }
 
+/** Object-URL cache for backend artifacts fetched through the queue. */
+const objectUrlCache = new Map<string, string>();
+
+/**
+ * Fetches a backend artifact (image/PDF bytes) through the serialized queue
+ * and returns a browser object URL. See BackendImage for why artifacts must
+ * not be loaded via plain <img src>.
+ */
+export async function fetchStorageObjectUrl(url: string): Promise<string> {
+  const cached = objectUrlCache.get(url);
+  if (cached) return cached;
+  const res = await queuedFetch(url);
+  if (!res.ok) throw new Error(`Artifact unavailable (${res.status})`);
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  objectUrlCache.set(url, objUrl);
+  return objUrl;
+}
+
+/** Download a batch PDF (or any /api artifact) via the queue as a file. */
+export async function downloadBatchPdf(batchId: string): Promise<void> {
+  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/download/pdf`, {
+    headers: getHeaders(),
+  });
+  if (!res.ok) throw new Error("PDF download failed");
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = `sonardocs-${batchId}.pdf`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+}
+
 export async function fetchBatches(): Promise<Batch[]> {
   const res = await queuedFetchRetry(`${API_BASE}/batches`, {
     headers: getHeaders(),
