@@ -403,7 +403,10 @@ class GeminiDocumentProvider:
         output_tokens = 0
         last_err: Optional[Exception] = None
 
-        for attempt in range(3):
+        # 5 attempts with long transient-capacity backoff: Google's
+        # "high demand" 503s can last minutes; 3 quick retries over ~3s
+        # were not enough to ride them out (observed live on production).
+        for attempt in range(5):
             try:
                 stream = client.models.generate_content_stream(
                     model=self.model_id,
@@ -472,7 +475,29 @@ class GeminiDocumentProvider:
                     raise
                 except Exception as e2:
                     last_err = e2
-                    time.sleep((2 ** attempt) + random.uniform(0.1, 0.5))
+                    msg2 = str(e2)
+                    transient = (
+                        "503" in msg2
+                        or "429" in msg2
+                        or "UNAVAILABLE" in msg2
+                        or "RESOURCE_EXHAUSTED" in msg2
+                        or "overload" in msg2.lower()
+                        or "high demand" in msg2.lower()
+                    )
+                    if transient and attempt < 4:
+                        wait_s = 12 * (attempt + 1) + random.uniform(0.5, 2.0)
+                        self._emit(
+                            job_id,
+                            "status",
+                            stage="engine",
+                            message=(
+                                f"Model capacity limit (503/429) — attempt {attempt + 1}/5 failed; "
+                                f"waiting {int(wait_s)}s before retrying"
+                            ),
+                        )
+                        time.sleep(wait_s)
+                    else:
+                        time.sleep((2 ** attempt) + random.uniform(0.1, 0.5))
 
         raise GeminiExtractionError(f"Gemini failed after retries: {last_exception_str(last_err)}")
 
