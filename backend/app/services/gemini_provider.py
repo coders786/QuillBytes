@@ -309,7 +309,14 @@ def _verbatim_from_sections(structured: ExamPaperExtraction) -> str:
 
 class GeminiDocumentProvider:
     def __init__(self, api_key: Optional[str] = None):
-        self.api_key = api_key or settings.GEMINI_API_KEY
+        # Key pool: GEMINI_API_KEYS (comma-separated) rotates on transient
+        # capacity errors (503/429 are frequently per-project velocity limits);
+        # falls back to GEMINI_API_KEY.
+        pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
+        if not pool:
+            pool = [settings.GEMINI_API_KEY] if settings.GEMINI_API_KEY else []
+        self.key_pool = pool
+        self.api_key = api_key or (pool[0] if pool else "")
         self.model_id = settings.GEMINI_MODEL
         self.thinking_level = settings.GEMINI_THINKING_LEVEL
         self.enable_code_execution = settings.GEMINI_ENABLE_CODE_EXECUTION
@@ -385,7 +392,13 @@ class GeminiDocumentProvider:
         from google import genai
         from google.genai import types
 
-        client = genai.Client(api_key=self.api_key)
+        client = genai.Client(
+            api_key=self.api_key,
+            # Fail fast on hung calls (SDK default is 600s — a hung stream
+            # stalled a production worker for 7+ minutes): 120s per attempt,
+            # then the transient-retry chain rotates keys/backoff.
+            http_options={"timeout": 120000},
+        )
         with open(image_path, "rb") as f:
             image_bytes = f.read()
 
@@ -436,12 +449,25 @@ class GeminiDocumentProvider:
         _json_only_retry.last_in = 0
         _json_only_retry.last_out = 0
 
+        def _client_for(attempt_idx: int):
+            """Fresh client per attempt with key-pool rotation — transient
+            503/429s are often per-project velocity limits, so a different
+            key from the pool gets a different bucket."""
+            from google import genai
+            if len(self.key_pool) > 1:
+                key = self.key_pool[attempt_idx % len(self.key_pool)]
+                if key != self.api_key:
+                    self._emit(job_id, "status", stage="engine", message=f"Rotating Gemini API key (pool index {attempt_idx % len(self.key_pool) + 1}/{len(self.key_pool)})")
+                return genai.Client(api_key=key, http_options={"timeout": 120000})
+            return client
+
         # 5 attempts with long transient-capacity backoff: Google's
         # "high demand" 503s can last minutes; 3 quick retries over ~3s
         # were not enough to ride them out (observed live on production).
         for attempt in range(5):
             try:
-                stream = client.models.generate_content_stream(
+                attempt_client = _client_for(attempt)
+                stream = attempt_client.models.generate_content_stream(
                     model=self.model_id,
                     contents=[
                         types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
@@ -484,7 +510,7 @@ class GeminiDocumentProvider:
                     raise GeminiExtractionError(f"Gemini geo-block: {msg[:300]}") from e
                 self._emit(job_id, "status", stage="engine", message=f"Streaming unavailable, retrying non-streaming ({msg[:120]})")
                 try:
-                    response = client.models.generate_content(
+                    response = attempt_client.models.generate_content(
                         model=self.model_id,
                         contents=[
                             types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
