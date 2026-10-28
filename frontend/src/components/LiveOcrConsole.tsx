@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchJobLog, jobEventsUrl, storageUrl, JobEvent } from "@/lib/api";
+import { fetchJobLog, storageUrl, JobEvent } from "@/lib/api";
 
 export interface LiveOcrConsoleProps {
   jobId: string | null;
@@ -286,7 +286,6 @@ export default function LiveOcrConsole({
 
   // Events kept per jobId so re-renders / revisits never reset the view.
   const eventsStoreRef = useRef<Map<string, JobEvent[]>>(new Map());
-  const esRef = useRef<EventSource | null>(null);
   const firedRef = useRef<string | null>(null);
   const scrollRef = useRef<HTMLDivElement>(null);
 
@@ -370,15 +369,18 @@ export default function LiveOcrConsole({
         return;
       }
 
-      // 2) LIVE: open the SSE stream and merge events (dedupe by seq).
+      // 2) LIVE: poll the job log (no long-lived SSE).
+      //    Why not EventSource: a streaming response occupies the single
+      //    serverless instance for the whole extraction, forcing every other
+      //    request onto fresh instances with empty ephemeral storage. Short
+      //    serialized polls of /api/jobs/{id}/log deliver the same events
+      //    (the log endpoint replays the persisted JSONL) while keeping all
+      //    traffic on the warm instance. Dedupe by seq; stop on terminal.
       setPhase("live");
-      const es = new EventSource(jobEventsUrl(job));
-      esRef.current = es;
-      let terminalSeen = false;
-
-      const handleTerminal = (ev: JobEvent) => {
-        terminalSeen = true;
-        es.close();
+      let stopped = false;
+      let consecutiveErrors = 0;
+      const finishWith = (ev: JobEvent) => {
+        stopped = true;
         const first = (eventsStoreRef.current.get(job) ?? [])[0];
         if (ev.stage === "done") {
           setPhase("complete");
@@ -394,66 +396,64 @@ export default function LiveOcrConsole({
         }
       };
 
-      es.onmessage = (e: MessageEvent<string>) => {
-        if (terminalSeen || cancelled) return;
-        let ev: JobEvent;
+      while (!stopped && !cancelled) {
+        await new Promise((r) => setTimeout(r, 2000));
+        if (stopped || cancelled) break;
+        let log: { status?: string; events?: JobEvent[] } | null = null;
         try {
-          ev = JSON.parse(e.data) as JobEvent;
+          log = await fetchJobLog(job);
+          consecutiveErrors = 0;
+          if (streamNotice) setStreamNotice(null);
         } catch {
-          return; // ignore malformed frames
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 3) {
+            setStreamNotice("pipeline stream unreachable — retrying…");
+          }
+          continue;
         }
-        if (!ev || typeof ev !== "object") return;
-        setEvents(merge([ev]));
-        if (
-          ev.type === "status" &&
-          (ev.stage === "done" || ev.stage === "error")
-        ) {
-          handleTerminal(ev);
+        if (cancelled || stopped) break;
+        const incoming = Array.isArray(log.events) ? log.events : [];
+        const merged = merge(incoming);
+        setEvents(merged);
+        const status = (log.status || "").toLowerCase();
+        const terminal =
+          status === "done" || status === "error"
+            ? [...merged]
+                .reverse()
+                .find(
+                  (e) =>
+                    e.type === "status" &&
+                    (e.stage === "done" || e.stage === "error")
+                )
+            : undefined;
+        if (terminal) {
+          finishWith(terminal);
+          break;
         }
-      };
-
-      es.addEventListener("close", () => {
-        es.close();
-        if (terminalSeen || cancelled) return;
-        terminalSeen = true;
-        // Server closed without a terminal status frame — derive from tail.
-        const tail = (eventsStoreRef.current.get(job) ?? [])
-          .slice(-5)
-          .reverse()
-          .find((e) => e.type === "status");
-        if (tail?.stage === "done") {
-          setPhase("complete");
-          const first = (eventsStoreRef.current.get(job) ?? [])[0];
-          fireComplete({
-            elapsed_seconds:
-              tail.result?.elapsed_seconds ??
-              (first && tail.ts ? Math.max(0, tail.ts - first.ts) : 0),
-            pages: tail.result?.pages ?? tail.total_pages ?? 0,
-          });
-        } else if (tail?.stage === "error") {
-          setPhase("failed");
-          fireError(tail.message || "Extraction failed");
-        } else {
-          setStreamNotice("stream closed before completion");
+        if (status === "done" || status === "error") {
+          // Registry reported terminal but no status event present —
+          // synthesize from the log tail so the UI still settles.
+          const tail = [...merged]
+            .reverse()
+            .find((e) => e.type === "status");
+          if (tail) {
+            finishWith({ ...tail, stage: status });
+          } else if (status === "done") {
+            stopped = true;
+            setPhase("complete");
+            fireComplete({ elapsed_seconds: 0, pages: 0 });
+          } else {
+            stopped = true;
+            setPhase("failed");
+            fireError("Extraction failed");
+          }
+          break;
         }
-      });
-
-      es.onerror = () => {
-        if (cancelled || terminalSeen) return;
-        if (es.readyState === EventSource.CLOSED) {
-          setStreamNotice("stream disconnected");
-        } else {
-          setStreamNotice("reconnecting…");
-        }
-      };
+      }
     })();
 
     return () => {
-      cancelled = true;
-      if (esRef.current) {
-        esRef.current.close();
-        esRef.current = null;
-      }
+      cancelled = true; // stops the log-polling loop
     };
   }, [jobId]);
 

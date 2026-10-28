@@ -29,7 +29,15 @@ from app.services.pdf_generator import generate_sindhi_pdf
 
 router = APIRouter(prefix="/batches", tags=["Batches & Documents"])
 
-PROMPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "prompts"))
+# Prompts live at repo-root prompts/ (local dev & repo checkout). In the
+# serverless bundle the backend source is staged under one tree, so fall back
+# to backend/prompts (staged copy) when the repo-root dir is not present.
+_BACKEND_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+PROMPTS_CANDIDATES = [
+    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "prompts")),
+    os.path.join(_BACKEND_ROOT, "prompts"),
+]
+PROMPTS_DIR = next((p for p in PROMPTS_CANDIDATES if os.path.isdir(p)), PROMPTS_CANDIDATES[0])
 MASTER_V3_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v3.md")
 ADDENDUM_PATH = os.path.join(PROMPTS_DIR, "runtime_addendum.md")
 SYSTEM_PROMPT_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_system.md")

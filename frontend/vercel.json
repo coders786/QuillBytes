@@ -1,0 +1,10 @@
+{
+  "functions": {
+    "api/index.py": {
+      "maxDuration": 300,
+      "memory": 1769,
+      "includeFiles": "api/backend/**",
+      "concurrency": 16
+    }
+  }
+}

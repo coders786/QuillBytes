@@ -1,6 +1,17 @@
 import type { NextConfig } from "next";
 
+/**
+ * BACKEND_ORIGIN:
+ *  - "http://localhost:8000" (default, local dev): /api/* and /storage/* are
+ *    proxied to the FastAPI backend, keeping the same URL structure.
+ *  - A path starting with "/" (e.g. "/api/index"): the backend runs as a
+ *    Vercel Python function INSIDE this deployment (frontend/api/index.py).
+ *    The destination is the function path itself; the original request path
+ *    is preserved (proxy semantics), so FastAPI routes match untouched.
+ *  - "https://host" (split deployment): proxied to a separate backend host.
+ */
 const BACKEND_ORIGIN = process.env.BACKEND_ORIGIN || "http://localhost:8000";
+const RELATIVE = BACKEND_ORIGIN.startsWith("/");
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
@@ -8,6 +19,12 @@ const nextConfig: NextConfig = {
     unoptimized: true,
   },
   async rewrites() {
+    if (RELATIVE) {
+      return [
+        { source: "/api/:path*", destination: BACKEND_ORIGIN },
+        { source: "/storage/:path*", destination: BACKEND_ORIGIN },
+      ];
+    }
     return [
       {
         source: "/api/:path*",

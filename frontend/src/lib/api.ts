@@ -3,6 +3,44 @@ import { Batch, MemoryEntry, MemoryCategory } from "./types";
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 const DEFAULT_INSTITUTION_ID = "default-institution";
 
+/**
+ * Serialize ALL backend requests through a single-flight queue.
+ *
+ * Why: on serverless hosting (Vercel Hobby) concurrent requests can be
+ * routed to separate function instances, each with its own ephemeral
+ * storage — parallel calls then read different databases. Strict
+ * sequencing keeps every call on the warm instance that owns the
+ * session's data, so batches, uploads, extractions and PDFs stay
+ * consistent. Request latency impact is negligible (requests are
+ * short; the queue is FIFO).
+ */
+let queueTail: Promise<unknown> = Promise.resolve();
+function queuedFetch(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  const run = () => fetch(input, init);
+  const result = queueTail.then(run, run);
+  queueTail = result.then(
+    () => undefined,
+    () => undefined
+  );
+  return result;
+}
+
+/** queuedFetch + one retry for transient 404/empty reads (instance switch). */
+async function queuedFetchRetry(
+  input: RequestInfo | URL,
+  init?: RequestInit
+): Promise<Response> {
+  let res = await queuedFetch(input, init);
+  if (res.status === 404 || res.status === 502 || res.status === 503) {
+    await new Promise((r) => setTimeout(r, 900));
+    res = await queuedFetch(input, init);
+  }
+  return res;
+}
+
 function getHeaders(customHeaders: Record<string, string> = {}) {
   return {
     "x-institution-id": DEFAULT_INSTITUTION_ID,
@@ -73,7 +111,7 @@ export interface JobStartResponse {
 
 /** Starts a transparent streaming extraction job for a batch. */
 export async function startExtractStream(batchId: string): Promise<JobStartResponse> {
-  const res = await fetch(`/api/batches/${batchId}/extract-stream`, {
+  const res = await queuedFetch(`/api/batches/${batchId}/extract-stream`, {
     method: "POST",
     headers: getHeaders(),
   });
@@ -93,7 +131,7 @@ export function jobEventsUrl(jobId: string): string {
 export async function fetchJobLog(
   jobId: string
 ): Promise<{ job_id: string; status: string; events: JobEvent[] }> {
-  const res = await fetch(`/api/jobs/${jobId}/log`, { headers: getHeaders() });
+  const res = await queuedFetch(`/api/jobs/${jobId}/log`, { headers: getHeaders() });
   if (!res.ok) throw new Error("Failed to load job log");
   return res.json();
 }
@@ -122,7 +160,7 @@ export async function fetchHealth(): Promise<BackendHealth> {
     code_execution: false,
   };
   try {
-    const res = await fetch("/api/health");
+    const res = await queuedFetch("/api/health");
     if (!res.ok) return unreachable;
     const data = await res.json();
     return {
@@ -151,15 +189,16 @@ export function storageUrl(p: string): string {
 }
 
 export async function fetchBatches(): Promise<Batch[]> {
-  const res = await fetch(`${API_BASE}/batches`, {
+  const res = await queuedFetchRetry(`${API_BASE}/batches`, {
     headers: getHeaders(),
   });
   if (!res.ok) throw new Error("Failed to load batches");
-  return res.json();
+  const data = await res.json();
+  return Array.isArray(data) ? data : [];
 }
 
 export async function fetchBatch(batchId: string): Promise<Batch> {
-  const res = await fetch(`${API_BASE}/batches/${batchId}`, {
+  const res = await queuedFetchRetry(`${API_BASE}/batches/${batchId}`, {
     headers: getHeaders(),
   });
   if (!res.ok) throw new Error("Failed to load batch details");
@@ -167,7 +206,7 @@ export async function fetchBatch(batchId: string): Promise<Batch> {
 }
 
 export async function createBatch(formData: FormData): Promise<Batch> {
-  const res = await fetch(`${API_BASE}/batches`, {
+  const res = await queuedFetch(`${API_BASE}/batches`, {
     method: "POST",
     headers: getHeaders(),
     body: formData,
@@ -183,7 +222,7 @@ export async function reorderBatchPages(
   batchId: string,
   pageOrders: { page_id: string; sequence_order: number }[]
 ): Promise<Batch> {
-  const res = await fetch(`${API_BASE}/batches/${batchId}/reorder`, {
+  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/reorder`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ pages: pageOrders }),
@@ -193,7 +232,7 @@ export async function reorderBatchPages(
 }
 
 export async function triggerExtraction(batchId: string): Promise<Batch> {
-  const res = await fetch(`${API_BASE}/batches/${batchId}/extract`, {
+  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/extract`, {
     method: "POST",
     headers: getHeaders(),
   });
@@ -205,7 +244,7 @@ export async function triggerExtraction(batchId: string): Promise<Batch> {
 }
 
 export async function fetchPageExtraction(batchId: string, pageId: string) {
-  const res = await fetch(`${API_BASE}/batches/${batchId}/pages/${pageId}/extraction`, {
+  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/pages/${pageId}/extraction`, {
     headers: getHeaders(),
   });
   if (!res.ok) throw new Error("Extraction not ready for this page");
@@ -224,7 +263,7 @@ export async function updateFieldCorrection(
     memory_title?: string;
   }
 ) {
-  const res = await fetch(`${API_BASE}/batches/${batchId}/pages/${pageId}/fields`, {
+  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/pages/${pageId}/fields`, {
     method: "PATCH",
     headers: getHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
@@ -234,7 +273,7 @@ export async function updateFieldCorrection(
 }
 
 export async function approveBatch(batchId: string): Promise<Batch> {
-  const res = await fetch(`${API_BASE}/batches/${batchId}/approve`, {
+  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/approve`, {
     method: "POST",
     headers: getHeaders(),
   });
@@ -243,7 +282,7 @@ export async function approveBatch(batchId: string): Promise<Batch> {
 }
 
 export async function generateBatchPdf(batchId: string): Promise<Batch> {
-  const res = await fetch(`${API_BASE}/batches/${batchId}/pdf`, {
+  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/pdf`, {
     method: "POST",
     headers: getHeaders(),
   });
@@ -256,7 +295,7 @@ export async function fetchMemories(search?: string, category?: string): Promise
   if (search) params.append("search", search);
   if (category && category !== "all") params.append("category", category);
 
-  const res = await fetch(`${API_BASE}/memory?${params.toString()}`, {
+  const res = await queuedFetch(`${API_BASE}/memory?${params.toString()}`, {
     headers: getHeaders(),
   });
   if (!res.ok) throw new Error("Failed to load institutional memory");
@@ -270,7 +309,7 @@ export async function createMemory(payload: {
   canonical_value: string;
   context_guidance?: string;
 }): Promise<MemoryEntry> {
-  const res = await fetch(`${API_BASE}/memory`, {
+  const res = await queuedFetch(`${API_BASE}/memory`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
@@ -283,7 +322,7 @@ export async function updateMemory(
   id: string,
   payload: Partial<MemoryEntry>
 ): Promise<MemoryEntry> {
-  const res = await fetch(`${API_BASE}/memory/${id}`, {
+  const res = await queuedFetch(`${API_BASE}/memory/${id}`, {
     method: "PATCH",
     headers: getHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify(payload),
@@ -293,7 +332,7 @@ export async function updateMemory(
 }
 
 export async function toggleMemoryActive(id: string): Promise<MemoryEntry> {
-  const res = await fetch(`${API_BASE}/memory/${id}/toggle`, {
+  const res = await queuedFetch(`${API_BASE}/memory/${id}/toggle`, {
     method: "POST",
     headers: getHeaders(),
   });
@@ -302,7 +341,7 @@ export async function toggleMemoryActive(id: string): Promise<MemoryEntry> {
 }
 
 export async function deleteMemory(id: string): Promise<void> {
-  const res = await fetch(`${API_BASE}/memory/${id}`, {
+  const res = await queuedFetch(`${API_BASE}/memory/${id}`, {
     method: "DELETE",
     headers: getHeaders(),
   });
