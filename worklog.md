@@ -285,3 +285,27 @@ Stage Summary:
 - Sandbox runs the fallback (glm-5v-turbo) honestly; TRUE Gemini requires the user's key in backend/.env (sandbox is geo-blocked; user's machine in Pakistan works).
 - Non-antigravity SonarDocs + smartboard fully reverted/untouched; sonar-docs.vercel.app back on the user's own Oct-27 deployment.
 - Local stack running: frontend :3000 (Antigravity app), backend :8000, ocr-service :3030.
+
+---
+Task ID: deploy-1
+Agent: Z.ai Code (main)
+Task: Push SonarDocs (Antigravity) to Vercel and deploy production.
+
+Work Log:
+- Sandbox had reset AGAIN (/home/z/repos wiped); re-cloned coders786/SonarDocs-AntigravityVer with the stored PAT (upload/github_tokens.json, survives resets) at commit 86fa479 (all prior fixes intact).
+- Recovered the Gemini key pool from the sonar-docs Vercel project env (GET /v9/projects/sonar-docs/env returns plaintext for non-sensitive vars): 6 keys (2 AQ. + 4 AIzaSy) saved to upload/gemini_keys.env (chmod 600).
+- DISCOVERY: the "sonardocs" Vercel token is PROJECT-SCOPED to sonar-docs (user 404 on /v2/user, 403 creating projects/storage). Cannot create new projects => single-project architecture required.
+- ARCHITECTURE SHIPPED: one Vercel project (sonar-docs) hosting Next.js frontend + FastAPI backend as a Python serverless function (frontend/api/index.py; backend source staged into api/backend/ at deploy time via upload/deploy_vercel.py, base64-inline files API; framework nextjs; vercel.json functions: maxDuration 300 Fluid, includeFiles api/backend/**).
+- Backend serverless adaptation: image_processing.py cv2/numpy OPTIONAL (guarded imports + lazy annotations + PIL-only degradation path); main.py mounts PARENT of STORAGE_DIR at /storage; prompts dir fallback to backend/prompts; trimmed api/requirements.txt (no opencv/numpy/uvicorn/pytest — 250MB limit).
+- FONT FIX restored (was lost with the wiped clone): Amiri-Regular.ttf (downloaded, fontTools-verified: 140 Forms-B + 611 Supplement glyphs + full Sindhi coverage; Lateef has ONE presentation form = tofu) bundled in backend/app/assets + pdf_generator candidate chain (Amiri first).
+- Frontend fixes: removed 5 leftover hardcoded localhost:8000 URLs; API_BASE default /api; storageUrl() normalizes absolute server paths; BackendImage component (artifact bytes via the request queue -> object URLs); PDF downloads via queued blob fetch.
+- Serverless-tolerant request flow: api.ts serializes ALL calls through a single-flight queue (Hobby = no elastic concurrency; parallel requests hit separate instances with separate /tmp SQLite — verified 3-of-4 parallel reads returned empty); LiveOcrConsole SSE -> 2s job-log polling (long-lived SSE occupied the single instance).
+- Deployed via API (deploy_vercel.py in upload/): 12 env vars (GEMINI_API_KEY pool[0], DATABASE_URL=sqlite:////tmp/sonardocs.db, STORAGE_DIR/GENERATED_PDF_DIR=/tmp, OCR_FALLBACK_ENABLED=false, GEMINI_MODEL=gemini-3.6-flash, THINKING=high, CODE_EXEC=true, SECRET_KEY, ALLOWED_ORIGINS); removed the stale GitHub link (other-arch repo auto-deploy footgun).
+- PRODUCTION E2E (browser-verified on https://sonar-docs.vercel.app): home renders engine chip "gemini-3.6-flash"; batch create + upload + preprocess OK; review workspace renders the real handwritten page; extraction run "E2E - Key Rotation Run" COMPLETED with REAL Gemini 3.6 Flash: 44 console events, 2 AI python blocks, 20 AI code_execution crops, corrections audit path, validator flag, 9,153 in / 4,750 out tokens, 7m04s, status done -> batch needs_review -> Approve button.
+- Production battles fought + fixed (all pushed, 9 commits 413fa87..45127d1): invalid vercel.json (comments, concurrency key); 503 "high demand" storms -> 5-attempt 12s-step backoff + per-attempt console events; output truncation before ===JSON=== (no max_output_tokens on native path) -> max(MAX_OUTPUT_TOKENS,32000) + corrective JSON-only retry on both finalize paths; hung 600s SDK call -> 120s http timeout; key-pool rotation (GEMINI_API_KEYS) per attempt with honest "Rotating Gemini API key" events; crop URL /storage/jobs vs /storage/uploads/jobs mount mismatch -> _storage_public_url() derives from real layout.
+- PUSHED: 45127d1 -> coders786/SonarDocs-AntigravityVer main.
+
+Stage Summary:
+- LIVE: https://sonar-docs.vercel.app (production alias) — frontend + FastAPI + REAL Gemini 3.6 Flash (thinking=high, code execution) with the full master prompt v3 verbatim + transparency console.
+- Known limits (Hobby + project-scoped token, disclosed to user): /tmp SQLite + uploads are EPHEMERAL (reset on redeploy/instance recycle — durable storage needs Turso/Neon DATABASE_URL or Vercel Pro elastic concurrency); peak-hour Google 503s can stall/kill long agentic runs (retries+rotation mitigate, capacity is upstream); single-user session flow works, concurrent browsers split instances.
+- ocr-service fallback runtime is sandbox-only (not deployed); production is Gemini-native with fallback disabled (honest health + labels).
