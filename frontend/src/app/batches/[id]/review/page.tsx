@@ -21,15 +21,19 @@ import {
   Sparkles,
   Info,
   Layers,
+  Terminal,
 } from "lucide-react";
 import {
   fetchBatch,
   fetchPageExtraction,
   updateFieldCorrection,
-  triggerExtraction,
+  startExtractStream,
+  fetchHealth,
   approveBatch,
   generateBatchPdf,
 } from "@/lib/api";
+import type { BackendHealth } from "@/lib/api";
+import LiveOcrConsole from "@/components/LiveOcrConsole";
 import { Batch, DocumentPage, ExamPaperExtraction, ValidationIssue } from "@/lib/types";
 
 export default function BatchReviewPage() {
@@ -47,6 +51,12 @@ export default function BatchReviewPage() {
   const [activeTab, setActiveTab] = useState<"review" | "audit">("review");
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
 
+  // Transparent job stream + honest engine health
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [health, setHealth] = useState<BackendHealth | null>(null);
+  const [consoleOpen, setConsoleOpen] = useState(true);
+  const [extractError, setExtractError] = useState<string | null>(null);
+
   // Field editing modal / state
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -56,6 +66,15 @@ export default function BatchReviewPage() {
 
   useEffect(() => {
     loadBatch();
+    // Restore the last extraction job for this batch — the console's
+    // log-first logic renders it safely whether it finished or not.
+    try {
+      const lastJob = window.sessionStorage.getItem(`sonar:lastJob:${batchId}`);
+      if (lastJob) setJobId(lastJob);
+    } catch {
+      // sessionStorage unavailable — console still works for this session
+    }
+    fetchHealth().then((h) => setHealth(h));
   }, [batchId]);
 
   useEffect(() => {
@@ -90,22 +109,44 @@ export default function BatchReviewPage() {
 
   async function handleStartExtraction() {
     setExtracting(true);
+    setExtractError(null);
     try {
-      await triggerExtraction(batchId);
-      await loadBatch();
-      // Poll status every 3 seconds
-      const interval = setInterval(async () => {
-        const updated = await fetchBatch(batchId);
-        setBatch(updated);
-        if (updated.status === "needs_review" || updated.status === "failed") {
-          clearInterval(interval);
-          setExtracting(false);
-        }
-      }, 3000);
+      const started = await startExtractStream(batchId);
+      try {
+        window.sessionStorage.setItem(`sonar:lastJob:${batchId}`, started.job_id);
+      } catch {
+        // sessionStorage unavailable — console still works for this session
+      }
+      setJobId(started.job_id);
+      setConsoleOpen(true);
+      // extracting stays true until the console reports completion/failure
     } catch (e: any) {
-      alert(e.message || "Extraction trigger failed");
+      setExtractError(e.message || "Extraction trigger failed");
       setExtracting(false);
     }
+  }
+
+  async function handleExtractionComplete() {
+    setExtracting(false);
+    setSaveSuccessMsg("Extraction complete — fresh fields loaded for review.");
+    setTimeout(() => setSaveSuccessMsg(null), 4000);
+    const pageIdBefore = batch?.pages[selectedPageIndex]?.id;
+    try {
+      const b = await fetchBatch(batchId);
+      setBatch(b);
+      const page =
+        b.pages.find((p) => p.id === pageIdBefore) ?? b.pages[selectedPageIndex];
+      if (page) {
+        await loadPageExtraction(page.id);
+      }
+    } catch (e) {
+      console.error(e);
+    }
+  }
+
+  function handleExtractionError(message: string) {
+    setExtracting(false);
+    setExtractError(message);
   }
 
   async function handleFieldSave(fieldPath: string, origVal: string, newVal: string) {
@@ -164,6 +205,12 @@ export default function BatchReviewPage() {
   const structuredData: ExamPaperExtraction | null = pageExtraction?.structured_data || null;
   const validationFlags: ValidationIssue[] = pageExtraction?.validation_flags || [];
 
+  const extractButtonLabel = health
+    ? health.gemini_configured
+      ? `Extract with ${health.gemini_model} (thinking ${health.thinking_level}${health.code_execution ? " + code execution" : ""})`
+      : "Extract with local fallback VLM (no Gemini key)"
+    : "Extract (engine status unknown)";
+
   return (
     <div className="space-y-4">
       {/* Top Breadcrumb & Workflow Action Header */}
@@ -181,6 +228,18 @@ export default function BatchReviewPage() {
               <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
                 {batch.status}
               </span>
+              <span
+                className={`text-[10px] px-2 py-0.5 rounded-full font-medium border max-w-[280px] truncate ${
+                  health
+                    ? health.gemini_configured
+                      ? "bg-emerald-50 text-emerald-700 border-emerald-200"
+                      : "bg-amber-50 text-amber-800 border-amber-300"
+                    : "bg-slate-100 text-slate-600 border-slate-200"
+                }`}
+                title={health ? health.active_engine : "engine status unknown"}
+              >
+                {health ? health.active_engine : "engine status unknown"}
+              </span>
             </div>
             <p className="text-xs text-slate-500 mt-0.5">
               Reviewing Page {selectedPageIndex + 1} of {batch.total_pages} &bull;{" "}
@@ -197,7 +256,7 @@ export default function BatchReviewPage() {
               className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
             >
               <Sparkles className="w-4 h-4" />
-              {extracting ? "Extracting with Gemini..." : "Extract with Gemini 3.5 Flash"}
+              {extracting ? "Extracting — see AI Pipeline Console…" : extractButtonLabel}
             </button>
           ) : null}
 
@@ -239,6 +298,51 @@ export default function BatchReviewPage() {
           <CheckCircle2 className="w-4 h-4" />
           <span>{saveSuccessMsg}</span>
         </div>
+      )}
+
+      {extractError && (
+        <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2">
+          <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <span className="font-bold">Extraction error: </span>
+            <span className="break-words">{extractError}</span>
+          </div>
+          <button
+            onClick={() => setExtractError(null)}
+            className="ml-auto text-red-500 hover:text-red-700 font-bold px-1"
+            aria-label="Dismiss error"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+
+      {/* AI Pipeline Console — transparent live extraction stream */}
+      {jobId && (
+        <section aria-label="AI Pipeline Console" className="space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="text-xs font-bold text-slate-700 uppercase tracking-wider flex items-center gap-1.5">
+              <Terminal className="w-3.5 h-3.5 text-slate-500" />
+              AI Pipeline Console
+              <span className="text-[10px] font-normal text-slate-400 normal-case tracking-normal hidden sm:inline">
+                — every thought, AI-written script, crop and correction, streamed honestly
+              </span>
+            </h2>
+            <button
+              onClick={() => setConsoleOpen((o) => !o)}
+              className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 border border-slate-200 rounded-md px-2 py-1 hover:bg-slate-50 transition"
+            >
+              {consoleOpen ? "Collapse" : "Expand"}
+            </button>
+          </div>
+          {consoleOpen && (
+            <LiveOcrConsole
+              jobId={jobId}
+              onComplete={handleExtractionComplete}
+              onError={handleExtractionError}
+            />
+          )}
+        </section>
       )}
 
       {/* Main Dual-Pane Workspace */}
@@ -400,7 +504,7 @@ export default function BatchReviewPage() {
                   className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
                 >
                   <Sparkles className="w-4 h-4" />
-                  Run Gemini 3.5 Flash Vision
+                  {extracting ? "Extraction running — see console" : extractButtonLabel}
                 </button>
               </div>
             ) : activeTab === "audit" ? (
@@ -435,6 +539,78 @@ export default function BatchReviewPage() {
                     ))}
                   </div>
                 )}
+
+                {/* AI (vision-model) self-corrections audit */}
+                <div className="border-t border-slate-200 pt-3 space-y-2">
+                  <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
+                    AI Corrections Audit (vision model)
+                  </h3>
+                  <p className="text-[11px] text-slate-500">
+                    Cases where the vision model caught and fixed its own OCR
+                    reading during extraction.
+                  </p>
+                  {!structuredData?.corrections ||
+                  structuredData.corrections.length === 0 ? (
+                    <div className="py-6 text-center text-xs text-slate-400 space-y-1 border border-dashed border-slate-200 rounded-lg bg-slate-50/50">
+                      <Sparkles className="w-5 h-5 mx-auto text-slate-300" />
+                      <p>
+                        No AI corrections were needed on this page — the first
+                        pass matched the scan.
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="space-y-2">
+                      {structuredData.corrections.map((c, idx) => (
+                        <div
+                          key={idx}
+                          className="rounded-lg border border-amber-200 bg-amber-50 p-3 space-y-1.5"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[10px] font-bold uppercase tracking-wider text-amber-700">
+                              Vision correction #{idx + 1}
+                            </span>
+                            {c.confidence && (
+                              <span
+                                className={`text-[10px] font-bold px-2 py-0.5 rounded-full border ${
+                                  c.confidence === "high"
+                                    ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                                    : c.confidence === "low"
+                                      ? "bg-red-100 text-red-700 border-red-200"
+                                      : "bg-amber-100 text-amber-800 border-amber-200"
+                                }`}
+                              >
+                                confidence: {c.confidence}
+                              </span>
+                            )}
+                          </div>
+                          <div className="flex flex-wrap items-center gap-2 text-sm">
+                            <span
+                              dir="rtl"
+                              className="line-through text-red-600 sindhi-text"
+                            >
+                              {c.original}
+                            </span>
+                            <span className="text-amber-600">&rarr;</span>
+                            <span
+                              dir="rtl"
+                              className="font-bold text-emerald-700 sindhi-text"
+                            >
+                              {c.corrected}
+                            </span>
+                          </div>
+                          {c.reason && (
+                            <p
+                              dir="auto"
+                              className="text-[11px] text-amber-800 break-words"
+                            >
+                              {c.reason}
+                            </p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
               </div>
             ) : (
               /* Structured Field Editor */

@@ -58,6 +58,16 @@ export interface ExamPaperExtraction {
   tables: ExamTable[];
   examiner_remarks?: string;
   page_level_notes?: string;
+  corrections?: VisionCorrection[];
+}
+
+/** Vision-model (AI) correction audit entry — recorded when the model
+ *  revises its own OCR reading during extraction. */
+export interface VisionCorrection {
+  original: string;
+  corrected: string;
+  reason?: string;
+  confidence?: string;
 }
 
 export interface ValidationIssue {

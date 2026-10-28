@@ -1,1 +1,10 @@
 frontend/node_modules/@next/swc-win32-x64-msvc/next-swc.win32-x64-msvc.node
+
+# local env files (real keys must never be committed)
+backend/.env
+backend/.env.local
+.env
+
+# oversized local swc binaries (downloaded by the toolchain, never shipped)
+frontend/node_modules/next/next-swc-fallback/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node
+frontend/node_modules/next/next-swc-fallback/@next/swc-linux-x64-musl/next-swc.linux-x64-musl.node

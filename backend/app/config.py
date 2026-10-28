@@ -8,9 +8,15 @@ class Settings(BaseSettings):
 
     # API Security & Gemini
     GEMINI_API_KEY: str = Field(default="", description="Google Gemini API Key")
-    GEMINI_MODEL: str = Field(default="gemini-3.5-flash", description="Gemini model identifier")
-    GEMINI_THINKING_LEVEL: str = Field(default="medium", description="Thinking budget level: low, medium, high")
+    GEMINI_MODEL: str = Field(default="gemini-3.6-flash", description="Gemini model identifier")
+    GEMINI_THINKING_LEVEL: str = Field(default="high", description="Thinking level: low, medium, high (Gemini 3 knob)")
     GEMINI_ENABLE_CODE_EXECUTION: bool = Field(default=True, description="Enable code execution tool for vision crops")
+
+    # Fallback pipeline (local VLM via ocr-service) — used when Gemini is not
+    # configured or fails; every fallback use is disclosed in the stream + UI.
+    OCR_FALLBACK_ENABLED: bool = Field(default=True, description="Allow local VLM fallback when Gemini unavailable")
+    OCR_SERVICE_URL: str = Field(default="http://127.0.0.1:3030", description="Local VLM ocr-service base URL")
+    AGENTIC_MAX_ROUNDS: int = Field(default=5, description="Max agentic code->VIEW rounds in the fallback runtime")
 
     # Budget & Limits
     MAX_PAGES_PER_BATCH: int = Field(default=50, description="Maximum images allowed per batch")

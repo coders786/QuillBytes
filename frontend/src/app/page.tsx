@@ -18,6 +18,7 @@ import {
   FileSpreadsheet,
 } from "lucide-react";
 import { fetchBatches, createBatch, fetchHealth } from "@/lib/api";
+import type { BackendHealth } from "@/lib/api";
 import { Batch } from "@/lib/types";
 
 export default function DashboardPage() {
@@ -28,7 +29,7 @@ export default function DashboardPage() {
   const [templateType, setTemplateType] = useState("exam_paper");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [systemHealth, setSystemHealth] = useState<{ status: string; gemini_model: string } | null>(null);
+  const [systemHealth, setSystemHealth] = useState<BackendHealth | null>(null);
 
   useEffect(() => {
     loadData();
@@ -40,10 +41,13 @@ export default function DashboardPage() {
     try {
       const [bList, health] = await Promise.all([
         fetchBatches().catch(() => []),
-        fetchHealth().catch(() => null),
+        fetchHealth(),
       ]);
       setBatches(bList);
       setSystemHealth(health);
+      if (health.status === "unreachable") {
+        setErrorMsg("Failed to connect to backend service. Ensure FastAPI is running on port 8000.");
+      }
     } catch (e: any) {
       setErrorMsg("Failed to connect to backend service. Ensure FastAPI is running on port 8000.");
     } finally {
@@ -126,9 +130,19 @@ export default function DashboardPage() {
           </p>
         </div>
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5 text-xs bg-black/40 px-3 py-1.5 rounded-lg border border-white/10">
-            <span className={`w-2 h-2 rounded-full ${systemHealth ? "bg-emerald-400" : "bg-amber-400 animate-pulse"}`} />
-            <span>Model: {systemHealth?.gemini_model || "gemini-3.5-flash"}</span>
+          <div className="flex items-center gap-1.5 text-xs bg-black/40 px-3 py-1.5 rounded-lg border border-white/10 max-w-[340px]">
+            <span
+              className={`w-2 h-2 rounded-full flex-shrink-0 ${
+                !systemHealth || systemHealth.status === "unreachable"
+                  ? "bg-stone-400"
+                  : systemHealth.gemini_configured
+                    ? "bg-emerald-400"
+                    : "bg-amber-400"
+              }`}
+            />
+            <span className="truncate" title={systemHealth ? systemHealth.active_engine : "engine status unknown"}>
+              Engine: {systemHealth ? systemHealth.active_engine : "status unknown"}
+            </span>
           </div>
           <button
             onClick={loadData}
@@ -146,6 +160,26 @@ export default function DashboardPage() {
           <span>{errorMsg}</span>
         </div>
       )}
+
+      {/* Honest engine fallback notice — never claim Gemini when it will not run */}
+      {systemHealth &&
+        systemHealth.status !== "unreachable" &&
+        !systemHealth.gemini_configured && (
+          <div className="p-4 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-2 text-sm">
+            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
+            <div>
+              <span className="font-bold">Gemini key not configured</span> — running the
+              local VLM fallback. Paste your key into{" "}
+              <code className="font-mono bg-amber-100 px-1 rounded">backend/.env</code>{" "}
+              (<code className="font-mono bg-amber-100 px-1 rounded">GEMINI_API_KEY=...</code>) and
+              restart the backend to run{" "}
+              {systemHealth.gemini_model !== "unknown"
+                ? systemHealth.gemini_model
+                : "gemini-3.6-flash"}
+              .
+            </div>
+          </div>
+        )}
 
       {/* Main Grid: Upload Dropzone + Recent Batches */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">

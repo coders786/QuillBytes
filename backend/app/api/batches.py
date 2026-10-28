@@ -29,9 +29,35 @@ from app.services.pdf_generator import generate_sindhi_pdf
 
 router = APIRouter(prefix="/batches", tags=["Batches & Documents"])
 
-SYSTEM_PROMPT_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "prompts", "sindhi_ocr_system.md"))
+PROMPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "prompts"))
+MASTER_V3_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v3.md")
+ADDENDUM_PATH = os.path.join(PROMPTS_DIR, "runtime_addendum.md")
+SYSTEM_PROMPT_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_system.md")
 
 def load_system_instruction() -> str:
+    """Prompt preference: MASTER PROMPT v3 (verbatim) + runtime addendum ->
+    legacy v1. The master prompt file is embedded VERBATIM — never edit,
+    summarize or reflow it (user directive)."""
+    try:
+        master = ""
+        if os.path.exists(MASTER_V3_PATH):
+            with open(MASTER_V3_PATH, "r", encoding="utf-8") as f:
+                master = f.read().strip()
+        if master:
+            addendum = ""
+            if os.path.exists(ADDENDUM_PATH):
+                with open(ADDENDUM_PATH, "r", encoding="utf-8") as f:
+                    addendum = f.read().strip()
+            return (
+                "# MASTER PROTOCOL — VERBATIM (GOVERNING INSTRUCTIONS)\n"
+                "The block between the BEGIN/END markers below is the user's MASTER PROMPT, embedded VERBATIM, byte-for-byte — it is your highest-priority instruction set. Apply it exactly as written.\n\n"
+                "===== BEGIN MASTER PROMPT (verbatim) =====\n"
+                f"{master}\n"
+                "===== END MASTER PROMPT (verbatim) =====\n\n"
+                f"{addendum}"
+            )
+    except Exception:
+        pass
     if os.path.exists(SYSTEM_PROMPT_PATH):
         with open(SYSTEM_PROMPT_PATH, "r", encoding="utf-8") as f:
             return f.read()
@@ -185,7 +211,7 @@ def confirm_or_update_page_order(
     db.refresh(batch)
     return batch
 
-def execute_batch_extraction(batch_id: str, institution_id: str):
+def execute_batch_extraction(batch_id: str, institution_id: str, job_id: Optional[str] = None):
     """Worker logic for Gemini extraction and deterministic validation."""
     from app.database import SessionLocal
     db = SessionLocal()
@@ -205,22 +231,33 @@ def execute_batch_extraction(batch_id: str, institution_id: str):
 
         # Process each page in confirmed sequence order
         pages = sorted(batch.pages, key=lambda x: x.sequence_order)
+        total = len(pages)
+        done = 0
+        if job_id:
+            ocr_stream.emit(job_id, "status", stage="queued", message=f"Batch '{batch.title}' — {total} page(s) queued")
         for page in pages:
             # Skip if already extracted
             if page.extraction:
                 continue
+
+            if job_id:
+                ocr_stream.emit(job_id, "status", stage="page", page_no=page.sequence_order, total_pages=total, filename=page.original_filename, message=f"Page {page.sequence_order}/{total}: {page.original_filename}")
 
             # Target the processed image if available, else original
             img_to_extract = page.processed_file_path or page.file_path
             payload = provider.extract_document(
                 image_path=img_to_extract,
                 system_instruction=sys_prompt,
-                institutional_context=active_memory
+                institutional_context=active_memory,
+                job_id=job_id,
             )
 
             # Run deterministic validation
             issues = validate_exam_paper(payload.extraction)
             flags_json = [i.model_dump() for i in issues]
+            if job_id:
+                for i in issues:
+                    ocr_stream.emit(job_id, "validator", message=f"{i.field_path}: {i.message}", severity=i.severity)
 
             overall_conf = "high"
             if any(i.severity == "error" for i in issues):
@@ -245,9 +282,13 @@ def execute_batch_extraction(batch_id: str, institution_id: str):
             )
             db.add(extraction_rec)
             db.commit()
+            done += 1
 
         batch.status = "needs_review"
         db.commit()
+        if job_id:
+            ocr_stream.emit(job_id, "status", stage="done", result={"elapsed_seconds": 0, "pages": done}, message=f"Extraction complete — {done} page(s) saved")
+            ocr_stream.set_status(job_id, "done")
 
     except GeminiAuthError as gae:
         batch = db.query(Batch).filter(Batch.id == batch_id).first()
@@ -255,12 +296,18 @@ def execute_batch_extraction(batch_id: str, institution_id: str):
             batch.status = "failed"
             batch.error_message = str(gae)
             db.commit()
+        if job_id:
+            ocr_stream.emit(job_id, "status", stage="error", message=str(gae))
+            ocr_stream.set_status(job_id, "error")
     except Exception as e:
         batch = db.query(Batch).filter(Batch.id == batch_id).first()
         if batch:
             batch.status = "failed"
             batch.error_message = f"Extraction error: {str(e)}"
             db.commit()
+        if job_id:
+            ocr_stream.emit(job_id, "status", stage="error", message=f"Extraction error: {str(e)[:300]}")
+            ocr_stream.set_status(job_id, "error")
     finally:
         db.close()
 
@@ -271,7 +318,7 @@ def trigger_batch_extraction(
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id)
 ):
-    """Triggers background Gemini 3.5 Flash extraction."""
+    """Triggers background Gemini extraction (legacy, no stream)."""
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
@@ -281,6 +328,34 @@ def trigger_batch_extraction(
 
     background_tasks.add_task(execute_batch_extraction, batch.id, institution_id)
     return batch
+
+@router.post("/{batch_id}/extract-stream")
+def trigger_batch_extraction_stream(
+    batch_id: str,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id)
+):
+    """Triggers extraction as a transparent JOB: returns {job_id}; every
+    thought, AI-written python block, execution result, crop, correction and
+    validator flag streams via GET /api/jobs/{job_id}/events (SSE)."""
+    from app.services import ocr_stream
+
+    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    if batch.status == "extracting":
+        raise HTTPException(status_code=409, detail="Extraction already running for this batch")
+
+    job_id = ocr_stream.new_job_id()
+    ocr_stream.set_status(job_id, "running")
+    ocr_stream.emit(job_id, "status", stage="queued", message=f"Job {job_id} accepted for batch '{batch.title}'")
+
+    batch.status = "extracting"
+    db.commit()
+
+    thread = threading.Thread(target=execute_batch_extraction, args=(batch.id, institution_id, job_id), daemon=True, name=f"extract-{job_id}")
+    thread.start()
+    return {"job_id": job_id, "batch_id": batch.id, "status_url": f"/api/jobs/{job_id}/events", "log_url": f"/api/jobs/{job_id}/log"}
 
 @router.get("/{batch_id}/pages/{page_id}/extraction")
 def get_page_extraction(
@@ -317,7 +392,10 @@ def get_page_extraction(
     }
 
 import copy
+import threading
 from sqlalchemy.orm.attributes import flag_modified
+
+from app.services import ocr_stream
 
 @router.patch("/{batch_id}/pages/{page_id}/fields")
 def update_page_field_and_correct(

@@ -5,14 +5,16 @@ type AppRoutes = "/" | "/batches/[id]/review" | "/memory"
 type PageRoutes = never
 type LayoutRoutes = "/"
 type RedirectRoutes = never
-type RewriteRoutes = never
+type RewriteRoutes = "/api/[[...path]]" | "/storage/[[...path]]"
 type Routes = AppRoutes | PageRoutes | LayoutRoutes | RedirectRoutes | RewriteRoutes
 
 
 interface ParamMap {
   "/": {}
+  "/api/[[...path]]": { "path"?: string[]; }
   "/batches/[id]/review": { "id": string; }
   "/memory": {}
+  "/storage/[[...path]]": { "path"?: string[]; }
 }
 
 

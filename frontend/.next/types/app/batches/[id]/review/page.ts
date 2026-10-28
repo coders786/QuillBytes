@@ -1,4 +1,4 @@
-// File: a:\SonarDocs\frontend\src\app\batches\[id]\review\page.tsx
+// File: /home/z/repos/SonarDocs-AntigravityVer/frontend/src/app/batches/[id]/review/page.tsx
 import * as entry from '../../../../../../src/app/batches/[id]/review/page.js'
 import type { ResolvingMetadata, ResolvingViewport } from 'next/dist/lib/metadata/types/metadata-interface.js'
 

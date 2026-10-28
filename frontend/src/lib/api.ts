@@ -10,10 +10,144 @@ function getHeaders(customHeaders: Record<string, string> = {}) {
   };
 }
 
-export async function fetchHealth(): Promise<{ status: string; gemini_model: string }> {
-  const res = await fetch(`${API_BASE}/health`);
-  if (!res.ok) throw new Error("Backend offline");
+// ---------------------------------------------------------------------------
+// Transparent job stream (AI Transparency Console) — same-origin paths proxied
+// to the FastAPI backend via next.config.ts rewrites.
+// ---------------------------------------------------------------------------
+
+/** Loose shape of one event on the extraction job stream (see /api/jobs/{id}/events). */
+export interface JobEvent {
+  seq: number;
+  ts: number;
+  type: string;
+  // type: "status"
+  stage?: "queued" | "engine" | "prompt" | "page" | "python" | "done" | "error" | string;
+  message?: string;
+  page_no?: number;
+  total_pages?: number;
+  filename?: string;
+  result?: { elapsed_seconds?: number; pages?: number };
+  // type: "thought"
+  text?: string;
+  // type: "python" / "python_result"
+  round?: number;
+  block?: number;
+  code?: string;
+  interpreter?: string;
+  exit_code?: number;
+  stdout?: string;
+  stderr?: string;
+  files?: string[];
+  duration_ms?: number;
+  code_repaired?: boolean;
+  transport_fixes?: string[];
+  parse_error?: string | null;
+  transport_note?: string;
+  // type: "crop"
+  url?: string;
+  label?: string;
+  source?: "sandbox" | "agentic" | string;
+  // type: "correction"
+  original?: string;
+  corrected?: string;
+  reason?: string;
+  confidence?: string;
+  // type: "validator"
+  severity?: "info" | "warning" | "error" | string;
+  // type: "usage"
+  input_tokens?: number;
+  output_tokens?: number;
+  model?: string;
+  engine?: string;
+  // forward-compatible catch-all for new fields
+  [key: string]: unknown;
+}
+
+/** Response of POST /api/batches/{batch_id}/extract-stream. */
+export interface JobStartResponse {
+  job_id: string;
+  batch_id: string;
+  status_url: string;
+  log_url: string;
+}
+
+/** Starts a transparent streaming extraction job for a batch. */
+export async function startExtractStream(batchId: string): Promise<JobStartResponse> {
+  const res = await fetch(`/api/batches/${batchId}/extract-stream`, {
+    method: "POST",
+    headers: getHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to start extraction job" }));
+    throw new Error(err.detail || "Failed to start extraction job");
+  }
   return res.json();
+}
+
+/** SSE endpoint URL for a job's live event stream. */
+export function jobEventsUrl(jobId: string): string {
+  return `/api/jobs/${jobId}/events`;
+}
+
+/** Full replay of a job's event log (used to render finished/restarted jobs). */
+export async function fetchJobLog(
+  jobId: string
+): Promise<{ job_id: string; status: string; events: JobEvent[] }> {
+  const res = await fetch(`/api/jobs/${jobId}/log`, { headers: getHeaders() });
+  if (!res.ok) throw new Error("Failed to load job log");
+  return res.json();
+}
+
+export interface BackendHealth {
+  status: string;
+  gemini_configured: boolean;
+  active_engine: string;
+  gemini_model: string;
+  thinking_level: string;
+  code_execution: boolean;
+  fallback_enabled?: boolean;
+}
+
+/**
+ * HONEST engine health. Never throws — on network failure returns an
+ * "unreachable" sentinel so the UI can show "engine status unknown".
+ */
+export async function fetchHealth(): Promise<BackendHealth> {
+  const unreachable: BackendHealth = {
+    status: "unreachable",
+    gemini_configured: false,
+    active_engine: "unknown (backend unreachable)",
+    gemini_model: "unknown",
+    thinking_level: "unknown",
+    code_execution: false,
+  };
+  try {
+    const res = await fetch("/api/health");
+    if (!res.ok) return unreachable;
+    const data = await res.json();
+    return {
+      status: data.status ?? "unknown",
+      gemini_configured: Boolean(data.gemini_configured),
+      active_engine: data.active_engine ?? "unknown",
+      gemini_model: data.gemini_model ?? "unknown",
+      thinking_level: data.thinking_level ?? "unknown",
+      code_execution: Boolean(data.code_execution),
+      fallback_enabled: data.fallback_enabled,
+    };
+  } catch {
+    return unreachable;
+  }
+}
+
+/**
+ * Resolve a backend-served artifact path. Paths already starting with
+ * /storage or /api are passed through unchanged (next.config rewrites proxy
+ * them to the backend); any other URL is left untouched.
+ */
+export function storageUrl(p: string): string {
+  if (typeof p !== "string") return p;
+  if (p.startsWith("/storage") || p.startsWith("/api")) return p;
+  return p;
 }
 
 export async function fetchBatches(): Promise<Batch[]> {

@@ -59,3 +59,4 @@ class ExamPaperExtraction(BaseModel):
     tables: List[ExamTable] = Field(default_factory=list, description="Any tabular marksheets or rubrics found on page")
     examiner_remarks: Optional[str] = Field(default=None, description="Examiner comments, stamps, signatures, or marginal notes")
     page_level_notes: Optional[str] = Field(default=None, description="Overall observations, paper damage, or readability warnings")
+    corrections: List[Dict[str, Any]] = Field(default_factory=list, description="Vision-model corrections audit (original -> corrected with ductus reason)")

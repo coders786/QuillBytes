@@ -17,6 +17,7 @@ from app.models import (
 from app.api.institutions import router as institutions_router
 from app.api.batches import router as batches_router
 from app.api.memory import router as memory_router
+from app.api.jobs import router as jobs_router
 
 # Ensure tables are created
 Base.metadata.create_all(bind=engine)
@@ -44,13 +45,29 @@ if os.path.exists(settings.STORAGE_DIR):
 app.include_router(institutions_router, prefix="/api")
 app.include_router(batches_router, prefix="/api")
 app.include_router(memory_router, prefix="/api")
+app.include_router(jobs_router, prefix="/api")
 
 @app.get("/api/health")
 def health_check():
+    """HONEST engine health: reports whether a Gemini key is actually
+    configured and which engine will really run — the UI labels never claim
+    Gemini when the fallback is what will execute."""
+    gemini_configured = bool(settings.GEMINI_API_KEY and len(settings.GEMINI_API_KEY) > 20)
+    if gemini_configured:
+        active_engine = settings.GEMINI_MODEL
+    elif settings.OCR_FALLBACK_ENABLED:
+        active_engine = "glm-5v-turbo (local fallback — GEMINI_API_KEY not configured)"
+    else:
+        active_engine = "none (fallback disabled)"
     return {
         "status": "healthy",
         "service": "SonarDocs Backend",
+        "gemini_configured": gemini_configured,
+        "active_engine": active_engine,
         "gemini_model": settings.GEMINI_MODEL,
+        "thinking_level": settings.GEMINI_THINKING_LEVEL,
+        "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
+        "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
         "database": "sqlite" if settings.DATABASE_URL.startswith("sqlite") else "postgresql",
         "sindhi_script_ready": True
     }
