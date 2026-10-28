@@ -832,9 +832,24 @@ class GeminiDocumentProvider:
             os.makedirs(dirp, exist_ok=True)
             with open(os.path.join(dirp, name), "wb") as f:
                 f.write(base64.b64decode(b64))
-            return f"/storage/jobs/{job_key}/crops/{name}"
+            # URL is relative to the /storage mount, which exposes the PARENT
+            # of STORAGE_DIR (page scans persist "<...>/storage/uploads/..."
+            # paths). Rebuild the public path from the real layout instead of
+            # assuming a fixed depth.
+            return self._storage_public_url(os.path.join(dirp, name))
         except Exception:
             return None
+
+    @staticmethod
+    def _storage_public_url(abs_path: str) -> str:
+        """Map an absolute storage path to its /storage/... public URL.
+        The StaticFiles mount serves the parent of STORAGE_DIR at /storage."""
+        parent = os.path.dirname(os.path.abspath(settings.STORAGE_DIR))
+        try:
+            rel = os.path.relpath(os.path.abspath(abs_path), parent)
+        except ValueError:
+            rel = os.path.basename(abs_path)
+        return "/storage/" + rel.replace(os.sep, "/")
 
     def _copy_crop_to_storage(self, job_id: Optional[str], src: str, name: str) -> Optional[str]:
         try:
@@ -846,7 +861,7 @@ class GeminiDocumentProvider:
                 import shutil
 
                 shutil.copy2(src, dst)
-            return f"/storage/jobs/{job_key}/crops/{name}"
+            return self._storage_public_url(dst)
         except Exception:
             return None
 
