@@ -185,6 +185,13 @@ export async function fetchHealth(): Promise<BackendHealth> {
 export function storageUrl(p: string): string {
   if (typeof p !== "string") return p;
   if (p.startsWith("/storage") || p.startsWith("/api")) return p;
+  // Serverless deployments persist ABSOLUTE storage paths in the database
+  // (e.g. "/tmp/sonardocs/storage/uploads/..."). Extract the /storage/…
+  // portion so the browser hits the same-origin proxy instead of treating
+  // the server path as a protocol-relative URL (host "tmp").
+  const idx = p.indexOf("/storage/");
+  if (idx > 0) return p.slice(idx);
+  if (p.startsWith("/storage")) return p;
   return p;
 }
 

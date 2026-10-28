@@ -31,6 +31,7 @@ import {
   fetchHealth,
   approveBatch,
   generateBatchPdf,
+  storageUrl,
 } from "@/lib/api";
 import type { BackendHealth } from "@/lib/api";
 import LiveOcrConsole from "@/components/LiveOcrConsole";
@@ -403,8 +404,8 @@ export default function BatchReviewPage() {
               <img
                 src={
                   viewProcessed && currentPage.processed_file_path
-                    ? `/${currentPage.processed_file_path}`
-                    : `/${currentPage.file_path}`
+                    ? storageUrl(currentPage.processed_file_path)
+                    : storageUrl(currentPage.file_path)
                 }
                 alt="Document Scan"
                 style={{ transform: `scale(${zoomLevel})`, transformOrigin: "top center" }}
