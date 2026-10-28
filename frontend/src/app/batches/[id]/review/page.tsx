@@ -282,7 +282,7 @@ export default function BatchReviewPage() {
 
           {batch.status === "pdf_generated" && (
             <a
-              href={`http://localhost:8000/api/batches/${batch.id}/download/pdf`}
+              href={`/api/batches/${batch.id}/download/pdf`}
               download
               className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 shadow-sm transition"
             >
@@ -403,8 +403,8 @@ export default function BatchReviewPage() {
               <img
                 src={
                   viewProcessed && currentPage.processed_file_path
-                    ? `http://localhost:8000/${currentPage.processed_file_path}`
-                    : `http://localhost:8000/${currentPage.file_path}`
+                    ? `/${currentPage.processed_file_path}`
+                    : `/${currentPage.file_path}`
                 }
                 alt="Document Scan"
                 style={{ transform: `scale(${zoomLevel})`, transformOrigin: "top center" }}

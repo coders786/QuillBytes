@@ -1,0 +1,18 @@
+# SonarDocs backend — Vercel serverless function dependencies.
+# Trimmed for the 250MB function-size limit: OpenCV+NumPy (~150MB) are
+# intentionally excluded — image_processing.py degrades to a PIL-only path
+# and the Gemini code-execution sandbox performs image analysis server-side.
+# No uvicorn (platform provides the ASGI runtime), no pytest/dev tooling.
+
+fastapi>=0.115.0
+pydantic>=2.8.0
+pydantic-settings>=2.4.0
+sqlalchemy>=2.0.30
+python-multipart>=0.0.9
+google-genai>=1.0.0
+pillow>=10.4.0
+reportlab>=4.2.0
+arabic-reshaper>=3.0.0
+python-bidi>=0.6.0
+httpx>=0.27.0
+python-dotenv>=1.0.1

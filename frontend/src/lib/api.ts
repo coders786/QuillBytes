@@ -1,6 +1,6 @@
 import { Batch, MemoryEntry, MemoryCategory } from "./types";
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000/api";
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 const DEFAULT_INSTITUTION_ID = "default-institution";
 
 function getHeaders(customHeaders: Record<string, string> = {}) {

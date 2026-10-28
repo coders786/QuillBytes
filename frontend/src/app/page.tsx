@@ -355,7 +355,7 @@ export default function DashboardPage() {
 
                     {batch.status === "pdf_generated" && (
                       <a
-                        href={`http://localhost:8000/api/batches/${batch.id}/download/pdf`}
+                        href={`/api/batches/${batch.id}/download/pdf`}
                         download
                         className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1 transition"
                         title="Download PDF"

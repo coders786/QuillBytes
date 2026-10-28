@@ -1,5 +1,19 @@
-import cv2
-import numpy as np
+# cv2/numpy are OPTIONAL: heavy ML deps (~150MB) are excluded from the
+# serverless deployment bundle. When absent, the pipeline degrades to a
+# PIL-only path (EXIF fix + re-encode) and Gemini performs its own image
+# analysis/cropping via its code-execution sandbox. Local dev installs the
+# full requirements.txt and gets the complete CV pipeline.
+from __future__ import annotations
+
+try:  # pragma: no cover - exercised implicitly on import
+    import cv2
+    import numpy as np
+    CV_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    cv2 = None  # type: ignore[assignment]
+    np = None  # type: ignore[assignment]
+    CV_AVAILABLE = False
+
 from PIL import Image, ImageOps
 import hashlib
 import os
@@ -116,12 +130,12 @@ def compute_perceptual_hash(pil_image: Image.Image) -> str:
     """
     Computes a 64-bit perceptual average hash with luminance binning
     to reliably detect duplicate or near-duplicate document uploads.
+    Pure-PIL implementation (no numpy) so it works in every deploy mode.
     """
     resized = pil_image.convert("L").resize((8, 8), Image.Resampling.LANCZOS)
-    pixels = np.array(resized, dtype=np.float32)
-    avg = float(pixels.mean())
-    diff = pixels >= avg
-    bit_string = "".join(["1" if b else "0" for b in diff.flatten()])
+    pixels = list(resized.getdata())
+    avg = sum(pixels) / float(len(pixels))
+    bit_string = "".join("1" if b >= avg else "0" for b in pixels)
     lum_bin = min(15, max(0, int(avg) // 16))
     return f"{int(bit_string, 2):016x}-{lum_bin:02x}"
 
@@ -147,8 +161,30 @@ def process_page_image(input_path: str, output_path: str) -> Dict[str, Any]:
             transformations.append("EXIF orientation corrected")
         p_hash = compute_perceptual_hash(corrected_pil)
 
-        # Convert to OpenCV BGR
-        cv_img = cv2.cvtColor(np.array(corrected_pil.convert("RGB")), cv2.COLOR_RGB2BGR)
+    if not CV_AVAILABLE:
+        # Serverless-light mode: no OpenCV available. Re-encode the EXIF-
+        # corrected original and let the vision model handle analysis.
+        transformations.append(
+            "OpenCV unavailable — EXIF-corrected original preserved (vision model handles enhancement)"
+        )
+        os.makedirs(os.path.dirname(output_path), exist_ok=True)
+        rgb = corrected_pil.convert("RGB")
+        rgb.save(output_path, "JPEG", quality=95)
+        return {
+            "original_width": rgb.width,
+            "original_height": rgb.height,
+            "processed_width": rgb.width,
+            "processed_height": rgb.height,
+            "blur_score": None,
+            "is_blurry": False,
+            "skew_angle": 0.0,
+            "perceptual_hash": p_hash,
+            "transformations_applied": transformations,
+            "processed_file_path": output_path
+        }
+
+    # Convert to OpenCV BGR
+    cv_img = cv2.cvtColor(np.array(corrected_pil.convert("RGB")), cv2.COLOR_RGB2BGR)
 
     orig_h, orig_w = cv_img.shape[:2]
 

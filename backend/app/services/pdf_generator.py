@@ -15,19 +15,40 @@ from bidi.algorithm import get_display
 from app.schemas.extraction import ExamPaperExtraction
 from app.config import settings
 
-FONT_NAME = "Lateef"
-FONT_PATH = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "assets", "fonts", "Lateef-Regular.ttf"))
+FONT_NAME = "SonarDocsSindhi"
 
-# Register SIL Lateef font once
+# Candidate fonts, in priority order. Amiri MUST come first: SIL Lateef maps
+# ZERO Arabic Presentation Forms (fontTools-verified), so reshaped cursive
+# Sindhi renders as .notdef tofu boxes with it. Amiri carries the full
+# Presentation Forms-B block (140 glyphs) + Arabic Supplement (611) and full
+# Sindhi letter coverage (ڪ ڊ ڏ ڌ ٺ ٽ ڀ پ ھ). Each candidate is probed at
+# registration; the first existing file wins. Bundle dir (backend/app/assets)
+# serves the serverless deploy where the repo-root assets/ is not uploaded.
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_BUNDLE_FONT_DIR = os.path.abspath(os.path.join(_HERE, "..", "assets"))
+_REPO_FONT_DIR = os.path.abspath(os.path.join(_HERE, "..", "..", "..", "assets", "fonts"))
+FONT_CANDIDATES = [
+    os.path.join(_BUNDLE_FONT_DIR, "Amiri-Regular.ttf"),
+    os.path.join(_REPO_FONT_DIR, "Amiri-Regular.ttf"),
+    os.path.join(_BUNDLE_FONT_DIR, "Lateef-Regular.ttf"),
+    os.path.join(_REPO_FONT_DIR, "Lateef-Regular.ttf"),
+]
+
+# Register the Sindhi font once
 _font_registered = False
 def ensure_sindhi_font_registered():
     global _font_registered
     if not _font_registered:
-        if os.path.exists(FONT_PATH):
-            pdfmetrics.registerFont(TTFont(FONT_NAME, FONT_PATH))
-            _font_registered = True
-        else:
-            # Fallback to system Arial if Lateef missing
+        for _cand in FONT_CANDIDATES:
+            if os.path.exists(_cand):
+                try:
+                    pdfmetrics.registerFont(TTFont(FONT_NAME, _cand))
+                    _font_registered = True
+                    break
+                except Exception:
+                    continue
+        if not _font_registered:
+            # Last-resort fallback to system Arial if no bundled font exists
             win_arial = "C:/Windows/Fonts/arial.ttf"
             if os.path.exists(win_arial):
                 pdfmetrics.registerFont(TTFont(FONT_NAME, win_arial))
