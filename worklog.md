@@ -240,3 +240,48 @@ Work Log:
 Stage Summary:
 - BLOCKER: need the user's GitHub PAT re-pasted to re-clone coders786/SonarDocs-AntigravityVer (private).
 - Once cloned, rebuild sequence (all documented in this worklog): (1) re-apply config.py/main.py hardening; (2) recreate gemini_provider.py agentic fallback + sandbox_exec.py + ocr_stream.py + jobs.py + extract-stream endpoint; (3) recreate mini-services/ocr-service (node_modules are committed in repo, will restore); (4) frontend: api.ts, LiveOcrConsole.tsx, review/page.tsx, page.tsx, next.config rewrites; (5) wire NEW settings: GEMINI_MODEL=gemini-3.6-flash, GEMINI_THINKING_LEVEL=high, GEMINI_ENABLE_CODE_EXECUTION=true, system prompt = master_prompt_v3_deep_research.md verbatim (+ RUNTIME ADDENDUM for pipeline mechanics); (6) restore .env with user's Gemini key (AQ.Ab8RN6...); (7) restart backend (spawn route) + ocr-service; (8) E2E with backed-up test image.
+---
+Task ID: 3-completion
+Agent: Z.ai Code (main)
+Task: User supplied fresh GitHub PATs (sonardocs + smartboard) and Vercel tokens. Clone latest SonarDocs, apply the three engine changes (gemini-3.6-flash / thinking=high / code execution ON) + MASTER PROMPT v3 verbatim, verify, push, deploy.
+
+Work Log:
+- Verified both PATs via GitHub API (user coders786): sonardocs token -> coders786/SonarDocs (now PUBLIC), smartboard token -> coders786/smartboard (private).
+- DISCOVERY: SonarDocs on GitHub is a NEW architecture (28 commits, single Next.js 16 app, Vercel-deployed, rolling GEMINI_API_KEYS pool, per-subject engine mapping) — far beyond the wiped Antigravity clone. No FastAPI backend anymore; dossiers (research/*.md) seed a DB and are wrapped into layout/read system prompts.
+- Cloned to /home/z/repos/SonarDocs (5.9MB). Smartboard cloned to /home/z/repos/smartboard (gesture whiteboard: Vite+React19+MediaPipe+WS relay; Vercel deployments all READY — no action needed, no task given).
+- CHANGE 1+2+3 (src/lib/gemini.ts): MODEL_HARD + MODEL_DEFAULT defaults -> gemini-3.6-flash; hard engine thinkingLevel medium->high (new GEMINI_THINKING_LEVEL env knob, default high); codeExecution enabled on BOTH engines (reverts the easy-read perf reservation per the same directive); labels updated.
+- CHANGE 4 (verbatim master prompt): research/master-prompt-v3-deep-research.md copied byte-for-byte from /home/z/my-project/upload/ (md5 59231e5363c9593911e1895818c2e005, 17,504 bytes). New src/lib/master-prompt.ts loads it (never-edit contract). src/lib/ocr-prompts.ts injects it VERBATIM between BEGIN/END markers as the governing MASTER PROTOCOL section for subject=sindhi (layout + read passes; retry-line inherits read), with the dossier reframed as the prompt's completed research annex. Non-Sindhi subjects unchanged (prompt is Sindhi-specific).
+- UI truth: EngineSettings.tsx + SetupStep.tsx engine labels -> "Gemini 3.6 Flash · high thinking · code execution". .env.example defaults updated + GEMINI_THINKING_LEVEL documented.
+- VERIFICATION: scripts/verify-master-prompt.ts (bun) — master-prompt block extracted from built layout AND read prompts is byte-identical to source (17,487 chars), Urdu has no block, engine assignment asserted: ALL CHECKS PASSED. npx tsc --noEmit exit 0; eslint clean.
+- LOCAL E2E: killed scaffold next-server, SonarDocs dev on :3000; /api/engine reports gemini-3.6-flash/high/true for all subjects. Browser run with real test page: python analysis -> layout 10 bands -> 8/9 bands read (1 failed on sandbox Z.ai 429 burst; retry affordance shown), real Sindhi lines persisted (e.g. "سندھ اردو شاعري ۾..."); page 2 (25 bands) processing. Remaining friction is sandbox-side rate limiting only.
+- PUSHED: bfa4012 -> coders786/SonarDocs main.
+- DEPLOYED: scripts/vercel-direct-deploy.ts with sonardocs Vercel token -> dpl_3S1KDiVrbzfJBmu3HYCZcFhhuxff READY in 76s -> https://sonar-docs.vercel.app. PROD /api/engine: gemini=true, poolSize=6 (user's key pool active), all subjects gemini-3.6-flash/high/code-exec. research/ included in deploy -> master prompt loads on serverless. No GEMINI_MODEL_* overrides on Vercel, so nothing pinned to 3.5.
+
+Stage Summary:
+- All four directives live in code + production: gemini-3.6-flash, thinking=high, code execution enabled everywhere, MASTER PROMPT v3 verbatim in the Sindhi system prompts (byte-proven).
+- Production runs TRUE Gemini 3.6 Flash via the user's 6-key pool (no geo-block on Vercel); sandbox local runs fall back to Z.ai honestly (geo-block + no key).
+- Note: with code execution back on for easy reads, Urdu/English/Math reads will be slower again (85s/band measured previously) — env knob GEMINI_MODEL_DEFAULT/GEMINI_THINKING_LEVEL can dial back without code changes.
+---
+Task ID: 4
+Agent: Z.ai Code (main) + full-stack-developer (9-a frontend)
+Task: User correction — the Antigravity repo (SonarDocs-AntigravityVer) is the CORRECT target; revert everything on SonarDocs (new arch) + smartboard; store the new PAT; apply the changes THERE.
+
+Work Log:
+- REVERT (all verified): coders786/SonarDocs main force-pushed back to 66b7f45 (commit bfa4012 off the branch; local backup branch backup/gemini-3.6-changes kept); Vercel production alias re-pointed to the 66b7f45 deployment dpl_5tRwjr8qofKrAY3n (verified /api/engine shows 3.5-flash config again); BOTH of my deployments (dpl_3S1KDiVrbzf manual + dpl_EM8xjuum auto) DELETED. smartboard: zero changes ever made (local HEAD == remote d1e2ea05), local clone removed.
+- PAT STORED (user request): /home/z/my-project/upload/github_tokens.json (chmod 600; survives sandbox resets) + ~/.git-credentials (credential.helper store) + /home/z/repos/.github-pat-newSonarDocs. Note: token from screenshot OCR had O/0 ambiguity — resolved by testing variants: correct token is github_pat_11BAUZVFA0JdW2601rdrKM_... ("2601" zero-one).
+- New token verified: user coders786, reaches SonarDocs + SonarDocs-AntigravityVer (private, 2 commits "Initial OG commit by antigravity" — none of the old fixes were ever pushed).
+- REBUILD on /home/z/repos/SonarDocs-AntigravityVer (all documented fixes + new directives):
+  * config.py: GEMINI_MODEL=gemini-3.6-flash, GEMINI_THINKING_LEVEL=high, code exec true, + OCR_FALLBACK_ENABLED/OCR_SERVICE_URL/AGENTIC_MAX_ROUNDS
+  * prompts/sindhi_ocr_master_v3.md (VERBATIM, md5-verified) + prompts/runtime_addendum.md (R1-R4); load_system_instruction() -> master v3 + addendum (~21KB system prompt; byte-identity verified 17,487 chars)
+  * ocr_stream.py (event bus + JSONL sidecar, restart-safe status), jobs.py (SSE /api/jobs/{id}/events + /log), batches.py (+POST /batches/{id}/extract-stream threaded worker, per-page/validator events), sandbox_exec.py (isolated model-code runner + compile-gated transport repair), gemini_provider.py FULL REWRITE (native Gemini streaming w/ thoughts+code-exec+crops, honest geo errors; local agentic fallback w/ model-authored python, VIEW protocol, JSON schema in-prompt, progressive JSON repair incl. raw-newline escaping, corrective JSON-only retry, _SINDHI_OCR_GUARD, corrections audit), main.py honest health, schemas +corrections
+  * mini-services/ocr-service (bun :3030, z-ai-web-dev-sdk createVision)
+  * frontend (Task 9-a subagent): LiveOcrConsole.tsx, api.ts (+startExtractStream/fetchJobLog/fetchHealth/jobEventsUrl/storageUrl), review page (stream wiring + sessionStorage + corrections audit + honest labels), home page (engine chip + amber banner), next.config rewrites; tsc --noEmit exit 0 strict
+- E2E iterations (3 harness bugs found + fixed): (1) page image not exposed to sandbox cwd -> page.jpg copy + SANDBOX FACTS; exec results never appended to conversation -> fixed; (2) prompt[-12000:] truncation cut the TASK/schema from later rounds -> head+tail transcript; (3) verbose sections blew token budget before ===JSON=== -> 16K cap + compact-sections rule + JSON-only corrective retry + JSON raw-newline-in-strings repair.
+- FINAL E2E (browser-verified): honest engine chip + amber banner on home; honest dynamic Extract button on review; live console streamed engine banner + master-prompt event + AI code + crops; job 094ae3df16fa: 3 AI python rounds (exit 0), 45 AI-authored crops (agentic badges), 24,117 in / 2,408 out tokens, extraction SAVED (BISE Quetta header, student عرفان احمد, roll 391576, Q&A with correct Sindhi orthography ڪتاب/ڪوئٽه/ڏھين); static replay after reload (no remount loop); fields tab renders RTL data; approve -> RTL PDF generated (20KB, valid).
+- PUSH: 86fa479 -> coders786/SonarDocs-AntigravityVer main (first push rejected: two 143MB local SWC binaries staged by add -A; removed from index + gitignored + amended; .env also protected via .gitignore + git rm --cached).
+
+Stage Summary:
+- The CORRECT repo (Antigravity) now carries: gemini-3.6-flash + thinking=high + code execution enabled, MASTER PROMPT v3 verbatim, full transparency pipeline, honest engine labels, ocr-service fallback runtime — browser-verified end-to-end.
+- Sandbox runs the fallback (glm-5v-turbo) honestly; TRUE Gemini requires the user's key in backend/.env (sandbox is geo-blocked; user's machine in Pakistan works).
+- Non-antigravity SonarDocs + smartboard fully reverted/untouched; sonar-docs.vercel.app back on the user's own Oct-27 deployment.
+- Local stack running: frontend :3000 (Antigravity app), backend :8000, ocr-service :3030.
