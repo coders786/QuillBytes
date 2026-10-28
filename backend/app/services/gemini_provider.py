@@ -395,6 +395,10 @@ class GeminiDocumentProvider:
         config = types.GenerateContentConfig(
             system_instruction=system_instruction + _SINDHI_OCR_GUARD,
             temperature=0.1,
+            # Output budget MUST exceed thinking+sections+JSON: with the default
+            # (~8K, shared with thinking on Gemini 3) the visible answer got cut
+            # before the mandatory ===JSON=== block (observed live in production).
+            max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 32000),
             thinking_config=types.ThinkingConfig(thinking_level=tl, include_thoughts=True),
             tools=[types.Tool(code_execution=types.ToolCodeExecution())] if self.enable_code_execution else None,
         )
@@ -402,6 +406,35 @@ class GeminiDocumentProvider:
         input_tokens = 0
         output_tokens = 0
         last_err: Optional[Exception] = None
+
+        def _json_only_retry() -> str:
+            """One corrective follow-up call: the previous answer lacked a
+            parsable ===JSON=== block (usually truncated by the output cap or
+            dropped after heavy agentic rounds). Ask for ONLY the JSON."""
+            corrective = task_prompt + (
+                "\n\nCORRECTIVE PASS: your previous answer lacked a parsable ===JSON=== block "
+                "(it may have been truncated). Output ONLY the ===JSON=== block now — single-line "
+                "minified JSON matching the schema exactly. No prose, no code, no ### sections, "
+                "no ===AUDIT===."
+            )
+            response = client.models.generate_content(
+                model=self.model_id,
+                contents=[
+                    types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
+                    corrective,
+                ],
+                config=config,
+            )
+            usage = getattr(response, "usage_metadata", None)
+            _json_only_retry.last_in = getattr(usage, "prompt_token_count", 0) if usage else 0
+            _json_only_retry.last_out = getattr(usage, "candidates_token_count", 0) if usage else 0
+            out = response.text or ""
+            if not out:
+                raise GeminiExtractionError("corrective JSON retry returned no content")
+            return out
+
+        _json_only_retry.last_in = 0
+        _json_only_retry.last_out = 0
 
         # 5 attempts with long transient-capacity backoff: Google's
         # "high demand" 503s can last minutes; 3 quick retries over ~3s
@@ -441,7 +474,7 @@ class GeminiDocumentProvider:
                 raw_text = "".join(text_parts).strip()
                 if not raw_text:
                     raise GeminiExtractionError("Gemini returned no text parts")
-                return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_v3+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id)
+                return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_v3+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)
             except GeminiExtractionError:
                 raise
             except Exception as e:  # streaming may be unsupported → degrade to non-streaming
@@ -470,7 +503,7 @@ class GeminiDocumentProvider:
                                 self._emit(job_id, "crop", url=url, label="gemini crop", source="sandbox")
                     if not text_out:
                         raise GeminiExtractionError("Gemini returned no content")
-                    return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_v3+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id)
+                    return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_v3+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)
                 except GeminiExtractionError:
                     raise
                 except Exception as e2:
