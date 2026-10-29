@@ -172,7 +172,6 @@ if __name__ == '__main__':
             'GEMINI_MODEL': 'gemini-3.7-flash',
             'GEMINI_THINKING_LEVEL': 'medium',
             'GEMINI_MEDIA_RESOLUTION': 'high',
-            'GEMINI_PROMPT_CACHE_ENABLED': 'true',
             'GEMINI_ENABLE_CODE_EXECUTION': 'true',
         })
     if action in ('all', 'unlink'):
