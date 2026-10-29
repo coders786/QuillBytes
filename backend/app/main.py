@@ -75,7 +75,11 @@ def health_check():
         "thinking_level": settings.GEMINI_THINKING_LEVEL,
         "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
         "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
-        "available_models": list(GeminiDocumentProvider.ALLOWED_MODELS),
+        # Verified model roster (official model cards, Oct 2026) with metadata
+        # so the UI can label status (stable / deprecated) honestly.
+        "available_models": [
+            {"id": mid, **meta} for mid, meta in GeminiDocumentProvider.MODEL_REGISTRY.items()
+        ],
         "available_thinking_levels": list(GeminiDocumentProvider.ALLOWED_THINKING_LEVELS),
         "database": "sqlite" if settings.DATABASE_URL.startswith("sqlite") else "postgresql",
         "sindhi_script_ready": True

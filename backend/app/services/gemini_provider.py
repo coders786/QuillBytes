@@ -4,7 +4,10 @@ GeminiDocumentProvider — extraction engine with FULL transparency streaming.
 Two runtimes, both fully disclosed to the LiveOcrConsole via ocr_stream events:
 
 1. NATIVE GEMINI (when GEMINI_API_KEY is set):
-   gemini-3.7-flash, thinking=MEDIUM, media_resolution=HIGH, Tool(code_execution)
+   model selectable per run from the verified MODEL_REGISTRY (default
+   gemini-3.8-flash — the model gemini-3.7-flash auto-routes to since its
+   deprecation), thinking=MEDIUM by default (low/medium/high selectable),
+   media_resolution=HIGH, Tool(code_execution)
    under a HARD tool budget (default zero code rounds; <=2 when truly needed).
    The system layer (master prompt v4 + runtime addendum + orthography guard)
    travels inline on every request — no prompt caching (removed: it misbehaved
@@ -313,13 +316,36 @@ def _verbatim_from_sections(structured: ExamPaperExtraction) -> str:
 
 
 class GeminiDocumentProvider:
-    # Per-request selection whitelists — anything else falls back to the
-    # engine defaults (settings.GEMINI_MODEL / settings.GEMINI_THINKING_LEVEL).
-    ALLOWED_MODELS = (
-        "gemini-3.7-flash",
-        "gemini-3.7-flash-lite",
-        "gemini-3.7-pro",
-    )
+    # Verified model roster — sourced from the official Gemini API model cards
+    # (ai.google.dev/gemini-api/docs/models, retrieved Oct 2026). There is NO
+    # gemini-3.7-pro and NO gemini-3.7-flash-lite; gemini-3.7-flash is the only
+    # 3.7-family model and it is DEPRECATED (Google auto-routes it to 3.8-flash).
+    # Every model below supports: text+image+PDF input, structured output,
+    # code_execution tool, and thinking levels low/medium/high ("minimal" is
+    # NOT supported on the 3.7/3.8 line and returns an error — never send it).
+    MODEL_REGISTRY: Dict[str, Dict[str, str]] = {
+        "gemini-3.8-flash": {
+            "label": "Gemini 3.8 Flash",
+            "status": "stable",
+            "note": "Newest Flash — Google's most intelligent Flash model; recommended default",
+        },
+        "gemini-4-argon": {
+            "label": "Gemini 4 Argon",
+            "status": "stable",
+            "note": "Flagship — deep reasoning, autonomous agents, 1M long decode",
+        },
+        "gemini-3.6-flash": {
+            "label": "Gemini 3.6 Flash",
+            "status": "stable",
+            "note": "Previous Flash generation",
+        },
+        "gemini-3.7-flash": {
+            "label": "Gemini 3.7 Flash",
+            "status": "deprecated",
+            "note": "Deprecated — Google auto-routes it to gemini-3.8-flash",
+        },
+    }
+    ALLOWED_MODELS = tuple(MODEL_REGISTRY.keys())
     ALLOWED_THINKING_LEVELS = ("low", "medium", "high")
 
     def __init__(

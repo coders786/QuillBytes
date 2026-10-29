@@ -151,6 +151,14 @@ export async function fetchJobLog(
   return res.json();
 }
 
+/** One selectable model as published by /api/health (verified model cards). */
+export interface ModelOption {
+  id: string;
+  label?: string;
+  status?: string;
+  note?: string;
+}
+
 export interface BackendHealth {
   status: string;
   gemini_configured: boolean;
@@ -159,7 +167,7 @@ export interface BackendHealth {
   thinking_level: string;
   code_execution: boolean;
   fallback_enabled?: boolean;
-  available_models?: string[];
+  available_models?: ModelOption[];
   available_thinking_levels?: string[];
 }
 
@@ -188,7 +196,13 @@ export async function fetchHealth(): Promise<BackendHealth> {
       thinking_level: data.thinking_level ?? "unknown",
       code_execution: Boolean(data.code_execution),
       fallback_enabled: data.fallback_enabled,
-      available_models: Array.isArray(data.available_models) ? data.available_models : undefined,
+      available_models: Array.isArray(data.available_models)
+        ? data.available_models
+            .map((m: ModelOption | string) =>
+              typeof m === "string" ? { id: m } : m
+            )
+            .filter((m: ModelOption) => typeof m?.id === "string" && m.id)
+        : undefined,
       available_thinking_levels: Array.isArray(data.available_thinking_levels)
         ? data.available_thinking_levels
         : undefined,

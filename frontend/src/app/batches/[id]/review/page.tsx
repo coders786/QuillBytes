@@ -35,9 +35,25 @@ import {
   downloadBatchPdf,
 } from "@/lib/api";
 import { BackendImage } from "@/components/BackendImage";
-import type { BackendHealth } from "@/lib/api";
+import type { BackendHealth, ModelOption } from "@/lib/api";
 import LiveOcrConsole from "@/components/LiveOcrConsole";
 import { Batch, DocumentPage, ExamPaperExtraction, ValidationIssue } from "@/lib/types";
+
+/**
+ * Fallback roster = verified Gemini model cards (ai.google.dev, Oct 2026).
+ * Normally the live list arrives from /api/health (backend MODEL_REGISTRY).
+ * There is no gemini-3.7-pro / -flash-lite — those endpoints do not exist.
+ */
+const FALLBACK_MODELS: ModelOption[] = [
+  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", status: "stable", note: "Newest Flash — recommended default" },
+  { id: "gemini-4-argon", label: "Gemini 4 Argon", status: "stable", note: "Flagship — deep reasoning, 1M long decode" },
+  { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash", status: "stable", note: "Previous Flash generation" },
+  { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash", status: "deprecated", note: "Deprecated — auto-routes to 3.8-flash" },
+];
+
+function modelLabel(m: ModelOption): string {
+  return m.note ? `${m.id} — ${m.note}` : m.id;
+}
 
 export default function BatchReviewPage() {
   const params = useParams();
@@ -285,13 +301,9 @@ export default function BatchReviewPage() {
                   <option value="">
                     Model: default{health?.gemini_model ? ` (${health.gemini_model})` : ""}
                   </option>
-                  {(health?.available_models ?? [
-                    "gemini-3.7-flash",
-                    "gemini-3.7-flash-lite",
-                    "gemini-3.7-pro",
-                  ]).map((m) => (
-                    <option key={m} value={m}>
-                      {m}
+                  {(health?.available_models ?? FALLBACK_MODELS).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {modelLabel(m)}
                     </option>
                   ))}
                 </select>
@@ -323,13 +335,9 @@ export default function BatchReviewPage() {
                   className="text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-1.5 py-1.5 shadow-sm disabled:opacity-50 max-w-[120px]"
                 >
                   <option value="">Model: default</option>
-                  {(health?.available_models ?? [
-                    "gemini-3.7-flash",
-                    "gemini-3.7-flash-lite",
-                    "gemini-3.7-pro",
-                  ]).map((m) => (
-                    <option key={m} value={m}>
-                      {m}
+                  {(health?.available_models ?? FALLBACK_MODELS).map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {modelLabel(m)}
                     </option>
                   ))}
                 </select>
