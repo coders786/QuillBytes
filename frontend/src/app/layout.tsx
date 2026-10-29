@@ -31,7 +31,7 @@ export default function RootLayout({
                     </span>
                   </span>
                   <span className="text-[11px] text-slate-500 font-medium">
-                    سنڌي دستاويزن جو خودڪار نظام
+                    Automated Sindhi Document Processing
                   </span>
                 </div>
               </Link>

@@ -123,7 +123,7 @@ export default function DashboardPage() {
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 rounded-xl bg-gradient-to-r from-emerald-900 to-slate-900 text-white shadow-md">
         <div>
           <h1 className="text-xl font-bold flex items-center gap-2">
-            سنڌي تعليمي دستاويز پروسيسنگ نظام
+            Sindhi Educational Document Processing System
           </h1>
           <p className="text-sm text-emerald-200 mt-1">
             Handwritten Sindhi Document Automation SaaS &bull; Correct it once, store verified correction.
@@ -175,7 +175,7 @@ export default function DashboardPage() {
               restart the backend to run{" "}
               {systemHealth.gemini_model !== "unknown"
                 ? systemHealth.gemini_model
-                : "gemini-3.6-flash"}
+                : "gemini-3.7-flash"}
               .
             </div>
           </div>
@@ -198,7 +198,7 @@ export default function DashboardPage() {
           <form onSubmit={handleBatchUpload} className="space-y-4">
             <div>
               <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Batch Title / نامو
+                Batch Title
               </label>
               <input
                 type="text"

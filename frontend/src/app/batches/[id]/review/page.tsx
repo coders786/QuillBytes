@@ -43,15 +43,12 @@ import GoogleDocsPanel from "@/components/GoogleDocsPanel";
 import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIssue } from "@/lib/types";
 
 /**
- * Fallback roster = verified Gemini model cards (ai.google.dev, Oct 2026).
+ * Fallback roster — gemini-3.7-flash is the production engine (NOT deprecated).
  * Normally the live list arrives from /api/health (backend MODEL_REGISTRY).
  * There is no gemini-3.7-pro / -flash-lite — those endpoints do not exist.
  */
 const FALLBACK_MODELS: ModelOption[] = [
-  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", status: "stable", note: "Newest Flash — recommended default" },
-  { id: "gemini-4-argon", label: "Gemini 4 Argon", status: "stable", note: "Flagship — deep reasoning, 1M long decode" },
-  { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash", status: "stable", note: "Previous Flash generation" },
-  { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash", status: "deprecated", note: "Deprecated — auto-routes to 3.8-flash" },
+  { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash", status: "stable", note: "Production Flash engine — recommended" },
 ];
 
 function modelLabel(m: ModelOption): string {
@@ -773,11 +770,11 @@ export default function BatchReviewPage() {
                 {structuredData?.header && (
                   <div className="p-3.5 rounded-lg border border-slate-200 bg-slate-50/50 space-y-3">
                     <span className="text-[11px] font-bold text-slate-500 uppercase tracking-wider block">
-                      دستاويز / امتحاني هيڊر (Document Header)
+                      Document / Exam Header
                     </span>
                     <div className="grid grid-cols-2 gap-3 text-xs">
                       <div>
-                        <span className="text-slate-500 block mb-1">شاگرد جو نالو (Student Name):</span>
+                        <span className="text-slate-500 block mb-1">Student Name:</span>
                         <div
                           onClick={() => {
                             setEditingPath("header.student_name");
@@ -791,7 +788,7 @@ export default function BatchReviewPage() {
                       </div>
 
                       <div>
-                        <span className="text-slate-500 block mb-1">سيٽ / رول نمبر (Roll No):</span>
+                        <span className="text-slate-500 block mb-1">Set / Roll No:</span>
                         <div
                           onClick={() => {
                             setEditingPath("header.roll_number");
@@ -805,14 +802,14 @@ export default function BatchReviewPage() {
                       </div>
 
                       <div>
-                        <span className="text-slate-500 block mb-1">ڪل مارڪون (Total Marks):</span>
+                        <span className="text-slate-500 block mb-1">Total Marks:</span>
                         <div className="p-2 bg-white rounded border border-slate-200 font-mono">
                           {structuredData.header.total_marks ?? "---"}
                         </div>
                       </div>
 
                       <div>
-                        <span className="text-slate-500 block mb-1">حاصل ڪيل (Obtained Marks):</span>
+                        <span className="text-slate-500 block mb-1">Obtained Marks:</span>
                         <div className="p-2 bg-white rounded border border-slate-200 font-mono font-bold text-emerald-700">
                           {structuredData.header.obtained_marks ?? "---"}
                         </div>
@@ -845,7 +842,7 @@ export default function BatchReviewPage() {
                           >
                             <div className="flex items-center justify-between">
                               <span className="font-bold text-slate-800 sindhi-text text-sm">
-                                {item.question_number || `سوال ${itemIdx + 1}`}:{" "}
+                                {item.question_number || `Question ${itemIdx + 1}`}:{" "}
                                 <UncertainText
                                   text={item.question_text_verbatim || ""}
                                   uncertainties={uncertainties}
@@ -860,7 +857,7 @@ export default function BatchReviewPage() {
 
                             {/* Student's answer */}
                             <div className="space-y-1">
-                              <span className="text-[11px] text-slate-500 block">شاگرد جو جواب (Verified Answer):</span>
+                              <span className="text-[11px] text-slate-500 block">Verified Answer:</span>
                               <div
                                 onClick={() => {
                                   setEditingPath(fieldPath);
@@ -887,7 +884,7 @@ export default function BatchReviewPage() {
                               <div className="text-[11px] text-amber-700 bg-amber-50 p-2 rounded border border-amber-200 flex items-center gap-1.5">
                                 <Info className="w-3.5 h-3.5 flex-shrink-0" />
                                 <span>
-                                  متبادل پڙهڻي:{" "}
+                                  Alternative reading:{" "}
                                   {item.alternative_readings.map((a) => `${a.reading} (${a.reason})`).join(", ")}
                                 </span>
                               </div>

@@ -9,7 +9,7 @@ class Settings(BaseSettings):
     # API Security & Gemini
     GEMINI_API_KEY: str = Field(default="", description="Google Gemini API Key")
     GEMINI_API_KEYS: str = Field(default="", description="Optional comma-separated Gemini key pool — rotates on transient capacity errors")
-    GEMINI_MODEL: str = Field(default="gemini-3.8-flash", description="Gemini model identifier (see GeminiDocumentProvider.MODEL_REGISTRY for the verified roster)")
+    GEMINI_MODEL: str = Field(default="gemini-3.7-flash", description="Gemini model identifier (see GeminiDocumentProvider.MODEL_REGISTRY for the verified roster)")
     GEMINI_THINKING_LEVEL: str = Field(default="medium", description="Thinking level: low, medium, high (Gemini 3 knob)")
     GEMINI_ENABLE_CODE_EXECUTION: bool = Field(default=True, description="Enable code execution tool — available but budget-limited by the master prompt")
     GEMINI_MEDIA_RESOLUTION: str = Field(default="high", description="Image media resolution: low, medium, high (high = fine tiles, fewer crops needed)")

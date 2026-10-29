@@ -360,7 +360,7 @@ export default function InstitutionalMemoryPage() {
                 </label>
                 <input
                   type="text"
-                  placeholder="e.g. سنڌي لازمي يا نالو"
+                  placeholder="e.g. Sindhi (Compulsory)"
                   value={formCanonical}
                   onChange={(e) => setFormCanonical(e.target.value)}
                   required

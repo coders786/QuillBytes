@@ -240,7 +240,7 @@ export function UncertaintyPanel({
               </span>
               {u.alternatives && u.alternatives.length > 0 && (
                 <span dir="rtl" className="block mt-1 text-[11px] text-slate-500 sindhi-text">
-                  متبادل: {u.alternatives.join(" / ")}
+                  Alternatives: {u.alternatives.join(" / ")}
                 </span>
               )}
             </button>

@@ -7,13 +7,21 @@ Google Doc via the Docs API REST surface:
     1. POST /v1/documents:create                       → documentId
     2. POST /v1/documents/{id}:batchUpdate             → insertText + styling
 
-Styling requests generated server-side from known offsets (no extra reads):
-    - page titles  → HEADING_2 paragraphs
-    - section      → HEADING_3 paragraphs
-    - uncertainty  → updateTextStyle backgroundColor, amber (#FFE68C) for
-      medium-confidence flags and red (#FFC7C7) for low — the same visual
-      language as the in-app image/doc highlighting, so the reviewer sees
-      EXACTLY which readings the AI was not sure about, inside Google Docs.
+Body = the QUESTION PAPER itself, rebuilt deterministically from each page's
+verbatim transcription — the exact same format on every single export:
+    - page-1 header block (school code/name, exam session, class/paper/date/
+      total marks) centered + bold, then a horizontal rule
+    - section headers (حصو ...) and يا separators centered + bold
+    - question lines (سوال :N ...) bold; whole document right-to-left
+    - printed page footers (صفحو X از Y) stripped; the school name is
+      re-created as a real Google Docs footer
+    - answer-only lines (dots/underscores) and student-name / roll-number /
+      father-name fields are NEVER written — a question paper carries no
+      answers and no student identity
+    - uncertainty flags → updateTextStyle backgroundColor in place, amber
+      (#FFE68C) for medium confidence and red (#FFC7C7) for low — the same
+      visual language as the in-app image/doc highlighting, so the reviewer
+      sees EXACTLY which readings the AI was not sure about, inside Docs.
 
 Auth: OAuth 2.0. Two modes are supported and stored in the single-row
 GoogleCredential table:
@@ -251,105 +259,137 @@ def _severity_rgb(confidence: Optional[float]) -> Dict[str, float]:
     return RED_RGB if (conf is not None and conf < 0.5) else AMBER_RGB
 
 
-def _build_body(batch: Batch, results: List[Tuple[Any, Dict[str, Any]]]) -> Dict[str, Any]:
-    """Assemble the full document text and collect style targets.
+# --- lines that must NEVER reach the exported question paper ---------------
+# printed page footer, e.g. "سر آغا خان بوائز سيڪنڊري اسڪول | صفحو 1 از 3"
+_FOOTER_RE = re.compile(r"صفحو\s*[0-9٠-٩۰-۹]+\s*(?:از|of)\s*[0-9٠-٩۰-۹]+")
+# answer-only lines: pure dots / underscores / dashes (never write answer lines)
+_BLANK_FILL_RE = re.compile(r"^[\s._\-*ـ–—…]{6,}$")
+# student-identity field lines (label + optional value only). Question text
+# that merely CONTAINS the word نالو never matches — the match is anchored to
+# the line start and the rest of the line must be blanks/digits.
+_NAME_FIELD_RE = re.compile(
+    r"^\s*(?:"
+    r"شاگرد[\s\u200c]*(?:جو[\s\u200c]*)?نالو|"
+    r"نالو\s*[:：_]|نام\s*[:：_]|ولديت\s*[:：_]|"
+    r"رول\s*(?:نمبر|نو|ن\.|no\.?|number)|roll\s*(?:no\.?|number)|student\s*name|"
+    r"father'?s?\s*name"
+    r")\s*[:：]?[\s._\-*ـ–—…0-9٠-٩۰-۹]*$",
+    re.IGNORECASE,
+)
+_SECTION_RE = re.compile(r"^\s*(?:حصو|حصہ)\b")
+_QUESTION_RE = re.compile(r"^\s*(?:سوال|سؤال)\s*[:.\-]?\s*[0-9٠-٩۰-۹]?")
+_OR_LINE = {"يا", "یا"}
+_CLASS_MARKS_RE = re.compile(r"(?:ڪلاس|کلاس|مارڪون|مارکس)")
 
-    Returns {body, heading_ranges, uncertainty_ranges, pages_exported} where
-    ranges are python character indices into `body`.
+
+def _classify_line(line: str) -> str:
+    t = line.strip()
+    if t in _OR_LINE or t.lower() in _OR_LINE:
+        return "center"
+    if _SECTION_RE.match(t):
+        return "center"
+    if _QUESTION_RE.match(t):
+        return "bold"
+    return "plain"
+
+
+def _build_paper_body(batch: Batch, results: List[Tuple[Any, Dict[str, Any]]]) -> Dict[str, Any]:
+    """Deterministic question-paper renderer — identical format every export.
+
+    Source: each page's verbatim transcription (the paper's own line order).
+    See the module docstring for the hard rules (no answer lines, no student
+    name / roll number, RTL, centered bold header/sections).
     """
-    parts: List[str] = []
-    pos = 0
-    heading_ranges: List[Tuple[int, int, str]] = []
-    uncertainty_ranges: List[Tuple[int, int, Dict[str, float]]] = []
+    lines: List[Tuple[str, str, int]] = []  # (text, kind, page_idx)
+    school_name: Optional[str] = None
+    header_open = True   # page-1 header block capture
+    header_count = 0
 
-    def add_line(text: str, heading: Optional[str] = None) -> None:
-        nonlocal pos
-        text = str(text or "")
-        if heading:
-            heading_ranges.append((pos, pos + len(text), heading))
-        parts.append(text + "\n")
-        pos += len(text) + 1
-
-    add_line(_norm_ws(batch.title) or "SonarDocs Export", "HEADING_1")
-    add_line("")
-
-    for page, sd in results:
-        add_line(f"صفحو {page.sequence_order} — {page.original_filename}", "HEADING_2")
-        page_start = pos
-
-        h = sd.get("header") or {}
-        header_labels = [
-            ("institution_name_verbatim", "ادارو"),
-            ("student_name", "شاگرد"),
-            ("father_name", "ولد"),
-            ("roll_number", "رول نمبر"),
-            ("exam_title", "امتحان"),
-            ("class_or_grade", "ڪلاس"),
-            ("subject_name", "مضمون"),
-            ("date_or_session", "تاريخ"),
-            ("total_marks", "ڪل مارڪون"),
-            ("obtained_marks", "حاصل ڪيل"),
-        ]
-        for key, label in header_labels:
-            v = h.get(key)
-            if v not in (None, ""):
-                add_line(f"{label}: {v}")
-
-        for sec in sd.get("sections") or []:
-            add_line(str(sec.get("section_title") or ""), "HEADING_3")
-            if sec.get("section_instructions"):
-                add_line(str(sec.get("section_instructions")))
-            for i, item in enumerate(sec.get("items") or [], 1):
-                q = item.get("question_text_verbatim")
-                a = item.get("student_answer_verbatim")
-                if q:
-                    add_line(f"{item.get('question_number') or 'سوال ' + str(i)}: {q}")
-                if a:
-                    add_line(f"جواب: {a}")
-
-        for t in sd.get("tables") or []:
-            if t.get("table_title"):
-                add_line(str(t["table_title"]), "HEADING_3")
-            for row in t.get("rows") or []:
-                add_line(" | ".join(str((c or {}).get("text_verbatim") or "") for c in row))
-
-        if sd.get("examiner_remarks"):
-            add_line(f"امتحان ڏيندڙ جون نوٽون: {sd['examiner_remarks']}")
-        if sd.get("page_level_notes"):
-            add_line(f"صفحي جون نوٽون: {sd['page_level_notes']}")
-
-        # uncertainty flags → highlight in-text + append an alternatives note
-        uncs = sd.get("uncertainties") or []
-        if uncs:
-            add_line("")
-            for u in uncs:
-                quote = str(u.get("quote") or "")
-                span = _find_quote_span("\n".join(parts)[page_start:], quote) if quote else None
-                if span:
-                    uncertainty_ranges.append(
-                        (page_start + span[0], page_start + span[1], _severity_rgb(u.get("confidence")))
-                    )
-            add_line("شڪ وارا لفظ (AI not fully sure — highlighted above):")
-            for u in uncs:
-                quote = _norm_ws(u.get("quote"))
-                if not quote:
+    for p_idx, (page, sd) in enumerate(results):
+        ext = getattr(page, "extraction", None)
+        raw = (getattr(ext, "verbatim_transcription", None) or "") if ext else ""
+        if not raw.strip() and sd:
+            # defensive fallback: rebuild from structured verbatim fields
+            chunks: List[str] = []
+            for sec in sd.get("sections") or []:
+                if sec.get("section_title"):
+                    chunks.append(str(sec["section_title"]))
+                if sec.get("section_instructions"):
+                    chunks.append(str(sec["section_instructions"]))
+                for item in sec.get("items") or []:
+                    if item.get("question_text_verbatim"):
+                        chunks.append(str(item["question_text_verbatim"]))
+            raw = "\n".join(chunks)
+        for raw_line in raw.splitlines():
+            line = str(raw_line or "").strip()
+            if not line:
+                continue
+            if _FOOTER_RE.search(line):
+                continue
+            if _BLANK_FILL_RE.match(line):
+                continue
+            if _NAME_FIELD_RE.match(line):
+                continue
+            kind = _classify_line(line)
+            if header_open:
+                if _SECTION_RE.match(line) or _QUESTION_RE.match(line):
+                    header_open = False  # real paper content begins
+                elif header_count < 8:
+                    lines.append((line, "center", p_idx))
+                    header_count += 1
+                    if not school_name and "اسڪول" in line:
+                        school_name = line
+                    if _CLASS_MARKS_RE.search(line):
+                        header_open = False
                     continue
-                alts = " / ".join(str(a) for a in (u.get("alternatives") or [])[:3])
-                conf = u.get("confidence")
-                conf_txt = f", {int(round(float(conf) * 100))}%" if isinstance(conf, (int, float)) else ""
-                reason = u.get("reason") or "unclear"
-                alt_txt = f" ← {alts}" if alts else ""
-                add_line(f"• {quote}{alt_txt} ({reason}{conf_txt})")
-        add_line("")
+                else:
+                    header_open = False
+            lines.append((line, kind, p_idx))
 
-    add_line("")
-    add_line("SonarDocs ذريعي ٺاهيو ويو — highlights mark AI-uncertain readings (amber = medium, red = low).")
+    body_parts: List[str] = []
+    line_ranges: List[Tuple[int, int, str]] = []
+    page_bounds: List[List[Optional[int]]] = [[None, None] for _ in results]
+    pos = 0
+    for text, kind, p_idx in lines:
+        start = pos
+        body_parts.append(text + "\n")
+        pos += len(text) + 1
+        line_ranges.append((start, pos - 1, kind))
+        if page_bounds[p_idx][0] is None:
+            page_bounds[p_idx][0] = start
+        page_bounds[p_idx][1] = pos - 1
+    body = "".join(body_parts)
+
+    # horizontal rule goes right after the header block (start of the first
+    # non-header line); every index at/after this point shifts by one unit.
+    rule_pos: Optional[int] = None
+    for (s, _e, kind) in line_ranges:
+        if kind != "center":
+            rule_pos = s
+            break
+
+    uncertainty_ranges: List[Tuple[int, int, Dict[str, float]]] = []
+    for p_idx, (_page, sd) in enumerate(results):
+        lo, hi = page_bounds[p_idx]
+        if lo is None or hi is None:
+            continue
+        for u in (sd.get("uncertainties") or []):
+            quote = str(u.get("quote") or "").strip()
+            if not quote:
+                continue
+            span = _find_quote_span(body[lo:hi + 1], quote)
+            if span:
+                uncertainty_ranges.append(
+                    (lo + span[0], lo + span[1], _severity_rgb(u.get("confidence")))
+                )
 
     return {
-        "body": "".join(parts),
-        "heading_ranges": heading_ranges,
+        "body": body,
+        "line_ranges": line_ranges,
+        "rule_pos": rule_pos,
         "uncertainty_ranges": uncertainty_ranges,
         "pages_exported": len(results),
+        "school_name": school_name,
     }
 
 
@@ -379,46 +419,101 @@ def _batch_update(token: str, document_id: str, requests: List[Dict[str, Any]]) 
 
 
 def export_batch_to_google_doc(token: str, batch: Batch, db: Session) -> Dict[str, Any]:
-    """Create the Google Doc for a batch and return {document_id, url, ...}."""
+    """Create the Google Doc question paper for a batch; return {document_id, url, ...}."""
     pages = sorted(batch.pages, key=lambda p: (p.sequence_order or 0))
     results: List[Tuple[Any, Dict[str, Any]]] = []
     for page in pages:
         ext = db.query(ExtractionResult).filter(ExtractionResult.page_id == page.id).first()
-        if ext and ext.structured_data:
-            sd = ext.structured_data if isinstance(ext.structured_data, dict) else {}
-            results.append((page, sd))
+        if not ext:
+            continue
+        sd = ext.structured_data if isinstance(ext.structured_data, dict) else {}
+        if not (getattr(ext, "verbatim_transcription", "") or "").strip() and not sd:
+            continue
+        results.append((page, sd))
     if not results:
         raise GoogleExportError("This batch has no extracted pages yet — run extraction first", status=400)
 
-    plan = _build_body(batch, results)
+    plan = _build_paper_body(batch, results)
     body = plan["body"]
+    rule_pos = plan["rule_pos"]
 
-    # One insertText with the whole body, then style-only requests computed
-    # from known offsets (converted to the Docs API's UTF-16 index space,
-    # +1 for the mandatory initial newline at index 0).
+    def _u16_range(s: int, e: int) -> Tuple[int, int]:
+        """Docs UTF-16 index for a python char range (+1 doc prefix; +1 shift
+        for content at/after the inserted horizontal rule)."""
+        su = _u16(body[:s]) + 1 + (1 if rule_pos is not None and s >= rule_pos else 0)
+        eu = _u16(body[:e]) + 1 + (1 if rule_pos is not None and e > rule_pos else 0)
+        return su, eu
+
     requests: List[Dict[str, Any]] = [
         {"insertText": {"location": {"index": 1}, "text": body}}
     ]
-    for (s, e, style) in plan["heading_ranges"]:
+    if rule_pos is not None and 0 < rule_pos < len(body):
         requests.append({
-            "updateParagraphStyle": {
-                "range": {"startIndex": _u16(body[:s]) + 1, "endIndex": _u16(body[:e]) + 1},
-                "paragraphStyle": {"namedStyleType": style},
-                "fields": "namedStyleType",
-            }
+            "insertHorizontalRule": {"location": {"index": _u16(body[:rule_pos]) + 1}}
         })
+
+    # whole document right-to-left (the paper language is Sindhi)
+    rtl_end = _u16(body) + 1 + (1 if rule_pos is not None else 0)
+    requests.append({
+        "updateParagraphStyle": {
+            "range": {"startIndex": 1, "endIndex": rtl_end},
+            "paragraphStyle": {"direction": "RIGHT_TO_LEFT"},
+            "fields": "direction",
+        }
+    })
+
+    for (s, e, kind) in plan["line_ranges"]:
+        su, eu = _u16_range(s, e)
+        if kind == "center":
+            requests.append({
+                "updateParagraphStyle": {
+                    "range": {"startIndex": su, "endIndex": eu},
+                    "paragraphStyle": {"alignment": "CENTER", "direction": "RIGHT_TO_LEFT"},
+                    "fields": "alignment,direction",
+                }
+            })
+        if kind in ("center", "bold"):
+            requests.append({
+                "updateTextStyle": {
+                    "range": {"startIndex": su, "endIndex": eu},
+                    "textStyle": {"bold": True},
+                    "fields": "bold",
+                }
+            })
+
     for (s, e, rgb) in plan["uncertainty_ranges"]:
+        su, eu = _u16_range(s, e)
         requests.append({
             "updateTextStyle": {
-                "range": {"startIndex": _u16(body[:s]) + 1, "endIndex": _u16(body[:e]) + 1},
+                "range": {"startIndex": su, "endIndex": eu},
                 "textStyle": {"backgroundColor": {"color": {"rgbColor": rgb}}},
                 "fields": "backgroundColor",
             }
         })
 
-    title = f"{_norm_ws(batch.title) or 'SonarDocs Export'} — SonarDocs"
+    title = _norm_ws(batch.title) or "Question Paper"
     document_id = _create_document(token, title)
     _batch_update(token, document_id, requests)
+
+    # school-name footer (best effort — never blocks the export)
+    footer_text = plan.get("school_name") or title
+    try:
+        r = httpx.post(
+            DOCS_BATCH_URL.format(document_id=document_id),
+            headers=_docs_headers(token),
+            json={"requests": [{"createFooter": {"type": "DEFAULT"}}]},
+            timeout=60.0,
+        )
+        fid = ((r.json().get("replies") or [{}])[0].get("createFooter") or {}).get("footerId")
+        if fid:
+            httpx.post(
+                DOCS_BATCH_URL.format(document_id=document_id),
+                headers=_docs_headers(token),
+                json={"requests": [{"insertText": {"location": {"index": 1, "segmentId": fid}, "text": footer_text}}]},
+                timeout=60.0,
+            )
+    except Exception:
+        pass
 
     return {
         "document_id": document_id,

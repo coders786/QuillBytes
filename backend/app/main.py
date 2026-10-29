@@ -61,9 +61,14 @@ def health_check():
     configured and which engine will really run — the UI labels never claim
     Gemini when the fallback is what will execute. Also publishes the
     whitelists the UI may offer for per-run model / thinking selection."""
+    resolved_default = (
+        settings.GEMINI_MODEL
+        if settings.GEMINI_MODEL in GeminiDocumentProvider.ALLOWED_MODELS
+        else next(iter(GeminiDocumentProvider.MODEL_REGISTRY))
+    )
     gemini_configured = bool(settings.GEMINI_API_KEY and len(settings.GEMINI_API_KEY) > 20)
     if gemini_configured:
-        active_engine = settings.GEMINI_MODEL
+        active_engine = resolved_default
     elif settings.OCR_FALLBACK_ENABLED:
         active_engine = "glm-5v-turbo (local fallback — GEMINI_API_KEY not configured)"
     else:
@@ -73,13 +78,13 @@ def health_check():
         "service": "SonarDocs Backend",
         "gemini_configured": gemini_configured,
         "active_engine": active_engine,
-        "gemini_model": settings.GEMINI_MODEL,
+        "gemini_model": resolved_default,
         "thinking_level": settings.GEMINI_THINKING_LEVEL,
         "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
         "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
         "google_docs_oauth_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
-        # Verified model roster (official model cards, Oct 2026) with metadata
-        # so the UI can label status (stable / deprecated) honestly.
+        # Production-verified model roster with metadata so the UI can label
+        # engine status honestly.
         "available_models": [
             {"id": mid, **meta} for mid, meta in GeminiDocumentProvider.MODEL_REGISTRY.items()
         ],

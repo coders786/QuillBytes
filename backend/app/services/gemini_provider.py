@@ -5,8 +5,8 @@ Two runtimes, both fully disclosed to the LiveOcrConsole via ocr_stream events:
 
 1. NATIVE GEMINI (when GEMINI_API_KEY is set):
    model selectable per run from the verified MODEL_REGISTRY (default
-   gemini-3.8-flash — the model gemini-3.7-flash auto-routes to since its
-   deprecation), thinking=MEDIUM by default (low/medium/high selectable),
+   gemini-3.7-flash — the production Flash engine, NOT deprecated),
+   thinking=MEDIUM by default (low/medium/high selectable),
    media_resolution=HIGH, Tool(code_execution)
    under a HARD tool budget (default zero code rounds; <=2 when truly needed).
    The system layer (master prompt v4 + runtime addendum + orthography guard)
@@ -416,33 +416,17 @@ def _sanitize_uncertainties(structured: ExamPaperExtraction) -> List[Dict[str, A
 
 
 class GeminiDocumentProvider:
-    # Verified model roster — sourced from the official Gemini API model cards
-    # (ai.google.dev/gemini-api/docs/models, retrieved Oct 2026). There is NO
-    # gemini-3.7-pro and NO gemini-3.7-flash-lite; gemini-3.7-flash is the only
-    # 3.7-family model and it is DEPRECATED (Google auto-routes it to 3.8-flash).
-    # Every model below supports: text+image+PDF input, structured output,
-    # code_execution tool, and thinking levels low/medium/high ("minimal" is
-    # NOT supported on the 3.7/3.8 line and returns an error — never send it).
+    # Verified model roster — gemini-3.7-flash is THE production engine for
+    # this app (user-confirmed; it is NOT deprecated and routes nowhere).
+    # There is NO gemini-3.7-pro and NO gemini-3.7-flash-lite — those model IDs
+    # do not exist and must never be offered. Capabilities: text+image+PDF
+    # input, structured output, code_execution tool, thinking levels
+    # low/medium/high ("minimal" is NOT supported and returns an error).
     MODEL_REGISTRY: Dict[str, Dict[str, str]] = {
-        "gemini-3.8-flash": {
-            "label": "Gemini 3.8 Flash",
-            "status": "stable",
-            "note": "Newest Flash — Google's most intelligent Flash model; recommended default",
-        },
-        "gemini-4-argon": {
-            "label": "Gemini 4 Argon",
-            "status": "stable",
-            "note": "Flagship — deep reasoning, autonomous agents, 1M long decode",
-        },
-        "gemini-3.6-flash": {
-            "label": "Gemini 3.6 Flash",
-            "status": "stable",
-            "note": "Previous Flash generation",
-        },
         "gemini-3.7-flash": {
             "label": "Gemini 3.7 Flash",
-            "status": "deprecated",
-            "note": "Deprecated — Google auto-routes it to gemini-3.8-flash",
+            "status": "stable",
+            "note": "Production Flash engine — recommended",
         },
     }
     ALLOWED_MODELS = tuple(MODEL_REGISTRY.keys())
@@ -465,7 +449,14 @@ class GeminiDocumentProvider:
         # Model / thinking selection: request-level override wins when it is a
         # known value; otherwise the deployed engine default applies.
         requested_model = (model_override or "").strip().lower()
-        self.model_id = requested_model if requested_model in self.ALLOWED_MODELS else settings.GEMINI_MODEL
+        # Deployment default must itself be a whitelisted model — a stale env
+        # value (e.g. a retired model id) falls back to the registry default.
+        default_model = (
+            settings.GEMINI_MODEL
+            if settings.GEMINI_MODEL in self.ALLOWED_MODELS
+            else next(iter(self.MODEL_REGISTRY))
+        )
+        self.model_id = requested_model if requested_model in self.ALLOWED_MODELS else default_model
         requested_thinking = (thinking_override or "").strip().lower()
         self.thinking_level = requested_thinking if requested_thinking in self.ALLOWED_THINKING_LEVELS else settings.GEMINI_THINKING_LEVEL
         self.model_selected = bool(requested_model in self.ALLOWED_MODELS)
