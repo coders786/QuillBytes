@@ -22,6 +22,7 @@ import {
   Info,
   Layers,
   Terminal,
+  ExternalLink,
 } from "lucide-react";
 import {
   fetchBatch,
@@ -37,7 +38,9 @@ import {
 import { BackendImage } from "@/components/BackendImage";
 import type { BackendHealth, ModelOption } from "@/lib/api";
 import LiveOcrConsole from "@/components/LiveOcrConsole";
-import { Batch, DocumentPage, ExamPaperExtraction, ValidationIssue } from "@/lib/types";
+import { UncertainText, ImageUncertaintyOverlay, UncertaintyPanel } from "@/components/UncertaintyLayer";
+import GoogleDocsPanel from "@/components/GoogleDocsPanel";
+import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIssue } from "@/lib/types";
 
 /**
  * Fallback roster = verified Gemini model cards (ai.google.dev, Oct 2026).
@@ -79,6 +82,10 @@ export default function BatchReviewPage() {
   // Per-run engine selection ("" = engine default from deployment settings)
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [selectedThinking, setSelectedThinking] = useState<string>("");
+
+  // Uncertainty highlight sync (image ↔ doc) + Google Docs export modal
+  const [activeUid, setActiveUid] = useState<string | null>(null);
+  const [googleOpen, setGoogleOpen] = useState(false);
 
   // Field editing modal / state
   const [editingPath, setEditingPath] = useState<string | null>(null);
@@ -226,6 +233,18 @@ export default function BatchReviewPage() {
     }
   }
 
+  /** Cross-surface navigation: clicking a highlight on ONE surface brings the
+   *  counterpart into view (image rect ↔ doc mark). */
+  function handleSelectUncertainty(u: UncertaintyItem, source: "image" | "doc" | "list") {
+    setActiveUid(u.id || null);
+    if (!u.id) return;
+    if (source !== "image" && Array.isArray(u.bbox) && u.bbox.length === 4) {
+      document.getElementById(`unc-rect-${u.id}`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    } else {
+      document.querySelector(`mark[data-uid="${u.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }
+  }
+
   if (loading || !batch) {
     return (
       <div className="py-20 text-center text-slate-500 flex items-center justify-center gap-2">
@@ -238,6 +257,9 @@ export default function BatchReviewPage() {
   const currentPage = batch.pages[selectedPageIndex];
   const structuredData: ExamPaperExtraction | null = pageExtraction?.structured_data || null;
   const validationFlags: ValidationIssue[] = pageExtraction?.validation_flags || [];
+  const uncertainties: UncertaintyItem[] = Array.isArray(structuredData?.uncertainties)
+    ? structuredData.uncertainties
+    : [];
 
   const extractButtonLabel = health
     ? health.gemini_configured
@@ -283,6 +305,15 @@ export default function BatchReviewPage() {
         </div>
 
         <div className="flex items-center gap-2">
+          <button
+            onClick={() => setGoogleOpen(true)}
+            className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 flex items-center gap-1.5 shadow-sm transition"
+            title="Send this document to Google Docs (uncertainty highlights preserved)"
+          >
+            <ExternalLink className="w-4 h-4 text-emerald-600" />
+            Google Docs
+          </button>
+
           {batch.status === "preprocessed" || batch.status === "ordering_confirmed" ? (
             <>
               {/* Per-run engine selection: model + thinking level */}
@@ -506,16 +537,26 @@ export default function BatchReviewPage() {
           {/* Image Canvas container */}
           <div className="flex-1 overflow-auto p-4 bg-slate-100 flex items-center justify-center">
             {currentPage ? (
-              <BackendImage
-                path={
-                  viewProcessed && currentPage.processed_file_path
-                    ? currentPage.processed_file_path
-                    : currentPage.file_path
-                }
-                alt="Document Scan"
+              <div
+                className="relative inline-block"
                 style={{ transform: `scale(${zoomLevel})`, transformOrigin: "top center" }}
-                className="max-w-full rounded shadow-md object-contain transition-transform duration-150"
-              />
+              >
+                <BackendImage
+                  path={
+                    viewProcessed && currentPage.processed_file_path
+                      ? currentPage.processed_file_path
+                      : currentPage.file_path
+                  }
+                  alt="Document Scan"
+                  className="max-w-full rounded shadow-md object-contain transition-transform duration-150"
+                />
+                {/* AI uncertainty boxes — Gemini 0-1000 bbox convention, scales with zoom */}
+                <ImageUncertaintyOverlay
+                  uncertainties={uncertainties}
+                  activeId={activeUid}
+                  onSelect={(u) => handleSelectUncertainty(u, "image")}
+                />
+              </div>
             ) : (
               <div className="text-slate-400 text-xs">No image loaded</div>
             )}
@@ -599,6 +640,13 @@ export default function BatchReviewPage() {
                 ))}
               </div>
             )}
+
+            {/* AI-did-not-understand highlights — reviewable index (click to sync) */}
+            <UncertaintyPanel
+              uncertainties={uncertainties}
+              activeId={activeUid}
+              onSelect={(u) => handleSelectUncertainty(u, "list")}
+            />
 
             {!pageExtraction ? (
               <div className="py-20 text-center text-slate-400 text-sm space-y-3">
@@ -797,7 +845,13 @@ export default function BatchReviewPage() {
                           >
                             <div className="flex items-center justify-between">
                               <span className="font-bold text-slate-800 sindhi-text text-sm">
-                                {item.question_number || `سوال ${itemIdx + 1}`}: {item.question_text_verbatim}
+                                {item.question_number || `سوال ${itemIdx + 1}`}:{" "}
+                                <UncertainText
+                                  text={item.question_text_verbatim || ""}
+                                  uncertainties={uncertainties}
+                                  activeId={activeUid}
+                                  onSelect={(u) => handleSelectUncertainty(u, "doc")}
+                                />
                               </span>
                               <span className="px-2 py-0.5 rounded bg-slate-100 font-mono text-[11px]">
                                 {item.obtained_marks ?? 0} / {item.assigned_marks ?? 0} Marks
@@ -815,7 +869,16 @@ export default function BatchReviewPage() {
                                 }}
                                 className="p-2.5 bg-slate-50 hover:bg-white rounded border border-slate-200 hover:border-emerald-500 cursor-pointer sindhi-text text-sm text-slate-900"
                               >
-                                {item.student_answer_verbatim || "--- (Click to transcribe/correct)"}
+                                {item.student_answer_verbatim ? (
+                                  <UncertainText
+                                    text={item.student_answer_verbatim}
+                                    uncertainties={uncertainties}
+                                    activeId={activeUid}
+                                    onSelect={(u) => handleSelectUncertainty(u, "doc")}
+                                  />
+                                ) : (
+                                  "--- (Click to transcribe/correct)"
+                                )}
                               </div>
                             </div>
 
@@ -927,6 +990,9 @@ export default function BatchReviewPage() {
           </div>
         </div>
       )}
+
+      {/* Google Docs export panel (connection + send-to-docs) */}
+      <GoogleDocsPanel batchId={batchId} open={googleOpen} onClose={() => setGoogleOpen(false)} />
     </div>
   );
 }

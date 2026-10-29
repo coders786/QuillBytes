@@ -59,6 +59,19 @@ export interface ExamPaperExtraction {
   examiner_remarks?: string;
   page_level_notes?: string;
   corrections?: VisionCorrection[];
+  uncertainties?: UncertaintyItem[];
+}
+
+/** A word/phrase the model was NOT fully sure about. The app draws `bbox`
+ *  ([ymin, xmin, ymax, xmax], normalized 0-1000 Gemini convention) on the
+ *  page image and highlights `quote` inside the document. */
+export interface UncertaintyItem {
+  id?: string;
+  quote: string;
+  bbox?: number[] | null;
+  confidence?: number | null;
+  reason?: string | null;
+  alternatives?: string[];
 }
 
 /** Vision-model (AI) correction audit entry — recorded when the model

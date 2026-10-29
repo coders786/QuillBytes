@@ -34,10 +34,14 @@ class Settings(BaseSettings):
     SECRET_KEY: str = Field(default="development-secret-key-change-in-production", description="App secret key")
     ALLOWED_ORIGINS: str = Field(default="http://localhost:3000,http://127.0.0.1:3000", description="CORS allowed origins")
 
-    # Google Drive Export
-    GOOGLE_CLIENT_ID: str = Field(default="", description="Google OAuth Client ID")
+    # Google Docs Export (OAuth 2.0). Leave GOOGLE_REDIRECT_URI empty to derive
+    # it from PUBLIC_BACKEND_URL at request time; both client id/secret must be
+    # set for the consent flow, otherwise only manual token paste works.
+    GOOGLE_CLIENT_ID: str = Field(default="", description="Google OAuth Client ID (Web application type)")
     GOOGLE_CLIENT_SECRET: str = Field(default="", description="Google OAuth Client Secret")
-    GOOGLE_REDIRECT_URI: str = Field(default="http://localhost:8000/api/auth/google/callback", description="OAuth callback URL")
+    GOOGLE_REDIRECT_URI: str = Field(default="", description="OAuth redirect URI registered in Google Cloud (empty = derive from PUBLIC_BACKEND_URL)")
+    PUBLIC_BACKEND_URL: str = Field(default="", description="Public base URL of the FastAPI backend")
+    PUBLIC_FRONTEND_URL: str = Field(default="", description="Public base URL of the Next.js frontend — OAuth callback redirects here")
 
     @property
     def cors_origins(self) -> List[str]:

@@ -11,6 +11,19 @@ class AlternativeReading(BaseModel):
     reading: str = Field(description="Alternative possible transcription of the ambiguous strokes")
     reason: str = Field(description="Why this alternative is plausible (e.g. dot count ambiguity, faint ligature)")
 
+class UncertaintyItem(BaseModel):
+    """A word/phrase the model was NOT fully sure about.
+
+    The application draws the bbox on the page image, highlights the quote
+    inside the reviewed document, and carries both into the Google Doc export
+    (amber = medium confidence, red = low)."""
+    quote: str = Field(default="", description="Exact substring copied verbatim from a transcribed field (never paraphrased)")
+    bbox: Optional[List[float]] = Field(default=None, description="[ymin, xmin, ymax, xmax] normalized 0-1000 (Gemini spatial-grounding convention)")
+    confidence: Optional[float] = Field(default=None, description="Self-reported reading confidence 0.0-1.0")
+    reason: Optional[str] = Field(default=None, description="blurry | low_contrast | damaged | occluded | stamp_overlap | handwriting | ambiguous | guessed")
+    alternatives: List[str] = Field(default_factory=list, description="Other plausible readings for this span")
+    id: Optional[str] = Field(default=None, description="Stable id assigned by the app (u1, u2, ...)")
+
 class ExamItem(BaseModel):
     item_type: str = Field(default="question_answer", description="question_answer, single_line, or note")
     question_number: Optional[str] = Field(default=None, description="e.g. سوال ۱ or Part (a)")
@@ -60,3 +73,4 @@ class ExamPaperExtraction(BaseModel):
     examiner_remarks: Optional[str] = Field(default=None, description="Examiner comments, stamps, signatures, or marginal notes")
     page_level_notes: Optional[str] = Field(default=None, description="Overall observations, paper damage, or readability warnings")
     corrections: List[Dict[str, Any]] = Field(default_factory=list, description="Vision-model corrections audit (original -> corrected with ductus reason)")
+    uncertainties: List[UncertaintyItem] = Field(default_factory=list, description="Words/lines the model could not read confidently — highlighted on image, doc and Google Doc export")

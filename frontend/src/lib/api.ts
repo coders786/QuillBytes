@@ -425,3 +425,69 @@ export async function deleteMemory(id: string): Promise<void> {
   });
   if (!res.ok) throw new Error("Failed to delete memory rule");
 }
+
+// ---------------------------------------------------------------------------
+// Google Docs export — connection status, manual token paste, full OAuth and
+// batch → Google Doc export (uncertainty highlights are preserved in the doc).
+// ---------------------------------------------------------------------------
+
+export interface GoogleDocsStatus {
+  connected: boolean;
+  oauth_configured: boolean;
+  expires_at?: string | null;
+  has_refresh: boolean;
+}
+
+export interface GoogleDocsExportResult {
+  document_id: string;
+  url: string;
+  title: string;
+  pages: number;
+  uncertainties_highlighted: number;
+}
+
+export async function fetchGoogleStatus(): Promise<GoogleDocsStatus> {
+  const res = await queuedFetch(`${API_BASE}/google/status`, { headers: getHeaders() });
+  if (!res.ok) throw new Error("Failed to read Google connection status");
+  return res.json();
+}
+
+export async function saveGoogleCredentials(payload: {
+  access_token: string;
+  refresh_token?: string;
+  expires_in?: number;
+}): Promise<GoogleDocsStatus> {
+  const res = await queuedFetch(`${API_BASE}/google/credentials`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to save Google credentials" }));
+    throw new Error(err.detail || "Failed to save Google credentials");
+  }
+  return res.json();
+}
+
+export async function disconnectGoogle(): Promise<GoogleDocsStatus> {
+  const res = await queuedFetch(`${API_BASE}/google/credentials`, {
+    method: "DELETE",
+    headers: getHeaders(),
+  });
+  if (!res.ok) throw new Error("Failed to disconnect Google account");
+  return res.json();
+}
+
+export async function exportBatchToGoogleDocs(
+  batchId: string
+): Promise<GoogleDocsExportResult> {
+  const res = await queuedFetch(`${API_BASE}/google/export/${batchId}`, {
+    method: "POST",
+    headers: getHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Google Docs export failed" }));
+    throw new Error(err.detail || "Google Docs export failed");
+  }
+  return res.json();
+}

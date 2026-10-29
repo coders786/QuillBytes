@@ -18,6 +18,7 @@ from app.api.institutions import router as institutions_router
 from app.api.batches import router as batches_router
 from app.api.memory import router as memory_router
 from app.api.jobs import router as jobs_router
+from app.api.google_docs import router as google_docs_router
 from app.services.gemini_provider import GeminiDocumentProvider
 
 # Ensure tables are created
@@ -52,6 +53,7 @@ app.include_router(institutions_router, prefix="/api")
 app.include_router(batches_router, prefix="/api")
 app.include_router(memory_router, prefix="/api")
 app.include_router(jobs_router, prefix="/api")
+app.include_router(google_docs_router, prefix="/api")
 
 @app.get("/api/health")
 def health_check():
@@ -75,6 +77,7 @@ def health_check():
         "thinking_level": settings.GEMINI_THINKING_LEVEL,
         "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
         "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
+        "google_docs_oauth_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
         # Verified model roster (official model cards, Oct 2026) with metadata
         # so the UI can label status (stable / deprecated) honestly.
         "available_models": [

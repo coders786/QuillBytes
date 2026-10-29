@@ -92,10 +92,31 @@ SINDHI ORTHOGRAPHY GUARD (hard rules — never violate):
 # schema travels in the prompt instead — for BOTH runtimes.
 _JSON_SCHEMA_DESCRIPTION = """
 OUTPUT JSON SCHEMA — the ===JSON=== block MUST be a single-line minified JSON object validating EXACTLY against this shape (all keys present, null where unknown, no markdown fences):
-{"header":{"institution_name_verbatim":null,"institution_name_normalized":null,"exam_title":null,"class_or_grade":null,"subject_name":null,"date_or_session":null,"roll_number":null,"student_name":null,"father_name":null,"total_marks":null,"obtained_marks":null},"sections":[{"section_title":"...","section_instructions":null,"items":[{"item_type":"question_answer","question_number":null,"question_text_verbatim":null,"student_answer_verbatim":null,"student_answer_normalized":null,"assigned_marks":null,"obtained_marks":null,"confidence":"high","evidence_note":null,"alternative_readings":[],"review_flag":false,"flag_reason":null}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"corrections":[]}
-Types: header fields = string or null (total_marks/obtained_marks = number or null); confidence = "high"|"medium"|"low"; item_type = "question_answer"|"single_line"|"note"; tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}. Fill corrections: [] (the app parses ===AUDIT=== separately)."""
+{"header":{"institution_name_verbatim":null,"institution_name_normalized":null,"exam_title":null,"class_or_grade":null,"subject_name":null,"date_or_session":null,"roll_number":null,"student_name":null,"father_name":null,"total_marks":null,"obtained_marks":null},"sections":[{"section_title":"...","section_instructions":null,"items":[{"item_type":"question_answer","question_number":null,"question_text_verbatim":null,"student_answer_verbatim":null,"student_answer_normalized":null,"assigned_marks":null,"obtained_marks":null,"confidence":"high","evidence_note":null,"alternative_readings":[],"review_flag":false,"flag_reason":null}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"uncertainties":[],"corrections":[]}
+Types: header fields = string or null (total_marks/obtained_marks = number or null); confidence = "high"|"medium"|"low"; item_type = "question_answer"|"single_line"|"note"; tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}. "uncertainties" = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] normalized 0-1000 or null, "confidence":number 0.0-1.0 or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — list EVERY word/line you were not fully sure about; [] only when the whole page is certain. Fill corrections: [] (the app parses ===AUDIT=== separately)."""
 
 _MASTER_SECTION_DROP = re.compile(r"^#.*?(MASTER PROMPT|RUNTIME ADDENDUM).*?$", re.IGNORECASE | re.MULTILINE)
+
+# UNCERTAINTY FLAGGING (user-mandated): the model must explicitly flag every
+# word/line it did not fully understand, with a spatial bbox (Gemini 0-1000
+# spatial-grounding convention, [ymin,xmin,ymax,xmax]) so the app can draw the
+# flag ON the page image and highlight the quote IN the document/Google Doc.
+_UNCERTAINTY_DIRECTIVE = (
+    "UNCERTAINTY FLAGGING (MANDATORY — the reviewer sees it): You are accountable for every word you "
+    "transcribe. Track every word, number, name or line you are NOT fully sure about (blur, damage, low "
+    "contrast, occlusion, stamp overlap, ambiguous dot counts, or an outright guess). For EACH such item add "
+    "one object to the top-level \"uncertainties\" array: {\"quote\": that word or short phrase EXACTLY as you "
+    "wrote it inside question_text_verbatim / student_answer_verbatim / examiner_remarks (copy-paste "
+    "identical — never paraphrased), \"bbox\": [ymin,xmin,ymax,xmax] tightly around that word/phrase in the "
+    "source image (coordinates normalized 0-1000, ymin=top, xmin=left — Gemini spatial-grounding "
+    "convention), \"confidence\": your reading confidence 0.0-1.0, \"reason\": one of "
+    "blurry|low_contrast|damaged|occluded|stamp_overlap|handwriting|ambiguous|guessed, \"alternatives\": other "
+    "plausible readings}. Flag the smallest uncertain unit (word or short phrase — never whole paragraphs). "
+    "If you had to guess, it MUST be flagged; never flag what you are sure about; if the whole page is "
+    "certain use \"uncertainties\":[]. The application draws your bbox on the page image, highlights the "
+    "quote in the reviewed document and carries both into the Google Doc export — an unflagged guess is a "
+    "failure, a flagged guess is honest work."
+)
 
 
 def _drop_prompt_headers(text: str) -> str:
@@ -315,6 +336,85 @@ def _verbatim_from_sections(structured: ExamPaperExtraction) -> str:
     return "\n".join(lines)
 
 
+_VALID_UNC_REASONS = {
+    "blurry", "low_contrast", "damaged", "occluded",
+    "stamp_overlap", "handwriting", "ambiguous", "guessed",
+}
+
+
+def _norm_ws(s: Any) -> str:
+    return re.sub(r"\s+", " ", str(s or "")).strip()
+
+
+def _uncertainty_corpus(structured: ExamPaperExtraction) -> str:
+    """Every verbatim field the doc view can render — quotes must exist here."""
+    parts: List[Any] = [
+        structured.header.institution_name_verbatim,
+        structured.header.student_name,
+        structured.header.father_name,
+        structured.examiner_remarks,
+        structured.page_level_notes,
+    ]
+    for sec in structured.sections:
+        parts.append(sec.section_title)
+        parts.append(sec.section_instructions)
+        for it in sec.items:
+            parts += [it.question_text_verbatim, it.student_answer_verbatim]
+    for t in structured.tables:
+        if t.table_title:
+            parts.append(t.table_title)
+        for row in t.rows:
+            parts += [c.text_verbatim for c in row]
+    return _norm_ws(" ".join(str(p) for p in parts if p))
+
+
+def _sanitize_uncertainties(structured: ExamPaperExtraction) -> List[Dict[str, Any]]:
+    """Validate the model's uncertainty flags before they reach the UI: the
+    quote must exist (whitespace-normalized) inside the transcribed corpus,
+    bbox clamped/validated against 0-1000, confidence bounded, duplicates
+    dropped, stable ids assigned. Invalid entries are discarded — a highlight
+    is only ever rendered when the app can locate the exact text."""
+    corpus = _uncertainty_corpus(structured)
+    out: List[Dict[str, Any]] = []
+    seen: set = set()
+    for u in (structured.uncertainties or []):
+        q = _norm_ws(getattr(u, "quote", ""))
+        if not q or _norm_ws(q) not in corpus:
+            continue
+        key = (q, tuple(getattr(u, "bbox", None) or []))
+        if key in seen:
+            continue
+        seen.add(key)
+        bbox: List[float] = []
+        try:
+            vals = [float(v) for v in (u.bbox or [])]
+            if len(vals) == 4:
+                ymin, xmin, ymax, xmax = vals
+                ymin, xmin = max(0.0, min(ymin, 1000.0)), max(0.0, min(xmin, 1000.0))
+                ymax, xmax = max(0.0, min(ymax, 1000.0)), max(0.0, min(xmax, 1000.0))
+                if ymax > ymin and xmax > xmin:
+                    bbox = [ymin, xmin, ymax, xmax]
+        except (TypeError, ValueError):
+            bbox = []
+        try:
+            conf = round(max(0.0, min(1.0, float(u.confidence))), 2) if u.confidence is not None else None
+        except (TypeError, ValueError):
+            conf = None
+        reason = _norm_ws(getattr(u, "reason", "")).lower()[:40] or "unclear"
+        if reason not in _VALID_UNC_REASONS:
+            reason = "unclear"
+        alts = [_norm_ws(a)[:60] for a in (getattr(u, "alternatives", None) or []) if _norm_ws(a)][:5]
+        out.append({
+            "id": f"u{len(out) + 1}",
+            "quote": q,
+            "bbox": bbox or None,
+            "confidence": conf,
+            "reason": reason,
+            "alternatives": alts,
+        })
+    return out
+
+
 class GeminiDocumentProvider:
     # Verified model roster — sourced from the official Gemini API model cards
     # (ai.google.dev/gemini-api/docs/models, retrieved Oct 2026). There is NO
@@ -424,7 +524,8 @@ class GeminiDocumentProvider:
             "Transcribe visible Sindhi strokes faithfully. Preserve page sections, questions, "
             "student answers, tabular marks, rubrics, and examiner marginal notes. "
             "Do not fabricate text or force math consistency if the paper is unclear."
-            f"{memory_section}"
+            + "\n\n" + _UNCERTAINTY_DIRECTIVE
+            + f"{memory_section}"
             + _JSON_SCHEMA_DESCRIPTION
         )
         self._emit(job_id, "status", stage="prompt", message=f"Master prompt loaded ({len(system_instruction)} chars) + task instructions (speed/tool-restraint directive: ON)")
@@ -1015,6 +1116,28 @@ class GeminiDocumentProvider:
                 structured = ExamPaperExtraction.model_validate(structured_dict)
             except ValidationError:
                 pass
+
+        # Uncertainty highlighting pipeline: sanitize the model's own
+        # "did not understand" flags (quote must exist verbatim in the doc
+        # text; bbox clamped to the 0-1000 Gemini convention), assign stable
+        # ids and surface the count on the live stream.
+        unc = _sanitize_uncertainties(structured)
+        if unc:
+            try:
+                sd = structured.model_dump()
+                sd["uncertainties"] = unc
+                structured = ExamPaperExtraction.model_validate(sd)
+            except ValidationError:
+                pass
+            self._emit(
+                job_id,
+                "uncertainty",
+                count=len(unc),
+                items=[
+                    {"id": u["id"], "quote": u["quote"], "reason": u["reason"], "confidence": u["confidence"]}
+                    for u in unc[:10]
+                ],
+            )
 
         cost = (in_tokens * 0.00000015) + (out_tokens * 0.00000060)
         self._emit(
