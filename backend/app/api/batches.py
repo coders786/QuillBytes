@@ -3,6 +3,7 @@ from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
 import os
+import re
 import shutil
 import uuid
 import json
@@ -43,6 +44,22 @@ MASTER_V3_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v3.md")
 ADDENDUM_PATH = os.path.join(PROMPTS_DIR, "runtime_addendum.md")
 SYSTEM_PROMPT_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_system.md")
 
+def _compress_system_prompt(text: str) -> str:
+    """User directive: the system prompt carries ZERO decorative formatting.
+    Strips horizontal rules, emoji/symbol ornaments, list bullet markers and
+    every blank line; collapses whitespace runs. Functional tokens the parsers
+    rely on (###SECTION headings, ===AUDIT===, ===JSON===) survive because only
+    standalone decoration lines are removed."""
+    t = text
+    t = re.sub(r"^[ \t]*([-*=_=~]{3,})[ \t]*$", "", t, flags=re.MULTILINE)  # standalone rule lines
+    t = re.sub(r"[\u26a0\u2705\u274c\u2713\u2717\u2b50\ud83d\udccc\ud83d\udd27\u2022\u2605\u2192]+", " ", t)  # emoji/ornaments
+    t = re.sub(r"^[ \t]*[-\u2022][ \t]+", "", t, flags=re.MULTILINE)  # bullet markers
+    t = re.sub(r"[ \t]+\n", "\n", t)  # trailing spaces
+    t = re.sub(r"\n{2,}", "\n", t)  # blank lines gone
+    t = re.sub(r"[ \t]{2,}", " ", t)  # space runs
+    return t.strip()
+
+
 def load_system_instruction() -> str:
     """Prompt preference: MASTER PROMPT v4 (condensed to ~80% of v3 with the
     situational playbook, tool budget and paper-context stages) + runtime
@@ -61,19 +78,17 @@ def load_system_instruction() -> str:
             if os.path.exists(ADDENDUM_PATH):
                 with open(ADDENDUM_PATH, "r", encoding="utf-8") as f:
                     addendum = f.read().strip()
-            return (
-                "# MASTER PROTOCOL — VERBATIM (GOVERNING INSTRUCTIONS)\n"
-                "The block between the BEGIN/END markers below is the user's MASTER PROMPT, embedded VERBATIM, byte-for-byte — it is your highest-priority instruction set. Apply it exactly as written.\n\n"
-                "===== BEGIN MASTER PROMPT (verbatim) =====\n"
+            compressed = _compress_system_prompt(
+                "MASTER PROMPT (verbatim, highest priority — apply exactly as written):\n"
                 f"{master}\n"
-                "===== END MASTER PROMPT (verbatim) =====\n\n"
-                f"{addendum}"
+                f"RUNTIME ADDENDUM:\n{addendum}"
             )
+            return compressed
     except Exception:
         pass
     if os.path.exists(SYSTEM_PROMPT_PATH):
         with open(SYSTEM_PROMPT_PATH, "r", encoding="utf-8") as f:
-            return f.read()
+            return _compress_system_prompt(f.read())
     return "You are an expert handwritten Sindhi OCR system. Extract text faithfully."
 
 def get_current_institution_id(x_institution_id: Optional[str] = Header(None)) -> str:

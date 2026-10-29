@@ -43,12 +43,19 @@ import GoogleDocsPanel from "@/components/GoogleDocsPanel";
 import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIssue } from "@/lib/types";
 
 /**
- * Fallback roster — gemini-3.7-flash is the production engine (NOT deprecated).
- * Normally the live list arrives from /api/health (backend MODEL_REGISTRY).
- * There is no gemini-3.7-pro / -flash-lite — those endpoints do not exist.
+ * Fallback roster — mirrors the backend MODEL_REGISTRY (ai.google.dev roster,
+ * researched). Normally the live list arrives from /api/health.
+ * There is no bare gemini-3.1-flash text model — the 3.1 Flash tier ships as
+ * -flash-lite. 2.5 models use thinking budgets (handled server-side).
  */
 const FALLBACK_MODELS: ModelOption[] = [
   { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash", status: "stable", note: "Production Flash engine — recommended" },
+  { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash", status: "stable", note: "" },
+  { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash", status: "stable", note: "" },
+  { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", status: "stable", note: "" },
+  { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash-Lite", status: "stable", note: "3.1 Flash tier (no bare 3.1-flash exists)" },
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", status: "stable", note: "" },
+  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", status: "stable", note: "" },
 ];
 
 function modelLabel(m: ModelOption): string {

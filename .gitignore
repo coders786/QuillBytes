@@ -8,3 +8,4 @@ backend/.env.local
 # oversized local swc binaries (downloaded by the toolchain, never shipped)
 frontend/node_modules/next/next-swc-fallback/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node
 frontend/node_modules/next/next-swc-fallback/@next/swc-linux-x64-musl/next-swc.linux-x64-musl.node
+__pycache__/

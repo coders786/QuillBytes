@@ -79,13 +79,15 @@ class ExtractionResultPayload(BaseModel):
     engine: str = "gemini"
 
 
-_SINDHI_OCR_GUARD = """
-SINDHI ORTHOGRAPHY GUARD (hard rules — never violate):
-- This is SINDHI, not Urdu. Sindhi uses ڪ (U+06A9 KEHEH WITH SMALL KA) where Urdu/Arabic use ك; ھ (do-cashmi heh) where Arabic uses ه for aspiration; ڊ/ڏ/ڌ/ڊ exist ONLY in Sindhi.
-- NEVER invent harakat that are not visibly present. Absence of a diacritic is normal in Sindhi handwriting.
-- Verify every nuqta (dot) against the ink: count, position (above/below), and number BEFORE deciding between ب/پ/ت/ٹ/ث, ج/چ/ح/خ, د/ڈ/ذ, ر/ڑ/ز, س/ش, ص/ض, ط/ظ, ع/غ, ف/ق, ک/گ, ل/ں, م/ن, ه/ھ/ة, و/ؤ.
-- A plausible sentence is NOT evidence. If the strokes support two readings, keep both in alternative_readings and flag review — never silently pick the fluent one.
-"""
+_SINDHI_OCR_GUARD = (
+    "SINDHI ORTHOGRAPHY GUARD (hard rules, never violate). This is SINDHI not Urdu: Sindhi uses ڪ (U+06A9) "
+    "where Urdu/Arabic use ك; ھ (do-cashmi) where Arabic uses ه for aspiration; ڊ ڏ ڌ exist ONLY in Sindhi. "
+    "NEVER invent harakat that are not visibly present; absence of a diacritic is normal in Sindhi handwriting. "
+    "Verify every nuqta (dot) against the ink — count, position above/below, and number BEFORE deciding between "
+    "ب/پ/ت/ٹ/ث, ج/چ/ح/خ, د/ڈ/ذ, ر/ڑ/ز, س/ش, ص/ض, ط/ظ, ع/غ, ف/ق, ک/گ, ل/ں, م/ن, ه/ھ/ة, و/ؤ. "
+    "A plausible sentence is NOT evidence: if the strokes support two readings keep both in alternative_readings "
+    "and flag review — never silently pick the fluent one."
+)
 
 # Exact machine-readable target for the ===JSON=== block. The code-execution
 # tool makes Google's structured output (responseSchema) unavailable, so the
@@ -416,21 +418,25 @@ def _sanitize_uncertainties(structured: ExamPaperExtraction) -> List[Dict[str, A
 
 
 class GeminiDocumentProvider:
-    # Verified model roster — gemini-3.7-flash is THE production engine for
-    # this app (user-confirmed; it is NOT deprecated and routes nowhere).
-    # There is NO gemini-3.7-pro and NO gemini-3.7-flash-lite — those model IDs
-    # do not exist and must never be offered. Capabilities: text+image+PDF
-    # input, structured output, code_execution tool, thinking levels
-    # low/medium/high ("minimal" is NOT supported and returns an error).
+    # Verified model roster (researched against ai.google.dev/gemini-api/docs/models).
+    # gemini-3.7-flash stays the production engine (NOT deprecated, routes nowhere).
+    # There is NO bare gemini-3.1-flash text model on the official roster — the
+    # 3.1 Flash tier ships as gemini-3.1-flash-lite (other 3.1 variants are
+    # -image/-tts/-live, none of them general-purpose text engines). 2.5 models
+    # accept thinking_budget only (no thinking_level); handled per-request below.
     MODEL_REGISTRY: Dict[str, Dict[str, str]] = {
-        "gemini-3.7-flash": {
-            "label": "Gemini 3.7 Flash",
-            "status": "stable",
-            "note": "Production Flash engine — recommended",
-        },
+        "gemini-3.7-flash": {"label": "Gemini 3.7 Flash", "status": "stable", "note": "Production Flash engine — recommended"},
+        "gemini-3.6-flash": {"label": "Gemini 3.6 Flash", "status": "stable", "note": ""},
+        "gemini-3.5-flash": {"label": "Gemini 3.5 Flash", "status": "stable", "note": ""},
+        "gemini-3.5-flash-lite": {"label": "Gemini 3.5 Flash-Lite", "status": "stable", "note": ""},
+        "gemini-3.1-flash-lite": {"label": "Gemini 3.1 Flash-Lite", "status": "stable", "note": "3.1 Flash tier (no bare 3.1-flash exists)"},
+        "gemini-2.5-flash": {"label": "Gemini 2.5 Flash", "status": "stable", "note": ""},
+        "gemini-2.5-pro": {"label": "Gemini 2.5 Pro", "status": "stable", "note": ""},
     }
     ALLOWED_MODELS = tuple(MODEL_REGISTRY.keys())
     ALLOWED_THINKING_LEVELS = ("low", "medium", "high")
+    # 2.5-generation models speak thinking_budget, not thinking_level.
+    THINKING_BUDGET_MAP = {"low": 512, "medium": 2048, "high": 12288}
 
     def __init__(
         self,
@@ -566,14 +572,20 @@ class GeminiDocumentProvider:
         tl = thinking_map.get((self.thinking_level or "medium").lower(), "MEDIUM")
         media_map = {"low": "MEDIA_RESOLUTION_LOW", "medium": "MEDIA_RESOLUTION_MEDIUM", "high": "MEDIA_RESOLUTION_HIGH"}
         mr = media_map.get((self.media_resolution or "high").lower(), "MEDIA_RESOLUTION_HIGH")
+        # 2.5-generation models reject thinking_level and media_resolution —
+        # they predate both fields. Translate the selected level into a budget.
+        is_legacy_25 = self.model_id.startswith("gemini-2.5")
+        legacy_budget = self.THINKING_BUDGET_MAP.get((self.thinking_level or "medium").lower(), 2048)
 
         # media_resolution is a newer GenerateContentConfig field — probe it
         # locally (pydantic validation, no network) so older SDK pins degrade.
-        mr_supported = True
-        try:
-            types.GenerateContentConfig(media_resolution=mr)
-        except Exception:
-            mr_supported = False
+        mr_supported = False
+        if not is_legacy_25:
+            try:
+                types.GenerateContentConfig(media_resolution=mr)
+                mr_supported = True
+            except Exception:
+                mr_supported = False
 
         tools_opt = [types.Tool(code_execution=types.ToolCodeExecution())] if self.enable_code_execution else None
 
@@ -586,7 +598,11 @@ class GeminiDocumentProvider:
                 # (~8K, shared with thinking on Gemini 3) the visible answer got cut
                 # before the mandatory ===JSON=== block (observed live in production).
                 max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 32000),
-                thinking_config=types.ThinkingConfig(thinking_level=tl, include_thoughts=True),
+                thinking_config=(
+                    types.ThinkingConfig(thinking_budget=legacy_budget, include_thoughts=True)
+                    if is_legacy_25
+                    else types.ThinkingConfig(thinking_level=tl, include_thoughts=True)
+                ),
                 tools=tools_opt,
                 system_instruction=system_instruction + _SINDHI_OCR_GUARD,
             )
