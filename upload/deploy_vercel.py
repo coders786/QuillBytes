@@ -169,7 +169,7 @@ if __name__ == '__main__':
             'OCR_FALLBACK_ENABLED': 'false',
             'SECRET_KEY': secrets.token_hex(24),
             'ALLOWED_ORIGINS': 'https://sonar-docs.vercel.app,http://localhost:3000',
-            'GEMINI_MODEL': 'gemini-3.7-flash',
+            'GEMINI_MODEL': 'gemini-3.8-flash',
             'GEMINI_THINKING_LEVEL': 'medium',
             'GEMINI_MEDIA_RESOLUTION': 'high',
             'GEMINI_ENABLE_CODE_EXECUTION': 'true',
