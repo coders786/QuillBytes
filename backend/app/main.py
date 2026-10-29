@@ -18,6 +18,7 @@ from app.api.institutions import router as institutions_router
 from app.api.batches import router as batches_router
 from app.api.memory import router as memory_router
 from app.api.jobs import router as jobs_router
+from app.services.gemini_provider import GeminiDocumentProvider
 
 # Ensure tables are created
 Base.metadata.create_all(bind=engine)
@@ -56,7 +57,8 @@ app.include_router(jobs_router, prefix="/api")
 def health_check():
     """HONEST engine health: reports whether a Gemini key is actually
     configured and which engine will really run — the UI labels never claim
-    Gemini when the fallback is what will execute."""
+    Gemini when the fallback is what will execute. Also publishes the
+    whitelists the UI may offer for per-run model / thinking selection."""
     gemini_configured = bool(settings.GEMINI_API_KEY and len(settings.GEMINI_API_KEY) > 20)
     if gemini_configured:
         active_engine = settings.GEMINI_MODEL
@@ -73,6 +75,8 @@ def health_check():
         "thinking_level": settings.GEMINI_THINKING_LEVEL,
         "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
         "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
+        "available_models": list(GeminiDocumentProvider.ALLOWED_MODELS),
+        "available_thinking_levels": list(GeminiDocumentProvider.ALLOWED_THINKING_LEVELS),
         "database": "sqlite" if settings.DATABASE_URL.startswith("sqlite") else "postgresql",
         "sindhi_script_ready": True
     }

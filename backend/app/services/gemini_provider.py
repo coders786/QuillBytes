@@ -313,7 +313,21 @@ def _verbatim_from_sections(structured: ExamPaperExtraction) -> str:
 
 
 class GeminiDocumentProvider:
-    def __init__(self, api_key: Optional[str] = None):
+    # Per-request selection whitelists — anything else falls back to the
+    # engine defaults (settings.GEMINI_MODEL / settings.GEMINI_THINKING_LEVEL).
+    ALLOWED_MODELS = (
+        "gemini-3.7-flash",
+        "gemini-3.7-flash-lite",
+        "gemini-3.7-pro",
+    )
+    ALLOWED_THINKING_LEVELS = ("low", "medium", "high")
+
+    def __init__(
+        self,
+        api_key: Optional[str] = None,
+        model_override: Optional[str] = None,
+        thinking_override: Optional[str] = None,
+    ):
         # Key pool: GEMINI_API_KEYS (comma-separated) rotates on transient
         # capacity errors (503/429 are frequently per-project velocity limits);
         # falls back to GEMINI_API_KEY.
@@ -322,8 +336,14 @@ class GeminiDocumentProvider:
             pool = [settings.GEMINI_API_KEY] if settings.GEMINI_API_KEY else []
         self.key_pool = pool
         self.api_key = api_key or (pool[0] if pool else "")
-        self.model_id = settings.GEMINI_MODEL
-        self.thinking_level = settings.GEMINI_THINKING_LEVEL
+        # Model / thinking selection: request-level override wins when it is a
+        # known value; otherwise the deployed engine default applies.
+        requested_model = (model_override or "").strip().lower()
+        self.model_id = requested_model if requested_model in self.ALLOWED_MODELS else settings.GEMINI_MODEL
+        requested_thinking = (thinking_override or "").strip().lower()
+        self.thinking_level = requested_thinking if requested_thinking in self.ALLOWED_THINKING_LEVELS else settings.GEMINI_THINKING_LEVEL
+        self.model_selected = bool(requested_model in self.ALLOWED_MODELS)
+        self.thinking_selected = bool(requested_thinking in self.ALLOWED_THINKING_LEVELS)
         self.enable_code_execution = settings.GEMINI_ENABLE_CODE_EXECUTION
         self.media_resolution = getattr(settings, "GEMINI_MEDIA_RESOLUTION", "high")
 
@@ -357,15 +377,31 @@ class GeminiDocumentProvider:
                 + "\n".join(f"- {ctx}" for ctx in institutional_context)
             )
 
+        # TASK-PROMPT DIRECTIVE (user-mandated): hard speed + tool restraint.
+        # Lives in the per-request task prompt on purpose — NOT the system
+        # prompt — so it sits right next to the image on every call.
+        speed_directive = (
+            "EXECUTION DIRECTIVE — SPEED AND TOOL RESTRAINT (NON-NEGOTIABLE): "
+            "Finish this page in ONE decisive pass. Your code-execution tool is effectively off-limits: "
+            "do NOT write or run any python unless a specific region is genuinely illegible AND one "
+            "targeted crop would materially change your transcription — and even then exactly ONE "
+            "call with a single compact batch of crops, no second round. Zero exploratory scripts, "
+            "zero re-checks, zero verification passes, zero 'let me look again' loops. Read the "
+            "full-resolution image carefully ONCE, commit to your best reading immediately, and "
+            "deliver the complete answer right away. Every extra tool round is wasted time and "
+            "counts as a failure to follow this directive."
+        )
+
         task_prompt = (
-            "Analyze this handwritten Sindhi exam paper photograph with high fidelity. "
+            speed_directive
+            + "\n\nPAGE TASK: Analyze this handwritten Sindhi exam paper photograph with high fidelity. "
             "Transcribe visible Sindhi strokes faithfully. Preserve page sections, questions, "
             "student answers, tabular marks, rubrics, and examiner marginal notes. "
             "Do not fabricate text or force math consistency if the paper is unclear."
             f"{memory_section}"
             + _JSON_SCHEMA_DESCRIPTION
         )
-        self._emit(job_id, "status", stage="prompt", message=f"Master prompt loaded ({len(system_instruction)} chars) + task instructions")
+        self._emit(job_id, "status", stage="prompt", message=f"Master prompt loaded ({len(system_instruction)} chars) + task instructions (speed/tool-restraint directive: ON)")
 
         gemini_error: Optional[Exception] = None
         if self.api_key:

@@ -60,6 +60,10 @@ export default function BatchReviewPage() {
   const [consoleOpen, setConsoleOpen] = useState(true);
   const [extractError, setExtractError] = useState<string | null>(null);
 
+  // Per-run engine selection ("" = engine default from deployment settings)
+  const [selectedModel, setSelectedModel] = useState<string>("");
+  const [selectedThinking, setSelectedThinking] = useState<string>("");
+
   // Field editing modal / state
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -122,7 +126,10 @@ export default function BatchReviewPage() {
     setExtracting(true);
     setExtractError(null);
     try {
-      const started = await startExtractStream(batchId);
+      const started = await startExtractStream(batchId, {
+        model: selectedModel || undefined,
+        thinkingLevel: selectedThinking || undefined,
+      });
       try {
         window.sessionStorage.setItem(`sonar:lastJob:${batchId}`, started.job_id);
       } catch {
@@ -261,14 +268,95 @@ export default function BatchReviewPage() {
 
         <div className="flex items-center gap-2">
           {batch.status === "preprocessed" || batch.status === "ordering_confirmed" ? (
-            <button
-              onClick={handleStartExtraction}
-              disabled={extracting}
-              className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
-            >
-              <Sparkles className="w-4 h-4" />
-              {extracting ? "Extracting — see AI Pipeline Console…" : extractButtonLabel}
-            </button>
+            <>
+              {/* Per-run engine selection: model + thinking level */}
+              <div
+                className="hidden md:flex items-center gap-1.5 mr-1"
+                aria-label="Engine selection"
+              >
+                <select
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  disabled={extracting}
+                  title={`Model (engine default: ${health?.gemini_model ?? "deployment setting"})`}
+                  aria-label="Model selection"
+                  className="text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-2 py-1.5 shadow-sm focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-50 max-w-[150px]"
+                >
+                  <option value="">
+                    Model: default{health?.gemini_model ? ` (${health.gemini_model})` : ""}
+                  </option>
+                  {(health?.available_models ?? [
+                    "gemini-3.7-flash",
+                    "gemini-3.7-flash-lite",
+                    "gemini-3.7-pro",
+                  ]).map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={selectedThinking}
+                  onChange={(e) => setSelectedThinking(e.target.value)}
+                  disabled={extracting}
+                  title={`Thinking level (engine default: ${health?.thinking_level ?? "deployment setting"})`}
+                  aria-label="Thinking level selection"
+                  className="text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-2 py-1.5 shadow-sm focus:outline-none focus:ring-1 focus:ring-emerald-500 disabled:opacity-50"
+                >
+                  <option value="">
+                    Thinking: default{health?.thinking_level ? ` (${health.thinking_level})` : ""}
+                  </option>
+                  {(health?.available_thinking_levels ?? ["low", "medium", "high"]).map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              {/* Compact selectors for mobile — stacked under the button row */}
+              <div className="flex md:hidden items-center gap-1.5">
+                <select
+                  value={selectedModel}
+                  onChange={(e) => setSelectedModel(e.target.value)}
+                  disabled={extracting}
+                  aria-label="Model selection"
+                  className="text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-1.5 py-1.5 shadow-sm disabled:opacity-50 max-w-[120px]"
+                >
+                  <option value="">Model: default</option>
+                  {(health?.available_models ?? [
+                    "gemini-3.7-flash",
+                    "gemini-3.7-flash-lite",
+                    "gemini-3.7-pro",
+                  ]).map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  value={selectedThinking}
+                  onChange={(e) => setSelectedThinking(e.target.value)}
+                  disabled={extracting}
+                  aria-label="Thinking level selection"
+                  className="text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg px-1.5 py-1.5 shadow-sm disabled:opacity-50"
+                >
+                  <option value="">Thinking: default</option>
+                  {(health?.available_thinking_levels ?? ["low", "medium", "high"]).map((t) => (
+                    <option key={t} value={t}>
+                      {t}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <button
+                onClick={handleStartExtraction}
+                disabled={extracting}
+                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
+              >
+                <Sparkles className="w-4 h-4" />
+                {extracting ? "Extracting — see AI Pipeline Console…" : extractButtonLabel}
+              </button>
+            </>
           ) : null}
 
           {batch.status === "needs_review" && (

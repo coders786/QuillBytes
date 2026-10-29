@@ -109,9 +109,24 @@ export interface JobStartResponse {
   log_url: string;
 }
 
+/** Options for starting an extraction job — per-run engine selection. */
+export interface ExtractStreamOptions {
+  /** Whitelisted Gemini model id (e.g. "gemini-3.7-flash"). Omit for engine default. */
+  model?: string;
+  /** Thinking level: low | medium | high. Omit for engine default. */
+  thinkingLevel?: string;
+}
+
 /** Starts a transparent streaming extraction job for a batch. */
-export async function startExtractStream(batchId: string): Promise<JobStartResponse> {
-  const res = await queuedFetch(`/api/batches/${batchId}/extract-stream`, {
+export async function startExtractStream(
+  batchId: string,
+  opts?: ExtractStreamOptions
+): Promise<JobStartResponse> {
+  const params = new URLSearchParams();
+  if (opts?.model) params.append("model", opts.model);
+  if (opts?.thinkingLevel) params.append("thinking_level", opts.thinkingLevel);
+  const qs = params.toString();
+  const res = await queuedFetch(`/api/batches/${batchId}/extract-stream${qs ? `?${qs}` : ""}`, {
     method: "POST",
     headers: getHeaders(),
   });
@@ -144,6 +159,8 @@ export interface BackendHealth {
   thinking_level: string;
   code_execution: boolean;
   fallback_enabled?: boolean;
+  available_models?: string[];
+  available_thinking_levels?: string[];
 }
 
 /**
@@ -171,6 +188,10 @@ export async function fetchHealth(): Promise<BackendHealth> {
       thinking_level: data.thinking_level ?? "unknown",
       code_execution: Boolean(data.code_execution),
       fallback_enabled: data.fallback_enabled,
+      available_models: Array.isArray(data.available_models) ? data.available_models : undefined,
+      available_thinking_levels: Array.isArray(data.available_thinking_levels)
+        ? data.available_thinking_levels
+        : undefined,
     };
   } catch {
     return unreachable;

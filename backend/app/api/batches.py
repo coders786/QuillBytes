@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Header, status, BackgroundTasks
+from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Header, Query, status, BackgroundTasks
 from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 from typing import List, Optional, Dict, Any
@@ -224,7 +224,13 @@ def confirm_or_update_page_order(
     db.refresh(batch)
     return batch
 
-def execute_batch_extraction(batch_id: str, institution_id: str, job_id: Optional[str] = None):
+def execute_batch_extraction(
+    batch_id: str,
+    institution_id: str,
+    job_id: Optional[str] = None,
+    model_override: Optional[str] = None,
+    thinking_override: Optional[str] = None,
+):
     """Worker logic for Gemini extraction and deterministic validation."""
     from app.database import SessionLocal
     db = SessionLocal()
@@ -240,7 +246,10 @@ def execute_batch_extraction(batch_id: str, institution_id: str, job_id: Optiona
         sys_prompt = load_system_instruction()
         active_memory = InstitutionalMemoryService.compile_active_context(db, institution_id)
 
-        provider = GeminiDocumentProvider()
+        provider = GeminiDocumentProvider(
+            model_override=model_override,
+            thinking_override=thinking_override,
+        )
 
         # Process each page in confirmed sequence order
         pages = sorted(batch.pages, key=lambda x: x.sequence_order)
@@ -328,6 +337,8 @@ def execute_batch_extraction(batch_id: str, institution_id: str, job_id: Optiona
 def trigger_batch_extraction(
     batch_id: str,
     background_tasks: BackgroundTasks,
+    model: Optional[str] = Query(None, description="Gemini model override (whitelisted)"),
+    thinking_level: Optional[str] = Query(None, description="Thinking level: low | medium | high"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id)
 ):
@@ -339,18 +350,29 @@ def trigger_batch_extraction(
     batch.status = "extracting"
     db.commit()
 
-    background_tasks.add_task(execute_batch_extraction, batch.id, institution_id)
+    background_tasks.add_task(
+        execute_batch_extraction,
+        batch.id,
+        institution_id,
+        None,
+        model,
+        thinking_level,
+    )
     return batch
 
 @router.post("/{batch_id}/extract-stream")
 def trigger_batch_extraction_stream(
     batch_id: str,
+    model: Optional[str] = Query(None, description="Gemini model override (whitelisted)"),
+    thinking_level: Optional[str] = Query(None, description="Thinking level: low | medium | high"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id)
 ):
     """Triggers extraction as a transparent JOB: returns {job_id}; every
     thought, AI-written python block, execution result, crop, correction and
-    validator flag streams via GET /api/jobs/{job_id}/events (SSE)."""
+    validator flag streams via GET /api/jobs/{job_id}/events (SSE).
+    Accepts optional `model` and `thinking_level` query params for per-run
+    engine selection (validated server-side against whitelists)."""
     from app.services import ocr_stream
 
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
@@ -361,12 +383,20 @@ def trigger_batch_extraction_stream(
 
     job_id = ocr_stream.new_job_id()
     ocr_stream.set_status(job_id, "running")
-    ocr_stream.emit(job_id, "status", stage="queued", message=f"Job {job_id} accepted for batch '{batch.title}'")
+    selection_note = ""
+    if model or thinking_level:
+        selection_note = f" (model={model or 'engine default'}, thinking={thinking_level or 'engine default'})"
+    ocr_stream.emit(job_id, "status", stage="queued", message=f"Job {job_id} accepted for batch '{batch.title}'{selection_note}")
 
     batch.status = "extracting"
     db.commit()
 
-    thread = threading.Thread(target=execute_batch_extraction, args=(batch.id, institution_id, job_id), daemon=True, name=f"extract-{job_id}")
+    thread = threading.Thread(
+        target=execute_batch_extraction,
+        args=(batch.id, institution_id, job_id, model, thinking_level),
+        daemon=True,
+        name=f"extract-{job_id}",
+    )
     thread.start()
     return {"job_id": job_id, "batch_id": batch.id, "status_url": f"/api/jobs/{job_id}/events", "log_url": f"/api/jobs/{job_id}/log"}
 
