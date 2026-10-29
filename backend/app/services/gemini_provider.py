@@ -6,9 +6,9 @@ Two runtimes, both fully disclosed to the LiveOcrConsole via ocr_stream events:
 1. NATIVE GEMINI (when GEMINI_API_KEY is set):
    gemini-3.7-flash, thinking=MEDIUM, media_resolution=HIGH, Tool(code_execution)
    under a HARD tool budget (default zero code rounds; <=2 when truly needed).
-   The system layer (master prompt v4 + runtime addendum + orthography guard) is
-   stored server-side in an explicit Gemini cachedContent per API key and
-   referenced by name on every run — cache create/hit/miss is streamed honestly.
+   The system layer (master prompt v4 + runtime addendum + orthography guard)
+   travels inline on every request — no prompt caching (removed: it misbehaved
+   in production).
    Streams thought summaries, the model's own executable python + execution
    results, and any inline images (crops) the model's code saves. Geo-blocks /
    quota errors surface honestly.
@@ -27,7 +27,6 @@ TRANSCRIPTION / ###UNCERTAINTY MATRIX sections, an ===AUDIT=== block
 """
 
 import base64
-import hashlib
 import json
 import os
 import random
@@ -327,12 +326,6 @@ class GeminiDocumentProvider:
         self.thinking_level = settings.GEMINI_THINKING_LEVEL
         self.enable_code_execution = settings.GEMINI_ENABLE_CODE_EXECUTION
         self.media_resolution = getattr(settings, "GEMINI_MEDIA_RESOLUTION", "high")
-        self.prompt_cache_enabled = getattr(settings, "GEMINI_PROMPT_CACHE_ENABLED", True)
-        self.prompt_cache_ttl = int(getattr(settings, "GEMINI_PROMPT_CACHE_TTL_SECONDS", 3600))
-        # Explicit prompt cache registry: cache name per API key (caches are
-        # key-scoped). None means "creation failed — send system prompt inline".
-        self._cache_registry: Dict[str, Optional[str]] = {}
-        self._cache_attempted: set = set()
 
     # ------------------------------------------------------------------
     # events helper
@@ -340,53 +333,6 @@ class GeminiDocumentProvider:
     def _emit(self, job_id: Optional[str], type: str, **fields: Any) -> None:
         if job_id:
             ocr_stream.emit(job_id, type, **fields)
-
-    # ------------------------------------------------------------------
-    # explicit prompt cache (system layer stored server-side per API key)
-    # ------------------------------------------------------------------
-    def _cache_key(self, api_key: str) -> str:
-        return hashlib.sha256((api_key or "").encode()).hexdigest()[:16]
-
-    def _get_prompt_cache(self, client, types, api_key: str, system_instruction: str, job_id: Optional[str]) -> Optional[str]:
-        """Create (once per key) an explicit cachedContent holding the system
-        layer — master prompt + runtime addendum + orthography guard + the
-        code_execution tool — and return its name. Referencing it on every
-        generate_content call lets Google serve the article/prompt from their
-        cache instead of re-tokenizing it (cheaper + faster). Any failure
-        degrades honestly to the inline path."""
-        if not self.prompt_cache_enabled:
-            return None
-        ck = self._cache_key(api_key)
-        if ck in self._cache_registry:
-            return self._cache_registry[ck]
-        if ck in self._cache_attempted:
-            return None  # creation already failed for this key
-        self._cache_attempted.add(ck)
-        try:
-            cache = client.caches.create(
-                model=self.model_id,
-                config=types.CreateCachedContentConfig(
-                    display_name="sonardocs_master_v4",
-                    system_instruction=system_instruction + _SINDHI_OCR_GUARD,
-                    tools=[types.Tool(code_execution=types.ToolCodeExecution())] if self.enable_code_execution else None,
-                    ttl=f"{self.prompt_cache_ttl}s",
-                ),
-            )
-            name = getattr(cache, "name", None) or ""
-            if not name:
-                raise GeminiExtractionError("cache create returned no name")
-            self._cache_registry[ck] = name
-            self._emit(job_id, "status", stage="cache", message=f"Prompt cache CREATED ({name}) — system layer (master prompt + addendum + guard) stored server-side for {self.prompt_cache_ttl}s")
-            return name
-        except Exception as e:
-            self._cache_registry[ck] = None
-            self._emit(job_id, "status", stage="cache", message=f"Prompt cache unavailable ({str(e)[:140]}) — system prompt will be sent inline")
-            return None
-
-    def _drop_cache(self, api_key: str, reason: str, job_id: Optional[str]) -> None:
-        ck = self._cache_key(api_key)
-        self._cache_registry[ck] = None
-        self._emit(job_id, "status", stage="cache", message=f"Prompt cache invalidated ({reason[:140]}) — retrying with inline system prompt")
 
     # ------------------------------------------------------------------
     # public entry
@@ -477,9 +423,9 @@ class GeminiDocumentProvider:
 
         tools_opt = [types.Tool(code_execution=types.ToolCodeExecution())] if self.enable_code_execution else None
 
-        def _make_config(cache_name: Optional[str]):
-            """Cache path: system+tools live in the cachedContent (must NOT be
-            re-sent). Inline path: everything travels in the request."""
+        def _make_config():
+            """Everything travels inline in the request: system instruction
+            (master prompt + guard), tools, thinking, media resolution."""
             kwargs: Dict[str, Any] = dict(
                 temperature=0.1,
                 # Output budget MUST exceed thinking+sections+JSON: with the default
@@ -488,21 +434,17 @@ class GeminiDocumentProvider:
                 max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 32000),
                 thinking_config=types.ThinkingConfig(thinking_level=tl, include_thoughts=True),
                 tools=tools_opt,
+                system_instruction=system_instruction + _SINDHI_OCR_GUARD,
             )
             if mr_supported:
                 kwargs["media_resolution"] = mr
-            if cache_name:
-                kwargs["cached_content"] = cache_name
-            else:
-                kwargs["system_instruction"] = system_instruction + _SINDHI_OCR_GUARD
             return types.GenerateContentConfig(**kwargs)
 
         win_client = client
-        win_config = _make_config(None)
+        win_config = _make_config()
 
         input_tokens = 0
         output_tokens = 0
-        cached_tokens = 0
         last_err: Optional[Exception] = None
 
         def _json_only_retry() -> str:
@@ -510,7 +452,7 @@ class GeminiDocumentProvider:
             parsable ===JSON=== block (usually truncated by the output cap or
             dropped after heavy agentic rounds). Ask for ONLY the JSON.
             Reuses the exact client+config pair that produced the winning
-            attempt so a referenced cache stays key-consistent."""
+            attempt."""
             corrective = task_prompt + (
                 "\n\nCORRECTIVE PASS: your previous answer lacked a parsable ===JSON=== block "
                 "(it may have been truncated). Output ONLY the ===JSON=== block now — single-line "
@@ -554,9 +496,7 @@ class GeminiDocumentProvider:
         for attempt in range(5):
             try:
                 attempt_client = _client_for(attempt)
-                attempt_key = self.key_pool[attempt % len(self.key_pool)] if len(self.key_pool) > 1 else self.api_key
-                cache_name = self._get_prompt_cache(attempt_client, types, attempt_key, system_instruction, job_id)
-                config = _make_config(cache_name)
+                config = _make_config()
                 stream = attempt_client.models.generate_content_stream(
                     model=self.model_id,
                     contents=[
@@ -571,7 +511,6 @@ class GeminiDocumentProvider:
                     if usage:
                         input_tokens = getattr(usage, "prompt_token_count", 0) or input_tokens
                         output_tokens = getattr(usage, "candidates_token_count", 0) or output_tokens
-                        cached_tokens = getattr(usage, "cached_content_token_count", 0) or cached_tokens
                     for part in getattr(chunk, "candidates", [None])[0].content.parts if (chunk.candidates and chunk.candidates[0].content) else []:
                         if getattr(part, "thought", False) and getattr(part, "text", None):
                             self._emit(job_id, "thought", text=part.text[:2000])
@@ -591,8 +530,6 @@ class GeminiDocumentProvider:
                 raw_text = "".join(text_parts).strip()
                 if not raw_text:
                     raise GeminiExtractionError("Gemini returned no text parts")
-                if cache_name and cached_tokens:
-                    self._emit(job_id, "status", stage="cache", message=f"Prompt cache HIT — {cached_tokens} tokens served from cache (system layer not re-tokenized)")
                 win_client = attempt_client
                 win_config = config
                 return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)
@@ -603,12 +540,6 @@ class GeminiDocumentProvider:
                 msg = str(e)
                 if "User location is not supported" in msg or "FAILED_PRECONDITION" in msg:
                     raise GeminiExtractionError(f"Gemini geo-block: {msg[:300]}") from e
-                if cache_name and "cache" in msg.lower():
-                    # cache expired / rotated key / tool mismatch → drop it and
-                    # let the non-streaming retry below run fully inline
-                    self._drop_cache(attempt_key, msg, job_id)
-                    cache_name = None
-                    config = _make_config(None)
                 self._emit(job_id, "status", stage="engine", message=f"Streaming unavailable, retrying non-streaming ({msg[:120]})")
                 try:
                     response = attempt_client.models.generate_content(
@@ -630,8 +561,6 @@ class GeminiDocumentProvider:
                                 self._emit(job_id, "crop", url=url, label="gemini crop", source="sandbox")
                     if not text_out:
                         raise GeminiExtractionError("Gemini returned no content")
-                    if cache_name and getattr(usage, "cached_content_token_count", 0):
-                        self._emit(job_id, "status", stage="cache", message=f"Prompt cache HIT — {getattr(usage, 'cached_content_token_count', 0)} tokens served from cache")
                     win_client = attempt_client
                     win_config = config
                     return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)

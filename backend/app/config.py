@@ -13,8 +13,6 @@ class Settings(BaseSettings):
     GEMINI_THINKING_LEVEL: str = Field(default="medium", description="Thinking level: low, medium, high (Gemini 3 knob)")
     GEMINI_ENABLE_CODE_EXECUTION: bool = Field(default=True, description="Enable code execution tool — available but budget-limited by the master prompt")
     GEMINI_MEDIA_RESOLUTION: str = Field(default="high", description="Image media resolution: low, medium, high (high = fine tiles, fewer crops needed)")
-    GEMINI_PROMPT_CACHE_ENABLED: bool = Field(default=True, description="Store the system layer (master prompt + addendum + guard) as an explicit Gemini cachedContent and reuse it")
-    GEMINI_PROMPT_CACHE_TTL_SECONDS: int = Field(default=3600, description="TTL of the explicit prompt cache")
 
     # Fallback pipeline (local VLM via ocr-service) — used when Gemini is not
     # configured or fails; every fallback use is disclosed in the stream + UI.
