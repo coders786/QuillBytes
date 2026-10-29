@@ -445,7 +445,28 @@ def export_batch_to_google_doc(token: str, batch: Batch, db: Session) -> Dict[st
         return su, eu
 
     requests: List[Dict[str, Any]] = [
-        {"insertText": {"location": {"index": 1}, "text": body}}
+        # A4 paper with 0.15-inch margins on every side (user-mandated format).
+        # documents.create cannot set page geometry — updateDocumentStyle is the
+        # canonical way (verified against the v1 discovery schema: DocumentStyle
+        # carries pageSize + margins, Dimension unit is PT, 1pt = 1/72 inch).
+        # A4 = 210x297mm = 595.276 x 841.89 pt; 0.15in = 10.8pt. Set BEFORE any
+        # content lands so the paper body reflows into the narrow margins.
+        {
+            "updateDocumentStyle": {
+                "documentStyle": {
+                    "pageSize": {
+                        "height": {"magnitude": 841.89, "unit": "PT"},
+                        "width": {"magnitude": 595.276, "unit": "PT"},
+                    },
+                    "marginTop": {"magnitude": 10.8, "unit": "PT"},
+                    "marginBottom": {"magnitude": 10.8, "unit": "PT"},
+                    "marginLeft": {"magnitude": 10.8, "unit": "PT"},
+                    "marginRight": {"magnitude": 10.8, "unit": "PT"},
+                },
+                "fields": "pageSize,marginTop,marginBottom,marginLeft,marginRight",
+            }
+        },
+        {"insertText": {"location": {"index": 1}, "text": body}},
     ]
     if rule_pos is not None and 0 < rule_pos < len(body):
         requests.append({
