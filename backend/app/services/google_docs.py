@@ -473,15 +473,18 @@ def export_batch_to_google_doc(token: str, batch: Batch, db: Session) -> Dict[st
             "insertHorizontalRule": {"location": {"index": _u16(body[:rule_pos]) + 1}}
         })
 
-    # whole document right-to-left (the paper language is Sindhi)
-    rtl_end = _u16(body) + 1 + (1 if rule_pos is not None else 0)
-    requests.append({
-        "updateParagraphStyle": {
-            "range": {"startIndex": 1, "endIndex": rtl_end},
-            "paragraphStyle": {"direction": "RIGHT_TO_LEFT"},
-            "fields": "direction",
-        }
-    })
+    # Direction follows the paper language: Sindhi and Urdu are right-to-left,
+    # English stays at the LTR default (no direction request at all).
+    is_rtl = (getattr(batch, "language", "sindhi") or "sindhi") in ("sindhi", "urdu")
+    if is_rtl:
+        rtl_end = _u16(body) + 1 + (1 if rule_pos is not None else 0)
+        requests.append({
+            "updateParagraphStyle": {
+                "range": {"startIndex": 1, "endIndex": rtl_end},
+                "paragraphStyle": {"direction": "RIGHT_TO_LEFT"},
+                "fields": "direction",
+            }
+        })
 
     for (s, e, kind) in plan["line_ranges"]:
         su, eu = _u16_range(s, e)

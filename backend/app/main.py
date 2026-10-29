@@ -15,7 +15,7 @@ from app.models import (
     InstitutionalMemoryEntry,
 )
 from app.api.institutions import router as institutions_router
-from app.api.batches import router as batches_router
+from app.api.batches import router as batches_router, ALLOWED_LANGUAGES, ALLOWED_SUBJECTS
 from app.api.memory import router as memory_router
 from app.api.jobs import router as jobs_router
 from app.api.google_docs import router as google_docs_router
@@ -23,6 +23,8 @@ from app.services.gemini_provider import GeminiDocumentProvider
 
 # Ensure tables are created
 Base.metadata.create_all(bind=engine)
+from app.database import ensure_schema_upgrades
+ensure_schema_upgrades()
 
 app = FastAPI(
     title="SonarDocs API",
@@ -89,6 +91,8 @@ def health_check():
             {"id": mid, **meta} for mid, meta in GeminiDocumentProvider.MODEL_REGISTRY.items()
         ],
         "available_thinking_levels": list(GeminiDocumentProvider.ALLOWED_THINKING_LEVELS),
+        "available_languages": list(ALLOWED_LANGUAGES),
+        "available_subjects": list(ALLOWED_SUBJECTS),
         "database": "sqlite" if settings.DATABASE_URL.startswith("sqlite") else "postgresql",
         "sindhi_script_ready": True
     }

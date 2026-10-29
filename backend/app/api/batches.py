@@ -43,6 +43,27 @@ MASTER_V4_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v4.md")
 MASTER_V3_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v3.md")
 ADDENDUM_PATH = os.path.join(PROMPTS_DIR, "runtime_addendum.md")
 SYSTEM_PROMPT_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_system.md")
+SITUATIONS_DIR = os.path.join(PROMPTS_DIR, "situations")
+
+# Paper language support: each language has its own master prompt; situation
+# articles (pre-written OCR situation handling) inject by language and subject.
+ALLOWED_LANGUAGES = ("sindhi", "urdu", "english")
+ALLOWED_SUBJECTS = ("general", "mathematics")
+MASTER_BY_LANGUAGE = {
+    "sindhi": MASTER_V4_PATH,
+    "urdu": os.path.join(PROMPTS_DIR, "urdu_ocr_master_v1.md"),
+    "english": os.path.join(PROMPTS_DIR, "english_ocr_master_v1.md"),
+}
+SITUATION_BY_LANGUAGE = {"urdu": "urdu.md", "english": "english.md"}
+SITUATION_BY_SUBJECT = {"mathematics": "maths.md"}
+
+
+def _read_file(path: str) -> str:
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except Exception:
+        return ""
 
 def _compress_system_prompt(text: str) -> str:
     """User directive: the system prompt carries ZERO decorative formatting.
@@ -60,36 +81,36 @@ def _compress_system_prompt(text: str) -> str:
     return t.strip()
 
 
-def load_system_instruction() -> str:
-    """Prompt preference: MASTER PROMPT v4 (condensed to ~80% of v3 with the
-    situational playbook, tool budget and paper-context stages) + runtime
-    addendum -> v3 verbatim -> legacy v1. The active master prompt file is
-    embedded VERBATIM (user directive)."""
+def load_system_instruction(language: str = "sindhi", subject: str = "general") -> str:
+    """Per-language master prompt + runtime addendum + pre-written situation
+    articles. Language selects the master (sindhi v4 falls back to v3); the
+    language situation article and the subject situation article (e.g.
+    mathematics) are appended when applicable. Everything is compressed to a
+    decoration-free block (user directive)."""
+    language = language if language in ALLOWED_LANGUAGES else "sindhi"
+    subject = subject if subject in ALLOWED_SUBJECTS else "general"
     try:
-        master = ""
-        for path in (MASTER_V4_PATH, MASTER_V3_PATH):
-            if os.path.exists(path):
-                with open(path, "r", encoding="utf-8") as f:
-                    master = f.read().strip()
-                if master:
-                    break
+        master = _read_file(MASTER_BY_LANGUAGE.get(language, MASTER_V4_PATH))
+        if language == "sindhi" and not master:
+            master = _read_file(MASTER_V3_PATH)
+        if not master:
+            master = _read_file(MASTER_V4_PATH) or _read_file(SYSTEM_PROMPT_PATH)
         if master:
-            addendum = ""
-            if os.path.exists(ADDENDUM_PATH):
-                with open(ADDENDUM_PATH, "r", encoding="utf-8") as f:
-                    addendum = f.read().strip()
-            compressed = _compress_system_prompt(
-                "MASTER PROMPT (verbatim, highest priority — apply exactly as written):\n"
-                f"{master}\n"
-                f"RUNTIME ADDENDUM:\n{addendum}"
-            )
-            return compressed
+            parts = [
+                "MASTER PROMPT (verbatim, highest priority — apply exactly as written):",
+                master,
+                f"RUNTIME ADDENDUM:\n{_read_file(ADDENDUM_PATH)}",
+            ]
+            lang_article = SITUATION_BY_LANGUAGE.get(language)
+            if lang_article:
+                parts.append(f"ACTIVE SITUATION ARTICLE — {language.upper()} (follow it for every reading decision):\n{_read_file(os.path.join(SITUATIONS_DIR, lang_article))}")
+            subj_article = SITUATION_BY_SUBJECT.get(subject)
+            if subj_article:
+                parts.append(f"ACTIVE SITUATION ARTICLE — {subject.upper()} (follow it for every reading decision):\n{_read_file(os.path.join(SITUATIONS_DIR, subj_article))}")
+            return _compress_system_prompt("\n".join(parts))
     except Exception:
         pass
-    if os.path.exists(SYSTEM_PROMPT_PATH):
-        with open(SYSTEM_PROMPT_PATH, "r", encoding="utf-8") as f:
-            return _compress_system_prompt(f.read())
-    return "You are an expert handwritten Sindhi OCR system. Extract text faithfully."
+    return "You are an expert handwritten exam-paper OCR system. Extract text faithfully."
 
 def get_current_institution_id(x_institution_id: Optional[str] = Header(None)) -> str:
     return x_institution_id or "default-institution"
@@ -98,6 +119,8 @@ def get_current_institution_id(x_institution_id: Optional[str] = Header(None)) -
 async def create_batch_and_upload_pages(
     title: str = Form(...),
     template_type: str = Form("exam_paper"),
+    language: str = Form("sindhi"),
+    subject: str = Form("general"),
     files: List[UploadFile] = File(...),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id)
@@ -123,6 +146,8 @@ async def create_batch_and_upload_pages(
         institution_id=institution_id,
         title=title,
         template_type=template_type,
+        language=language if language in ALLOWED_LANGUAGES else "sindhi",
+        subject=subject if subject in ALLOWED_SUBJECTS else "general",
         status="preprocessing",
         total_pages=len(files)
     )
@@ -257,13 +282,18 @@ def execute_batch_extraction(
         batch.status = "extracting"
         db.commit()
 
-        # Load system instruction and active tenant memory
-        sys_prompt = load_system_instruction()
+        # Load system instruction for this batch's language/subject and active
+        # tenant memory
+        sys_prompt = load_system_instruction(
+            (batch.language or "sindhi"),
+            (batch.subject or "general"),
+        )
         active_memory = InstitutionalMemoryService.compile_active_context(db, institution_id)
 
         provider = GeminiDocumentProvider(
             model_override=model_override,
             thinking_override=thinking_override,
+            language=(batch.language or "sindhi"),
         )
 
         # Process each page in confirmed sequence order

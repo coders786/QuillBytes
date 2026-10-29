@@ -44,6 +44,8 @@ class BatchResponse(BaseModel):
     institution_id: str
     title: str
     template_type: str
+    language: str = "sindhi"
+    subject: str = "general"
     status: str
     total_pages: int
     pdf_path: Optional[str] = None

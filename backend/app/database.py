@@ -22,3 +22,19 @@ def get_db() -> Generator[Session, None, None]:
         yield db
     finally:
         db.close()
+
+
+def ensure_schema_upgrades() -> None:
+    """Lightweight additive migration for columns added after first deploy.
+    create_all does not alter existing tables — add missing columns here."""
+    from sqlalchemy import inspect, text
+    try:
+        insp = inspect(engine)
+        cols = [c["name"] for c in insp.get_columns("batches")]
+        with engine.begin() as conn:
+            if "language" not in cols:
+                conn.execute(text("ALTER TABLE batches ADD COLUMN language VARCHAR(50) DEFAULT 'sindhi'"))
+            if "subject" not in cols:
+                conn.execute(text("ALTER TABLE batches ADD COLUMN subject VARCHAR(50) DEFAULT 'general'"))
+    except Exception:
+        pass

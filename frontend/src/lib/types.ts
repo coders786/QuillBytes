@@ -118,6 +118,8 @@ export interface Batch {
   institution_id: string;
   title: string;
   template_type: string;
+  language: string;
+  subject: string;
   status: string;
   total_pages: number;
   pdf_path?: string;

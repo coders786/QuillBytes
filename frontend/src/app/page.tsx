@@ -27,6 +27,8 @@ export default function DashboardPage() {
   const [uploading, setUploading] = useState(false);
   const [title, setTitle] = useState("");
   const [templateType, setTemplateType] = useState("exam_paper");
+  const [language, setLanguage] = useState("sindhi");
+  const [subject, setSubject] = useState("general");
   const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [systemHealth, setSystemHealth] = useState<BackendHealth | null>(null);
@@ -83,6 +85,8 @@ export default function DashboardPage() {
     const formData = new FormData();
     formData.append("title", title);
     formData.append("template_type", templateType);
+    formData.append("language", language);
+    formData.append("subject", subject);
     selectedFiles.forEach((file) => {
       formData.append("files", file);
     });
@@ -222,6 +226,35 @@ export default function DashboardPage() {
                 <option value="exam_paper">Natural Layout Exam Paper (Sections, Q&A, Marks)</option>
                 <option value="marksheet">Tabular Marksheet / Gazette</option>
                 <option value="attendance">Class Attendance Register</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Paper Language
+              </label>
+              <select
+                value={language}
+                onChange={(e) => setLanguage(e.target.value)}
+                className="w-full text-sm px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
+              >
+                <option value="sindhi">Sindhi (RTL, Keheh/Do-cashmi protocol)</option>
+                <option value="urdu">Urdu (RTL, Nastaliq protocol)</option>
+                <option value="english">English (LTR, cursive/print protocol)</option>
+              </select>
+            </div>
+
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">
+                Subject Mode
+              </label>
+              <select
+                value={subject}
+                onChange={(e) => setSubject(e.target.value)}
+                className="w-full text-sm px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
+              >
+                <option value="general">General (no special handling)</option>
+                <option value="mathematics">Mathematics (equation &amp; working-handling protocol)</option>
               </select>
             </div>
 

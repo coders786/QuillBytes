@@ -92,6 +92,36 @@ _SINDHI_OCR_GUARD = (
 # Exact machine-readable target for the ===JSON=== block. The code-execution
 # tool makes Google's structured output (responseSchema) unavailable, so the
 # schema travels in the prompt instead — for BOTH runtimes.
+_URDU_OCR_GUARD = (
+    "URDU ORTHOGRAPHY GUARD (hard rules, never violate). This is URDU in Nastaliq, NOT Arabic and NOT Persian: "
+    "ٹ ڈ ڑ ں ے ژ گ چ پ belong to Urdu — their presence/absence is a per-word decision backed by dot evidence. "
+    "Distinguish ں (noon ghunna, no dot) from ن (one dot above); ے (bari ye) from ی/ي; ھ (do-cashmi in aspirated "
+    "digraphs) from ہ (gol he) and ة. Read words as whole Nastaliq ligature chains along their diagonal cascade — "
+    "never force per-letter segmentation or invent spacing. NEVER invent aeraab (zer/zabar/pesh/tashdid) that are "
+    "not visibly written; omission is normal in handwriting. Verify every nuqta cluster against the ink — count, "
+    "position above/below, contact with the tooth — BEFORE deciding between ب/پ/ت/ٹ/ث, ج/چ/ح/خ, د/ڈ/ذ, ر/ڑ/ز/ژ, "
+    "س/ش, ص/ض, ط/ظ, ع/غ, ف/ق, ک/گ, ن/ں, ی/ے. Transcribe digits as written (Urdu ۰۱۲۳۴۵۶۷۸۹ or Western 0-9) and keep "
+    "embedded Latin words verbatim. A plausible sentence is NOT evidence: keep competing readings in "
+    "alternative_readings and flag review — never silently pick the fluent one."
+)
+
+_ENGLISH_OCR_GUARD = (
+    "ENGLISH TRANSCRIPTION GUARD (hard rules, never violate). Fidelity beats fluency: student misspellings and "
+    "grammar mistakes are data — transcribe *_verbatim fields EXACTLY as written, never autocorrect, never fix "
+    "grammar, never complete unfinished sentences; likely intent goes to alternative_readings or evidence_note. "
+    "Preserve capitalization exactly as written — do not normalize case. Word boundaries come from spacing and pen "
+    "lifts, never from cursive aesthetics — do not split a joined word at a decorative stroke. Verify confusable "
+    "shapes against the ink: rn/m, cl/d, u/v, l/1/I, O/0/o, S/5, g/q/9. Check tiny apostrophes before deciding "
+    "contractions (dont vs don't). Join hyphenated line-break words in normalized fields; keep the verbatim as "
+    "written. A plausible word is NOT evidence: keep competing readings in alternative_readings and flag review."
+)
+
+_LANGUAGE_LABELS = {"sindhi": "Sindhi", "urdu": "Urdu", "english": "English"}
+_ORTHOGUARDS = {"sindhi": _SINDHI_OCR_GUARD, "urdu": _URDU_OCR_GUARD, "english": _ENGLISH_OCR_GUARD}
+
+# Exact machine-readable target for the ===JSON=== block. The code-execution
+# tool makes Google's structured output (responseSchema) unavailable, so the
+# schema travels in the prompt instead — for BOTH runtimes.
 _JSON_SCHEMA_DESCRIPTION = """
 OUTPUT JSON SCHEMA — the ===JSON=== block MUST be a single-line minified JSON object validating EXACTLY against this shape (all keys present, null where unknown, no markdown fences):
 {"header":{"institution_name_verbatim":null,"institution_name_normalized":null,"exam_title":null,"class_or_grade":null,"subject_name":null,"date_or_session":null,"roll_number":null,"student_name":null,"father_name":null,"total_marks":null,"obtained_marks":null},"sections":[{"section_title":"...","section_instructions":null,"items":[{"item_type":"question_answer","question_number":null,"question_text_verbatim":null,"student_answer_verbatim":null,"student_answer_normalized":null,"assigned_marks":null,"obtained_marks":null,"confidence":"high","evidence_note":null,"alternative_readings":[],"review_flag":false,"flag_reason":null}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"uncertainties":[],"corrections":[]}
@@ -443,6 +473,7 @@ class GeminiDocumentProvider:
         api_key: Optional[str] = None,
         model_override: Optional[str] = None,
         thinking_override: Optional[str] = None,
+        language: str = "sindhi",
     ):
         # Key pool: GEMINI_API_KEYS (comma-separated) rotates on transient
         # capacity errors (503/429 are frequently per-project velocity limits);
@@ -469,6 +500,8 @@ class GeminiDocumentProvider:
         self.thinking_selected = bool(requested_thinking in self.ALLOWED_THINKING_LEVELS)
         self.enable_code_execution = settings.GEMINI_ENABLE_CODE_EXECUTION
         self.media_resolution = getattr(settings, "GEMINI_MEDIA_RESOLUTION", "high")
+        self.language = language if language in _ORTHOGUARDS else "sindhi"
+        self.orthography_guard = _ORTHOGUARDS[self.language]
 
     # ------------------------------------------------------------------
     # events helper
@@ -517,8 +550,8 @@ class GeminiDocumentProvider:
 
         task_prompt = (
             speed_directive
-            + "\n\nPAGE TASK: Analyze this handwritten Sindhi exam paper photograph with high fidelity. "
-            "Transcribe visible Sindhi strokes faithfully. Preserve page sections, questions, "
+            + "\n\nPAGE TASK: Analyze this handwritten " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " exam paper photograph with high fidelity. "
+            "Transcribe visible " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " strokes faithfully. Preserve page sections, questions, "
             "student answers, tabular marks, rubrics, and examiner marginal notes. "
             "Do not fabricate text or force math consistency if the paper is unclear."
             + "\n\n" + _UNCERTAINTY_DIRECTIVE
@@ -604,7 +637,7 @@ class GeminiDocumentProvider:
                     else types.ThinkingConfig(thinking_level=tl, include_thoughts=True)
                 ),
                 tools=tools_opt,
-                system_instruction=system_instruction + _SINDHI_OCR_GUARD,
+                system_instruction=system_instruction + self.orthography_guard,
             )
             if mr_supported:
                 kwargs["media_resolution"] = mr
@@ -803,7 +836,7 @@ class GeminiDocumentProvider:
             _page_dims = (None, None)
         dims_note = f" The page image is {_page_dims[0]}x{_page_dims[1]} px." if _page_dims[0] else ""
 
-        base_system = _drop_prompt_headers(system_instruction) + _SINDHI_OCR_GUARD + (
+        base_system = _drop_prompt_headers(system_instruction) + self.orthography_guard + (
             f"\n\nSANDBOX FACTS: your python working directory contains the page image as '{page_name}' (JPEG).{dims_note} "
             "Open it with cv2.imread('" + page_name + "') or PIL. Files you save persist across rounds and are returned to you."
         )

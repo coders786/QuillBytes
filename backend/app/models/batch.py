@@ -11,6 +11,10 @@ class Batch(Base):
     institution_id = Column(String(36), nullable=False, index=True)
     title = Column(String(255), nullable=False)
     template_type = Column(String(100), default="exam_paper")  # exam_paper, marksheet, attendance, natural
+    # Paper language + subject select the OCR master prompt and situation
+    # articles (see app/api/batches.py ALLOWED_LANGUAGES / ALLOWED_SUBJECTS).
+    language = Column(String(50), default="sindhi")  # sindhi, urdu, english
+    subject = Column(String(50), default="general")  # general, mathematics
     status = Column(String(50), default="uploaded", index=True) 
     # uploaded, preprocessed, ordering_confirmed, extracting, needs_review, approved, pdf_generated, failed
     total_pages = Column(Integer, default=0)
