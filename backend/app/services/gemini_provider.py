@@ -268,6 +268,39 @@ def _autoclose_truncated_json(s: str) -> str:
     return out
 
 
+def _trim_to_last_complete_json(s: str) -> Optional[str]:
+    """Cut a truncated JSON document back to the last fully-closed structural
+    value, so _autoclose_truncated_json can finish it. Used when the output
+    cap severed the JSON mid-element (e.g. a half-written entry inside the
+    corrections array): the incomplete trailing element is dropped and every
+    structure before it survives. String-aware — braces inside string values
+    never count as closes."""
+    stack: List[str] = []
+    in_str = False
+    esc = False
+    last_close = -1
+    for i, ch in enumerate(s):
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch in "{[":
+            stack.append("}" if ch == "{" else "]")
+        elif ch in "}]":
+            if stack and stack[-1] == ch:
+                stack.pop()
+                last_close = i
+    if last_close <= 0:
+        return None
+    return s[: last_close + 1]
+
+
 def _escape_raw_newlines_in_json_strings(s: str) -> str:
     """Escape literal newlines/CRs/tabs INSIDE double-quoted JSON strings.
     VLMs love pretty-printed JSON with multiline string values — invalid JSON
@@ -309,9 +342,18 @@ def _escape_raw_newlines_in_json_strings(s: str) -> str:
 
 
 def _parse_extraction(raw: str) -> ExamPaperExtraction:
-    """Progressive repair: raw -> fence-strip -> clean -> autoclose, then validate."""
+    """Progressive repair: marker-strip -> raw -> fence-strip -> clean ->
+    autoclose -> trim-to-last-complete + autoclose, then validate.
+
+    Self-sufficient: callers may pass a FULL reply (with the ===JSON=== fence
+    or surrounding prose) or a bare JSON object — the ===JSON=== block is
+    extracted here first, so no call site can bypass the fence contract
+    (production hardening after 2026-10-30: a truncated ===JSON===-prefixed
+    reply failed every candidate with the misleading 'expected value at
+    line 1 column 1' because the fence prefix was never stripped)."""
     candidates: List[str] = []
-    t = raw.strip()
+    blob = _extract_json_block(raw)
+    t = (blob or raw).strip()
     candidates.append(t)
     if t.startswith("```"):
         t2 = t.split("\n", 1)[1] if "\n" in t else t
@@ -325,6 +367,13 @@ def _parse_extraction(raw: str) -> ExamPaperExtraction:
     candidates.append(_escape_raw_newlines_in_json_strings(cleaned))
     candidates.append(_autoclose_truncated_json(cleaned))
     candidates.append(_autoclose_truncated_json(_escape_raw_newlines_in_json_strings(cleaned)))
+    # Output-cap truncation repair: cut back to the last fully-closed value
+    # and close the remaining open structure (drops an incomplete trailing
+    # element, e.g. a corrections entry severed by the token cap).
+    trimmed = _trim_to_last_complete_json(cleaned)
+    if trimmed and trimmed != cleaned:
+        candidates.append(_autoclose_truncated_json(trimmed))
+        candidates.append(_autoclose_truncated_json(_escape_raw_newlines_in_json_strings(trimmed)))
     last_err: Exception | None = None
     for c in candidates:
         try:
@@ -630,10 +679,13 @@ class GeminiDocumentProvider:
             (master prompt + guard), tools, thinking, media resolution."""
             kwargs: Dict[str, Any] = dict(
                 temperature=0.1,
-                # Output budget MUST exceed thinking+sections+JSON: with the default
-                # (~8K, shared with thinking on Gemini 3) the visible answer got cut
-                # before the mandatory ===JSON=== block (observed live in production).
-                max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 32000),
+                # Output budget MUST exceed thinking+sections+JSON: thinking
+                # tokens SHARE this cap on Gemini 3, so a heavy page (medium
+                # thinking + ### sections + minified Sindhi JSON) severed the
+                # JSON tail at 32K (observed live 2026-10-30: reply ended
+                # mid-\"corrections\"). Floor raised to 48K; the corrective
+                # JSON-only retry runs at 65K with LOW thinking.
+                max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 48000),
                 thinking_config=(
                     types.ThinkingConfig(thinking_budget=legacy_budget, include_thoughts=True)
                     if is_legacy_25
@@ -656,22 +708,38 @@ class GeminiDocumentProvider:
         def _json_only_retry() -> str:
             """One corrective follow-up call: the previous answer lacked a
             parsable ===JSON=== block (usually truncated by the output cap or
-            dropped after heavy agentic rounds). Ask for ONLY the JSON.
-            Reuses the exact client+config pair that produced the winning
-            attempt."""
+            dropped after heavy agentic rounds). Ask for ONLY the JSON — with
+            a RAISED output cap and MINIMAL thinking (thinking tokens share
+            the output budget on Gemini 3, so medium thinking re-fired here
+            truncated the corrective JSON at exactly the same place as the
+            first attempt, observed live on 2026-10-30)."""
             corrective = task_prompt + (
                 "\n\nCORRECTIVE PASS: your previous answer lacked a parsable ===JSON=== block "
                 "(it may have been truncated). Output ONLY the ===JSON=== block now — single-line "
                 "minified JSON matching the schema exactly. No prose, no code, no ### sections, "
-                "no ===AUDIT===."
+                "no ===AUDIT===. Keep string values tight (verbatim text only, no commentary)."
             )
+            retry_kwargs: Dict[str, Any] = dict(
+                temperature=0.1,
+                max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 65000),
+                thinking_config=(
+                    types.ThinkingConfig(thinking_budget=512, include_thoughts=True)
+                    if is_legacy_25
+                    else types.ThinkingConfig(thinking_level="LOW", include_thoughts=False)
+                ),
+                tools=tools_opt,
+                system_instruction=system_instruction + self.orthography_guard,
+            )
+            if mr_supported:
+                retry_kwargs["media_resolution"] = mr
+            retry_config = types.GenerateContentConfig(**retry_kwargs)
             response = win_client.models.generate_content(
                 model=self.model_id,
                 contents=[
                     types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
                     corrective,
                 ],
-                config=win_config,
+                config=retry_config,
             )
             usage = getattr(response, "usage_metadata", None)
             _json_only_retry.last_in = getattr(usage, "prompt_token_count", 0) if usage else 0
@@ -712,11 +780,16 @@ class GeminiDocumentProvider:
                     config=config,
                 )
                 text_parts: List[str] = []
+                finish_reason = ""
                 for chunk in stream:
                     usage = getattr(chunk, "usage_metadata", None)
                     if usage:
                         input_tokens = getattr(usage, "prompt_token_count", 0) or input_tokens
                         output_tokens = getattr(usage, "candidates_token_count", 0) or output_tokens
+                    _c0 = chunk.candidates[0] if getattr(chunk, "candidates", None) else None
+                    _fr = getattr(_c0, "finish_reason", None)
+                    if _fr:
+                        finish_reason = str(getattr(_fr, "name", None) or _fr)
                     for part in getattr(chunk, "candidates", [None])[0].content.parts if (chunk.candidates and chunk.candidates[0].content) else []:
                         if getattr(part, "thought", False) and getattr(part, "text", None):
                             self._emit(job_id, "thought", text=part.text[:2000])
@@ -736,6 +809,12 @@ class GeminiDocumentProvider:
                 raw_text = "".join(text_parts).strip()
                 if not raw_text:
                     raise GeminiExtractionError("Gemini returned no text parts")
+                if "MAX_TOKENS" in finish_reason:
+                    # Guardrail observability: the cap severed the reply (usually
+                    # the ===JSON=== tail). The parse-repair chain below recovers
+                    # structurally; this event explains WHY a correction/section
+                    # may look shortened in the review workspace.
+                    self._emit(job_id, "status", stage="page", message="Output hit the token cap (finish_reason MAX_TOKENS) — JSON tail truncated; structured repair engaged")
                 win_client = attempt_client
                 win_config = config
                 return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)
@@ -1121,12 +1200,9 @@ class GeminiDocumentProvider:
         parse_err = {"msg": ""}
 
         def _try_parse(text: str) -> Optional[ExamPaperExtraction]:
-            json_blob = _extract_json_block(text)
-            if json_blob:
-                try:
-                    return _parse_extraction(json_blob)
-                except GeminiExtractionError as ge:
-                    parse_err["msg"] = str(ge)[:250]
+            # _parse_extraction is now self-sufficient: it strips the ===JSON===
+            # fence, repairs smart quotes/raw newlines, autocloses truncations
+            # and trims to the last complete element before validating.
             try:
                 return _parse_extraction(text)
             except GeminiExtractionError as ge:
