@@ -11,6 +11,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import secrets
 import shutil
 import sys
@@ -18,8 +19,9 @@ import time
 import urllib.request
 import urllib.error
 
-TOKENS = json.load(open('/home/z/my-project/upload/github_tokens.json'))
-TOKEN = TOKENS['vercel']['sonardocs']
+_VC = re.findall(r'vcp_[A-Za-z0-9]+', open('/home/z/my-project/upload/tokens.txt').read())
+# tokens.txt order: [0]=smartboard token, [1]=sonardocs token (user-provided)
+TOKEN = _VC[1]
 TEAM = 'team_L9MwO5aMxclG5s4V1SNtHnNb'
 PROJECT = 'sonar-docs'
 API = 'https://api.vercel.com'
