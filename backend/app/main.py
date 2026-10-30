@@ -1,6 +1,7 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from typing import Optional
 import os
 
 from app.config import settings
@@ -96,3 +97,54 @@ def health_check():
         "database": "sqlite" if settings.DATABASE_URL.startswith("sqlite") else "postgresql",
         "sindhi_script_ready": True
     }
+
+
+@app.get("/api/engine/test")
+def engine_test(model: Optional[str] = None, tools: bool = False):
+    """Minimal Gemini reachability probe. One tiny generateContent — no
+    image, no tools (unless ?tools=1), LOW thinking, 64-token cap. Isolates
+    transport/egress saturation from the heavy OCR request shape: if this
+    returns ok while full extractions hang, the problem is the heavy request
+    shape or big-workload capacity; if this also hangs, egress to
+    generativelanguage.googleapis.com is down for this deployment."""
+    import time
+    from google import genai
+    from google.genai import types
+
+    resolved = (
+        model
+        if model in GeminiDocumentProvider.ALLOWED_MODELS
+        else next(iter(GeminiDocumentProvider.MODEL_REGISTRY))
+    )
+    key = settings.GEMINI_API_KEY
+    if not key or len(key) < 20:
+        return {"ok": False, "model": resolved, "error": "no Gemini key configured"}
+    client = genai.Client(api_key=key, http_options={"timeout": 45000})
+    cfg_kwargs: dict = {
+        "max_output_tokens": 64,
+        "thinking_config": types.ThinkingConfig(thinking_level="LOW"),
+    }
+    if tools:
+        cfg_kwargs["tools"] = [types.Tool(code_execution=types.ToolCodeExecution())]
+    t0 = time.time()
+    try:
+        resp = client.models.generate_content(
+            model=resolved,
+            contents="Reply with exactly: ENGINE_OK",
+            config=types.GenerateContentConfig(**cfg_kwargs),
+        )
+        return {
+            "ok": True,
+            "model": resolved,
+            "tools": tools,
+            "latency_ms": int((time.time() - t0) * 1000),
+            "reply": (resp.text or "")[:40],
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "model": resolved,
+            "tools": tools,
+            "latency_ms": int((time.time() - t0) * 1000),
+            "error": str(e)[:300],
+        }
