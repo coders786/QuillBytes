@@ -49,13 +49,16 @@ import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIs
  * -flash-lite. 2.5 models use thinking budgets (handled server-side).
  */
 const FALLBACK_MODELS: ModelOption[] = [
+  { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash", status: "stable", note: "Newest Flash engine" },
   { id: "gemini-3.7-flash", label: "Gemini 3.7 Flash", status: "stable", note: "Production Flash engine — recommended" },
   { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash", status: "stable", note: "" },
   { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash", status: "stable", note: "" },
   { id: "gemini-3.5-flash-lite", label: "Gemini 3.5 Flash-Lite", status: "stable", note: "" },
   { id: "gemini-3.1-flash-lite", label: "Gemini 3.1 Flash-Lite", status: "stable", note: "3.1 Flash tier (no bare 3.1-flash exists)" },
-  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", status: "stable", note: "" },
-  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", status: "stable", note: "" },
+  { id: "gemini-3.1-pro-preview", label: "Gemini 3.1 Pro (preview)", status: "preview", note: "Highest capability Pro tier" },
+  { id: "gemini-2.5-flash", label: "Gemini 2.5 Flash", status: "stable", note: "Legacy — thinking via budget" },
+  { id: "gemini-2.5-flash-lite", label: "Gemini 2.5 Flash-Lite", status: "stable", note: "Legacy lite — thinking via budget" },
+  { id: "gemini-2.5-pro", label: "Gemini 2.5 Pro", status: "stable", note: "Legacy Pro — thinking via budget" },
 ];
 
 function modelLabel(m: ModelOption): string {

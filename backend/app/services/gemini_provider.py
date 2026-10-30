@@ -455,13 +455,16 @@ class GeminiDocumentProvider:
     # -image/-tts/-live, none of them general-purpose text engines). 2.5 models
     # accept thinking_budget only (no thinking_level); handled per-request below.
     MODEL_REGISTRY: Dict[str, Dict[str, str]] = {
+        "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "status": "stable", "note": "Newest Flash engine"},
         "gemini-3.7-flash": {"label": "Gemini 3.7 Flash", "status": "stable", "note": "Production Flash engine — recommended"},
         "gemini-3.6-flash": {"label": "Gemini 3.6 Flash", "status": "stable", "note": ""},
         "gemini-3.5-flash": {"label": "Gemini 3.5 Flash", "status": "stable", "note": ""},
         "gemini-3.5-flash-lite": {"label": "Gemini 3.5 Flash-Lite", "status": "stable", "note": ""},
         "gemini-3.1-flash-lite": {"label": "Gemini 3.1 Flash-Lite", "status": "stable", "note": "3.1 Flash tier (no bare 3.1-flash exists)"},
-        "gemini-2.5-flash": {"label": "Gemini 2.5 Flash", "status": "stable", "note": ""},
-        "gemini-2.5-pro": {"label": "Gemini 2.5 Pro", "status": "stable", "note": ""},
+        "gemini-3.1-pro-preview": {"label": "Gemini 3.1 Pro (preview)", "status": "preview", "note": "Highest capability Pro tier"},
+        "gemini-2.5-flash": {"label": "Gemini 2.5 Flash", "status": "stable", "note": "Legacy — thinking via budget"},
+        "gemini-2.5-flash-lite": {"label": "Gemini 2.5 Flash-Lite", "status": "stable", "note": "Legacy lite — thinking via budget"},
+        "gemini-2.5-pro": {"label": "Gemini 2.5 Pro", "status": "stable", "note": "Legacy Pro — thinking via budget"},
     }
     ALLOWED_MODELS = tuple(MODEL_REGISTRY.keys())
     ALLOWED_THINKING_LEVELS = ("low", "medium", "high")
