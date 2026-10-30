@@ -120,10 +120,14 @@ def engine_test(model: Optional[str] = None, tools: bool = False):
     if not key or len(key) < 20:
         return {"ok": False, "model": resolved, "error": "no Gemini key configured"}
     client = genai.Client(api_key=key, http_options={"timeout": 45000})
-    cfg_kwargs: dict = {
-        "max_output_tokens": 64,
-        "thinking_config": types.ThinkingConfig(thinking_level="LOW"),
-    }
+    # 2.5-generation models speak thinking_budget, not thinking_level (same
+    # per-request translation the extraction provider performs).
+    is_legacy = resolved.startswith("gemini-2.5")
+    cfg_kwargs: dict = {"max_output_tokens": 64}
+    if is_legacy:
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=512)
+    else:
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
     if tools:
         cfg_kwargs["tools"] = [types.Tool(code_execution=types.ToolCodeExecution())]
     t0 = time.time()
