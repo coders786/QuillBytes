@@ -646,9 +646,12 @@ class GeminiDocumentProvider:
         client = genai.Client(
             api_key=self.api_key,
             # Fail fast on hung calls (SDK default is 600s — a hung stream
-            # stalled a production worker for 7+ minutes): 120s per attempt,
-            # then the transient-retry chain rotates keys/backoff.
-            http_options={"timeout": 120000},
+            # stalled a production worker for 7+ minutes): 180s per attempt,
+            # then the transient-retry chain rotates keys/backoff. 120s was
+            # too tight for code-execution rounds (observed live 2026-10-30:
+            # every attempt died as SSL UNEXPECTED_EOF at ~120s when Google
+            # held the connection without first byte under capacity load).
+            http_options={"timeout": 180000},
         )
         with open(image_path, "rb") as f:
             image_bytes = f.read()
@@ -752,22 +755,27 @@ class GeminiDocumentProvider:
         _json_only_retry.last_in = 0
         _json_only_retry.last_out = 0
 
-        def _client_for(attempt_idx: int):
+        def _key_for(attempt_idx: int) -> str:
+            if len(self.key_pool) > 1:
+                return self.key_pool[attempt_idx % len(self.key_pool)]
+            return self.api_key
+
+        def _client_for(attempt_idx: int, timeout_ms: int = 180000, announce: bool = True):
             """Fresh client per attempt with key-pool rotation — transient
             503/429s are often per-project velocity limits, so a different
             key from the pool gets a different bucket."""
             from google import genai
-            if len(self.key_pool) > 1:
-                key = self.key_pool[attempt_idx % len(self.key_pool)]
-                if key != self.api_key:
-                    self._emit(job_id, "status", stage="engine", message=f"Rotating Gemini API key (pool index {attempt_idx % len(self.key_pool) + 1}/{len(self.key_pool)})")
-                return genai.Client(api_key=key, http_options={"timeout": 120000})
-            return client
+            key = _key_for(attempt_idx)
+            if announce and key != self.api_key:
+                self._emit(job_id, "status", stage="engine", message=f"Rotating Gemini API key (pool index {attempt_idx % len(self.key_pool) + 1}/{len(self.key_pool)})")
+            return genai.Client(api_key=key, http_options={"timeout": timeout_ms})
 
         # 5 attempts with long transient-capacity backoff: Google's
         # "high demand" 503s can last minutes; 3 quick retries over ~3s
         # were not enough to ride them out (observed live on production).
         for attempt in range(5):
+            text_parts: List[str] = []
+            finish_reason = ""
             try:
                 attempt_client = _client_for(attempt)
                 config = _make_config()
@@ -779,8 +787,6 @@ class GeminiDocumentProvider:
                     ],
                     config=config,
                 )
-                text_parts: List[str] = []
-                finish_reason = ""
                 for chunk in stream:
                     usage = getattr(chunk, "usage_metadata", None)
                     if usage:
@@ -820,14 +826,34 @@ class GeminiDocumentProvider:
                 return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)
             except GeminiExtractionError:
                 raise
-            except Exception as e:  # streaming may be unsupported → degrade to non-streaming
+            except Exception as e:  # streaming may be unsupported → salvage or degrade to non-streaming
                 last_err = e
                 msg = str(e)
                 if "User location is not supported" in msg or "FAILED_PRECONDITION" in msg:
                     raise GeminiExtractionError(f"Gemini geo-block: {msg[:300]}") from e
+                # Transport salvage: if the stream died AFTER visible text was
+                # received (flaky proxy RST mid-stream — observed live on
+                # 2026-10-30 as SSL UNEXPECTED_EOF_WHILE_READING), the partial
+                # reply usually still carries the ===JSON=== tail (it is the
+                # last thing the model emits) or at worst a truncated one; the
+                # hardened parser + corrective retry repair both. Only degrade
+                # to a full non-streaming re-request when NOTHING arrived.
+                salvaged = "".join(text_parts).strip()
+                if salvaged:
+                    self._emit(job_id, "status", stage="engine", message=f"Stream interrupted mid-reply ({msg[:90]}) — salvaging partial output ({len(salvaged)} chars) into the repair chain")
+                    win_client = attempt_client
+                    win_config = config
+                    return self._finalize(salvaged, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)
                 self._emit(job_id, "status", stage="engine", message=f"Streaming unavailable, retrying non-streaming ({msg[:120]})")
                 try:
-                    response = attempt_client.models.generate_content(
+                    # Heavy runs (code-execution rounds + tens of thousands of
+                    # output tokens) routinely exceed 120s before the FIRST
+                    # byte of a non-streaming response — a 120s cap here
+                    # guarantees a proxy RST (SSL UNEXPECTED_EOF) instead of a
+                    # clean timeout, observed live 2026-10-30 on every key in
+                    # the pool. Non-streaming gets its own 240s client.
+                    ns_client = _client_for(attempt, timeout_ms=240000, announce=False)
+                    response = ns_client.models.generate_content(
                         model=self.model_id,
                         contents=[
                             types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
@@ -854,13 +880,24 @@ class GeminiDocumentProvider:
                 except Exception as e2:
                     last_err = e2
                     msg2 = str(e2)
+                    low2 = msg2.lower()
                     transient = (
                         "503" in msg2
                         or "429" in msg2
                         or "UNAVAILABLE" in msg2
                         or "RESOURCE_EXHAUSTED" in msg2
-                        or "overload" in msg2.lower()
-                        or "high demand" in msg2.lower()
+                        or "overload" in low2
+                        or "high demand" in low2
+                        # Transport-class failures ride the LONG backoff too —
+                        # under capacity load, proxies RST connections and the
+                        # SDK surfaces it as SSL EOF / read timeout rather
+                        # than a 5xx (observed live 2026-10-30).
+                        or "ssl" in low2
+                        or "eof" in low2
+                        or "timed out" in low2
+                        or "timeout" in low2
+                        or "connection reset" in low2
+                        or "internal server error" in low2
                     )
                     if transient and attempt < 4:
                         wait_s = 12 * (attempt + 1) + random.uniform(0.5, 2.0)
