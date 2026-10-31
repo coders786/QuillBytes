@@ -26,11 +26,11 @@ export default function RootLayout({
                 <div className="flex flex-col">
                   <span className="font-bold text-lg text-slate-900 tracking-tight flex items-center gap-1.5">
                     SonarDocs
-                    <span className="text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
+                    <span className="hidden sm:inline-flex text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                       Sindh Edition
                     </span>
                   </span>
-                  <span className="text-[11px] text-slate-500 font-medium">
+                  <span className="hidden sm:block text-[11px] text-slate-500 font-medium">
                     Automated Sindhi Document Processing
                   </span>
                 </div>
@@ -40,18 +40,18 @@ export default function RootLayout({
             <nav className="flex items-center space-x-1 sm:space-x-3">
               <Link
                 href="/"
-                className="px-3 py-2 rounded-md text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 flex items-center gap-1.5 transition-colors"
+                className="px-2 sm:px-3 py-2 rounded-md text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 flex items-center gap-1.5 transition-colors"
               >
                 <Layers className="w-4 h-4 text-slate-500" />
                 Batches
               </Link>
               <Link
                 href="/memory"
-                className="px-3 py-2 rounded-md text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 flex items-center gap-1.5 transition-colors"
+                className="px-2 sm:px-3 py-2 rounded-md text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 flex items-center gap-1.5 transition-colors"
               >
                 <Database className="w-4 h-4 text-emerald-600" />
-                Institutional Memory
-                <span className="px-1.5 py-0.2 bg-emerald-100 text-emerald-700 text-[10px] rounded font-bold">
+                <span className="hidden sm:inline">Institutional</span> Memory
+                <span className="hidden sm:inline px-1.5 py-0.2 bg-emerald-100 text-emerald-700 text-[10px] rounded font-bold">
                   AI Memory
                 </span>
               </Link>
