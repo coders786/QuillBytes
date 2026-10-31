@@ -1,0 +1,773 @@
+     1→"""
+     2→Google Docs export service.
+     3→
+     4→Turns a reviewed batch (structured extractions of all its pages) into a real
+     5→Google Doc via the Docs API REST surface:
+     6→
+     7→    1. POST /v1/documents:create                       → documentId
+     8→    2. POST /v1/documents/{id}:batchUpdate             → insertText + styling
+     9→
+    10→Body = the QUESTION PAPER itself, rebuilt deterministically from each page's
+    11→verbatim transcription — the exact same format on every single export:
+    12→    - page-1 header block (school code/name, exam session, class/paper/date/
+    13→      total marks) centered + bold, then a horizontal rule
+    14→    - section headers (حصو ...) and يا separators centered + bold
+    15→    - question lines (سوال :N ...) bold; whole document right-to-left
+    16→    - printed page footers (صفحو X از Y) stripped; the school name is
+    17→      re-created as a real Google Docs footer
+    18→    - answer-only lines (dots/underscores) and student-name / roll-number /
+    19→      father-name fields are NEVER written — a question paper carries no
+    20→      answers and no student identity
+    21→    - uncertainty flags → updateTextStyle backgroundColor in place, amber
+    22→      (#FFE68C) for medium confidence and red (#FFC7C7) for low — the same
+    23→      visual language as the in-app image/doc highlighting, so the reviewer
+    24→      sees EXACTLY which readings the AI was not sure about, inside Docs.
+    25→
+    26→Auth: OAuth 2.0. Two modes are supported and stored in the single-row
+    27→GoogleCredential table:
+    28→    - manual token paste (access token [+ optional refresh token/client pair])
+    29→    - full Authorization-Code flow with refresh (needs GOOGLE_CLIENT_ID /
+    30→      GOOGLE_CLIENT_SECRET settings)
+    31→
+    32→Indexing caveat handled here: Docs API text indices are UTF-16 code units,
+    33→NOT python code points — every offset is converted with _u16() so Sindhi
+    34→text mixed with astral chars (emoji, rare symbols) never shifts styles.
+    35→"""
+    36→
+    37→import re
+    38→import time
+    39→import uuid
+    40→import tempfile
+    41→import os
+    42→from datetime import datetime, timedelta, timezone
+    43→from typing import Any, Dict, List, Optional, Tuple
+    44→from urllib.parse import urlencode
+    45→
+    46→import httpx
+    47→from sqlalchemy.orm import Session
+    48→
+    49→from app.config import settings
+    50→from app.models.batch import Batch
+    51→from app.models.extraction import ExtractionResult
+    52→from app.models.google import GoogleCredential
+    53→
+    54→DOCS_CREATE_URL = "https://docs.googleapis.com/v1/documents:create"
+    55→DOCS_BATCH_URL = "https://docs.googleapis.com/v1/documents/{document_id}:batchUpdate"
+    56→DOCS_GET_URL = "https://docs.googleapis.com/v1/documents/{document_id}?fields=documentStyle.pageSize"
+    57→TOKEN_URL = "https://oauth2.googleapis.com/token"
+    58→AUTH_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+    59→DRIVE_EXPORT_URL = "https://www.googleapis.com/drive/v3/files/{file_id}/export?mimeType=application/pdf"
+    60→DRIVE_UPLOAD_URL = "https://www.googleapis.com/upload/drive/v3/files?uploadType=multipart&fields=id,name,size,webViewLink"
+    61→
+    62→DOCS_SCOPE = "https://www.googleapis.com/auth/documents https://www.googleapis.com/auth/drive.file"
+    63→
+    64→# --- A4 page geometry (user-mandated: every PDF that lands in Google Drive
+    65→# must be A4). A4 = 210x297mm = 595.276 x 841.89 pt; tolerance absorbs Docs
+    66→# rounding (API echoes magnitudes that may differ in the last decimals).
+    67→A4_WIDTH_PT = 595.276
+    68→A4_HEIGHT_PT = 841.89
+    69→A4_TOL_PT = 2.0
+    70→
+    71→AMBER_RGB = {"red": 1.0, "green": 0.902, "blue": 0.549}   # #FFE68C
+    72→RED_RGB = {"red": 1.0, "green": 0.780, "blue": 0.780}     # #FFC7C7
+    73→
+    74→_MEDIA_BOX_RE = re.compile(rb"MediaBox\s*\[\s*([\d.]+)\s+([\d.]+)\s+([\d.]+)\s+([\d.]+)\s*\]")
+    75→
+    76→_STATE_TTL_SECONDS = 900
+    77→_oauth_states: Dict[str, float] = {}
+    78→
+    79→
+    80→class GoogleExportError(Exception):
+    81→    """Raised on any failure of the export/auth pipeline; .status hints HTTP mapping."""
+    82→
+    83→    def __init__(self, message: str, status: int = 502):
+    84→        super().__init__(message)
+    85→        self.status = status
+    86→
+    87→
+    88→# ---------------------------------------------------------------------------
+    89→# credentials
+    90→# ---------------------------------------------------------------------------
+    91→
+    92→def get_credential(db: Session) -> Optional[GoogleCredential]:
+    93→    return db.query(GoogleCredential).filter(GoogleCredential.id == 1).first()
+    94→
+    95→
+    96→def save_credential(
+    97→    db: Session,
+    98→    *,
+    99→    access_token: Optional[str] = None,
+   100→    refresh_token: Optional[str] = None,
+   101→    client_id: Optional[str] = None,
+   102→    client_secret: Optional[str] = None,
+   103→    expires_in: Optional[int] = None,
+   104→    scope: Optional[str] = None,
+   105→) -> GoogleCredential:
+   106→    cred = get_credential(db)
+   107→    if not cred:
+   108→        cred = GoogleCredential(id=1)
+   109→        db.add(cred)
+   110→    if access_token:
+   111→        cred.access_token = access_token
+   112→    if refresh_token:
+   113→        cred.refresh_token = refresh_token
+   114→    if client_id:
+   115→        cred.client_id = client_id
+   116→    if client_secret:
+   117→        cred.client_secret = client_secret
+   118→    if scope:
+   119→        cred.scope = scope
+   120→    if access_token:
+   121→        cred.token_expiry = datetime.now(timezone.utc) + timedelta(seconds=int(expires_in or 3600))
+   122→    db.commit()
+   123→    db.refresh(cred)
+   124→    return cred
+   125→
+   126→
+   127→def delete_credential(db: Session) -> None:
+   128→    cred = get_credential(db)
+   129→    if cred:
+   130→        db.delete(cred)
+   131→        db.commit()
+   132→
+   133→
+   134→def oauth_configured() -> bool:
+   135→    return bool((settings.GOOGLE_CLIENT_ID or "").strip() and (settings.GOOGLE_CLIENT_SECRET or "").strip())
+   136→
+   137→
+   138→def redirect_uri() -> str:
+   139→    if (settings.GOOGLE_REDIRECT_URI or "").strip():
+   140→        return settings.GOOGLE_REDIRECT_URI.strip()
+   141→    base = (settings.PUBLIC_BACKEND_URL or "").strip().rstrip("/")
+   142→    return f"{base}/api/google/auth/callback" if base else "http://localhost:8000/api/google/auth/callback"
+   143→
+   144→
+   145→def build_auth_url() -> str:
+   146→    """Consent URL for the Authorization-Code flow (offline refresh token)."""
+   147→    state = uuid.uuid4().hex
+   148→    _oauth_states[state] = time.time()
+   149→    for k in [k for k, v in _oauth_states.items() if time.time() - v > _STATE_TTL_SECONDS]:
+   150→        _oauth_states.pop(k, None)
+   151→    params = {
+   152→        "client_id": (settings.GOOGLE_CLIENT_ID or "").strip(),
+   153→        "redirect_uri": redirect_uri(),
+   154→        "response_type": "code",
+   155→        "scope": DOCS_SCOPE,
+   156→        "access_type": "offline",
+   157→        "prompt": "consent",
+   158→        "include_granted_scopes": "true",
+   159→        "state": state,
+   160→    }
+   161→    return f"{AUTH_URL}?{urlencode(params)}"
+   162→
+   163→
+   164→def consume_state(state: str) -> bool:
+   165→    """Single-use CSRF state check for the OAuth callback."""
+   166→    issued = _oauth_states.pop(state or "", 0)
+   167→    return bool(issued) and (time.time() - issued) <= _STATE_TTL_SECONDS
+   168→
+   169→
+   170→def exchange_code(db: Session, code: str) -> None:
+   171→    if not oauth_configured():
+   172→        raise GoogleExportError("Google OAuth is not configured on the backend", status=400)
+   173→    data = {
+   174→        "code": code,
+   175→        "client_id": (settings.GOOGLE_CLIENT_ID or "").strip(),
+   176→        "client_secret": (settings.GOOGLE_CLIENT_SECRET or "").strip(),
+   177→        "redirect_uri": redirect_uri(),
+   178→        "grant_type": "authorization_code",
+   179→    }
+   180→    r = httpx.post(TOKEN_URL, data=data, timeout=30.0)
+   181→    if r.status_code != 200:
+   182→        raise GoogleExportError(f"token exchange failed ({r.status_code}): {r.text[:200]}", status=401)
+   183→    j = r.json()
+   184→    save_credential(
+   185→        db,
+   186→        access_token=j.get("access_token"),
+   187→        refresh_token=j.get("refresh_token"),
+   188→        expires_in=j.get("expires_in"),
+   189→        scope=j.get("scope"),
+   190→        client_id=(settings.GOOGLE_CLIENT_ID or "").strip(),
+   191→        client_secret=(settings.GOOGLE_CLIENT_SECRET or "").strip(),
+   192→    )
+   193→
+   194→
+   195→def ensure_access_token(db: Session) -> str:
+   196→    """Return a usable access token, refreshing it when possible."""
+   197→    cred = get_credential(db)
+   198→    if not cred or not (cred.access_token or cred.refresh_token):
+   199→        raise GoogleExportError("Google account not connected — connect it in the Google Docs panel", status=401)
+   200→
+   201→    now = datetime.now(timezone.utc)
+   202→    exp = cred.token_expiry
+   203→    if exp is not None and exp.tzinfo is None:
+   204→        exp = exp.replace(tzinfo=timezone.utc)  # SQLite returns naive UTC
+   205→    if cred.access_token and (exp is None or exp > now + timedelta(seconds=60)):
+   206→        return cred.access_token
+   207→
+   208→    client_id = (cred.client_id or settings.GOOGLE_CLIENT_ID or "").strip()
+   209→    client_secret = (cred.client_secret or settings.GOOGLE_CLIENT_SECRET or "").strip()
+   210→    if cred.refresh_token and client_id and client_secret:
+   211→        r = httpx.post(
+   212→            TOKEN_URL,
+   213→            data={
+   214→                "client_id": client_id,
+   215→                "client_secret": client_secret,
+   216→                "refresh_token": cred.refresh_token,
+   217→                "grant_type": "refresh_token",
+   218→            },
+   219→            timeout=30.0,
+   220→        )
+   221→        if r.status_code == 200:
+   222→            j = r.json()
+   223→            cred.access_token = j["access_token"]
+   224→            cred.token_expiry = now + timedelta(seconds=int(j.get("expires_in", 3600)))
+   225→            db.commit()
+   226→            return cred.access_token
+   227→        raise GoogleExportError(
+   228→            f"Google token refresh failed ({r.status_code}) — reconnect the Google account", status=401
+   229→        )
+   230→
+   231→    if cred.access_token:
+   232→        return cred.access_token  # last resort — may 401 at the Docs API
+   233→    raise GoogleExportError("Access token expired and no refresh token stored — reconnect", status=401)
+   234→
+   235→
+   236→# ---------------------------------------------------------------------------
+   237→# export body construction
+   238→# ---------------------------------------------------------------------------
+   239→
+   240→def _u16(s: str) -> int:
+   241→    """UTF-16 code-unit length — the Docs API index space."""
+   242→    return len(s.encode("utf-16-le")) // 2
+   243→
+   244→
+   245→def _norm_ws(s: Any) -> str:
+   246→    return re.sub(r"\s+", " ", str(s or "")).strip()
+   247→
+   248→
+   249→def _find_quote_span(text: str, quote: str, from_idx: int = 0) -> Optional[Tuple[int, int]]:
+   250→    """Locate a model quote inside the page text: direct match first, then a
+   251→    whitespace-flexible regex (handles line wraps between tokens)."""
+   252→    if not text or not quote:
+   253→        return None
+   254→    i = text.find(quote, from_idx)
+   255→    if i >= 0:
+   256→        return (i, i + len(quote))
+   257→    tokens = [t for t in re.split(r"\s+", quote.strip()) if t]
+   258→    if not tokens:
+   259→        return None
+   260→    pattern = re.compile(r"\s*".join(re.escape(t) for t in tokens))
+   261→    m = pattern.search(text, from_idx) or pattern.search(text)
+   262→    if not m:
+   263→        return None
+   264→    return (m.start(), m.end())
+   265→
+   266→
+   267→def _severity_rgb(confidence: Optional[float]) -> Dict[str, float]:
+   268→    try:
+   269→        conf = float(confidence) if confidence is not None else None
+   270→    except (TypeError, ValueError):
+   271→        conf = None
+   272→    return RED_RGB if (conf is not None and conf < 0.5) else AMBER_RGB
+   273→
+   274→
+   275→# --- lines that must NEVER reach the exported question paper ---------------
+   276→# printed page footer, e.g. "سر آغا خان بوائز سيڪنڊري اسڪول | صفحو 1 از 3"
+   277→_FOOTER_RE = re.compile(r"صفحو\s*[0-9٠-٩۰-۹]+\s*(?:از|of)\s*[0-9٠-٩۰-۹]+")
+   278→# answer-only lines: pure dots / underscores / dashes (never write answer lines)
+   279→_BLANK_FILL_RE = re.compile(r"^[\s._\-*ـ–—…]{6,}$")
+   280→# student-identity field lines (label + optional value only). Question text
+   281→# that merely CONTAINS the word نالو never matches — the match is anchored to
+   282→# the line start and the rest of the line must be blanks/digits.
+   283→_NAME_FIELD_RE = re.compile(
+   284→    r"^\s*(?:"
+   285→    r"شاگرد[\s\u200c]*(?:جو[\s\u200c]*)?نالو|"
+   286→    r"نالو\s*[:：_]|نام\s*[:：_]|ولديت\s*[:：_]|"
+   287→    r"رول\s*(?:نمبر|نو|ن\.|no\.?|number)|roll\s*(?:no\.?|number)|student\s*name|"
+   288→    r"father'?s?\s*name"
+   289→    r")\s*[:：]?[\s._\-*ـ–—…0-9٠-٩۰-۹]*$",
+   290→    re.IGNORECASE,
+   291→)
+   292→_SECTION_RE = re.compile(r"^\s*(?:حصو|حصہ)\b")
+   293→_QUESTION_RE = re.compile(r"^\s*(?:سوال|سؤال)\s*[:.\-]?\s*[0-9٠-٩۰-۹]?")
+   294→_OR_LINE = {"يا", "یا"}
+   295→_CLASS_MARKS_RE = re.compile(r"(?:ڪلاس|کلاس|مارڪون|مارکس)")
+   296→
+   297→
+   298→def _classify_line(line: str) -> str:
+   299→    t = line.strip()
+   300→    if t in _OR_LINE or t.lower() in _OR_LINE:
+   301→        return "center"
+   302→    if _SECTION_RE.match(t):
+   303→        return "center"
+   304→    if _QUESTION_RE.match(t):
+   305→        return "bold"
+   306→    return "plain"
+   307→
+   308→
+   309→def _build_paper_body(batch: Batch, results: List[Tuple[Any, Dict[str, Any]]]) -> Dict[str, Any]:
+   310→    """Deterministic question-paper renderer — identical format every export.
+   311→
+   312→    Source: each page's verbatim transcription (the paper's own line order).
+   313→    See the module docstring for the hard rules (no answer lines, no student
+   314→    name / roll number, RTL, centered bold header/sections).
+   315→    """
+   316→    lines: List[Tuple[str, str, int]] = []  # (text, kind, page_idx)
+   317→    school_name: Optional[str] = None
+   318→    header_open = True   # page-1 header block capture
+   319→    header_count = 0
+   320→
+   321→    for p_idx, (page, sd) in enumerate(results):
+   322→        ext = getattr(page, "extraction", None)
+   323→        raw = (getattr(ext, "verbatim_transcription", None) or "") if ext else ""
+   324→        if not raw.strip() and sd:
+   325→            # defensive fallback: rebuild from structured verbatim fields
+   326→            chunks: List[str] = []
+   327→            for sec in sd.get("sections") or []:
+   328→                if sec.get("section_title"):
+   329→                    chunks.append(str(sec["section_title"]))
+   330→                if sec.get("section_instructions"):
+   331→                    chunks.append(str(sec["section_instructions"]))
+   332→                for item in sec.get("items") or []:
+   333→                    if item.get("question_text_verbatim"):
+   334→                        chunks.append(str(item["question_text_verbatim"]))
+   335→            raw = "\n".join(chunks)
+   336→        for raw_line in raw.splitlines():
+   337→            line = str(raw_line or "").strip()
+   338→            if not line:
+   339→                continue
+   340→            if _FOOTER_RE.search(line):
+   341→                continue
+   342→            if _BLANK_FILL_RE.match(line):
+   343→                continue
+   344→            if _NAME_FIELD_RE.match(line):
+   345→                continue
+   346→            kind = _classify_line(line)
+   347→            if header_open:
+   348→                if _SECTION_RE.match(line) or _QUESTION_RE.match(line):
+   349→                    header_open = False  # real paper content begins
+   350→                elif header_count < 8:
+   351→                    lines.append((line, "center", p_idx))
+   352→                    header_count += 1
+   353→                    if not school_name and "اسڪول" in line:
+   354→                        school_name = line
+   355→                    if _CLASS_MARKS_RE.search(line):
+   356→                        header_open = False
+   357→                    continue
+   358→                else:
+   359→                    header_open = False
+   360→            lines.append((line, kind, p_idx))
+   361→
+   362→    body_parts: List[str] = []
+   363→    line_ranges: List[Tuple[int, int, str]] = []
+   364→    page_bounds: List[List[Optional[int]]] = [[None, None] for _ in results]
+   365→    pos = 0
+   366→    for text, kind, p_idx in lines:
+   367→        start = pos
+   368→        body_parts.append(text + "\n")
+   369→        pos += len(text) + 1
+   370→        line_ranges.append((start, pos - 1, kind))
+   371→        if page_bounds[p_idx][0] is None:
+   372→            page_bounds[p_idx][0] = start
+   373→        page_bounds[p_idx][1] = pos - 1
+   374→    body = "".join(body_parts)
+   375→
+   376→    # horizontal rule goes right after the header block (start of the first
+   377→    # non-header line); every index at/after this point shifts by one unit.
+   378→    rule_pos: Optional[int] = None
+   379→    for (s, _e, kind) in line_ranges:
+   380→        if kind != "center":
+   381→            rule_pos = s
+   382→            break
+   383→
+   384→    uncertainty_ranges: List[Tuple[int, int, Dict[str, float]]] = []
+   385→    for p_idx, (_page, sd) in enumerate(results):
+   386→        lo, hi = page_bounds[p_idx]
+   387→        if lo is None or hi is None:
+   388→            continue
+   389→        for u in (sd.get("uncertainties") or []):
+   390→            quote = str(u.get("quote") or "").strip()
+   391→            if not quote:
+   392→                continue
+   393→            span = _find_quote_span(body[lo:hi + 1], quote)
+   394→            if span:
+   395→                uncertainty_ranges.append(
+   396→                    (lo + span[0], lo + span[1], _severity_rgb(u.get("confidence")))
+   397→                )
+   398→
+   399→    return {
+   400→        "body": body,
+   401→        "line_ranges": line_ranges,
+   402→        "rule_pos": rule_pos,
+   403→        "uncertainty_ranges": uncertainty_ranges,
+   404→        "pages_exported": len(results),
+   405→        "school_name": school_name,
+   406→    }
+   407→
+   408→
+   409→def _docs_headers(token: str) -> Dict[str, str]:
+   410→    return {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+   411→
+   412→
+   413→# ---------------------------------------------------------------------------
+   414→# A4 guardrail + PDF persistence on Google Drive
+   415→# ---------------------------------------------------------------------------
+   416→
+   417→def _a4_style_request() -> Dict[str, Any]:
+   418→    """updateDocumentStyle request that forces A4 + 0.15in margins."""
+   419→    return {
+   420→        "updateDocumentStyle": {
+   421→            "documentStyle": {
+   422→                "pageSize": {
+   423→                    "height": {"magnitude": A4_HEIGHT_PT, "unit": "PT"},
+   424→                    "width": {"magnitude": A4_WIDTH_PT, "unit": "PT"},
+   425→                },
+   426→                "marginTop": {"magnitude": 10.8, "unit": "PT"},
+   427→                "marginBottom": {"magnitude": 10.8, "unit": "PT"},
+   428→                "marginLeft": {"magnitude": 10.8, "unit": "PT"},
+   429→                "marginRight": {"magnitude": 10.8, "unit": "PT"},
+   430→            },
+   431→            "fields": "pageSize,marginTop,marginBottom,marginLeft,marginRight",
+   432→        }
+   433→    }
+   434→
+   435→
+   436→def _is_a4(width: Optional[float], height: Optional[float]) -> bool:
+   437→    return (
+   438→        width is not None and height is not None
+   439→        and abs(width - A4_WIDTH_PT) <= A4_TOL_PT
+   440→        and abs(height - A4_HEIGHT_PT) <= A4_TOL_PT
+   441→    )
+   442→
+   443→
+   444→def _get_doc_page_size(token: str, document_id: str) -> Optional[Tuple[float, float]]:
+   445→    """Read back the live documentStyle.pageSize (authoritative source of truth)."""
+   446→    try:
+   447→        r = httpx.get(
+   448→            DOCS_GET_URL.format(document_id=document_id),
+   449→            headers={"Authorization": f"Bearer {token}"},
+   450→            timeout=30.0,
+   451→        )
+   452→        if r.status_code != 200:
+   453→            return None
+   454→        ps = ((r.json().get("documentStyle") or {}).get("pageSize") or {})
+   455→        w = ((ps.get("width") or {}).get("magnitude"))
+   456→        h = ((ps.get("height") or {}).get("magnitude"))
+   457→        if w is None or h is None:
+   458→            return None
+   459→        return (float(w), float(h))
+   460→    except Exception:
+   461→        return None
+   462→
+   463→
+   464→def _ensure_a4_page_size(token: str, document_id: str) -> Dict[str, Any]:
+   465→    """Verify the Doc is really A4; if the style did not stick, re-apply it and
+   466→    re-read. Returns {a4, width_pt, height_pt, repaired}."""
+   467→    size = _get_doc_page_size(token, document_id)
+   468→    if size and _is_a4(*size):
+   469→        return {"a4": True, "width_pt": size[0], "height_pt": size[1], "repaired": False}
+   470→    # repair pass — apply again and re-verify once
+   471→    try:
+   472→        _batch_update(token, document_id, [_a4_style_request()])
+   473→    except Exception:
+   474→        pass
+   475→    size = _get_doc_page_size(token, document_id)
+   476→    if size and _is_a4(*size):
+   477→        return {"a4": True, "width_pt": size[0], "height_pt": size[1], "repaired": True}
+   478→    return {
+   479→        "a4": False,
+   480→        "width_pt": size[0] if size else None,
+   481→        "height_pt": size[1] if size else None,
+   482→        "repaired": True,
+   483→    }
+   484→
+   485→
+   486→def _pdf_media_box(pdf: bytes) -> Optional[Tuple[float, float]]:
+   487→    """Best-effort MediaBox read from raw PDF bytes. Google Docs exports may
+   488→    pack page objects into compressed streams — None means 'unreadable', not
+   489→    'wrong size' (the Doc-level API check is then the authority)."""
+   490→    m = _MEDIA_BOX_RE.search(pdf or b"")
+   491→    if not m:
+   492→        return None
+   493→    try:
+   494→        x0, y0, w, h = (float(g) for g in m.groups())
+   495→        return (w - x0, h - y0)
+   496→    except (TypeError, ValueError):
+   497→        return None
+   498→
+   499→
+   500→def _export_doc_as_pdf(token: str, document_id: str) -> bytes:
+   501→    """Export the Google Doc as PDF bytes via Drive API. Docs needs a beat to
+   502→    finish processing a freshly written document, so transient 403/404/5xx are
+   503→    retried with a short backoff."""
+   504→    url = DRIVE_EXPORT_URL.format(file_id=document_id)
+   505→    last_err = ""
+   506→    for attempt in range(4):
+   507→        r = httpx.get(url, headers={"Authorization": f"Bearer {token}"}, timeout=120.0)
+   508→        if r.status_code == 200:
+   509→            return r.content
+   510→        last_err = f"{r.status_code}: {r.text[:160]}"
+   511→        if r.status_code in (403, 404, 429, 500, 502, 503) and attempt < 3:
+   512→            time.sleep(1.5 * (attempt + 1))
+   513→            continue
+   514→        break
+   515→    raise GoogleExportError(f"PDF export of the Google Doc failed ({last_err})", status=502)
+   516→
+   517→
+   518→def _upload_pdf_to_drive(token: str, name: str, pdf: bytes) -> Dict[str, Any]:
+   519→    """Multipart upload of the PDF into the user's Drive (drive.file scope —
+   520→    the app only touches files it created). Returns {file_id, url, ...}."""
+   521→    boundary = f"sonardocs_{uuid.uuid4().hex}"
+   522→    meta = "{\"name\": \"%s\", \"mimeType\": \"application/pdf\"}" % name.replace("\\", "\\\\").replace('"', '\\"')
+   523→    body = (
+   524→        f"--{boundary}\r\n"
+   525→        "Content-Type: application/json; charset=UTF-8\r\n\r\n"
+   526→        f"{meta}\r\n"
+   527→        f"--{boundary}\r\n"
+   528→        "Content-Type: application/pdf\r\n\r\n"
+   529→    ).encode("utf-8") + pdf + f"\r\n--{boundary}--\r\n".encode("utf-8")
+   530→    r = httpx.post(
+   531→        DRIVE_UPLOAD_URL,
+   532→        headers={
+   533→            "Authorization": f"Bearer {token}",
+   534→            "Content-Type": f"multipart/related; boundary={boundary}",
+   535→        },
+   536→        content=body,
+   537→        timeout=120.0,
+   538→    )
+   539→    if r.status_code not in (200, 201):
+   540→        raise GoogleExportError(f"Drive upload failed ({r.status_code}): {r.text[:200]}", status=502)
+   541→    j = r.json()
+   542→    file_id = j.get("id") or ""
+   543→    return {
+   544→        "file_id": file_id,
+   545→        "name": j.get("name") or name,
+   546→        "size_bytes": int(j.get("size") or len(pdf)),
+   547→        "url": j.get("webViewLink") or (f"https://drive.google.com/file/d/{file_id}/view" if file_id else ""),
+   548→    }
+   549→
+   550→
+   551→def _create_document(token: str, title: str) -> str:
+   552→    r = httpx.post(DOCS_CREATE_URL, headers=_docs_headers(token), json={"title": title[:200]}, timeout=60.0)
+   553→    if r.status_code != 200:
+   554→        raise GoogleExportError(f"documents.create failed ({r.status_code}): {r.text[:200]}", status=401 if r.status_code == 401 else 502)
+   555→    return r.json()["documentId"]
+   556→
+   557→
+   558→def _batch_update(token: str, document_id: str, requests: List[Dict[str, Any]]) -> None:
+   559→    r = httpx.post(
+   560→        DOCS_BATCH_URL.format(document_id=document_id),
+   561→        headers=_docs_headers(token),
+   562→        json={"requests": requests},
+   563→        timeout=120.0,
+   564→    )
+   565→    if r.status_code != 200:
+   566→        raise GoogleExportError(
+   567→            f"documents.batchUpdate failed ({r.status_code}): {r.text[:200]}",
+   568→            status=401 if r.status_code == 401 else 502,
+   569→        )
+   570→
+   571→
+   572→def export_batch_to_google_doc(token: str, batch: Batch, db: Session) -> Dict[str, Any]:
+   573→    """Create the Google Doc question paper for a batch; return {document_id, url, ...}."""
+   574→    pages = sorted(batch.pages, key=lambda p: (p.sequence_order or 0))
+   575→    results: List[Tuple[Any, Dict[str, Any]]] = []
+   576→    for page in pages:
+   577→        ext = db.query(ExtractionResult).filter(ExtractionResult.page_id == page.id).first()
+   578→        if not ext:
+   579→            continue
+   580→        sd = ext.structured_data if isinstance(ext.structured_data, dict) else {}
+   581→        if not (getattr(ext, "verbatim_transcription", "") or "").strip() and not sd:
+   582→            continue
+   583→        results.append((page, sd))
+   584→    if not results:
+   585→        raise GoogleExportError("This batch has no extracted pages yet — run extraction first", status=400)
+   586→
+   587→    plan = _build_paper_body(batch, results)
+   588→    body = plan["body"]
+   589→    rule_pos = plan["rule_pos"]
+   590→
+   591→    def _u16_range(s: int, e: int) -> Tuple[int, int]:
+   592→        """Docs UTF-16 index for a python char range (+1 doc prefix; +1 shift
+   593→        for content at/after the inserted horizontal rule)."""
+   594→        su = _u16(body[:s]) + 1 + (1 if rule_pos is not None and s >= rule_pos else 0)
+   595→        eu = _u16(body[:e]) + 1 + (1 if rule_pos is not None and e > rule_pos else 0)
+   596→        return su, eu
+   597→
+   598→    requests: List[Dict[str, Any]] = [
+   599→        # A4 paper with 0.15-inch margins on every side (user-mandated format).
+   600→        # documents.create cannot set page geometry — updateDocumentStyle is the
+   601→        # canonical way (verified against the v1 discovery schema: DocumentStyle
+   602→        # carries pageSize + margins, Dimension unit is PT, 1pt = 1/72 inch).
+   603→        # A4 = 210x297mm = 595.276 x 841.89 pt; 0.15in = 10.8pt. Set BEFORE any
+   604→        # content lands so the paper body reflows into the narrow margins.
+   605→        _a4_style_request(),
+   606→        {"insertText": {"location": {"index": 1}, "text": body}},
+   607→    ]
+   608→    if rule_pos is not None and 0 < rule_pos < len(body):
+   609→        requests.append({
+   610→            "insertHorizontalRule": {"location": {"index": _u16(body[:rule_pos]) + 1}}
+   611→        })
+   612→
+   613→    # Direction follows the paper language: Sindhi and Urdu are right-to-left,
+   614→    # English stays at the LTR default (no direction request at all).
+   615→    is_rtl = (getattr(batch, "language", "sindhi") or "sindhi") in ("sindhi", "urdu")
+   616→    if is_rtl:
+   617→        rtl_end = _u16(body) + 1 + (1 if rule_pos is not None else 0)
+   618→        requests.append({
+   619→            "updateParagraphStyle": {
+   620→                "range": {"startIndex": 1, "endIndex": rtl_end},
+   621→                "paragraphStyle": {"direction": "RIGHT_TO_LEFT"},
+   622→                "fields": "direction",
+   623→            }
+   624→        })
+   625→
+   626→    for (s, e, kind) in plan["line_ranges"]:
+   627→        su, eu = _u16_range(s, e)
+   628→        if kind == "center":
+   629→            requests.append({
+   630→                "updateParagraphStyle": {
+   631→                    "range": {"startIndex": su, "endIndex": eu},
+   632→                    "paragraphStyle": {"alignment": "CENTER", "direction": "RIGHT_TO_LEFT"},
+   633→                    "fields": "alignment,direction",
+   634→                }
+   635→            })
+   636→        if kind in ("center", "bold"):
+   637→            requests.append({
+   638→                "updateTextStyle": {
+   639→                    "range": {"startIndex": su, "endIndex": eu},
+   640→                    "textStyle": {"bold": True},
+   641→                    "fields": "bold",
+   642→                }
+   643→            })
+   644→
+   645→    for (s, e, rgb) in plan["uncertainty_ranges"]:
+   646→        su, eu = _u16_range(s, e)
+   647→        requests.append({
+   648→            "updateTextStyle": {
+   649→                "range": {"startIndex": su, "endIndex": eu},
+   650→                "textStyle": {"backgroundColor": {"color": {"rgbColor": rgb}}},
+   651→                "fields": "backgroundColor",
+   652→            }
+   653→        })
+   654→
+   655→    title = _norm_ws(batch.title) or "Question Paper"
+   656→    document_id = _create_document(token, title)
+   657→    _batch_update(token, document_id, requests)
+   658→
+   659→    # A4 guardrail — read the live page size back from the API; if the style
+   660→    # did not stick (locale defaults, partial failures), re-apply and verify.
+   661→    page_size = _ensure_a4_page_size(token, document_id)
+   662→
+   663→    # school-name footer (best effort — never blocks the export)
+   664→    footer_text = plan.get("school_name") or title
+   665→    try:
+   666→        r = httpx.post(
+   667→            DOCS_BATCH_URL.format(document_id=document_id),
+   668→            headers=_docs_headers(token),
+   669→            json={"requests": [{"createFooter": {"type": "DEFAULT"}}]},
+   670→            timeout=60.0,
+   671→        )
+   672→        fid = ((r.json().get("replies") or [{}])[0].get("createFooter") or {}).get("footerId")
+   673→        if fid:
+   674→            httpx.post(
+   675→                DOCS_BATCH_URL.format(document_id=document_id),
+   676→                headers=_docs_headers(token),
+   677→                json={"requests": [{"insertText": {"location": {"index": 1, "segmentId": fid}, "text": footer_text}}]},
+   678→                timeout=60.0,
+   679→            )
+   680→    except Exception:
+   681→        pass
+   682→
+   683→    # PDF copy saved ON the user's Google Drive — the Doc is A4 (verified
+   684→    # above), so its PDF export is A4 too. MediaBox is checked as bonus
+   685→    # evidence; on a Letter reading the A4 style is re-applied once and the
+   686→    # export redone. A failure here never blocks the Doc itself — it is
+   687→    # surfaced as pdf.saved=false so the UI can warn and retry is possible.
+   688→    pdf_payload: Dict[str, Any] = {"saved": False}
+   689→    try:
+   690→        pdf_bytes = _export_doc_as_pdf(token, document_id)
+   691→        box = _pdf_media_box(pdf_bytes)
+   692→        if box and not _is_a4(*box):
+   693→            # hard repair loop: force A4, re-export, re-check
+   694→            _batch_update(token, document_id, [_a4_style_request()])
+   695→            pdf_bytes = _export_doc_as_pdf(token, document_id)
+   696→            box = _pdf_media_box(pdf_bytes)
+   697→        uploaded = _upload_pdf_to_drive(token, f"{title} (A4).pdf", pdf_bytes)
+   698→        pdf_payload = {
+   699→            "saved": True,
+   700→            **uploaded,
+   701→            "page_size": (
+   702→                "A4" if (box is None or _is_a4(*box))
+   703→                else f"{box[0]:.0f}x{box[1]:.0f}pt"
+   704→            ),
+   705→        }
+   706→    except Exception as e:
+   707→        pdf_payload = {"saved": False, "error": str(e)[:300]}
+   708→
+   709→    return {
+   710→        "document_id": document_id,
+   711→        "url": f"https://docs.google.com/document/d/{document_id}/edit",
+   712→        "title": title,
+   713→        "pages": plan["pages_exported"],
+   714→        "uncertainties_highlighted": len(plan["uncertainty_ranges"]),
+   715→        "page_size": {
+   716→            "a4": page_size["a4"],
+   717→            "width_pt": page_size["width_pt"],
+   718→            "height_pt": page_size["height_pt"],
+   719→        },
+   720→        "pdf": pdf_payload,
+   721→    }
+   722→
+   723→
+   724→def upload_batch_pdf_to_drive(token: str, batch: Batch, db: Session) -> Dict[str, Any]:
+   725→    """Regenerate the publication-grade batch PDF (deterministically from the
+   726→    approved extractions — the on-disk artifact may be gone on ephemeral
+   727→    serverless storage) and save it to the user's Google Drive as an A4 PDF.
+   728→
+   729→    A4 is enforced twice: the reportlab generator is built on pagesize=A4, and
+   730→    the resulting bytes' MediaBox is asserted before upload.
+   731→    """
+   732→    # local import avoids a circular import at module load time
+   733→    from app.schemas.extraction import ExamPaperExtraction
+   734→    from app.services.pdf_generator import generate_sindhi_pdf
+   735→
+   736→    pages = sorted(batch.pages, key=lambda p: (p.sequence_order or 0))
+   737→    extractions = []
+   738→    for p in pages:
+   739→        ext = getattr(p, "extraction", None)
+   740→        if ext and ext.structured_data:
+   741→            extractions.append(ExamPaperExtraction.model_validate(ext.structured_data))
+   742→    if not extractions:
+   743→        raise GoogleExportError("This batch has no extracted pages yet — run extraction first", status=400)
+   744→
+   745→    fd, tmp_path = tempfile.mkstemp(prefix=f"sonardocs_{batch.id}_", suffix=".pdf")
+   746→    try:
+   747→        os.close(fd)
+   748→        generate_sindhi_pdf(extractions, tmp_path, institution_title=batch.title)
+   749→        with open(tmp_path, "rb") as f:
+   750→            pdf_bytes = f.read()
+   751→    finally:
+   752→        try:
+   753→            os.remove(tmp_path)
+   754→        except OSError:
+   755→            pass
+   756→
+   757→    box = _pdf_media_box(pdf_bytes)
+   758→    if box and not _is_a4(*box):
+   759→        # generator is pinned to A4 — a non-A4 MediaBox is a build bug; refuse
+   760→        # to save a wrong-size PDF (the user mandate is A4, non-negotiable).
+   761→        raise GoogleExportError(
+   762→            f"generated PDF is not A4 ({box[0]:.1f}x{box[1]:.1f}pt) — refusing to save",
+   763→            status=500,
+   764→        )
+   765→
+   766→    title = _norm_ws(batch.title) or "Question Paper"
+   767→    uploaded = _upload_pdf_to_drive(token, f"{title} (A4).pdf", pdf_bytes)
+   768→    return {
+   769→        "batch_id": batch.id,
+   770→        **uploaded,
+   771→        "page_size": "A4" if (box is None or _is_a4(*box)) else f"{box[0]:.0f}x{box[1]:.0f}pt",
+   772→    }
+   773→
