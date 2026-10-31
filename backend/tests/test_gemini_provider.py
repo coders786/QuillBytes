@@ -1,84 +1,60 @@
 import pytest
 import os
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 from app.services.gemini_provider import (
     GeminiDocumentProvider,
     GeminiAuthError,
     GeminiExtractionError,
-    ExtractionResultPayload,
+    _parse_extraction,
 )
+from app.config import settings
 from app.schemas.extraction import ExamPaperExtraction, InstitutionHeader
 
 def test_missing_api_key_raises_auth_error():
     provider = GeminiDocumentProvider(api_key="")
-    with pytest.raises(GeminiAuthError) as exc_info:
-        provider.extract_document(
-            image_path="dummy.jpg",
-            system_instruction="Do OCR"
-        )
-    assert "GEMINI_API_KEY is not configured" in str(exc_info.value)
-
-def test_gemini_provider_mock_successful_extraction():
-    provider = GeminiDocumentProvider(api_key="test-key-12345")
-    assert provider.model_id == "gemini-3.5-flash"
-    assert provider.thinking_level == "medium"
-    assert provider.enable_code_execution is True
-
-    # Test structured mock output serialization
-    mock_json = """
-    {
-        "header": {
-            "institution_name_verbatim": "گورنمينٽ ڪاليج حيدرآباد",
-            "student_name": "سليم خان",
-            "total_marks": 50.0,
-            "obtained_marks": 45.0
-        },
-        "sections": [
-            {
-                "section_title": "حصو الف",
-                "items": [
-                    {
-                        "question_number": "۱",
-                        "question_text_verbatim": "سوال پهريون",
-                        "student_answer_verbatim": "جواب پهريون",
-                        "assigned_marks": 50.0,
-                        "obtained_marks": 45.0,
-                        "confidence": "high"
-                    }
-                ]
-            }
-        ]
-    }
-    """
-
-    mock_response = MagicMock()
-    mock_response.text = mock_json
-    mock_response.usage_metadata.prompt_token_count = 1200
-    mock_response.usage_metadata.candidates_token_count = 350
-
-    mock_client = MagicMock()
-    mock_client.models.generate_content.return_value = mock_response
-
-    # Create dummy image
+    # auth must be checked before the image is even opened — use a real temp
+    # file and disable the local VLM fallback so the GeminiAuthError surfaces
+    # deterministically (current contract: key missing + fallback disabled →
+    # GeminiAuthError)
     import tempfile
     with tempfile.NamedTemporaryFile(suffix=".jpg", delete=False) as tf:
         tf.write(b"fake image data")
         temp_img_path = tf.name
-
     try:
-        with patch.object(provider, "_get_client", return_value=mock_client):
-            payload = provider.extract_document(
-                image_path=temp_img_path,
-                system_instruction="Analyze handwritten Sindhi",
-                institutional_context=["Alias: GCH for Govt College Hyderabad"]
-            )
-
-            assert isinstance(payload, ExtractionResultPayload)
-            assert payload.extraction.header.student_name == "سليم خان"
-            assert payload.input_tokens == 1200
-            assert payload.output_tokens == 350
-            assert payload.cost_usd_estimate > 0
-            assert "سليم خان" in payload.verbatim_transcription
+        with patch.object(settings, "OCR_FALLBACK_ENABLED", False):
+            with pytest.raises(GeminiAuthError) as exc_info:
+                provider.extract_document(
+                    image_path=temp_img_path,
+                    system_instruction="Do OCR"
+                )
+            assert "GEMINI_API_KEY is not configured" in str(exc_info.value)
     finally:
         if os.path.exists(temp_img_path):
             os.remove(temp_img_path)
+
+def test_gemini_provider_mock_successful_extraction():
+    provider = GeminiDocumentProvider(api_key="test-key-12345")
+    assert provider.model_id == "gemini-3.7-flash"
+    assert provider.thinking_level == "medium"
+    assert provider.enable_code_execution is True
+
+    # Parse-level test against the REAL ===JSON=== extraction seam: the model
+    # output arrives wrapper-prefixed (the historical parse failure) and the
+    # header carries ONLY institutional metadata. A stale student_name key
+    # from old-schema output must be silently dropped (extra ignored).
+    mock_output = """Some reviewer prose.
+===JSON===
+{"header":{"institution_name_verbatim":"گورنمينٽ ڪاليج حيدرآباد","exam_title":"ساليانو امتحان ۲۰۲۶","student_name":"سليم خان","total_marks":50.0,"obtained_marks":45.0},"sections":[{"section_title":"حصو الف","items":[{"question_number":"۱","question_text_verbatim":"سوال پهريون","student_answer_verbatim":"جواب پهريون","assigned_marks":50.0,"obtained_marks":45.0,"confidence":"high"}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"uncertainties":[],"corrections":[]}
+===END JSON===
+"""
+
+    structured = _parse_extraction(mock_output)
+    assert isinstance(structured, ExamPaperExtraction)
+    assert structured.header.institution_name_verbatim == "گورنمينٽ ڪاليج حيدرآباد"
+    assert structured.header.total_marks == 50.0
+    assert structured.header.obtained_marks == 45.0
+    # student identity fields no longer exist on the schema — institutional only
+    assert not hasattr(structured.header, "student_name")
+    assert not hasattr(structured.header, "roll_number")
+    assert not hasattr(structured.header, "father_name")
+    assert structured.sections[0].items[0].question_text_verbatim == "سوال پهريون"

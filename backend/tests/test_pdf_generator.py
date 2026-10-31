@@ -44,8 +44,6 @@ def test_generate_sindhi_pdf_structure_and_pages():
             header=InstitutionHeader(
                 institution_name_verbatim="گورنمينٽ بوائز هاءِ اسڪول نوابشاهه",
                 exam_title="ساليانو امتحاني نتيجو ۲۰۲۶",
-                student_name="محمد علي سومرو",
-                roll_number="۸۸",
                 class_or_grade="ڏهين",
                 subject_name="سنڌي ٻولي",
                 date_or_session="27-10-2026",
@@ -93,8 +91,6 @@ def test_generate_sindhi_pdf_structure_and_pages():
         # Page 2 (Multi-page test)
         page2 = ExamPaperExtraction(
             header=InstitutionHeader(
-                student_name="محمد علي سومرو",
-                roll_number="۸۸",
                 subject_name="سنڌي ٻولي (حصو ٻيون)"
             ),
             sections=[

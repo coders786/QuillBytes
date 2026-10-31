@@ -54,15 +54,19 @@ class ExamTable(BaseModel):
     rows: List[List[TableCell]] = Field(default_factory=list, description="Table rows containing cells")
 
 class InstitutionHeader(BaseModel):
+    """Institutional/paper metadata ONLY — never student identity.
+
+    Student-identity fields (name / father name / roll or seat number) were
+    REMOVED by user mandate: extraction, PDF and exports carry school name,
+    paper name, date and marks only. Old DB rows still carrying those keys
+    parse fine (pydantic ignores extras).
+    """
     institution_name_verbatim: Optional[str] = Field(default=None, description="Institution name as visible on paper")
     institution_name_normalized: Optional[str] = Field(default=None, description="Standardized institution name")
     exam_title: Optional[str] = Field(default=None, description="e.g. ساليانو امتحان ۲۰۲۶ یا مڊ ٽرم")
     class_or_grade: Optional[str] = Field(default=None, description="e.g. نائين، ڏهين، ڪلاس 5")
     subject_name: Optional[str] = Field(default=None, description="Subject e.g. سنڌي لازمي، رياضي، سائنس")
     date_or_session: Optional[str] = Field(default=None, description="Date or session e.g. 27-10-2026")
-    roll_number: Optional[str] = Field(default=None, description="Student roll number or seat number")
-    student_name: Optional[str] = Field(default=None, description="Student name verbatim in Sindhi")
-    father_name: Optional[str] = Field(default=None, description="Father's name verbatim in Sindhi")
     total_marks: Optional[float] = Field(default=None, description="Total paper marks")
     obtained_marks: Optional[float] = Field(default=None, description="Total marks obtained")
 

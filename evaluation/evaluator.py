@@ -54,7 +54,7 @@ class EvaluationHarness:
         gt_header = ground_truth.get("header", {})
         pred_header = prediction.get("header", {})
 
-        fields_to_check = ["student_name", "roll_number", "subject_name", "total_marks", "obtained_marks"]
+        fields_to_check = ["institution_name_verbatim", "exam_title", "subject_name", "date_or_session", "total_marks", "obtained_marks"]
         matches = 0
         total_fields = 0
 

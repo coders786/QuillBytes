@@ -76,8 +76,9 @@ def test_complete_batch_api_lifecycle():
         verbatim_transcription="امتحاني ڪاپي سنڌي",
         structured_data={
             "header": {
-                "student_name": "احمد علي",
-                "roll_number": "۱۰۱",
+                "institution_name_verbatim": "گورنمينٽ بوائز هاءِ اسڪول",
+                "exam_title": "ساليانو امتحان ۲۰۲۶",
+                "subject_name": "سنڌي لازمي",
                 "total_marks": 50.0,
                 "obtained_marks": 40.0
             },
@@ -106,16 +107,16 @@ def test_complete_batch_api_lifecycle():
     # 5. Fetch extraction review data
     get_ext_res = client.get(f"/api/batches/{batch_id}/pages/{p2_id}/extraction", headers=headers)
     assert get_ext_res.status_code == 200
-    assert get_ext_res.json()["structured_data"]["header"]["student_name"] == "احمد علي"
+    assert get_ext_res.json()["structured_data"]["header"]["exam_title"] == "ساليانو امتحان ۲۰۲۶"
 
     # 6. Apply human correction with promotion to institutional memory
     correction_payload = {
-        "field_path": "header.student_name",
-        "original_value": "احمد علي",
-        "corrected_value": "محمد احمد علي سومرو",
+        "field_path": "header.subject_name",
+        "original_value": "سنڌي لازمي",
+        "corrected_value": "سنڌي لازمي (پهريون ڪاغذ)",
         "promoted_to_memory": True,
         "memory_category": "spelling_preference",
-        "memory_title": "Full Name Canonical Preference"
+        "memory_title": "Subject Canonical Preference"
     }
     patch_res = client.patch(
         f"/api/batches/{batch_id}/pages/{p2_id}/fields",
@@ -123,7 +124,7 @@ def test_complete_batch_api_lifecycle():
         headers=headers
     )
     assert patch_res.status_code == 200
-    assert patch_res.json()["structured_data"]["header"]["student_name"] == "محمد احمد علي سومرو"
+    assert patch_res.json()["structured_data"]["header"]["subject_name"] == "سنڌي لازمي (پهريون ڪاغذ)"
     assert patch_res.json()["promoted_memory_id"] is not None
 
     # Verify promoted memory is searchable
@@ -149,8 +150,10 @@ def test_complete_batch_api_lifecycle():
 
     dl_json = client.get(f"/api/batches/{batch_id}/download/json", headers=headers)
     assert dl_json.status_code == 200
-    assert "محمد احمد علي سومرو" in dl_json.text
+    assert "سنڌي لازمي (پهريون ڪاغذ)" in dl_json.text
+    assert "student_name" not in dl_json.text and "roll_number" not in dl_json.text
 
     dl_csv = client.get(f"/api/batches/{batch_id}/download/csv", headers=headers)
     assert dl_csv.status_code == 200
-    assert "Roll Number,Student Name" in dl_csv.text
+    assert "School,Paper / Exam" in dl_csv.text
+    assert "Roll Number" not in dl_csv.text and "Student Name" not in dl_csv.text

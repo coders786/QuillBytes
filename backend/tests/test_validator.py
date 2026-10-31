@@ -11,8 +11,7 @@ from app.services.validator import validate_exam_paper
 def test_validator_detects_total_math_mismatch():
     extraction = ExamPaperExtraction(
         header=InstitutionHeader(
-            student_name="سجاد احمد",
-            roll_number="۲۳",
+            institution_name_verbatim="گورنمينٽ بوائز هاءِ اسڪول",
             total_marks=50.0,
             obtained_marks=45.0  # Claims 45
         ),
@@ -34,7 +33,7 @@ def test_validator_detects_total_math_mismatch():
 
 def test_validator_detects_exceeded_marks_and_negative():
     extraction = ExamPaperExtraction(
-        header=InstitutionHeader(student_name="علي رضا"),
+        header=InstitutionHeader(institution_name_verbatim="علي رضا سيڪنڊري اسڪول"),
         sections=[
             ExamSection(
                 section_title="حصو پهريون",
@@ -53,7 +52,7 @@ def test_validator_detects_exceeded_marks_and_negative():
 
 def test_validator_surfaces_low_confidence_and_review_flags():
     extraction = ExamPaperExtraction(
-        header=InstitutionHeader(student_name="بشير احمد"),
+        header=InstitutionHeader(institution_name_verbatim="بشير احمد اڪيڊمي"),
         sections=[
             ExamSection(
                 section_title="حصو پهريون",
@@ -82,8 +81,8 @@ def test_validator_surfaces_low_confidence_and_review_flags():
 def test_validator_clean_exam_paper():
     extraction = ExamPaperExtraction(
         header=InstitutionHeader(
-            student_name="زينب نور",
-            roll_number="۱۰۱",
+            institution_name_verbatim="زينب نور گرلز اسڪول",
+            exam_title="ساليانو امتحان ۲۰۲۶",
             date_or_session="2026-10-27",
             total_marks=20.0,
             obtained_marks=18.0

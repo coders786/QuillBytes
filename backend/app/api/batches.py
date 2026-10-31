@@ -692,15 +692,19 @@ def download_batch_csv(
     pages = sorted(batch.pages, key=lambda x: x.sequence_order)
     output = io.StringIO()
     writer = csv.writer(output)
-    writer.writerow(["Page", "Roll Number", "Student Name", "Subject", "Total Marks", "Obtained Marks", "Question", "Answer", "Marks"])
+    # Institutional metadata only — student name / roll number are NOT exported
+    # (user mandate: school name, paper name, date and marks).
+    writer.writerow(["Page", "School", "Paper / Exam", "Class", "Subject", "Date", "Total Marks", "Obtained Marks", "Question", "Answer", "Marks"])
 
     for p in pages:
         if p.extraction and p.extraction.structured_data:
             s_data = p.extraction.structured_data
             hdr = s_data.get("header", {})
-            roll = hdr.get("roll_number", "")
-            student = hdr.get("student_name", "")
+            school = hdr.get("institution_name_normalized") or hdr.get("institution_name_verbatim", "")
+            paper = hdr.get("exam_title", "")
+            klass = hdr.get("class_or_grade", "")
             subj = hdr.get("subject_name", "")
+            date = hdr.get("date_or_session", "")
             tot = hdr.get("total_marks", "")
             obt = hdr.get("obtained_marks", "")
 
@@ -710,7 +714,7 @@ def download_batch_csv(
                     q = item.get("question_text_verbatim", "")
                     a = item.get("student_answer_verbatim", "")
                     m = item.get("obtained_marks", "")
-                    writer.writerow([p.sequence_order, roll, student, subj, tot, obt, q, a, m])
+                    writer.writerow([p.sequence_order, school, paper, klass, subj, date, tot, obt, q, a, m])
 
     output.seek(0)
     return Response(

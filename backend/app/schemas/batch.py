@@ -55,7 +55,7 @@ class BatchResponse(BaseModel):
     pages: List[DocumentPageResponse] = []
 
 class FieldCorrectionRequest(BaseModel):
-    field_path: str = Field(..., description="Path to edited field e.g. header.student_name or sections.0.items.1.obtained_marks")
+    field_path: str = Field(..., description="Path to edited field e.g. header.subject_name or sections.0.items.1.obtained_marks")
     original_value: Optional[str] = None
     corrected_value: str
     promoted_to_memory: bool = False

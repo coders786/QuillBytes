@@ -137,8 +137,9 @@ _ORTHOGUARDS = {"sindhi": _SINDHI_OCR_GUARD, "urdu": _URDU_OCR_GUARD, "english":
 # schema travels in the prompt instead — for BOTH runtimes.
 _JSON_SCHEMA_DESCRIPTION = """
 OUTPUT JSON SCHEMA — the ===JSON=== block MUST be a single-line minified JSON object validating EXACTLY against this shape (all keys present, null where unknown, no markdown fences):
-{"header":{"institution_name_verbatim":null,"institution_name_normalized":null,"exam_title":null,"class_or_grade":null,"subject_name":null,"date_or_session":null,"roll_number":null,"student_name":null,"father_name":null,"total_marks":null,"obtained_marks":null},"sections":[{"section_title":"...","section_instructions":null,"items":[{"item_type":"question_answer","question_number":null,"question_text_verbatim":null,"student_answer_verbatim":null,"student_answer_normalized":null,"assigned_marks":null,"obtained_marks":null,"confidence":"high","evidence_note":null,"alternative_readings":[],"review_flag":false,"flag_reason":null}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"uncertainties":[],"corrections":[]}
-Types: header fields = string or null (total_marks/obtained_marks = number or null); confidence = "high"|"medium"|"low"; item_type = "question_answer"|"single_line"|"note"; tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}. "uncertainties" = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] normalized 0-1000 or null, "confidence":number 0.0-1.0 or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — list EVERY word/line you were not fully sure about; [] only when the whole page is certain. Fill corrections: [] (the app parses ===AUDIT=== separately)."""
+{"header":{"institution_name_verbatim":null,"institution_name_normalized":null,"exam_title":null,"class_or_grade":null,"subject_name":null,"date_or_session":null,"total_marks":null,"obtained_marks":null},"sections":[{"section_title":"...","section_instructions":null,"items":[{"item_type":"question_answer","question_number":null,"question_text_verbatim":null,"student_answer_verbatim":null,"student_answer_normalized":null,"assigned_marks":null,"obtained_marks":null,"confidence":"high","evidence_note":null,"alternative_readings":[],"review_flag":false,"flag_reason":null}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"uncertainties":[],"corrections":[]}
+Types: header fields = string or null (total_marks/obtained_marks = number or null); confidence = "high"|"medium"|"low"; item_type = "question_answer"|"single_line"|"note"; tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}. "uncertainties" = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] normalized 0-1000 or null, "confidence":number 0.0-1.0 or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — list EVERY word/line you were not fully sure about; [] only when the whole page is certain. Fill corrections: [] (the app parses ===AUDIT=== separately).
+HEADER CONTENT RULE: the header carries institutional/paper metadata ONLY — school/institution name, exam/paper title, class/grade, subject, date/session, marks. NEVER student name, father name, or roll/seat number — those fields do not exist in the schema; ignore any student-identity block printed or filled on the page entirely (do not transcribe it into any field)."""
 
 _MASTER_SECTION_DROP = re.compile(r"^#.*?(MASTER PROMPT|RUNTIME ADDENDUM).*?$", re.IGNORECASE | re.MULTILINE)
 
@@ -544,8 +545,6 @@ def _verbatim_from_sections(structured: ExamPaperExtraction) -> str:
     lines: List[str] = []
     if structured.header.institution_name_verbatim:
         lines.append(f"ادارو: {structured.header.institution_name_verbatim}")
-    if structured.header.student_name:
-        lines.append(f"شاگرد: {structured.header.student_name}")
     for sec in structured.sections:
         lines.append(f"[{sec.section_title}]")
         for item in sec.items:
@@ -570,8 +569,6 @@ def _uncertainty_corpus(structured: ExamPaperExtraction) -> str:
     """Every verbatim field the doc view can render — quotes must exist here."""
     parts: List[Any] = [
         structured.header.institution_name_verbatim,
-        structured.header.student_name,
-        structured.header.father_name,
         structured.examiner_remarks,
         structured.page_level_notes,
     ]
@@ -754,19 +751,20 @@ class GeminiDocumentProvider:
                 + "\n".join(f"- {ctx}" for ctx in institutional_context)
             )
 
-        # TASK-PROMPT DIRECTIVE (user-mandated): hard speed + tool restraint.
-        # Lives in the per-request task prompt on purpose — NOT the system
-        # prompt — so it sits right next to the image on every call.
+        # TASK-PROMPT DIRECTIVE (user-mandated): prefer tool calls, but never
+        # excessive. Lives in the per-request task prompt on purpose — NOT the
+        # system prompt — so it sits right next to the image on every call.
         speed_directive = (
-            "EXECUTION DIRECTIVE — SPEED AND TOOL RESTRAINT (NON-NEGOTIABLE): "
-            "Finish this page in ONE decisive pass. Your code-execution tool is effectively off-limits: "
-            "do NOT write or run any python unless a specific region is genuinely illegible AND one "
-            "targeted crop would materially change your transcription — and even then exactly ONE "
-            "call with a single compact batch of crops, no second round. Zero exploratory scripts, "
-            "zero re-checks, zero verification passes, zero 'let me look again' loops. Read the "
-            "full-resolution image carefully ONCE, commit to your best reading immediately, and "
-            "deliver the complete answer right away. Every extra tool round is wasted time and "
-            "counts as a failure to follow this directive."
+            "EXECUTION DIRECTIVE — TOOLS PREFERRED, NEVER EXCESSIVE (NON-NEGOTIABLE): "
+            "Whenever any word, digit, dot pattern or header line is not clearly legible at full "
+            "resolution, USE your code-execution tool: write ONE batched script that produces ALL "
+            "needed crops in a single execution round, view them, and answer with evidence — a blind "
+            "fluent guess is NOT acceptable when a crop would settle the reading. BUT never excessive: "
+            "do not crop what is already legible, never re-crop a region you have already seen, no "
+            "exploratory scripts, no verification passes after transcription, no 'let me look again' "
+            "loops, and never exceed 2 code rounds / 6 crops total (master prompt Stage H budget). "
+            "One well-planned batched round is the expected shape of a tool-assisted page; deliver "
+            "the complete answer immediately after viewing your crops."
         )
 
         task_prompt = (
@@ -779,7 +777,7 @@ class GeminiDocumentProvider:
             + f"{memory_section}"
             + _JSON_SCHEMA_DESCRIPTION
         )
-        self._emit(job_id, "status", stage="prompt", message=f"Master prompt loaded ({len(system_instruction)} chars) + task instructions (speed/tool-restraint directive: ON)")
+        self._emit(job_id, "status", stage="prompt", message=f"Master prompt loaded ({len(system_instruction)} chars) + task instructions (prefer-tools-never-excessive directive: ON)")
 
         gemini_error: Optional[Exception] = None
         if self.api_key:

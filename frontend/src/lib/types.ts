@@ -45,9 +45,8 @@ export interface InstitutionHeader {
   class_or_grade?: string;
   subject_name?: string;
   date_or_session?: string;
-  roll_number?: string;
-  student_name?: string;
-  father_name?: string;
+  // Student identity (name / roll number / father name) is deliberately NOT
+  // part of the extraction schema — institutional metadata only.
   total_marks?: number;
   obtained_marks?: number;
 }

@@ -6,7 +6,7 @@ Transcribe what the pen wrote — never what the word should be. Spelling, capit
 ## 3. Script protocol
 Word boundaries come from spacing and pen lifts, not letter aesthetics — never split a cursive word at a join. Apply the ENGLISH SITUATION ARTICLE protocol for confusable shapes (rn/m, l/1/I, O/0, S/5), apostrophe discipline, hyphenated line breaks, and case fidelity.
 ## 4. Page protocol
-Inventory the page before reading: header block (institution, exam title, class, subject, date, roll/name fields), section instructions ("Answer any five"), question numbering with sub-parts (a), ii)), student answers, marks in brackets, marks tables, examiner ticks and margin comments. Marks data goes to the tables/marks fields; ticks, crosses and comments to examiner_remarks — never into answer text.
+Inventory the page before reading: header block (school/institution, paper/exam title, class, subject, date, marks envelope — student-identity fields (name / father name / roll or seat number) are OUT OF SCOPE: never transcribe them into any field, skip them entirely), section instructions ("Answer any five"), question numbering with sub-parts (a), ii)), student answers, marks in brackets, marks tables, examiner ticks and margin comments. Marks data goes to the tables/marks fields; ticks, crosses and comments to examiner_remarks — never into answer text.
 ## 5. Uncertainty protocol
 Track every word, number or name you are not fully sure about. Uncertain items go to the uncertainties array with quote, bbox, confidence, reason and alternatives exactly as the schema demands. Guessed = flagged. Always.
 ## 6. Output contract

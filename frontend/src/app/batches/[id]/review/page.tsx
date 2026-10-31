@@ -851,30 +851,30 @@ export default function BatchReviewPage() {
                     </span>
                     <div className="grid grid-cols-2 gap-3 text-xs">
                       <div>
-                        <span className="text-slate-500 block mb-1">Student Name:</span>
-                        <div
-                          onClick={() => {
-                            setEditingPath("header.student_name");
-                            setOriginalValue(structuredData.header.student_name || "");
-                            setEditValue(structuredData.header.student_name || "");
-                          }}
-                          className="p-2 bg-white rounded border border-slate-200 hover:border-emerald-500 cursor-pointer sindhi-text text-sm font-semibold"
-                        >
-                          {structuredData.header.student_name || "--- (Click to edit)"}
+                        <span className="text-slate-500 block mb-1">School / Institution:</span>
+                        <div dir="rtl" className="p-2 bg-white rounded border border-slate-200 sindhi-text text-sm font-semibold truncate">
+                          {structuredData.header.institution_name_normalized || structuredData.header.institution_name_verbatim || "---"}
                         </div>
                       </div>
 
                       <div>
-                        <span className="text-slate-500 block mb-1">Set / Roll No:</span>
-                        <div
-                          onClick={() => {
-                            setEditingPath("header.roll_number");
-                            setOriginalValue(structuredData.header.roll_number || "");
-                            setEditValue(structuredData.header.roll_number || "");
-                          }}
-                          className="p-2 bg-white rounded border border-slate-200 hover:border-emerald-500 cursor-pointer sindhi-text text-sm font-semibold"
-                        >
-                          {structuredData.header.roll_number || "---"}
+                        <span className="text-slate-500 block mb-1">Paper / Exam:</span>
+                        <div dir="rtl" className="p-2 bg-white rounded border border-slate-200 sindhi-text text-sm font-semibold truncate">
+                          {structuredData.header.exam_title || "---"}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="text-slate-500 block mb-1">Class / Subject:</span>
+                        <div dir="rtl" className="p-2 bg-white rounded border border-slate-200 sindhi-text text-sm truncate">
+                          {[structuredData.header.subject_name, structuredData.header.class_or_grade].filter(Boolean).join(" — ") || "---"}
+                        </div>
+                      </div>
+
+                      <div>
+                        <span className="text-slate-500 block mb-1">Date / Session:</span>
+                        <div dir="rtl" className="p-2 bg-white rounded border border-slate-200 sindhi-text text-sm truncate">
+                          {structuredData.header.date_or_session || "---"}
                         </div>
                       </div>
 

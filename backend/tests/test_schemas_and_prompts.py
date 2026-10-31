@@ -29,9 +29,6 @@ def test_natural_exam_paper_schema_serialization():
         exam_title="ساليانو امتحان ۲۰۲۶",
         class_or_grade="نائين",
         subject_name="سنڌي لازمي",
-        roll_number="۱۰۴۵",
-        student_name="احمد علي",
-        father_name="غلام رسول",
         total_marks=100.0,
         obtained_marks=88.5,
     )
@@ -59,7 +56,8 @@ def test_natural_exam_paper_schema_serialization():
     )
     extraction = ExamPaperExtraction(header=header, sections=[section1])
     data = extraction.model_dump()
-    assert data["header"]["student_name"] == "احمد علي"
+    assert data["header"]["exam_title"] == "ساليانو امتحان ۲۰۲۶"
+    assert "student_name" not in data["header"] and "roll_number" not in data["header"]
     assert len(data["sections"][0]["items"]) == 2
     assert data["sections"][0]["items"][0]["assigned_marks"] == 10.0
 

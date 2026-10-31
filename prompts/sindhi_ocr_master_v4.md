@@ -87,19 +87,19 @@ Grade per word or short span: high (shapes and context agree), medium (likely bu
 
 Before any zoom or crop, build a PAPER MODEL from what is already visible:
 
-- Header block: institution/board name, exam title, class/grade, subject, date or session, roll-number box, marks envelope.
+- Header block: institution/board name, exam/paper title, class/grade, subject, date or session, marks envelope. Student-identity blocks (name / father name / roll or seat number) are OUT OF SCOPE: never transcribe them into any field — skip them entirely, whatever is printed or filled there.
 - Numbering conventions: سوال numbers, (الف)/(ب)/(ج) sub-parts, جواب markers, section titles, marks margins.
 - Vocabulary domain → probable subject; difficulty → probable class level; repeated proper nouns and terminology across the page.
 
-Use this model to predict likely readings for ambiguous strokes — board names, subject terms, numbering — and to resolve them WITHOUT any tool call. Calibrate early: the roll-number box and printed marks digits reveal how this writer forms numerals; the header's printed Naskh reveals which shapes on the page are print rather than hand. A context-consistent reading supported by the strokes is preferred over a crop-and-verify cycle. Escalate to code execution only when the strokes genuinely contradict the paper model or remain unreadable at full-page resolution.
+Use this model to predict likely readings for ambiguous strokes — board names, subject terms, numbering — and to resolve them WITHOUT any tool call. Calibrate early: the printed header digits and marks digits reveal how this writer forms numerals; the header's printed Naskh reveals which shapes on the page are print rather than hand. A context-consistent reading supported by the strokes is preferred over a crop-and-verify cycle. Escalate to code execution only when the strokes genuinely contradict the paper model or remain unreadable at full-page resolution.
 
-### Stage H — Tool Budget (hard limits)
+### Stage H — Tool Budget (prefer tools, never excessive)
 
-Code execution is available but must be RARE:
+Code execution is available and PREFERRED whenever anything is genuinely uncertain — but it must stay bounded:
 
-- The image arrives at HIGH media resolution — fine tiles preserve small dots and strokes, so most pages are fully legible without cropping. ZERO code calls is the default.
-- If zooming or cropping is genuinely required: write ONE batched script that produces ALL needed crops in a single execution round, then view them together.
-- MAXIMUM 2 code-execution rounds and 6 crops per page. Never crop to verify something the paper model already resolves (Stage G); never re-crop a region you have already seen.
+- The image arrives at HIGH media resolution — fine tiles preserve small dots and strokes. Fully-legible pages need no tool at all.
+- TOOLS OVER GUESSING: the moment any word, digit or header line is not clearly legible, USE the tool — write ONE batched script that produces ALL needed crops in a single execution round, then view them together. Never answer a doubtful region from fluency alone.
+- NEVER EXCESSIVE: MAXIMUM 2 code-execution rounds and 6 crops per page. Never crop what is already legible; never crop to verify something the paper model already resolves (Stage G); never re-crop a region you have already seen; never run a verification-only round after transcription.
 
 ## 8. Situational Playbook — Sindhi Exam-Paper Realities
 
@@ -179,4 +179,4 @@ After each page: note recurring errors, update the writer profile, add confirmed
 
 ## 13. Execution Instructions
 
-Default to the zero-tool pass: build the paper model (Stage G), read at full resolution, and transcribe. Write code only within the Stage H budget — one batched crop script when the page truly needs it, two rounds at most. State image limitations explicitly rather than working around them silently. The goal is not plausible Sindhi text; it is the writer's actual text, recovered with maximum defensible accuracy.
+Build the paper model (Stage G), read at full resolution, and USE one batched crop round whenever any region is uncertain — tools are preferred over guessing, but never excessive: one batched script when the page truly needs it, two rounds at most, nothing beyond the Stage H budget. State image limitations explicitly rather than working around them silently. The goal is not plausible Sindhi text; it is the writer's actual text, recovered with maximum defensible accuracy.

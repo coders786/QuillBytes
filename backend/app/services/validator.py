@@ -15,20 +15,27 @@ def validate_exam_paper(extraction: ExamPaperExtraction) -> List[ValidationIssue
     Executes deterministic domain rules on the extracted exam paper:
     1. Arithmetic reconciliation: Sum of item obtained marks vs header total obtained marks.
     2. Marks bounds: obtained_marks <= assigned_marks and >= 0.
-    3. Essential fields completeness: student name or roll number.
+    3. Essential institutional fields completeness: institution name or paper title.
+       (Student identity — name/roll — is deliberately NOT part of the schema or checks.)
     4. Date format verification.
     5. Ambiguity & low-confidence flags.
     """
     issues: List[ValidationIssue] = []
 
-    # 1. Essential header fields check
-    if not extraction.header.student_name and not extraction.header.roll_number:
+    # 1. Essential institutional header fields check (student identity is
+    #    intentionally excluded — user mandate: school name, paper name, date
+    #    and marks only)
+    if not (
+        extraction.header.institution_name_verbatim
+        or extraction.header.institution_name_normalized
+        or extraction.header.exam_title
+    ):
         issues.append(ValidationIssue(
             field_path="header",
             severity="warning",
-            message="Both student name and roll number are missing from header",
+            message="No institution name or paper/exam title was extracted from the header",
             observed_value=None,
-            expected_rule="At least student name or roll number must be present"
+            expected_rule="At least institution name or exam/paper title must be present",
         ))
 
     # 2. Total marks math reconciliation

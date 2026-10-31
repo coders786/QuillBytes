@@ -16,8 +16,6 @@ def run_benchmarks():
     ground_truth = {
         "header": {
             "institution_name_verbatim": "گورنمينٽ بوائز هاءِ اسڪول نوابشاهه",
-            "student_name": "محمد علي سومرو",
-            "roll_number": "۱۰۴",
             "subject_name": "سنڌي لازمي",
             "total_marks": "100.0",
             "obtained_marks": "85.0"
@@ -43,8 +41,6 @@ def run_benchmarks():
     baseline_prediction = {
         "header": {
             "institution_name_verbatim": "گورنمينٽ بوائز ھاءِ اسڪول نوابشاھ",
-            "student_name": "محمد علي سومرو",
-            "roll_number": "۱۰۴",
             "subject_name": "سنڌي لازمي",
             "total_marks": "100.0",
             "obtained_marks": "85.0"
@@ -71,8 +67,6 @@ def run_benchmarks():
     memory_assisted_prediction = {
         "header": {
             "institution_name_verbatim": "گورنمينٽ بوائز هاءِ اسڪول نوابشاهه",
-            "student_name": "محمد علي سومرو",
-            "roll_number": "۱۰۴",
             "subject_name": "سنڌي لازمي",
             "total_marks": "100.0",
             "obtained_marks": "85.0"

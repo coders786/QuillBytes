@@ -185,17 +185,16 @@ def generate_sindhi_pdf(
         story.append(Paragraph(exam_name, subtitle_style))
         story.append(Spacer(1, 10))
 
-        # 2. Metadata Grid (Student Name, Roll Number, Subject, Marks)
-        student_val = shape_sindhi_text(f"شاگرد جو نالو: {hdr.student_name or '---'}")
-        roll_val = shape_sindhi_text(f"سيٽ / رول نمبر: {hdr.roll_number or '---'}")
+        # 2. Metadata Grid (institutional metadata only — school name and paper
+        #    title are in the document header above; student name / roll number
+        #    are deliberately NOT rendered, per user mandate)
         subject_val = shape_sindhi_text(f"مضمون / ڪلاس: {hdr.subject_name or '---'} ({hdr.class_or_grade or '---'})")
         date_val = shape_sindhi_text(f"تاريخ: {hdr.date_or_session or '---'}")
-        
+
         tot_val = shape_sindhi_text(f"ڪل مارڪون: {hdr.total_marks if hdr.total_marks is not None else '---'}")
         obt_val = shape_sindhi_text(f"حاصل ڪيل مارڪون: {hdr.obtained_marks if hdr.obtained_marks is not None else '---'}")
 
         meta_data = [
-            [Paragraph(roll_val, meta_style), Paragraph(student_val, meta_style)],
             [Paragraph(date_val, meta_style), Paragraph(subject_val, meta_style)],
             [Paragraph(obt_val, meta_style), Paragraph(tot_val, meta_style)],
         ]
