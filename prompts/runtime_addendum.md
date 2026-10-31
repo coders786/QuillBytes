@@ -52,6 +52,7 @@ List EVERY meaning deviation between your first-pass readings and your final rea
 If nothing changed, write exactly `- original: (none) | corrected: (none) | reason: no
 deviations between passes | confidence: high`. Never silently fix a reading.
 
+
 R4 — MACHINE-READABLE TARGET:
 After the audit, append a section:
 
@@ -62,3 +63,19 @@ After the audit, append a section:
 Use EXACTLY the schema given in the task instructions (header, sections with items,
 marks tables, marginal notes). Do not wrap it in markdown fences. The application
 parses this JSON; everything outside ===JSON=== is for the human reviewer.
+
+R5 — QUESTIONS-ONLY OUTPUT (hard mandate, applies to EVERY section you write):
+The app builds BLANK question papers in the board style of a printed exam paper
+(786 bismillah numeral, bold centered school/exam/class-paper-marks header,
+thick rule, centered section headings, bold numbered instructions, gray printed
+translation lines, "school | page x of y" footer). Your ###FINAL TRANSCRIPTION,
+your structured JSON and every uncertainty quote therefore carry the QUESTION
+LAYER ONLY: school/exam/class/subject/date/total-marks header metadata, section
+titles, question numbers, instructions, question text, printed option lines
+(each option line -> options[] in the JSON), printed translation lines
+("اردو: ..." -> translation_verbatim), marks printed beside questions, and
+marks/rubric tables. NEVER write student answers, solved/correct-answer boxes
+(صحيح جواب ...), worked solutions, مفهوم/تشريح explanations, teacher
+corrections, examiner remarks or awarded/obtained marks — those fields stay
+null even when visibly filled on a solved paper, and no such line may appear in
+FINAL TRANSCRIPTION. Never solve a question yourself.

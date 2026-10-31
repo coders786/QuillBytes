@@ -625,7 +625,11 @@ def generate_batch_pdf(
 
     pdf_filename = f"sonardocs_{batch.id}.pdf"
     pdf_out = os.path.join(settings.GENERATED_PDF_DIR, pdf_filename)
-    generate_sindhi_pdf(extractions, pdf_out, institution_title=batch.title)
+    generate_sindhi_pdf(
+        extractions, pdf_out,
+        institution_title=batch.title,
+        language=(batch.language or "sindhi"),
+    )
 
     batch.pdf_path = pdf_out
     batch.status = "pdf_generated"
@@ -692,9 +696,10 @@ def download_batch_csv(
     pages = sorted(batch.pages, key=lambda x: x.sequence_order)
     output = io.StringIO()
     writer = csv.writer(output)
-    # Institutional metadata only — student name / roll number are NOT exported
-    # (user mandate: school name, paper name, date and marks).
-    writer.writerow(["Page", "School", "Paper / Exam", "Class", "Subject", "Date", "Total Marks", "Obtained Marks", "Question", "Answer", "Marks"])
+    # QUESTION-LAYER export only — school name, paper name, date and marks
+    # (user mandate). Answers / awarded marks / student identity are never
+    # exported; options and printed translation lines are question content.
+    writer.writerow(["Page", "School", "Paper / Exam", "Class", "Subject", "Date", "Total Marks", "Question", "Options", "Translation", "Marks"])
 
     for p in pages:
         if p.extraction and p.extraction.structured_data:
@@ -706,15 +711,15 @@ def download_batch_csv(
             subj = hdr.get("subject_name", "")
             date = hdr.get("date_or_session", "")
             tot = hdr.get("total_marks", "")
-            obt = hdr.get("obtained_marks", "")
 
             sections = s_data.get("sections", [])
             for sec in sections:
                 for item in sec.get("items", []):
                     q = item.get("question_text_verbatim", "")
-                    a = item.get("student_answer_verbatim", "")
-                    m = item.get("obtained_marks", "")
-                    writer.writerow([p.sequence_order, school, paper, klass, subj, date, tot, obt, q, a, m])
+                    opts = " | ".join(str(o) for o in (item.get("options") or []) if o)
+                    tr = item.get("translation_verbatim", "") or ""
+                    m = item.get("assigned_marks", "")
+                    writer.writerow([p.sequence_order, school, paper, klass, subj, date, tot, q, opts, tr, m])
 
     output.seek(0)
     return Response(

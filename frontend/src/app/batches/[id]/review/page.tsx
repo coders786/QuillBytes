@@ -885,12 +885,14 @@ export default function BatchReviewPage() {
                         </div>
                       </div>
 
-                      <div>
-                        <span className="text-slate-500 block mb-1">Obtained Marks:</span>
-                        <div className="p-2 bg-white rounded border border-slate-200 font-mono font-bold text-emerald-700">
-                          {structuredData.header.obtained_marks ?? "---"}
+                      {structuredData.header.obtained_marks != null && (
+                        <div>
+                          <span className="text-slate-500 block mb-1">Obtained Marks (solved source — never exported):</span>
+                          <div className="p-2 bg-white rounded border border-slate-200 font-mono font-bold text-emerald-700">
+                            {structuredData.header.obtained_marks}
+                          </div>
                         </div>
-                      </div>
+                      )}
                     </div>
                   </div>
                 )}
@@ -928,33 +930,60 @@ export default function BatchReviewPage() {
                                 />
                               </span>
                               <span className="px-2 py-0.5 rounded bg-slate-100 font-mono text-[11px]">
-                                {item.obtained_marks ?? 0} / {item.assigned_marks ?? 0} Marks
+                                {item.assigned_marks ?? "—"} Marks
                               </span>
                             </div>
 
-                            {/* Student's answer */}
-                            <div className="space-y-1">
-                              <span className="text-[11px] text-slate-500 block">Verified Answer:</span>
-                              <div
-                                onClick={() => {
-                                  setEditingPath(fieldPath);
-                                  setOriginalValue(item.student_answer_verbatim || "");
-                                  setEditValue(item.student_answer_verbatim || "");
-                                }}
-                                className="p-2.5 bg-slate-50 hover:bg-white rounded border border-slate-200 hover:border-emerald-500 cursor-pointer sindhi-text text-sm text-slate-900"
-                              >
-                                {item.student_answer_verbatim ? (
+                            {/* Printed option lines (question layer — exported to the paper) */}
+                            {item.options && item.options.length > 0 && (
+                              <div className="space-y-0.5 pr-3 border-r-2 border-slate-100">
+                                {item.options.map((opt, oi) => (
+                                  <div key={oi} dir="rtl" className="sindhi-text text-sm text-slate-700">
+                                    <UncertainText
+                                      text={opt}
+                                      uncertainties={uncertainties}
+                                      activeId={activeUid}
+                                      onSelect={(u) => handleSelectUncertainty(u, "doc")}
+                                    />
+                                  </div>
+                                ))}
+                              </div>
+                            )}
+
+                            {/* Printed translation line (gray secondary layer, like the paper) */}
+                            {item.translation_verbatim && (
+                              <div dir="rtl" className="sindhi-text text-sm text-slate-500">
+                                <UncertainText
+                                  text={item.translation_verbatim}
+                                  uncertainties={uncertainties}
+                                  activeId={activeUid}
+                                  onSelect={(u) => handleSelectUncertainty(u, "doc")}
+                                />
+                              </div>
+                            )}
+
+                            {/* Legacy solved-source answer (shown only when present —
+                                question papers export questions only, never answers) */}
+                            {item.student_answer_verbatim && (
+                              <div className="space-y-1">
+                                <span className="text-[11px] text-slate-500 block">Answer (solved source — excluded from paper export):</span>
+                                <div
+                                  onClick={() => {
+                                    setEditingPath(fieldPath);
+                                    setOriginalValue(item.student_answer_verbatim || "");
+                                    setEditValue(item.student_answer_verbatim || "");
+                                  }}
+                                  className="p-2.5 bg-slate-50 hover:bg-white rounded border border-slate-200 hover:border-emerald-500 cursor-pointer sindhi-text text-sm text-slate-900"
+                                >
                                   <UncertainText
                                     text={item.student_answer_verbatim}
                                     uncertainties={uncertainties}
                                     activeId={activeUid}
                                     onSelect={(u) => handleSelectUncertainty(u, "doc")}
                                   />
-                                ) : (
-                                  "--- (Click to transcribe/correct)"
-                                )}
+                                </div>
                               </div>
-                            </div>
+                            )}
 
                             {/* Alternative readings pill if present */}
                             {item.alternative_readings && item.alternative_readings.length > 0 && (

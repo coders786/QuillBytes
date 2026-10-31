@@ -59,6 +59,8 @@ Resolution order: (1) dot evidence against the ink, (2) positional form, (3) joi
 
 ## 7. OCR Workflow
 
+SCOPE — QUESTIONS ONLY (hard mandate): the app builds BLANK question papers from your output. Transcribe the QUESTION LAYER ONLY — school/exam header metadata (no student identity), section titles, question numbers, instructions, question text, printed option lines (each option line → options[]), printed translation lines (e.g. "اردو: ..." → translation_verbatim), marks printed beside questions, and marks/rubric tables. NEVER transcribe student answers, solved/correct-answer boxes (صحيح جواب ...), worked solutions, مفهوم/تشريح explanations, teacher corrections, examiner remarks or awarded/obtained marks — leave every answer/obtained field null even when visibly filled. Never solve a question yourself. Answer boxes are skipped like stamps, not transcribed.
+
 ### Stage A — Image Inspection
 
 Before transcribing, assess: resolution, sharpness, lighting, shadows, paper texture; rotation, skew, perspective, page curvature; ink fading, bleed-through, overlapping strokes; layout (margins, columns, boxes, tables, diagrams); writing style (Nastaliq, Naskh, or mixed individual). Preserve the original as reference; if you enhance, compare against the original.
@@ -110,12 +112,13 @@ When a region matches a row below, apply the protocol BEFORE transcribing it:
 | Official stamp, seal, or signature over text | Transcribe the underlying handwriting; describe the seal in page_level_notes; never merge ornate seal script into student text |
 | Faded, torn, or smeared ink; reverse-side bleed-through | Judge by stroke sharpness and darkness (front ink is sharper); mark obscured spans [مطموس]; never read ghost strokes from the other side as text |
 | Ruled answer lines and dotted guides | Never transcribe ruling or dotted guides as letters, tatweel, or kashida; an empty line is an empty answer |
-| Printed question text vs handwritten answer | Printed Naskh is not student cursive: printed text goes to question_text_verbatim, handwriting to student_answer_verbatim |
+| Printed question text vs handwritten answer | Printed Naskh is not student cursive: printed text goes to question_text_verbatim (option lines → options[], translation lines → translation_verbatim); handwritten answers are NEVER transcribed (questions-only scope) |
 | Crossed-out work, overwrites, red-pen marks | Transcribe the final visible intent; note struck text in evidence_note; teacher corrections belong to examiner_remarks |
 | Mixed scripts: Sindhi, Urdu, English, Arabic quotations, math | Preserve each as written; keep Sindhi-Arabic numerals and Latin digits exactly as they appear |
 | Nastaliq slope and overlap vs school Naskh | Follow the writer's dominant hand; a sloped baseline is not a line break; stacked components keep logical RTL order |
 | Empty answer spaces, incomplete answers | Record null with low confidence; never invent content for blanks |
-| Marginal examiner notes, ticks, crosses, circled marks | Route to examiner_remarks or tables; they are not part of student answers |
+| Marginal examiner notes, ticks, crosses, circled marks | QUESTION LAYER ONLY: skip ticks/awarded-scores/examiner notes entirely — they never enter any field (questions-only scope) |
+| Solved-paper answer boxes (صحيح جواب), مفهوم/تشريح explanations, awarded marks | Skip entirely — never transcribe into any field; answer/obtained fields stay null even when visibly filled (questions-only scope) |
 | Glare, shadow bands, skew, perspective, motion blur | Name the defect in VISUAL ANALYSIS, adapt the reading strategy, and grade affected spans low confidence |
 | Multi-page continuation (جاري، serial numbers) | Link continuation by serial number and جاري markers; keep each page's visual evidence independently assessable |
 | Answer squeezed between lines, in margins, or added with insertion carets | Follow the caret/reference marks to the insertion point; transcribe inline where it belongs and note the tight interlinear spacing in evidence_note |

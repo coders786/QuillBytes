@@ -9,6 +9,10 @@ export interface ExamItem {
   item_type: string;
   question_number?: string;
   question_text_verbatim?: string;
+  /** Printed MCQ option lines, verbatim (question layer only, no tick marks). */
+  options?: string[];
+  /** Printed translation line under a question, verbatim with its label. */
+  translation_verbatim?: string;
   student_answer_verbatim?: string;
   student_answer_normalized?: string;
   assigned_marks?: number;
@@ -48,6 +52,7 @@ export interface InstitutionHeader {
   // Student identity (name / roll number / father name) is deliberately NOT
   // part of the extraction schema — institutional metadata only.
   total_marks?: number;
+  /** DEPRECATED — awarded marks are solution content; question papers carry none. */
   obtained_marks?: number;
 }
 

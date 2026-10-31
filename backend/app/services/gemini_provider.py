@@ -137,9 +137,10 @@ _ORTHOGUARDS = {"sindhi": _SINDHI_OCR_GUARD, "urdu": _URDU_OCR_GUARD, "english":
 # schema travels in the prompt instead — for BOTH runtimes.
 _JSON_SCHEMA_DESCRIPTION = """
 OUTPUT JSON SCHEMA — the ===JSON=== block MUST be a single-line minified JSON object validating EXACTLY against this shape (all keys present, null where unknown, no markdown fences):
-{"header":{"institution_name_verbatim":null,"institution_name_normalized":null,"exam_title":null,"class_or_grade":null,"subject_name":null,"date_or_session":null,"total_marks":null,"obtained_marks":null},"sections":[{"section_title":"...","section_instructions":null,"items":[{"item_type":"question_answer","question_number":null,"question_text_verbatim":null,"student_answer_verbatim":null,"student_answer_normalized":null,"assigned_marks":null,"obtained_marks":null,"confidence":"high","evidence_note":null,"alternative_readings":[],"review_flag":false,"flag_reason":null}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"uncertainties":[],"corrections":[]}
-Types: header fields = string or null (total_marks/obtained_marks = number or null); confidence = "high"|"medium"|"low"; item_type = "question_answer"|"single_line"|"note"; tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}. "uncertainties" = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] normalized 0-1000 or null, "confidence":number 0.0-1.0 or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — list EVERY word/line you were not fully sure about; [] only when the whole page is certain. Fill corrections: [] (the app parses ===AUDIT=== separately).
-HEADER CONTENT RULE: the header carries institutional/paper metadata ONLY — school/institution name, exam/paper title, class/grade, subject, date/session, marks. NEVER student name, father name, or roll/seat number — those fields do not exist in the schema; ignore any student-identity block printed or filled on the page entirely (do not transcribe it into any field)."""
+{"header":{"institution_name_verbatim":null,"institution_name_normalized":null,"exam_title":null,"class_or_grade":null,"subject_name":null,"date_or_session":null,"total_marks":null,"obtained_marks":null},"sections":[{"section_title":"...","section_instructions":null,"items":[{"item_type":"question_answer","question_number":null,"question_text_verbatim":null,"options":[],"translation_verbatim":null,"student_answer_verbatim":null,"student_answer_normalized":null,"assigned_marks":null,"obtained_marks":null,"confidence":"high","evidence_note":null,"alternative_readings":[],"review_flag":false,"flag_reason":null}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"uncertainties":[],"corrections":[]}
+Types: header fields = string or null (total_marks = number or null; obtained_marks is DEPRECATED — always null); confidence = "high"|"medium"|"low"; item_type = "question_answer"|"single_line"|"note"; options = array of printed option lines verbatim e.g. ["(الف) ڏاچي","(ب) اٺ"] (NEVER inside question_text_verbatim, NEVER with a correct-answer tick); translation_verbatim = the printed translation line under a question copied verbatim WITH its label (e.g. "اردو: آپ صلى الله عليه وسلم ...") or null. tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}. "uncertainties" = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] normalized 0-1000 or null, "confidence":number 0.0-1.0 or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — list EVERY word/line you were not fully sure about; [] only when the whole page is certain. Fill corrections: [] (the app parses ===AUDIT=== separately).
+HEADER CONTENT RULE: the header carries institutional/paper metadata ONLY — school/institution name, exam/paper title, class/grade, subject, date/session, total marks. NEVER student name, father name, or roll/seat number — those fields do not exist in the schema; ignore any student-identity block printed or filled on the page entirely (do not transcribe it into any field).
+QUESTIONS-ONLY RULE (hard mandate): the app builds BLANK question papers — transcribe the QUESTION LAYER ONLY: section titles, question numbers, instructions, question text, option lines, marks printed beside questions, printed translation lines, and marks/rubric tables. NEVER transcribe student answers, solved/correct-answer boxes (صحيح جواب ...), worked solutions, teacher corrections, examiner remarks, or awarded/obtained marks — student_answer_verbatim, student_answer_normalized, obtained_marks and examiner_remarks stay null EVEN WHEN they are visibly filled on a solved paper. NEVER solve a question yourself. Answer boxes on the page are skipped like stamps, not transcribed."""
 
 _MASTER_SECTION_DROP = re.compile(r"^#.*?(MASTER PROMPT|RUNTIME ADDENDUM).*?$", re.IGNORECASE | re.MULTILINE)
 
@@ -550,6 +551,11 @@ def _verbatim_from_sections(structured: ExamPaperExtraction) -> str:
         for item in sec.items:
             if item.question_text_verbatim:
                 lines.append(f"{item.question_number or 'سوال'}: {item.question_text_verbatim}")
+            for opt in item.options:
+                if opt:
+                    lines.append(str(opt))
+            if item.translation_verbatim:
+                lines.append(item.translation_verbatim)
             if item.student_answer_verbatim:
                 lines.append(f"جواب: {item.student_answer_verbatim}")
     return "\n".join(lines)
@@ -576,7 +582,8 @@ def _uncertainty_corpus(structured: ExamPaperExtraction) -> str:
         parts.append(sec.section_title)
         parts.append(sec.section_instructions)
         for it in sec.items:
-            parts += [it.question_text_verbatim, it.student_answer_verbatim]
+            parts += [it.question_text_verbatim, it.student_answer_verbatim, it.translation_verbatim]
+            parts += list(it.options or [])
     for t in structured.tables:
         if t.table_title:
             parts.append(t.table_title)
@@ -770,8 +777,10 @@ class GeminiDocumentProvider:
         task_prompt = (
             speed_directive
             + "\n\nPAGE TASK: Analyze this handwritten " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " exam paper photograph with high fidelity. "
-            "Transcribe visible " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " strokes faithfully. Preserve page sections, questions, "
-            "student answers, tabular marks, rubrics, and examiner marginal notes. "
+            "Transcribe visible " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " strokes faithfully. The app builds clean BLANK question papers, so "
+            "transcribe the QUESTION LAYER ONLY: page sections, question numbers, instructions, option lines, printed translation lines "
+            "(اردو: ... → translation_verbatim), tabular marks/rubrics — PRESERVE the page's own line order. Do NOT transcribe student answers, "
+            "solved/correct-answer boxes, teacher corrections, examiner marginal notes, or awarded marks — those stay null even when visible. "
             "Do not fabricate text or force math consistency if the paper is unclear."
             + "\n\n" + _UNCERTAINTY_DIRECTIVE
             + f"{memory_section}"

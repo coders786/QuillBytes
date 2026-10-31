@@ -27,11 +27,13 @@ class UncertaintyItem(BaseModel):
 class ExamItem(BaseModel):
     item_type: str = Field(default="question_answer", description="question_answer, single_line, or note")
     question_number: Optional[str] = Field(default=None, description="e.g. سوال ۱ or Part (a)")
-    question_text_verbatim: Optional[str] = Field(default=None, description="Verbatim question text visible on paper")
-    student_answer_verbatim: Optional[str] = Field(default=None, description="Handwritten student answer as visible on page")
-    student_answer_normalized: Optional[str] = Field(default=None, description="Normalized representation if digits/standardized")
-    assigned_marks: Optional[float] = Field(default=None, description="Maximum marks assigned to this item")
-    obtained_marks: Optional[float] = Field(default=None, description="Marks awarded by examiner/teacher")
+    question_text_verbatim: Optional[str] = Field(default=None, description="Verbatim question text visible on paper (question layer only — never an answer)")
+    options: List[str] = Field(default_factory=list, description="Printed MCQ option lines verbatim, e.g. '(الف) ڏاچي' — one string per option, NO correct-answer tick marks")
+    translation_verbatim: Optional[str] = Field(default=None, description="Printed translation line under a question exactly as shown, label included (e.g. 'اردو: آپ صلى الله عليه وسلم ...')")
+    student_answer_verbatim: Optional[str] = Field(default=None, description="DEPRECATED — question papers carry no answers; leave null")
+    student_answer_normalized: Optional[str] = Field(default=None, description="DEPRECATED — question papers carry no answers; leave null")
+    assigned_marks: Optional[float] = Field(default=None, description="Maximum marks assigned to this item (printed on the paper)")
+    obtained_marks: Optional[float] = Field(default=None, description="DEPRECATED — awarded marks are solution content; leave null")
     confidence: ConfidenceBand = Field(default=ConfidenceBand.HIGH, description="Qualitative confidence band")
     evidence_note: Optional[str] = Field(default=None, description="Visible stroke evidence or reason for uncertainty")
     alternative_readings: List[AlternativeReading] = Field(default_factory=list, description="Alternative readings if ambiguous")
@@ -68,7 +70,7 @@ class InstitutionHeader(BaseModel):
     subject_name: Optional[str] = Field(default=None, description="Subject e.g. سنڌي لازمي، رياضي، سائنس")
     date_or_session: Optional[str] = Field(default=None, description="Date or session e.g. 27-10-2026")
     total_marks: Optional[float] = Field(default=None, description="Total paper marks")
-    obtained_marks: Optional[float] = Field(default=None, description="Total marks obtained")
+    obtained_marks: Optional[float] = Field(default=None, description="DEPRECATED — awarded marks are solution content; leave null")
 
 class ExamPaperExtraction(BaseModel):
     header: InstitutionHeader = Field(default_factory=InstitutionHeader, description="Header and metadata fields")

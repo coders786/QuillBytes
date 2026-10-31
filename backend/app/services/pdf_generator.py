@@ -1,29 +1,62 @@
+"""Exam-paper PDF generator — board-style A4 question papers.
+
+Style adopted from the user-supplied Class-10 Sindhi sample paper:
+
+    ۷۸۶                                        ← bismillah numeral, centered
+    سر آغا خان بوائز سيڪنڊري اسڪول               ← school, bold, centered, large
+    ششماهي امتحان، سال ۲۰۲۵ع تا ۲۰۲۶ع           ← exam title + session, bold
+    ڪلاس: ڏهن    پرچو: سنڌي    ڪل مارڪون: ۷۵     ← class / paper / total marks
+    ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━    ← thick rule
+    حصو الف: گھڻ چونڊائتا سوال                  ← section heading, centered bold
+    سوال ۱: هيٺ ڏنل سوالن مان ... )۱۵ مارڪون(   ← instruction, centered bold
+    ۱. پاڻ سڳورن صلى الله عليه وسلم ...          ← numbered question, RTL
+    )الف( ڏاچي )ب( اٺ )ج( گهوڙي                  ← option lines
+    ── footer: school | صفحو X از Y ──           ← every page, centered
+
+QUESTIONS ONLY (user mandate): student answers, solved/correct-answer boxes,
+awarded/obtained marks, examiner remarks and alternative OCR readings are
+NEVER rendered — shared guards live in services/paper_rules.py. English
+papers render LTR with Western digits; Sindhi/Urdu render shaped RTL with
+Eastern numerals and the ۷۸۶ bismillah numeral.
+"""
+
 import os
 import re
-from typing import List, Optional, Dict, Any
+from html import escape
+from typing import List, Optional
+
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
-from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-from reportlab.platypus import SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle, PageBreak, KeepTogether
+from reportlab.lib.styles import ParagraphStyle
+from reportlab.lib.enums import TA_RIGHT, TA_CENTER, TA_LEFT
+from reportlab.pdfgen import canvas as pdfcanvas
+from reportlab.platypus import (
+    SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
+    KeepTogether, HRFlowable,
+)
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
-from reportlab.lib.enums import TA_RIGHT, TA_CENTER, TA_LEFT
+from reportlab.pdfbase.pdfmetrics import registerFontFamily
 
 import arabic_reshaper
 from bidi.algorithm import get_display
 
 from app.schemas.extraction import ExamPaperExtraction
-from app.config import settings
+from app.services.paper_rules import (
+    eastern_digits, is_answer_line, is_or_line, looks_like_option_line,
+    strip_check_marks,
+)
 
 FONT_NAME = "SonarDocsSindhi"
+FONT_NAME_BOLD = "SonarDocsSindhi-Bold"
 
 # Candidate fonts, in priority order. Amiri MUST come first: SIL Lateef maps
 # ZERO Arabic Presentation Forms (fontTools-verified), so reshaped cursive
 # Sindhi renders as .notdef tofu boxes with it. Amiri carries the full
 # Presentation Forms-B block (140 glyphs) + Arabic Supplement (611) and full
-# Sindhi letter coverage (ڪ ڊ ڏ ڌ ٺ ٽ ڀ پ ھ). Each candidate is probed at
-# registration; the first existing file wins. Bundle dir (backend/app/assets)
-# serves the serverless deploy where the repo-root assets/ is not uploaded.
+# Sindhi letter coverage (ڪ ڊ ڏ ڌ ٺ ٽ ڀ پ ھ). Amiri-Bold gives real bold
+# for the header block and section headings. Bundle dir (backend/app/assets)
+# serves the serverless deploy where repo-root assets/ is not uploaded.
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _BUNDLE_FONT_DIR = os.path.abspath(os.path.join(_HERE, "..", "assets"))
 _REPO_FONT_DIR = os.path.abspath(os.path.join(_HERE, "..", "..", "..", "assets", "fonts"))
@@ -33,258 +66,331 @@ FONT_CANDIDATES = [
     os.path.join(_BUNDLE_FONT_DIR, "Lateef-Regular.ttf"),
     os.path.join(_REPO_FONT_DIR, "Lateef-Regular.ttf"),
 ]
+BOLD_FONT_CANDIDATES = [
+    os.path.join(_BUNDLE_FONT_DIR, "Amiri-Bold.ttf"),
+    os.path.join(_REPO_FONT_DIR, "Amiri-Bold.ttf"),
+]
 
-# Register the Sindhi font once
 _font_registered = False
+
+
 def ensure_sindhi_font_registered():
+    """Register the regular + bold faces once. When the bold file is missing
+    the family maps bold→regular so <b> markup can never crash a render."""
     global _font_registered
     if not _font_registered:
+        regular = None
         for _cand in FONT_CANDIDATES:
             if os.path.exists(_cand):
                 try:
                     pdfmetrics.registerFont(TTFont(FONT_NAME, _cand))
+                    regular = _cand
                     _font_registered = True
                     break
                 except Exception:
                     continue
-        if not _font_registered:
-            # Last-resort fallback to system Arial if no bundled font exists
+        if regular is None:
             win_arial = "C:/Windows/Fonts/arial.ttf"
             if os.path.exists(win_arial):
                 pdfmetrics.registerFont(TTFont(FONT_NAME, win_arial))
                 _font_registered = True
+        bold = None
+        for _cand in BOLD_FONT_CANDIDATES:
+            if os.path.exists(_cand):
+                try:
+                    pdfmetrics.registerFont(TTFont(FONT_NAME_BOLD, _cand))
+                    bold = FONT_NAME_BOLD
+                    break
+                except Exception:
+                    continue
+        registerFontFamily(
+            FONT_NAME,
+            normal=FONT_NAME,
+            bold=bold or FONT_NAME,
+            italic=FONT_NAME,
+            boldItalic=bold or FONT_NAME,
+        )
+
 
 def is_rtl_text(text: str) -> bool:
     """Checks if string contains Arabic/Sindhi/Persian characters."""
     if not text:
         return False
-    return bool(re.search(r'[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]', text))
+    return bool(re.search(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]", text))
+
 
 def shape_sindhi_text(text: Optional[str]) -> str:
-    """
-    Applies cursive glyph reshaping and Unicode bidirectional algorithm
-    so Sindhi words render properly joined from right-to-left.
-    """
+    """Cursive glyph reshaping + bidi so RTL text renders joined right-to-left.
+    Input is escaped first so a stray '<' in handwriting can never open markup."""
     if not text:
         return ""
-    str_val = str(text)
+    str_val = escape(str(text))
     if is_rtl_text(str_val):
-        reshaped = arabic_reshaper.reshape(str_val)
-        return get_display(reshaped)
+        return get_display(arabic_reshaper.reshape(str_val))
     return str_val
 
-class NumberedCanvas:
-    """Custom canvas wrapper to add running headers and footers with total page counts."""
-    pass
+
+# --- language-specific paper labels ----------------------------------------
+_LABELS = {
+    "sindhi": {
+        "bismillah": "۷۸۶", "klass": "ڪلاس", "paper": "پرچو", "total": "ڪل مارڪون",
+        "page": "صفحو", "of": "از", "fallback_school": "امتحاني پرچو",
+        "fallback_exam": "ساليانو امتحان",
+    },
+    "urdu": {
+        "bismillah": "۷۸۶", "klass": "جماعت", "paper": "پرچہ", "total": "کل نمبر",
+        "page": "صفحہ", "of": "از", "fallback_school": "امتحانی پرچہ",
+        "fallback_exam": "سالانہ امتحان",
+    },
+    "english": {
+        "bismillah": "786", "klass": "Class", "paper": "Paper", "total": "Total Marks",
+        "page": "Page", "of": "of", "fallback_school": "Question Paper",
+        "fallback_exam": "Annual Examination",
+    },
+}
+GAP = "\u00a0\u00a0\u00a0\u00a0"  # non-breaking gaps between meta segments
+
+
+def _mk_style(name, size, leading, align, *, bold=False, color="#111111", space_before=0, space_after=0):
+    return ParagraphStyle(
+        name=name,
+        fontName=FONT_NAME_BOLD if bold else FONT_NAME,
+        fontSize=size,
+        leading=leading,
+        alignment=align,
+        textColor=colors.HexColor(color),
+        spaceBefore=space_before,
+        spaceAfter=space_after,
+    )
+
+
+def _build_styles(is_rtl: bool):
+    body_align = TA_RIGHT if is_rtl else TA_LEFT
+    return {
+        "bismillah": _mk_style("PapBismillah", 12, 16, TA_CENTER, bold=True, space_after=2),
+        "school": _mk_style("PapSchool", 16, 22, TA_CENTER, bold=True),
+        "exam": _mk_style("PapExam", 12.5, 18, TA_CENTER, bold=True, space_after=2),
+        "meta": _mk_style("PapMeta", 11.5, 16, TA_CENTER, color="#222222", space_after=6),
+        "section": _mk_style("PapSection", 13.5, 19, TA_CENTER, bold=True, space_before=8, space_after=3),
+        "instruction": _mk_style("PapInstruction", 11.5, 17, TA_CENTER, bold=True, space_after=3),
+        "question": _mk_style("PapQuestion", 12, 19, body_align, space_after=2),
+        "option": _mk_style("PapOption", 11.5, 17, body_align, color="#1a1a1a", space_after=1),
+        "translation": _mk_style("PapTranslation", 10.5, 15, body_align, color="#5f6368", space_after=2),
+        "or_line": _mk_style("PapOr", 12, 18, TA_CENTER, bold=True, space_before=4, space_after=4),
+        "cell": _mk_style("PapCell", 10, 14, body_align),
+    }
+
+
+def _number_prefix(qnum: Optional[str]) -> str:
+    """Logical-order prefix for a question line. Pure numerals become Eastern
+    digits + '. ' (matches the sample's ۱. / .۱ rendering); 'سوال ۱'-style
+    numbers join with ': '; anything else passes through as-is."""
+    q = str(qnum or "").strip()
+    if not q or is_or_line(q):
+        return ""
+    if re.fullmatch(r"[0-9٠-٩۰-۹]+[.):]?", q):
+        return eastern_digits(re.sub(r"[.):]$", "", q)) + ". "
+    if re.match(r"^(?:سوال|سؤال|question|q)\b", q, re.IGNORECASE):
+        return q if q.endswith((":", "：")) else q + ": "
+    return q + " "
+
+
+def _question_flowables(item, styles, is_rtl) -> List:
+    """One exam item → question line(s) + option lines + gray translation.
+    Any answer-shaped line is dropped here too (defense in depth)."""
+    shape = shape_sindhi_text if is_rtl else (lambda s: escape(str(s or "")))
+    raw = strip_check_marks(item.question_text_verbatim or "")
+    if not raw:
+        return []
+
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    provided_options = [strip_check_marks(o) for o in (item.options or []) if strip_check_marks(o)]
+    if provided_options:
+        # options live in their own field — never render them twice
+        lines = [ln for ln in lines if not looks_like_option_line(ln)]
+
+    prefix = _number_prefix(item.question_number)
+    flow: List = []
+    for idx, ln in enumerate(lines):
+        if is_answer_line(ln):
+            continue
+        txt = (prefix + ln) if (idx == 0 and prefix) else ln
+        flow.append(Paragraph(shape(txt), styles["question"]))
+
+    for opt in provided_options:
+        if not is_answer_line(opt):
+            flow.append(Paragraph(shape(opt), styles["option"]))
+
+    tv = strip_check_marks(item.translation_verbatim or "").strip()
+    if tv and not is_answer_line(tv):
+        flow.append(Paragraph(shape(tv), styles["translation"]))
+
+    return flow
+
+
+def _meta_table_flowables(tbl, styles, is_rtl) -> List:
+    """Marks/rubric tables — part of the question layer (grammar grids etc.),
+    rendered as a clean black-bordered exam table like the sample's سوال ۴."""
+    shape = shape_sindhi_text if is_rtl else (lambda s: escape(str(s or "")))
+    cells: List[List[Paragraph]] = []
+    if tbl.headers:
+        cells.append([Paragraph(f"<b>{shape(h)}</b>", styles["cell"]) for h in tbl.headers])
+    for row in tbl.rows:
+        cells.append([Paragraph(shape(c.text_verbatim), styles["cell"]) for c in row])
+    if not cells:
+        return []
+    num_cols = max(len(r) for r in cells)
+    col_w = 515.0 / max(1, num_cols)
+    grid = Table(cells, colWidths=[col_w] * num_cols, hAlign="CENTER")
+    grid.setStyle(TableStyle([
+        ("BOX", (0, 0), (-1, -1), 1.0, colors.HexColor("#111111")),
+        ("INNERGRID", (0, 0), (-1, -1), 0.6, colors.HexColor("#111111")),
+        ("TOPPADDING", (0, 0), (-1, -1), 4),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+        ("LEFTPADDING", (0, 0), (-1, -1), 6),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 6),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+    ]))
+    out: List = [Spacer(1, 4), grid, Spacer(1, 8)]
+    if tbl.table_title:
+        out.insert(0, Paragraph(shape(tbl.table_title), styles["instruction"]))
+    return out
+
+
+def _numbered_canvas_factory(footer_fmt, is_rtl: bool):
+    """Two-pass canvas: after pagination every page gets the printed footer
+    '{school} | page x of y' — exactly like the sample's صفحو X از Y line."""
+
+    class _NumberedCanvas(pdfcanvas.Canvas):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            self._saved_page_states = []
+
+        def showPage(self):
+            self._saved_page_states.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self):
+            total = len(self._saved_page_states)
+            for state in self._saved_page_states:
+                self.__dict__.update(state)
+                self._draw_footer(total)
+                pdfcanvas.Canvas.showPage(self)
+            pdfcanvas.Canvas.save(self)
+
+        def _draw_footer(self, total: int):
+            page_no = getattr(self, "_pageNumber", 1)
+            raw = footer_fmt(page_no, total)
+            if not raw:
+                return
+            txt = shape_sindhi_text(raw) if is_rtl else str(raw)
+            self.saveState()
+            self.setFont(FONT_NAME, 8.5)
+            self.setFillColor(colors.HexColor("#444444"))
+            self.drawCentredString(A4[0] / 2.0, 22, txt)
+            self.restoreState()
+
+    return _NumberedCanvas
+
 
 def generate_sindhi_pdf(
     extractions: List[ExamPaperExtraction],
     output_path: str,
-    institution_title: Optional[str] = None
+    institution_title: Optional[str] = None,
+    language: str = "sindhi",
 ) -> str:
-    """
-    Generates a publication-grade, multi-page RTL Sindhi PDF from approved extraction data.
-    Preserves question-and-answer flow, marks boxes, tabular headers, and RTL hierarchy.
-    """
+    """Generates the publication-grade board-style A4 question paper PDF from
+    approved extraction data. Continuous flow (one document, numbered pages),
+    questions only — answers are structurally impossible to render."""
     ensure_sindhi_font_registered()
+    lang = language if language in _LABELS else "sindhi"
+    lbl = _LABELS[lang]
+    is_rtl = lang in ("sindhi", "urdu")
 
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     doc = SimpleDocTemplate(
         output_path,
         pagesize=A4,
-        rightMargin=36,
-        leftMargin=36,
-        topMargin=36,
-        bottomMargin=36
+        rightMargin=40,
+        leftMargin=40,
+        topMargin=40,
+        bottomMargin=56,  # clears the printed page footer
     )
+    styles = _build_styles(is_rtl)
 
-    styles = getSampleStyleSheet()
+    first = extractions[0] if extractions else None
+    hdr = first.header if first else None
 
-    # Define Sindhi typography paragraph styles
-    title_style = ParagraphStyle(
-        name="SindhiTitle",
-        fontName=FONT_NAME,
-        fontSize=20,
-        leading=26,
-        alignment=TA_CENTER,
-        textColor=colors.HexColor("#1e293b")
-    )
-    subtitle_style = ParagraphStyle(
-        name="SindhiSubtitle",
-        fontName=FONT_NAME,
-        fontSize=15,
-        leading=20,
-        alignment=TA_CENTER,
-        textColor=colors.HexColor("#475569")
-    )
-    section_style = ParagraphStyle(
-        name="SindhiSectionHeader",
-        fontName=FONT_NAME,
-        fontSize=14,
-        leading=18,
-        alignment=TA_RIGHT,
-        textColor=colors.HexColor("#0f172a"),
-        backColor=colors.HexColor("#f1f5f9"),
-        borderPadding=(4, 6, 4, 6)
-    )
-    instruction_style = ParagraphStyle(
-        name="SindhiInstruction",
-        fontName=FONT_NAME,
-        fontSize=11,
-        leading=15,
-        alignment=TA_RIGHT,
-        textColor=colors.HexColor("#64748b")
-    )
-    question_style = ParagraphStyle(
-        name="SindhiQuestion",
-        fontName=FONT_NAME,
-        fontSize=12,
-        leading=16,
-        alignment=TA_RIGHT,
-        textColor=colors.HexColor("#1e293b")
-    )
-    answer_style = ParagraphStyle(
-        name="SindhiAnswer",
-        fontName=FONT_NAME,
-        fontSize=11,
-        leading=16,
-        alignment=TA_RIGHT,
-        textColor=colors.HexColor("#0369a1")
-    )
-    meta_style = ParagraphStyle(
-        name="SindhiMeta",
-        fontName=FONT_NAME,
-        fontSize=11,
-        leading=14,
-        alignment=TA_RIGHT,
-        textColor=colors.HexColor("#334155")
-    )
-    cell_style = ParagraphStyle(
-        name="SindhiCell",
-        fontName=FONT_NAME,
-        fontSize=10,
-        leading=13,
-        alignment=TA_RIGHT,
-        textColor=colors.HexColor("#1e293b")
-    )
+    school = (institution_title or (hdr.institution_name_normalized if hdr else None)
+              or (hdr.institution_name_verbatim if hdr else None) or lbl["fallback_school"]).strip()
+    exam_bits = [b.strip() for b in [(hdr.exam_title if hdr else None) or lbl["fallback_exam"],
+                                     (hdr.date_or_session if hdr else None) or ""] if b and b.strip()]
+    joiner = "، " if is_rtl else ", "
+    exam_line = joiner.join(exam_bits)
 
-    story = []
+    meta_bits = []
+    if hdr:
+        if hdr.class_or_grade:
+            meta_bits.append(f"{lbl['klass']}: {hdr.class_or_grade}")
+        if hdr.subject_name:
+            meta_bits.append(f"{lbl['paper']}: {hdr.subject_name}")
+        if hdr.total_marks is not None:
+            tm = hdr.total_marks
+            tm = int(tm) if float(tm).is_integer() else tm
+            meta_bits.append(f"{lbl['total']}: {eastern_digits(tm) if is_rtl else tm}")
+    meta_line = GAP.join(meta_bits)
 
-    for page_idx, extraction in enumerate(extractions):
-        if page_idx > 0:
-            story.append(PageBreak())
+    header_story = [
+        Paragraph(f"<b>{shape_sindhi_text(lbl['bismillah'])}</b>", styles["bismillah"]) if is_rtl
+        else Paragraph("<b>786</b>", styles["bismillah"])
+    ]
+    header_story.append(Paragraph(f"<b>{shape_sindhi_text(school)}</b>", styles["school"]))
+    if exam_line:
+        header_story.append(Paragraph(f"<b>{shape_sindhi_text(exam_line)}</b>", styles["exam"]))
+    if meta_line:
+        header_story.append(Paragraph(shape_sindhi_text(meta_line), styles["meta"]))
+    header_story.append(Spacer(1, 2))
+    header_story.append(HRFlowable(width="100%", thickness=1.6, color=colors.HexColor("#111111"), spaceBefore=2, spaceAfter=10))
 
-        hdr = extraction.header
+    story: List = []
+    story.extend(header_story)
 
-        # 1. Institutional Document Header
-        inst_name = shape_sindhi_text(institution_title or hdr.institution_name_normalized or hdr.institution_name_verbatim or "امتحاني نتيجو / پيپر")
-        exam_name = shape_sindhi_text(hdr.exam_title or "ساليانو امتحان ۲۰۲۶")
-        
-        story.append(Paragraph(inst_name, title_style))
-        story.append(Spacer(1, 4))
-        story.append(Paragraph(exam_name, subtitle_style))
-        story.append(Spacer(1, 10))
-
-        # 2. Metadata Grid (institutional metadata only — school name and paper
-        #    title are in the document header above; student name / roll number
-        #    are deliberately NOT rendered, per user mandate)
-        subject_val = shape_sindhi_text(f"مضمون / ڪلاس: {hdr.subject_name or '---'} ({hdr.class_or_grade or '---'})")
-        date_val = shape_sindhi_text(f"تاريخ: {hdr.date_or_session or '---'}")
-
-        tot_val = shape_sindhi_text(f"ڪل مارڪون: {hdr.total_marks if hdr.total_marks is not None else '---'}")
-        obt_val = shape_sindhi_text(f"حاصل ڪيل مارڪون: {hdr.obtained_marks if hdr.obtained_marks is not None else '---'}")
-
-        meta_data = [
-            [Paragraph(date_val, meta_style), Paragraph(subject_val, meta_style)],
-            [Paragraph(obt_val, meta_style), Paragraph(tot_val, meta_style)],
-        ]
-        meta_table = Table(meta_data, colWidths=[260, 260])
-        meta_table.setStyle(TableStyle([
-            ('BACKGROUND', (0, 0), (-1, -1), colors.HexColor("#f8fafc")),
-            ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-            ('INNERGRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
-            ('TOPPADDING', (0, 0), (-1, -1), 4),
-            ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
-            ('VALIGN', (0, 0), (-1, -1), 'MIDDLE'),
-        ]))
-        story.append(meta_table)
-        story.append(Spacer(1, 14))
-
-        # 3. Sections & Question/Answer Flow
+    for extraction in extractions:
         for sec in extraction.sections:
-            sec_title = shape_sindhi_text(sec.section_title)
-            story.append(Paragraph(sec_title, section_style))
-            story.append(Spacer(1, 4))
-
+            head: List = []
+            if sec.section_title:
+                head.append(Paragraph(f"<b>{shape_sindhi_text(sec.section_title)}</b>", styles["section"]))
             if sec.section_instructions:
-                sec_inst = shape_sindhi_text(f"هدایت: {sec.section_instructions}")
-                story.append(Paragraph(sec_inst, instruction_style))
-                story.append(Spacer(1, 6))
+                inst = strip_check_marks(sec.section_instructions)
+                if inst and not is_answer_line(inst):
+                    head.append(Paragraph(f"<b>{shape_sindhi_text(inst)}</b>", styles["instruction"]))
 
+            item_blocks: List[List] = []
             for item in sec.items:
-                item_elements = []
-                
-                # Question header line
-                q_num = shape_sindhi_text(item.question_number or "سوال")
-                q_text = shape_sindhi_text(item.question_text_verbatim or "")
-                marks_str = ""
-                if item.assigned_marks is not None or item.obtained_marks is not None:
-                    marks_str = f"({shape_sindhi_text(f'مارڪون: {item.obtained_marks or 0} / {item.assigned_marks or 0}')})"
+                if is_or_line(item.question_text_verbatim or "") or is_or_line(item.question_number or ""):
+                    item_blocks.append([Paragraph(shape_sindhi_text("يا"), styles["or_line"])])
+                    continue
+                block = _question_flowables(item, styles, is_rtl)
+                if block:
+                    block.append(Spacer(1, 5))
+                    item_blocks.append(block)
 
-                full_q = f"<b>{q_num}:</b> {q_text} <font color='#64748b' size='9'>{marks_str}</font>"
-                item_elements.append(Paragraph(full_q, question_style))
-                item_elements.append(Spacer(1, 3))
+            if not head and not item_blocks:
+                continue
+            if item_blocks:
+                story.append(KeepTogether(head + item_blocks[0]))
+                for block in item_blocks[1:]:
+                    story.extend(block)
+            else:
+                story.extend(head)
 
-                # Student's verified answer
-                if item.student_answer_verbatim:
-                    ans_text = shape_sindhi_text(f"جواب: {item.student_answer_verbatim}")
-                    item_elements.append(Paragraph(ans_text, answer_style))
-                    item_elements.append(Spacer(1, 3))
-
-                # Alternative readings note if present
-                if item.alternative_readings:
-                    alt_notes = ", ".join([f"{shape_sindhi_text(a.reading)} ({a.reason})" for a in item.alternative_readings])
-                    item_elements.append(Paragraph(f"<font color='#d97706' size='8'>متبادل پڙهڻي: {alt_notes}</font>", instruction_style))
-                    item_elements.append(Spacer(1, 3))
-
-                item_elements.append(Spacer(1, 6))
-                story.append(KeepTogether(item_elements))
-
-        # 4. Tables if present (Marksheet / Grade table)
         for tbl in extraction.tables:
-            if tbl.table_title:
-                story.append(Paragraph(shape_sindhi_text(tbl.table_title), subtitle_style))
-                story.append(Spacer(1, 4))
-            
-            table_cells = []
-            if tbl.headers:
-                shaped_headers = [Paragraph(f"<b>{shape_sindhi_text(h)}</b>", cell_style) for h in tbl.headers]
-                table_cells.append(shaped_headers)
-            
-            for row in tbl.rows:
-                shaped_row = [Paragraph(shape_sindhi_text(cell.text_verbatim), cell_style) for cell in row]
-                table_cells.append(shaped_row)
-            
-            if table_cells:
-                num_cols = len(table_cells[0])
-                col_width = 520 / max(1, num_cols)
-                doc_table = Table(table_cells, colWidths=[col_width] * num_cols)
-                doc_table.setStyle(TableStyle([
-                    ('BACKGROUND', (0, 0), (-1, 0), colors.HexColor("#f1f5f9")),
-                    ('BOX', (0, 0), (-1, -1), 0.5, colors.HexColor("#cbd5e1")),
-                    ('INNERGRID', (0, 0), (-1, -1), 0.5, colors.HexColor("#e2e8f0")),
-                    ('TOPPADDING', (0, 0), (-1, -1), 4),
-                    ('BOTTOMPADDING', (0, 0), (-1, -1), 4),
-                ]))
-                story.append(doc_table)
-                story.append(Spacer(1, 10))
+            story.extend(_meta_table_flowables(tbl, styles, is_rtl))
 
-        # 5. Examiner Remarks & Signatures Footer
-        if extraction.examiner_remarks:
-            rem_text = shape_sindhi_text(f"ممتحن جا نوٽس / صحيح: {extraction.examiner_remarks}")
-            story.append(Spacer(1, 10))
-            story.append(Paragraph(rem_text, instruction_style))
-
-    # Build document
-    doc.build(story)
+    footer_fmt = (
+        (lambda i, t: f"{school} | {lbl['page']} {eastern_digits(i)} {lbl['of']} {eastern_digits(t)}")
+        if is_rtl else
+        (lambda i, t: f"{school} | Page {i} of {t}")
+    )
+    doc.build(story, canvasmaker=_numbered_canvas_factory(footer_fmt, is_rtl))
     return output_path

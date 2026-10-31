@@ -8,16 +8,20 @@ Google Doc via the Docs API REST surface:
     2. POST /v1/documents/{id}:batchUpdate             → insertText + styling
 
 Body = the QUESTION PAPER itself, rebuilt deterministically from each page's
-verbatim transcription — the exact same format on every single export:
-    - page-1 header block (school code/name, exam session, class/paper/date/
-      total marks) centered + bold, then a horizontal rule
+verbatim transcription — the exact same format on every single export, in the
+board style of the user's sample paper:
+    - page-1 header block (786 bismillah numeral, school name, exam session,
+      class/paper/total-marks line) centered + bold, then a horizontal rule
     - section headers (حصو ...) and يا separators centered + bold
     - question lines (سوال :N ...) bold; whole document right-to-left
+    - printed translation lines ("اردو: ...") render gray + smaller
     - printed page footers (صفحو X از Y) stripped; the school name is
       re-created as a real Google Docs footer
-    - answer-only lines (dots/underscores) and student-name / roll-number /
-      father-name fields are NEVER written — a question paper carries no
-      answers and no student identity
+    - SOLUTION CONTENT NEVER WRITTEN: صحيح جواب / جواب: / حاصل ڪيل مارڪون /
+      مفهوم-تشريح explanation lines, correct-option ✓ ticks, answer-only dot
+      lines, and student-name / roll-number / father-name fields are all
+      filtered (shared rules in services/paper_rules.py) — a question paper
+      carries questions only, no answers and no student identity
     - uncertainty flags → updateTextStyle backgroundColor in place, amber
       (#FFE68C) for medium confidence and red (#FFC7C7) for low — the same
       visual language as the in-app image/doc highlighting, so the reviewer
@@ -50,6 +54,9 @@ from app.config import settings
 from app.models.batch import Batch
 from app.models.extraction import ExtractionResult
 from app.models.google import GoogleCredential
+from app.services.paper_rules import (
+    is_answer_line, strip_check_marks, TRANSLATION_LINE_RE,
+)
 
 DOCS_CREATE_URL = "https://docs.googleapis.com/v1/documents:create"
 DOCS_BATCH_URL = "https://docs.googleapis.com/v1/documents/{document_id}:batchUpdate"
@@ -294,6 +301,8 @@ _QUESTION_RE = re.compile(r"^\s*(?:سوال|سؤال)\s*[:.\-]?\s*[0-9٠-٩۰-۹
 _OR_LINE = {"يا", "یا"}
 _CLASS_MARKS_RE = re.compile(r"(?:ڪلاس|کلاس|مارڪون|مارکس)")
 
+GRAY_RGB = {"red": 0.373, "green": 0.388, "blue": 0.408}  # #5F6368 — printed translation lines
+
 
 def _classify_line(line: str) -> str:
     t = line.strip()
@@ -303,6 +312,8 @@ def _classify_line(line: str) -> str:
         return "center"
     if _QUESTION_RE.match(t):
         return "bold"
+    if TRANSLATION_LINE_RE.match(t):
+        return "translation"
     return "plain"
 
 
@@ -334,7 +345,8 @@ def _build_paper_body(batch: Batch, results: List[Tuple[Any, Dict[str, Any]]]) -
                         chunks.append(str(item["question_text_verbatim"]))
             raw = "\n".join(chunks)
         for raw_line in raw.splitlines():
-            line = str(raw_line or "").strip()
+            line = strip_check_marks(raw_line)          # solved-paper ✓ ticks never export
+            line = str(line or "").strip()
             if not line:
                 continue
             if _FOOTER_RE.search(line):
@@ -342,6 +354,8 @@ def _build_paper_body(batch: Batch, results: List[Tuple[Any, Dict[str, Any]]]) -
             if _BLANK_FILL_RE.match(line):
                 continue
             if _NAME_FIELD_RE.match(line):
+                continue
+            if is_answer_line(line):                     # صحيح جواب / جواب: / حاصل ڪيل مارڪون / مفهوم …
                 continue
             kind = _classify_line(line)
             if header_open:
@@ -641,6 +655,16 @@ def export_batch_to_google_doc(token: str, batch: Batch, db: Session) -> Dict[st
                     "fields": "bold",
                 }
             })
+        if kind == "translation":
+            # printed translation lines ("اردو: …") render gray + smaller — the
+            # sample paper's signature secondary layer
+            requests.append({
+                "updateTextStyle": {
+                    "range": {"startIndex": su, "endIndex": eu},
+                    "textStyle": {"foregroundColor": {"color": {"rgbColor": GRAY_RGB}}, "fontSize": {"magnitude": 10, "unit": "PT"}},
+                    "fields": "foregroundColor,fontSize",
+                }
+            })
 
     for (s, e, rgb) in plan["uncertainty_ranges"]:
         su, eu = _u16_range(s, e)
@@ -745,7 +769,11 @@ def upload_batch_pdf_to_drive(token: str, batch: Batch, db: Session) -> Dict[str
     fd, tmp_path = tempfile.mkstemp(prefix=f"sonardocs_{batch.id}_", suffix=".pdf")
     try:
         os.close(fd)
-        generate_sindhi_pdf(extractions, tmp_path, institution_title=batch.title)
+        generate_sindhi_pdf(
+            extractions, tmp_path,
+            institution_title=batch.title,
+            language=(getattr(batch, "language", None) or "sindhi"),
+        )
         with open(tmp_path, "rb") as f:
             pdf_bytes = f.read()
     finally:
