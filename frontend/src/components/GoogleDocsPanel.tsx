@@ -31,6 +31,11 @@ import {
  * Export builds a real Google Doc from the batch's extracted pages; words the
  * AI flagged as "not fully understood" arrive HIGHLIGHTED (amber = medium,
  * red = low) — the same visual language as the in-app uncertainty layer.
+ *
+ * A4 guarantee: the Doc is forced to A4 + 0.15" margins, the live page size is
+ * read back and verified (auto-repaired if the style did not stick), and a PDF
+ * copy of the paper is exported and saved straight into the connected Google
+ * Drive — so the PDFs that live on Google Docs are always A4 pages.
  */
 export default function GoogleDocsPanel({
   batchId,
@@ -206,7 +211,8 @@ export default function GoogleDocsPanel({
               )}
             </button>
             <p className="text-[11px] text-slate-500 leading-relaxed">
-              All extracted pages are merged into one Google Doc (headings + RTL text).
+              All extracted pages are merged into one <span className="font-semibold">A4</span> Google Doc
+              (headings + RTL text) and a <span className="font-semibold">PDF copy is saved to your Google Drive</span>.
               Words the AI flagged as uncertain arrive <span className="bg-amber-200/80 px-0.5 rounded">highlighted amber</span>{" "}
               / <span className="bg-red-200/80 px-0.5 rounded">red</span> — exactly like the review view.
             </p>
@@ -214,19 +220,54 @@ export default function GoogleDocsPanel({
         )}
 
         {result && (
-          <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs space-y-1.5">
+          <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs space-y-2">
             <span className="flex items-center gap-1.5 font-semibold text-emerald-800">
               <CheckCircle2 className="w-4 h-4" /> Google Doc created ({result.pages} pages,{" "}
               {result.uncertainties_highlighted} highlights)
             </span>
-            <a
-              href={result.url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:text-emerald-800"
-            >
-              Open in Google Docs <ExternalLink className="w-3.5 h-3.5" />
-            </a>
+            <span className="flex items-center gap-1.5 text-emerald-700">
+              <span
+                className={`px-1.5 py-0.5 rounded-full text-[10px] font-bold ${
+                  result.page_size?.a4 === false
+                    ? "bg-red-100 text-red-700"
+                    : "bg-emerald-600 text-white"
+                }`}
+              >
+                {result.page_size?.a4 === false ? "PAGE SIZE CHECK FAILED" : "A4 verified"}
+              </span>
+              {result.page_size?.width_pt && result.page_size?.height_pt
+                ? `${result.page_size.width_pt.toFixed(0)}×${result.page_size.height_pt.toFixed(0)} pt`
+                : ""}
+            </span>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <a
+                href={result.url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:text-emerald-800"
+              >
+                Open in Google Docs <ExternalLink className="w-3.5 h-3.5" />
+              </a>
+              {result.pdf?.saved && result.pdf?.url && (
+                <a
+                  href={result.pdf.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 font-semibold text-emerald-700 hover:text-emerald-800"
+                >
+                  Open PDF in Drive ({result.pdf.page_size || "A4"}) <ExternalLink className="w-3.5 h-3.5" />
+                </a>
+              )}
+            </div>
+            {result.pdf?.saved === false && (
+              <span className="flex items-start gap-1.5 text-amber-700">
+                <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
+                <span className="break-words">
+                  PDF copy could not be saved to Drive: {result.pdf?.error || "unknown error"}. The A4 Doc itself is
+                  fine — retry the export to save the PDF.
+                </span>
+              </span>
+            )}
           </div>
         )}
 

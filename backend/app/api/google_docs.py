@@ -111,3 +111,21 @@ def export_batch_to_google_docs(batch_id: str, db: Session = Depends(get_db)):
         return gd.export_batch_to_google_doc(token, batch, db)
     except gd.GoogleExportError as e:
         raise HTTPException(status_code=e.status, detail=str(e))
+
+
+@router.post("/save-pdf/{batch_id}")
+def save_batch_pdf_to_google_drive(batch_id: str, db: Session = Depends(get_db)):
+    """Regenerate the batch's publication PDF (A4) and save it to the
+    connected Google account's Drive. Deterministic — works even when the
+    on-disk artifact is gone (ephemeral serverless storage)."""
+    batch = db.query(Batch).filter(Batch.id == batch_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+    try:
+        token = gd.ensure_access_token(db)
+    except gd.GoogleExportError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))
+    try:
+        return gd.upload_batch_pdf_to_drive(token, batch, db)
+    except gd.GoogleExportError as e:
+        raise HTTPException(status_code=e.status, detail=str(e))

@@ -23,6 +23,7 @@ import {
   Layers,
   Terminal,
   ExternalLink,
+  HardDriveUpload,
 } from "lucide-react";
 import {
   fetchBatch,
@@ -34,6 +35,7 @@ import {
   generateBatchPdf,
   storageUrl,
   downloadBatchPdf,
+  saveBatchPdfToDrive,
 } from "@/lib/api";
 import { BackendImage } from "@/components/BackendImage";
 import type { BackendHealth, ModelOption } from "@/lib/api";
@@ -94,6 +96,10 @@ export default function BatchReviewPage() {
   const [activeUid, setActiveUid] = useState<string | null>(null);
   const [googleOpen, setGoogleOpen] = useState(false);
 
+  // Save-PDF-to-Google-Drive action (A4 pages, backend-enforced)
+  const [savingPdfToDrive, setSavingPdfToDrive] = useState(false);
+  const [driveSaved, setDriveSaved] = useState<{ name: string; url: string; page_size?: string } | null>(null);
+
   // Field editing modal / state
   const [editingPath, setEditingPath] = useState<string | null>(null);
   const [editValue, setEditValue] = useState("");
@@ -149,6 +155,24 @@ export default function BatchReviewPage() {
       await downloadBatchPdf(batchId);
     } catch (e: any) {
       setExtractError(e?.message || "PDF download failed");
+    }
+  }
+
+  async function handleSavePdfToDrive() {
+    if (!batch) return;
+    setSavingPdfToDrive(true);
+    setDriveSaved(null);
+    try {
+      const r = await saveBatchPdfToDrive(batch.id);
+      setDriveSaved({
+        name: r.name || "paper.pdf",
+        url: r.url || (r.file_id ? `https://drive.google.com/file/d/${r.file_id}/view` : ""),
+        page_size: r.page_size,
+      });
+    } catch (e: any) {
+      setExtractError(e?.message || "Failed to save PDF to Google Drive");
+    } finally {
+      setSavingPdfToDrive(false);
     }
   }
 
@@ -426,13 +450,24 @@ export default function BatchReviewPage() {
           )}
 
           {batch.status === "pdf_generated" && (
-            <button
-              onClick={handleDownloadPdf}
-              className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 shadow-sm transition"
-            >
-              <Download className="w-4 h-4" />
-              Download PDF
-            </button>
+            <>
+              <button
+                onClick={handleDownloadPdf}
+                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-slate-900 hover:bg-slate-800 text-white flex items-center gap-1.5 shadow-sm transition"
+              >
+                <Download className="w-4 h-4" />
+                Download PDF
+              </button>
+              <button
+                onClick={handleSavePdfToDrive}
+                disabled={savingPdfToDrive}
+                title="Regenerate the A4 PDF and save it to the connected Google Drive"
+                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
+              >
+                <HardDriveUpload className="w-4 h-4" />
+                {savingPdfToDrive ? "Saving to Drive…" : "Save PDF to Drive"}
+              </button>
+            </>
           )}
         </div>
       </div>
@@ -441,6 +476,38 @@ export default function BatchReviewPage() {
         <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4" />
           <span>{saveSuccessMsg}</span>
+        </div>
+      )}
+
+      {driveSaved && (
+        <div className="p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-800 text-xs flex items-start gap-2">
+          <CheckCircle2 className="w-4 h-4 flex-shrink-0 mt-0.5" />
+          <div className="min-w-0">
+            <span className="font-bold">PDF saved to Google Drive</span> —{" "}
+            <span className="break-words">{driveSaved.name}</span>
+            {driveSaved.page_size && (
+              <span className="ml-1.5 px-1.5 py-0.5 rounded-full bg-emerald-600 text-white text-[10px] font-bold">
+                {driveSaved.page_size}
+              </span>
+            )}
+            {driveSaved.url && (
+              <a
+                href={driveSaved.url}
+                target="_blank"
+                rel="noreferrer"
+                className="ml-2 inline-flex items-center gap-0.5 font-semibold text-emerald-700 hover:text-emerald-800"
+              >
+                Open in Drive <ExternalLink className="w-3 h-3" />
+              </a>
+            )}
+          </div>
+          <button
+            onClick={() => setDriveSaved(null)}
+            className="ml-auto text-emerald-600 hover:text-emerald-800 font-bold px-1"
+            aria-label="Dismiss"
+          >
+            &times;
+          </button>
         </div>
       )}
 

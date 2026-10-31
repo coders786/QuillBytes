@@ -438,12 +438,24 @@ export interface GoogleDocsStatus {
   has_refresh: boolean;
 }
 
+export interface GoogleDocsPdfResult {
+  saved?: boolean;
+  file_id?: string;
+  name?: string;
+  url?: string;
+  size_bytes?: number;
+  page_size?: string;
+  error?: string;
+}
+
 export interface GoogleDocsExportResult {
   document_id: string;
   url: string;
   title: string;
   pages: number;
   uncertainties_highlighted: number;
+  page_size?: { a4: boolean; width_pt: number | null; height_pt: number | null };
+  pdf?: GoogleDocsPdfResult;
 }
 
 export async function fetchGoogleStatus(): Promise<GoogleDocsStatus> {
@@ -488,6 +500,24 @@ export async function exportBatchToGoogleDocs(
   if (!res.ok) {
     const err = await res.json().catch(() => ({ detail: "Google Docs export failed" }));
     throw new Error(err.detail || "Google Docs export failed");
+  }
+  return res.json();
+}
+
+/**
+ * Regenerates the batch's publication PDF (A4 pages, guaranteed by the
+ * backend MediaBox guardrail) and saves it to the connected Google Drive.
+ */
+export async function saveBatchPdfToDrive(
+  batchId: string
+): Promise<GoogleDocsPdfResult & { batch_id?: string }> {
+  const res = await queuedFetch(`${API_BASE}/google/save-pdf/${batchId}`, {
+    method: "POST",
+    headers: getHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to save PDF to Google Drive" }));
+    throw new Error(err.detail || "Failed to save PDF to Google Drive");
   }
   return res.json();
 }
