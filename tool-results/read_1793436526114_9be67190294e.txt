@@ -1,0 +1,692 @@
+     1→from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form, Header, Query, status, BackgroundTasks
+     2→from fastapi.responses import FileResponse, Response
+     3→from sqlalchemy.orm import Session
+     4→from typing import List, Optional, Dict, Any
+     5→import os
+     6→import re
+     7→import shutil
+     8→import uuid
+     9→import json
+    10→import csv
+    11→import io
+    12→
+    13→from app.database import get_db
+    14→from app.config import settings
+    15→from app.models.batch import Batch, DocumentPage
+    16→from app.models.extraction import ExtractionResult, FieldCorrectionAudit
+    17→from app.schemas.batch import (
+    18→    BatchResponse,
+    19→    DocumentPageResponse,
+    20→    PageReorderRequest,
+    21→    FieldCorrectionRequest,
+    22→)
+    23→from app.schemas.extraction import ExamPaperExtraction
+    24→from app.services.image_processing import process_page_image
+    25→from app.services.page_ordering import propose_batch_page_order
+    26→from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError, GeminiExtractionError
+    27→from app.services.validator import validate_exam_paper
+    28→from app.services.memory_engine import InstitutionalMemoryService
+    29→from app.services.pdf_generator import generate_sindhi_pdf
+    30→
+    31→router = APIRouter(prefix="/batches", tags=["Batches & Documents"])
+    32→
+    33→# Prompts live at repo-root prompts/ (local dev & repo checkout). In the
+    34→# serverless bundle the backend source is staged under one tree, so fall back
+    35→# to backend/prompts (staged copy) when the repo-root dir is not present.
+    36→_BACKEND_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
+    37→PROMPTS_CANDIDATES = [
+    38→    os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", "..", "prompts")),
+    39→    os.path.join(_BACKEND_ROOT, "prompts"),
+    40→]
+    41→PROMPTS_DIR = next((p for p in PROMPTS_CANDIDATES if os.path.isdir(p)), PROMPTS_CANDIDATES[0])
+    42→MASTER_V4_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v4.md")
+    43→MASTER_V3_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v3.md")
+    44→ADDENDUM_PATH = os.path.join(PROMPTS_DIR, "runtime_addendum.md")
+    45→SYSTEM_PROMPT_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_system.md")
+    46→SITUATIONS_DIR = os.path.join(PROMPTS_DIR, "situations")
+    47→
+    48→# Paper language support: each language has its own master prompt; situation
+    49→# articles (pre-written OCR situation handling) inject by language and subject.
+    50→ALLOWED_LANGUAGES = ("sindhi", "urdu", "english")
+    51→ALLOWED_SUBJECTS = ("general", "mathematics")
+    52→MASTER_BY_LANGUAGE = {
+    53→    "sindhi": MASTER_V4_PATH,
+    54→    "urdu": os.path.join(PROMPTS_DIR, "urdu_ocr_master_v1.md"),
+    55→    "english": os.path.join(PROMPTS_DIR, "english_ocr_master_v1.md"),
+    56→}
+    57→SITUATION_BY_LANGUAGE = {"urdu": "urdu.md", "english": "english.md"}
+    58→SITUATION_BY_SUBJECT = {"mathematics": "maths.md"}
+    59→
+    60→
+    61→def _read_file(path: str) -> str:
+    62→    try:
+    63→        with open(path, "r", encoding="utf-8") as f:
+    64→            return f.read().strip()
+    65→    except Exception:
+    66→        return ""
+    67→
+    68→def _compress_system_prompt(text: str) -> str:
+    69→    """User directive: the system prompt carries ZERO decorative formatting.
+    70→    Strips horizontal rules, emoji/symbol ornaments, list bullet markers and
+    71→    every blank line; collapses whitespace runs. Functional tokens the parsers
+    72→    rely on (###SECTION headings, ===AUDIT===, ===JSON===) survive because only
+    73→    standalone decoration lines are removed."""
+    74→    t = text
+    75→    t = re.sub(r"^[ \t]*([-*=_=~]{3,})[ \t]*$", "", t, flags=re.MULTILINE)  # standalone rule lines
+    76→    t = re.sub(r"[\u26a0\u2705\u274c\u2713\u2717\u2b50\ud83d\udccc\ud83d\udd27\u2022\u2605\u2192]+", " ", t)  # emoji/ornaments
+    77→    t = re.sub(r"^[ \t]*[-\u2022][ \t]+", "", t, flags=re.MULTILINE)  # bullet markers
+    78→    t = re.sub(r"[ \t]+\n", "\n", t)  # trailing spaces
+    79→    t = re.sub(r"\n{2,}", "\n", t)  # blank lines gone
+    80→    t = re.sub(r"[ \t]{2,}", " ", t)  # space runs
+    81→    return t.strip()
+    82→
+    83→
+    84→def load_system_instruction(language: str = "sindhi", subject: str = "general") -> str:
+    85→    """Per-language master prompt + runtime addendum + pre-written situation
+    86→    articles. Language selects the master (sindhi v4 falls back to v3); the
+    87→    language situation article and the subject situation article (e.g.
+    88→    mathematics) are appended when applicable. Everything is compressed to a
+    89→    decoration-free block (user directive)."""
+    90→    language = language if language in ALLOWED_LANGUAGES else "sindhi"
+    91→    subject = subject if subject in ALLOWED_SUBJECTS else "general"
+    92→    try:
+    93→        master = _read_file(MASTER_BY_LANGUAGE.get(language, MASTER_V4_PATH))
+    94→        if language == "sindhi" and not master:
+    95→            master = _read_file(MASTER_V3_PATH)
+    96→        if not master:
+    97→            master = _read_file(MASTER_V4_PATH) or _read_file(SYSTEM_PROMPT_PATH)
+    98→        if master:
+    99→            parts = [
+   100→                "MASTER PROMPT (verbatim, highest priority — apply exactly as written):",
+   101→                master,
+   102→                f"RUNTIME ADDENDUM:\n{_read_file(ADDENDUM_PATH)}",
+   103→            ]
+   104→            lang_article = SITUATION_BY_LANGUAGE.get(language)
+   105→            if lang_article:
+   106→                parts.append(f"ACTIVE SITUATION ARTICLE — {language.upper()} (follow it for every reading decision):\n{_read_file(os.path.join(SITUATIONS_DIR, lang_article))}")
+   107→            subj_article = SITUATION_BY_SUBJECT.get(subject)
+   108→            if subj_article:
+   109→                parts.append(f"ACTIVE SITUATION ARTICLE — {subject.upper()} (follow it for every reading decision):\n{_read_file(os.path.join(SITUATIONS_DIR, subj_article))}")
+   110→            return _compress_system_prompt("\n".join(parts))
+   111→    except Exception:
+   112→        pass
+   113→    return "You are an expert handwritten exam-paper OCR system. Extract text faithfully."
+   114→
+   115→def get_current_institution_id(x_institution_id: Optional[str] = Header(None)) -> str:
+   116→    return x_institution_id or "default-institution"
+   117→
+   118→@router.post("", response_model=BatchResponse, status_code=status.HTTP_201_CREATED)
+   119→async def create_batch_and_upload_pages(
+   120→    title: str = Form(...),
+   121→    template_type: str = Form("exam_paper"),
+   122→    language: str = Form("sindhi"),
+   123→    subject: str = Form("general"),
+   124→    files: List[UploadFile] = File(...),
+   125→    db: Session = Depends(get_db),
+   126→    institution_id: str = Depends(get_current_institution_id)
+   127→):
+   128→    """
+   129→    Accepts a batch of unordered handwritten page photographs.
+   130→    Preprocesses images, checks quality, and proposes an initial page order.
+   131→    """
+   132→    if len(files) == 0:
+   133→        raise HTTPException(status_code=400, detail="At least one image file is required")
+   134→    if len(files) > settings.MAX_PAGES_PER_BATCH:
+   135→        raise HTTPException(status_code=400, detail=f"Maximum pages per batch is {settings.MAX_PAGES_PER_BATCH}")
+   136→
+   137→    # Validate image extensions
+   138→    allowed_exts = {".jpg", ".jpeg", ".png", ".webp"}
+   139→    for f in files:
+   140→        ext = os.path.splitext(f.filename or "")[1].lower()
+   141→        if ext not in allowed_exts:
+   142→            raise HTTPException(status_code=400, detail=f"Unsupported format '{ext}'. Allowed: JPEG, PNG, WebP.")
+   143→
+   144→    # Create Batch Record
+   145→    batch = Batch(
+   146→        institution_id=institution_id,
+   147→        title=title,
+   148→        template_type=template_type,
+   149→        language=language if language in ALLOWED_LANGUAGES else "sindhi",
+   150→        subject=subject if subject in ALLOWED_SUBJECTS else "general",
+   151→        status="preprocessing",
+   152→        total_pages=len(files)
+   153→    )
+   154→    db.add(batch)
+   155→    db.commit()
+   156→    db.refresh(batch)
+   157→
+   158→    batch_dir = os.path.join(settings.STORAGE_DIR, batch.id)
+   159→    orig_dir = os.path.join(batch_dir, "originals")
+   160→    proc_dir = os.path.join(batch_dir, "processed")
+   161→    os.makedirs(orig_dir, exist_ok=True)
+   162→    os.makedirs(proc_dir, exist_ok=True)
+   163→
+   164→    page_records = []
+   165→    seen_hashes = set()
+   166→
+   167→    for idx, uploaded_file in enumerate(files):
+   168→        safe_name = f"page_{idx+1:02d}_{os.path.basename(uploaded_file.filename)}"
+   169→        orig_path = os.path.join(orig_dir, safe_name)
+   170→        proc_path = os.path.join(proc_dir, safe_name)
+   171→
+   172→        # Save immutable original
+   173→        with open(orig_path, "wb") as buffer:
+   174→            shutil.copyfileobj(uploaded_file.file, buffer)
+   175→        
+   176→        file_size = os.path.getsize(orig_path)
+   177→
+   178→        # Execute preprocessing pipeline
+   179→        proc_result = process_page_image(orig_path, proc_path)
+   180→
+   181→        # Duplicate check within batch
+   182→        is_dup = proc_result["perceptual_hash"] in seen_hashes
+   183→        seen_hashes.add(proc_result["perceptual_hash"])
+   184→
+   185→        doc_page = DocumentPage(
+   186→            batch_id=batch.id,
+   187→            original_filename=uploaded_file.filename,
+   188→            file_path=orig_path,
+   189→            processed_file_path=proc_path,
+   190→            file_size_bytes=file_size,
+   191→            image_width=proc_result["processed_width"],
+   192→            image_height=proc_result["processed_height"],
+   193→            sequence_order=idx + 1,
+   194→            blur_score=proc_result["blur_score"],
+   195→            skew_angle=proc_result["skew_angle"],
+   196→            is_blurry=proc_result["is_blurry"],
+   197→            is_duplicate=is_dup,
+   198→            perceptual_hash=proc_result["perceptual_hash"],
+   199→            preprocessing_log=proc_result["transformations_applied"]
+   200→        )
+   201→        db.add(doc_page)
+   202→        page_records.append(doc_page)
+   203→
+   204→    db.commit()
+   205→
+   206→    # Run page-ordering heuristic
+   207→    pages_for_ordering = [
+   208→        {"id": p.id, "original_filename": p.original_filename, "text_hint": p.original_filename}
+   209→        for p in page_records
+   210→    ]
+   211→    proposed_order = propose_batch_page_order(pages_for_ordering)
+   212→    order_map = {item["page_id"]: item for item in proposed_order}
+   213→
+   214→    for p in page_records:
+   215→        if p.id in order_map:
+   216→            p.sequence_order = order_map[p.id]["proposed_sequence_order"]
+   217→            p.suggested_page_number = order_map[p.id]["suggested_page_number"]
+   218→            p.order_confidence = order_map[p.id]["order_confidence"]
+   219→            p.order_evidence = order_map[p.id]["order_evidence"]
+   220→
+   221→    batch.status = "preprocessed"
+   222→    db.commit()
+   223→    db.refresh(batch)
+   224→    return batch
+   225→
+   226→@router.get("", response_model=List[BatchResponse])
+   227→def list_batches(
+   228→    db: Session = Depends(get_db),
+   229→    institution_id: str = Depends(get_current_institution_id)
+   230→):
+   231→    return db.query(Batch).filter(Batch.institution_id == institution_id).order_by(Batch.created_at.desc()).all()
+   232→
+   233→@router.get("/{batch_id}", response_model=BatchResponse)
+   234→def get_batch(
+   235→    batch_id: str,
+   236→    db: Session = Depends(get_db),
+   237→    institution_id: str = Depends(get_current_institution_id)
+   238→):
+   239→    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+   240→    if not batch:
+   241→        raise HTTPException(status_code=404, detail="Batch not found")
+   242→    return batch
+   243→
+   244→@router.post("/{batch_id}/reorder", response_model=BatchResponse)
+   245→def confirm_or_update_page_order(
+   246→    batch_id: str,
+   247→    req: PageReorderRequest,
+   248→    db: Session = Depends(get_db),
+   249→    institution_id: str = Depends(get_current_institution_id)
+   250→):
+   251→    """Allows user to manually reorder pages before extraction."""
+   252→    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+   253→    if not batch:
+   254→        raise HTTPException(status_code=404, detail="Batch not found")
+   255→
+   256→    page_dict = {p.id: p for p in batch.pages}
+   257→    for item in req.pages:
+   258→        if item.page_id in page_dict:
+   259→            page_dict[item.page_id].sequence_order = item.sequence_order
+   260→            page_dict[item.page_id].is_order_confirmed = True
+   261→
+   262→    batch.status = "ordering_confirmed"
+   263→    db.commit()
+   264→    db.refresh(batch)
+   265→    return batch
+   266→
+   267→def execute_batch_extraction(
+   268→    batch_id: str,
+   269→    institution_id: str,
+   270→    job_id: Optional[str] = None,
+   271→    model_override: Optional[str] = None,
+   272→    thinking_override: Optional[str] = None,
+   273→):
+   274→    """Worker logic for Gemini extraction and deterministic validation."""
+   275→    from app.database import SessionLocal
+   276→    db = SessionLocal()
+   277→    try:
+   278→        batch = db.query(Batch).filter(Batch.id == batch_id).first()
+   279→        if not batch:
+   280→            return
+   281→
+   282→        batch.status = "extracting"
+   283→        db.commit()
+   284→
+   285→        # Load system instruction for this batch's language/subject and active
+   286→        # tenant memory
+   287→        sys_prompt = load_system_instruction(
+   288→            (batch.language or "sindhi"),
+   289→            (batch.subject or "general"),
+   290→        )
+   291→        active_memory = InstitutionalMemoryService.compile_active_context(db, institution_id)
+   292→
+   293→        provider = GeminiDocumentProvider(
+   294→            model_override=model_override,
+   295→            thinking_override=thinking_override,
+   296→            language=(batch.language or "sindhi"),
+   297→        )
+   298→
+   299→        # Process each page in confirmed sequence order
+   300→        pages = sorted(batch.pages, key=lambda x: x.sequence_order)
+   301→        total = len(pages)
+   302→        done = 0
+   303→        if job_id:
+   304→            ocr_stream.emit(job_id, "status", stage="queued", message=f"Batch '{batch.title}' — {total} page(s) queued")
+   305→        for page in pages:
+   306→            # Skip if already extracted
+   307→            if page.extraction:
+   308→                continue
+   309→
+   310→            if job_id:
+   311→                ocr_stream.emit(job_id, "status", stage="page", page_no=page.sequence_order, total_pages=total, filename=page.original_filename, message=f"Page {page.sequence_order}/{total}: {page.original_filename}")
+   312→
+   313→            # Target the processed image if available, else original
+   314→            img_to_extract = page.processed_file_path or page.file_path
+   315→            payload = provider.extract_document(
+   316→                image_path=img_to_extract,
+   317→                system_instruction=sys_prompt,
+   318→                institutional_context=active_memory,
+   319→                job_id=job_id,
+   320→            )
+   321→
+   322→            # Run deterministic validation
+   323→            issues = validate_exam_paper(payload.extraction)
+   324→            flags_json = [i.model_dump() for i in issues]
+   325→            if job_id:
+   326→                for i in issues:
+   327→                    ocr_stream.emit(job_id, "validator", message=f"{i.field_path}: {i.message}", severity=i.severity)
+   328→
+   329→            overall_conf = "high"
+   330→            if any(i.severity == "error" for i in issues):
+   331→                overall_conf = "low"
+   332→            elif any(i.severity == "warning" for i in issues):
+   333→                overall_conf = "medium"
+   334→
+   335→            extraction_rec = ExtractionResult(
+   336→                page_id=page.id,
+   337→                model_id=payload.model_id,
+   338→                prompt_version=payload.prompt_version,
+   339→                thinking_level=payload.thinking_level,
+   340→                execution_time_seconds=payload.execution_time_seconds,
+   341→                input_tokens=payload.input_tokens,
+   342→                output_tokens=payload.output_tokens,
+   343→                cost_usd_estimate=payload.cost_usd_estimate,
+   344→                verbatim_transcription=payload.verbatim_transcription,
+   345→                structured_data=payload.extraction.model_dump(),
+   346→                overall_confidence=overall_conf,
+   347→                validation_flags=flags_json,
+   348→                is_reviewed=False
+   349→            )
+   350→            db.add(extraction_rec)
+   351→            db.commit()
+   352→            done += 1
+   353→
+   354→        batch.status = "needs_review"
+   355→        db.commit()
+   356→        if job_id:
+   357→            ocr_stream.emit(job_id, "status", stage="done", result={"elapsed_seconds": 0, "pages": done}, message=f"Extraction complete — {done} page(s) saved")
+   358→            ocr_stream.set_status(job_id, "done")
+   359→
+   360→    except GeminiAuthError as gae:
+   361→        batch = db.query(Batch).filter(Batch.id == batch_id).first()
+   362→        if batch:
+   363→            batch.status = "failed"
+   364→            batch.error_message = str(gae)
+   365→            db.commit()
+   366→        if job_id:
+   367→            ocr_stream.emit(job_id, "status", stage="error", message=str(gae))
+   368→            ocr_stream.set_status(job_id, "error")
+   369→    except Exception as e:
+   370→        batch = db.query(Batch).filter(Batch.id == batch_id).first()
+   371→        if batch:
+   372→            batch.status = "failed"
+   373→            batch.error_message = f"Extraction error: {str(e)}"
+   374→            db.commit()
+   375→        if job_id:
+   376→            ocr_stream.emit(job_id, "status", stage="error", message=f"Extraction error: {str(e)[:300]}")
+   377→            ocr_stream.set_status(job_id, "error")
+   378→    finally:
+   379→        db.close()
+   380→
+   381→@router.post("/{batch_id}/extract", response_model=BatchResponse)
+   382→def trigger_batch_extraction(
+   383→    batch_id: str,
+   384→    background_tasks: BackgroundTasks,
+   385→    model: Optional[str] = Query(None, description="Gemini model override (whitelisted)"),
+   386→    thinking_level: Optional[str] = Query(None, description="Thinking level: low | medium | high"),
+   387→    db: Session = Depends(get_db),
+   388→    institution_id: str = Depends(get_current_institution_id)
+   389→):
+   390→    """Triggers background Gemini extraction (legacy, no stream)."""
+   391→    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+   392→    if not batch:
+   393→        raise HTTPException(status_code=404, detail="Batch not found")
+   394→
+   395→    batch.status = "extracting"
+   396→    db.commit()
+   397→
+   398→    background_tasks.add_task(
+   399→        execute_batch_extraction,
+   400→        batch.id,
+   401→        institution_id,
+   402→        None,
+   403→        model,
+   404→        thinking_level,
+   405→    )
+   406→    return batch
+   407→
+   408→@router.post("/{batch_id}/extract-stream")
+   409→def trigger_batch_extraction_stream(
+   410→    batch_id: str,
+   411→    model: Optional[str] = Query(None, description="Gemini model override (whitelisted)"),
+   412→    thinking_level: Optional[str] = Query(None, description="Thinking level: low | medium | high"),
+   413→    db: Session = Depends(get_db),
+   414→    institution_id: str = Depends(get_current_institution_id)
+   415→):
+   416→    """Triggers extraction as a transparent JOB: returns {job_id}; every
+   417→    thought, AI-written python block, execution result, crop, correction and
+   418→    validator flag streams via GET /api/jobs/{job_id}/events (SSE).
+   419→    Accepts optional `model` and `thinking_level` query params for per-run
+   420→    engine selection (validated server-side against whitelists)."""
+   421→    from app.services import ocr_stream
+   422→
+   423→    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+   424→    if not batch:
+   425→        raise HTTPException(status_code=404, detail="Batch not found")
+   426→    if batch.status == "extracting":
+   427→        raise HTTPException(status_code=409, detail="Extraction already running for this batch")
+   428→
+   429→    job_id = ocr_stream.new_job_id()
+   430→    ocr_stream.set_status(job_id, "running")
+   431→    selection_note = ""
+   432→    if model or thinking_level:
+   433→        selection_note = f" (model={model or 'engine default'}, thinking={thinking_level or 'engine default'})"
+   434→    ocr_stream.emit(job_id, "status", stage="queued", message=f"Job {job_id} accepted for batch '{batch.title}'{selection_note}")
+   435→
+   436→    batch.status = "extracting"
+   437→    db.commit()
+   438→
+   439→    thread = threading.Thread(
+   440→        target=execute_batch_extraction,
+   441→        args=(batch.id, institution_id, job_id, model, thinking_level),
+   442→        daemon=True,
+   443→        name=f"extract-{job_id}",
+   444→    )
+   445→    thread.start()
+   446→    return {"job_id": job_id, "batch_id": batch.id, "status_url": f"/api/jobs/{job_id}/events", "log_url": f"/api/jobs/{job_id}/log"}
+   447→
+   448→@router.get("/{batch_id}/pages/{page_id}/extraction")
+   449→def get_page_extraction(
+   450→    batch_id: str,
+   451→    page_id: str,
+   452→    db: Session = Depends(get_db),
+   453→    institution_id: str = Depends(get_current_institution_id)
+   454→):
+   455→    page = db.query(DocumentPage).filter(DocumentPage.id == page_id, DocumentPage.batch_id == batch_id).first()
+   456→    if not page or not page.extraction:
+   457→        raise HTTPException(status_code=404, detail="Extraction result not found for this page")
+   458→    
+   459→    return {
+   460→        "page_id": page.id,
+   461→        "filename": page.original_filename,
+   462→        "sequence_order": page.sequence_order,
+   463→        "processed_file_path": page.processed_file_path,
+   464→        "model_id": page.extraction.model_id,
+   465→        "verbatim_transcription": page.extraction.verbatim_transcription,
+   466→        "structured_data": page.extraction.structured_data,
+   467→        "overall_confidence": page.extraction.overall_confidence,
+   468→        "validation_flags": page.extraction.validation_flags,
+   469→        "is_reviewed": page.extraction.is_reviewed,
+   470→        "corrections": [
+   471→            {
+   472→                "field_path": c.field_path,
+   473→                "original_value": c.original_value,
+   474→                "corrected_value": c.corrected_value,
+   475→                "promoted_to_memory": c.promoted_to_memory,
+   476→                "created_at": c.created_at
+   477→            }
+   478→            for c in page.extraction.corrections
+   479→        ]
+   480→    }
+   481→
+   482→import copy
+   483→import threading
+   484→from sqlalchemy.orm.attributes import flag_modified
+   485→
+   486→from app.services import ocr_stream
+   487→
+   488→@router.patch("/{batch_id}/pages/{page_id}/fields")
+   489→def update_page_field_and_correct(
+   490→    batch_id: str,
+   491→    page_id: str,
+   492→    req: FieldCorrectionRequest,
+   493→    db: Session = Depends(get_db),
+   494→    institution_id: str = Depends(get_current_institution_id)
+   495→):
+   496→    """
+   497→    Applies human correction to an extracted field and optionally promotes to institutional memory.
+   498→    """
+   499→    page = db.query(DocumentPage).filter(DocumentPage.id == page_id, DocumentPage.batch_id == batch_id).first()
+   500→    if not page or not page.extraction:
+   501→        raise HTTPException(status_code=404, detail="Extraction result not found")
+   502→
+   503→    ext_rec = page.extraction
+   504→    structured = copy.deepcopy(ext_rec.structured_data)
+   505→
+   506→    # Apply edit to nested dictionary
+   507→    parts = req.field_path.split(".")
+   508→    curr = structured
+   509→    for p in parts[:-1]:
+   510→        if p.isdigit():
+   511→            curr = curr[int(p)]
+   512→        else:
+   513→            curr = curr.setdefault(p, {})
+   514→    last_key = int(parts[-1]) if parts[-1].isdigit() else parts[-1]
+   515→    curr[last_key] = req.corrected_value
+   516→
+   517→    ext_rec.structured_data = structured
+   518→    flag_modified(ext_rec, "structured_data")
+   519→    ext_rec.is_reviewed = True
+   520→
+   521→    # Audit log
+   522→    audit = FieldCorrectionAudit(
+   523→        extraction_id=ext_rec.id,
+   524→        field_path=req.field_path,
+   525→        original_value=req.original_value,
+   526→        corrected_value=req.corrected_value,
+   527→        promoted_to_memory=req.promoted_to_memory,
+   528→        reviewer_user_id="reviewer"
+   529→    )
+   530→    db.add(audit)
+   531→
+   532→    # Optional promotion to Institutional Memory
+   533→    promoted_memory = None
+   534→    if req.promoted_to_memory and req.original_value:
+   535→        promoted_memory = InstitutionalMemoryService.promote_field_correction(
+   536→            db=db,
+   537→            institution_id=institution_id,
+   538→            batch_id=batch_id,
+   539→            page_id=page_id,
+   540→            key_pattern=req.original_value,
+   541→            canonical_value=req.corrected_value,
+   542→            category=req.memory_category or "handwriting_confusion",
+   543→            title=req.memory_title or f"Verified Correction: {req.original_value}"
+   544→        )
+   545→
+   546→    # Re-run validator
+   547→    validated_schema = ExamPaperExtraction.model_validate(structured)
+   548→    new_issues = validate_exam_paper(validated_schema)
+   549→    ext_rec.validation_flags = [i.model_dump() for i in new_issues]
+   550→
+   551→    db.commit()
+   552→    db.refresh(ext_rec)
+   553→
+   554→    return {
+   555→        "status": "updated",
+   556→        "structured_data": ext_rec.structured_data,
+   557→        "validation_flags": ext_rec.validation_flags,
+   558→        "promoted_memory_id": promoted_memory.id if promoted_memory else None
+   559→    }
+   560→
+   561→@router.post("/{batch_id}/approve", response_model=BatchResponse)
+   562→def approve_batch(
+   563→    batch_id: str,
+   564→    db: Session = Depends(get_db),
+   565→    institution_id: str = Depends(get_current_institution_id)
+   566→):
+   567→    """Approves batch after human review."""
+   568→    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+   569→    if not batch:
+   570→        raise HTTPException(status_code=404, detail="Batch not found")
+   571→
+   572→    batch.status = "approved"
+   573→    db.commit()
+   574→    db.refresh(batch)
+   575→    return batch
+   576→
+   577→@router.post("/{batch_id}/pdf", response_model=BatchResponse)
+   578→def generate_batch_pdf(
+   579→    batch_id: str,
+   580→    db: Session = Depends(get_db),
+   581→    institution_id: str = Depends(get_current_institution_id)
+   582→):
+   583→    """Compiles the verified multi-page Sindhi PDF in confirmed page sequence."""
+   584→    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+   585→    if not batch:
+   586→        raise HTTPException(status_code=404, detail="Batch not found")
+   587→
+   588→    pages = sorted(batch.pages, key=lambda x: x.sequence_order)
+   589→    extractions = []
+   590→    for p in pages:
+   591→        if p.extraction and p.extraction.structured_data:
+   592→            extractions.append(ExamPaperExtraction.model_validate(p.extraction.structured_data))
+   593→
+   594→    if not extractions:
+   595→        raise HTTPException(status_code=400, detail="No extracted data found to generate PDF")
+   596→
+   597→    pdf_filename = f"sonardocs_{batch.id}.pdf"
+   598→    pdf_out = os.path.join(settings.GENERATED_PDF_DIR, pdf_filename)
+   599→    generate_sindhi_pdf(extractions, pdf_out, institution_title=batch.title)
+   600→
+   601→    batch.pdf_path = pdf_out
+   602→    batch.status = "pdf_generated"
+   603→    db.commit()
+   604→    db.refresh(batch)
+   605→    return batch
+   606→
+   607→@router.get("/{batch_id}/download/pdf")
+   608→def download_batch_pdf(
+   609→    batch_id: str,
+   610→    db: Session = Depends(get_db),
+   611→    institution_id: str = Depends(get_current_institution_id)
+   612→):
+   613→    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+   614→    if not batch or not batch.pdf_path or not os.path.exists(batch.pdf_path):
+   615→        raise HTTPException(status_code=404, detail="Generated PDF not found")
+   616→    
+   617→    return FileResponse(
+   618→        batch.pdf_path,
+   619→        media_type="application/pdf",
+   620→        filename=f"{batch.title.replace(' ', '_')}.pdf"
+   621→    )
+   622→
+   623→@router.get("/{batch_id}/download/json")
+   624→def download_batch_json(
+   625→    batch_id: str,
+   626→    db: Session = Depends(get_db),
+   627→    institution_id: str = Depends(get_current_institution_id)
+   628→):
+   629→    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+   630→    if not batch:
+   631→        raise HTTPException(status_code=404, detail="Batch not found")
+   632→
+   633→    pages = sorted(batch.pages, key=lambda x: x.sequence_order)
+   634→    export_data = {
+   635→        "batch_id": batch.id,
+   636→        "title": batch.title,
+   637→        "institution_id": batch.institution_id,
+   638→        "pages": [
+   639→            {
+   640→                "page_number": p.sequence_order,
+   641→                "original_filename": p.original_filename,
+   642→                "data": p.extraction.structured_data if p.extraction else None
+   643→            }
+   644→            for p in pages
+   645→        ]
+   646→    }
+   647→    return Response(
+   648→        content=json.dumps(export_data, ensure_ascii=False, indent=2),
+   649→        media_type="application/json",
+   650→        headers={"Content-Disposition": f"attachment; filename={batch.title.replace(' ', '_')}.json"}
+   651→    )
+   652→
+   653→@router.get("/{batch_id}/download/csv")
+   654→def download_batch_csv(
+   655→    batch_id: str,
+   656→    db: Session = Depends(get_db),
+   657→    institution_id: str = Depends(get_current_institution_id)
+   658→):
+   659→    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+   660→    if not batch:
+   661→        raise HTTPException(status_code=404, detail="Batch not found")
+   662→
+   663→    pages = sorted(batch.pages, key=lambda x: x.sequence_order)
+   664→    output = io.StringIO()
+   665→    writer = csv.writer(output)
+   666→    writer.writerow(["Page", "Roll Number", "Student Name", "Subject", "Total Marks", "Obtained Marks", "Question", "Answer", "Marks"])
+   667→
+   668→    for p in pages:
+   669→        if p.extraction and p.extraction.structured_data:
+   670→            s_data = p.extraction.structured_data
+   671→            hdr = s_data.get("header", {})
+   672→            roll = hdr.get("roll_number", "")
+   673→            student = hdr.get("student_name", "")
+   674→            subj = hdr.get("subject_name", "")
+   675→            tot = hdr.get("total_marks", "")
+   676→            obt = hdr.get("obtained_marks", "")
+   677→
+   678→            sections = s_data.get("sections", [])
+   679→            for sec in sections:
+   680→                for item in sec.get("items", []):
+   681→                    q = item.get("question_text_verbatim", "")
+   682→                    a = item.get("student_answer_verbatim", "")
+   683→                    m = item.get("obtained_marks", "")
+   684→                    writer.writerow([p.sequence_order, roll, student, subj, tot, obt, q, a, m])
+   685→
+   686→    output.seek(0)
+   687→    return Response(
+   688→        content=output.getvalue(),
+   689→        media_type="text/csv",
+   690→        headers={"Content-Disposition": f"attachment; filename={batch.title.replace(' ', '_')}.csv"}
+   691→    )
+   692→
