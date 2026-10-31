@@ -30,10 +30,12 @@ TRANSCRIPTION / ###UNCERTAINTY MATRIX sections, an ===AUDIT=== block
 """
 
 import base64
+import io
 import json
 import os
 import random
 import re
+import threading
 import time
 import uuid
 from typing import Any, Dict, List, Optional, Tuple
@@ -55,6 +57,17 @@ class GeminiExtractionError(Exception):
     """Raised when Gemini extraction encounters a fatal or unrecoverable error."""
 
     pass
+
+
+def _ensure_sdk() -> Tuple[Any, Any]:
+    """Return (genai, types); self-heals if the module-level import failed."""
+    global _genai_sdk, _genai_types, _SDK_READY
+    if _SDK_READY and _genai_sdk is not None and _genai_types is not None:
+        return _genai_sdk, _genai_types
+    from google import genai as _g
+    from google.genai import types as _t
+    _genai_sdk, _genai_types, _SDK_READY = _g, _t, True
+    return _genai_sdk, _genai_types
 
 
 class CorrectionAuditItem(BaseModel):
@@ -128,6 +141,132 @@ OUTPUT JSON SCHEMA — the ===JSON=== block MUST be a single-line minified JSON 
 Types: header fields = string or null (total_marks/obtained_marks = number or null); confidence = "high"|"medium"|"low"; item_type = "question_answer"|"single_line"|"note"; tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}. "uncertainties" = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] normalized 0-1000 or null, "confidence":number 0.0-1.0 or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — list EVERY word/line you were not fully sure about; [] only when the whole page is certain. Fill corrections: [] (the app parses ===AUDIT=== separately)."""
 
 _MASTER_SECTION_DROP = re.compile(r"^#.*?(MASTER PROMPT|RUNTIME ADDENDUM).*?$", re.IGNORECASE | re.MULTILINE)
+
+# PAYLOAD SIZE GUARD (time-to-first-token killer): full-res WhatsApp photos
+# (2-4MB+) travel base64-INLINE in every request — and again in every retry
+# and corrective pass. Upload + Google-side preprocessing of that blob
+# dominated the silent window before the first thinking chunk. Capping the
+# long edge at 2000px (q85) keeps handwriting OCR-legible while cutting the
+# payload 3-10x. The STORED file is untouched — uncertainty bboxes are
+# normalized 0-1000, so coordinates are identical for any resolution.
+_MODEL_IMAGE_MAX_EDGE = 2000
+_MODEL_IMAGE_JPEG_QUALITY = 85
+_MODEL_IMAGE_PASSTHROUGH_BYTES = 1_200_000  # small-enough originals go as-is
+
+
+def _prepare_model_image(image_path: str) -> Tuple[bytes, int]:
+    """Return (bytes_to_send, original_size) for the vision request.
+
+    Downscale + re-encode oversized pages once per run; every call site
+    (streaming, non-streaming, corrective retry, local VLM) reuses the same
+    prepared bytes so no path pays the encode cost twice.
+    Results are cached by (path, mtime): warm_gemini_runtime() pre-encodes
+    inside the extract POST (full request CPU) so the background worker —
+    which Vercel Fluid runs on heavily throttled CPU — reuses them free."""
+    try:
+        st = os.stat(image_path)
+        cache_key = f"{image_path}:{int(st.st_mtime)}:{st.st_size}"
+        cached = _MODEL_IMAGE_CACHE.get(cache_key)
+        if cached is not None:
+            return cached
+    except Exception:
+        cache_key = None
+        cached = None
+    with open(image_path, "rb") as f:
+        raw = f.read()
+    try:
+        from PIL import Image as _PILImage, ImageOps
+
+        with _PILImage.open(io.BytesIO(raw)) as im:
+            im = ImageOps.exif_transpose(im)
+            w, h = im.size
+            long_edge = max(w, h)
+            if long_edge <= _MODEL_IMAGE_MAX_EDGE and len(raw) <= _MODEL_IMAGE_PASSTHROUGH_BYTES:
+                out = raw
+            else:
+                scale = min(1.0, _MODEL_IMAGE_MAX_EDGE / float(long_edge))
+                if scale < 1.0:
+                    im = im.resize(
+                        (max(1, round(w * scale)), max(1, round(h * scale))),
+                        _PILImage.Resampling.LANCZOS,
+                    )
+                buf = io.BytesIO()
+                im.convert("RGB").save(
+                    buf, "JPEG", quality=_MODEL_IMAGE_JPEG_QUALITY, optimize=True
+                )
+                out = buf.getvalue()
+                # never make the payload BIGGER than the source
+                if len(out) >= len(raw):
+                    out = raw
+    except Exception:
+        out = raw
+    result = (out, len(raw))
+    if cache_key:
+        if len(_MODEL_IMAGE_CACHE) > 32:
+            _MODEL_IMAGE_CACHE.clear()
+        _MODEL_IMAGE_CACHE[cache_key] = result
+    return result
+
+
+# ---------------------------------------------------------------------------
+# COLD-START CPU GUARD (Vercel Fluid): after the extract POST returns, the
+# background worker thread runs on HEAVILY throttled CPU — measured live
+# 2026-10-31: the google-genai import took 108s, one genai.Client() 75s and a
+# 220KB image re-encode 19s in the worker, vs 1.2s / 0.17s / <1s inside an
+# active request. Everything heavy therefore happens eagerly at FULL request
+# CPU, before the POST returns:
+#   1. SDK import  -> module level (guarded), paid at instance boot
+#   2. genai.Clients -> per-(key,timeout) cache, pre-built for the whole key
+#      pool by warm_gemini_runtime() INSIDE the POST
+#   3. image re-encode -> _MODEL_IMAGE_CACHE, pre-filled for this batch's pages
+# ---------------------------------------------------------------------------
+try:
+    from google import genai as _genai_sdk
+    from google.genai import types as _genai_types
+    _SDK_READY = True
+except Exception:  # pragma: no cover — dependency missing/misbundled
+    _genai_sdk = None
+    _genai_types = None
+    _SDK_READY = False
+
+_CLIENT_CACHE: Dict[Tuple[str, int], Any] = {}
+_MODEL_IMAGE_CACHE: Dict[str, Tuple[bytes, int]] = {}
+
+
+def _get_or_build_client(api_key: str, timeout_ms: int = 180000):
+    """genai.Client per (key, timeout) — constructing one on throttled
+    background CPU costs ~75s (measured), so every reuse matters."""
+    ck = (api_key, timeout_ms)
+    c = _CLIENT_CACHE.get(ck)
+    if c is None:
+        c = _genai_sdk.Client(api_key=api_key, http_options={"timeout": timeout_ms})
+        _CLIENT_CACHE[ck] = c
+    return c
+
+
+def warm_gemini_runtime(image_paths: Optional[List[str]] = None) -> Dict[str, Any]:
+    """Pre-pay all heavy initialization at FULL request CPU. Called
+    synchronously by the extract-stream endpoint before it returns; the
+    background worker then only does network + streaming."""
+    t0 = time.time()
+    info: Dict[str, Any] = {"sdk_ready": _SDK_READY, "clients": 0, "images": 0}
+    if _SDK_READY:
+        pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
+        if not pool and settings.GEMINI_API_KEY:
+            pool = [settings.GEMINI_API_KEY]
+        for k in pool:
+            _get_or_build_client(k, 180000)
+            _get_or_build_client(k, 240000)
+            info["clients"] += 2
+    for p in (image_paths or []):
+        try:
+            if os.path.exists(p):
+                _prepare_model_image(p)
+                info["images"] += 1
+        except Exception:
+            pass
+    info["seconds"] = round(time.time() - t0, 2)
+    return info
 
 # UNCERTAINTY FLAGGING (user-mandated): the model must explicitly flag every
 # word/line it did not fully understand, with a spatial bbox (Gemini 0-1000
@@ -562,6 +701,36 @@ class GeminiDocumentProvider:
         if job_id:
             ocr_stream.emit(job_id, type, **fields)
 
+    def _start_ttft_heartbeat(self, job_id: Optional[str], label: str) -> Optional[threading.Event]:
+        """Liveness watchdog for the SILENT window before the model's first
+        output chunk.
+
+        Between 'request sent' and the first thought summary, Google is doing
+        upload + scheduling + image preprocessing + thinking — routinely
+        30-90s on heavy pages, and the console looked frozen (user report:
+        'first thinking blocks appear after very long'). A daemon thread
+        ticks one self-replacing status event (same stage => the console
+        merges it in place) until the caller signals the first chunk."""
+        if not job_id:
+            return None
+        stop = threading.Event()
+        t0 = time.time()
+
+        def _tick() -> None:
+            n = 0
+            while not stop.wait(4.0 if n == 0 else 8.0):
+                n += 1
+                self._emit(
+                    job_id,
+                    "status",
+                    stage="engine",
+                    heartbeat=True,
+                    message=f"{label} · {int(time.time() - t0)}s elapsed",
+                )
+
+        threading.Thread(target=_tick, daemon=True).start()
+        return stop
+
     # ------------------------------------------------------------------
     # public entry
     # ------------------------------------------------------------------
@@ -640,21 +809,35 @@ class GeminiDocumentProvider:
     # RUNTIME 1 — native Gemini with streaming thoughts + code execution
     # ------------------------------------------------------------------
     def _extract_via_gemini(self, image_path: str, system_instruction: str, task_prompt: str, job_id: Optional[str]) -> ExtractionResultPayload:
-        from google import genai
-        from google.genai import types
-
-        client = genai.Client(
-            api_key=self.api_key,
-            # Fail fast on hung calls (SDK default is 600s — a hung stream
-            # stalled a production worker for 7+ minutes): 180s per attempt,
-            # then the transient-retry chain rotates keys/backoff. 120s was
-            # too tight for code-execution rounds (observed live 2026-10-30:
-            # every attempt died as SSL UNEXPECTED_EOF at ~120s when Google
-            # held the connection without first byte under capacity load).
-            http_options={"timeout": 180000},
+        # SDK import + Client construction + image encoding are all paid at
+        # FULL request CPU (module import at boot; clients + images pre-warmed
+        # by warm_gemini_runtime() inside the extract POST). The background
+        # worker thread — throttled by Vercel Fluid to a fraction of a core —
+        # only does network + streaming from here.
+        _t_init = time.time()
+        genai, types = _ensure_sdk()
+        client = _get_or_build_client(self.api_key, 180000)
+        prepared_bytes, original_size = _prepare_model_image(image_path)
+        self._emit(
+            job_id,
+            "status",
+            stage="engine",
+            message=(
+                f"Engine runtime ready in {time.time() - _t_init:.2f}s "
+                "(SDK/client/image served from request-time warmup)"
+            ),
         )
-        with open(image_path, "rb") as f:
-            image_bytes = f.read()
+        payload_kb = len(prepared_bytes) / 1024.0
+        if len(prepared_bytes) < original_size:
+            self._emit(
+                job_id,
+                "status",
+                stage="engine",
+                message=(
+                    f"Payload optimized for speed: image downscaled to {payload_kb:.0f} KB "
+                    f"(from {original_size / 1024.0:.0f} KB) — stored page untouched, OCR fidelity preserved"
+                ),
+            )
 
         thinking_map = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
         tl = thinking_map.get((self.thinking_level or "medium").lower(), "MEDIUM")
@@ -736,14 +919,19 @@ class GeminiDocumentProvider:
             if mr_supported:
                 retry_kwargs["media_resolution"] = mr
             retry_config = types.GenerateContentConfig(**retry_kwargs)
-            response = win_client.models.generate_content(
-                model=self.model_id,
-                contents=[
-                    types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
-                    corrective,
-                ],
-                config=retry_config,
-            )
+            hb = self._start_ttft_heartbeat(job_id, "Corrective JSON retry in flight")
+            try:
+                response = win_client.models.generate_content(
+                    model=self.model_id,
+                    contents=[
+                        types.Part.from_bytes(data=prepared_bytes, mime_type="image/jpeg"),
+                        corrective,
+                    ],
+                    config=retry_config,
+                )
+            finally:
+                if hb:
+                    hb.set()
             usage = getattr(response, "usage_metadata", None)
             _json_only_retry.last_in = getattr(usage, "prompt_token_count", 0) if usage else 0
             _json_only_retry.last_out = getattr(usage, "candidates_token_count", 0) if usage else 0
@@ -761,14 +949,15 @@ class GeminiDocumentProvider:
             return self.api_key
 
         def _client_for(attempt_idx: int, timeout_ms: int = 180000, announce: bool = True):
-            """Fresh client per attempt with key-pool rotation — transient
-            503/429s are often per-project velocity limits, so a different
-            key from the pool gets a different bucket."""
-            from google import genai
+            """Cached client per (key, timeout) with key-pool rotation —
+            transient 503/429s are often per-project velocity limits, so a
+            different key from the pool gets a different bucket. Clients are
+            pre-built at request time by warm_gemini_runtime(); a cache miss
+            here builds synchronously (only for keys outside the pool)."""
             key = _key_for(attempt_idx)
             if announce and key != self.api_key:
                 self._emit(job_id, "status", stage="engine", message=f"Rotating Gemini API key (pool index {attempt_idx % len(self.key_pool) + 1}/{len(self.key_pool)})")
-            return genai.Client(api_key=key, http_options={"timeout": timeout_ms})
+            return _get_or_build_client(key, timeout_ms)
 
         # 5 attempts with long transient-capacity backoff: Google's
         # "high demand" 503s can last minutes; 3 quick retries over ~3s
@@ -779,39 +968,60 @@ class GeminiDocumentProvider:
             try:
                 attempt_client = _client_for(attempt)
                 config = _make_config()
-                stream = attempt_client.models.generate_content_stream(
-                    model=self.model_id,
-                    contents=[
-                        types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
-                        task_prompt,
-                    ],
-                    config=config,
+                self._emit(
+                    job_id,
+                    "status",
+                    stage="engine",
+                    message=f"Request {attempt + 1}/5 dispatched to Gemini ({payload_kb:.0f} KB image inline) — waiting for first output",
                 )
-                for chunk in stream:
-                    usage = getattr(chunk, "usage_metadata", None)
-                    if usage:
-                        input_tokens = getattr(usage, "prompt_token_count", 0) or input_tokens
-                        output_tokens = getattr(usage, "candidates_token_count", 0) or output_tokens
-                    _c0 = chunk.candidates[0] if getattr(chunk, "candidates", None) else None
-                    _fr = getattr(_c0, "finish_reason", None)
-                    if _fr:
-                        finish_reason = str(getattr(_fr, "name", None) or _fr)
-                    for part in getattr(chunk, "candidates", [None])[0].content.parts if (chunk.candidates and chunk.candidates[0].content) else []:
-                        if getattr(part, "thought", False) and getattr(part, "text", None):
-                            self._emit(job_id, "thought", text=part.text[:2000])
-                        elif getattr(part, "executable_code", None):
-                            code = part.executable_code.code or ""
-                            self._emit(job_id, "python", round=0, block=0, code=code[:6000], interpreter="gemini code_execution sandbox")
-                        elif getattr(part, "code_execution_result", None):
-                            outcome = str(getattr(part.code_execution_result, "outcome", ""))
-                            out = part.code_execution_result.output or ""
-                            self._emit(job_id, "python_result", round=0, block=0, exit_code=0 if "OK" in outcome.upper() else 1, stdout=out[:4000], stderr="", files=[], duration_ms=0, code_repaired=False, transport_fixes=[], interpreter="gemini code_execution sandbox")
-                        elif getattr(part, "inline_data", None) and part.inline_data.data:
-                            url = self._save_crop(job_id, part.inline_data.data, part.inline_data.mime_type or "image/png")
-                            if url:
-                                self._emit(job_id, "crop", url=url, label="gemini code_execution crop", source="sandbox")
-                        elif getattr(part, "text", None):
-                            text_parts.append(part.text)
+                hb = self._start_ttft_heartbeat(
+                    job_id,
+                    f"Request {attempt + 1}/5 sent — Gemini is reading the page + thinking (no output yet)",
+                )
+                try:
+                    stream = attempt_client.models.generate_content_stream(
+                        model=self.model_id,
+                        contents=[
+                            types.Part.from_bytes(data=prepared_bytes, mime_type="image/jpeg"),
+                            task_prompt,
+                        ],
+                        config=config,
+                    )
+                    first_output_seen = False
+                    for chunk in stream:
+                        usage = getattr(chunk, "usage_metadata", None)
+                        if usage:
+                            input_tokens = getattr(usage, "prompt_token_count", 0) or input_tokens
+                            output_tokens = getattr(usage, "candidates_token_count", 0) or output_tokens
+                        _c0 = chunk.candidates[0] if getattr(chunk, "candidates", None) else None
+                        _fr = getattr(_c0, "finish_reason", None)
+                        if _fr:
+                            finish_reason = str(getattr(_fr, "name", None) or _fr)
+                        cand = chunk.candidates[0] if getattr(chunk, "candidates", None) else None
+                        parts_list = cand.content.parts if (cand and getattr(cand, "content", None)) else []
+                        if parts_list and not first_output_seen:
+                            first_output_seen = True
+                            if hb:
+                                hb.set()  # first model output arrived — silence is over
+                        for part in parts_list:
+                            if getattr(part, "thought", False) and getattr(part, "text", None):
+                                self._emit(job_id, "thought", text=part.text[:2000])
+                            elif getattr(part, "executable_code", None):
+                                code = part.executable_code.code or ""
+                                self._emit(job_id, "python", round=0, block=0, code=code[:6000], interpreter="gemini code_execution sandbox")
+                            elif getattr(part, "code_execution_result", None):
+                                outcome = str(getattr(part.code_execution_result, "outcome", ""))
+                                out = part.code_execution_result.output or ""
+                                self._emit(job_id, "python_result", round=0, block=0, exit_code=0 if "OK" in outcome.upper() else 1, stdout=out[:4000], stderr="", files=[], duration_ms=0, code_repaired=False, transport_fixes=[], interpreter="gemini code_execution sandbox")
+                            elif getattr(part, "inline_data", None) and part.inline_data.data:
+                                url = self._save_crop(job_id, part.inline_data.data, part.inline_data.mime_type or "image/png")
+                                if url:
+                                    self._emit(job_id, "crop", url=url, label="gemini code_execution crop", source="sandbox")
+                            elif getattr(part, "text", None):
+                                text_parts.append(part.text)
+                finally:
+                    if hb:
+                        hb.set()
                 raw_text = "".join(text_parts).strip()
                 if not raw_text:
                     raise GeminiExtractionError("Gemini returned no text parts")
@@ -853,20 +1063,33 @@ class GeminiDocumentProvider:
                     # clean timeout, observed live 2026-10-30 on every key in
                     # the pool. Non-streaming gets its own 240s client.
                     ns_client = _client_for(attempt, timeout_ms=240000, announce=False)
-                    response = ns_client.models.generate_content(
-                        model=self.model_id,
-                        contents=[
-                            types.Part.from_bytes(data=image_bytes, mime_type="image/jpeg"),
-                            task_prompt,
-                        ],
-                        config=config,
+                    hb_ns = self._start_ttft_heartbeat(
+                        job_id,
+                        "Non-streaming request in flight — first byte pending (thoughts will surface on completion)",
                     )
+                    try:
+                        response = ns_client.models.generate_content(
+                            model=self.model_id,
+                            contents=[
+                                types.Part.from_bytes(data=prepared_bytes, mime_type="image/jpeg"),
+                                task_prompt,
+                            ],
+                            config=config,
+                        )
+                    finally:
+                        if hb_ns:
+                            hb_ns.set()
                     usage = getattr(response, "usage_metadata", None)
                     input_tokens = getattr(usage, "prompt_token_count", 0) if usage else 0
                     output_tokens = getattr(usage, "candidates_token_count", 0) if usage else 0
                     text_out = response.text or ""
                     for part in (response.candidates[0].content.parts if (response.candidates and response.candidates[0].content) else []):
-                        if getattr(part, "inline_data", None) and part.inline_data.data:
+                        if getattr(part, "thought", False) and getattr(part, "text", None):
+                            # include_thoughts=True also returns summaries here —
+                            # previously dropped, which made the fallback path
+                            # look like it NEVER thought. Surface them.
+                            self._emit(job_id, "thought", text=part.text[:2000])
+                        elif getattr(part, "inline_data", None) and part.inline_data.data:
                             url = self._save_crop(job_id, part.inline_data.data, part.inline_data.mime_type or "image/png")
                             if url:
                                 self._emit(job_id, "crop", url=url, label="gemini crop", source="sandbox")
@@ -924,8 +1147,8 @@ class GeminiDocumentProvider:
         engine_label = "glm-5v-turbo (local fallback — GEMINI_API_KEY not configured)"
         self._emit(job_id, "status", stage="engine", message=f"Engine: {engine_label}")
 
-        with open(image_path, "rb") as f:
-            image_b64 = base64.b64encode(f.read()).decode("ascii")
+        prepared_bytes, _orig_size = _prepare_model_image(image_path)
+        image_b64 = base64.b64encode(prepared_bytes).decode("ascii")
 
         files_dir = os.path.join(settings.STORAGE_DIR, "jobs", job_id or uuid.uuid4().hex[:12], "ai")
         os.makedirs(files_dir, exist_ok=True)

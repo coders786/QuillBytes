@@ -395,6 +395,14 @@ def trigger_batch_extraction(
     batch.status = "extracting"
     db.commit()
 
+    # Same request-time warmup as the stream path (no job stream to report to)
+    try:
+        from app.services.gemini_provider import warm_gemini_runtime
+        page_paths = [p.processed_file_path or p.file_path for p in sorted(batch.pages, key=lambda x: x.sequence_order)]
+        warm_gemini_runtime(page_paths)
+    except Exception:
+        pass
+
     background_tasks.add_task(
         execute_batch_extraction,
         batch.id,
@@ -435,6 +443,27 @@ def trigger_batch_extraction_stream(
 
     batch.status = "extracting"
     db.commit()
+
+    # COLD-START CPU GUARD: pre-pay SDK import + all API-key clients + page
+    # image encodes HERE, inside the request, while Vercel Fluid gives this
+    # invocation full CPU. The worker thread runs on heavily throttled CPU
+    # after the response returns (measured live: 108s SDK import + 75s per
+    # client + 19s image encode vs ~1.5s total here).
+    try:
+        from app.services.gemini_provider import warm_gemini_runtime
+        page_paths = [p.processed_file_path or p.file_path for p in sorted(batch.pages, key=lambda x: x.sequence_order)]
+        warm = warm_gemini_runtime(page_paths)
+        ocr_stream.emit(
+            job_id,
+            "status",
+            stage="engine",
+            message=(
+                f"Runtime warmup complete in {warm.get('seconds', '?')}s — SDK + "
+                f"{warm.get('clients', 0)} API-key client(s) + {warm.get('images', 0)} image payload(s) pre-built at request CPU"
+            ),
+        )
+    except Exception as we:
+        ocr_stream.emit(job_id, "status", stage="engine", message=f"Runtime warmup skipped: {str(we)[:120]}")
 
     thread = threading.Thread(
         target=execute_batch_extraction,

@@ -398,7 +398,7 @@ export default function LiveOcrConsole({
       };
 
       while (!stopped && !cancelled) {
-        await new Promise((r) => setTimeout(r, 2000));
+        await new Promise((r) => setTimeout(r, 1000));
         if (stopped || cancelled) break;
         let log: { status?: string; events?: JobEvent[] } | null = null;
         try {
