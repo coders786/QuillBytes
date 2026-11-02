@@ -59,6 +59,27 @@ class GeminiExtractionError(Exception):
     pass
 
 
+class EngineDeadlineExceeded(BaseException):
+    """Raised when the serverless JOB BUDGET is exhausted mid-run.
+
+    Subclasses BaseException ON PURPOSE. The engine retry loop, the stream
+    salvage path, the corrective-JSON retry and the local-VLM fallback all
+    use broad `except Exception` nets — a deadline signal must punch through
+    every one of them so the run ends with an HONEST 'deadline reached'
+    failure (batch marked failed + console error event) instead of silently
+    burning the remaining seconds on a fallback round that Vercel will kill
+    anyway. Observed live 2026-11-02: a non-streaming call sat 'first byte
+    pending' for 234s+, the lambda hit its ~300s cap, and the daemon thread
+    died WITHOUT running any except — batch stuck 'extracting' forever,
+    console showing 'Extraction running' forever.
+
+    Callers that MUST handle it: execute_batch_extraction (marks the batch
+    failed + emits the terminal console event). Nothing else may catch it.
+    """
+
+    pass
+
+
 def _ensure_sdk() -> Tuple[Any, Any]:
     """Return (genai, types); self-heals if the module-level import failed."""
     global _genai_sdk, _genai_types, _SDK_READY
@@ -745,7 +766,12 @@ class GeminiDocumentProvider:
         institutional_context: Optional[List[str]] = None,
         max_retries: int = 3,
         job_id: Optional[str] = None,
+        deadline: Optional[float] = None,
     ) -> ExtractionResultPayload:
+        """`deadline`: absolute time.time() after which the engine MUST stop
+        gracefully (serverless job budget). Checked before every network
+        dispatch; exceeding it raises EngineDeadlineExceeded so the job ends
+        honestly instead of being hard-killed mid-flight."""
         started = time.time()
 
         if not os.path.exists(image_path):
@@ -792,7 +818,7 @@ class GeminiDocumentProvider:
         if self.api_key:
             self._emit(job_id, "status", stage="engine", message=f"Gemini {self.model_id} (thinking={self.thinking_level}, code_execution={self.enable_code_execution})")
             try:
-                payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id)
+                payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline)
                 payload.execution_time_seconds = round(time.time() - started, 2)
                 return payload
             except GeminiAuthError:
@@ -815,7 +841,21 @@ class GeminiDocumentProvider:
     # ------------------------------------------------------------------
     # RUNTIME 1 — native Gemini with streaming thoughts + code execution
     # ------------------------------------------------------------------
-    def _extract_via_gemini(self, image_path: str, system_instruction: str, task_prompt: str, job_id: Optional[str]) -> ExtractionResultPayload:
+    def _extract_via_gemini(self, image_path: str, system_instruction: str, task_prompt: str, job_id: Optional[str], deadline: Optional[float] = None) -> ExtractionResultPayload:
+        def _remaining() -> Optional[float]:
+            """Seconds left in the job budget (None = unlimited, local dev)."""
+            return None if deadline is None else deadline - time.time()
+
+        def _guard_dispatch(what: str, min_s: float) -> Optional[float]:
+            """Raise the deadline signal when `min_s` seconds are no longer
+            available; otherwise return the remaining budget."""
+            r = _remaining()
+            if r is not None and r < min_s:
+                raise EngineDeadlineExceeded(
+                    f"Engine job deadline reached ({int(max(0, r))}s left) before {what} — "
+                    "run ended honestly so the batch can be retried from its saved progress"
+                )
+            return r
         # SDK import + Client construction + image encoding are all paid at
         # FULL request CPU (module import at boot; clients + images pre-warmed
         # by warm_gemini_runtime() inside the extract POST). The background
@@ -926,6 +966,7 @@ class GeminiDocumentProvider:
             if mr_supported:
                 retry_kwargs["media_resolution"] = mr
             retry_config = types.GenerateContentConfig(**retry_kwargs)
+            _guard_dispatch("the corrective JSON retry", 45.0)
             hb = self._start_ttft_heartbeat(job_id, "Corrective JSON retry in flight")
             try:
                 response = win_client.models.generate_content(
@@ -972,6 +1013,7 @@ class GeminiDocumentProvider:
         for attempt in range(5):
             text_parts: List[str] = []
             finish_reason = ""
+            _guard_dispatch(f"Gemini request {attempt + 1}/5", 30.0)
             try:
                 attempt_client = _client_for(attempt)
                 config = _make_config()
@@ -1068,8 +1110,21 @@ class GeminiDocumentProvider:
                     # byte of a non-streaming response — a 120s cap here
                     # guarantees a proxy RST (SSL UNEXPECTED_EOF) instead of a
                     # clean timeout, observed live 2026-10-30 on every key in
-                    # the pool. Non-streaming gets its own 240s client.
-                    ns_client = _client_for(attempt, timeout_ms=240000, announce=False)
+                    # the pool. Non-streaming gets its own 240s client — but
+                    # on serverless the 240s wait must fit INSIDE the job
+                    # budget, otherwise Vercel kills the whole invocation
+                    # mid-wait (observed live 2026-11-02: 234s of 'first byte
+                    # pending' heartbeats, then a silent kill, no error event,
+                    # batch stuck 'extracting'). Bound the client timeout by
+                    # the remaining budget and refuse to start the call when
+                    # too little is left to plausibly succeed.
+                    r_ns = _guard_dispatch("the non-streaming re-request", 90.0)
+                    ns_timeout_ms = (
+                        240000
+                        if r_ns is None
+                        else int(max(30.0, min(240.0, r_ns - 25.0)) * 1000)
+                    )
+                    ns_client = _client_for(attempt, timeout_ms=ns_timeout_ms, announce=False)
                     hb_ns = self._start_ttft_heartbeat(
                         job_id,
                         "Non-streaming request in flight — first byte pending (thoughts will surface on completion)",
@@ -1131,6 +1186,13 @@ class GeminiDocumentProvider:
                     )
                     if transient and attempt < 4:
                         wait_s = 12 * (attempt + 1) + random.uniform(0.5, 2.0)
+                        r_b = _remaining()
+                        if r_b is not None:
+                            if r_b < 30.0:
+                                raise EngineDeadlineExceeded(
+                                    f"Engine job deadline reached ({int(max(0, r_b))}s left) while waiting out model capacity backoff"
+                                )
+                            wait_s = min(wait_s, max(1.0, r_b - 20.0))
                         self._emit(
                             job_id,
                             "status",

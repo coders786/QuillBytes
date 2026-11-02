@@ -9,6 +9,8 @@ import uuid
 import json
 import csv
 import io
+import time
+from datetime import datetime, timezone
 
 from app.database import get_db
 from app.config import settings
@@ -23,7 +25,7 @@ from app.schemas.batch import (
 from app.schemas.extraction import ExamPaperExtraction
 from app.services.image_processing import process_page_image
 from app.services.page_ordering import propose_batch_page_order
-from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError, GeminiExtractionError
+from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError, GeminiExtractionError, EngineDeadlineExceeded
 from app.services.validator import validate_exam_paper
 from app.services.memory_engine import InstitutionalMemoryService
 from app.services.pdf_generator import generate_sindhi_pdf
@@ -281,8 +283,30 @@ def execute_batch_extraction(
     job_id: Optional[str] = None,
     model_override: Optional[str] = None,
     thinking_override: Optional[str] = None,
+    deadline: Optional[float] = None,
 ):
-    """Worker logic for Gemini extraction and deterministic validation."""
+    """Worker logic for Gemini extraction and deterministic validation.
+
+    `deadline` is the serverless JOB BUDGET: an absolute time.time() after
+    which the run must stop honestly. When unset it is derived from
+    ENGINE_JOB_DEADLINE_SECONDS, defaulting to 255s on Vercel (the platform
+    kills the invocation at ~300s; observed live 2026-11-02: the daemon
+    thread died mid-engine-call WITHOUT running any except, leaving the
+    batch stuck 'extracting' and the console 'running' forever). Exceeding
+    the budget raises EngineDeadlineExceeded, which lands in the dedicated
+    handler below and produces a REAL failure state + console error event."""
+    from app.services import ocr_stream
+
+    if deadline is None:
+        try:
+            budget_s = float(
+                os.environ.get("ENGINE_JOB_DEADLINE_SECONDS")
+                or ("255" if os.environ.get("VERCEL") else "0")
+            )
+        except (TypeError, ValueError):
+            budget_s = 0.0
+        deadline = (time.time() + budget_s) if budget_s > 0 else None
+
     from app.database import SessionLocal
     db = SessionLocal()
     try:
@@ -314,9 +338,16 @@ def execute_batch_extraction(
         if job_id:
             ocr_stream.emit(job_id, "status", stage="queued", message=f"Batch '{batch.title}' — {total} page(s) queued")
         for page in pages:
-            # Skip if already extracted
+            # Skip if already extracted (retry = resume from saved progress)
             if page.extraction:
                 continue
+
+            # Job-budget guard: stop honestly BEFORE Vercel kills us silently.
+            if deadline and time.time() > deadline:
+                raise EngineDeadlineExceeded(
+                    f"Engine job budget exhausted before page {page.sequence_order}/{total} — "
+                    f"{done} page(s) saved so far; retry the batch to resume from saved progress"
+                )
 
             if job_id:
                 ocr_stream.emit(job_id, "status", stage="page", page_no=page.sequence_order, total_pages=total, filename=page.original_filename, message=f"Page {page.sequence_order}/{total}: {page.original_filename}")
@@ -328,6 +359,7 @@ def execute_batch_extraction(
                 system_instruction=sys_prompt,
                 institutional_context=active_memory,
                 job_id=job_id,
+                deadline=deadline,
             )
 
             # Run deterministic validation
@@ -368,6 +400,22 @@ def execute_batch_extraction(
             ocr_stream.emit(job_id, "status", stage="done", result={"elapsed_seconds": 0, "pages": done}, message=f"Extraction complete — {done} page(s) saved")
             ocr_stream.set_status(job_id, "done")
 
+    except EngineDeadlineExceeded as de:
+        # Job budget exhausted — the run MUST end as a visible failure, not a
+        # silent serverless kill. Pages already extracted stay saved (resume).
+        batch = db.query(Batch).filter(Batch.id == batch_id).first()
+        if batch:
+            batch.status = "failed"
+            batch.error_message = f"Engine deadline: {str(de)}"
+            db.commit()
+        if job_id:
+            ocr_stream.emit(
+                job_id,
+                "status",
+                stage="error",
+                message=f"⏱ Engine deadline reached — {str(de)}",
+            )
+            ocr_stream.set_status(job_id, "error")
     except GeminiAuthError as gae:
         batch = db.query(Batch).filter(Batch.id == batch_id).first()
         if batch:
@@ -429,6 +477,7 @@ def trigger_batch_extraction_stream(
     batch_id: str,
     model: Optional[str] = Query(None, description="Gemini model override (whitelisted)"),
     thinking_level: Optional[str] = Query(None, description="Thinking level: low | medium | high"),
+    retry: bool = Query(False, description="Force (re)start even when the batch says 'extracting' — for consoles stuck on a silently-killed run"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id)
 ):
@@ -436,14 +485,38 @@ def trigger_batch_extraction_stream(
     thought, AI-written python block, execution result, crop, correction and
     validator flag streams via GET /api/jobs/{job_id}/events (SSE).
     Accepts optional `model` and `thinking_level` query params for per-run
-    engine selection (validated server-side against whitelists)."""
+    engine selection (validated server-side against whitelists).
+
+    STUCK-BATCH RECOVERY: a run killed by the serverless cap (before the
+    deadline guard existed) leaves batch.status='extracting' forever, which
+    used to 409 every re-trigger. Now a re-run is allowed when (a) the
+    client passes retry=true, or (b) the batch has been 'extracting' for
+    over 10 minutes (max honest runtime is ~255s, so anything older is
+    definitionally dead). Pages already extracted are SKIPPED — a retry
+    resumes from saved progress instead of paying for the same page twice."""
     from app.services import ocr_stream
 
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
     if batch.status == "extracting":
-        raise HTTPException(status_code=409, detail="Extraction already running for this batch")
+        updated = batch.updated_at
+        if updated and updated.tzinfo is None:
+            updated = updated.replace(tzinfo=timezone.utc)
+        age_s = (datetime.now(timezone.utc) - updated).total_seconds() if updated else 0
+        stale = age_s > 600
+        if not (retry or stale):
+            raise HTTPException(
+                status_code=409,
+                detail="Extraction already running for this batch — if the console is stuck, pass ?retry=true to force a re-run",
+            )
+        ocr_stream_note = (
+            f"Stale run detected ({int(age_s)}s in 'extracting' with no result) — recovering"
+            if stale and not retry
+            else "Retry requested — resuming from saved progress"
+        )
+    else:
+        ocr_stream_note = ""
 
     job_id = ocr_stream.new_job_id()
     ocr_stream.set_status(job_id, "running")
@@ -451,6 +524,8 @@ def trigger_batch_extraction_stream(
     if model or thinking_level:
         selection_note = f" (model={model or 'engine default'}, thinking={thinking_level or 'engine default'})"
     ocr_stream.emit(job_id, "status", stage="queued", message=f"Job {job_id} accepted for batch '{batch.title}'{selection_note}")
+    if ocr_stream_note:
+        ocr_stream.emit(job_id, "status", stage="queued", message=ocr_stream_note)
 
     batch.status = "extracting"
     db.commit()

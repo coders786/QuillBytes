@@ -115,6 +115,10 @@ export interface ExtractStreamOptions {
   model?: string;
   /** Thinking level: low | medium | high. Omit for engine default. */
   thinkingLevel?: string;
+  /** Force (re)start when the batch is stuck in "extracting" from a
+   *  silently-killed run (serverless cap). Pages already extracted are
+   *  skipped server-side — a retry resumes from saved progress. */
+  retry?: boolean;
 }
 
 /** Starts a transparent streaming extraction job for a batch. */
@@ -125,6 +129,7 @@ export async function startExtractStream(
   const params = new URLSearchParams();
   if (opts?.model) params.append("model", opts.model);
   if (opts?.thinkingLevel) params.append("thinking_level", opts.thinkingLevel);
+  if (opts?.retry) params.append("retry", "true");
   const qs = params.toString();
   const res = await queuedFetch(`/api/batches/${batchId}/extract-stream${qs ? `?${qs}` : ""}`, {
     method: "POST",

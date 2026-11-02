@@ -380,6 +380,22 @@ export default function LiveOcrConsole({
       setPhase("live");
       let stopped = false;
       let consecutiveErrors = 0;
+      // DEAD-AIR GUARD state: a live producer emits SOMETHING at least every
+      // ~8s (the TTFT heartbeat ticks self-replacing status events). If the
+      // event log stops advancing while the job claims to be running, the
+      // serverless invocation was hard-killed (observed live 2026-11-02:
+      // 234s of 'first byte pending' heartbeats, then silence — no terminal
+      // event was ever written, so the console would show LIVE forever).
+      let lastSeq = -1;
+      let lastProgressAt = Date.now();
+      let emptyPolls = 0;
+      const declareDead = (reason: string) => {
+        stopped = true;
+        setPhase("failed");
+        fireError(
+          `${reason} The run was most likely killed by the serverless time cap before it could finish — tap Extract again to retry (already-extracted pages are skipped and kept).`
+        );
+      };
       const finishWith = (ev: JobEvent) => {
         stopped = true;
         const first = (eventsStoreRef.current.get(job) ?? [])[0];
@@ -417,6 +433,29 @@ export default function LiveOcrConsole({
         const merged = merge(incoming);
         setEvents(merged);
         const status = (log.status || "").toLowerCase();
+        // DEAD-AIR GUARD: decide liveness from event-seq progression.
+        const maxSeq = merged.length ? merged[merged.length - 1].seq : -1;
+        const nowMs = Date.now();
+        if (maxSeq !== lastSeq) {
+          lastSeq = maxSeq;
+          lastProgressAt = nowMs;
+        }
+        const quietS = (nowMs - lastProgressAt) / 1000;
+        if (status !== "done" && status !== "error") {
+          if (merged.length > 0 && quietS >= 90) {
+            declareDead(`Console went quiet for ${Math.round(quietS)}s (last event seq ${maxSeq}).`);
+            break;
+          }
+          if (merged.length === 0) {
+            emptyPolls += 1;
+            if (emptyPolls >= 30) {
+              declareDead("Job log unreachable for 30s");
+              break;
+            }
+          } else {
+            emptyPolls = 0;
+          }
+        }
         const terminal =
           status === "done" || status === "error"
             ? [...merged]

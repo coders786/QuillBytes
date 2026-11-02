@@ -183,9 +183,15 @@ export default function BatchReviewPage() {
     setExtracting(true);
     setExtractError(null);
     try {
+      // Force-retry when the backend still says "extracting" but no local run
+      // is active (a previous run was killed by the serverless cap), or when
+      // a previous attempt just failed. The backend skips already-extracted
+      // pages, so a retry resumes from saved progress instead of paying twice.
+      const forceRetry = !!extractError || batch?.status === "extracting";
       const started = await startExtractStream(batchId, {
         model: selectedModel || undefined,
         thinkingLevel: selectedThinking || undefined,
+        retry: forceRetry,
       });
       try {
         window.sessionStorage.setItem(`sonar:lastJob:${batchId}`, started.job_id);
