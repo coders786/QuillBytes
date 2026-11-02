@@ -85,6 +85,10 @@ For uncertain regions, re-read once without looking at your first transcription,
 
 Grade per word or short span: high (shapes and context agree), medium (likely but details uncertain), low (multiple readings plausible), illegible (no defensible reading). Show alternatives for uncertain words; never conceal doubt behind a fluent guess.
 
+CALIBRATION (models are systematically overconfident — anchor to stroke evidence, not feeling): 0.95-1.0 = every stroke crisp, dot counts and ligatures unambiguous; 0.75-0.94 = readable but degraded (blur, faint strokes, tight spacing); 0.50-0.74 = judgment call between alternatives, context helped you choose; below 0.50 = outright guess. Never stamp 1.0 or 0.95 on everything — word confidences must VARY with the evidence. Any word below 0.75 MUST be listed in "uncertainties" with its alternatives. Any word below 0.50 must FIRST be verified with one batched crop round before finalizing the reading; if still unreadable, transcribe the best reading and flag reason="guessed". An item containing any word below 0.75 is "medium" or "low", never "high".
+
+BBOX PRECISION (the app draws your box on the page — a wrong box is worse than no box): format [ymin, xmin, ymax, xmax] = TOP, LEFT, BOTTOM, RIGHT, four integers 0-1000 measured from the FULL page edges (permille — not pixels, not a crop, not 0-1 fractions). Worked example: a word in the upper-right area of the page is bbox [85, 640, 140, 780]. Word boxes typically span 20-150 permilles per axis. SELF-CHECK: for horizontal text (xmax - xmin) must be greater than (ymax - ymin); if yours is taller than wide, you swapped the axes.
+
 ### Stage G — Paper-Context Inference (prefer over tool calls)
 
 Before any zoom or crop, build a PAPER MODEL from what is already visible:

@@ -26,6 +26,56 @@ export function uncertaintySeverity(u: UncertaintyItem): "low" | "medium" {
   return "medium";
 }
 
+/**
+ * Client-side bbox repair (mirror of the backend _repair_bbox): models
+ * frequently emit [xmin,ymin,xmax,ymax] instead of the documented
+ * [ymin,xmin,ymax,xmax], and older stored extractions were saved un-repaired.
+ * HORIZONTAL-TEXT rule: a word box is wider than tall, so keep the reading
+ * where width >= height (ties keep the documented order). Returns null for
+ * degenerate boxes or boxes covering an implausible share of the page for a
+ * word/short phrase (outside 0.02%-25%) — no box is better than a wrong box.
+ */
+export function repairBbox(raw: number[] | null | undefined): number[] | null {
+  if (!Array.isArray(raw) || raw.length !== 4) return null;
+  const v = raw.map((n) => Number(n));
+  if (v.some((n) => !Number.isFinite(n))) return null;
+  let [a, b, c, d] = v;
+  // fractions 0-1 -> permille
+  if (v.every((n) => n >= 0 && n <= 1) && Math.min(...v) < 1) {
+    a *= 1000;
+    b *= 1000;
+    c *= 1000;
+    d *= 1000;
+  }
+  const mx = Math.max(a, b, c, d);
+  if (mx > 1000) {
+    const k = 1000 / mx;
+    a *= k;
+    b *= k;
+    c *= k;
+    d *= k;
+  }
+  const lo1 = Math.min(a, c), hi1 = Math.max(a, c);
+  const lo2 = Math.min(b, d), hi2 = Math.max(b, d);
+  // documented reading: y=(lo1,hi1), x=(lo2,hi2)
+  const wDoc = hi2 - lo2, hDoc = hi1 - lo1;
+  let ymin: number, xmin: number, ymax: number, xmax: number;
+  if (wDoc >= hDoc) {
+    ymin = lo1; xmin = lo2; ymax = hi1; xmax = hi2;
+  } else {
+    ymin = lo2; xmin = lo1; ymax = hi2; xmax = hi1;
+  }
+  const w = xmax - xmin, h = ymax - ymin;
+  const area = (w * h) / 1e6;
+  if (w <= 0 || h <= 0 || area < 0.0002 || area > 0.25) return null;
+  return [
+    Math.round(ymin * 10) / 10,
+    Math.round(xmin * 10) / 10,
+    Math.round(ymax * 10) / 10,
+    Math.round(xmax * 10) / 10,
+  ];
+}
+
 /** Locate `quote` inside `text`: direct match first, then whitespace-flexible. */
 export function findQuoteRange(
   text: string,
@@ -132,9 +182,9 @@ export function ImageUncertaintyOverlay({
   activeId: string | null;
   onSelect?: (u: UncertaintyItem) => void;
 }) {
-  const withBbox = (uncertainties || []).filter(
-    (u) => Array.isArray(u.bbox) && u.bbox.length === 4
-  );
+  const withBbox = (uncertainties || [])
+    .map((u) => ({ u, box: repairBbox(u.bbox as number[] | null | undefined) }))
+    .filter((x): x is { u: UncertaintyItem; box: number[] } => x.box !== null);
   if (!withBbox.length) return null;
   return (
     <svg
@@ -144,8 +194,8 @@ export function ImageUncertaintyOverlay({
       role="img"
       aria-label="AI uncertainty regions on the page scan"
     >
-      {withBbox.map((u) => {
-        const [ymin, xmin, ymax, xmax] = u.bbox as number[];
+      {withBbox.map(({ u, box }) => {
+        const [ymin, xmin, ymax, xmax] = box;
         const sev = uncertaintySeverity(u);
         const active = activeId && u.id === activeId;
         return (

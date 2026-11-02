@@ -32,6 +32,7 @@ TRANSCRIPTION / ###UNCERTAINTY MATRIX sections, an ===AUDIT=== block
 import base64
 import io
 import json
+import math
 import os
 import random
 import re
@@ -159,7 +160,7 @@ _ORTHOGUARDS = {"sindhi": _SINDHI_OCR_GUARD, "urdu": _URDU_OCR_GUARD, "english":
 _JSON_SCHEMA_DESCRIPTION = """
 OUTPUT JSON SCHEMA — the ===JSON=== block MUST be a single-line minified JSON object validating EXACTLY against this shape (all keys present, null where unknown, no markdown fences):
 {"header":{"institution_name_verbatim":null,"institution_name_normalized":null,"exam_title":null,"class_or_grade":null,"subject_name":null,"date_or_session":null,"total_marks":null,"obtained_marks":null},"sections":[{"section_title":"...","section_instructions":null,"items":[{"item_type":"question_answer","question_number":null,"question_text_verbatim":null,"options":[],"translation_verbatim":null,"student_answer_verbatim":null,"student_answer_normalized":null,"assigned_marks":null,"obtained_marks":null,"confidence":"high","evidence_note":null,"alternative_readings":[],"review_flag":false,"flag_reason":null}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"uncertainties":[],"corrections":[]}
-Types: header fields = string or null (total_marks = number or null; obtained_marks is DEPRECATED — always null); confidence = "high"|"medium"|"low"; item_type = "question_answer"|"single_line"|"note"; options = array of printed option lines verbatim e.g. ["(الف) ڏاچي","(ب) اٺ"] (NEVER inside question_text_verbatim, NEVER with a correct-answer tick); translation_verbatim = the printed translation line under a question copied verbatim WITH its label (e.g. "اردو: آپ صلى الله عليه وسلم ...") or null. tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}. "uncertainties" = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] normalized 0-1000 or null, "confidence":number 0.0-1.0 or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — list EVERY word/line you were not fully sure about; [] only when the whole page is certain. Fill corrections: [] (the app parses ===AUDIT=== separately).
+Types: header fields = string or null (total_marks = number or null; obtained_marks is DEPRECATED — always null); confidence = "high"|"medium"|"low" — calibrated against the rubric: an item holding any word you scored below 0.75 is "medium" or "low", NEVER "high"; item_type = "question_answer"|"single_line"|"note"; options = array of printed option lines verbatim e.g. ["(الف) ڏاچي","(ب) اٺ"] (NEVER inside question_text_verbatim, NEVER with a correct-answer tick); translation_verbatim = the printed translation line under a question copied verbatim WITH its label (e.g. "اردو: آپ صلى الله عليه وسلم ...") or null. tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}. "uncertainties" = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] permille 0-1000 of the FULL page (TOP,LEFT,BOTTOM,RIGHT — wider than tall for horizontal text) or null, "confidence":number 0.0-1.0 or null (evidence-calibrated: 0.95+ crisp, 0.75-0.94 readable-but-degraded, 0.5-0.74 judgment call, <0.5 guess), "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — list EVERY word/line you were not fully sure about; [] only when the whole page is certain. Fill corrections: [] (the app parses ===AUDIT=== separately).
 HEADER CONTENT RULE: the header carries institutional/paper metadata ONLY — school/institution name, exam/paper title, class/grade, subject, date/session, total marks. NEVER student name, father name, or roll/seat number — those fields do not exist in the schema; ignore any student-identity block printed or filled on the page entirely (do not transcribe it into any field).
 QUESTIONS-ONLY RULE (hard mandate): the app builds BLANK question papers — transcribe the QUESTION LAYER ONLY: section titles, question numbers, instructions, question text, option lines, marks printed beside questions, printed translation lines, and marks/rubric tables. NEVER transcribe student answers, solved/correct-answer boxes (صحيح جواب ...), worked solutions, teacher corrections, examiner remarks, or awarded/obtained marks — student_answer_verbatim, student_answer_normalized, obtained_marks and examiner_remarks stay null EVEN WHEN they are visibly filled on a solved paper. NEVER solve a question yourself. Answer boxes on the page are skipped like stamps, not transcribed."""
 
@@ -296,20 +297,38 @@ def warm_gemini_runtime(image_paths: Optional[List[str]] = None) -> Dict[str, An
 # spatial-grounding convention, [ymin,xmin,ymax,xmax]) so the app can draw the
 # flag ON the page image and highlight the quote IN the document/Google Doc.
 _UNCERTAINTY_DIRECTIVE = (
-    "UNCERTAINTY FLAGGING (MANDATORY — the reviewer sees it): You are accountable for every word you "
-    "transcribe. Track every word, number, name or line you are NOT fully sure about (blur, damage, low "
-    "contrast, occlusion, stamp overlap, ambiguous dot counts, or an outright guess). For EACH such item add "
-    "one object to the top-level \"uncertainties\" array: {\"quote\": that word or short phrase EXACTLY as you "
-    "wrote it inside question_text_verbatim / student_answer_verbatim / examiner_remarks (copy-paste "
-    "identical — never paraphrased), \"bbox\": [ymin,xmin,ymax,xmax] tightly around that word/phrase in the "
-    "source image (coordinates normalized 0-1000, ymin=top, xmin=left — Gemini spatial-grounding "
-    "convention), \"confidence\": your reading confidence 0.0-1.0, \"reason\": one of "
+    "UNCERTAINTY FLAGGING + CONFIDENCE CALIBRATION (MANDATORY — the reviewer sees it): You are accountable "
+    "for every word you transcribe. Research shows language models are systematically OVERCONFIDENT when "
+    "they self-report confidence — so calibrate against stroke EVIDENCE, not feeling, and deliberately use "
+    "the lower half of the scale when the strokes are weak. Anchor every reading to this rubric: "
+    "0.95-1.0 = every stroke crisp, dot counts and ligatures unambiguous, you would stake the transcription "
+    "on it; 0.75-0.94 = readable but degraded (blur, faint strokes, tight line spacing) — transcribed "
+    "directly; 0.50-0.74 = judgment call between alternatives, context helped you choose; below 0.50 = "
+    "outright guess — you could not actually read it. Rules: never stamp 1.0 or 0.95 on everything — word "
+    "confidences must VARY with the evidence; any word you scored below 0.75 MUST appear in the "
+    "\"uncertainties\" array with its alternatives; any word below 0.50 must FIRST be verified with ONE "
+    "batched code-execution crop round (zoom the region, look again) instead of being guessed; if it is "
+    "still unreadable, transcribe your best reading and flag it with reason=\"guessed\". Keep the numeric "
+    "confidence consistent with the item's qualitative band — an item containing any word below 0.75 is "
+    "\"medium\" or \"low\", never \"high\".\n"
+    "For EACH flagged item add one object to the top-level \"uncertainties\" array: {\"quote\": that word or "
+    "short phrase EXACTLY as you wrote it inside question_text_verbatim / options / translation_verbatim "
+    "(copy-paste identical — never paraphrased), \"bbox\" tightly around that word/phrase, \"confidence\": "
+    "your calibrated reading confidence 0.0-1.0, \"reason\": one of "
     "blurry|low_contrast|damaged|occluded|stamp_overlap|handwriting|ambiguous|guessed, \"alternatives\": other "
     "plausible readings}. Flag the smallest uncertain unit (word or short phrase — never whole paragraphs). "
     "If you had to guess, it MUST be flagged; never flag what you are sure about; if the whole page is "
-    "certain use \"uncertainties\":[]. The application draws your bbox on the page image, highlights the "
-    "quote in the reviewed document and carries both into the Google Doc export — an unflagged guess is a "
-    "failure, a flagged guess is honest work."
+    "certain use \"uncertainties\":[].\n"
+    "BBOX PRECISION (the app draws your box on the page — a wrong box is worse than no box): format is "
+    "[ymin, xmin, ymax, xmax] — TOP, LEFT, BOTTOM, RIGHT — four integers measured 0-1000 from the FULL "
+    "page edges (permille, NOT pixels, NOT a crop, NOT 0-1 fractions). Worked example: a word sitting in "
+    "the upper-right area of the page is bbox [85, 640, 140, 780] (top edge 85/1000 down from the top, "
+    "left edge 640/1000 across from the left, bottom edge 140, right edge 780). A word box typically spans "
+    "20-150 permilles per axis — a value like 3 or 900+ for both corners of one word is almost always "
+    "wrong. SELF-CHECK before writing each box: for horizontal text the box must be WIDER than TALL, i.e. "
+    "(xmax - xmin) > (ymax - ymin); if yours is taller than wide you have swapped the axes. The application "
+    "draws your bbox on the page image, highlights the quote in the reviewed document and carries both "
+    "into the Google Doc export — an unflagged guess is a failure, a flagged guess is honest work."
 )
 
 
@@ -539,7 +558,9 @@ def _parse_extraction(raw: str) -> ExamPaperExtraction:
     last_err: Exception | None = None
     for c in candidates:
         try:
-            return ExamPaperExtraction.model_validate_json(c)
+            parsed = ExamPaperExtraction.model_validate_json(c)
+            # Typography hygiene + quote/bbox consistency before anything downstream
+            return _sanitize_verbatim_fields(parsed)
         except ValidationError as ve:
             last_err = ve
         except Exception as e:
@@ -613,34 +634,181 @@ def _uncertainty_corpus(structured: ExamPaperExtraction) -> str:
     return _norm_ws(" ".join(str(p) for p in parts if p))
 
 
-def _sanitize_uncertainties(structured: ExamPaperExtraction) -> List[Dict[str, Any]]:
+def _repair_bbox(vals: List[float], img_w: Optional[int] = None, img_h: Optional[int] = None) -> Optional[List[float]]:
+    """Normalize + repair one model-emitted bbox to the app convention
+    [ymin, xmin, ymax, xmax] in permille (0-1000).
+
+    Vision models routinely misplace boxes in three ways, all handled here:
+      1. 0-1 fractions instead of 0-1000 permille   (all values <= 1)
+      2. pixel coords of the model image            (any value > 1000)
+      3. swapped axes: [xmin,ymin,xmax,ymax] instead of [ymin,xmin,...]
+    Axis order is repaired with the HORIZONTAL-TEXT rule: a word box is wider
+    than tall, so of the two readings we keep the one where width >= height
+    (ties keep the documented order). Boxes that are degenerate or cover an
+    implausible share of the page for a word/short phrase (outside 0.02%-25%)
+    return None — no box is better than a wrong box."""
+    try:
+        v = [float(x) for x in vals]
+    except (TypeError, ValueError):
+        return None
+    if len(v) != 4 or any(math.isnan(x) or math.isinf(x) for x in v):
+        return None
+    if all(0.0 <= x <= 1.0 for x in v) and min(v) < 1.0:
+        v = [x * 1000.0 for x in v]
+    mx = max(v)
+    if mx > 1000.0:
+        if img_w and img_h:
+            sy, sx = 1000.0 / float(img_h), 1000.0 / float(img_w)
+            cand_doc = [v[0] * sy, v[1] * sx, v[2] * sy, v[3] * sx]  # [ymin,xmin,ymax,xmax]
+            cand_swap = [v[0] * sx, v[1] * sy, v[2] * sx, v[3] * sy]
+            w_doc, h_doc = cand_doc[3] - cand_doc[1], cand_doc[2] - cand_doc[0]
+            w_swp, h_swp = cand_swap[3] - cand_swap[1], cand_swap[2] - cand_swap[0]
+            v = cand_doc if w_doc >= h_doc or w_swp < h_swp else cand_swap
+        else:
+            v = [x * 1000.0 / mx for x in v]
+    a, b, c, d = (max(0.0, min(1000.0, x)) for x in v)
+    lo1, hi1 = min(a, c), max(a, c)
+    lo2, hi2 = min(b, d), max(b, d)
+    w_doc, h_doc = hi2 - lo2, hi1 - lo1  # documented reading: y=(lo1,hi1) x=(lo2,hi2)
+    if w_doc >= h_doc:
+        ymin, xmin, ymax, xmax = lo1, lo2, hi1, hi2
+    else:
+        ymin, xmin, ymax, xmax = lo2, lo1, hi2, hi1
+    w, h = xmax - xmin, ymax - ymin
+    area = (w * h) / 1e6
+    if w <= 0 or h <= 0 or area < 0.0002 or area > 0.25:
+        return None
+    return [round(ymin, 1), round(xmin, 1), round(ymax, 1), round(xmax, 1)]
+
+
+# ---------------------------------------------------------------------------
+# TYPOGRAPHY HYGIENE (user mandate: "remove unnecessary symbols and white
+# spacing") — conservative cleanup applied to every verbatim text field right
+# after parsing, BEFORE storage/exports. Never rewords or drops content:
+# only spacing, punctuation runs, decoration and blank-length normalization.
+# ---------------------------------------------------------------------------
+_NBSP_CHARS = {"\u00a0", "\u2007", "\u202f", "\u200b"}
+_LEADING_BULLET_RE = re.compile(r"^(\s*)[*•◦▪○●►»·‣]+\s+")
+_STARS_RE = re.compile(r"\*+")
+_BLANK_RUN_RE = re.compile(r"(?:_\s*){3,}")
+_MULTI_PUNCT_RE = re.compile(r"([۔،؛!?؟])\1+")
+_MULTI_DOT_RE = re.compile(r"\.{4,}")
+_SPACE_BEFORE_PUNCT_RE = re.compile(r" +([،؛۔.!؟:;?])")
+_MULTI_SPACE_RE = re.compile(r"[ \t\f\v]+")
+
+
+def _sanitize_verbatim_text(s: Optional[str]) -> Optional[str]:
+    """Whitespace/punctuation hygiene for one verbatim string. Keeps Sindhi
+    orthography intact (ZWNJ, diacritics, Arabic punctuation) — only removes
+    noise the model tends to add: double spaces, space before punctuation,
+    repeated punctuation runs, decorative bullets, markdown stars, ragged
+    underscore blanks."""
+    if not isinstance(s, str) or not s:
+        return s
+    for ch in _NBSP_CHARS:
+        s = s.replace(ch, " ")
+    s = s.replace("\r\n", "\n").replace("\r", "\n")
+    # markdown emphasis leakage: **text** -> text
+    s = _STARS_RE.sub("", s)
+    # ragged blank lines "_ _ _ _" / "________" -> one tidy blank (keep the
+    # separator space that followed the run — "حو ____ آهي" must stay spaced)
+    def _blank_repl(m: "re.Match[str]") -> str:
+        return "______ " if m.group(0)[-1].isspace() else "______"
+
+    s = _BLANK_RUN_RE.sub(_blank_repl, s)
+    # decorative bullets at line starts (keep real content like "(الف)")
+    lines = s.split("\n")
+    lines = [_LEADING_BULLET_RE.sub(r"\1", ln) for ln in lines]
+    s = "\n".join(lines)
+    # punctuation runs and spacing:  "۔۔" -> "۔"   " ..." -> "..."   " ." -> "."
+    s = _MULTI_PUNCT_RE.sub(r"\1", s)
+    s = _MULTI_DOT_RE.sub("...", s)
+    s = _SPACE_BEFORE_PUNCT_RE.sub(r"\1", s)
+    # collapse horizontal whitespace, trim line edges, squash 3+ newlines
+    s = "\n".join(_MULTI_SPACE_RE.sub(" ", ln).strip() for ln in s.split("\n"))
+    s = re.sub(r"\n{3,}", "\n\n", s).strip()
+    return s
+
+
+def _clean_str_field(v: Optional[str]) -> Optional[str]:
+    if not isinstance(v, str) or not v:
+        return v
+    return _sanitize_verbatim_text(v) or v
+
+
+def _sanitize_verbatim_fields(ex: ExamPaperExtraction) -> ExamPaperExtraction:
+    """Apply _sanitize_verbatim_text to every transcribed text field (header,
+    sections, items, options, translations, tables, notes) AND to the
+    uncertainty quotes/alternatives — quotes must stay copy-paste identical
+    to the (now cleaned) corpus they point into."""
+    h = ex.header
+    for f in (
+        "institution_name_verbatim",
+        "institution_name_normalized",
+        "exam_title",
+        "class_or_grade",
+        "subject_name",
+        "date_or_session",
+    ):
+        setattr(h, f, _clean_str_field(getattr(h, f, None)))
+    ex.examiner_remarks = _clean_str_field(ex.examiner_remarks)
+    ex.page_level_notes = _clean_str_field(ex.page_level_notes)
+    for sec in ex.sections or []:
+        if sec.section_title:
+            sec.section_title = _sanitize_verbatim_text(sec.section_title) or sec.section_title
+        sec.section_instructions = _clean_str_field(sec.section_instructions)
+        for it in sec.items or []:
+            it.question_number = _clean_str_field(it.question_number)
+            it.question_text_verbatim = _clean_str_field(it.question_text_verbatim)
+            it.translation_verbatim = _clean_str_field(it.translation_verbatim)
+            it.student_answer_verbatim = _clean_str_field(it.student_answer_verbatim)
+            it.student_answer_normalized = _clean_str_field(it.student_answer_normalized)
+            it.evidence_note = _clean_str_field(it.evidence_note)
+            it.flag_reason = _clean_str_field(it.flag_reason)
+            cleaned_opts = []
+            for o in it.options or []:
+                co = _clean_str_field(o)
+                if co:
+                    cleaned_opts.append(co)
+            it.options = cleaned_opts
+            for ar in it.alternative_readings or []:
+                ar.reading = _clean_str_field(ar.reading) or ar.reading
+    for tbl in ex.tables or []:
+        tbl.table_title = _clean_str_field(tbl.table_title)
+        tbl.headers = [c for c in (_clean_str_field(hh) for hh in tbl.headers or []) if c]
+        for row in tbl.rows or []:
+            for cell in row:
+                cell.text_verbatim = _sanitize_verbatim_text(cell.text_verbatim) or cell.text_verbatim
+    for u in ex.uncertainties or []:
+        u.quote = _sanitize_verbatim_text(u.quote or "") or u.quote
+        u.alternatives = [c for c in (_sanitize_verbatim_text(a) for a in u.alternatives or []) if c]
+    return ex
+
+
+def _sanitize_uncertainties(
+    structured: ExamPaperExtraction,
+    image_size: Optional[Tuple[int, int]] = None,
+) -> List[Dict[str, Any]]:
     """Validate the model's uncertainty flags before they reach the UI: the
     quote must exist (whitespace-normalized) inside the transcribed corpus,
-    bbox clamped/validated against 0-1000, confidence bounded, duplicates
-    dropped, stable ids assigned. Invalid entries are discarded — a highlight
-    is only ever rendered when the app can locate the exact text."""
+    bbox normalized/repaired via _repair_bbox (permille, axis order, sanity),
+    confidence bounded, duplicates dropped, stable ids assigned. Invalid
+    entries are discarded — a highlight is only ever rendered when the app
+    can locate the exact text and place a plausible box."""
     corpus = _uncertainty_corpus(structured)
     out: List[Dict[str, Any]] = []
     seen: set = set()
+    img_w = image_size[0] if image_size else None
+    img_h = image_size[1] if image_size else None
     for u in (structured.uncertainties or []):
         q = _norm_ws(getattr(u, "quote", ""))
-        if not q or _norm_ws(q) not in corpus:
+        if not q or q not in corpus:
             continue
         key = (q, tuple(getattr(u, "bbox", None) or []))
         if key in seen:
             continue
         seen.add(key)
-        bbox: List[float] = []
-        try:
-            vals = [float(v) for v in (u.bbox or [])]
-            if len(vals) == 4:
-                ymin, xmin, ymax, xmax = vals
-                ymin, xmin = max(0.0, min(ymin, 1000.0)), max(0.0, min(xmin, 1000.0))
-                ymax, xmax = max(0.0, min(ymax, 1000.0)), max(0.0, min(xmax, 1000.0))
-                if ymax > ymin and xmax > xmin:
-                    bbox = [ymin, xmin, ymax, xmax]
-        except (TypeError, ValueError):
-            bbox = []
+        bbox = _repair_bbox(u.bbox or [], img_w=img_w, img_h=img_h)
         try:
             conf = round(max(0.0, min(1.0, float(u.confidence))), 2) if u.confidence is not None else None
         except (TypeError, ValueError):
@@ -652,7 +820,7 @@ def _sanitize_uncertainties(structured: ExamPaperExtraction) -> List[Dict[str, A
         out.append({
             "id": f"u{len(out) + 1}",
             "quote": q,
-            "bbox": bbox or None,
+            "bbox": bbox,
             "confidence": conf,
             "reason": reason,
             "alternatives": alts,
@@ -875,6 +1043,13 @@ class GeminiDocumentProvider:
             ),
         )
         payload_kb = len(prepared_bytes) / 1024.0
+        try:
+            from PIL import Image as _PILSize
+
+            with _PILSize.open(io.BytesIO(prepared_bytes)) as _sz_im:
+                _prepared_size: Optional[Tuple[int, int]] = (int(_sz_im.width), int(_sz_im.height))
+        except Exception:
+            _prepared_size = None
         if len(prepared_bytes) < original_size:
             self._emit(
                 job_id,
@@ -1082,7 +1257,7 @@ class GeminiDocumentProvider:
                     self._emit(job_id, "status", stage="page", message="Output hit the token cap (finish_reason MAX_TOKENS) — JSON tail truncated; structured repair engaged")
                 win_client = attempt_client
                 win_config = config
-                return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)
+                return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
             except GeminiExtractionError:
                 raise
             except Exception as e:  # streaming may be unsupported → salvage or degrade to non-streaming
@@ -1102,7 +1277,7 @@ class GeminiDocumentProvider:
                     self._emit(job_id, "status", stage="engine", message=f"Stream interrupted mid-reply ({msg[:90]}) — salvaging partial output ({len(salvaged)} chars) into the repair chain")
                     win_client = attempt_client
                     win_config = config
-                    return self._finalize(salvaged, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)
+                    return self._finalize(salvaged, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
                 self._emit(job_id, "status", stage="engine", message=f"Streaming unavailable, retrying non-streaming ({msg[:120]})")
                 try:
                     # Heavy runs (code-execution rounds + tens of thousands of
@@ -1159,7 +1334,7 @@ class GeminiDocumentProvider:
                         raise GeminiExtractionError("Gemini returned no content")
                     win_client = attempt_client
                     win_config = config
-                    return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry)
+                    return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
                 except GeminiExtractionError:
                     raise
                 except Exception as e2:
@@ -1217,6 +1392,13 @@ class GeminiDocumentProvider:
         self._emit(job_id, "status", stage="engine", message=f"Engine: {engine_label}")
 
         prepared_bytes, _orig_size = _prepare_model_image(image_path)
+        try:
+            from PIL import Image as _PILSize
+
+            with _PILSize.open(io.BytesIO(prepared_bytes)) as _sz_im:
+                _local_prepared_size: Optional[Tuple[int, int]] = (int(_sz_im.width), int(_sz_im.height))
+        except Exception:
+            _local_prepared_size = None
         image_b64 = base64.b64encode(prepared_bytes).decode("ascii")
 
         files_dir = os.path.join(settings.STORAGE_DIR, "jobs", job_id or uuid.uuid4().hex[:12], "ai")
@@ -1377,6 +1559,7 @@ class GeminiDocumentProvider:
                     engine="glm-5v-turbo (local fallback)",
                     job_id=job_id,
                     retry_fn=_json_retry,
+                    image_size=(_local_prepared_size if _local_prepared_size else None),
                 )
                 return payload
             first_round = False
@@ -1400,6 +1583,7 @@ class GeminiDocumentProvider:
             out_tokens=output_tokens,
             engine="glm-5v-turbo (local fallback)",
             job_id=job_id,
+            image_size=(_local_prepared_size if _local_prepared_size else None),
         )
 
     # ------------------------------------------------------------------
@@ -1521,6 +1705,7 @@ class GeminiDocumentProvider:
         engine: str,
         job_id: Optional[str],
         retry_fn: Optional[Any] = None,
+        image_size: Optional[Tuple[int, int]] = None,
     ) -> ExtractionResultPayload:
         corrections = _parse_audit_bullets(raw_text)
         for c in corrections:
@@ -1569,7 +1754,7 @@ class GeminiDocumentProvider:
         # "did not understand" flags (quote must exist verbatim in the doc
         # text; bbox clamped to the 0-1000 Gemini convention), assign stable
         # ids and surface the count on the live stream.
-        unc = _sanitize_uncertainties(structured)
+        unc = _sanitize_uncertainties(structured, image_size=image_size)
         if unc:
             try:
                 sd = structured.model_dump()
