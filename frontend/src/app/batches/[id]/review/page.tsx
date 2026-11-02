@@ -24,6 +24,7 @@ import {
   Terminal,
   ExternalLink,
   HardDriveUpload,
+  BookOpen,
 } from "lucide-react";
 import {
   fetchBatch,
@@ -42,6 +43,7 @@ import type { BackendHealth, ModelOption } from "@/lib/api";
 import LiveOcrConsole from "@/components/LiveOcrConsole";
 import { UncertainText, ImageUncertaintyOverlay, UncertaintyPanel } from "@/components/UncertaintyLayer";
 import GoogleDocsPanel from "@/components/GoogleDocsPanel";
+import PaperPreview from "@/components/PaperPreview";
 import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIssue } from "@/lib/types";
 
 /**
@@ -95,6 +97,7 @@ export default function BatchReviewPage() {
   // Uncertainty highlight sync (image ↔ doc) + Google Docs export modal
   const [activeUid, setActiveUid] = useState<string | null>(null);
   const [googleOpen, setGoogleOpen] = useState(false);
+  const [paperOpen, setPaperOpen] = useState(false);
 
   // Save-PDF-to-Google-Drive action (A4 pages, backend-enforced)
   const [savingPdfToDrive, setSavingPdfToDrive] = useState(false);
@@ -302,16 +305,16 @@ export default function BatchReviewPage() {
     <div className="space-y-4">
       {/* Top Breadcrumb & Workflow Action Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-3 min-w-0">
           <Link
             href="/"
-            className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition"
+            className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition flex-shrink-0"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
-          <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-base font-bold text-slate-900">{batch.title}</h1>
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <h1 className="text-base font-bold text-slate-900 break-words min-w-0">{batch.title}</h1>
               <span className="text-xs px-2 py-0.5 rounded bg-slate-100 text-slate-700 font-medium">
                 {batch.status}
               </span>
@@ -335,7 +338,7 @@ export default function BatchReviewPage() {
           </div>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center justify-end gap-2">
           <button
             onClick={() => setGoogleOpen(true)}
             className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-700 flex items-center gap-1.5 shadow-sm transition"
@@ -343,6 +346,15 @@ export default function BatchReviewPage() {
           >
             <ExternalLink className="w-4 h-4 text-emerald-600" />
             Google Docs
+          </button>
+
+          <button
+            onClick={() => setPaperOpen(true)}
+            className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 flex items-center gap-1.5 shadow-sm transition"
+            title="Preview the board-style HTML/CSS question paper (questions only, print-ready A4)"
+          >
+            <BookOpen className="w-4 h-4 text-emerald-600" />
+            Paper Preview
           </button>
 
           {batch.status === "preprocessed" || batch.status === "ordering_confirmed" ? (
@@ -1096,6 +1108,13 @@ export default function BatchReviewPage() {
 
       {/* Google Docs export panel (connection + send-to-docs) */}
       <GoogleDocsPanel batchId={batchId} open={googleOpen} onClose={() => setGoogleOpen(false)} />
+      <PaperPreview
+        batchId={batchId}
+        open={paperOpen}
+        onClose={() => setPaperOpen(false)}
+        language={batch?.language || "sindhi"}
+        title={batch?.title || ""}
+      />
     </div>
   );
 }

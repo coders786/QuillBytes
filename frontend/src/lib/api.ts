@@ -521,3 +521,36 @@ export async function saveBatchPdfToDrive(
   }
   return res.json();
 }
+
+/** One page's structured extraction in batch print order (paper preview). */
+export interface BatchPageExtraction {
+  page_id: string;
+  sequence_order: number;
+  structured_data: import("./types").ExamPaperExtraction | null;
+}
+
+/** Fetch every page's structured extraction, ordered like the printed paper. */
+export async function fetchBatchExtractions(batchId: string): Promise<BatchPageExtraction[]> {
+  const res = await queuedFetchRetry(`${API_BASE}/batches/${batchId}/extractions`, {
+    headers: getHeaders(),
+  });
+  if (!res.ok) throw new Error("Failed to load paper extractions");
+  return res.json();
+}
+
+/** Download the standalone board-style HTML question paper (questions only). */
+export async function downloadBatchHtml(batchId: string): Promise<void> {
+  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/download/html`, {
+    headers: getHeaders(),
+  });
+  if (!res.ok) throw new Error("HTML paper download failed");
+  const blob = await res.blob();
+  const objUrl = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = objUrl;
+  a.download = `sonardocs-${batchId}.html`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+}

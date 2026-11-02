@@ -27,6 +27,17 @@ from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError
 from app.services.validator import validate_exam_paper
 from app.services.memory_engine import InstitutionalMemoryService
 from app.services.pdf_generator import generate_sindhi_pdf
+from app.services.paper_html import build_paper_html
+
+
+def _content_disposition(title: str, ext: str) -> str:
+    """RFC 5987 Content-Disposition for any title — Sindhi/Urdu school names
+    are common, but HTTP headers are latin-1 only. ASCII fallback + UTF-8
+    filename* keep the download working (and correctly named) for both."""
+    from urllib.parse import quote
+    ascii_name = re.sub(r"[^A-Za-z0-9._-]+", "_", str(title or "paper")).strip("_") or "paper"
+    utf8_name = quote(f"{title}.{ext}", safe="")
+    return f"attachment; filename=\"{ascii_name}.{ext}\"; filename*=UTF-8''{utf8_name}"
 
 router = APIRouter(prefix="/batches", tags=["Batches & Documents"])
 
@@ -680,7 +691,7 @@ def download_batch_json(
     return Response(
         content=json.dumps(export_data, ensure_ascii=False, indent=2),
         media_type="application/json",
-        headers={"Content-Disposition": f"attachment; filename={batch.title.replace(' ', '_')}.json"}
+        headers={"Content-Disposition": _content_disposition(batch.title, "json")}
     )
 
 @router.get("/{batch_id}/download/csv")
@@ -725,5 +736,65 @@ def download_batch_csv(
     return Response(
         content=output.getvalue(),
         media_type="text/csv",
-        headers={"Content-Disposition": f"attachment; filename={batch.title.replace(' ', '_')}.csv"}
+        headers={"Content-Disposition": _content_disposition(batch.title, "csv")}
+    )
+
+@router.get("/{batch_id}/extractions")
+def list_batch_extractions(
+    batch_id: str,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id)
+):
+    """All pages' structured extractions in confirmed print order.
+
+    Feeds the frontend HTML/CSS paper preview (board-style, questions only —
+    the preview component re-applies the same paper_rules guards client-side).
+    """
+    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+
+    pages = sorted(batch.pages, key=lambda x: x.sequence_order)
+    return [
+        {
+            "page_id": p.id,
+            "sequence_order": p.sequence_order,
+            "structured_data": (p.extraction.structured_data if p.extraction else None),
+        }
+        for p in pages
+    ]
+
+@router.get("/{batch_id}/download/html")
+def download_batch_html(
+    batch_id: str,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id)
+):
+    """Standalone board-style HTML question paper (self-contained CSS file).
+
+    Same questions-only mandate as the PDF: solved/answer content is filtered
+    by services/paper_rules.py inside services/paper_html.py — the browser
+    print dialog turns it into an A4 paper directly.
+    """
+    batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
+    if not batch:
+        raise HTTPException(status_code=404, detail="Batch not found")
+
+    pages = sorted(batch.pages, key=lambda x: x.sequence_order)
+    extractions = []
+    for p in pages:
+        if p.extraction and p.extraction.structured_data:
+            extractions.append(ExamPaperExtraction.model_validate(p.extraction.structured_data))
+    if not extractions:
+        raise HTTPException(status_code=400, detail="No extracted data found to generate HTML paper")
+
+    html_doc = build_paper_html(
+        extractions,
+        institution_title=batch.title,
+        language=(batch.language or "sindhi"),
+    )
+    return Response(
+        content=html_doc,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": _content_disposition(batch.title, "html")}
     )
