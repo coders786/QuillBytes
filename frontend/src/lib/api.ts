@@ -119,6 +119,10 @@ export interface ExtractStreamOptions {
    *  silently-killed run (serverless cap). Pages already extracted are
    *  skipped server-side — a retry resumes from saved progress. */
   retry?: boolean;
+  /** Run OCR again on a COMPLETED batch: re-extract every page and REPLACE
+   *  the stored results (with audit round). Manual action only — never sent
+   *  automatically. */
+  fresh?: boolean;
 }
 
 /** Starts a transparent streaming extraction job for a batch. */
@@ -130,6 +134,7 @@ export async function startExtractStream(
   if (opts?.model) params.append("model", opts.model);
   if (opts?.thinkingLevel) params.append("thinking_level", opts.thinkingLevel);
   if (opts?.retry) params.append("retry", "true");
+  if (opts?.fresh) params.append("fresh", "true");
   const qs = params.toString();
   const res = await queuedFetch(`/api/batches/${batchId}/extract-stream${qs ? `?${qs}` : ""}`, {
     method: "POST",

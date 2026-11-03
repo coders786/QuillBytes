@@ -1,8 +1,9 @@
 # cv2/numpy are OPTIONAL: heavy ML deps (~150MB) are excluded from the
 # serverless deployment bundle. When absent, the pipeline degrades to a
-# PIL-only path (EXIF fix + re-encode) and Gemini performs its own image
-# analysis/cropping via its code-execution sandbox. Local dev installs the
-# full requirements.txt and gets the complete CV pipeline.
+# PIL-only path — which since the clarity-enhancement rework is a REAL
+# enhancement pipeline (Pillow: autocontrast + LANCZOS upscale of small
+# photos + unsharp mask), not just an EXIF re-encode. Local dev installs
+# the full requirements.txt and additionally gets deskew + CLAHE.
 from __future__ import annotations
 
 try:  # pragma: no cover - exercised implicitly on import
@@ -14,7 +15,7 @@ except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
     CV_AVAILABLE = False
 
-from PIL import Image, ImageOps
+from PIL import Image, ImageFilter, ImageOps
 import hashlib
 import os
 from typing import Tuple, Dict, Any, List
@@ -126,6 +127,68 @@ def normalize_illumination(cv_image: np.ndarray) -> np.ndarray:
     merged_lab = cv2.merge([norm_l, a_chan, b_chan])
     return cv2.cvtColor(merged_lab, cv2.COLOR_LAB2BGR)
 
+# ---------------------------------------------------------------------------
+# CLARITY ENHANCEMENT (user mandate: "use some python libraries to enhance
+# the resolution and clarity of poor photos"). Pure Pillow so it runs in
+# EVERY deploy mode including the serverless bundle where OpenCV is excluded.
+# The stored processed page AND the model payload both get the benefit.
+# ---------------------------------------------------------------------------
+_ENHANCE_MIN_LONG_EDGE = 1600   # photos below this are upscaled for the model
+_ENHANCE_MAX_LONG_EDGE = 2600   # never blow storage up beyond this
+_ENHANCE_UPSCALE_CAP = 2.0      # at most 2x — beyond that LANCZOS invents ink
+
+def enhance_for_clarity(pil_image: Image.Image) -> Tuple[Image.Image, List[str]]:
+    """Improve a poor phone photo for BOTH human review and OCR legibility.
+
+    Pipeline (order matters — contrast first so the upscale works on clean
+    tones, sharpen last so it amplifies strokes, not noise):
+      1. autocontrast (cutoff=1) — lifts gray phone photos, uneven lighting;
+         keeps a 1% saturation guard so faint pencil is not clipped away.
+      2. LANCZOS upscale for small/low-resolution photos (long edge below
+         1600px): WhatsApp-compressed scans arrive ~800-1200px where Sindhi
+         dots and nuqtas are 2-3 pixels; 2x gives them real area.
+      3. Unsharp mask (radius 2, 130%, threshold 2) — restores stroke edges
+         the resize softened; threshold=2 skips flat paper texture.
+
+    Never destructive: on any failure the input is returned unchanged.
+    Returns (image, list_of_applied_transformations).
+    """
+    applied: List[str] = []
+    img = pil_image
+    try:
+        if img.mode not in ("RGB", "L"):
+            img = img.convert("RGB")
+
+        # 1. Tone/contrast normalization (safe on photos, skips near-flat images)
+        hist_extremes = img.getextrema()
+        lo = min(e[0] for e in hist_extremes) if isinstance(hist_extremes[0], tuple) else hist_extremes[0]
+        hi = max(e[1] for e in hist_extremes) if isinstance(hist_extremes[1], tuple) else hist_extremes[1]
+        if lo < 246 or hi > 9:  # not already near-binary white/black
+            contrasted = ImageOps.autocontrast(img, cutoff=(1, 1), preserve_tone=True)
+            if contrasted is not None and contrasted.size == img.size:
+                img = contrasted
+                applied.append("autocontrast")
+
+        # 2. Resolution rescue for small photos
+        w, h = img.size
+        long_edge = max(w, h)
+        if long_edge < _ENHANCE_MIN_LONG_EDGE:
+            scale = min(_ENHANCE_UPSCALE_CAP, _ENHANCE_MAX_LONG_EDGE / float(long_edge))
+            if scale > 1.05:
+                img = img.resize(
+                    (max(1, round(w * scale)), max(1, round(h * scale))),
+                    Image.Resampling.LANCZOS,
+                )
+                applied.append(f"upscaled x{scale:.2f} (low-resolution photo)")
+
+        # 3. Stroke sharpening (after resize so it re-edges the scaled strokes)
+        img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=130, threshold=2))
+        applied.append("unsharp mask")
+    except Exception:
+        return pil_image, applied
+    return img, applied
+
+
 def compute_perceptual_hash(pil_image: Image.Image) -> str:
     """
     Computes a 64-bit perceptual average hash with luminance binning
@@ -162,17 +225,19 @@ def process_page_image(input_path: str, output_path: str) -> Dict[str, Any]:
         p_hash = compute_perceptual_hash(corrected_pil)
 
     if not CV_AVAILABLE:
-        # Serverless-light mode: no OpenCV available. Re-encode the EXIF-
-        # corrected original and let the vision model handle analysis.
-        transformations.append(
-            "OpenCV unavailable — EXIF-corrected original preserved (vision model handles enhancement)"
-        )
+        # Serverless-light mode: no OpenCV available. This is no longer a
+        # bare re-encode — the SAME clarity pipeline as local dev (autocontrast
+        # + small-photo upscale + unsharp mask) runs on pure Pillow, so poor
+        # phone photographs gain real resolution and contrast in production.
+        transformations.append("OpenCV unavailable — PIL clarity enhancement applied instead")
+        enhanced, ench_ops = enhance_for_clarity(corrected_pil)
+        transformations.extend(ench_ops)
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        rgb = corrected_pil.convert("RGB")
+        rgb = enhanced.convert("RGB")
         rgb.save(output_path, "JPEG", quality=95)
         return {
-            "original_width": rgb.width,
-            "original_height": rgb.height,
+            "original_width": corrected_pil.width,
+            "original_height": corrected_pil.height,
             "processed_width": rgb.width,
             "processed_height": rgb.height,
             "blur_score": None,
@@ -203,11 +268,20 @@ def process_page_image(input_path: str, output_path: str) -> Dict[str, Any]:
     norm_img = normalize_illumination(cv_img)
     transformations.append("Illumination normalized (CLAHE)")
 
-    # 5. Save processed image
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    cv2.imwrite(output_path, norm_img, [cv2.IMWRITE_JPEG_QUALITY, 95])
+    # 5. Clarity enhancement (shared with the serverless path): the CV stage
+    #    fixes GEOMETRY (deskew) and TONE (CLAHE); this stage fixes RESOLUTION
+    #    and STROKE CRISPNESS — small photos are upscaled before saving so the
+    #    stored processed page, the review viewer and the model payload all
+    #    carry the enhanced pixels.
+    pil_after_cv = Image.fromarray(cv2.cvtColor(norm_img, cv2.COLOR_BGR2RGB))
+    enhanced, ench_ops = enhance_for_clarity(pil_after_cv)
+    transformations.extend(ench_ops)
 
-    final_h, final_w = norm_img.shape[:2]
+    # 6. Save processed image
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    enhanced.convert("RGB").save(output_path, "JPEG", quality=95)
+
+    final_w, final_h = enhanced.size
 
     return {
         "original_width": orig_w,

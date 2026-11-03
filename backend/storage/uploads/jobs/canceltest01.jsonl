@@ -1,0 +1,15 @@
+{"seq": 1, "ts": 1793706723.629, "type": "status", "stage": "queued", "message": "Batch 'cancel between pages' — 2 page(s) queued"}
+{"seq": 2, "ts": 1793706723.63, "type": "status", "stage": "page", "page_no": 1, "total_pages": 2, "filename": "page_01.jpg", "message": "Page 1/2: page_01.jpg"}
+{"seq": 3, "ts": 1793706723.63, "type": "status", "stage": "cancelling", "message": "Cancellation requested — the run stops AFTER the current engine call finishes; no further requests will be sent"}
+{"seq": 4, "ts": 1793706723.63, "type": "validator", "message": "header: No institution name or paper/exam title was extracted from the header", "severity": "warning"}
+{"seq": 5, "ts": 1793706723.633, "type": "status", "stage": "cancelled", "message": "Run cancelled by user — 1 page(s) saved, nothing more will be sent. Change the model, then Extract to resume."}
+{"seq": 1, "ts": 1793706792.221, "type": "status", "stage": "queued", "message": "Batch 'cancel between pages' — 2 page(s) queued"}
+{"seq": 2, "ts": 1793706792.221, "type": "status", "stage": "page", "page_no": 1, "total_pages": 2, "filename": "page_01.jpg", "message": "Page 1/2: page_01.jpg"}
+{"seq": 3, "ts": 1793706792.221, "type": "status", "stage": "cancelling", "message": "Cancellation requested — the run stops AFTER the current engine call finishes; no further requests will be sent"}
+{"seq": 4, "ts": 1793706792.221, "type": "validator", "message": "header: No institution name or paper/exam title was extracted from the header", "severity": "warning"}
+{"seq": 5, "ts": 1793706792.225, "type": "status", "stage": "cancelled", "message": "Run cancelled by user — 1 page(s) saved, nothing more will be sent. Change the model, then Extract to resume."}
+{"seq": 1, "ts": 1793706822.772, "type": "status", "stage": "queued", "message": "Batch 'cancel between pages' — 2 page(s) queued"}
+{"seq": 2, "ts": 1793706822.772, "type": "status", "stage": "page", "page_no": 1, "total_pages": 2, "filename": "page_01.jpg", "message": "Page 1/2: page_01.jpg"}
+{"seq": 3, "ts": 1793706822.772, "type": "status", "stage": "cancelling", "message": "Cancellation requested — the run stops AFTER the current engine call finishes; no further requests will be sent"}
+{"seq": 4, "ts": 1793706822.772, "type": "validator", "message": "header: No institution name or paper/exam title was extracted from the header", "severity": "warning"}
+{"seq": 5, "ts": 1793706822.776, "type": "status", "stage": "cancelled", "message": "Run cancelled by user — 1 page(s) saved, nothing more will be sent. Change the model, then Extract to resume."}

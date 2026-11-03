@@ -1,0 +1,1 @@
+{"seq": 1, "ts": 1793706822.697, "type": "status", "stage": "cancelling", "message": "Cancellation requested — the run stops AFTER the current engine call finishes; no further requests will be sent"}

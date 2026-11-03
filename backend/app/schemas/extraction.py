@@ -80,3 +80,4 @@ class ExamPaperExtraction(BaseModel):
     page_level_notes: Optional[str] = Field(default=None, description="Overall observations, paper damage, or readability warnings")
     corrections: List[Dict[str, Any]] = Field(default_factory=list, description="Vision-model corrections audit (original -> corrected with ductus reason)")
     uncertainties: List[UncertaintyItem] = Field(default_factory=list, description="Words/lines the model could not read confidently — highlighted on image, doc and Google Doc export")
+    audit_round: Optional[Dict[str, Any]] = Field(default=None, description="AI audit-round summary: self-found mistakes (findings, applied_corrections, boxes_grounded, revised)")

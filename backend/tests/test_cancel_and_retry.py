@@ -174,6 +174,11 @@ def test_worker_stops_between_pages_on_cancel():
             ocr_stream.request_cancel(k.get("job_id"))
             return _stub_payload()
 
+        def audit_document(self, image_path, structured, system_instruction, job_id=None, deadline=None, cancel_check=None):
+            # audit round is a no-op stub here; the run is being cancelled
+            # right after the engine call, so the first pass is kept.
+            return None, None
+
     import app.api.batches as batches_mod
 
     original = batches_mod.GeminiDocumentProvider

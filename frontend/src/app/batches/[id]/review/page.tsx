@@ -26,6 +26,8 @@ import {
   HardDriveUpload,
   BookOpen,
   Ban,
+  RotateCcw,
+  ScanSearch,
 } from "lucide-react";
 import {
   fetchBatch,
@@ -91,6 +93,10 @@ export default function BatchReviewPage() {
   // Neutral (non-red) informational banner — used for cancel confirmations
   // and guidance like "change the model, then Extract to resume".
   const [notice, setNotice] = useState<string | null>(null);
+  // RUN OCR AGAIN (completed batches): two-step confirm — the first click
+  // only ARMS the action; nothing is sent until the user confirms. No page
+  // is ever re-extracted behind the user's back.
+  const [rerunArmed, setRerunArmed] = useState(false);
 
   // Transparent job stream + honest engine health
   const [jobId, setJobId] = useState<string | null>(null);
@@ -199,10 +205,11 @@ export default function BatchReviewPage() {
     }
   }
 
-  async function handleStartExtraction() {
+  async function handleStartExtraction(fresh = false) {
     setExtracting(true);
     setExtractError(null);
     setNotice(null);
+    setRerunArmed(false);
     try {
       // MANUAL RETRY, never automatic: force-retry ONLY when the console
       // actually declared the previous run dead (extractError set) while the
@@ -211,12 +218,14 @@ export default function BatchReviewPage() {
       // honestly so the user can Cancel it (console button) instead of this
       // page silently re-sending the whole batch behind their back. Pages
       // already extracted are always skipped — a retry resumes from saved
-      // progress instead of paying twice.
-      const forceRetry = !!extractError;
+      // progress instead of paying twice. `fresh` (Run OCR again on a
+      // completed batch) is the ONLY path that re-extracts and replaces.
+      const forceRetry = !fresh && !!extractError;
       const started = await startExtractStream(batchId, {
         model: selectedModel || undefined,
         thinkingLevel: selectedThinking || undefined,
         retry: forceRetry,
+        fresh,
       });
       try {
         window.sessionStorage.setItem(`sonar:lastJob:${batchId}`, started.job_id);
@@ -427,8 +436,12 @@ export default function BatchReviewPage() {
           {/* FAILED batches keep the extraction UI visible: the user must be
               able to change the model/thinking level and manually retry
               (resume from saved pages) — hiding it after a failure or cancel
-              was exactly the dead end this flow had. */}
-          {batch.status === "preprocessed" || batch.status === "ordering_confirmed" || batch.status === "failed" ? (
+              was exactly the dead end this flow had. COMPLETED batches
+              (needs_review / approved / pdf_generated) get the same selectors
+              plus RUN OCR AGAIN: an explicit, confirmed, one-click MANUAL
+              re-extraction that replaces the stored results (never automatic,
+              never silently re-sent). */}
+          {["preprocessed", "ordering_confirmed", "failed", "needs_review", "approved", "pdf_generated"].includes(batch.status) ? (
             <>
               {/* Per-run engine selection: model + thinking level */}
               <div
@@ -501,14 +514,58 @@ export default function BatchReviewPage() {
                   ))}
                 </select>
               </div>
-              <button
-                onClick={handleStartExtraction}
-                disabled={extracting}
-                className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
-              >
-                <Sparkles className="w-4 h-4" />
-                {extracting ? "Extracting — see AI Pipeline Console…" : extractButtonLabel}
-              </button>
+              {!["needs_review", "approved", "pdf_generated"].includes(batch.status) ? (
+                <button
+                  onClick={() => handleStartExtraction()}
+                  disabled={extracting}
+                  className="px-3.5 py-1.5 text-xs font-semibold rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
+                >
+                  <Sparkles className="w-4 h-4" />
+                  {extracting ? "Extracting — see AI Pipeline Console…" : extractButtonLabel}
+                </button>
+              ) : (
+                /* RUN OCR AGAIN on a completed batch — two-step confirm:
+                   the first click only arms; nothing is re-sent until the
+                   user explicitly confirms the replacement. */
+                !rerunArmed ? (
+                  <button
+                    onClick={() => {
+                      setRerunArmed(true);
+                      setNotice(
+                        "Run OCR again: every page will be re-extracted (with a fresh audit round) and the CURRENT results replaced. Pick the model above first if you want a different engine."
+                      );
+                    }}
+                    disabled={extracting}
+                    className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-800 flex items-center gap-1.5 shadow-sm transition disabled:opacity-50"
+                    title="Re-run OCR on every page with the selected model — replaces the current results after confirmation"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    Run OCR again
+                  </button>
+                ) : (
+                  <span className="flex items-center gap-1.5" role="group" aria-label="Confirm re-run">
+                    <span className="hidden lg:inline text-[11px] font-medium text-amber-800 max-w-[190px]">
+                      Re-extract all pages & replace results?
+                    </span>
+                    <button
+                      onClick={() => handleStartExtraction(true)}
+                      className="px-3 py-1.5 text-xs font-bold rounded-lg bg-red-600 hover:bg-red-700 text-white flex items-center gap-1.5 shadow-sm transition"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      Confirm re-run
+                    </button>
+                    <button
+                      onClick={() => {
+                        setRerunArmed(false);
+                        setNotice(null);
+                      }}
+                      className="px-3 py-1.5 text-xs font-semibold rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-slate-600 shadow-sm transition"
+                    >
+                      Keep current
+                    </button>
+                  </span>
+                )
+              )}
               {/* USER CANCEL — only while a run this page started is live.
                   Stops the run after the current engine call; nothing is
                   re-sent automatically afterwards. */}
@@ -840,7 +897,7 @@ export default function BatchReviewPage() {
                 <FileText className="w-8 h-8 mx-auto text-slate-300" />
                 <p>This page has not been extracted yet.</p>
                 <button
-                  onClick={handleStartExtraction}
+                  onClick={() => handleStartExtraction()}
                   disabled={extracting}
                   className="px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 shadow-sm"
                 >
@@ -851,6 +908,52 @@ export default function BatchReviewPage() {
             ) : activeTab === "audit" ? (
               /* Audit Tab */
               <div className="space-y-3">
+                {/* AI audit round — the model finding its own mistakes */}
+                {structuredData?.audit_round ? (
+                  <div className="rounded-lg border border-violet-200 bg-violet-50 p-3 space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-violet-800 flex items-center gap-1.5">
+                        <ScanSearch className="w-3.5 h-3.5" />
+                        AI Audit Round — the model re-read the page and hunted its own mistakes
+                      </span>
+                      <span className="flex items-center gap-1.5">
+                        {typeof structuredData.audit_round.applied_corrections === "number" && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-violet-100 text-violet-800 border border-violet-200">
+                            {structuredData.audit_round.applied_corrections} self-correction{structuredData.audit_round.applied_corrections === 1 ? "" : "s"}
+                          </span>
+                        )}
+                        {typeof structuredData.audit_round.boxes_grounded === "number" && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-800 border border-amber-200">
+                            {structuredData.audit_round.boxes_grounded} highlight box{structuredData.audit_round.boxes_grounded === 1 ? "" : "es"} re-grounded
+                          </span>
+                        )}
+                        {structuredData.audit_round.revised && (
+                          <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
+                            article revised
+                          </span>
+                        )}
+                      </span>
+                    </div>
+                    {structuredData.audit_round.findings?.length ? (
+                      <ul className="space-y-1">
+                        {structuredData.audit_round.findings.map((f, i) => (
+                          <li
+                            key={i}
+                            dir="auto"
+                            className="text-[11px] text-violet-900 break-words flex items-start gap-1.5"
+                          >
+                            <span className="text-violet-500 mt-0.5">•</span>
+                            <span>{f}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    ) : (
+                      <p className="text-[11px] text-violet-700">
+                        The audit round found nothing to change on this page.
+                      </p>
+                    )}
+                  </div>
+                ) : null}
                 <h3 className="text-xs font-bold text-slate-700 uppercase tracking-wider">
                   Audit Trail of Human Corrections
                 </h3>

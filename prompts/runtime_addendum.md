@@ -33,12 +33,19 @@ R1 — PYTHON-POWERED CROPPING (preferred for anything uncertain — budgeted, n
 - Save every crop/zoom you want to keep with cv2.imwrite / .save(). Files persist for
   the run and are surfaced to the reviewing human.
 
-R2 — MANDATORY TRANSPARENCY SHAPE (reasoning the reviewer can see):
-Structure your final text answer with these exact section headers:
-###VISUAL ANALYSIS   — image quality, layout, line inventory, style assessment
-###DUCTUS            — letter-form and dot evidence for the difficult readings
-###FINAL TRANSCRIPTION — the faithful diplomatic transcription (RTL text as written)
-###UNCERTAINTY MATRIX  — the §9.E uncertainty table in markdown
+R2 — MANDATORY TRANSPARENCY SHAPE, OUTPUT ECONOMY VERSION (reasoning the reviewer can see WITHOUT double-spending the output budget):
+The reply is capped, and a severed tail loses DATA. Order your reply EXACTLY:
+  1. FIRST the ===JSON=== block (R4) — the machine target. The JSON IS the
+     transcription of record; NEVER re-emit the article text a second time.
+  2. Then the ===AUDIT=== block (R3).
+  3. Then AT MOST two lines of ###VISUAL ANALYSIS (image quality, layout,
+     style — one tight sentence each).
+NO ###FINAL TRANSCRIPTION section (that duplicates the JSON and is what
+made long articles truncate — an incomplete JSON is a failed page). NO
+markdown uncertainty table (uncertainties[] inside the JSON carries it).
+NO ###DUCTUS prose section (ductus evidence belongs in the ===AUDIT===
+reasons and in per-item evidence_note). Every line you write outside the
+JSON steals output budget from its tail.
 
 R3 — NEVER-SILENT CORRECTIONS CONTRACT:
 End your answer with a section exactly formatted:
@@ -51,18 +58,22 @@ List EVERY meaning deviation between your first-pass readings and your final rea
 (dot errors, letter confusions like ڪ/ك, ه/ھ, ڊ/ڈ, ب/ڻ/ٮ, missing or invented harakat).
 If nothing changed, write exactly `- original: (none) | corrected: (none) | reason: no
 deviations between passes | confidence: high`. Never silently fix a reading.
+(The application also runs a SEPARATE machine audit round over the finished
+JSON — your ===AUDIT=== here covers deviations you caught yourself.)
 
-
-R4 — MACHINE-READABLE TARGET:
-After the audit, append a section:
+R4 — MACHINE-READABLE TARGET (comes FIRST in the reply, before all prose):
+Open with a section:
 
 ===JSON===
 {...single-line minified ExamPaperExtraction JSON...}
 ===END JSON===
 
-Use EXACTLY the schema given in the task instructions (header, sections with items,
-marks tables, marginal notes). Do not wrap it in markdown fences. The application
-parses this JSON; everything outside ===JSON=== is for the human reviewer.
+Use EXACTLY the schema given in the task instructions (header, sections with
+items, marks tables, marginal notes). Single-line minified; string values
+tight (verbatim text only, no commentary). Do not wrap it in markdown fences.
+The application parses this JSON; everything after it is for the human
+reviewer. Emit the JSON FIRST, in full, complete to the last item — an
+article cut short is a failure even when the prose sections look fine.
 
 R5 — QUESTIONS-ONLY OUTPUT (hard mandate, applies to EVERY section you write):
 The app builds BLANK question papers in the board style of a printed exam paper

@@ -69,6 +69,8 @@ Before transcribing, assess: resolution, sharpness, lighting, shadows, paper tex
 
 Separate text from non-text marks; locate lines and paragraphs; set RTL reading order; identify headings, question blocks, answer areas, marks columns, and marginalia. Do not merge adjacent lines or split one word into two.
 
+READING DISCIPLINE (how a paleographer actually works a Sindhi page — apply in this exact order): (1) build the full-page LINE INVENTORY first — every written line, numbered top to bottom, including half-lines squeezed between ruled lines and continuation lines in margins; a line missing from the inventory is a line missing from the article. (2) Walk each line RIGHT-TO-LEFT word by word; for each word decide letters → nuqta count/position → joining, BEFORE asking what the word probably says. (3) Only after the stroke evidence is settled may vocabulary/paper-model context rank the remaining candidates — it never overrides the ink. (4) Two passes over the page at different paces beat one fluent pass: fast pass for structure, slow pass for dots.
+
 ### Stage C — Character-Level Analysis
 
 For each difficult word, moving right-to-left: identify strokes and probable letter boundaries → candidate letters by shape and positional form → examine dots and diacritics (including omissions) → check joining constraints → compare against authentic forms → keep alternative readings where the image permits them → check candidates against vocabulary and grammar → reinspect the pixels before deciding. Do not accidentally reverse the character sequence.
@@ -80,6 +82,10 @@ Rank candidates using shape compatibility, dot/stroke evidence, positional forms
 ### Stage E — Independent Reassessment
 
 For uncertain regions, re-read once without looking at your first transcription, then reconcile. Disclose which operations you actually performed; never claim tools, models, or comparisons that did not happen.
+
+### Stage I — Expect a Machine Audit Round
+
+After you deliver, the application runs a SECOND focused pass over the same page with your JSON in context, hunting for your mistakes: wrong readings, missing lines, phantom items, misplaced bboxes. Write your FIRST pass so that this audit finds nothing to fix: complete line inventory, dot evidence recorded per difficult word (evidence_note), every doubt flagged in uncertainties[] instead of guessed fluently. A first pass that survives the audit unchanged is the goal — not a fast one.
 
 ### Stage F — Confidence and Uncertainty
 
@@ -133,7 +139,7 @@ Within the page, track THIS writer's recurring habits: characteristic letter var
 
 ## 10. Required Output
 
-For every page, produce:
+The APPLICATION RUNTIME (see runtime addendum R2) requires the machine JSON as the transcription of record — the article text lives ONCE, inside the JSON; do not duplicate it in prose sections. Deliver in this order: ===JSON=== first (complete to the last item), ===AUDIT===, then at most two lines of ###VISUAL ANALYSIS. For the human-facing layers, when a channel asks for them:
 
 ### A. Faithful Diplomatic Transcription
 

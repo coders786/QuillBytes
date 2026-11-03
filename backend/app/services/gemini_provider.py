@@ -214,14 +214,29 @@ def _prepare_model_image(image_path: str) -> Tuple[bytes, int]:
         cached = None
     with open(image_path, "rb") as f:
         raw = f.read()
+    upscaled_for_clarity = False
     try:
-        from PIL import Image as _PILImage, ImageOps
+        from PIL import Image as _PILImage, ImageOps, ImageFilter
 
         with _PILImage.open(io.BytesIO(raw)) as im:
             im = ImageOps.exif_transpose(im)
             w, h = im.size
             long_edge = max(w, h)
-            if long_edge <= _MODEL_IMAGE_MAX_EDGE and len(raw) <= _MODEL_IMAGE_PASSTHROUGH_BYTES:
+            # RESOLUTION FLOOR (clarity mandate): small photos (long edge
+            # < 1600px) reach the model with 2-3px nuqtas — both reading
+            # accuracy AND bbox precision suffer. Upscale to the floor with
+            # LANCZOS + unsharp; a tiny original is never sent as-is.
+            if long_edge < 1600:
+                scale = min(2.0, 1600.0 / float(long_edge))
+                im = im.resize(
+                    (max(1, round(w * scale)), max(1, round(h * scale))),
+                    _PILImage.Resampling.LANCZOS,
+                )
+                im = im.filter(ImageFilter.UnsharpMask(radius=2, percent=130, threshold=2))
+                w, h = im.size
+                long_edge = max(w, h)
+                upscaled_for_clarity = True
+            if not upscaled_for_clarity and long_edge <= _MODEL_IMAGE_MAX_EDGE and len(raw) <= _MODEL_IMAGE_PASSTHROUGH_BYTES:
                 out = raw
             else:
                 scale = min(1.0, _MODEL_IMAGE_MAX_EDGE / float(long_edge))
@@ -236,7 +251,7 @@ def _prepare_model_image(image_path: str) -> Tuple[bytes, int]:
                 )
                 out = buf.getvalue()
                 # never make the payload BIGGER than the source
-                if len(out) >= len(raw):
+                if not upscaled_for_clarity and len(out) >= len(raw):
                     out = raw
     except Exception:
         out = raw
@@ -844,6 +859,184 @@ def _sanitize_uncertainties(
     return out
 
 
+# ---------------------------------------------------------------------------
+# AI AUDIT ROUND (user mandate: "the AI must run an audit round to find its
+# own mistakes — nothing is perfect; even the most powerful model errs").
+# After the first-pass extraction, ONE focused second call re-reads the same
+# page image with the extraction JSON in context and hunts for its own
+# mistakes: wrong readings, missing lines, phantom items — and RE-GROUNDS
+# every uncertainty bbox (the fix for misplaced highlights: boxes emitted
+# during a full-page transcription are unreliable; boxes emitted by a
+# dedicated locate-this-quote pass are far tighter).
+# ---------------------------------------------------------------------------
+_AUDIT_BLOCK_RE = re.compile(r"===AUDIT2===(.*?)===END AUDIT2===", re.DOTALL)
+
+
+def _parse_audit_round_json(text: str) -> Optional[Dict[str, Any]]:
+    """Extract the ===AUDIT2=== JSON object; fall back to the largest
+    balanced {...} in the reply (the block markers are best-effort)."""
+    if not text:
+        return None
+    m = _AUDIT_BLOCK_RE.search(text)
+    candidates: List[str] = []
+    if m:
+        candidates.append(m.group(1).strip())
+    # fallback: first balanced JSON object anywhere in the reply
+    start = text.find("{")
+    while start != -1 and len(candidates) < 4:
+        depth = 0
+        in_str = False
+        esc = False
+        for i in range(start, len(text)):
+            ch = text[i]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    candidates.append(text[start : i + 1])
+                    break
+        start = text.find("{", start + 1)
+    for cand in candidates:
+        cand = cand.strip()
+        if cand.startswith("```"):
+            cand = re.sub(r"^```[a-zA-Z]*\s*|\s*```$", "", cand).strip()
+        try:
+            obj = json.loads(cand)
+            if isinstance(obj, dict):
+                return obj
+        except Exception:
+            continue
+    return None
+
+
+def apply_audit_round(
+    structured: ExamPaperExtraction,
+    audit: Dict[str, Any],
+    image_size: Optional[Tuple[int, int]] = None,
+) -> Tuple[ExamPaperExtraction, Dict[str, Any]]:
+    """Apply one parsed audit-round result to a finished first-pass extraction.
+
+    Order of authority (later wins): grounded boxes patch the CURRENT
+    uncertainties; revised_json (validated + re-sanitized) replaces the whole
+    extraction, then grounded boxes are re-applied on top of the revised list.
+    Corrections are merged into structured.corrections (deduped). Returns
+    (structured, audit_summary) — the summary is stored as
+    structured.audit_round and rendered in the review workspace.
+    """
+    img_w = image_size[0] if image_size else None
+    img_h = image_size[1] if image_size else None
+    grounded = audit.get("grounded") or []
+    findings = [str(f)[:200] for f in (audit.get("findings") or []) if str(f).strip()][:12]
+    new_corrections = []
+    for c in (audit.get("corrections") or []):
+        if not isinstance(c, dict):
+            continue
+        orig = _norm_ws(str(c.get("original") or ""))[:120]
+        corr = _norm_ws(str(c.get("corrected") or ""))[:400]
+        if not orig or not corr or orig == "(none)":
+            continue
+        new_corrections.append({
+            "original": orig,
+            "corrected": corr,
+            "reason": _norm_ws(str(c.get("reason") or ""))[:200] or None,
+            "confidence": str(c.get("confidence") or "medium")[:12],
+        })
+
+    def _apply_grounded(ext: ExamPaperExtraction) -> int:
+        """Patch bbox on matching uncertainties; returns count grounded."""
+        by_quote = {}
+        for u in (ext.uncertainties or []):
+            by_quote.setdefault(_norm_ws(getattr(u, "quote", "") or ""), u)
+        n = 0
+        for g in grounded:
+            if not isinstance(g, dict):
+                continue
+            q = _norm_ws(str(g.get("quote") or ""))
+            if not q:
+                continue
+            u = by_quote.get(q)
+            if u is None:
+                continue
+            box = _repair_bbox(list(g.get("bbox") or []), img_w=img_w, img_h=img_h)
+            # A failed re-grounding invalidates the old box (no box is better
+            # than a wrong box) — the quote/confidence stay for doc marks.
+            u.bbox = box
+            if box is not None:
+                n += 1
+        return n
+
+    boxes_grounded = _apply_grounded(structured)
+
+    revised = False
+    revised_json = audit.get("revised_json")
+    if audit.get("revised_needed") and isinstance(revised_json, dict):
+        try:
+            candidate = ExamPaperExtraction.model_validate(revised_json)
+            candidate = _sanitize_verbatim_fields(candidate)
+            unc = _sanitize_uncertainties(candidate, image_size=image_size)
+            if unc:
+                sd = candidate.model_dump()
+                sd["uncertainties"] = unc
+                candidate = ExamPaperExtraction.model_validate(sd)
+            # keep the audit's grounded boxes on top of the revised list too
+            boxes_grounded += _apply_grounded(candidate)
+            structured = candidate
+            revised = True
+        except Exception:
+            revised = False
+
+    # Merge corrections (dedupe by (original, corrected)); never lose the
+    # first-pass ===AUDIT=== corrections already inside structured.corrections.
+    existing = list(structured.corrections or [])
+    seen_pairs = {(str(c.get("original") or ""), str(c.get("corrected") or "")) for c in existing if isinstance(c, dict)}
+    merged = list(existing)
+    for c in new_corrections:
+        pair = (c["original"], c["corrected"])
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        merged.append(c)
+
+    audit_summary = {
+        "findings": findings,
+        "applied_corrections": len(new_corrections),
+        "boxes_grounded": boxes_grounded,
+        "revised": revised,
+    }
+
+    try:
+        sd = structured.model_dump()
+        sd["corrections"] = merged
+        sd["audit_round"] = audit_summary
+        structured = ExamPaperExtraction.model_validate(sd)
+    except Exception:
+        pass
+    return structured, audit_summary
+
+
+def rebuild_payload_after_audit(
+    payload: "ExtractionResultPayload",
+    audited: ExamPaperExtraction,
+) -> "ExtractionResultPayload":
+    """Return a copy of `payload` whose extraction/verbatim layers are the
+    AUDITED versions (used by the batch worker after a successful audit)."""
+    return payload.model_copy(update={
+        "extraction": audited,
+        "verbatim_transcription": _verbatim_from_sections(audited),
+    })
+
+
 class GeminiDocumentProvider:
     # Verified model roster (researched against ai.google.dev/gemini-api/docs/models).
     # gemini-3.7-flash stays the production engine (NOT deprecated, routes nowhere).
@@ -992,8 +1185,25 @@ class GeminiDocumentProvider:
             "the complete answer immediately after viewing your crops."
         )
 
+        # OUTPUT ECONOMY (user mandate: the article came back incomplete and
+        # token-hungry): the previous contract made the model write the whole
+        # page TWICE (a prose FINAL TRANSCRIPTION + the same text inside the
+        # JSON) plus a markdown uncertainty table — with the JSON emitted
+        # LAST, so the output cap severed the JSON tail and pages ended up
+        # incomplete. New contract: JSON first, no duplicated prose.
+        output_economy = (
+            "OUTPUT ECONOMY (hard — the output is capped and a severed tail loses DATA): "
+            "emit the ===JSON=== block FIRST in your reply, before any prose. The JSON IS the "
+            "transcription — NEVER re-emit the article text outside it. No ###FINAL TRANSCRIPTION "
+            "section, no markdown uncertainty table (uncertainties[] inside the JSON carries them). "
+            "After ===END JSON===, emit the ===AUDIT=== block, then AT MOST two lines of "
+            "###VISUAL ANALYSIS. Nothing else — every duplicated line is budget stolen from the "
+            "JSON tail, and an incomplete JSON is a failed page."
+        )
+
         task_prompt = (
             speed_directive
+            + "\n\n" + output_economy
             + "\n\nPAGE TASK: Analyze this handwritten " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " exam paper photograph with high fidelity. "
             "Transcribe visible " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " strokes faithfully. The app builds clean BLANK question papers, so "
             "transcribe the QUESTION LAYER ONLY: page sections, question numbers, instructions, option lines, printed translation lines "
@@ -1034,6 +1244,183 @@ class GeminiDocumentProvider:
         payload = self._extract_via_local_vlm(image_path, system_instruction, task_prompt, job_id=job_id)
         payload.execution_time_seconds = round(time.time() - started, 2)
         return payload
+
+    # ------------------------------------------------------------------
+    # AI AUDIT ROUND — one focused second pass over the SAME page image:
+    # the model re-reads the page with its own extraction JSON in context,
+    # hunts for its own mistakes (wrong readings, missing lines, phantom
+    # items) and RE-GROUNDS every uncertainty bbox. Returns
+    # (audited_structured, audit_summary); (None, None) means honestly
+    # skipped/failed — the worker then keeps the first-pass result.
+    # ------------------------------------------------------------------
+    _AUDIT_MIN_BUDGET_S = 45.0
+
+    def audit_document(
+        self,
+        image_path: str,
+        structured: ExamPaperExtraction,
+        system_instruction: str,
+        job_id: Optional[str] = None,
+        deadline: Optional[float] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Tuple[Optional[ExamPaperExtraction], Optional[Dict[str, Any]]]:
+        def _remaining() -> Optional[float]:
+            return None if deadline is None else deadline - time.time()
+
+        if not self.api_key:
+            self._emit(job_id, "status", stage="audit", message="Audit round skipped — no Gemini key on this engine (first-pass result kept)")
+            return None, None
+        r = _remaining()
+        if r is not None and r < self._AUDIT_MIN_BUDGET_S:
+            self._emit(
+                job_id,
+                "status",
+                stage="audit",
+                message=(
+                    f"Audit round skipped — only {int(max(0, r))}s of job budget left "
+                    f"(needs ≥{int(self._AUDIT_MIN_BUDGET_S)}s). First-pass result saved as-is; "
+                    "re-run OCR to get the audited version."
+                ),
+            )
+            return None, None
+        if cancel_check is not None and cancel_check():
+            raise BatchCancelled("user cancelled before the audit round")
+
+        try:
+            prepared_bytes, _orig = _prepare_model_image(image_path)
+        except Exception as e:
+            self._emit(job_id, "status", stage="audit", message=f"Audit round skipped — image unreadable ({str(e)[:120]})")
+            return None, None
+        try:
+            from PIL import Image as _PILSize
+
+            with _PILSize.open(io.BytesIO(prepared_bytes)) as _sz_im:
+                prepared_size: Optional[Tuple[int, int]] = (int(_sz_im.width), int(_sz_im.height))
+        except Exception:
+            prepared_size = None
+
+        audit_json = structured.model_dump_json(exclude_none=True)
+        audit_prompt = (
+            "AUDIT ROUND — SELF-CORRECTION PASS. Nothing is perfect: even powerful models "
+            "make mistakes, and this page was extracted by you a moment ago. Below is YOUR "
+            "extraction JSON. Re-read the PAGE IMAGE line by line, right-to-left, top to "
+            "bottom, and catch your own mistakes before the human reviewer does.\n\n"
+            "CHECK, IN THIS ORDER:\n"
+            "1. WRONG READINGS — letters, nuqta counts, numerals, diacritics: compare every "
+            "uncertain word against the actual strokes (dot evidence first, never fluency).\n"
+            "2. MISSING CONTENT — lines, questions, option lines or printed translation lines "
+            "the page visibly shows but the JSON lacks (the article must be COMPLETE).\n"
+            "3. PHANTOM CONTENT — items in the JSON that are not actually written on the page.\n"
+            "4. BBOX RE-GROUNDING — for EVERY entry in uncertainties[], locate that exact quote "
+            "on the page and emit a TIGHT bbox around its ink: [ymin, xmin, ymax, xmax] permille "
+            "0-1000 of the FULL page (TOP, LEFT, BOTTOM, RIGHT; wider than tall for horizontal "
+            "text; a word box spans ~20-150 permilles per axis). A wrong box is worse than no box.\n\n"
+            "YOUR EXTRACTION JSON (the object under audit):\n"
+            + audit_json
+            + "\n\nReply with ONLY this block, no prose before it:\n"
+            "===AUDIT2===\n"
+            "{\"corrections\":[{\"original\":\"your earlier text EXACTLY\",\"corrected\":\"fixed text\","
+            "\"reason\":\"stroke evidence in one sentence\",\"confidence\":\"high|medium|low\"}],"
+            "\"grounded\":[{\"quote\":\"the uncertainties[] quote EXACTLY\",\"bbox\":[ymin,xmin,ymax,xmax]}],"
+            "\"findings\":[\"one-line findings for the human reviewer\"],"
+            "\"revised_needed\":false,\"revised_json\":null}\n"
+            "===END AUDIT2===\n"
+            "Rules: corrections = every wrong reading you now fix (\"(none)\" if none). grounded = "
+            "one entry per uncertainties[] quote, same quote string EXACTLY; bbox null only if the "
+            "quote truly cannot be located. findings = what the reviewer should know (missing lines "
+            "recovered, phantom items, unreadable regions). revised_needed = true ONLY if readings or "
+            "structure must change — then revised_json carries the FULL corrected extraction JSON "
+            "(same schema); otherwise null. No code execution; this is a pure verification read."
+        )
+
+        genai, types = _ensure_sdk()
+        is_legacy_25 = self.model_id.startswith("gemini-2.5")
+        tl = "LOW"  # verification pass: fast, focused — the heavy reading already happened
+
+        def _make_audit_config() -> Any:
+            kwargs: Dict[str, Any] = dict(
+                temperature=0.1,
+                max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 48000),
+                thinking_config=(
+                    types.ThinkingConfig(thinking_budget=256, include_thoughts=False)
+                    if is_legacy_25
+                    else types.ThinkingConfig(thinking_level=tl, include_thoughts=False)
+                ),
+                system_instruction=system_instruction + self.orthography_guard,
+            )
+            return types.GenerateContentConfig(**kwargs)
+
+        self._emit(job_id, "status", stage="audit", message="Audit round dispatched — the model is re-reading the page to find its own mistakes (verifying readings + re-grounding every highlight box)")
+
+        last_err: Optional[Exception] = None
+        for attempt in range(2):
+            if cancel_check is not None and cancel_check():
+                raise BatchCancelled("user cancelled during the audit round")
+            r_now = _remaining()
+            if r_now is not None and r_now < 30.0:
+                self._emit(job_id, "status", stage="audit", message=f"Audit round skipped — budget ran out mid-dispatch ({int(max(0, r_now))}s left). First-pass result kept.")
+                return None, None
+            try:
+                client = _get_or_build_client(self.api_key, 240000 if r_now is None else int(max(30.0, min(240.0, r_now - 20.0)) * 1000))
+                hb = self._start_ttft_heartbeat(job_id, f"Audit round in flight (attempt {attempt + 1}/2) — re-reading the page")
+                try:
+                    response = client.models.generate_content(
+                        model=self.model_id,
+                        contents=[
+                            types.Part.from_bytes(data=prepared_bytes, mime_type="image/jpeg"),
+                            audit_prompt,
+                        ],
+                        config=_make_audit_config(),
+                    )
+                finally:
+                    if hb:
+                        hb.set()
+                text_out = (response.text or "").strip()
+                if not text_out:
+                    raise GeminiExtractionError("audit round returned no text")
+                usage = getattr(response, "usage_metadata", None)
+                if usage:
+                    self._emit(
+                        job_id,
+                        "usage",
+                        input_tokens=getattr(usage, "prompt_token_count", 0),
+                        output_tokens=getattr(usage, "candidates_token_count", 0),
+                        model=self.model_id,
+                        engine="gemini-audit",
+                    )
+                audit = _parse_audit_round_json(text_out)
+                if audit is None:
+                    raise GeminiExtractionError("audit reply carried no parsable ===AUDIT2=== object")
+                audited, summary = apply_audit_round(structured, audit, image_size=prepared_size)
+                for c in (audit.get("corrections") or [])[:10]:
+                    if isinstance(c, dict) and c.get("original") and c.get("original") != "(none)":
+                        self._emit(job_id, "correction", original=str(c.get("original"))[:120], corrected=str(c.get("corrected"))[:400], reason=str(c.get("reason") or "audit round")[:200], confidence=str(c.get("confidence") or "medium")[:12])
+                self._emit(
+                    job_id,
+                    "status",
+                    stage="audit",
+                    message=(
+                        f"Audit round complete — {summary.get('applied_corrections', 0)} self-correction(s), "
+                        f"{summary.get('boxes_grounded', 0)} highlight box(es) re-grounded, "
+                        f"article revised: {'yes' if summary.get('revised') else 'no'}"
+                        + (f" | findings: {'; '.join(summary['findings'][:3])}" if summary.get("findings") else "")
+                    ),
+                )
+                return audited, summary
+            except BatchCancelled:
+                raise
+            except EngineDeadlineExceeded:
+                raise
+            except Exception as e:
+                last_err = e
+                if attempt == 0:
+                    self._emit(job_id, "status", stage="audit", message=f"Audit round failed once ({str(e)[:140]}) — one retry")
+                    time.sleep(2.0)
+
+        # An audit failure must NEVER kill the page: the first-pass extraction
+        # stays valid. Honest event; the reviewer sees it in the console.
+        self._emit(job_id, "status", stage="audit", message=f"Audit round unavailable ({last_exception_str(last_err)}) — first-pass result kept; re-run OCR to retry the audit")
+        return None, None
 
     # ------------------------------------------------------------------
     # RUNTIME 1 — native Gemini with streaming thoughts + code execution

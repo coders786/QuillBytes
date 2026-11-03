@@ -56,6 +56,17 @@ export interface InstitutionHeader {
   obtained_marks?: number;
 }
 
+export interface AuditRoundSummary {
+  /** One-line findings the audit round wants the human reviewer to know. */
+  findings?: string[];
+  /** Number of self-found corrections applied by the audit round. */
+  applied_corrections?: number;
+  /** Uncertainty highlight boxes re-grounded onto the page scan. */
+  boxes_grounded?: number;
+  /** Whether the audit issued a fully revised article JSON. */
+  revised?: boolean;
+}
+
 export interface ExamPaperExtraction {
   header: InstitutionHeader;
   sections: ExamSection[];
@@ -64,6 +75,8 @@ export interface ExamPaperExtraction {
   page_level_notes?: string;
   corrections?: VisionCorrection[];
   uncertainties?: UncertaintyItem[];
+  /** AI audit-round self-correction summary (the model finding its own mistakes). */
+  audit_round?: AuditRoundSummary | null;
 }
 
 /** A word/phrase the model was NOT fully sure about. The app draws `bbox`

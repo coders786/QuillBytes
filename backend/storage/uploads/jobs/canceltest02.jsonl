@@ -1,0 +1,9 @@
+{"seq": 1, "ts": 1793706723.666, "type": "status", "stage": "cancelling", "message": "Cancellation requested — the run stops AFTER the current engine call finishes; no further requests will be sent"}
+{"seq": 2, "ts": 1793706723.671, "type": "status", "stage": "queued", "message": "Batch 'cancel before first page' — 1 page(s) queued"}
+{"seq": 3, "ts": 1793706723.672, "type": "status", "stage": "cancelled", "message": "Run cancelled by user — 0 page(s) saved, nothing more will be sent. Change the model, then Extract to resume."}
+{"seq": 1, "ts": 1793706792.257, "type": "status", "stage": "cancelling", "message": "Cancellation requested — the run stops AFTER the current engine call finishes; no further requests will be sent"}
+{"seq": 2, "ts": 1793706792.262, "type": "status", "stage": "queued", "message": "Batch 'cancel before first page' — 1 page(s) queued"}
+{"seq": 3, "ts": 1793706792.263, "type": "status", "stage": "cancelled", "message": "Run cancelled by user — 0 page(s) saved, nothing more will be sent. Change the model, then Extract to resume."}
+{"seq": 1, "ts": 1793706822.812, "type": "status", "stage": "cancelling", "message": "Cancellation requested — the run stops AFTER the current engine call finishes; no further requests will be sent"}
+{"seq": 2, "ts": 1793706822.817, "type": "status", "stage": "queued", "message": "Batch 'cancel before first page' — 1 page(s) queued"}
+{"seq": 3, "ts": 1793706822.818, "type": "status", "stage": "cancelled", "message": "Run cancelled by user — 0 page(s) saved, nothing more will be sent. Change the model, then Extract to resume."}

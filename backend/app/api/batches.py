@@ -25,7 +25,7 @@ from app.schemas.batch import (
 from app.schemas.extraction import ExamPaperExtraction
 from app.services.image_processing import process_page_image
 from app.services.page_ordering import propose_batch_page_order
-from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError, GeminiExtractionError, EngineDeadlineExceeded, BatchCancelled
+from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError, GeminiExtractionError, EngineDeadlineExceeded, BatchCancelled, rebuild_payload_after_audit
 from app.services.validator import validate_exam_paper
 from app.services.memory_engine import InstitutionalMemoryService
 from app.services.pdf_generator import generate_sindhi_pdf
@@ -284,6 +284,7 @@ def execute_batch_extraction(
     model_override: Optional[str] = None,
     thinking_override: Optional[str] = None,
     deadline: Optional[float] = None,
+    fresh: bool = False,
 ):
     """Worker logic for Gemini extraction and deterministic validation.
 
@@ -294,7 +295,18 @@ def execute_batch_extraction(
     thread died mid-engine-call WITHOUT running any except, leaving the
     batch stuck 'extracting' and the console 'running' forever). Exceeding
     the budget raises EngineDeadlineExceeded, which lands in the dedicated
-    handler below and produces a REAL failure state + console error event."""
+    handler below and produces a REAL failure state + console error event.
+
+    `fresh` (Run OCR again on a completed batch): re-extract EVERY page —
+    pages with an existing stored result get that result REPLACED in place
+    instead of being skipped. `False` keeps resume semantics (already
+    extracted pages are skipped, never paid twice).
+
+    Per page, after the first pass, the AI AUDIT ROUND runs (user mandate:
+    the model must find its own mistakes — nothing is perfect): one focused
+    second call re-reads the page, self-corrects readings, recovers missing
+    content and re-grounds every uncertainty bbox. Budget/cancel guarded;
+    a failed audit NEVER fails the page (first-pass result is kept)."""
     from app.services import ocr_stream
 
     if deadline is None:
@@ -335,11 +347,22 @@ def execute_batch_extraction(
         pages = sorted(batch.pages, key=lambda x: x.sequence_order)
         total = len(pages)
         done = 0
+        if job_id and fresh and any(p.extraction for p in pages):
+            ocr_stream.emit(
+                job_id,
+                "status",
+                stage="queued",
+                message=(
+                    "Fresh re-run: every page will be re-extracted and the current "
+                    "results REPLACED (Run OCR again)"
+                ),
+            )
         if job_id:
             ocr_stream.emit(job_id, "status", stage="queued", message=f"Batch '{batch.title}' — {total} page(s) queued")
         for page in pages:
-            # Skip if already extracted (retry = resume from saved progress)
-            if page.extraction:
+            # Skip if already extracted (retry = resume from saved progress);
+            # a FRESH run (re-run on a completed batch) re-extracts everything.
+            if page.extraction and not fresh:
                 continue
 
             # USER CANCEL guard: stop BEFORE dispatching anything new. The
@@ -374,6 +397,23 @@ def execute_batch_extraction(
                 cancel_check=(lambda: ocr_stream.is_cancel_requested(job_id)) if job_id else None,
             )
 
+            # AI AUDIT ROUND (user mandate: "it must run an audit round to find
+            # its own mistakes"). One focused second pass over the same page:
+            # self-corrects wrong readings, recovers missing content and
+            # RE-GROUNDS every uncertainty bbox (the fix for misplaced
+            # highlights). Budget/cancel guarded inside; a failed or skipped
+            # audit NEVER fails the page — the first-pass result is kept.
+            audited, _audit_summary = provider.audit_document(
+                image_path=img_to_extract,
+                structured=payload.extraction,
+                system_instruction=sys_prompt,
+                job_id=job_id,
+                deadline=deadline,
+                cancel_check=(lambda: ocr_stream.is_cancel_requested(job_id)) if job_id else None,
+            )
+            if audited is not None:
+                payload = rebuild_payload_after_audit(payload, audited)
+
             # Run deterministic validation
             issues = validate_exam_paper(payload.extraction)
             flags_json = [i.model_dump() for i in issues]
@@ -387,22 +427,39 @@ def execute_batch_extraction(
             elif any(i.severity == "warning" for i in issues):
                 overall_conf = "medium"
 
-            extraction_rec = ExtractionResult(
-                page_id=page.id,
-                model_id=payload.model_id,
-                prompt_version=payload.prompt_version,
-                thinking_level=payload.thinking_level,
-                execution_time_seconds=payload.execution_time_seconds,
-                input_tokens=payload.input_tokens,
-                output_tokens=payload.output_tokens,
-                cost_usd_estimate=payload.cost_usd_estimate,
-                verbatim_transcription=payload.verbatim_transcription,
-                structured_data=payload.extraction.model_dump(),
-                overall_confidence=overall_conf,
-                validation_flags=flags_json,
-                is_reviewed=False
-            )
-            db.add(extraction_rec)
+            # FRESH re-run (Run OCR again): REPLACE the stored result in place —
+            # stable row id, human-correction history stays attached, no
+            # orphan rows. First run: INSERT as before.
+            existing_rec = page.extraction
+            if existing_rec is not None:
+                existing_rec.model_id = payload.model_id
+                existing_rec.prompt_version = payload.prompt_version
+                existing_rec.thinking_level = payload.thinking_level
+                existing_rec.execution_time_seconds = payload.execution_time_seconds
+                existing_rec.input_tokens = payload.input_tokens
+                existing_rec.output_tokens = payload.output_tokens
+                existing_rec.cost_usd_estimate = payload.cost_usd_estimate
+                existing_rec.verbatim_transcription = payload.verbatim_transcription
+                existing_rec.structured_data = payload.extraction.model_dump()
+                existing_rec.overall_confidence = overall_conf
+                existing_rec.validation_flags = flags_json
+                existing_rec.is_reviewed = False
+            else:
+                db.add(ExtractionResult(
+                    page_id=page.id,
+                    model_id=payload.model_id,
+                    prompt_version=payload.prompt_version,
+                    thinking_level=payload.thinking_level,
+                    execution_time_seconds=payload.execution_time_seconds,
+                    input_tokens=payload.input_tokens,
+                    output_tokens=payload.output_tokens,
+                    cost_usd_estimate=payload.cost_usd_estimate,
+                    verbatim_transcription=payload.verbatim_transcription,
+                    structured_data=payload.extraction.model_dump(),
+                    overall_confidence=overall_conf,
+                    validation_flags=flags_json,
+                    is_reviewed=False
+                ))
             db.commit()
             done += 1
 
@@ -482,6 +539,7 @@ def trigger_batch_extraction(
     background_tasks: BackgroundTasks,
     model: Optional[str] = Query(None, description="Gemini model override (whitelisted)"),
     thinking_level: Optional[str] = Query(None, description="Thinking level: low | medium | high"),
+    fresh: bool = Query(False, description="Run OCR again on a completed batch: re-extract every page and REPLACE stored results"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id)
 ):
@@ -508,6 +566,8 @@ def trigger_batch_extraction(
         None,
         model,
         thinking_level,
+        None,
+        fresh,
     )
     return batch
 
@@ -517,22 +577,29 @@ def trigger_batch_extraction_stream(
     model: Optional[str] = Query(None, description="Gemini model override (whitelisted)"),
     thinking_level: Optional[str] = Query(None, description="Thinking level: low | medium | high"),
     retry: bool = Query(False, description="Force (re)start even when the batch says 'extracting' — for consoles stuck on a silently-killed run"),
+    fresh: bool = Query(False, description="Run OCR again on a COMPLETED batch: re-extract every page, REPLACE the stored results (keep for resume semantics when unset)"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id)
 ):
     """Triggers extraction as a transparent JOB: returns {job_id}; every
-    thought, AI-written python block, execution result, crop, correction and
-    validator flag streams via GET /api/jobs/{job_id}/events (SSE).
+    thought, AI-written python block, execution result, crop, correction,
+    audit-round event and validator flag streams via GET /api/jobs/{job_id}/events (SSE).
     Accepts optional `model` and `thinking_level` query params for per-run
     engine selection (validated server-side against whitelists).
 
     STUCK-BATCH RECOVERY: a run killed by the serverless cap (before the
     deadline guard existed) leaves batch.status='extracting' forever, which
     used to 409 every re-trigger. Now a re-run is allowed when (a) the
-    client passes retry=true, or (b) the batch has been 'extracting' for
-    over 10 minutes (max honest runtime is ~255s, so anything older is
-    definitionally dead). Pages already extracted are SKIPPED — a retry
-    resumes from saved progress instead of paying for the same page twice."""
+    client passes retry=true, (b) the batch has been 'extracting' for over
+    10 minutes (max honest runtime is ~255s, so anything older is
+    definitionally dead), or (c) the client passes fresh=true (Run OCR
+    again). Pages already extracted are SKIPPED — a retry resumes from
+    saved progress instead of paying for the same page twice; only
+    fresh=true re-extracts and replaces completed results.
+
+    COMPLETED batches (needs_review / approved / pdf_generated) may ALWAYS
+    re-run: with fresh=true every stored result is replaced (the user can
+    change the model first — manual, never automatic)."""
     from app.services import ocr_stream
 
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
@@ -544,18 +611,23 @@ def trigger_batch_extraction_stream(
             updated = updated.replace(tzinfo=timezone.utc)
         age_s = (datetime.now(timezone.utc) - updated).total_seconds() if updated else 0
         stale = age_s > 600
-        if not (retry or stale):
+        if not (retry or stale or fresh):
             raise HTTPException(
                 status_code=409,
                 detail="Extraction already running for this batch — if the console is stuck, pass ?retry=true to force a re-run",
             )
-        ocr_stream_note = (
-            f"Stale run detected ({int(age_s)}s in 'extracting' with no result) — recovering"
-            if stale and not retry
-            else "Retry requested — resuming from saved progress"
-        )
+        if stale and not (retry or fresh):
+            ocr_stream_note = f"Stale run detected ({int(age_s)}s in 'extracting' with no result) — recovering"
+        elif fresh:
+            ocr_stream_note = "Run OCR again: fresh re-run — every page re-extracted, current results replaced"
+        else:
+            ocr_stream_note = "Retry requested — resuming from saved progress"
     else:
-        ocr_stream_note = ""
+        ocr_stream_note = (
+            "Run OCR again: fresh re-run — every page re-extracted, current results replaced"
+            if fresh and any(p.extraction for p in batch.pages)
+            else ""
+        )
 
     job_id = ocr_stream.new_job_id()
     ocr_stream.set_status(job_id, "running")
@@ -592,7 +664,7 @@ def trigger_batch_extraction_stream(
 
     thread = threading.Thread(
         target=execute_batch_extraction,
-        args=(batch.id, institution_id, job_id, model, thinking_level),
+        args=(batch.id, institution_id, job_id, model, thinking_level, None, fresh),
         daemon=True,
         name=f"extract-{job_id}",
     )
