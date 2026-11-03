@@ -36,5 +36,12 @@ def ensure_schema_upgrades() -> None:
                 conn.execute(text("ALTER TABLE batches ADD COLUMN language VARCHAR(50) DEFAULT 'sindhi'"))
             if "subject" not in cols:
                 conn.execute(text("ALTER TABLE batches ADD COLUMN subject VARCHAR(50) DEFAULT 'general'"))
+        # extraction_results: python certainty (surity) columns (hyper-think release)
+        ext_cols = [c["name"] for c in insp.get_columns("extraction_results")]
+        with engine.begin() as conn:
+            if "certainty_score" not in ext_cols:
+                conn.execute(text("ALTER TABLE extraction_results ADD COLUMN certainty_score FLOAT"))
+            if "certainty_json" not in ext_cols:
+                conn.execute(text("ALTER TABLE extraction_results ADD COLUMN certainty_json JSON"))
     except Exception:
         pass

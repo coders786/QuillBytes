@@ -67,6 +67,26 @@ export interface AuditRoundSummary {
   revised?: boolean;
 }
 
+/** One evidence-weighted factor of the PYTHON certainty (surity) report.
+ *  `penalty` > 0 lowered the score; negative values are bonuses. */
+export interface CertaintyFactor {
+  factor: string;
+  count?: number;
+  penalty: number;
+  note?: string;
+}
+
+/** Deterministic certainty (surity) report computed by Python
+ *  (backend/app/services/certainty.py) — the app's OWN measurement,
+ *  independent of the model's self-assessed confidence. */
+export interface CertaintyReport {
+  score: number;
+  band: ConfidenceBand;
+  factors?: CertaintyFactor[];
+  counts?: Record<string, number>;
+  computed_by?: string;
+}
+
 export interface ExamPaperExtraction {
   header: InstitutionHeader;
   sections: ExamSection[];

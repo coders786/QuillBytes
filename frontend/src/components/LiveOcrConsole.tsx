@@ -92,6 +92,13 @@ interface UsageRow {
   model?: string;
   engine?: string;
 }
+interface CertaintyRow {
+  kind: "certainty";
+  key: string;
+  score: number;
+  band: string;
+  message: string;
+}
 interface GenericRow {
   kind: "generic";
   key: string;
@@ -107,6 +114,7 @@ type Row =
   | CorrectionRow
   | ValidatorRow
   | UsageRow
+  | CertaintyRow
   | GenericRow;
 
 function buildRows(events: JobEvent[]): Row[] {
@@ -227,6 +235,15 @@ function buildRows(events: JobEvent[]): Row[] {
           output_tokens: ev.output_tokens ?? 0,
           model: ev.model,
           engine: ev.engine,
+        });
+        break;
+      case "certainty":
+        rows.push({
+          kind: "certainty",
+          key: `e${ev.seq}`,
+          score: typeof ev.score === "number" ? ev.score : 0,
+          band: typeof ev.band === "string" ? ev.band : "medium",
+          message: ev.message ?? "",
         });
         break;
       default:
@@ -899,6 +916,33 @@ export default function LiveOcrConsole({
               <span className="ml-2 text-[9.5px] px-1 py-px rounded border border-current opacity-70">
                 {row.severity}
               </span>
+            </span>
+          </div>
+        );
+      }
+      case "certainty": {
+        const cColor =
+          row.band === "high"
+            ? "text-emerald-400"
+            : row.band === "low"
+              ? "text-red-400"
+              : "text-amber-400";
+        return (
+          <div
+            key={row.key}
+            className={`flex items-start gap-2 text-[12px] leading-relaxed ${cColor}`}
+          >
+            <span className="font-bold tracking-wider text-[10px] mt-0.5 shrink-0 w-[72px]">
+              SURITY
+            </span>
+            <span className="min-w-0 break-words">
+              <b className="font-bold tabular-nums">{Math.round(row.score)}/100</b>
+              <span className="ml-2 text-[9.5px] px-1 py-px rounded border border-current opacity-70 uppercase">
+                {row.band}
+              </span>
+              {row.message && (
+                <span className="block text-[10.5px] opacity-80 mt-0.5">{row.message}</span>
+              )}
             </span>
           </div>
         );

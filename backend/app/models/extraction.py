@@ -25,6 +25,13 @@ class ExtractionResult(Base):
     
     # Confidence & Flags
     overall_confidence = Column(String(20), default="medium")  # high, medium, low
+    # PYTHON CERTAINTY (surity) — deterministic 0-100 score + factor breakdown
+    # computed by app/services/certainty.py from validator issues, review
+    # flags, uncertainty confidences and audit-round corrections. Separate
+    # from overall_confidence (the validator-severity band) and from the
+    # model's self-assessed confidence: this is the app's own measurement.
+    certainty_score = Column(Float, nullable=True)
+    certainty_json = Column(JSON, nullable=True)
     validation_flags = Column(JSON, default=list)  # list of math, bounds, or ambiguity flags
     is_reviewed = Column(Boolean, default=False)
     reviewed_at = Column(DateTime, nullable=True)

@@ -170,6 +170,49 @@ _ENGLISH_OCR_GUARD = (
 _LANGUAGE_LABELS = {"sindhi": "Sindhi", "urdu": "Urdu", "english": "English"}
 _ORTHOGUARDS = {"sindhi": _SINDHI_OCR_GUARD, "urdu": _URDU_OCR_GUARD, "english": _ENGLISH_OCR_GUARD}
 
+# ---------------------------------------------------------------------------
+# HYPER-THINK MODE (user mandate: "commands the AI to think integrally and
+# make more tool calls of python — to be sure and assign surity").
+# Two directives swap in when mode="hyper": the tool-budget directive
+# (replaces the standard prefer-tools-never-excessive one) and the surity
+# assignment contract (appended before the uncertainty directive).
+# ---------------------------------------------------------------------------
+_HYPER_TOOL_DIRECTIVE = (
+    "HYPER-THINK MODE — EXCESSIVE INTEGRAL REASONING + MORE PYTHON TOOL CALLS (user-mandated; this "
+    "OVERRIDES every 'never excessive / never re-crop / no verification passes' economy rule in the "
+    "addendum and master prompt — those rules are SUSPENDED for this run): "
+    "Think INTEGRALLY. Before writing a single character of JSON, reason through the ENTIRE page in your "
+    "thought channel — every header line, every question row, every option line, every dot cluster — and "
+    "reason a SECOND time over anything ambiguous. You are commanded to be SURE, not fast.\n"
+    "PYTHON TOOL BUDGET — RAISED: MAXIMUM 6 code rounds and 20 crops per page (the hyper budget REPLACES "
+    "the standard 2-rounds/6-crops cap). MANDATORY tool calls in this mode:\n"
+    "1. CROP + ZOOM (3-4x) EVERY region where any nuqta/dot pattern, tooth or base letter is ambiguous — "
+    "batch crops into as few rounds as you can, but NEVER skip a crop because it feels excessive: in this "
+    "mode crops are CHEAP and wrong readings are EXPENSIVE.\n"
+    "2. CROP every header/marks number before transcribing any digit.\n"
+    "3. VERIFICATION ROUND (mandatory, AFTER drafting your JSON and BEFORE emitting it): write ONE script "
+    "that crops the bbox region of EVERY uncertainty you are about to emit, then view them — confirm each "
+    "quote's ink is really inside its box and each reading matches the zoomed strokes; fix readings and "
+    "boxes, THEN emit the JSON.\n"
+    "Speed is explicitly deprioritized: a slow, heavily tool-assisted, evidence-cited page is the EXPECTED "
+    "shape of a hyper-think run."
+)
+
+_SURITY_DIRECTIVE = (
+    "CERTAINTY ASSIGNMENT (mandatory — the app independently scores your honesty): every confidence you "
+    "emit must be DEFENSIBLE EVIDENCE, never vibes. Claim 'high' ONLY when every word in the item survived "
+    "your sharpest look (or a crop) — cite the decisive stroke fact in evidence_note. Anything you examined "
+    "twice and still debated is 'medium'. Anything you could not settle is 'low' + review_flag=true. Words "
+    "below 0.75 word-confidence MUST appear in uncertainties[]. The application computes an INDEPENDENT "
+    "Python certainty score from your flags, the validator and the audit round — inflating confidence "
+    "against visible evidence destroys the page's trust score, so calibrate honestly."
+)
+
+# Standard-mode tool budget text (unchanged contract).
+_STANDARD_TOOL_BUDGET = (2, 6)
+# Hyper-think raises the model's own python/crop budget (prompt-level contract).
+_HYPER_TOOL_BUDGET = (6, 20)
+
 # Exact machine-readable target for the ===JSON=== block. The code-execution
 # tool makes Google's structured output (responseSchema) unavailable, so the
 # schema travels in the prompt instead — for BOTH runtimes.
@@ -1067,6 +1110,7 @@ class GeminiDocumentProvider:
         model_override: Optional[str] = None,
         thinking_override: Optional[str] = None,
         language: str = "sindhi",
+        mode: Optional[str] = None,
     ):
         # Key pool: GEMINI_API_KEYS (comma-separated) rotates on transient
         # capacity errors (503/429 are frequently per-project velocity limits);
@@ -1089,8 +1133,23 @@ class GeminiDocumentProvider:
         self.model_id = requested_model if requested_model in self.ALLOWED_MODELS else default_model
         requested_thinking = (thinking_override or "").strip().lower()
         self.thinking_level = requested_thinking if requested_thinking in self.ALLOWED_THINKING_LEVELS else settings.GEMINI_THINKING_LEVEL
+        if self.thinking_level not in self.ALLOWED_THINKING_LEVELS:
+            self.thinking_level = "medium"
         self.model_selected = bool(requested_model in self.ALLOWED_MODELS)
         self.thinking_selected = bool(requested_thinking in self.ALLOWED_THINKING_LEVELS)
+
+        # HYPER-THINK MODE: excessive integral reasoning + more python tool
+        # calls + deep audit + python certainty scoring. It ESCALATES the
+        # thinking level to "high" no matter what was configured — the mode
+        # is defined by maximum deliberation (user mandate).
+        m = (mode or "").strip().lower()
+        self.mode = "hyper" if m in ("hyper", "hyper_think", "hyperthink") else "standard"
+        self.hyper_thinking_escalated = False
+        if self.mode == "hyper" and self.thinking_level != "high":
+            self.thinking_level = "high"
+            self.hyper_thinking_escalated = True
+        self.tool_budget = _HYPER_TOOL_BUDGET if self.mode == "hyper" else _STANDARD_TOOL_BUDGET
+
         self.enable_code_execution = settings.GEMINI_ENABLE_CODE_EXECUTION
         self.media_resolution = getattr(settings, "GEMINI_MEDIA_RESOLUTION", "high")
         self.language = language if language in _ORTHOGUARDS else "sindhi"
@@ -1145,6 +1204,7 @@ class GeminiDocumentProvider:
         job_id: Optional[str] = None,
         deadline: Optional[float] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        page_quality: Optional[Dict[str, Any]] = None,
     ) -> ExtractionResultPayload:
         """`deadline`: absolute time.time() after which the engine MUST stop
         gracefully (serverless job budget). Checked before every network
@@ -1156,7 +1216,12 @@ class GeminiDocumentProvider:
         before the local fallback, and between backoff sleep slices; when it
         returns True the run raises BatchCancelled IMMEDIATELY — no further
         request is sent — so the user can change the model and retry
-        manually."""
+        manually.
+
+        `page_quality`: the PYTHON page-quality report (app/services/
+        certainty.py) measured on this exact image — its briefing is injected
+        into the task prompt so the model knows where to distrust fluency and
+        where to spend crops."""
         started = time.time()
 
         if not os.path.exists(image_path):
@@ -1172,6 +1237,8 @@ class GeminiDocumentProvider:
         # TASK-PROMPT DIRECTIVE (user-mandated): prefer tool calls, but never
         # excessive. Lives in the per-request task prompt on purpose — NOT the
         # system prompt — so it sits right next to the image on every call.
+        # HYPER-THINK MODE swaps this for the exhaustive directive (RAISED
+        # python tool budget + mandatory crop verification round).
         speed_directive = (
             "EXECUTION DIRECTIVE — TOOLS PREFERRED, NEVER EXCESSIVE (NON-NEGOTIABLE): "
             "Whenever any word, digit, dot pattern or header line is not clearly legible at full "
@@ -1184,6 +1251,7 @@ class GeminiDocumentProvider:
             "One well-planned batched round is the expected shape of a tool-assisted page; deliver "
             "the complete answer immediately after viewing your crops."
         )
+        tool_directive = _HYPER_TOOL_DIRECTIVE if self.mode == "hyper" else speed_directive
 
         # OUTPUT ECONOMY (user mandate: the article came back incomplete and
         # token-hungry): the previous contract made the model write the whole
@@ -1201,20 +1269,50 @@ class GeminiDocumentProvider:
             "JSON tail, and an incomplete JSON is a failed page."
         )
 
+        # PYTHON PAGE-QUALITY REPORT (deterministic tooling output — evidence,
+        # not guesswork): measured on the exact bytes being sent, injected so
+        # the model knows where to distrust fluency before it starts.
+        quality_block = ""
+        if isinstance(page_quality, dict) and page_quality.get("briefing"):
+            quality_block = "\n\n" + str(page_quality["briefing"])
+            self._emit(
+                job_id,
+                "status",
+                stage="quality",
+                message=f"Python page-quality report — {page_quality.get('summary', 'measured')}",
+            )
+
+        # HYPER-THINK announcement + surity contract.
+        if self.mode == "hyper":
+            self._emit(
+                job_id,
+                "status",
+                stage="engine",
+                message=(
+                    "⚡ HYPER-THINK MODE engaged — integral reasoning ON (thinking=high), python tool "
+                    f"budget RAISED to {self.tool_budget[0]} code rounds / {self.tool_budget[1]} crops, "
+                    "mandatory crop-verification round, deep-thinking audit, python certainty scoring"
+                ),
+            )
+        surity_block = ("\n\n" + _SURITY_DIRECTIVE) if self.mode == "hyper" else ""
+
         task_prompt = (
-            speed_directive
+            tool_directive
             + "\n\n" + output_economy
+            + quality_block
             + "\n\nPAGE TASK: Analyze this handwritten " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " exam paper photograph with high fidelity. "
             "Transcribe visible " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " strokes faithfully. The app builds clean BLANK question papers, so "
             "transcribe the QUESTION LAYER ONLY: page sections, question numbers, instructions, option lines, printed translation lines "
             "(اردو: ... → translation_verbatim), tabular marks/rubrics — PRESERVE the page's own line order. Do NOT transcribe student answers, "
             "solved/correct-answer boxes, teacher corrections, examiner marginal notes, or awarded marks — those stay null even when visible. "
             "Do not fabricate text or force math consistency if the paper is unclear."
+            + surity_block
             + "\n\n" + _UNCERTAINTY_DIRECTIVE
             + f"{memory_section}"
             + _JSON_SCHEMA_DESCRIPTION
         )
-        self._emit(job_id, "status", stage="prompt", message=f"Master prompt loaded ({len(system_instruction)} chars) + task instructions (prefer-tools-never-excessive directive: ON)")
+        mode_note = "hyper-think directive: integral reasoning + raised python tool budget" if self.mode == "hyper" else "prefer-tools-never-excessive directive: ON"
+        self._emit(job_id, "status", stage="prompt", message=f"Master prompt loaded ({len(system_instruction)} chars) + task instructions ({mode_note})")
 
         gemini_error: Optional[Exception] = None
         if self.api_key:
@@ -1270,15 +1368,19 @@ class GeminiDocumentProvider:
         if not self.api_key:
             self._emit(job_id, "status", stage="audit", message="Audit round skipped — no Gemini key on this engine (first-pass result kept)")
             return None, None
+        # HYPER-THINK: the audit becomes a DEEP-THINKING verification pass
+        # (thinking=HIGH instead of LOW) — it needs more wall-clock budget.
+        hyper_audit = self.mode == "hyper"
+        audit_min = 60.0 if hyper_audit else self._AUDIT_MIN_BUDGET_S
         r = _remaining()
-        if r is not None and r < self._AUDIT_MIN_BUDGET_S:
+        if r is not None and r < audit_min:
             self._emit(
                 job_id,
                 "status",
                 stage="audit",
                 message=(
                     f"Audit round skipped — only {int(max(0, r))}s of job budget left "
-                    f"(needs ≥{int(self._AUDIT_MIN_BUDGET_S)}s). First-pass result saved as-is; "
+                    f"(needs ≥{int(audit_min)}s). First-pass result saved as-is; "
                     "re-run OCR to get the audited version."
                 ),
             )
@@ -1335,14 +1437,19 @@ class GeminiDocumentProvider:
 
         genai, types = _ensure_sdk()
         is_legacy_25 = self.model_id.startswith("gemini-2.5")
-        tl = "LOW"  # verification pass: fast, focused — the heavy reading already happened
+        # Verification pass: standard mode keeps it fast/focused (the heavy
+        # reading already happened); HYPER-THINK deliberately goes DEEP —
+        # the audit is the "find your own mistakes" round and the user has
+        # commanded maximum deliberation.
+        tl = "HIGH" if hyper_audit else "LOW"
+        legacy_audit_budget = 12288 if hyper_audit else 256
 
         def _make_audit_config() -> Any:
             kwargs: Dict[str, Any] = dict(
                 temperature=0.1,
                 max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 48000),
                 thinking_config=(
-                    types.ThinkingConfig(thinking_budget=256, include_thoughts=False)
+                    types.ThinkingConfig(thinking_budget=legacy_audit_budget, include_thoughts=False)
                     if is_legacy_25
                     else types.ThinkingConfig(thinking_level=tl, include_thoughts=False)
                 ),
@@ -1350,7 +1457,15 @@ class GeminiDocumentProvider:
             )
             return types.GenerateContentConfig(**kwargs)
 
-        self._emit(job_id, "status", stage="audit", message="Audit round dispatched — the model is re-reading the page to find its own mistakes (verifying readings + re-grounding every highlight box)")
+        self._emit(
+            job_id,
+            "status",
+            stage="audit",
+            message=(
+                ("⚡ Hyper audit dispatched — DEEP-thinking verification (thinking=HIGH): " if hyper_audit else "Audit round dispatched — ")
+                + "the model is re-reading the page to find its own mistakes (verifying readings + re-grounding every highlight box)"
+            ),
+        )
 
         last_err: Optional[Exception] = None
         for attempt in range(2):
@@ -1522,6 +1637,9 @@ class GeminiDocumentProvider:
         def _make_config():
             """Everything travels inline in the request: system instruction
             (master prompt + guard), tools, thinking, media resolution."""
+            # HYPER-THINK raises the output floor: the mandatory verification
+            # round + evidence citations spend more of the shared cap.
+            out_floor = 65000 if self.mode == "hyper" else 48000
             kwargs: Dict[str, Any] = dict(
                 temperature=0.1,
                 # Output budget MUST exceed thinking+sections+JSON: thinking
@@ -1530,7 +1648,7 @@ class GeminiDocumentProvider:
                 # JSON tail at 32K (observed live 2026-10-30: reply ended
                 # mid-\"corrections\"). Floor raised to 48K; the corrective
                 # JSON-only retry runs at 65K with LOW thinking.
-                max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 48000),
+                max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, out_floor),
                 thinking_config=(
                     types.ThinkingConfig(thinking_budget=legacy_budget, include_thoughts=True)
                     if is_legacy_25

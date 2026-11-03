@@ -70,6 +70,27 @@ MASTER_BY_LANGUAGE = {
 SITUATION_BY_LANGUAGE = {"urdu": "urdu.md", "english": "english.md"}
 SITUATION_BY_SUBJECT = {"mathematics": "maths.md"}
 
+# Execution modes (per-run): standard = production pipeline as documented;
+# hyper = HYPER-THINK (excessive integral reasoning + more python tool
+# calls + deep audit + python certainty score). Whitelisted server-side.
+ALLOWED_MODES = ("standard", "hyper")
+
+def _validate_mode_or_400(mode: Optional[str]) -> Optional[str]:
+    """Normalize + validate the `mode` query param. None/""/"standard" → None
+    (engine default); "hyper" → "hyper". Anything else is an honest 400 —
+    silently ignoring a typo'd mode would run the WRONG pipeline."""
+    if mode is None or not mode.strip():
+        return None
+    m = mode.strip().lower()
+    if m in ("hyper", "hyper_think", "hyperthink"):
+        return "hyper"
+    if m in ("standard", "normal", "fast"):
+        return None
+    raise HTTPException(
+        status_code=400,
+        detail=f"Unknown mode '{mode}'. Supported: standard, hyper",
+    )
+
 
 def _read_file(path: str) -> str:
     try:
@@ -285,6 +306,7 @@ def execute_batch_extraction(
     thinking_override: Optional[str] = None,
     deadline: Optional[float] = None,
     fresh: bool = False,
+    mode: Optional[str] = None,
 ):
     """Worker logic for Gemini extraction and deterministic validation.
 
@@ -302,11 +324,19 @@ def execute_batch_extraction(
     instead of being skipped. `False` keeps resume semantics (already
     extracted pages are skipped, never paid twice).
 
-    Per page, after the first pass, the AI AUDIT ROUND runs (user mandate:
-    the model must find its own mistakes — nothing is perfect): one focused
-    second call re-reads the page, self-corrects readings, recovers missing
-    content and re-grounds every uncertainty bbox. Budget/cancel guarded;
-    a failed audit NEVER fails the page (first-pass result is kept)."""
+    `mode`: "hyper" engages HYPER-THINK — excessive integral reasoning
+    (thinking forced to high), a RAISED python tool budget for the model,
+    a DEEP-thinking audit round, and per-page python page-quality reports
+    + a deterministic certainty (surity) score computed by
+    app/services/certainty.py.
+
+    Per page, the pipeline is: PYTHON PAGE-QUALITY REPORT (measures the
+    exact image, briefs the model) → extraction → AI AUDIT ROUND (user
+    mandate: the model must find its own mistakes) → deterministic
+    validation → PYTHON CERTAINTY SCORE (evidence-weighted surity 0-100,
+    stored on the row + streamed to the console). Budget/cancel guarded
+    throughout; a failed audit NEVER fails the page.
+    """
     from app.services import ocr_stream
 
     if deadline is None:
@@ -341,7 +371,12 @@ def execute_batch_extraction(
             model_override=model_override,
             thinking_override=thinking_override,
             language=(batch.language or "sindhi"),
+            mode=mode,
         )
+        # getattr-defensive: stub providers in tests / third-party subclasses
+        # may predate the hyper-think mode attribute.
+        provider_mode = getattr(provider, "mode", "standard")
+        hyper = provider_mode == "hyper"
 
         # Process each page in confirmed sequence order
         pages = sorted(batch.pages, key=lambda x: x.sequence_order)
@@ -388,6 +423,24 @@ def execute_batch_extraction(
 
             # Target the processed image if available, else original
             img_to_extract = page.processed_file_path or page.file_path
+
+            # PYTHON TOOL #1 — PAGE QUALITY REPORT: measure the exact image
+            # (resolution/sharpness/contrast/brightness) and brief the model
+            # where to distrust fluency. Deterministic, ~free, never fatal.
+            page_quality: Optional[dict] = None
+            try:
+                from app.services.certainty import compute_page_quality_report
+                page_quality = compute_page_quality_report(img_to_extract)
+                if job_id and page_quality.get("summary"):
+                    ocr_stream.emit(
+                        job_id,
+                        "status",
+                        stage="quality",
+                        message=f"Python page-quality report — {page_quality['summary']}",
+                    )
+            except Exception:
+                page_quality = None
+
             payload = provider.extract_document(
                 image_path=img_to_extract,
                 system_instruction=sys_prompt,
@@ -395,6 +448,7 @@ def execute_batch_extraction(
                 job_id=job_id,
                 deadline=deadline,
                 cancel_check=(lambda: ocr_stream.is_cancel_requested(job_id)) if job_id else None,
+                page_quality=page_quality,
             )
 
             # AI AUDIT ROUND (user mandate: "it must run an audit round to find
@@ -421,6 +475,36 @@ def execute_batch_extraction(
                 for i in issues:
                     ocr_stream.emit(job_id, "validator", message=f"{i.field_path}: {i.message}", severity=i.severity)
 
+            # PYTHON TOOL #2 — CERTAINTY (SURITY) SCORE: a deterministic,
+            # evidence-weighted 0-100 measurement computed by
+            # app/services/certainty.py from validator issues, review flags,
+            # uncertainty confidences, item bands and audit-round
+            # corrections. Stored on the row and streamed to the console so
+            # the human sees the app's OWN measurement next to the model's
+            # self-assessed confidence.
+            certainty: Optional[dict] = None
+            try:
+                from app.services.certainty import compute_certainty_report
+                certainty = compute_certainty_report(
+                    payload.extraction,
+                    issues,
+                    _audit_summary if audited is not None else None,
+                    mode=provider_mode,
+                )
+                if job_id:
+                    ocr_stream.emit(
+                        job_id,
+                        "certainty",
+                        score=certainty["score"],
+                        band=certainty["band"],
+                        message=(
+                            f"Python certainty score: {certainty['score']}/100 ({certainty['band'].upper()}) — "
+                            + ("; ".join(f"{f['factor']} {'+' if f['penalty'] < 0 else '-'}{abs(f['penalty'])}" for f in certainty["factors"][:4]) or "no evidence penalties")
+                        ),
+                    )
+            except Exception:
+                certainty = None
+
             overall_conf = "high"
             if any(i.severity == "error" for i in issues):
                 overall_conf = "low"
@@ -442,6 +526,8 @@ def execute_batch_extraction(
                 existing_rec.verbatim_transcription = payload.verbatim_transcription
                 existing_rec.structured_data = payload.extraction.model_dump()
                 existing_rec.overall_confidence = overall_conf
+                existing_rec.certainty_score = float(certainty["score"]) if certainty else None
+                existing_rec.certainty_json = certainty
                 existing_rec.validation_flags = flags_json
                 existing_rec.is_reviewed = False
             else:
@@ -457,6 +543,8 @@ def execute_batch_extraction(
                     verbatim_transcription=payload.verbatim_transcription,
                     structured_data=payload.extraction.model_dump(),
                     overall_confidence=overall_conf,
+                    certainty_score=float(certainty["score"]) if certainty else None,
+                    certainty_json=certainty,
                     validation_flags=flags_json,
                     is_reviewed=False
                 ))
@@ -540,6 +628,7 @@ def trigger_batch_extraction(
     model: Optional[str] = Query(None, description="Gemini model override (whitelisted)"),
     thinking_level: Optional[str] = Query(None, description="Thinking level: low | medium | high"),
     fresh: bool = Query(False, description="Run OCR again on a completed batch: re-extract every page and REPLACE stored results"),
+    mode: Optional[str] = Query(None, description="Execution mode: standard (default) | hyper — HYPER-THINK: excessive integral reasoning, raised python tool budget, deep audit, certainty score"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id)
 ):
@@ -547,6 +636,7 @@ def trigger_batch_extraction(
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
         raise HTTPException(status_code=404, detail="Batch not found")
+    mode_norm = _validate_mode_or_400(mode)
 
     batch.status = "extracting"
     db.commit()
@@ -568,6 +658,7 @@ def trigger_batch_extraction(
         thinking_level,
         None,
         fresh,
+        mode_norm,
     )
     return batch
 
@@ -578,14 +669,19 @@ def trigger_batch_extraction_stream(
     thinking_level: Optional[str] = Query(None, description="Thinking level: low | medium | high"),
     retry: bool = Query(False, description="Force (re)start even when the batch says 'extracting' — for consoles stuck on a silently-killed run"),
     fresh: bool = Query(False, description="Run OCR again on a COMPLETED batch: re-extract every page, REPLACE the stored results (keep for resume semantics when unset)"),
+    mode: Optional[str] = Query(None, description="Execution mode: standard (default) | hyper — HYPER-THINK: excessive integral reasoning (thinking forced to high), RAISED python tool budget (6 code rounds / 20 crops), deep-thinking audit round, python page-quality report and a deterministic certainty (surity) score"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id)
 ):
     """Triggers extraction as a transparent JOB: returns {job_id}; every
     thought, AI-written python block, execution result, crop, correction,
     audit-round event and validator flag streams via GET /api/jobs/{job_id}/events (SSE).
-    Accepts optional `model` and `thinking_level` query params for per-run
-    engine selection (validated server-side against whitelists).
+    Accepts optional `model`, `thinking_level` and `mode` query params for
+    per-run engine selection (validated server-side against whitelists).
+    mode="hyper" engages HYPER-THINK: excessive integral reasoning (thinking
+    forced to high), a RAISED python tool budget (6 code rounds / 20 crops),
+    a deep-thinking audit round, a python page-quality report and a
+    deterministic certainty (surity) score.
 
     STUCK-BATCH RECOVERY: a run killed by the serverless cap (before the
     deadline guard existed) leaves batch.status='extracting' forever, which
@@ -601,6 +697,8 @@ def trigger_batch_extraction_stream(
     re-run: with fresh=true every stored result is replaced (the user can
     change the model first — manual, never automatic)."""
     from app.services import ocr_stream
+
+    mode_norm = _validate_mode_or_400(mode)
 
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
@@ -635,6 +733,17 @@ def trigger_batch_extraction_stream(
     if model or thinking_level:
         selection_note = f" (model={model or 'engine default'}, thinking={thinking_level or 'engine default'})"
     ocr_stream.emit(job_id, "status", stage="queued", message=f"Job {job_id} accepted for batch '{batch.title}'{selection_note}")
+    if mode_norm == "hyper":
+        ocr_stream.emit(
+            job_id,
+            "status",
+            stage="queued",
+            message=(
+                "⚡ HYPER-THINK MODE requested — the engine will reason integrally (thinking=high), "
+                "spend up to 6 python code rounds / 20 crops per page, run a deep-thinking audit "
+                "round, and compute a python certainty (surity) score. Slower by design."
+            ),
+        )
     if ocr_stream_note:
         ocr_stream.emit(job_id, "status", stage="queued", message=ocr_stream_note)
 
@@ -664,7 +773,7 @@ def trigger_batch_extraction_stream(
 
     thread = threading.Thread(
         target=execute_batch_extraction,
-        args=(batch.id, institution_id, job_id, model, thinking_level, None, fresh),
+        args=(batch.id, institution_id, job_id, model, thinking_level, None, fresh, mode_norm),
         daemon=True,
         name=f"extract-{job_id}",
     )
@@ -691,6 +800,8 @@ def get_page_extraction(
         "verbatim_transcription": page.extraction.verbatim_transcription,
         "structured_data": page.extraction.structured_data,
         "overall_confidence": page.extraction.overall_confidence,
+        "certainty_score": page.extraction.certainty_score,
+        "certainty": page.extraction.certainty_json,
         "validation_flags": page.extraction.validation_flags,
         "is_reviewed": page.extraction.is_reviewed,
         "corrections": [

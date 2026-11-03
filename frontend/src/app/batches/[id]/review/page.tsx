@@ -28,6 +28,7 @@ import {
   Ban,
   RotateCcw,
   ScanSearch,
+  BrainCircuit,
 } from "lucide-react";
 import {
   fetchBatch,
@@ -48,7 +49,7 @@ import LiveOcrConsole from "@/components/LiveOcrConsole";
 import { UncertainText, ImageUncertaintyOverlay, UncertaintyPanel } from "@/components/UncertaintyLayer";
 import GoogleDocsPanel from "@/components/GoogleDocsPanel";
 import PaperPreview from "@/components/PaperPreview";
-import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIssue } from "@/lib/types";
+import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIssue, CertaintyReport } from "@/lib/types";
 
 /**
  * Fallback roster — mirrors the backend MODEL_REGISTRY (ai.google.dev roster,
@@ -71,6 +72,60 @@ const FALLBACK_MODELS: ModelOption[] = [
 
 function modelLabel(m: ModelOption): string {
   return m.note ? `${m.id} — ${m.note}` : m.id;
+}
+
+/** PYTHON CERTAINTY (SURITY) REPORT panel — renders the deterministic
+ *  0-100 score with its evidence factor breakdown. This is the app's OWN
+ *  measurement (backend Python tooling), deliberately separate from the
+ *  model's self-assessed confidence chips. */
+function CertaintyPanel({ score, report }: { score: number; report?: CertaintyReport | null }) {
+  const band = report?.band ?? (score >= 85 ? "high" : score >= 65 ? "medium" : "low");
+  const bandCls =
+    band === "high"
+      ? "border-emerald-300 bg-emerald-50 text-emerald-900"
+      : band === "medium"
+        ? "border-amber-300 bg-amber-50 text-amber-900"
+        : "border-red-300 bg-red-50 text-red-900";
+  const barCls = band === "high" ? "bg-emerald-600" : band === "medium" ? "bg-amber-500" : "bg-red-600";
+  const factors = report?.factors ?? [];
+  return (
+    <div className={`rounded-lg border p-3 space-y-2 ${bandCls}`} data-testid="certainty-panel">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <span className="text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5">
+          <BrainCircuit className="w-3.5 h-3.5" />
+          Python Certainty (Surity) Report — deterministic, computed by the app itself
+        </span>
+        <span className="text-xs font-bold tabular-nums">{Math.round(score)}/100 · {band.toUpperCase()}</span>
+      </div>
+      {/* Score bar */}
+      <div className="h-1.5 w-full rounded-full bg-black/10 overflow-hidden">
+        <div className={`h-full rounded-full ${barCls}`} style={{ width: `${Math.max(2, Math.min(100, score))}%` }} />
+      </div>
+      <p className="text-[11px] leading-snug opacity-80">
+        Computed by Python tooling (never the model) from validator issues, review flags, per-word
+        uncertainty confidences, item confidence bands and how many mistakes the AI audit round had to fix.
+      </p>
+      {factors.length > 0 && (
+        <ul className="space-y-1 max-h-48 overflow-y-auto pr-1">
+          {factors.map((f, i) => (
+            <li key={i} className="text-[11px] flex items-start gap-2">
+              <span
+                className={`font-bold tabular-nums flex-shrink-0 ${f.penalty < 0 ? "text-emerald-700" : "text-red-700"}`}
+              >
+                {f.penalty < 0 ? "+" : "−"}
+                {Math.abs(f.penalty)}
+              </span>
+              <span>
+                <span className="font-semibold font-mono">{f.factor}</span>
+                {typeof f.count === "number" && f.count > 0 ? ` ×${f.count}` : ""}
+                {f.note ? ` — ${f.note}` : ""}
+              </span>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  );
 }
 
 export default function BatchReviewPage() {
@@ -107,6 +162,10 @@ export default function BatchReviewPage() {
   // Per-run engine selection ("" = engine default from deployment settings)
   const [selectedModel, setSelectedModel] = useState<string>("");
   const [selectedThinking, setSelectedThinking] = useState<string>("");
+  // HYPER-THINK MODE (manual toggle, never automatic): excessive integral
+  // reasoning + more python tool calls + deep audit + python certainty score.
+  // The engine forces thinking=high when this is on.
+  const [hyperMode, setHyperMode] = useState(false);
 
   // Uncertainty highlight sync (image ↔ doc) + Google Docs export modal
   const [activeUid, setActiveUid] = useState<string | null>(null);
@@ -224,6 +283,7 @@ export default function BatchReviewPage() {
       const started = await startExtractStream(batchId, {
         model: selectedModel || undefined,
         thinkingLevel: selectedThinking || undefined,
+        mode: hyperMode ? "hyper" : undefined,
         retry: forceRetry,
         fresh,
       });
@@ -514,6 +574,28 @@ export default function BatchReviewPage() {
                   ))}
                 </select>
               </div>
+              {/* HYPER-THINK MODE — one manual toggle for every breakpoint.
+                  Commands the engine to think integrally (thinking forced to
+                  high), make MORE python tool calls (6 code rounds / 20
+                  crops + a mandatory crop-verification round), run a
+                  deep-thinking audit, and compute a python certainty
+                  (surity) score. Slower by design — user's call, never
+                  automatic. */}
+              <button
+                type="button"
+                onClick={() => setHyperMode((v) => !v)}
+                disabled={extracting}
+                aria-pressed={hyperMode}
+                title="HYPER-THINK mode: excessive integral reasoning (thinking forced to high), more Python tool calls (6 code rounds / 20 crops + mandatory crop verification), deep-thinking audit round, and a Python-computed certainty (surity) score. Slower and heavier — use for hard pages."
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg border flex items-center gap-1.5 shadow-sm transition disabled:opacity-50 ${
+                  hyperMode
+                    ? "border-violet-500 bg-violet-600 text-white hover:bg-violet-700"
+                    : "border-slate-300 bg-white text-slate-700 hover:bg-slate-50"
+                }`}
+              >
+                <BrainCircuit className="w-4 h-4" />
+                Hyper-Think
+              </button>
               {!["needs_review", "approved", "pdf_generated"].includes(batch.status) ? (
                 <button
                   onClick={() => handleStartExtraction()}
@@ -859,6 +941,20 @@ export default function BatchReviewPage() {
               <span className="px-2 py-0.5 rounded-full text-[10px] font-bold uppercase bg-emerald-100 text-emerald-800">
                 {pageExtraction?.overall_confidence || "Unextracted"}
               </span>
+              {typeof pageExtraction?.certainty_score === "number" && (
+                <span
+                  className={`px-2 py-0.5 rounded-full text-[10px] font-bold uppercase border ${
+                    pageExtraction.certainty_score >= 85
+                      ? "bg-emerald-100 text-emerald-800 border-emerald-200"
+                      : pageExtraction.certainty_score >= 65
+                        ? "bg-amber-100 text-amber-800 border-amber-200"
+                        : "bg-red-100 text-red-800 border-red-200"
+                  }`}
+                  title="Python certainty (surity) score — computed deterministically by the app from validator issues, review flags, uncertainty confidences and audit-round corrections. Independent of the model's self-assessment."
+                >
+                  Surity {Math.round(pageExtraction.certainty_score)}%
+                </span>
+              )}
             </div>
           </div>
 
@@ -908,6 +1004,14 @@ export default function BatchReviewPage() {
             ) : activeTab === "audit" ? (
               /* Audit Tab */
               <div className="space-y-3">
+                {/* PYTHON CERTAINTY (SURITY) REPORT — deterministic, computed by
+                    the app's own tooling, independent of the model's opinion */}
+                {typeof pageExtraction?.certainty_score === "number" && (
+                  <CertaintyPanel
+                    score={pageExtraction.certainty_score}
+                    report={pageExtraction?.certainty as CertaintyReport | null | undefined}
+                  />
+                )}
                 {/* AI audit round — the model finding its own mistakes */}
                 {structuredData?.audit_round ? (
                   <div className="rounded-lg border border-violet-200 bg-violet-50 p-3 space-y-2">

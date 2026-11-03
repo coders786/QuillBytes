@@ -97,6 +97,9 @@ export interface JobEvent {
   output_tokens?: number;
   model?: string;
   engine?: string;
+  // type: "certainty" — python certainty (surity) score, deterministic
+  score?: number;
+  band?: string;
   // forward-compatible catch-all for new fields
   [key: string]: unknown;
 }
@@ -115,6 +118,11 @@ export interface ExtractStreamOptions {
   model?: string;
   /** Thinking level: low | medium | high. Omit for engine default. */
   thinkingLevel?: string;
+  /** HYPER-THINK mode: excessive integral reasoning (thinking forced to
+   *  high), RAISED python tool budget (6 code rounds / 20 crops), a
+   *  deep-thinking audit round, a python page-quality report and a
+   *  deterministic certainty (surity) score. Slower by design. */
+  mode?: string;
   /** Force (re)start when the batch is stuck in "extracting" from a
    *  silently-killed run (serverless cap). Pages already extracted are
    *  skipped server-side — a retry resumes from saved progress. */
@@ -133,6 +141,7 @@ export async function startExtractStream(
   const params = new URLSearchParams();
   if (opts?.model) params.append("model", opts.model);
   if (opts?.thinkingLevel) params.append("thinking_level", opts.thinkingLevel);
+  if (opts?.mode) params.append("mode", opts.mode);
   if (opts?.retry) params.append("retry", "true");
   if (opts?.fresh) params.append("fresh", "true");
   const qs = params.toString();
