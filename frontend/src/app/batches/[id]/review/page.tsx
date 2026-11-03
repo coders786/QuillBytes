@@ -25,12 +25,14 @@ import {
   ExternalLink,
   HardDriveUpload,
   BookOpen,
+  Ban,
 } from "lucide-react";
 import {
   fetchBatch,
   fetchPageExtraction,
   updateFieldCorrection,
   startExtractStream,
+  cancelJob,
   fetchHealth,
   approveBatch,
   generateBatchPdf,
@@ -79,10 +81,16 @@ export default function BatchReviewPage() {
   const [pageExtraction, setPageExtraction] = useState<any | null>(null);
   const [loading, setLoading] = useState(true);
   const [extracting, setExtracting] = useState(false);
+  // USER CANCEL: true from the moment the cancel POST goes out until the
+  // console reports the terminal 'cancelled' event (or an error/completion).
+  const [cancelRequested, setCancelRequested] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(1);
   const [viewProcessed, setViewProcessed] = useState(true);
   const [activeTab, setActiveTab] = useState<"review" | "audit">("review");
   const [saveSuccessMsg, setSaveSuccessMsg] = useState<string | null>(null);
+  // Neutral (non-red) informational banner — used for cancel confirmations
+  // and guidance like "change the model, then Extract to resume".
+  const [notice, setNotice] = useState<string | null>(null);
 
   // Transparent job stream + honest engine health
   const [jobId, setJobId] = useState<string | null>(null);
@@ -137,6 +145,18 @@ export default function BatchReviewPage() {
     try {
       const b = await fetchBatch(batchId);
       setBatch(b);
+      // Surface the honest failure story the backend saved (deadline hit,
+      // engine error, or a user cancel) — after a reload the live console
+      // banners are gone, but the reason should not silently vanish.
+      if (b.status === "failed" && b.error_message) {
+        if (b.error_message.startsWith("Cancelled by user")) {
+          setNotice(
+            `${b.error_message} Pick a different model above if needed — already-extracted pages are skipped on the next run.`
+          );
+        } else {
+          setExtractError(b.error_message);
+        }
+      }
     } catch (e) {
       console.error(e);
     } finally {
@@ -182,12 +202,17 @@ export default function BatchReviewPage() {
   async function handleStartExtraction() {
     setExtracting(true);
     setExtractError(null);
+    setNotice(null);
     try {
-      // Force-retry when the backend still says "extracting" but no local run
-      // is active (a previous run was killed by the serverless cap), or when
-      // a previous attempt just failed. The backend skips already-extracted
-      // pages, so a retry resumes from saved progress instead of paying twice.
-      const forceRetry = !!extractError || batch?.status === "extracting";
+      // MANUAL RETRY, never automatic: force-retry ONLY when the console
+      // actually declared the previous run dead (extractError set) while the
+      // backend still says "extracting" — the stuck-run rescue path. A fresh
+      // "extracting" status without an error is a live run: the backend 409s
+      // honestly so the user can Cancel it (console button) instead of this
+      // page silently re-sending the whole batch behind their back. Pages
+      // already extracted are always skipped — a retry resumes from saved
+      // progress instead of paying twice.
+      const forceRetry = !!extractError;
       const started = await startExtractStream(batchId, {
         model: selectedModel || undefined,
         thinkingLevel: selectedThinking || undefined,
@@ -207,8 +232,43 @@ export default function BatchReviewPage() {
     }
   }
 
+  /** USER CANCEL: stop the running extraction — no further engine requests
+   *  will be sent once the current call finishes. The user keeps every
+   *  already-extracted page and can change the model, then Extract again. */
+  async function handleCancelExtraction() {
+    if (!jobId || cancelRequested) return;
+    setCancelRequested(true);
+    try {
+      await cancelJob(jobId);
+    } catch (e: any) {
+      setCancelRequested(false);
+      setNotice(e?.message || "Cancel failed — the run may have already finished.");
+    }
+  }
+
+  function handleExtractionCancelled() {
+    setExtracting(false);
+    setCancelRequested(false);
+    setNotice(
+      "Run cancelled — every page extracted so far is saved. Change the model or thinking level above, then Extract to resume."
+    );
+    const pageIdBefore = batch?.pages[selectedPageIndex]?.id;
+    (async () => {
+      try {
+        const b = await fetchBatch(batchId);
+        setBatch(b);
+        const page =
+          b.pages.find((p) => p.id === pageIdBefore) ?? b.pages[selectedPageIndex];
+        if (page) await loadPageExtraction(page.id);
+      } catch (e) {
+        console.error(e);
+      }
+    })();
+  }
+
   async function handleExtractionComplete() {
     setExtracting(false);
+    setCancelRequested(false);
     setSaveSuccessMsg("Extraction complete — fresh fields loaded for review.");
     setTimeout(() => setSaveSuccessMsg(null), 4000);
     const pageIdBefore = batch?.pages[selectedPageIndex]?.id;
@@ -227,6 +287,7 @@ export default function BatchReviewPage() {
 
   function handleExtractionError(message: string) {
     setExtracting(false);
+    setCancelRequested(false);
     setExtractError(message);
   }
 
@@ -363,7 +424,11 @@ export default function BatchReviewPage() {
             Paper Preview
           </button>
 
-          {batch.status === "preprocessed" || batch.status === "ordering_confirmed" ? (
+          {/* FAILED batches keep the extraction UI visible: the user must be
+              able to change the model/thinking level and manually retry
+              (resume from saved pages) — hiding it after a failure or cancel
+              was exactly the dead end this flow had. */}
+          {batch.status === "preprocessed" || batch.status === "ordering_confirmed" || batch.status === "failed" ? (
             <>
               {/* Per-run engine selection: model + thinking level */}
               <div
@@ -444,6 +509,21 @@ export default function BatchReviewPage() {
                 <Sparkles className="w-4 h-4" />
                 {extracting ? "Extracting — see AI Pipeline Console…" : extractButtonLabel}
               </button>
+              {/* USER CANCEL — only while a run this page started is live.
+                  Stops the run after the current engine call; nothing is
+                  re-sent automatically afterwards. */}
+              {extracting && jobId && (
+                <button
+                  onClick={handleCancelExtraction}
+                  disabled={cancelRequested}
+                  title="Stop this run — no further requests will be sent. Already-extracted pages are kept; change the model, then Extract again."
+                  aria-label="Cancel the running extraction"
+                  className="px-3.5 py-1.5 text-xs font-semibold rounded-lg border border-red-300 bg-white hover:bg-red-50 text-red-700 flex items-center gap-1.5 shadow-sm transition disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  <Ban className="w-4 h-4" />
+                  {cancelRequested ? "Cancelling…" : "Cancel run"}
+                </button>
+              )}
             </>
           ) : null}
 
@@ -529,6 +609,20 @@ export default function BatchReviewPage() {
         </div>
       )}
 
+      {notice && (
+        <div className="p-3 rounded-lg bg-slate-50 border border-slate-300 text-slate-700 text-xs flex items-start gap-2" role="status">
+          <Info className="w-4 h-4 flex-shrink-0 mt-0.5 text-slate-500" />
+          <span className="min-w-0 break-words">{notice}</span>
+          <button
+            onClick={() => setNotice(null)}
+            className="ml-auto text-slate-400 hover:text-slate-700 font-bold px-1"
+            aria-label="Dismiss notice"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+
       {extractError && (
         <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-red-800 text-xs flex items-start gap-2">
           <AlertTriangle className="w-4 h-4 flex-shrink-0 mt-0.5" />
@@ -569,6 +663,7 @@ export default function BatchReviewPage() {
               jobId={jobId}
               onComplete={handleExtractionComplete}
               onError={handleExtractionError}
+              onCancelled={handleExtractionCancelled}
             />
           )}
         </section>

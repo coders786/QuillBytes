@@ -1,17 +1,22 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { fetchJobLog, JobEvent } from "@/lib/api";
+import { cancelJob, fetchJobLog, JobEvent } from "@/lib/api";
 import { BackendImage } from "@/components/BackendImage";
 
 export interface LiveOcrConsoleProps {
   jobId: string | null;
   onComplete?: (result: { elapsed_seconds: number; pages: number }) => void;
   onError?: (message: string) => void;
+  /** Fired when the run ends because the USER cancelled it (console Cancel
+   *  button). Distinct from onError — a cancel is a deliberate stop, not a
+   *  malfunction; the parent uses it to unlock the model selectors for a
+   *  manual retry instead of painting a red error banner. */
+  onCancelled?: () => void;
   className?: string;
 }
 
-type Phase = "standby" | "loading" | "live" | "complete" | "failed";
+type Phase = "standby" | "loading" | "live" | "complete" | "failed" | "cancelled";
 
 const SINDHI_FONT =
   "'Noto Nastaliq Urdu', 'Lateef', 'Amiri', 'Scheherazade New', serif";
@@ -278,12 +283,16 @@ export default function LiveOcrConsole({
   jobId,
   onComplete,
   onError,
+  onCancelled,
   className,
 }: LiveOcrConsoleProps) {
   const [events, setEvents] = useState<JobEvent[]>([]);
   const [phase, setPhase] = useState<Phase>("standby");
   const [streamNotice, setStreamNotice] = useState<string | null>(null);
   const [autoScroll, setAutoScroll] = useState(true);
+  // USER CANCEL: idle → requesting (POST in flight) → requested (waiting for
+  // the worker to hit its next safe stop point and emit the terminal event).
+  const [cancelState, setCancelState] = useState<"idle" | "requesting" | "requested">("idle");
 
   // Events kept per jobId so re-renders / revisits never reset the view.
   const eventsStoreRef = useRef<Map<string, JobEvent[]>>(new Map());
@@ -295,6 +304,22 @@ export default function LiveOcrConsole({
   onCompleteRef.current = onComplete;
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
+  const onCancelledRef = useRef(onCancelled);
+  onCancelledRef.current = onCancelled;
+
+  const handleCancelRun = async () => {
+    if (!jobId || cancelState !== "idle") return;
+    setCancelState("requesting");
+    try {
+      await cancelJob(jobId);
+      setCancelState("requested");
+    } catch (e: any) {
+      // 409 = already finished / cancel couldn't reach the running instance.
+      // The poll loop settles the phase either way; surface the reason.
+      setCancelState("idle");
+      setStreamNotice(e?.message || "Cancel failed");
+    }
+  };
 
   useEffect(() => {
     if (!jobId) {
@@ -311,6 +336,7 @@ export default function LiveOcrConsole({
     setEvents(cached ?? []);
     setPhase("loading");
     setStreamNotice(null);
+    setCancelState("idle");
 
     const merge = (incoming: JobEvent[]): JobEvent[] => {
       const store = eventsStoreRef.current;
@@ -335,6 +361,11 @@ export default function LiveOcrConsole({
       firedRef.current = job;
       onErrorRef.current?.(message);
     };
+    const fireCancelled = () => {
+      if (firedRef.current === job) return;
+      firedRef.current = job;
+      onCancelledRef.current?.();
+    };
 
     (async () => {
       // 1) LOG-FIRST: if the job already finished, render statically and
@@ -350,9 +381,11 @@ export default function LiveOcrConsole({
       }
       if (cancelled) return;
 
-      if (logStatus === "done" || logStatus === "error") {
+      if (logStatus === "done" || logStatus === "error" || logStatus === "cancelled") {
         setEvents(merge(logEvents));
-        setPhase(logStatus === "done" ? "complete" : "failed");
+        setPhase(
+          logStatus === "done" ? "complete" : logStatus === "cancelled" ? "cancelled" : "failed"
+        );
         return; // NO EventSource, NO onComplete/onError
       }
 
@@ -363,10 +396,17 @@ export default function LiveOcrConsole({
         .reverse()
         .find(
           (e) =>
-            e.type === "status" && (e.stage === "done" || e.stage === "error")
+            e.type === "status" &&
+            (e.stage === "done" || e.stage === "error" || e.stage === "cancelled")
         );
       if (terminal) {
-        setPhase(terminal.stage === "done" ? "complete" : "failed");
+        setPhase(
+          terminal.stage === "done"
+            ? "complete"
+            : terminal.stage === "cancelled"
+              ? "cancelled"
+              : "failed"
+        );
         return;
       }
 
@@ -407,6 +447,9 @@ export default function LiveOcrConsole({
               (first && ev.ts ? Math.max(0, ev.ts - first.ts) : 0),
             pages: ev.result?.pages ?? ev.total_pages ?? 0,
           });
+        } else if (ev.stage === "cancelled") {
+          setPhase("cancelled");
+          fireCancelled();
         } else {
           setPhase("failed");
           fireError(ev.message || "Extraction failed");
@@ -441,7 +484,7 @@ export default function LiveOcrConsole({
           lastProgressAt = nowMs;
         }
         const quietS = (nowMs - lastProgressAt) / 1000;
-        if (status !== "done" && status !== "error") {
+        if (status !== "done" && status !== "error" && status !== "cancelled") {
           if (merged.length > 0 && quietS >= 90) {
             declareDead(`Console went quiet for ${Math.round(quietS)}s (last event seq ${maxSeq}).`);
             break;
@@ -457,20 +500,20 @@ export default function LiveOcrConsole({
           }
         }
         const terminal =
-          status === "done" || status === "error"
+          status === "done" || status === "error" || status === "cancelled"
             ? [...merged]
                 .reverse()
                 .find(
                   (e) =>
                     e.type === "status" &&
-                    (e.stage === "done" || e.stage === "error")
+                    (e.stage === "done" || e.stage === "error" || e.stage === "cancelled")
                 )
             : undefined;
         if (terminal) {
           finishWith(terminal);
           break;
         }
-        if (status === "done" || status === "error") {
+        if (status === "done" || status === "error" || status === "cancelled") {
           // Registry reported terminal but no status event present —
           // synthesize from the log tail so the UI still settles.
           const tail = [...merged]
@@ -536,8 +579,24 @@ export default function LiveOcrConsole({
     };
   }, [events]);
 
+  // USER CANCEL: the backend emits a 'cancelling' status event the moment
+  // the request lands — flip the badge so the wind-down is visible even
+  // while the current engine call is still finishing.
+  const cancellingSeen = useMemo(
+    () => events.some((e) => e.type === "status" && e.stage === "cancelling"),
+    [events]
+  );
+
   const badge = (() => {
     if (phase === "live" || phase === "loading") {
+      if (cancellingSeen || cancelState !== "idle") {
+        return (
+          <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/10 text-amber-400 border border-amber-500/30">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+            CANCELLING…
+          </span>
+        );
+      }
       return (
         <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
           <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
@@ -549,6 +608,13 @@ export default function LiveOcrConsole({
       return (
         <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-500/40">
           COMPLETE
+        </span>
+      );
+    }
+    if (phase === "cancelled") {
+      return (
+        <span className="inline-flex items-center gap-1.5 text-[10px] font-bold px-2 py-0.5 rounded-full bg-amber-500/15 text-amber-300 border border-amber-500/40">
+          CANCELLED
         </span>
       );
     }
@@ -943,7 +1009,20 @@ export default function LiveOcrConsole({
             </span>
           )}
         </div>
-        {badge}
+        <div className="flex items-center gap-2 shrink-0">
+          {(phase === "live" || phase === "loading") && (
+            <button
+              onClick={handleCancelRun}
+              disabled={cancelState !== "idle"}
+              title="Stop this run — no further requests will be sent once the current engine call finishes. Already-extracted pages are kept; change the model, then Extract again."
+              aria-label="Cancel this extraction run"
+              className="text-[10px] font-bold px-2 py-1 rounded-md border border-red-500/40 text-red-400 hover:bg-red-500/10 transition disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {cancelState === "idle" ? "Cancel run" : "Cancelling…"}
+            </button>
+          )}
+          {badge}
+        </div>
       </div>
 
       {/* Mobile stats strip */}

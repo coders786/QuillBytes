@@ -156,6 +156,25 @@ export async function fetchJobLog(
   return res.json();
 }
 
+/** USER CANCEL: ask a running extraction job to stop sending requests.
+ *  Cooperative — the backend stops BEFORE dispatching anything new (the
+ *  engine call already in flight is kept), so the user can change the model
+ *  and manually retry. Throws with the server's honest detail on 409
+ *  (already finished / cancel signal couldn't reach the running instance). */
+export async function cancelJob(
+  jobId: string
+): Promise<{ job_id: string; status: string; accepted: boolean; note: string }> {
+  const res = await queuedFetch(`/api/jobs/${jobId}/cancel`, {
+    method: "POST",
+    headers: getHeaders(),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => ({ detail: "Failed to cancel the run" }));
+    throw new Error(err.detail || "Failed to cancel the run");
+  }
+  return res.json();
+}
+
 /** One selectable model as published by /api/health (verified model cards). */
 export interface ModelOption {
   id: string;

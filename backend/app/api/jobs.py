@@ -4,7 +4,7 @@ import asyncio
 import json
 from typing import Optional
 
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.services import ocr_stream
@@ -61,3 +61,48 @@ async def job_events(job_id: str, since: Optional[int] = None):
 def job_log(job_id: str):
     """Full JSONL log (used to render finished jobs statically)."""
     return {"job_id": job_id, "status": ocr_stream.get_status(job_id), "events": ocr_stream.full_log(job_id)}
+
+
+@router.post("/{job_id}/cancel")
+def job_cancel(job_id: str):
+    """USER CANCEL: ask a running extraction job to stop sending requests.
+
+    Cooperative cancellation — the worker polls the flag at every safe point
+    (between pages, before each engine dispatch, every stream chunk, during
+    backoff waits) and stops BEFORE dispatching anything new. The engine
+    call already in flight finishes (its result is kept) and the run ends
+    with a terminal 'cancelled' event, so the user can change the model and
+    manually retry instead of waiting for the job budget to burn out.
+
+    409 (honest refusal):
+    - job already finished (done/error/cancelled) — nothing to cancel;
+    - job unknown on THIS serverless instance — the event sidecar is
+      instance-local (/tmp), so a cancel aimed at a job running on another
+      instance cannot reach it. The client is told the run will self-terminate
+      at its job budget and that Extract (with saved progress) remains
+      available."""
+    status = ocr_stream.get_status(job_id)
+    if status in ("done", "error", "cancelled"):
+        raise HTTPException(
+            status_code=409,
+            detail=f"Job already finished (status: {status}) — nothing to cancel.",
+        )
+    if status == "unknown":
+        # Either a bogus id, or a real run living on a DIFFERENT serverless
+        # instance (cold instance here has no sidecar for it). Be honest.
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                "Cancel signal could not reach the instance running this job "
+                "(serverless instances keep isolated storage). The run still stops "
+                "itself at its job budget; already-extracted pages are saved and "
+                "Extract can resume from them."
+            ),
+        )
+    accepted = ocr_stream.request_cancel(job_id)
+    return {
+        "job_id": job_id,
+        "status": ocr_stream.get_status(job_id),
+        "accepted": bool(accepted),
+        "note": "Cancelling — the run stops after the current engine call; no further requests will be sent.",
+    }

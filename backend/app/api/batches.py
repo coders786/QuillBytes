@@ -25,7 +25,7 @@ from app.schemas.batch import (
 from app.schemas.extraction import ExamPaperExtraction
 from app.services.image_processing import process_page_image
 from app.services.page_ordering import propose_batch_page_order
-from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError, GeminiExtractionError, EngineDeadlineExceeded
+from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError, GeminiExtractionError, EngineDeadlineExceeded, BatchCancelled
 from app.services.validator import validate_exam_paper
 from app.services.memory_engine import InstitutionalMemoryService
 from app.services.pdf_generator import generate_sindhi_pdf
@@ -342,6 +342,17 @@ def execute_batch_extraction(
             if page.extraction:
                 continue
 
+            # USER CANCEL guard: stop BEFORE dispatching anything new. The
+            # engine call already in flight is allowed to finish (its result
+            # is kept), but no further request is sent — the whole point of
+            # the Cancel button: let the user stop a run and change the
+            # model before manually retrying.
+            if job_id and ocr_stream.is_cancel_requested(job_id):
+                raise BatchCancelled(
+                    f"user cancelled before page {page.sequence_order}/{total} — "
+                    f"{done} page(s) already saved"
+                )
+
             # Job-budget guard: stop honestly BEFORE Vercel kills us silently.
             if deadline and time.time() > deadline:
                 raise EngineDeadlineExceeded(
@@ -360,6 +371,7 @@ def execute_batch_extraction(
                 institutional_context=active_memory,
                 job_id=job_id,
                 deadline=deadline,
+                cancel_check=(lambda: ocr_stream.is_cancel_requested(job_id)) if job_id else None,
             )
 
             # Run deterministic validation
@@ -400,6 +412,33 @@ def execute_batch_extraction(
             ocr_stream.emit(job_id, "status", stage="done", result={"elapsed_seconds": 0, "pages": done}, message=f"Extraction complete — {done} page(s) saved")
             ocr_stream.set_status(job_id, "done")
 
+    except BatchCancelled as bc:
+        # USER CANCEL: a deliberate stop, not a malfunction. Whatever is
+        # already extracted STAYS saved (retry resumes from it). The batch
+        # ends 'failed' (workflow vocabulary for 'needs your attention')
+        # with an honest message; the console gets a terminal 'cancelled'
+        # event so it shows CANCELLED — not LIVE, not an error.
+        batch = db.query(Batch).filter(Batch.id == batch_id).first()
+        saved = 0
+        if batch:
+            saved = sum(1 for p in batch.pages if p.extraction)
+            batch.status = "failed"
+            batch.error_message = (
+                f"Cancelled by user — {saved} page(s) already extracted are saved. "
+                "Change the model or thinking level if needed, then Extract again to resume."
+            )
+            db.commit()
+        if job_id:
+            ocr_stream.emit(
+                job_id,
+                "status",
+                stage="cancelled",
+                message=(
+                    f"Run cancelled by user — {saved} page(s) saved, nothing more will be sent. "
+                    "Change the model, then Extract to resume."
+                ),
+            )
+            ocr_stream.set_status(job_id, "cancelled")
     except EngineDeadlineExceeded as de:
         # Job budget exhausted — the run MUST end as a visible failure, not a
         # silent serverless kill. Pages already extracted stay saved (resume).

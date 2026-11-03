@@ -39,7 +39,7 @@ import re
 import threading
 import time
 import uuid
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from pydantic import BaseModel, ValidationError
 
@@ -76,6 +76,22 @@ class EngineDeadlineExceeded(BaseException):
 
     Callers that MUST handle it: execute_batch_extraction (marks the batch
     failed + emits the terminal console event). Nothing else may catch it.
+    """
+
+    pass
+
+
+class BatchCancelled(BaseException):
+    """Raised when the USER asked the run to stop (console Cancel button).
+
+    Subclasses BaseException for the same reason as EngineDeadlineExceeded:
+    it must punch through every `except Exception` rescue net (retry loop,
+    stream salvage, corrective retry, local fallback) so a cancelled run
+    actually STOPS sending requests instead of being resurrected by a
+    fallback path. Not an error — the run ends as 'cancelled by user' with
+    all completed pages saved. Callers that MUST handle it:
+    execute_batch_extraction (marks the batch failed with a cancelled-by-user
+    message + emits the terminal 'cancelled' console event).
     """
 
     pass
@@ -935,11 +951,19 @@ class GeminiDocumentProvider:
         max_retries: int = 3,
         job_id: Optional[str] = None,
         deadline: Optional[float] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
     ) -> ExtractionResultPayload:
         """`deadline`: absolute time.time() after which the engine MUST stop
         gracefully (serverless job budget). Checked before every network
         dispatch; exceeding it raises EngineDeadlineExceeded so the job ends
-        honestly instead of being hard-killed mid-flight."""
+        honestly instead of being hard-killed mid-flight.
+
+        `cancel_check`: user-cancellation poller (console Cancel button).
+        Called at every network dispatch, inside the streaming chunk loop,
+        before the local fallback, and between backoff sleep slices; when it
+        returns True the run raises BatchCancelled IMMEDIATELY — no further
+        request is sent — so the user can change the model and retry
+        manually."""
         started = time.time()
 
         if not os.path.exists(image_path):
@@ -986,7 +1010,7 @@ class GeminiDocumentProvider:
         if self.api_key:
             self._emit(job_id, "status", stage="engine", message=f"Gemini {self.model_id} (thinking={self.thinking_level}, code_execution={self.enable_code_execution})")
             try:
-                payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline)
+                payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline, cancel_check=cancel_check)
                 payload.execution_time_seconds = round(time.time() - started, 2)
                 return payload
             except GeminiAuthError:
@@ -996,6 +1020,11 @@ class GeminiDocumentProvider:
                 self._emit(job_id, "status", stage="engine", message=f"Gemini failed → local VLM fallback | reason: {str(e)[:220]}")
         else:
             self._emit(job_id, "status", stage="engine", message="GEMINI_API_KEY not configured — running the local agentic VLM fallback")
+
+        # A user cancellation requested while Gemini was failing must NOT be
+        # resurrected by the fallback path — stop before dispatching there.
+        if cancel_check is not None and cancel_check():
+            raise BatchCancelled("user cancelled before the local VLM fallback")
 
         if not settings.OCR_FALLBACK_ENABLED:
             if gemini_error:
@@ -1009,14 +1038,35 @@ class GeminiDocumentProvider:
     # ------------------------------------------------------------------
     # RUNTIME 1 — native Gemini with streaming thoughts + code execution
     # ------------------------------------------------------------------
-    def _extract_via_gemini(self, image_path: str, system_instruction: str, task_prompt: str, job_id: Optional[str], deadline: Optional[float] = None) -> ExtractionResultPayload:
+    def _extract_via_gemini(self, image_path: str, system_instruction: str, task_prompt: str, job_id: Optional[str], deadline: Optional[float] = None, cancel_check: Optional[Callable[[], bool]] = None) -> ExtractionResultPayload:
         def _remaining() -> Optional[float]:
             """Seconds left in the job budget (None = unlimited, local dev)."""
             return None if deadline is None else deadline - time.time()
 
+        def _cancel_guard(what: str) -> None:
+            """Raise the USER-CANCEL signal before `what` if a cancellation
+            was requested — the whole point of the Cancel button: no further
+            request goes out once the user says stop."""
+            if cancel_check is not None and cancel_check():
+                raise BatchCancelled(f"user cancelled before {what}")
+
+        def _sleep_cancellable(total_s: float) -> None:
+            """Backoff sleep that reacts to a user cancel within ~1s instead
+            of making the user wait out the whole 503-backoff window."""
+            wake_at = time.time() + max(0.0, total_s)
+            while True:
+                _cancel_guard("the capacity backoff wait")
+                remain = wake_at - time.time()
+                if remain <= 0:
+                    return
+                time.sleep(min(1.0, remain))
+
         def _guard_dispatch(what: str, min_s: float) -> Optional[float]:
             """Raise the deadline signal when `min_s` seconds are no longer
-            available; otherwise return the remaining budget."""
+            available; otherwise return the remaining budget. A user cancel
+            takes precedence — checked FIRST so a stop request lands even
+            when the budget is also nearly gone."""
+            _cancel_guard(what)
             r = _remaining()
             if r is not None and r < min_s:
                 raise EngineDeadlineExceeded(
@@ -1213,6 +1263,14 @@ class GeminiDocumentProvider:
                     )
                     first_output_seen = False
                     for chunk in stream:
+                        # USER CANCEL: checked on every chunk so a stop request
+                        # lands mid-stream within one chunk (~sub-second) —
+                        # the run must not keep consuming a stream the user
+                        # explicitly asked to stop.
+                        if cancel_check is not None and cancel_check():
+                            raise BatchCancelled(
+                                f"user cancelled mid-stream (page read in progress)"
+                            )
                         usage = getattr(chunk, "usage_metadata", None)
                         if usage:
                             input_tokens = getattr(usage, "prompt_token_count", 0) or input_tokens
@@ -1377,9 +1435,9 @@ class GeminiDocumentProvider:
                                 f"waiting {int(wait_s)}s before retrying"
                             ),
                         )
-                        time.sleep(wait_s)
+                        _sleep_cancellable(wait_s)
                     else:
-                        time.sleep((2 ** attempt) + random.uniform(0.1, 0.5))
+                        _sleep_cancellable((2 ** attempt) + random.uniform(0.1, 0.5))
 
         raise GeminiExtractionError(f"Gemini failed after retries: {last_exception_str(last_err)}")
 

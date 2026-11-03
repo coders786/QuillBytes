@@ -27,7 +27,10 @@ os.makedirs(_JOBS_DIR, exist_ok=True)
 _lock = threading.Lock()
 _buffers: Dict[str, List[Dict[str, Any]]] = {}
 _seqs: Dict[str, int] = {}
-_status: Dict[str, str] = {}  # job_id -> running|done|error
+# job lifecycle: running -> cancelling -> cancelled | done | error
+# ('cancelling' is non-terminal: the worker finishes its current engine call,
+#  then stops BEFORE dispatching anything new — see request_cancel below.)
+_status: Dict[str, str] = {}  # job_id -> running|cancelling|done|error|cancelled
 
 
 def new_job_id() -> str:
@@ -58,6 +61,40 @@ def set_status(job_id: str, status: str) -> None:
         _status[job_id] = status
 
 
+def request_cancel(job_id: str) -> bool:
+    """Request cooperative cancellation of a running job (USER action).
+
+    Writes a visible 'cancelling' event + status so the console immediately
+    shows the wind-down, and the worker (which polls is_cancel_requested at
+    every safe point) stops BEFORE dispatching any new engine request.
+    Idempotent. Returns False only when the job is already terminal — the
+    caller (cancel endpoint) turns that into an honest 409."""
+    with _lock:
+        st = _status.get(job_id)
+    if st in ("done", "error", "cancelled"):
+        return False
+    if st == "cancelling":
+        return True
+    emit(
+        job_id,
+        "status",
+        stage="cancelling",
+        message=(
+            "Cancellation requested — the run stops AFTER the current engine "
+            "call finishes; no further requests will be sent"
+        ),
+    )
+    set_status(job_id, "cancelling")
+    return True
+
+
+def is_cancel_requested(job_id: str) -> bool:
+    """Worker-side check: has the user asked this job to stop?"""
+    with _lock:
+        st = _status.get(job_id)
+    return st == "cancelling"
+
+
 def get_status(job_id: str) -> str:
     with _lock:
         st = _status.get(job_id)
@@ -71,7 +108,7 @@ def get_status(job_id: str) -> str:
                     ev = json.loads(line)
                 except Exception:
                     continue
-                if ev.get("type") == "status" and ev.get("stage") in ("done", "error"):
+                if ev.get("type") == "status" and ev.get("stage") in ("done", "error", "cancelled"):
                     return ev["stage"]
     except Exception:
         pass
