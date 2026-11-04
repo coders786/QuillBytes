@@ -287,7 +287,7 @@ export default function BatchReviewPage() {
       // completed batch) is the ONLY path that re-extracts and replaces.
       const forceRetry = !fresh && !!extractError;
       const started = await startExtractStream(batchId, {
-        model: overrides?.model ?? selectedModel || undefined,
+        model: (overrides?.model ?? selectedModel) || undefined,
         thinkingLevel: selectedThinking || undefined,
         mode: hyperMode ? "hyper" : undefined,
         retry: forceRetry,
