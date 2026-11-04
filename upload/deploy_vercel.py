@@ -90,6 +90,13 @@ def stage():
         os.makedirs(os.path.dirname(dst), exist_ok=True)
         shutil.copy2(full, dst)
 
+    # 4. backend/models -> api/backend/models (on-device AI SR model files)
+    if os.path.isdir(os.path.join(REPO, 'backend', 'models')):
+        for rel, full in collect_files(os.path.join(REPO, 'backend', 'models')):
+            dst = os.path.join(STAGING, 'api', 'backend', 'models', rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            shutil.copy2(full, dst)
+
 def set_env(envs):
     for k, v in envs.items():
         # DELETE takes the env ID (not the key name); remove every existing
