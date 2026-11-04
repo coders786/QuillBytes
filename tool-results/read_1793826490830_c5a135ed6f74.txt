@@ -1,0 +1,626 @@
+     1→Master Research Report & Operational Framework: Modern Sindhi-Arabic Orthography, Cursive Ductus Dynamics, and Forensic Document Transcription
+     2→
+     3→1. Role, Linguistic Baseline, and Paleographic Method
+     4→
+     5→This framework operates across five interconnected disciplines:
+     6→
+     7→1.  Descriptive and Historical Indo-Aryan Linguistics: Modeling Sindhi
+     8→    phonology, its four-way stop contrasts (voiceless, aspirated, voiced,
+     9→    murmured), and its distinct voiced implosive series (/ɓ/, /ɗ/, /ʄ/, /ɠ/).
+    10→2.  Sindhi-Arabic Orthography: Implementing the 52-letter standard formalized
+    11→    under Sir Bartle Frere and finalized by B.H. Ellis in 1853, maintained today
+    12→    by the Sindhi Language Authority (Sindhi Boli Ikhtiyariyah).
+    13→3.  Cursive Paleography and Ductus Mechanics: Tracing the dynamic stroke
+    14→    trajectories (ductus), pen-lifts, velocity profiles, and mechanical
+    15→    pressures of cursive Arabic-script writing.
+    16→4.  Cognitive Models of Human Vision: Emulating the human reading system's
+    17→    integration of bottom-up foveal visual primitives (line intersections,
+    18→    open/closed loops, dot counts) with top-down morpho-syntactic constraints
+    19→    (the Word Superiority Effect and Bayesian lexical pruning).
+    20→5.  Forensic Document Examination: Maintaining a strict separation between
+    21→    observable physical stroke evidence and linguistic reconstruction,
+    22→    eliminating speculative transcription and silent correction.
+    23→
+    24→Urdu, Arabic, and Persian serve strictly as historical and typographical
+    25→baselines; their structural conventions are not substituted for Sindhi's
+    26→distinct phonotactic, grammatical, and calligraphic rules.
+    27→
+    28→2. Verified 52-Letter Sindhi Alphabet Reference
+    29→
+    30→The modern Sindhi alphabet contains 52 standard letters. It is an augmented
+    31→Perso-Arabic script containing 18 distinct characters created specifically to
+    32→represent native Indo-Aryan retroflexes, aspirates, nasals, and implosives.
+    33→
+    34→The order below reflects the modern standard curriculum sequence established by
+    35→the Sindhi Language Authority (SLA):
+    36→
+    37→| \# | Letter | SLA Letter Name   | Phonetic Value (IPA)       | Isolated | Final | Medial | Initial | Joining Behavior   | Common Confusions      | Handwriting & Ductus Notes                                                                                                                 | Verified Sindhi Example     |
+    38→| -- | :----: | ----------------- | -------------------------- | :------: | :---: | :----: | :-----: | :----------------: | ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | --------------------------- |
+    39→| 1  | **ا**  | الف (Alif)        | /ɑː/, /ʔ/, /ə/             | ا        | ـا    | —      | —       | Right-joining only | د، ل، 1 (numeral)      | Vertical descending stroke. Often leans leftward in rapid cursive.                                                                         | اَکِ (*akh* - eye)          |
+    40→| 2  | **ب**  | بي (Bay)          | /b/                        | ب        | ـب    | ـبـ    | بـ      | Dual-joining       | ٻ، ڀ، پ، ت، ٿ، ٽ، ٺ، ث | Base horizontal shallow bowl. Single dot placed precisely beneath the medial crest.                                                        | بدڪَ (*badaka* - duck)      |
+    41→| 3  | **ٻ**  | ٻي (Bbay)         | /ɓ/ (implosive)            | ٻ        | ـٻ    | ـٻـ    | ٻـ      | Dual-joining       | ب، ڀ، پ، ي             | Base of Bay with **two vertical dots below** (:). In fast hands, vertical dots merge into a short downward slash.                          | ٻلي (*ɓillī* - cat)         |
+    42→| 4  | **ڀ**  | ڀي (Bhay)         | /bʱ/ (aspirated)           | ڀ        | ـڀ    | ـڀـ    | ڀـ      | Dual-joining       | ب، ٻ، پ، ٿ             | Base of Bay with **four dots below** (2×2 cluster or diamond). Frequently written as a heavy ink-blob or short crossbar.                   | ڀِتِ (*bʱit* - wall)        |
+    43→| 5  | **ت**  | تي (Tey)          | /t̪/                       | ت        | ـت    | ـتـ    | تـ      | Dual-joining       | ٿ، ٽ، ٺ، ث، ب          | Base of Bay with **two horizontal dots above** (¨). Fast handwriting connects the two dots into a horizontal line (-).                     | تارو (*tāro* - star)        |
+    44→| 6  | **ٿ**  | ٿي (They)         | /t̪ʰ/ (aspirated)          | ٿ        | ـٿ    | ـٿـ    | ٿـ      | Dual-joining       | ت، ٽ، ٺ، ث، ڀ          | Base of Bay with **four dots above** (2×2 cluster). In fast cursive, dots often collapse into an inverted caret or heavy tick mark.        | ٿيلهو (*tʰīlho* - bag)      |
+    45→| 7  | **ٽ**  | ٽي (Ttay)         | /ʈ/ (retroflex)            | ٽ        | ـٽ    | ـٽـ    | ٽـ      | Dual-joining       | ت، ٿ، ٺ، ث             | Base of Bay with **three dots pointing downwards** (∵ inverted / ▽). Differs sharply from Urdu's small ṭo'ē.                               | ٽپال (*ʈapāl* - mail)       |
+    46→| 8  | **ٺ**  | ٺي (Tthay)        | /ʈʰ/ (aspirated retroflex) | ٺ        | ـٺ    | ـٺـ    | ٺـ      | Dual-joining       | ت، ٿ، ٽ، ٻ             | Base of Bay with **two vertical dots above** (:). High confusion risk: easily mistaken for ت if dots tilt 45°.                             | ٺلھو (*ʈʰulho* - fat/stout) |
+    47→| 9  | **ث**  | ثي (Say)          | /s/                        | ث        | ـث    | ـثـ    | ثـ      | Dual-joining       | ت، ٿ، ٽ، ش             | Base of Bay with **three dots pointing upwards** (△). Fast hands write this as a circumflex (^) or caret.                                  | ثمر (*samar* - fruit)       |
+    48→| 10 | **پ**  | پي (Pay)          | /p/                        | پ        | ـپ    | ـپـ    | پـ      | Dual-joining       | ب، ٻ، ڀ، ڦ             | Base of Bay with **three dots pointing downwards below** (▽). Scribes often execute the 3 dots as an open inverted triangle or caret.      | پکي (*pakhī* - bird)        |
+    49→| 11 | **ڦ**  | ڦي (Phay)         | /pʰ/ (aspirated)           | ڦ        | ـڦ    | ـڦـ    | ڦـ      | Dual-joining       | ف، پ، ق                | Base of Fay (closed loop with flat horizontal stroke) with **four dots above**. In fast script, the loop can hollow out or close entirely. | ڦُل (*pʰul* - flower)       |
+    50→| 12 | **ج**  | جيم (Jeem)        | /ɟ/ \~ /dʒ/                | ج        | ـج    | ـجـ    | جـ      | Dual-joining       | ڄ، جھ، ڃ، چ، ڇ، ح، خ   | Crown stroke drawn right-to-left, dropping back into a deep crescent bowl with **one dot inside/below**.                                   | جبل (*jabal* - mountain)    |
+    51→| 13 | **ڄ**  | ڄي (Jjay)         | /ʄ/ (implosive)            | ڄ        | ـڄ    | ـڄـ    | ڄـ      | Dual-joining       | ج، ڃ، چ، ڇ             | Base of Jeem with **two vertical dots inside/below** (:). In handwriting, the two dots can merge into a small vertical bar.                | ڄڀ (*ʄibʰ* - tongue)        |
+    52→| 14 | **جھ** | جھي (Jhay)        | /ɟʱ/ \~ /dʒʱ/              | جھ       | ـجھ   | ـجھـ   | جھـ     | Dual-joining       | ج، ڄ، ڇ                | Digraph letter (ج + ھ). Treated historically as an independent alphabet member. The second loop connects seamlessly.                       | جِھرڪي (*ɟʱirkī* - sparrow) |
+    53→| 15 | **ڃ**  | ڃي (Nyeh)         | /ɲ/ (palatal nasal)        | ڃ        | ـڃ    | ـڃـ    | ڃـ      | Dual-joining       | ڄ، ج، چ، ڇ             | Base of Jeem with **two horizontal dots inside/below** (¨). Contrast with ڄ (: vertical) is a major paleographic marker.                   | ڄڃ (*ʄaɲ* - bridal party)   |
+    54→| 16 | **چ**  | چي (Chey)         | /c/ \~ /tʃ/                | چ        | ـچ    | ـچـ    | چـ      | Dual-joining       | ج، ڄ، ڃ، ڇ، ح          | Base of Jeem with **three dots pointing downwards inside/below** (▽). Quick penmanship produces a connected "v" shape.                     | چمچو (*chamcho* - spoon)    |
+    55→| 17 | **ڇ**  | ڇي (Chhay)        | /cʰ/ \~ /tʃʰ/              | ڇ        | ـڇ    | ـڇـ    | ڇـ      | Dual-joining       | چ، ج، ڄ، جھ            | Base of Jeem with **four dots inside/below** (2×2 cluster). Scribes often execute this with a rapid cross-hatch or heavy ink spot.         | ڇٽي (*cʰatī* - umbrella)    |
+    56→| 18 | **ح**  | حاءِ / وڏي حي     | /h/                        | ح        | ـح    | ـحـ    | حـ      | Dual-joining       | خ، ج، چ                | Base of Jeem **completely without dots**. Clear, open hook and sweep. Loanwords from Arabic.                                               | حجام (*hajām* - barber)     |
+    57→| 19 | **خ**  | خاءِ (Khay)       | /x/                        | خ        | ـخ    | ـخـ    | خـ      | Dual-joining       | ح، ج، غ                | Base of Jeem with **one dot placed above the crown**. Dot position shifts leftward in quick hands.                                         | خط (*xat* - letter)         |
+    58→| 20 | **د**  | دال (Daal)        | /d̪/                       | د        | ـد    | —      | —       | Right-joining only | ڌ، ڏ، ڊ، ڍ، ذ، ر       | Curved upper arc tapering to a flat resting baseline stroke.                                                                               | دل (*dil* - heart)          |
+    59→| 21 | **ڌ**  | ڌال (Dhaal)       | /d̪ʰ/ (aspirated)          | ڌ        | ـڌ    | —      | —       | Right-joining only | د، ڏ، ڊ، ڍ، ذ          | Base of Daal with **two horizontal dots above** (¨). Connected dots can look like a short horizontal bar.                                  | ڌرتي (*d̪ʱartī* - earth)    |
+    60→| 22 | **ڏ**  | ڏال (Ddaal)       | /ɗ/ (implosive)            | ڏ        | ـڏ    | —      | —       | Right-joining only | د، ڌ، ڊ، ڍ، ذ          | Base of Daal with **three dots pointing downwards above** (∵ inverted / ▽).                                                                | ڏند (*ɗand* - tooth)        |
+    61→| 23 | **ڊ**  | ڊال (Draal)       | /ɖ/ (retroflex)            | ڊ        | ـڊ    | —      | —       | Right-joining only | د، ڌ، ڏ، ڍ، ذ          | Base of Daal with **one dot below**. Dot placement relative to baseline is crucial to distinguish from Dal.                                | ڊول (*ɖol* - shape/bucket)  |
+    62→| 24 | **ڍ**  | ڍال (Ddhaal)      | /ɖʰ/ (aspirated retroflex) | ڍ        | ـڍ    | —      | —       | Right-joining only | د، ڌ، ڏ، ڊ، ذ          | Base of Daal with **two horizontal dots below** (¨). Extreme visual confusion pair with ڌ (which has 2 dots *above*).                      | ڍور (*ɖʱor* - cattle)       |
+    63→| 25 | **ذ**  | ذال (Zaal)        | /z/                        | ذ        | ـذ    | —      | —       | Right-joining only | د، ڌ، ڏ، ز             | Base of Daal with **one dot above**. Used primarily in Arabic/Persian loan vocabulary.                                                     | ذرو (*zaro* - speck/bit)    |
+    64→| 26 | **ر**  | ري (Ray)          | /r/                        | ر        | ـر    | —      | —       | Right-joining only | ڙ، ز، د، و             | Diagonal straight descending plunge cutting below the baseline.                                                                            | رات (*rāt* - night)         |
+    65→| 27 | **ڙ**  | ڙي (Rray)         | /ɽ/ (retroflex flap)       | ڙ        | ـڙ    | —      | —       | Right-joining only | ر، ز، ژ                | Base of Ray with **four dots above** (2×2 cluster). Never occurs word-initially in native roots.                                           | پهاڙ (*pahāɽ* - mountain)   |
+    66→| 28 | **ز**  | زي (Zay)          | /z/                        | ز        | ـز    | —      | —       | Right-joining only | ر، ڙ، ذ، ژ             | Base of Ray with **one dot above**. Slanted descending stroke.                                                                             | زبان (*zabān* - tongue)     |
+    67→| 29 | **س**  | سين (Seen)        | /s/                        | س        | ـس    | ـسـ    | سـ      | Dual-joining       | ش، ص                   | Two distinct crests/teeth (*dandān*) followed by a sweeping sub-baseline bowl. Medially, teeth flatten during high-speed writing.          | سج (*sij* - sun)            |
+    68→| 30 | **ش**  | شين (Sheen)       | /ʃ/                        | ش        | ـش    | ـشـ    | شـ      | Dual-joining       | س، ث                   | Base of Seen topped with **three dots pointing upwards** (△). Dots often merge into an inverted "v" (^) over the crests.                   | شينهن (*shēnhan* - tiger)   |
+    69→| 31 | **ص**  | صاد (Saad)        | /s/                        | ص        | ـص    | ـصـ    | صـ      | Dual-joining       | ض، س، ط                | Oblong teardrop loop executed counterclockwise, followed by a mandatory tooth (*dandānah*) and crescent bowl.                              | صوف (*sūf* - apple)         |
+    70→| 32 | **ض**  | ضاد (Zaad)        | /z/                        | ض        | ـض    | ـضـ    | ضـ      | Dual-joining       | ص، ظ، ز                | Base of Saad with **one dot above** the teardrop loop.                                                                                     | ضرر (*zarar* - harm)        |
+    71→| 33 | **ط**  | طاءِ (Toay)       | /t̪/                       | ط        | ـط    | ـطـ    | طـ      | Dual-joining       | ظ، ص، ض                | Vertical ascender dropping into an oval loop base; connecting stroke extends baseline leftward without breaking.                           | طوطو (*tūto* - parrot)      |
+    72→| 34 | **ظ**  | ظاءِ (Zoay)       | /z/                        | ظ        | ـظ    | ـظـ    | ظـ      | Dual-joining       | ط، ض                   | Base of Toay with **one dot placed to the upper-right of the loop**.                                                                       | ظلم (*zulm* - oppression)   |
+    73→| 35 | **ع**  | عين (Ain)         | /ʔ/, /ɑː/                  | ع        | ـع    | ـعـ    | عـ      | Dual-joining       | غ، ء، ف                | Initial/Isolated: open backward hook. Medial/Final: **closed triangular knot** (*mu'allaq*), filled with ink in fast writing.              | عقل (*aqal* - intellect)    |
+    74→| 36 | **غ**  | غين (Ghain)       | /ɣ/                        | غ        | ـغ    | ـغـ    | غـ      | Dual-joining       | ع، ف، خ                | Base of Ain with **one dot above**. In medial cursive, it forms a closed triangular knot with a floating dot.                              | غم (*gham* - sorrow)        |
+    75→| 37 | **ف**  | في (Fay)          | /f/                        | ف        | ـف    | ـفـ    | فـ      | Dual-joining       | ڦ، ق، و                | Flattened round loop sitting on the baseline, extending into a shallow horizontal base with **one dot above**.                             | فصل (*fasal* - harvest)     |
+    76→| 38 | **ڦ**  | ڦي (Phay)         | /pʰ/ (aspirated)           | ڦ        | ـڦ    | ـڦـ    | ڦـ      | Dual-joining       | ف، ق، پ                | Base of Fay with **four dots above** (2×2 cluster). In running hand, dots are compressed into a square dash.                               | ڦوڪڻو (*pʰūkaṇo* - balloon) |
+    77→| 39 | **ق**  | قاف (Qaaf)        | /q/                        | ق        | ـق    | ـقـ    | قـ      | Dual-joining       | ف، ڦ، ل                | Initial/Medial resembles Fay; Final/Isolated drops into a **deep hemispherical bowl below baseline** with **two dots above**.              | قلم (*qalam* - pen)         |
+    78→| 40 | **ڪ**  | ڪاف (Swash Kaaf)  | /k/                        | ڪ        | ـڪ    | ـڪـ    | ڪـ      | Dual-joining       | ک، گ، ڳ، ل             | Standard Sindhi Kaaf (U+06AA, Swash Kaf). Features a diagonal loop-free spine with a distinctive sweeping swash/hook.                      | ڪتاب (*kitāb* - book)       |
+    79→| 41 | **ک**  | کيفي / کڻي (Khay) | /kʰ/ (aspirated)           | ک        | ـک    | ـکـ    | کـ      | Dual-joining       | ڪ، گ، ھ                | Standard Keheh (U+06A9). In Sindhi, this represents aspirated /kʰ/ as a **single grapheme**, differing from Urdu's کھ.                     | کير (*kʰīr* - milk)         |
+    80→| 42 | **گ**  | گاف (Gaaf)        | /ɡ/                        | گ        | ـگ    | ـگـ    | گـ      | Dual-joining       | ڪ، ڳ، گھ، ڱ            | Base of Kaaf topped with a **parallel double diagonal upper stroke** (*markaz*).                                                           | گل (*gul* - flower)         |
+    81→| 43 | **ڳ**  | ڳاف (Ggay)        | /ɠ/ (implosive)            | ڳ        | ـڳ    | ـڳـ    | ڳـ      | Dual-joining       | گ، گھ، ڱ               | Base of Gaaf (double bar) with **two vertical dots below** (:). In handwriting, dots often sit under the baseline connection.              | ڳئون (*ɠaũ* - cow)          |
+    82→| 44 | **گھ** | گھي (Ghay)        | /ɡʱ/ (aspirated)           | گھ       | ـگھ   | ـگھـ   | گھـ     | Dual-joining       | گ، ڳ، ک                | Digraph letter (گ + ھ), counted independently in the SLA 52-letter system. Double horizontal bar connects to do-chashmi loop.              | گھوڙو (*ɡʱoɽo* - horse)     |
+    83→| 45 | **ڱ**  | ڱانڱو (Ngaey)     | /ŋ/ (velar nasal)          | ڱ        | ـڱ    | ـڱـ    | ڱـ      | Dual-joining       | گ، ڳ، ڪ                | Base of Gaaf/Kaaf with **two horizontal dots above** the upper bar (¨). Extremely rare initially; found medially/finally.                  | سينڱ (*sīŋ* - horn/crest)   |
+    84→| 46 | **ل**  | لام (Laam)        | /l/                        | ل        | ـل    | ـلـ    | لـ      | Dual-joining       | ا، ڪ، ع                | High vertical ascender dropping into a deep sub-baseline curve in final/isolated forms. Connects freely on both sides.                     | لوڻ (*lūṇ* - salt)          |
+    85→| 47 | **م**  | ميم (Meem)        | /m/                        | م        | ـم    | ـمـ    | مـ      | Dual-joining       | و، ھ، ه                | Closed circular head. In Sindhi Naskh/handwriting, isolated/final tail is **short and angled downward**, not a long vertical drop.         | ماڻهو (*māṇho* - person)    |
+    86→| 48 | **ن**  | نون (Noon)        | /n/                        | ن        | ـن    | ـنـ    | نـ      | Dual-joining       | ڻ، ب، ت، ي             | Initial/Medial: single tooth with one dot above. Final/Isolated: wide circular bowl dropping below baseline with **central dot**.          | نڪ (*nak* - nose)           |
+    87→| 49 | **ڻ**  | ڻون (Rnoon)       | /ɳ/ (retroflex nasal)      | ڻ        | ـڻ    | ـڻـ    | ڻـ      | Dual-joining       | ن، ل، ٺ                | Base of Noon with a **distinctive small upper vertical stroke / loop diacritic** attached to the right rim. Never word-initial.            | پاڻي (*pāṇī* - water)       |
+    88→| 50 | **و**  | واؤ (Waw)         | /ʋ/, /uː/, /oː/, /ɔː/      | و        | ـو    | —      | —       | Right-joining only | ر، د، ف، م             | Closed loop on baseline descending into a curved right-joining tail. Breaks cursive connection to the left.                                | وڻ (*vaṇ* - tree)           |
+    89→| 51 | **ھ**  | هاءِ / ننڍي هئي   | /h/                        | ھ        | ـھ    | ـھـ    | ھـ      | Dual-joining       | م، ي، ء                | Standard Sindhi Heh is U+06BE (Heh Doachashmee). Features two internal loops ("butterfly" or double loop) in all positions.                | ھٿ (*hath* - hand)          |
+    90→| 52 | **ء**  | همزو (Hamza)      | /ʔ/                        | ء        | —     | —      | —       | Non-joining        | ع، ِ (zer)             | Glottal stop or hiatus marker. Sits independently or rides on vowel carriers (ئ، ؤ، أ). Never joins mechanically.                          | راءِ (*rā'i* - opinion)     |
+    91→| —  | **ي**  | ياءِ (Yay)        | /j/, /iː/, /eː/, /æː/      | ي        | ـي    | ـيـ    | يـ      | Dual-joining       | ب، ٻ، ڀ، ت، ٿ          | Initial/Medial: single crest with **two horizontal dots below**. Final/Isolated: wide s-shaped swan neck and sweeping bowl.                | يار (*yār* - friend)        |
+    92→
+    93→3. Cursive Mechanics, Ductus Dynamics, and Human Vision
+    94→
+    95→3.1 Neuro-Cognitive Mechanics of Cursive Reading: Human Vision vs. Machine HTR
+    96→
+    97→Human vision processes cursive Arabic-derived scripts through two parallel
+    98→processing streams:
+    99→
+   100→1.  The Dorsal Stream (Sub-character Ductus Tracking): The eye performs rapid
+   101→    micro-saccades along the right-to-left baseline, tracking the continuous
+   102→    structural trajectory (the rasm or skeleton) while treating diacritics and
+   103→    dots as secondary spatial attachments.
+   104→2.  The Ventral Stream (Lexical Activation via Visual Word Form Area - VWFA):
+   105→    Humans do not read cursive script strictly serially. The visual cortex
+   106→    extracts coarse word shapes (topological envelopes, ascender/descender
+   107→    intervals) and maps them to mental lexicons using phonotactic probabilities.
+   108→    When dots are faint, smudged, or missing, the human reader disambiguates
+   109→    using surrounding syntactic and morphological structure.
+   110→
+   111→Standard computer vision models (CNNs, ViTs) often fail here: they weight
+   112→background artifacts, ink bleeding, and paper texture equally with intentional
+   113→strokes. When analyzing handwritten Sindhi documents, an OCR analyst must
+   114→enforce Ductus Reconstruction: mentally or algorithmically retracing the
+   115→author's pen movements, velocity profiles, and pen-lifts before attempting to
+   116→interpret degraded dots.
+   117→
+   118→Ductus Flow: Right-to-Left Stroke Progression
+   119→[Entry Hook] ---> [Primary Rasm Body (Continuous Ink)] ---> [Ascender/Descender Plunge] ---> [Pen-Lift]
+   120→                                                                                                 |
+   121→                                                                  [Secondary Marks: Dots / Diacritics Placed Retrospectively]
+   122→
+   123→3.2 Pen Velocity, Pressure, and Physical Speed Artifacts
+   124→
+   125→In spontaneous or fast handwriting (personal notes, administrative diaries,
+   126→field records), the physical constraints of pen movement produce consistent
+   127→structural distortions:
+   128→
+   129→  - Teeth Flattening (Dandānah Atrophy): Letters composed of small vertical
+   130→    crests (medial ـبـ, ـتـ, ـيـ, ـنـ, and سـ) collapse into a flat horizontal
+   131→    or undulating wave. A sequence like ـبنيـ becomes a single extended stroke
+   132→    with floating dots above and below.
+   133→  - Loop Obliteration: Tight circular loops (ف, ق, م, عـ, ـغـ, و) collapse under
+   134→    pen pressure and speed into solid ink blobs or unlooped, angular peaks.
+   135→  - Terminal Stroke Tapering: At the end of a word or isolated stroke, the pen
+   136→    lifts while still in motion, leaving a faint hairline taper that can be
+   137→    misread as an additional letter segment.
+   138→  - Ascender Retraction: Vertical stems (ا, ل, ط, ڪ, گ) lean progressively to
+   139→    the left (often 15° to 35° from vertical) in fast writing, occasionally
+   140→    colliding with the preceding word.
+   141→
+   142→3.3 Dot Morphology, Clustering, and Spatial Displacement
+   143→
+   144→In the Perso-Arabic writing tradition, the author writes the entire continuous
+   145→rasm (PAW: Piece of Arabic Word) before lifting the pen to add dots and
+   146→diacritics. This timing creates systematic visual artifacts:
+   147→
+   148→  - Spatial Drift (Dot Lag and Lead): Scribes frequently deposit dots slightly
+   149→    to the left (retarded/lagging) or to the right of the true anchor tooth. In
+   150→    a word with multiple dotted letters (e.g., ٻيٽِي), dots often drift into
+   151→    adjacent character zones.
+   152→  - Cluster Merging:
+   153→      - Two dots (¨ or :): Fast movement turns two dots into a single horizontal
+   154→        stroke (-), a diagonal tick (/), or a vertical hyphen (|).
+   155→      - Three dots (∴ or ▽): Drawn without lifting the pen, forming a small
+   156→        circumflex (^), an inverted chevron (v), or a continuous zigzag tick
+   157→        (~).
+   158→      - Four dots (Sindhi 2×2 clusters in ڀ, ٿ, ڦ, ڙ, ڇ): Scribes rarely make
+   159→        four isolated impressions; instead, they produce a small loop, a crossed
+   160→        hatch (+ or x), an asterisk-like tap, or a single broad stroke.
+   161→  - Accidental Dot Fusion: Dots placed beneath a baseline tooth can merge
+   162→    visually with dots placed above a letter on the line directly below,
+   163→    creating phantom characters unless interlinear spacing is analyzed
+   164→    carefully.
+   165→
+   166→3.4 Calligraphic Paradigms: Naskh Baseline vs. Nastaliq Cascades
+   167→
+   168→  - Typographic Naskh: Modern Sindhi print is built almost exclusively on Naskh,
+   169→    characterized by a strictly horizontal, linear baseline with predictable
+   170→    character heights and minimal vertical stacking.
+   171→  - Cursive Handwriting Dynamics: When humans write Sindhi notes, they often
+   172→    blend Naskh with Nastaliq tendencies:
+   173→      - Words begin high above the baseline (sloping downwards from right to
+   174→        left).
+   175→      - Certain letters (particularly ج, چ, ح, خ, م, ھ) stack vertically above
+   176→        the subsequent consonant rather than connecting horizontally (e.g., محبت
+   177→        or تاريخ).
+   178→      - The transcriber must read stacked ligatures from top to bottom, right to
+   179→        left, rather than scanning strictly along a horizontal axis.
+   180→
+   181→4. Linguistic Distinctions: Sindhi vs. Urdu, Arabic, and Persian
+   182→
+   183→Attempting to read Sindhi through the lens of Urdu, Arabic, or Persian
+   184→introduces systemic transcription errors. Sindhi possesses unique phonological,
+   185→morphological, and orthographic properties:
+   186→
+   187→+------------------------------------+------------------------------------+
+   188→| Sindhi Orthography                 | Urdu / Arabic / Persian            |
+   189→+------------------------------------+------------------------------------+
+   190→| 52 letters in standard alphabet    | 28 (Arabic), 32 (Persian), 39 (Urdu)|
+   191→| Dedicated letters for aspirates:   | Uses Do-chashmee digraphs:         |
+   192→| ڀ, ٿ, ٺ, ڇ, ڌ, ڍ, ک                | بھ, تھ, ٹھ, چھ, دھ, ڈھ, کھ          |
+   193→| Dedicated implosive letters:       | Implosive phonemes absent;         |
+   194→| ٻ /ɓ/, ڄ /ʄ/, ڏ /ɗ/, ڳ /ɠ/         | characters do not exist            |
+   195→| Retroflexes marked by dots:        | Urdu marks retroflexes with        |
+   196→| ٽ, ٺ, ڊ, ڍ, ڙ                      | small ṭo'ē (aria): ٹ, ڈ, ڑ         |
+   197→| Standard Swash Kaaf: ڪ             | Standard Arabic/Urdu Kaf: ک / ك    |
+   198→| Standard Heh: ھ (Do-chashmee)      | Urdu uses گول ہ (Heh Goal) for /h/ |
+   199→| Preserves final short vowels       | Final short vowels lost            |
+   200→| (حرف اعراب / irab system)          | (words end in silent consonants)   |
+   201→| Postpositional case system         | Urdu uses prepositional-like       |
+   202→| (oblique stems + clitic pronouns)  | postpositions without stem changes |
+   203→+------------------------------------+------------------------------------+
+   204→
+   205→4.1 Dedicated Aspirate Graphemes vs. Digraphs
+   206→
+   207→In Urdu, aspirates are formed uniformly by suffixing ھ (Do-chashmee Heh) to the
+   208→non-aspirated consonant (e.g., ب + ھ = بھ, د + ھ = دھ). In Sindhi, seven major
+   209→aspirates possess their own dedicated single characters:
+   210→
+   211→  - ڀ (/bʱ/ - Beheh, 4 dots below)
+   212→  - ٿ (/t̪ʰ/ - Teheh, 4 dots above)
+   213→  - ٺ (/ʈʰ/ - Tteheh, 2 vertical dots above)
+   214→  - ڇ (/cʰ/ - Tcheheh, 4 dots inside)
+   215→  - ڌ (/d̪ʰ/ - Dahal, 2 horizontal dots above)
+   216→  - ڍ (/ɖʰ/ - Ddahal, 2 horizontal dots below)
+   217→  - ک (/kʰ/ - Keheh, single swash/loop character)
+   218→
+   219→Only جھ (/ɟʱ/) and گھ (/ɡʱ/) are written digraphically in standard Sindhi,
+   220→though they are categorized as distinct letters in the alphabet.
+   221→
+   222→4.2 The Implosive Consonant Series
+   223→
+   224→Sindhi has four voiced implosive stops produced with an ingressive glottalic
+   225→airstream mechanism:
+   226→
+   227→  - Bilabial: ٻ (/ɓ/) - Bay base with 2 vertical dots below.
+   228→  - Palatal: ڄ (/ʄ/) - Jeem base with 2 vertical dots inside/below.
+   229→  - Alveolar/Dental: ڏ (/ɗ/) - Daal base with 3 dots pointing downwards above.
+   230→  - Velar: ڳ (/ɠ/) - Gaaf base with 2 vertical dots below the baseline.
+   231→
+   232→These sounds do not exist in standard Arabic, Persian, or Urdu. In handwritten
+   233→notes, an inexperienced reader often mistakes ٻ for ي, ڄ for ج, ڏ for ذ or ث,
+   234→and ڳ for standard گ.
+   235→
+   236→4.3 Retroflex Marking: Dots vs. Ṭo'ē
+   237→
+   238→Urdu uses a miniature ṭo'ē symbol (aria diacritic) above the base to mark
+   239→retroflex consonants: ٹ, ڈ, ڑ. Sindhi never uses the small ṭo'ē in standard
+   240→orthography. Instead, Sindhi uses specific dot structures:
+   241→
+   242→  - Retroflex T: ٽ (3 dots pointing down above)
+   243→  - Aspirated Retroflex T: ٺ (2 vertical dots above)
+   244→  - Retroflex D: ڊ (1 dot below)
+   245→  - Aspirated Retroflex D: ڍ (2 horizontal dots below)
+   246→  - Retroflex R: ڙ (4 dots above)
+   247→  - Retroflex Nasal: ڻ (Noon base with a small vertical loop/rim diacritic)
+   248→
+   249→5. Visual Confusion Atlas (Forensic Distinction Matrices)
+   250→
+   251→Atlas Matrix 1: The Bā'-Skeleton Family (10 Distinct Graphemes)
+   252→
+   253→All characters share the shallow horizontal boat base (ـبـ, ب) in initial,
+   254→medial, final, and isolated states.
+   255→
+   256→       [   Bā'-Skeleton Base: Shallow Boat / Medial Crest   ]
+   257→       ------------------------------------------------------
+   258→       1 Dot Below:              ب  (/b/)
+   259→       2 Vertical Dots Below:    ٻ  (/ɓ/ implosive)
+   260→       3 Downward Dots Below:    پ  (/p/)
+   261→       4 Dots Below (Cluster):   ڀ  (/bʱ/ aspirate)
+   262→       2 Horizontal Dots Above:  ت  (/t̪/)
+   263→       2 Vertical Dots Above:    ٺ  (/ʈʰ/ retroflex aspirate)
+   264→       3 Downward Dots Above:    ٽ  (/ʈ/ retroflex)
+   265→       3 Upward Dots Above:      ث  (/s/)
+   266→       4 Dots Above (Cluster):   ٿ  (/t̪ʰ/ aspirate)
+   267→       (Medial 2 Dots Below):    يـ (/j/ or long vowel)
+   268→
+   269→Forensic Distinction Criteria in Handwriting:
+   270→
+   271→1.  Verticality vs. Horizontality of Two Dots:
+   272→      - ٻ (: below) vs. يـ (¨ below): If the writer makes a vertical stroke
+   273→        beneath the crest, it represents the implosive ٻ. A horizontal dash
+   274→        indicates يـ.
+   275→      - ٺ (: above) vs. ت (¨ above): A vertical pair of dots or a vertical tick
+   276→        above the tooth indicates the retroflex aspirate ٺ. A horizontal line
+   277→        indicates the dental ت.
+   278→2.  Three Dots: Inverted Triangle (▽) vs. Upright Triangle (△):
+   279→      - ٽ (▽ downwards) vs. ث (△ upwards): In running handwriting, ٽ is formed
+   280→        with a down-stroke ending in two spread dots or a downward caret (v),
+   281→        while ث is formed with an upward peak (^).
+   282→3.  Four Dots Resolution:
+   283→      - ڀ (below) vs. ٿ (above): Never rely on dot count alone if the baseline
+   284→        is obscured. Check baseline positioning: if the cluster sits in the
+   285→        sub-baseline space, it is ڀ; if it sits above the tooth, it is ٿ.
+   286→
+   287→Atlas Matrix 2: The Jīm-Skeleton Family (7 Distinct Graphemes)
+   288→
+   289→Characters sharing the hooked crown dropping into a deep crescent bowl (ـج, ج)
+   290→or a forward-connecting wedge (جـ).
+   291→
+   292→       [   Jīm-Skeleton Base: Crown + Sweep   ]
+   293→       ----------------------------------------
+   294→       0 Dots:                   ح  (/h/)
+   295→       1 Dot Below / Inside:     ج  (/ɟ/ ~ /dʒ/)
+   296→       1 Dot Above:              خ  (/x/)
+   297→       2 Vertical Dots Inside:   ڄ  (/ʄ/ implosive)
+   298→       2 Horizontal Dots Inside: ڃ  (/ɲ/ palatal nasal)
+   299→       3 Downward Dots Inside:   چ  (/c/ ~ /tʃ/)
+   300→       4 Dots Inside:            ڇ  (/cʰ/ aspirate)
+   301→
+   302→Forensic Distinction Criteria in Handwriting:
+   303→
+   304→  - ڄ (Vertical Dots) vs. ڃ (Horizontal Dots): This is one of the most common
+   305→    ambiguities in Sindhi OCR. In fast writing, dots inside a loop tilt
+   306→    diagonally.
+   307→      - Ductus Resolution: Examine writer habits on other words. If the writer
+   308→        draws two dots as a single descending stroke, a slanted stroke inside
+   309→        the loop represents ڄ.
+   310→      - Linguistic Constraint: The palatal nasal ڃ is phonotactically prohibited
+   311→        from starting a native word; any word-initial character with two dots
+   312→        inside the crown is ڄـ (e.g., ڄاڻ jāṇ - knowledge, ڄڀ jibh - tongue).
+   313→        Medially and finally, ڃ appears primarily before or after palatals
+   314→        (e.g., ڄڃ janj - wedding procession).
+   315→
+   316→Atlas Matrix 3: The Dāl-Skeleton Family (6 Distinct Graphemes)
+   317→
+   318→Characters sharing the angled curve resting on the baseline (د, ـد).
+   319→
+   320→       [   Dāl-Skeleton Base: Angled Curve   ]
+   321→       ---------------------------------------
+   322→       0 Dots:                   د  (/d̪/)
+   323→       1 Dot Above:              ذ  (/z/)
+   324→       1 Dot Below:              ڊ  (/ɖ/ retroflex)
+   325→       2 Horizontal Dots Above:  ڌ  (/d̪ʰ/ aspirate)
+   326→       2 Horizontal Dots Below:  ڍ  (/ɖʰ/ retroflex aspirate)
+   327→       3 Downward Dots Above:    ڏ  (/ɗ/ implosive)
+   328→
+   329→Forensic Distinction Criteria in Handwriting:
+   330→
+   331→  - ڌ (2 dots above) vs. ڍ (2 dots below): Scribes frequently drop ink between
+   332→    text lines. An ink spot below the previous line can be misread as dots above
+   333→    د (creating ڌ). Check ink color, stroke pressure, and interlinear margins to
+   334→    confirm whether the mark belongs to the upper or lower line.
+   335→  - ڊ (1 dot below) vs. د (0 dots): In field notes, stray paper specks beneath د
+   336→    frequently produce false positive readings of ڊ. The dot of ڊ must display
+   337→    intentional pressure and consistent feathering matching the writer's pen
+   338→    habits.
+   339→
+   340→Atlas Matrix 4: The Kāf and Gāf Family (6 Distinct Graphemes)
+   341→
+   342→       [   Kaaf / Gaaf Group   ]
+   343→       -------------------------
+   344→       ڪ  (Swash Kaaf): Single stroke, open hook, no upper bar. Unaspirated /k/.
+   345→       ک  (Keheh): Loop-necked single character. Aspirated /kʰ/.
+   346→       گ  (Gaaf): Double horizontal bar (*markaz*). Voiced /ɡ/.
+   347→       ڳ  (Ggay): Double bar + 2 vertical dots below (:). Implosive /ɠ/.
+   348→       گھ (Ghay): Digraph of Gaaf + Heh. Murmured aspirate /ɡʱ/.
+   349→       ڱ  (Ngaey): Double bar + 2 horizontal dots above (¨). Velar nasal /ŋ/.
+   350→
+   351→Forensic Distinction Criteria in Handwriting:
+   352→
+   353→  - ڪ vs. ک: Sindhi writers maintain a sharp distinction here. ڪ has an open,
+   354→    sweeping base without an internal loop; ک has an explicit looped base or
+   355→    do-chashmi contour attached to the vertical spine.
+   356→  - ڳ (2 dots below) vs. گ (0 dots): In fast script, the two vertical dots below
+   357→    ڳ are often drawn as a single vertical dash crossing the baseline directly
+   358→    under the vertical stem.
+   359→
+   360→6. Morpho-Syntactic Engine for Linguistic Disambiguation
+   361→
+   362→When handwriting is blurred, faded, or physically degraded, visual evidence
+   363→alone may yield multiple plausible letter hypotheses. The transcription analyst
+   364→resolves these ties using Sindhi grammar, word formation rules, and sentence
+   365→structures.
+   366→
+   367→6.1 Sourced High-Frequency Lexicon
+   368→
+   369→This table provides a reference set of verified functional particles, clitics,
+   370→pronouns, and verbs for cross-checking ambiguous text spans:
+   371→
+   372→+---------------+-----------------------+--------------------+----------------------------------------+
+   373→| Category      | Sindhi Text           | Transliteration    | Syntactic Function / English Meaning   |
+   374→+---------------+-----------------------+--------------------+----------------------------------------+
+   375→| Postpositions | جو / جي / جا / جون   | jo / jī / jā / jōn | Genitive markers (agree with object)   |
+   376→|               | کي                    | khe                | Dative / Accusative marker ("to")      |
+   377→|               | کان                   | khān               | Ablative marker ("from / than")        |
+   378→|               | ۾                     | mẽ (men)           | Inessive marker ("in / inside")        |
+   379→|               | تي                    | te                 | Locative marker ("on / upon")          |
+   380→|               | تان                   | tān                | Ablative-locative ("from upon")        |
+   381→|               | سان                   | sān                | Instrumental / Associative ("with")    |
+   382→|               | لاءِ                   | lā'e               | Purposive ("for")                      |
+   383→|               | مان                   | mān                | Ablative ("from inside / out of")      |
+   384→+---------------+-----------------------+--------------------+----------------------------------------+
+   385→| Pronouns      | مان / آئون            | mān / ā'ūn         | 1st Person Singular ("I")              |
+   386→|               | اسين / اسان           | asīn / asān        | 1st Person Plural ("we / us")          |
+   387→|               | تون                   | tūn                | 2nd Person Singular ("you")            |
+   388→|               | توهان / اوهين         | tawhān / ohīn      | 2nd Person Plural ("you all")          |
+   389→|               | هو / هي               | hū / hī            | 3rd Person Demonstrative ("he/she/it") |
+   390→|               | هن / انهن             | hina / unhan       | Oblique Singular / Plural              |
+   391→|               | پاڻ                   | pāṇ                | Reflexive ("oneself / self")           |
+   392→+---------------+-----------------------+--------------------+----------------------------------------+
+   393→| Auxiliary     | آهي                   | āhe                | Present Singular ("is")                |
+   394→| & Copulas     | آهن                   | āhin               | Present Plural ("are")                 |
+   395→|               | هو / هئي              | ho / hu'ī          | Past Masculine / Feminine Singular     |
+   396→|               | هئا / هُيون           | hu'ā / huyōn       | Past Masculine / Feminine Plural       |
+   397→|               | ٿئي / ٿيو             | thi'ē / thiyo      | Subjunctive / Past of "to become"      |
+   398→+---------------+-----------------------+--------------------+----------------------------------------+
+   399→| Conjunctions  | ۽                     | aĩ (ain)           | Coordinating conjunction ("and")       |
+   400→| & Relatives   | پر                    | par                | Adversative conjunction ("but")        |
+   401→|               | ته                    | ta                 | Complementizer / Conditional ("that/then")|
+   402→|               | جيڪڏهن                | jēkadhana          | Conditional marker ("if")              |
+   403→|               | ڇو ته                 | chho ta            | Causal conjunction ("because")         |
+   404→|               | جڏهن / تڏهن          | jadhana / tadhana  | Temporal relative ("when ... then")    |
+   405→+---------------+-----------------------+--------------------+----------------------------------------+
+   406→
+   407→6.2 Ergative Alignment and Pronominal Clitic Suffixes
+   408→
+   409→Sindhi possesses an active-ergative alignment in the past/perfective tenses of
+   410→transitive verbs. The verb agrees in gender and number with the grammatical
+   411→object, while the agent takes an oblique form.
+   412→
+   413→Furthermore, Sindhi makes extensive use of Pronominal Suffixes (zamīr muttasil)
+   414→appended directly to nouns, postpositions, and verbs:
+   415→
+   416→  - Singular suffixes: 1st person ـمِ (-m - my/by me), 2nd person ـءِ / ـئي (-ī
+   417→    - your), 3rd person ـسِ (-s - his/her/by him).
+   418→  - Plural suffixes: 1st person ـسون (-sīn - our), 2nd person ـوَ (-va -
+   419→    your), 3rd person ـنِ (-n - their).
+   420→
+   421→Transcription Impact:
+   422→
+   423→  - If an ambiguous character appears at the end of a noun or verb root, e.g.,
+   424→    پُٽَسِ (putas = putu + -si, "his son") or چيومانسِ (chyomānsi, "I said to
+   425→    him"), the final tooth with a single dot below (ـسِ) or crest with three
+   426→    dots must be evaluated against this morpho-syntactic clitic paradigm. A
+   427→    reading that violates these clitic rules is discarded unless the physical
+   428→    stroke explicitly demands it.
+   429→
+   430→6.3 Universal Final Short Vowels
+   431→
+   432→Every native Sindhi word ends phonologically in a vowel. In writing, these short
+   433→vowels (ـَ zabar /ə/, ـِ zer /ɪ/, ـُ pesh /ʊ/) carry grammatical information:
+   434→
+   435→  - Masculine singular nouns typically end in -u (e.g., ڇوڪرُ chhokaru - boy;
+   436→    گھرُ gharu - house).
+   437→  - Oblique masculine singular nouns with postpositions shift from -u to -a
+   438→    (e.g., گھرَ ۾ ghara mẽ - in the house).
+   439→  - Feminine singular nouns frequently end in -a or -i (e.g., ڇوڪريءَ chhokrī'a
+   440→    - girl oblique).
+   441→
+   442→While these marks are often omitted in quick handwriting, their grammatical
+   443→presence guides character recognition at morpheme boundaries.
+   444→
+   445→7. Practical Handwriting OCR Inspection Protocol
+   446→
+   447→                        HANDWRITTEN SINDHI OCR PIPELINE
+   448→                        ===============================
+   449→
+   450→ [Stage A: Forensic Pixel Inspection]
+   451→   |--> Analyze optical resolution, tonal histogram, ink spread, and paper bleeding.
+   452→   |--> Isolate stroke trajectories (*ductus*), pen-lifts, and interlinear overlap.
+   453→   v
+   454→ [Stage B: Layout & Reading Order Analysis]
+   455→   |--> Segment line bands from right to left; correct for baseline slant.
+   456→   |--> Separate running text from marginal additions, headings, and insertions.
+   457→   v
+   458→ [Stage C: Character-Level Ductus Decomposition]
+   459→   |--> Deconstruct ligatures into primary strokes (*rasm*) and secondary marks (*i'jam*).
+   460→   |--> Identify topological invariants (open/closed loops, ascender axes).
+   461→   v
+   462→ [Stage D: Dual-Route Linguistic Disambiguation]
+   463→   |--> Evaluate visual candidates against the Sindhi 52-letter alphabet.
+   464→   |--> Filter through morphological, syntactic, and clitic agreement rules.
+   465→   v
+   466→ [Stage E: Independent Blind Re-assessment]
+   467→   |--> Perform a reverse-pass transcription of uncertain segments.
+   468→   |--> Flag and reconcile discrepancies between visual evidence and lexical expectation.
+   469→   v
+   470→ [Stage F: Multi-Layer Diplomatic Output Generation]
+   471→   |--> Generate Diplomatic Transcription (preserving original anomalies).
+   472→   |--> Generate Normalized Sindhi, Latin Transliteration, Translation, and Uncertainty Audit.
+   473→
+   474→Detailed Execution Stages
+   475→
+   476→Stage A: Pixel-Level Optical Inspection
+   477→
+   478→1.  Resolution & Contrast: Examine raw pixels at 300%+ zoom. Assess ink fading,
+   479→    bleed-through from the reverse side of the page, and degradation of faint
+   480→    dots.
+   481→2.  Writing Implement Analysis: Determine whether the text was written with a
+   482→    ballpoint pen (consistent narrow stroke), fountain pen (variable pressure,
+   483→    ink pooling at stroke ends), or traditional reed/felt marker (qalam, with
+   484→    broad directional edges).
+   485→3.  Style Classification: Determine whether the writing is predominantly
+   486→    Naskh-based (horizontal baselines) or Nastaliq-influenced (sloping words,
+   487→    vertical ligature stacking).
+   488→
+   489→Stage B: Layout and Macro Structure
+   490→
+   491→1.  Map line baselines and note page skew or paper curvature.
+   492→2.  Identify non-standard page elements: marginal notes, interlinear
+   493→    corrections, deletions (struck-out words), and paragraph markers.
+   494→3.  Verify line order and right-to-left sequencing, preventing line collisions
+   495→    where descenders from one line overlap ascenders from the line below.
+   496→
+   497→Stage C: Character-Level Ductus Decomposition
+   498→
+   499→For every word or ambiguous ligature:
+   500→
+   501→1.  Trace the primary continuous stroke from right to left.
+   502→2.  Count the number of crests/teeth (dandān) along the baseline.
+   503→3.  Detect pen lifts to determine the boundaries of independent stroke segments
+   504→    (PAWs).
+   505→4.  Locate all associated dots and diacritics. Measure their spatial distance
+   506→    from the baseline crests to assess potential dot drift.
+   507→5.  Identify letter candidates by comparing observed strokes against
+   508→    the 52-letter table.
+   509→
+   510→Stage D: Linguistic Filtering
+   511→
+   512→1.  Test character candidates against root patterns and vocabulary from
+   513→    authoritative Sindhi lexicons (Jami' Sindhi Lughat, Sindhi Language
+   514→    Authority databases).
+   515→2.  Verify grammatical agreement: subject-object-verb word order, postpositional
+   516→    oblique cases, and pronominal clitics.
+   517→3.  Reject grammatically fluent readings if they contradict unambiguous visual
+   518→    stroke evidence. Physical stroke traces take precedence over lexical
+   519→    expectations.
+   520→
+   521→Stage E: Independent Re-Assessment
+   522→
+   523→1.  Re-read ambiguous words in reverse context (from left to right or isolated
+   524→    from surrounding text) to prevent context-driven misreadings.
+   525→2.  Compare the initial and reverse readings. If they disagree, flag the word
+   526→    for formal uncertainty analysis.
+   527→
+   528→Stage F: Multi-Layer Transcription Output
+   529→
+   530→Format transcription results into four distinct analytical layers:
+   531→
+   532→1.  Layer 1: Diplomatic Transcription (literal transcription of visible marks,
+   533→    preserving historical spellings, scribal omissions, and errors).
+   534→2.  Layer 2: Normalized Sindhi Text (standardized orthography and punctuation
+   535→    per SLA conventions).
+   536→3.  Layer 3: Phonetic Latin Transliteration (accurate character-by-character
+   537→    representation preserving Sindhi-specific phonemes).
+   538→4.  Layer 4: English Translation & Uncertainty Table (faithful semantic
+   539→    translation alongside a structured audit of ambiguous words).
+   540→
+   541→8. Latin Transliteration Standard for Sindhi OCR
+   542→
+   543→To represent the 52 letters in Latin characters without losing phonemic
+   544→distinctions, use this standardized system based on the International Phonetic
+   545→Alphabet (IPA) and the Library of Congress (ALA-LC) Sindhi Romanization
+   546→standard:
+   547→
+   548→Consonants:
+   549→ا  : a / ā / '            ب  : b                  ٻ  : ɓ (or b̤ / bb)
+   550→ڀ  : bh (bʱ)              ت  : t (t̪)              ٿ  : th (t̪ʰ)
+   551→ٽ  : ṭ (ʈ)                ٺ  : ṭh (ʈʰ)            ث  : s (s̱)
+   552→پ  : p                    ڦ  : ph (pʰ)            ج  : j (ɟ/dʒ)
+   553→ڄ  : ʄ (or j̈ / jj)        جھ : jh (ɟʱ)            ڃ  : ñ (ɲ)
+   554→چ  : ch (c)               ڇ  : chh (cʰ)           ح  : ḥ
+   555→خ  : kh (x)               د  : d (d̪)              ڌ  : dh (d̪ʰ)
+   556→ڏ  : ɗ (or d̤ / dd)        ڊ  : ḍ (ɖ)              ڍ  : ḍh (ɖʰ)
+   557→ذ  : z (ẕ)                ر  : r                  ڙ  : ṛ (ɽ)
+   558→ز  : z                    س  : s                  ش  : sh (ʃ)
+   559→ص  : ṣ                    ض  : z̤ (ḍ)              ط  : t̤
+   560→ظ  : ẓ                    ع  : ' (ʻ / ʕ)          غ  : gh (ɣ)
+   561→ف  : f                    ق  : q                  ڪ  : k
+   562→ک  : kh (kʰ)              گ  : g                  ڳ  : ɠ (or g̈ / gg)
+   563→گھ : gh (ɡʱ)              ڱ  : ṅ (ŋ)              ل  : l
+   564→م  : m                    ن  : n                  ڻ  : ṇ (ɳ)
+   565→و  : w / v / o / ū        ھ  : h                  ء  : ' (ʔ)
+   566→ي  : y / ī / e / ai
+   567→
+   568→Vowels & Diacritics:
+   569→َ   : a                   ِ   : i                  ُ   : u
+   570→آ  : ā                   اي : e / ī              او : o / ū
+   571→ئ  : 'i / 'e              اً  : an (tanwīn)
+   572→
+   573→9. Sourced References and Academic Bibliography
+   574→
+   575→1.  Sindhi Language Authority (SLA): Official Lexicographical Portal &
+   576→    Orthography Reference (حيدرآباد، سنڌ). Online Sindhi Dictionaries and
+   577→    Alphabetical Standardization. URL: https://dic.sindhila.edu.pk/
+   578→2.  Hakro, D.N., Ismaili, I.A., Talib, A.Z., et al.: "Issues and Challenges in
+   579→    Sindhi OCR", Sindh University Research Journal (Science Series), Vol. 46,
+   580→    No. 2, pp. 147–154. URL:
+   581→    https://sujo.usindh.edu.pk/index.php/SURJ/article/view/1029
+   582→3.  Awan, S.A., Hakro, D.N., Abro, Z.H., Jalbani, A.H.: "Segmentation of Sindhi
+   583→    Handwritten Text", Sindh University Research Journal, Vol. 48, No. 2,
+   584→    pp. 205–210. URL: https://sujo.usindh.edu.pk/
+   585→4.  Jakhro, A.N., Soomro, M.A., Saleem, L., Shaikh, M.K.: "OHSCR: Benchmark
+   586→    Dataset for Offline Handwritten Sindhi Character Recognition", Sir Syed
+   587→    University Research Journal of Engineering & Technology (SSURJ), Vol. 14,
+   588→    No. 1, 2024. DOI: 10.33317/ssurj.618
+   589→5.  Unicode Consortium: The Unicode Standard, Version 16.0 – Core Specification:
+   590→    Arabic and Extended Arabic Blocks (Ranges U+0600–U+06FF, U+FB50–U+FDFF).
+   591→    URL: https://www.unicode.org/charts/PDF/U0600.pdf
+   592→6.  Shackle, Christopher: "Sindhi", in The Indo-Aryan Languages, Routledge
+   593→    Language Family Series, ed. George Cardona and Dhanesh Jain, pp. 381–421.
+   594→7.  Trumpp, Ernest: Grammar of the Sindhi Language: Compared with the
+   595→    Sanskrit-Prakrit and the Cognate Indian Vernaculars, London: Trübner and
+   596→    Co., 1872.
+   597→8.  Allana, Dr. Ghulam Ali: Sindhi Sooratkhati (سنڌي صورتخطي - Sindhi
+   598→    Orthography and Script History), Sindhi Language Authority, Hyderabad,
+   599→    Sindh.
+   600→9.  Sodhar, I.N., Jalbani, A.H., et al.: "Morphology-Assisted Sindhi Text
+   601→    Analysis for Natural Language Processing Applications", Indian Journal of
+   602→    Science and Technology, Vol. 16, No. 35, pp. 2894–2901, 2023. DOI:
+   603→    10.17485/IJST/v16i35.1328
+   604→10. Lorna Evans (SIL International): "Regarding the Various Sindhi Heh
+   605→    Characters", Unicode Technical Committee Document L2/22-052. URL:
+   606→    https://www.unicode.org/L2/L2022/22052-sindhi-heh.pdf
+   607→
+   608→10. Operational Readiness
+   609→
+   610→The paleographic foundations, 52-letter orthographic structures, cursive ductus
+   611→mechanics, and linguistic disambiguation models are established.
+   612→
+   613→Please provide the handwritten Sindhi note images.
+   614→
+   615→Upon receipt of the image(s), processing will proceed through:
+   616→
+   617→1.  Physical Inspection and Ductus Tracking of the handwritten strokes.
+   618→2.  Diplomatic Transcription using editorial conventions ([غير واضح] for
+   619→    unreadable text, [لفظ؟] for tentative readings, [مطموس] for obscured
+   620→    strokes).
+   621→3.  Normalized Sindhi Text per standard SLA orthography.
+   622→4.  Phonetic Latin Transliteration.
+   623→5.  Faithful English Translation.
+   624→6.  Structured Uncertainty Audit Matrix detailing visible strokes, linguistic
+   625→    reasoning, and confidence levels.
+   626→
