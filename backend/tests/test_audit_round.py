@@ -492,3 +492,29 @@ def test_think_predict_rule_ships_in_prompt():
     og = _read_file(MASTER_OG_PATH)
     assert "R6" not in og
     assert "PREDICT IN THINKING" not in og
+
+
+def test_few_shot_thinking_examples_ship_in_prompt():
+    """User directive: add few-shot THINKING examples to the prompts — good and
+    long, so the AI reasons deeper — while optimizing tokens (R1-R6 + the
+    task-prompt constants were tightened to offset the new examples' cost).
+    The examples live in addendum R7; the OG master stays few-shot-free."""
+    from app.api.batches import MASTER_OG_PATH, _read_file
+
+    sys_prompt = load_system_instruction("sindhi", "general")
+    # the few-shot section ships in the assembled system prompt
+    assert "R7 — WORKED THINKING EXAMPLES" in sys_prompt
+    assert "Example A — doubtful word" in sys_prompt
+    assert "Example B — doubtful numeral" in sys_prompt
+    assert "ANTI-PATTERN" in sys_prompt
+    assert "PREDICT from knowledge" in sys_prompt
+    # the examples TEACH the disciplines they reference (R6 prediction, R1 crop,
+    # honest calibration, flagging) — a trace that ends in evidence, not fluency
+    assert "knowledge never overrides dot evidence" in sys_prompt
+    assert "Long, evidenced thinking is the EXPECTED shape" in sys_prompt
+    # the worked traces end in real JSON field outcomes (uncertainty entry shape)
+    assert '"reason":"handwriting"' in sys_prompt
+    # OG master itself remains byte-clean of the addendum few-shots
+    og = _read_file(MASTER_OG_PATH)
+    assert "R7" not in og
+    assert "WORKED THINKING EXAMPLES" not in og
