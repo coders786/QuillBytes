@@ -2319,7 +2319,23 @@ class GeminiDocumentProvider:
                 if structured is None:
                     self._emit(job_id, "status", stage="page", message=f"JSON retry still unparsable: {parse_err['msg'][:200]} | retry raw: {re.sub(r'\s+', ' ', (raw2 or ''))[:220]}")
             except Exception as e:
-                self._emit(job_id, "status", stage="page", message=f"JSON retry failed: {str(e)[:150]}")
+                err_msg = str(e)
+                self._emit(job_id, "status", stage="page", message=f"JSON retry failed: {err_msg[:150]}")
+                # Capacity storm killed the corrective pass (503/429 upstream).
+                # Give the demand spike one short, bounded window to clear and
+                # fire the corrective call once more — losing an otherwise-good
+                # page to a stale 503 costs more than the wait.
+                if any(sig in err_msg for sig in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED")):
+                    time.sleep(8.0)
+                    try:
+                        raw3 = retry_fn()
+                        in_tokens += int(getattr(retry_fn, "last_in", 0) or 0)
+                        out_tokens += int(getattr(retry_fn, "last_out", 0) or 0)
+                        structured = _try_parse(raw3)
+                        if structured is None:
+                            self._emit(job_id, "status", stage="page", message=f"JSON retry(2) still unparsable: {parse_err['msg'][:200]}")
+                    except Exception as e2:
+                        self._emit(job_id, "status", stage="page", message=f"JSON retry(2) failed: {str(e2)[:150]}")
         if structured is None:
             # one corrective retry (same runtime that produced the text)
             snippet = re.sub(r"\s+", " ", raw_text)[:300]
