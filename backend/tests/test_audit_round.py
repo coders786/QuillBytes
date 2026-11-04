@@ -467,3 +467,28 @@ def test_master_prompt_is_og_full_verbatim():
     assert "Stage H" not in sys_prompt
     # audit expectation still ships via the runtime addendum
     assert "SEPARATE machine audit round" in sys_prompt
+
+
+def test_think_predict_rule_ships_in_prompt():
+    """User directive: fit into the main prompt, affecting the model's THINKING,
+    that it must always predict the correct answer from general knowledge of
+    Sindhi/Urdu for context betterment and context-aware reading — but NEVER
+    write that predicted answer into the final output. The rule rides in the
+    runtime addendum (R6); the OG master itself stays byte-untouched."""
+    from app.api.batches import MASTER_OG_PATH, _read_file
+
+    sys_prompt = load_system_instruction("sindhi", "general")
+    # the rule is present in the assembled system prompt the engine loads
+    assert "R6 — PREDICT IN THINKING, TRANSCRIBE THE PAGE" in sys_prompt
+    assert "general knowledge of Sindhi and Urdu" in sys_prompt
+    assert "Predict first, then verify" in sys_prompt
+    # predictions may surface only as alternatives/uncertainties, never as output
+    assert "alternatives[] or in uncertainties[]" in sys_prompt
+    assert "NEVER write the predicted" in sys_prompt
+    # intro ties thinking to prediction and output to the page
+    assert "THINKING is prediction-driven" in sys_prompt
+    assert "OUTPUT is page-faithful" in sys_prompt
+    # the OG master file itself carries no addendum rules — verbatim contract intact
+    og = _read_file(MASTER_OG_PATH)
+    assert "R6" not in og
+    assert "PREDICT IN THINKING" not in og

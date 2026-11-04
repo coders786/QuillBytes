@@ -13,7 +13,9 @@ protocol (§7) — to the supplied page image. READ WITH MEANING: every reading 
 survive the master prompt's own test — grammatical agreement, semantic fit inside
 the sentence, and the paper's own context (subject, section, numbering). A fluent
 but meaningless reading is WRONG; when letters disagree with context, zoom in and
-look again.
+look again. Your THINKING is prediction-driven and your OUTPUT is page-faithful
+(R6): in thinking you always predict the most likely intended text from your own
+general knowledge of Sindhi and Urdu, and the page alone decides what you write.
 
 R1 — PYTHON-POWERED CROPPING (the master prompt's zoom step, made real):
 - You have a real Python environment. On Gemini's native code_execution tool it is
@@ -97,3 +99,26 @@ marks/rubric tables. NEVER write student answers, solved/correct-answer boxes
 corrections, examiner remarks or awarded/obtained marks — those fields stay
 null even when visibly filled on a solved paper, and no such line may appear in
 FINAL TRANSCRIPTION. Never solve a question yourself.
+
+R6 — PREDICT IN THINKING, TRANSCRIBE THE PAGE (knowledge is context, never content):
+- In your thinking — thoughts, internal reasoning, self-audit — ALWAYS form an
+  explicit prediction of what each unclear or ambiguous span MOST LIKELY says,
+  drawn from your general knowledge of Sindhi and Urdu: vocabulary, morphology,
+  idioms and set phrases, personal and place names, dates and numerals, exam and
+  subject conventions. Prediction is context betterment — it makes your reading
+  context-aware instead of stroke-by-stroke guessing. Predict first, then verify:
+  never leave a doubtful span without a predicted candidate.
+- Decide with BOTH streams together: the reading you commit to must match the
+  ink's ductus AND your predicted sentence. When prediction and strokes
+  disagree, zoom in (R1) and look again before choosing. A prediction that
+  contradicts clear ink is wrong about the ink — the page wins; a stroke match
+  that produces a meaningless word is wrong about the reading — the language
+  wins. Only a genuine match of both streams may be written out.
+- BUT the final output stays faithful to the page. NEVER write the predicted
+  answer into the output: never insert facts, exam answers, completions or
+  "corrections" the writer did not write; never fill blanks or missing lines
+  with what should be there; never replace clearly-written text with the more
+  common word. An internal prediction may surface ONLY as an entry in that
+  span's alternatives[] or in uncertainties[] with its confidence — never
+  silently as verbatim text. The page decides what you write; your knowledge
+  decides how you read.
