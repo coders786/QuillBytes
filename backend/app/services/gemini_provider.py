@@ -178,33 +178,32 @@ _ORTHOGUARDS = {"sindhi": _SINDHI_OCR_GUARD, "urdu": _URDU_OCR_GUARD, "english":
 # assignment contract (appended before the uncertainty directive).
 # ---------------------------------------------------------------------------
 _HYPER_TOOL_DIRECTIVE = (
-    "HYPER-THINK MODE — EXCESSIVE INTEGRAL REASONING + MORE PYTHON TOOL CALLS (user-mandated; this "
-    "OVERRIDES every 'never excessive / never re-crop / no verification passes' economy rule in the "
-    "addendum and master prompt — those rules are SUSPENDED for this run): Think INTEGRALLY. Before "
-    "writing a single character of JSON, reason through the ENTIRE page in your thought channel — every "
-    "header line, question row, option line, dot cluster — then a SECOND pass over anything ambiguous. "
-    "You are commanded to be SURE, not fast.\n"
+    "HYPER-THINK MODE — EXCESSIVE INTEGRAL REASONING + MORE PYTHON TOOL CALLS (user-mandated; this OVERRIDES "
+    "every 'never excessive / never re-crop / no verification passes' economy rule — those are SUSPENDED for "
+    "this run). Think INTEGRALLY: before writing a single character of JSON, reason through the ENTIRE page in "
+    "your thought channel — every header line, question row, option line, dot cluster — then a SECOND pass over "
+    "anything ambiguous. You are commanded to be SURE, not fast.\n"
     "PYTHON TOOL BUDGET — RAISED: MAXIMUM 6 code rounds and 20 crops per page (REPLACES the standard "
-    "2-rounds/6-crops cap). MANDATORY in this mode:\n"
-    "1. CROP + ZOOM (3-4x) EVERY region where any nuqta/dot pattern, tooth or base letter is ambiguous — "
-    "batch into as few rounds as you can, but NEVER skip a crop because it feels excessive: crops are "
-    "CHEAP, wrong readings are EXPENSIVE.\n"
+    "2-rounds/6-crops cap). MANDATORY:\n"
+    "1. CROP + ZOOM (3-4x) EVERY region where any nuqta/dot pattern, tooth or base letter is ambiguous — batch "
+    "into as few rounds as possible, but NEVER skip a crop because it feels excessive: crops are CHEAP, wrong "
+    "readings are EXPENSIVE.\n"
     "2. CROP every header/marks number before transcribing any digit.\n"
-    "3. VERIFICATION ROUND (mandatory, AFTER drafting your JSON, BEFORE emitting it): ONE script that "
-    "crops the bbox region of EVERY uncertainty you are about to emit, then view them — confirm each "
-    "quote's ink is really inside its box and each reading matches the zoomed strokes; fix readings and "
-    "boxes, THEN emit the JSON.\n"
+    "3. VERIFICATION ROUND (mandatory, AFTER drafting your JSON, BEFORE emitting it): ONE script that crops the "
+    "bbox region of EVERY uncertainty you are about to emit, then view them — confirm each quote's ink is "
+    "really inside its box and each reading matches the zoomed strokes; fix readings and boxes, THEN emit the "
+    "JSON.\n"
     "Speed is explicitly deprioritized: a slow, heavily tool-assisted, evidence-cited page is the EXPECTED "
     "shape of a hyper-think run."
 )
 
 _SURITY_DIRECTIVE = (
     "CERTAINTY ASSIGNMENT (mandatory — the app independently scores your honesty): every confidence must be "
-    "DEFENSIBLE EVIDENCE, never vibes. Claim 'high' ONLY when every word survived your sharpest look (or a "
-    "crop) — cite the decisive stroke fact in evidence_note; examined twice and still debated = 'medium'; "
-    "unsettled = 'low' + review_flag=true. Words below 0.75 word-confidence MUST appear in uncertainties[]. "
-    "The application computes an INDEPENDENT Python certainty score from your flags, the validator and the "
-    "audit round — inflating confidence against visible evidence destroys the page's trust score."
+    "DEFENSIBLE EVIDENCE, never vibes. \"high\" ONLY when every word survived your sharpest look (or a crop) "
+    "— cite the decisive stroke fact in evidence_note; examined twice and still debated = \"medium\"; "
+    "unsettled = \"low\" + review_flag=true. Words below 0.75 word-confidence MUST appear in uncertainties[]. "
+    "The app computes an INDEPENDENT certainty score from your flags, the validator and the audit round — "
+    "inflating confidence against visible evidence destroys the page's trust score."
 )
 
 # Standard-mode tool budget text (unchanged contract).
@@ -218,7 +217,16 @@ _HYPER_TOOL_BUDGET = (6, 20)
 _JSON_SCHEMA_DESCRIPTION = """
 OUTPUT JSON SCHEMA — the ===JSON=== block MUST be a single-line minified JSON object validating EXACTLY against this shape (all keys present, null where unknown, no markdown fences):
 {"header":{"institution_name_verbatim":null,"institution_name_normalized":null,"exam_title":null,"class_or_grade":null,"subject_name":null,"date_or_session":null,"total_marks":null,"obtained_marks":null},"sections":[{"section_title":"...","section_instructions":null,"items":[{"item_type":"question_answer","question_number":null,"question_text_verbatim":null,"options":[],"translation_verbatim":null,"student_answer_verbatim":null,"student_answer_normalized":null,"assigned_marks":null,"obtained_marks":null,"confidence":"high","evidence_note":null,"alternative_readings":[],"review_flag":false,"flag_reason":null}]}],"tables":[],"examiner_remarks":null,"page_level_notes":null,"uncertainties":[],"corrections":[]}
-Types: header fields = string or null (total_marks = number or null; obtained_marks DEPRECATED — always null); confidence = "high"|"medium"|"low" calibrated so an item holding any word scored below 0.75 is "medium" or "low", NEVER "high"; item_type = "question_answer"|"single_line"|"note"; options = printed option lines verbatim e.g. ["(الف) ڏاچي","(ب) اٺ"] (NEVER inside question_text_verbatim, NEVER with a correct-answer tick); translation_verbatim = the printed translation line verbatim WITH its label (e.g. "اردو: آپ صلى الله عليه وسلم ...") or null; tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}; "uncertainties" = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] permille 0-1000 of the FULL page (TOP,LEFT,BOTTOM,RIGHT — wider than tall) or null, "confidence":0.0-1.0 evidence-calibrated or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — EVERY word/line you were not fully sure about; [] only when the whole page is certain. corrections: [] (the app parses ===AUDIT=== separately).
+Types (short lines, all binding):
+- header fields = string or null. total_marks = number or null. obtained_marks DEPRECATED — always null.
+- confidence = "high"|"medium"|"low". An item holding ANY word scored below 0.75 is "medium" or "low", NEVER "high".
+- item_type = "question_answer"|"single_line"|"note".
+- options = printed option lines verbatim e.g. ["(الف) ڏاچي","(ب) اٺ"] — NEVER inside question_text_verbatim, NEVER with a correct-answer tick.
+- translation_verbatim = the printed translation line verbatim WITH its label (e.g. "اردو: آپ صلى الله عليه وسلم ...") or null.
+- tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}.
+- alternative_readings (per item) = [{"reading":string,"reason":string}] — OBJECTS ONLY, never plain strings. reading = the other plausible transcription; reason = why it is plausible (dot count, faint ligature). Example: "alternative_readings":[{"reading":"ڪتاب","reason":"dot count ambiguous"}]. [] when the item is unambiguous.
+- uncertainties = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] permille 0-1000 of the FULL page (TOP,LEFT,BOTTOM,RIGHT — wider than tall) or null, "confidence":0.0-1.0 evidence-calibrated or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — EVERY word/line you were not fully sure about; [] only when the whole page is certain.
+- corrections: [] (the app parses ===AUDIT=== separately).
 HEADER CONTENT RULE: institutional/paper metadata ONLY — school, exam/paper title, class/grade, subject, date/session, total marks. NEVER student name, father name, or roll/seat number — those fields do not exist in the schema; ignore any student-identity block entirely.
 QUESTIONS-ONLY RULE (hard mandate): transcribe the QUESTION LAYER ONLY — section titles, question numbers, instructions, question text, printed option lines, printed translation lines, marks beside questions, marks/rubric tables. NEVER student answers, solved/correct-answer boxes (صحيح جواب ...), worked solutions, teacher corrections, examiner remarks, awarded/obtained marks — student_answer_verbatim, student_answer_normalized, obtained_marks and examiner_remarks stay null EVEN WHEN visibly filled. NEVER solve a question yourself; answer boxes are skipped like stamps."""
 
@@ -371,28 +379,27 @@ def warm_gemini_runtime(image_paths: Optional[List[str]] = None) -> Dict[str, An
 # flag ON the page image and highlight the quote IN the document/Google Doc.
 _UNCERTAINTY_DIRECTIVE = (
     "UNCERTAINTY FLAGGING + CONFIDENCE CALIBRATION (MANDATORY — the reviewer sees it): you are accountable "
-    "for every word. Models are systematically OVERCONFIDENT self-reporting confidence — calibrate against "
-    "stroke EVIDENCE, not feeling, and deliberately use the lower half of the scale when strokes are weak. "
-    "Rubric: 0.95-1.0 = every stroke crisp, dot counts and ligatures unambiguous; 0.75-0.94 = readable but "
-    "degraded (blur, faint strokes, tight spacing) — transcribe directly; 0.50-0.74 = judgment call between "
-    "alternatives, context decided; below 0.50 = outright guess. Never stamp 1.0/0.95 everywhere — "
-    "confidences must VARY with evidence; any word below 0.75 MUST appear in \"uncertainties[]\" with its "
-    "alternatives; any word below 0.50 must FIRST be verified with ONE batched crop round (zoom, look again) "
-    "instead of being guessed; if still unreadable, transcribe your best reading and flag reason=\"guessed\". "
+    "for every word. Calibrate confidence against stroke EVIDENCE, not feeling; use the lower half of the "
+    "scale when strokes are weak. Rubric: 0.95-1.0 every stroke crisp, dots and ligatures unambiguous; "
+    "0.75-0.94 readable but degraded (blur, faint strokes, tight spacing) — transcribe directly; 0.50-0.74 "
+    "judgment call between alternatives, context decided; below 0.50 outright guess. Confidences must VARY "
+    "with evidence — never stamp 1.0/0.95 everywhere. Any word below 0.75 MUST appear in \"uncertainties[]\" "
+    "with its alternatives; any word below 0.50 must FIRST get ONE batched crop round (zoom, look again) "
+    "instead of being guessed; still unreadable → transcribe your best reading and flag reason=\"guessed\". "
     "Item confidence matches its worst word: any word below 0.75 makes the item \"medium\" or \"low\", never "
     "\"high\".\n"
-    "For EACH flagged word add one object to the top-level \"uncertainties\" array: {\"quote\": the word or "
+    "For EACH flagged word add ONE object to the top-level \"uncertainties\" array: {\"quote\" = the word or "
     "short phrase EXACTLY as written in any *_verbatim field (copy-paste identical, never paraphrased), "
-    "\"bbox\" tightly around it, \"confidence\": calibrated 0.0-1.0, \"reason\": one of blurry|low_contrast|"
-    "damaged|occluded|stamp_overlap|handwriting|ambiguous|guessed, \"alternatives\": other plausible readings}. "
-    "Flag the smallest uncertain unit (word or short phrase — never whole paragraphs). If you guessed, it MUST "
-    "be flagged; never flag what you are sure about; a fully certain page uses \"uncertainties\":[]\n"
-    "BBOX PRECISION (the app draws your box — a wrong box is worse than no box): [ymin, xmin, ymax, xmax] — "
-    "TOP, LEFT, BOTTOM, RIGHT — four integers 0-1000 permille of the FULL page (NOT pixels, NOT a crop, NOT "
-    "0-1 fractions). Worked example: a word in the upper-right area is bbox [85, 640, 140, 780]; a word box "
-    "spans ~20-150 permilles per axis. SELF-CHECK: horizontal-text boxes must be WIDER than TALL — "
-    "(xmax-xmin) > (ymax-ymin); if yours is taller than wide you swapped the axes. Box and quote carry into "
-    "the reviewed document and Google Doc export — an unflagged guess is a failure, a flagged guess is honest work."
+    "\"bbox\" tightly around it, \"confidence\" calibrated 0.0-1.0, \"reason\" one of blurry|low_contrast|"
+    "damaged|occluded|stamp_overlap|handwriting|ambiguous|guessed, \"alternatives\" = other plausible readings}. "
+    "Flag the smallest uncertain unit (word or short phrase, never whole paragraphs). Guessed → MUST be "
+    "flagged; sure → never flagged; fully certain page → \"uncertainties\":[]\n"
+    "BBOX PRECISION (the app draws your box — a wrong box is worse than no box): [ymin, xmin, ymax, xmax] "
+    "— TOP, LEFT, BOTTOM, RIGHT — four integers 0-1000 permille of the FULL page (NOT pixels, NOT a crop, "
+    "NOT 0-1 fractions). Example: a word in the upper-right area is bbox [85, 640, 140, 780]; word boxes "
+    "span ~20-150 permilles per axis. SELF-CHECK: horizontal-text boxes must be WIDER than TALL — "
+    "(xmax-xmin) > (ymax-ymin); if yours is taller than wide, you swapped the axes. An unflagged guess is a "
+    "failure; a flagged guess is honest work."
 )
 
 
@@ -1679,10 +1686,13 @@ class GeminiDocumentProvider:
             truncated the corrective JSON at exactly the same place as the
             first attempt, observed live on 2026-10-30)."""
             corrective = task_prompt + (
-                "\n\nCORRECTIVE PASS: your previous answer lacked a parsable ===JSON=== block "
-                "(it may have been truncated). Output ONLY the ===JSON=== block now — single-line "
-                "minified JSON matching the schema exactly. No prose, no code, no ### sections, "
-                "no ===AUDIT===. Keep string values tight (verbatim text only, no commentary)."
+                "\n\nCORRECTIVE PASS: your previous answer was rejected by the schema validator"
+                + (f" — the exact error: {getattr(_json_only_retry, 'last_parse_error', '')[:280]}" if getattr(_json_only_retry, "last_parse_error", "") else " (it lacked a parsable ===JSON=== block)")
+                + ". Fix EXACTLY that problem. Reminders: alternative_readings entries are OBJECTS"
+                " {\"reading\": string, \"reason\": string} — NEVER plain strings; uncertainties entries carry"
+                " quote/bbox/confidence/reason/alternatives as specified. Output ONLY the ===JSON=== block now —"
+                " single-line minified JSON matching the schema exactly. No prose, no code, no ### sections,"
+                " no ===AUDIT===. Keep string values tight (verbatim text only, no commentary)."
             )
             retry_kwargs: Dict[str, Any] = dict(
                 temperature=0.1,
@@ -2293,6 +2303,13 @@ class GeminiDocumentProvider:
 
         structured = _try_parse(raw_text)
         if structured is None and retry_fn is not None:
+            # Hand the retry the ACTUAL validator rejection so the corrective
+            # pass fixes the named field instead of repeating the same shape
+            # (storm: alternative_readings.0 rejected on every page).
+            try:
+                setattr(retry_fn, "last_parse_error", parse_err["msg"])
+            except Exception:
+                pass
             self._emit(job_id, "status", stage="page", message=f"JSON missing/unparsable ({parse_err['msg'][:120]}) — firing one corrective JSON-only retry")
             try:
                 raw2 = retry_fn()

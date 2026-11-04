@@ -101,3 +101,47 @@ def test_database_models_creation(db_session):
 
     saved_mem = db_session.query(InstitutionalMemoryEntry).filter_by(institution_id=inst.id).first()
     assert saved_mem.title == "Distinguish ڄ from ج"
+
+
+def test_alternative_readings_coercion_survives_storm_shapes():
+    """PRODUCTION STORM FIX regression: the model emitted plain strings in
+    alternative_readings[] — pydantic rejected every page that carried an
+    alternative and the corrective retry repeated the shape, so no JSON ever
+    parsed. The validator must coerce every plausible shape and never fail."""
+    from app.schemas.extraction import ExamPaperExtraction
+    import json
+
+    base = {
+        "header": {}, "sections": [], "tables": [],
+        "uncertainties": [], "corrections": [],
+    }
+    # Shape 1: plain strings (the live storm)
+    raw = dict(base)
+    raw["sections"] = [{"section_title": "حصو ۱", "items": [
+        {"question_text_verbatim": "هن ڪتاب ۾", "alternative_readings": ["ڪتاب", "كتاب"]},
+    ]}]
+    parsed = ExamPaperExtraction.model_validate_json(json.dumps(raw))
+    ar = parsed.sections[0].items[0].alternative_readings
+    assert len(ar) == 2 and all(a.reading and a.reason for a in ar)
+
+    # Shape 2: dicts missing reason
+    raw["sections"][0]["items"][0]["alternative_readings"] = [{"reading": "ڪتاب"}]
+    parsed = ExamPaperExtraction.model_validate_json(json.dumps(raw))
+    assert parsed.sections[0].items[0].alternative_readings[0].reason == "unspecified"
+
+    # Shape 3: dict with alternate key names
+    raw["sections"][0]["items"][0]["alternative_readings"] = [
+        {"text": "ڪتاب", "why": "dot count"}]
+    parsed = ExamPaperExtraction.model_validate_json(json.dumps(raw))
+    assert parsed.sections[0].items[0].alternative_readings[0].reading == "ڪتاب"
+
+    # Shape 4: junk dropped, page still parses
+    raw["sections"][0]["items"][0]["alternative_readings"] = [42, None, {"reading": ""}]
+    parsed = ExamPaperExtraction.model_validate_json(json.dumps(raw))
+    assert parsed.sections[0].items[0].alternative_readings == []
+
+    # Shape 5: uncertainties.alternatives with dict junk coerced to strings
+    raw["sections"][0]["items"][0]["alternative_readings"] = []
+    raw["uncertainties"] = [{"quote": "۱۵", "alternatives": ["۱۵۰", {"reading": "۱۵۰"}]}]
+    parsed = ExamPaperExtraction.model_validate_json(json.dumps(raw))
+    assert parsed.uncertainties[0].alternatives == ["۱۵۰", "۱۵۰"]

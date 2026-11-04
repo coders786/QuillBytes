@@ -1,11 +1,34 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from typing import List, Optional, Dict, Any
 from enum import Enum
+
+
+def _coerce_alternative_raw(x: Any) -> Optional[Dict[str, str]]:
+    """Coerce one model-emitted alternative into {reading, reason} or None.
+
+    PRODUCTION STORM FIX (observed live): the model was emitting plain strings
+    or {text: ...}-style dicts in alternative_readings[] — pydantic rejected
+    EVERY page that carried an alternative, and the corrective retry (fed the
+    same under-specified schema) repeated the same shape, so no JSON ever
+    parsed. The prompt now teaches the exact shape AND this validator accepts
+    every plausible shape so one malformed entry can no longer kill a page.
+    """
+    if isinstance(x, str):
+        s = x.strip()
+        return {"reading": s, "reason": "unspecified"} if s else None
+    if isinstance(x, dict):
+        reading = x.get("reading") or x.get("text") or x.get("alternative") or x.get("word")
+        if isinstance(reading, str) and reading.strip():
+            reason = x.get("reason") or x.get("why") or "unspecified"
+            return {"reading": reading.strip(), "reason": str(reason)}
+    return None
+
 
 class ConfidenceBand(str, Enum):
     HIGH = "high"
     MEDIUM = "medium"
     LOW = "low"
+
 
 class AlternativeReading(BaseModel):
     reading: str = Field(description="Alternative possible transcription of the ambiguous strokes")
@@ -24,6 +47,23 @@ class UncertaintyItem(BaseModel):
     alternatives: List[str] = Field(default_factory=list, description="Other plausible readings for this span")
     id: Optional[str] = Field(default=None, description="Stable id assigned by the app (u1, u2, ...)")
 
+    @field_validator("alternatives", mode="before")
+    @classmethod
+    def _coerce_alternatives(cls, v: Any) -> List[str]:
+        """Accept any plausible shape: strings kept, dicts coerced to their
+        reading/text value, junk dropped — one bad entry never kills a page."""
+        if not isinstance(v, list):
+            return []
+        out: List[str] = []
+        for x in v:
+            if isinstance(x, str) and x.strip():
+                out.append(x.strip())
+            elif isinstance(x, dict):
+                coerced = _coerce_alternative_raw(x)
+                if coerced:
+                    out.append(coerced["reading"])
+        return out
+
 class ExamItem(BaseModel):
     item_type: str = Field(default="question_answer", description="question_answer, single_line, or note")
     question_number: Optional[str] = Field(default=None, description="e.g. سوال ۱ or Part (a)")
@@ -36,9 +76,19 @@ class ExamItem(BaseModel):
     obtained_marks: Optional[float] = Field(default=None, description="DEPRECATED — awarded marks are solution content; leave null")
     confidence: ConfidenceBand = Field(default=ConfidenceBand.HIGH, description="Qualitative confidence band")
     evidence_note: Optional[str] = Field(default=None, description="Visible stroke evidence or reason for uncertainty")
-    alternative_readings: List[AlternativeReading] = Field(default_factory=list, description="Alternative readings if ambiguous")
+    alternative_readings: List[AlternativeReading] = Field(default_factory=list, description="Alternative readings if ambiguous — each an OBJECT {\"reading\": string, \"reason\": string}, never a plain string")
     review_flag: bool = Field(default=False, description="Flagged if marks or text require human confirmation")
     flag_reason: Optional[str] = Field(default=None, description="Explanation for the review flag")
+
+    @field_validator("alternative_readings", mode="before")
+    @classmethod
+    def _coerce_alternative_readings(cls, v: Any) -> List[Dict[str, str]]:
+        """STORM FIX: coerce strings / partial dicts into {reading, reason}
+        objects; drop hopeless entries instead of failing the whole page."""
+        if not isinstance(v, list):
+            return []
+        out = [c for c in (_coerce_alternative_raw(x) for x in v) if c is not None]
+        return out
 
 class ExamSection(BaseModel):
     section_title: str = Field(description="Title of section e.g. حصو پهريون or Section A")
