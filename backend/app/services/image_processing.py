@@ -173,6 +173,7 @@ _SR_THREADS = 2
 _sr_net_lock = threading.Lock()
 _sr_net: "Optional[Any]" = None
 _sr_net_failed = False
+_sr_fail_reason: Optional[str] = None
 
 
 def _sr_model_paths() -> Tuple[Optional[str], Optional[str]]:
@@ -194,11 +195,26 @@ def _sr_model_paths() -> Tuple[Optional[str], Optional[str]]:
     return None, None
 
 
+def sr_unavailable_reason() -> Optional[str]:
+    """Why the on-device AI SR engine is unavailable in THIS process (None
+    when it is ready). Powers the honest ops strings on every page."""
+    global _sr_fail_reason
+    if NCNN_AVAILABLE and np is not None and _sr_net is not None:
+        return None
+    if os.environ.get("OCR_AI_SR_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
+        return "disabled by OCR_AI_SR_ENABLED"
+    if not NCNN_AVAILABLE:
+        return "ncnn runtime not importable"
+    if np is None:
+        return "numpy not importable"
+    return _sr_fail_reason or "model files missing"
+
+
 def _load_sr_net() -> "Optional[Any]":
     """Lazily build the ncnn Net once per process. Returns None when the
     runtime/model is missing or the load fails — a failed load must NEVER
     reach extract() (the pip ncnn wheel segfaults on broken graphs)."""
-    global _sr_net, _sr_net_failed
+    global _sr_net, _sr_net_failed, _sr_fail_reason
     if not NCNN_AVAILABLE or np is None:
         return None
     if os.environ.get("OCR_AI_SR_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
@@ -211,17 +227,20 @@ def _load_sr_net() -> "Optional[Any]":
         param, binf = _sr_model_paths()
         if not param:
             _sr_net_failed = True
+            _sr_fail_reason = "FSRCNN model files not found (backend/models/)"
             return None
         try:
             net = _ncnn.Net()
             net.opt.num_threads = _SR_THREADS
             if net.load_param(param) != 0 or net.load_model(binf) != 0:
                 _sr_net_failed = True
+                _sr_fail_reason = f"ncnn load failed for {os.path.basename(param)}/{os.path.basename(binf)}"
                 return None
             _sr_net = net
             return net
-        except Exception:
+        except Exception as e:
             _sr_net_failed = True
+            _sr_fail_reason = f"ncnn init error: {type(e).__name__}: {e}"
             return None
 
 
@@ -338,14 +357,16 @@ def enhance_for_clarity(pil_image: Image.Image) -> Tuple[Image.Image, List[str]]
                             k = cap / float(l2)
                             img = img.resize((max(1, round(lw * k)), max(1, round(lh * k))), Image.Resampling.LANCZOS)
                         applied.append(f"upscaled x2.00 via on-device AI super-resolution (FSRCNN x2, ncnn, {sr_time})")
-                    except Exception:
+                    except Exception as e:
                         sr_done = False  # honest fallback below
+                        applied.append(f"AI SR attempted but failed ({type(e).__name__}: {e}); LANCZOS used")
                 if not sr_done:
                     img = img.resize(
                         (max(1, round(w * scale)), max(1, round(h * scale))),
                         Image.Resampling.LANCZOS,
                     )
-                    applied.append(f"upscaled x{scale:.2f} (low-resolution photo, LANCZOS fallback)")
+                    reason = sr_unavailable_reason()
+                    applied.append(f"upscaled x{scale:.2f} (low-resolution photo, LANCZOS fallback" + (f"; AI SR unavailable: {reason})" if reason else ")"))
 
         # 3. Stroke sharpening (after resize so it re-edges the scaled strokes)
         img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=130, threshold=2))
