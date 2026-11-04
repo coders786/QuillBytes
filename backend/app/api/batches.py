@@ -601,17 +601,33 @@ def execute_batch_extraction(
     except EngineDeadlineExceeded as de:
         # Job budget exhausted — the run MUST end as a visible failure, not a
         # silent serverless kill. Pages already extracted stay saved (resume).
+        # error_message keeps the technical story (tests pin the "deadline"
+        # substring); the console event gets a HUMAN translation of the two
+        # known flavors (capacity-storm burn-out vs genuine over-run).
+        raw = str(de)
         batch = db.query(Batch).filter(Batch.id == batch_id).first()
         if batch:
             batch.status = "failed"
-            batch.error_message = f"Engine deadline: {str(de)}"
+            batch.error_message = f"Engine deadline: {raw}"
             db.commit()
         if job_id:
+            if "capacity backoff" in raw:
+                friendly = (
+                    "Google's AI service is overloaded right now (503/429) — the engine kept "
+                    "retrying until this run's time budget (~255s) ran out. Nothing is wrong "
+                    "with your document. Wait a few minutes, then Retry, or switch model in "
+                    "Settings (3.8 ↔ 3.7 Flash use different capacity pools)."
+                )
+            else:
+                friendly = (
+                    "This run's time budget ran out before the engine could finish. Progress "
+                    "is saved — Retry continues from where it stopped, or switch model in Settings."
+                )
             ocr_stream.emit(
                 job_id,
                 "status",
                 stage="error",
-                message=f"⏱ Engine deadline reached — {str(de)}",
+                message=f"⏱ {friendly}",
             )
             ocr_stream.set_status(job_id, "error")
     except GeminiAuthError as gae:

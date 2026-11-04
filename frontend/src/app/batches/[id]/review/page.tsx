@@ -218,6 +218,12 @@ export default function BatchReviewPage() {
           setNotice(
             `${b.error_message} Pick a different model above if needed — already-extracted pages are skipped on the next run.`
           );
+        } else if (b.error_message.includes("capacity backoff")) {
+          // Deadline burned out inside the 503/429 retry loop = Google-side
+          // overload, not the user's document. Say so in plain words.
+          setExtractError(
+            "Google's AI service is overloaded right now (503/429) — the engine kept retrying until this run's time budget ran out. Nothing is wrong with your document. Wait a few minutes, then Retry, or switch model in Settings."
+          );
         } else {
           setExtractError(b.error_message);
         }
