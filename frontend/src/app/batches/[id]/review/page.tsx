@@ -158,6 +158,11 @@ export default function BatchReviewPage() {
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [consoleOpen, setConsoleOpen] = useState(true);
   const [extractError, setExtractError] = useState<string | null>(null);
+  // BATCH LOAD FAILURE: a 404/network failure while fetching the batch (e.g.
+  // the batch lived on a serverless instance that a redeploy replaced —
+  // per-instance storage) must NEVER hang the page on an eternal spinner;
+  // the honest state is an error panel with a way back to the batches list.
+  const [loadError, setLoadError] = useState<string | null>(null);
 
   // Per-run engine selection ("" = engine default from deployment settings)
   const [selectedModel, setSelectedModel] = useState<string>("");
@@ -228,8 +233,11 @@ export default function BatchReviewPage() {
           setExtractError(b.error_message);
         }
       }
-    } catch (e) {
+    } catch (e: any) {
       console.error(e);
+      setLoadError(
+        `${e?.message || "This batch could not be loaded"} — it may no longer exist on the current server instance (server instances keep isolated storage, so batches do not survive a redeploy). Head back to the Batches list and create a new one.`
+      );
     } finally {
       setLoading(false);
     }
@@ -419,6 +427,22 @@ export default function BatchReviewPage() {
     } else {
       document.querySelector(`mark[data-uid="${u.id}"]`)?.scrollIntoView({ behavior: "smooth", block: "center" });
     }
+  }
+
+  if (loadError) {
+    return (
+      <div className="py-16 px-4 max-w-xl mx-auto text-center space-y-4">
+        <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto" />
+        <h1 className="text-base font-bold text-slate-800">Batch unavailable</h1>
+        <p className="text-xs text-slate-600 leading-relaxed break-words">{loadError}</p>
+        <Link
+          href="/"
+          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition"
+        >
+          Back to Batches
+        </Link>
+      </div>
+    );
   }
 
   if (loading || !batch) {
