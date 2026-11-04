@@ -1,7 +1,7 @@
 # cv2/numpy are OPTIONAL: heavy ML deps (~150MB) are excluded from the
 # serverless deployment bundle. When absent, the pipeline degrades to a
 # PIL-only path — which since the clarity-enhancement rework is a REAL
-# enhancement pipeline (Pillow: autocontrast + LANCZOS upscale of small
+# enhancement pipeline (Pillow: autocontrast + AI/LANCZOS upscale of small
 # photos + unsharp mask), not just an EXIF re-encode. Local dev installs
 # the full requirements.txt and additionally gets deskew + CLAHE.
 from __future__ import annotations
@@ -15,10 +15,27 @@ except ImportError:  # pragma: no cover
     np = None  # type: ignore[assignment]
     CV_AVAILABLE = False
 
+# ON-DEVICE AI SUPER-RESOLUTION (user mandate: "use a small on device ai to
+# enhance the writing and clarity"). ncnn (+numpy) adds ~85MB to the
+# serverless bundle (~230MB total vs the 250MB Vercel cap) and carries the
+# 22KB FSRCNN x2 model committed at backend/models/ — a faithful regression
+# SR network chosen over GAN SR precisely because Sindhi is a dotted script
+# where invented texture would corrupt nuqta reading. See models/README.md
+# for the full research dossier and numeric validation. Fully optional:
+# absent runtime/model ⇒ honest LANCZOS fallback, never fatal.
+try:  # pragma: no cover - exercised implicitly on import
+    import ncnn as _ncnn  # type: ignore
+    NCNN_AVAILABLE = True
+except ImportError:  # pragma: no cover
+    _ncnn = None  # type: ignore[assignment]
+    NCNN_AVAILABLE = False
+
 from PIL import Image, ImageFilter, ImageOps
 import hashlib
 import os
-from typing import Tuple, Dict, Any, List
+import threading
+import time
+from typing import Tuple, Dict, Any, List, Optional
 
 def correct_exif_orientation(pil_image: Image.Image) -> Tuple[Image.Image, bool]:
     """Corrects image orientation based on EXIF tags without quality loss."""
@@ -137,6 +154,137 @@ _ENHANCE_MIN_LONG_EDGE = 1600   # photos below this are upscaled for the model
 _ENHANCE_MAX_LONG_EDGE = 2600   # never blow storage up beyond this
 _ENHANCE_UPSCALE_CAP = 2.0      # at most 2x — beyond that LANCZOS invents ink
 
+# ---------------------------------------------------------------------------
+# ON-DEVICE AI SUPER-RESOLUTION ENGINE — FSRCNN x2 on ncnn
+# ---------------------------------------------------------------------------
+# Research dossier: backend/models/README.md. Short version: FSRCNN is a
+# 22KB regression CNN — faithful for a dotted script (never invents ink),
+# ~1.5s per 1.5MP page on 2 CPU threads, tiled 128px/12px-overlap so the
+# 56-channel first conv costs ~3.7MB per layer instead of 350MB full-frame.
+_FSRCNN_X2_PARAM = "fsrcnn_x2.ncnn.param"
+_FSRCNN_X2_BIN = "fsrcnn_x2.ncnn.bin"
+# The deconv output bias pnnx left as a separate BinaryOp after the pixel
+# shuffle; the engine applies it in numpy (validated 4.0e-4 vs ONNX fp32).
+_FSRCNN_X2_DECONV_BIAS = 0.203887865
+_SR_TILE = 128
+_SR_PAD = 12          # receptive-field context for exact seams (>8px needed)
+_SR_THREADS = 2
+
+_sr_net_lock = threading.Lock()
+_sr_net: "Optional[Any]" = None
+_sr_net_failed = False
+
+
+def _sr_model_paths() -> Tuple[Optional[str], Optional[str]]:
+    """Locate the committed FSRCNN files: backend/models (local dev AND the
+    staged serverless bundle, which copies backend/models to
+    api/backend/models), or an explicit OCR_SR_MODEL_DIR override."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [
+        os.environ.get("OCR_SR_MODEL_DIR") or "",
+        os.path.join(here, "..", "models"),          # backend/models
+        os.path.join(here, "..", "..", "models"),    # repo-root/models
+    ]
+    for d in candidates:
+        if not d:
+            continue
+        p, b = os.path.join(d, _FSRCNN_X2_PARAM), os.path.join(d, _FSRCNN_X2_BIN)
+        if os.path.isfile(p) and os.path.isfile(b):
+            return p, b
+    return None, None
+
+
+def _load_sr_net() -> "Optional[Any]":
+    """Lazily build the ncnn Net once per process. Returns None when the
+    runtime/model is missing or the load fails — a failed load must NEVER
+    reach extract() (the pip ncnn wheel segfaults on broken graphs)."""
+    global _sr_net, _sr_net_failed
+    if not NCNN_AVAILABLE or np is None:
+        return None
+    if os.environ.get("OCR_AI_SR_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
+        return None
+    with _sr_net_lock:
+        if _sr_net is not None:
+            return _sr_net
+        if _sr_net_failed:
+            return None
+        param, binf = _sr_model_paths()
+        if not param:
+            _sr_net_failed = True
+            return None
+        try:
+            net = _ncnn.Net()
+            net.opt.num_threads = _SR_THREADS
+            if net.load_param(param) != 0 or net.load_model(binf) != 0:
+                _sr_net_failed = True
+                return None
+            _sr_net = net
+            return net
+        except Exception:
+            _sr_net_failed = True
+            return None
+
+
+def _depth_to_space_nchw(a: "Any", s: int) -> "Any":
+    """NCHW depth-to-space (pixel shuffle): out[c', s*h+i, s*w+j] =
+    a[c'*(s*s) + i*s + j, h, w]. Matches ONNX DepthToSpace (DCR mode).
+    For FSRCNN x2 the result has a single output channel → squeezed to 2D
+    (this matches the scratch-validated conversion math exactly)."""
+    C, H, W = a.shape
+    b = a.reshape(C // (s * s), s, s, H, W)
+    out = b.transpose(0, 3, 1, 4, 2).reshape(C // (s * s), H * s, W * s)
+    return out[0] if out.shape[0] == 1 else out
+
+
+def _sr_tile_forward(net: "Any", patch_f32: "Any") -> "Any":
+    """One network forward on a float32 [0,1] HxW patch → 2Hx2W luminance.
+    NOTE the buffer-lifetime contract: ncnn.Mat does NOT own the numpy
+    buffer (refcount=0) — `arr` must stay referenced until np.array copies
+    the result out, or the output is silently undefined."""
+    arr = np.ascontiguousarray(patch_f32[None, :, :], dtype=np.float32)
+    mat = _ncnn.Mat(arr)
+    ex = net.create_extractor()
+    ex.input("in0", mat)
+    ret, om = ex.extract("72")
+    if ret != 0:
+        raise RuntimeError(f"ncnn extract failed with code {ret}")
+    out = np.array(om, copy=True).reshape(om.c, om.h, om.w)
+    return _depth_to_space_nchw(out, 2) + _FSRCNN_X2_DECONV_BIAS
+
+
+def ai_superresolve_x2(pil_image: Image.Image) -> Tuple[Image.Image, str]:
+    """2x super-resolve a page with the on-device FSRCNN model.
+
+    Runs the network on the luminance (Y) channel — where all the stroke
+    and nuqta structure lives — and LANCZOS-upscales the chroma planes.
+    Tiled with overlap so seams are numerically exact (validated to 0).
+    Raises on any failure so the caller can fall back to LANCZOS."""
+    net = _load_sr_net()
+    if net is None or np is None:
+        raise RuntimeError("on-device SR unavailable (runtime/model missing or disabled)")
+    t0 = time.time()
+    ycc = pil_image.convert("YCbCr")
+    y, cb, cr = ycc.split()
+    y_f32 = np.asarray(y, dtype=np.float32) / 255.0
+    H, W = y_f32.shape
+    sup = np.empty((H * 2, W * 2), dtype=np.float32)
+    for y0 in range(0, H, _SR_TILE):
+        for x0 in range(0, W, _SR_TILE):
+            y1, x1 = min(H, y0 + _SR_TILE), min(W, x0 + _SR_TILE)
+            py0, px0 = max(0, y0 - _SR_PAD), max(0, x0 - _SR_PAD)
+            py1, px1 = min(H, y1 + _SR_PAD), min(W, x1 + _SR_PAD)
+            patch_sup = _sr_tile_forward(net, y_f32[py0:py1, px0:px1])
+            cy, cx = (y0 - py0) * 2, (x0 - px0) * 2
+            sup[y0 * 2:y1 * 2, x0 * 2:x1 * 2] = patch_sup[cy:cy + (y1 - y0) * 2, cx:cx + (x1 - x0) * 2]
+    if not np.isfinite(sup).all():
+        raise RuntimeError("on-device SR produced non-finite output")
+    y_up = Image.fromarray(np.clip(sup * 255.0, 0, 255).astype("uint8"), mode="L")
+    cb_up = cb.resize((W * 2, H * 2), Image.Resampling.LANCZOS)
+    cr_up = cr.resize((W * 2, H * 2), Image.Resampling.LANCZOS)
+    merged = Image.merge("YCbCr", (y_up, cb_up, cr_up)).convert("RGB")
+    return merged, f"{time.time() - t0:.1f}s"
+
+
 def enhance_for_clarity(pil_image: Image.Image) -> Tuple[Image.Image, List[str]]:
     """Improve a poor phone photo for BOTH human review and OCR legibility.
 
@@ -169,17 +317,35 @@ def enhance_for_clarity(pil_image: Image.Image) -> Tuple[Image.Image, List[str]]
                 img = contrasted
                 applied.append("autocontrast")
 
-        # 2. Resolution rescue for small photos
+        # 2. Resolution rescue for small photos — ON-DEVICE AI FIRST
+        #    (FSRCNN x2 via ncnn, faithful for the dotted script), with an
+        #    honest LANCZOS fallback when the runtime/model is unavailable
+        #    or the forward pass fails for any reason.
         w, h = img.size
         long_edge = max(w, h)
         if long_edge < _ENHANCE_MIN_LONG_EDGE:
             scale = min(_ENHANCE_UPSCALE_CAP, _ENHANCE_MAX_LONG_EDGE / float(long_edge))
             if scale > 1.05:
-                img = img.resize(
-                    (max(1, round(w * scale)), max(1, round(h * scale))),
-                    Image.Resampling.LANCZOS,
-                )
-                applied.append(f"upscaled x{scale:.2f} (low-resolution photo)")
+                sr_done = False
+                if _load_sr_net() is not None:
+                    try:
+                        img, sr_time = ai_superresolve_x2(img)
+                        sr_done = True
+                        cap = _ENHANCE_MAX_LONG_EDGE
+                        lw, lh = img.size
+                        l2 = max(lw, lh)
+                        if l2 > cap:  # keep the storage/payload cap contract
+                            k = cap / float(l2)
+                            img = img.resize((max(1, round(lw * k)), max(1, round(lh * k))), Image.Resampling.LANCZOS)
+                        applied.append(f"upscaled x2.00 via on-device AI super-resolution (FSRCNN x2, ncnn, {sr_time})")
+                    except Exception:
+                        sr_done = False  # honest fallback below
+                if not sr_done:
+                    img = img.resize(
+                        (max(1, round(w * scale)), max(1, round(h * scale))),
+                        Image.Resampling.LANCZOS,
+                    )
+                    applied.append(f"upscaled x{scale:.2f} (low-resolution photo, LANCZOS fallback)")
 
         # 3. Stroke sharpening (after resize so it re-edges the scaled strokes)
         img = img.filter(ImageFilter.UnsharpMask(radius=2, percent=130, threshold=2))

@@ -1,7 +1,9 @@
 # SonarDocs backend — Vercel serverless function dependencies.
-# Trimmed for the 250MB function-size limit: OpenCV+NumPy (~150MB) are
-# intentionally excluded — image_processing.py degrades to a PIL-only path
-# and the Gemini code-execution sandbox performs image analysis server-side.
+# Sized against the 250MB function limit: OpenCV (~150MB) stays excluded —
+# image_processing.py keeps a full PIL-only path for geometry/tone work.
+# ON-DEVICE AI super-resolution IS included: ncnn (+29MB) + numpy (+57MB)
+# carry the 22KB FSRCNN x2 model (backend/models/) — measured 85MB -> 170MB
+# site-packages, ~230MB total with the Vercel runtime, inside the cap.
 # No uvicorn (platform provides the ASGI runtime), no pytest/dev tooling.
 
 fastapi>=0.115.0
@@ -16,3 +18,7 @@ arabic-reshaper>=3.0.0
 python-bidi>=0.6.0
 httpx>=0.27.0
 python-dotenv>=1.0.1
+
+# on-device AI super-resolution (FSRCNN x2) — see backend/models/README.md
+numpy>=1.26.0
+ncnn>=1.0.20240410
