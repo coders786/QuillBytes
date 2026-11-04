@@ -9,7 +9,7 @@ Two runtimes, both fully disclosed to the LiveOcrConsole via ocr_stream events:
    thinking=MEDIUM by default (low/medium/high selectable),
    media_resolution=HIGH, Tool(code_execution)
    under a HARD tool budget (default zero code rounds; <=2 when truly needed).
-   The system layer (master prompt v4 + runtime addendum + orthography guard)
+   The system layer (OG master prompt + runtime addendum + orthography guard)
    travels inline on every request — no prompt caching (removed: it misbehaved
    in production).
    Streams thought summaries, the model's own executable python + execution
@@ -1247,7 +1247,7 @@ class GeminiDocumentProvider:
             "fluent guess is NOT acceptable when a crop would settle the reading. BUT never excessive: "
             "do not crop what is already legible, never re-crop a region you have already seen, no "
             "exploratory scripts, no verification passes after transcription, no 'let me look again' "
-            "loops, and never exceed 2 code rounds / 6 crops total (master prompt Stage H budget). "
+            "loops, and never exceed 2 code rounds / 6 crops total (the application tool budget). "
             "One well-planned batched round is the expected shape of a tool-assisted page; deliver "
             "the complete answer immediately after viewing your crops."
         )
@@ -1820,7 +1820,7 @@ class GeminiDocumentProvider:
                     self._emit(job_id, "status", stage="page", message="Output hit the token cap (finish_reason MAX_TOKENS) — JSON tail truncated; structured repair engaged")
                 win_client = attempt_client
                 win_config = config
-                return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
+                return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
             except GeminiExtractionError:
                 raise
             except Exception as e:  # streaming may be unsupported → salvage or degrade to non-streaming
@@ -1840,7 +1840,7 @@ class GeminiDocumentProvider:
                     self._emit(job_id, "status", stage="engine", message=f"Stream interrupted mid-reply ({msg[:90]}) — salvaging partial output ({len(salvaged)} chars) into the repair chain")
                     win_client = attempt_client
                     win_config = config
-                    return self._finalize(salvaged, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
+                    return self._finalize(salvaged, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
                 self._emit(job_id, "status", stage="engine", message=f"Streaming unavailable, retrying non-streaming ({msg[:120]})")
                 try:
                     # Heavy runs (code-execution rounds + tens of thousands of
@@ -1897,7 +1897,7 @@ class GeminiDocumentProvider:
                         raise GeminiExtractionError("Gemini returned no content")
                     win_client = attempt_client
                     win_config = config
-                    return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_v4+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
+                    return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
                 except GeminiExtractionError:
                     raise
                 except Exception as e2:
@@ -2115,7 +2115,7 @@ class GeminiDocumentProvider:
                 payload = self._finalize(
                     reply,
                     model_id="glm-5v-turbo + AI-written python (agentic sandbox)",
-                    prompt_version="sindhi_master_v4+agentic",
+                    prompt_version="sindhi_master_og+agentic",
                     thinking=self.thinking_level,
                     in_tokens=input_tokens,
                     out_tokens=output_tokens,
@@ -2140,7 +2140,7 @@ class GeminiDocumentProvider:
         return self._finalize(
             res.get("text") or "",
             model_id="glm-5v-turbo + AI-written python (agentic sandbox)",
-            prompt_version="sindhi_master_v4+agentic",
+            prompt_version="sindhi_master_og+agentic",
             thinking=self.thinking_level,
             in_tokens=input_tokens,
             out_tokens=output_tokens,

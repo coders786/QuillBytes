@@ -52,6 +52,7 @@ PROMPTS_CANDIDATES = [
     os.path.join(_BACKEND_ROOT, "prompts"),
 ]
 PROMPTS_DIR = next((p for p in PROMPTS_CANDIDATES if os.path.isdir(p)), PROMPTS_CANDIDATES[0])
+MASTER_OG_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_full.md")
 MASTER_V4_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v4.md")
 MASTER_V3_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_master_v3.md")
 ADDENDUM_PATH = os.path.join(PROMPTS_DIR, "runtime_addendum.md")
@@ -63,7 +64,7 @@ SITUATIONS_DIR = os.path.join(PROMPTS_DIR, "situations")
 ALLOWED_LANGUAGES = ("sindhi", "urdu", "english")
 ALLOWED_SUBJECTS = ("general", "mathematics")
 MASTER_BY_LANGUAGE = {
-    "sindhi": MASTER_V4_PATH,
+    "sindhi": MASTER_OG_PATH,
     "urdu": os.path.join(PROMPTS_DIR, "urdu_ocr_master_v1.md"),
     "english": os.path.join(PROMPTS_DIR, "english_ocr_master_v1.md"),
 }
@@ -117,18 +118,28 @@ def _compress_system_prompt(text: str) -> str:
 
 def load_system_instruction(language: str = "sindhi", subject: str = "general") -> str:
     """Per-language master prompt + runtime addendum + pre-written situation
-    articles. Language selects the master (sindhi v4 falls back to v3); the
-    language situation article and the subject situation article (e.g.
-    mathematics) are appended when applicable. Everything is compressed to a
-    decoration-free block (user directive)."""
+    articles. Language selects the master; sindhi runs the ORIGINAL full
+    deep-research master prompt (sindhi_ocr_master_full.md, byte-verbatim,
+    50,742 chars — user directive: its commanding achieved the highest
+    extraction success rate; the condensed v4/v3 rule-list versions made the
+    model guess by rules instead of reading with meaning, and the OG's stray
+    spaces/symbols are already fixed deterministically by the verbatim-text
+    sanitizer in code). Fallback chain: OG -> v4 -> v3 -> sindhi_ocr_system.
+    The OG master is embedded WITHOUT the decoration compression — its exact
+    wording and structure are the commanding that works. Non-sindhi masters
+    and situation articles stay compressed as before."""
     language = language if language in ALLOWED_LANGUAGES else "sindhi"
     subject = subject if subject in ALLOWED_SUBJECTS else "general"
     try:
-        master = _read_file(MASTER_BY_LANGUAGE.get(language, MASTER_V4_PATH))
-        if language == "sindhi" and not master:
-            master = _read_file(MASTER_V3_PATH)
+        master_path = MASTER_BY_LANGUAGE.get(language, MASTER_V4_PATH)
+        master = _read_file(master_path)
+        if language == "sindhi":
+            if not master:
+                master = _read_file(MASTER_V4_PATH)
+            if not master:
+                master = _read_file(MASTER_V3_PATH)
         if not master:
-            master = _read_file(MASTER_V4_PATH) or _read_file(SYSTEM_PROMPT_PATH)
+            master = _read_file(SYSTEM_PROMPT_PATH)
         if master:
             parts = [
                 "MASTER PROMPT (verbatim, highest priority — apply exactly as written):",
@@ -141,7 +152,10 @@ def load_system_instruction(language: str = "sindhi", subject: str = "general") 
             subj_article = SITUATION_BY_SUBJECT.get(subject)
             if subj_article:
                 parts.append(f"ACTIVE SITUATION ARTICLE — {subject.upper()} (follow it for every reading decision):\n{_read_file(os.path.join(SITUATIONS_DIR, subj_article))}")
-            return _compress_system_prompt("\n".join(parts))
+            assembled = "\n".join(parts)
+            if language == "sindhi" and master_path == MASTER_OG_PATH and master == _read_file(MASTER_OG_PATH):
+                return assembled  # OG commanding ships VERBATIM — never compressed
+            return _compress_system_prompt(assembled)
     except Exception:
         pass
     return "You are an expert handwritten exam-paper OCR system. Extract text faithfully."

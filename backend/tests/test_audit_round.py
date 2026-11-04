@@ -447,8 +447,23 @@ def test_runtime_addendum_is_json_first():
     assert "complete to the last item" in sys_prompt or "complete to the last item".lower() in sys_prompt
 
 
-def test_master_prompt_carries_reading_discipline_and_audit_expectation():
+def test_master_prompt_is_og_full_verbatim():
+    """User directive: the ORIGINAL deep-research master prompt achieved the
+    highest success rate — its commanding (52-letter ductus table, confusion
+    atlas, morpho-syntactic engine) is restored verbatim; the condensed
+    rule-list versions made the model guess by rules, not read with meaning."""
     sys_prompt = load_system_instruction("sindhi", "general")
-    assert "READING DISCIPLINE" in sys_prompt
-    assert "LINE INVENTORY" in sys_prompt
-    assert "Machine Audit Round" in sys_prompt
+    # OG deep-research structure is present and governing
+    assert "Verified 52-Letter Sindhi Alphabet Reference" in sys_prompt
+    assert "Visual Confusion Atlas" in sys_prompt
+    assert "Morpho-Syntactic Engine" in sys_prompt
+    assert "Practical Handwriting OCR Inspection Protocol" in sys_prompt
+    # VERBATIM — the decoration compressor must NOT touch the OG master
+    # (its exact wording and structure are the commanding that works)
+    assert "\n\n" in sys_prompt  # blank lines survive
+    assert "| \u0627 |" in sys_prompt or "الف (Alif)" in sys_prompt  # letter table rows intact
+    # v4-only artifacts are gone from the active path
+    assert "Situational Playbook" not in sys_prompt
+    assert "Stage H" not in sys_prompt
+    # audit expectation still ships via the runtime addendum
+    assert "SEPARATE machine audit round" in sys_prompt

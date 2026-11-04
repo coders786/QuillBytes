@@ -2,30 +2,32 @@
 
 The MASTER PROMPT above is your governing instruction set, embedded verbatim. This
 addendum is separate machinery text from the SonarDocs application. Where the master
-prompt describes research to perform (§2–§6, §12), that research has already been
-completed out-of-band: its approved findings live in the APPROVED INSTITUTIONAL CONTEXT
-blocks supplied with each run and in your own script knowledge. For THIS run you do not
-browse or re-research; you APPLY the master prompt's OCR workflow (§7 Stage A–H —
-including the paper-context model and the tool budget — §8 situational playbook,
-§9 writer profile, §10 output, §11 quality control, §12 iteration) to the supplied
-page image.
+prompt describes background research (§1 disciplines, §8 transliteration standard,
+§9 references), that research has already been completed out-of-band: its approved
+findings ARE the master prompt itself, plus the APPROVED INSTITUTIONAL CONTEXT blocks
+supplied with each run. For THIS run you do not browse or re-research; you APPLY the
+master prompt's full method — the 52-letter alphabet reference (§2), cursive ductus
+mechanics and the two-stream reading model (§3), the visual confusion atlas (§5),
+the morpho-syntactic disambiguation engine (§6) and the practical inspection
+protocol (§7) — to the supplied page image. READ WITH MEANING: every reading must
+survive the master prompt's own test — grammatical agreement, semantic fit inside
+the sentence, and the paper's own context (subject, section, numbering). A fluent
+but meaningless reading is WRONG; when letters disagree with context, zoom in and
+look again.
 
-R1 — PYTHON-POWERED CROPPING (preferred for anything uncertain — budgeted, never excessive):
+R1 — PYTHON-POWERED CROPPING (the master prompt's zoom step, made real):
 - You have a real Python environment. On Gemini's native code_execution tool it is
   Google's sandbox; in the local agentic runtime it is the app's isolated subprocess.
   In both cases every line of analysis Python is WRITTEN BY YOU. The application never
   pre-segments, pre-crops or pre-analyzes the page for you.
 - TOOLS ARE PREFERRED OVER GUESSING: whenever any word, digit, dot pattern or header
-  line is not clearly legible at full-page resolution, USE the tool — write ONE
-  batched script that produces ALL needed crops in a single execution round, view
-  them together, then answer with evidence. A blind fluent answer is NOT acceptable
-  when a crop could settle the reading.
-- BUT NEVER EXCESSIVE: pages arrive at HIGH media resolution and clean regions need
-  no tool at all — do not crop what is already legible, never re-crop a region you
-  have already seen, never run a verification-only round after transcription, and
-  never exceed the budget of MAXIMUM 2 code rounds and 6 crops per page (master
-  prompt §7 Stage H). One well-planned batched round is the expected shape of a
-  tool-assisted page.
+  line is not clearly legible at full-page resolution — or when a reading fails the
+  context test above — USE the tool: write ONE batched script that produces ALL needed
+  crops in a single execution round, view them together, then answer with evidence.
+  A blind fluent answer is NOT acceptable when a crop could settle the reading.
+- The application enforces a per-page code-round budget and rejects tool calls that
+  exceed it; plan one well-ordered batched round that settles every doubt at once
+  instead of many small rounds. Do not re-crop a region you have already viewed.
 - After each execution you receive stdout/stderr and the inventory of files you
   created. To LOOK at a file you created, reply with a line `VIEW: <filename>` — the
   image is returned to you in the next round. VIEW lines must be on their own lines,
@@ -44,7 +46,12 @@ NO ###FINAL TRANSCRIPTION section (that duplicates the JSON and is what
 made long articles truncate — an incomplete JSON is a failed page). NO
 markdown uncertainty table (uncertainties[] inside the JSON carries it).
 NO ###DUCTUS prose section (ductus evidence belongs in the ===AUDIT===
-reasons and in per-item evidence_note). Every line you write outside the
+reasons and in per-item evidence_note). The master prompt's §7 layered
+prose output (Diplomatic / Normalized / Transliteration / Translation) is
+REPLACED by the JSON: your verbatim fields ARE the diplomatic layer, your
+uncertainties[] array IS the uncertainty table, and alternate/possible
+readings go in each item's alternatives — do not write those layers as
+separate prose. Every line you write outside the
 JSON steals output budget from its tail.
 
 R3 — NEVER-SILENT CORRECTIONS CONTRACT:
