@@ -8,12 +8,18 @@ from __future__ import annotations
 
 try:  # pragma: no cover - exercised implicitly on import
     import cv2
-    import numpy as np
     CV_AVAILABLE = True
-except ImportError:  # pragma: no cover
+except Exception:  # pragma: no cover
     cv2 = None  # type: ignore[assignment]
-    np = None  # type: ignore[assignment]
     CV_AVAILABLE = False
+
+try:  # pragma: no cover - exercised implicitly on import
+    import numpy as np
+    _NUMPY_IMPORT_ERROR = ""
+except Exception as _e:  # pragma: no cover
+    np = None  # type: ignore[assignment]
+    _NUMPY_IMPORT_ERROR = f"{type(_e).__name__}: {_e}"
+    CV_AVAILABLE = False  # cv2 cannot run without numpy anyway
 
 # ON-DEVICE AI SUPER-RESOLUTION (user mandate: "use a small on device ai to
 # enhance the writing and clarity"). ncnn (+numpy) adds ~85MB to the
@@ -26,9 +32,11 @@ except ImportError:  # pragma: no cover
 try:  # pragma: no cover - exercised implicitly on import
     import ncnn as _ncnn  # type: ignore
     NCNN_AVAILABLE = True
-except ImportError:  # pragma: no cover
+    _NCNN_IMPORT_ERROR = ""
+except Exception as _e:  # pragma: no cover
     _ncnn = None  # type: ignore[assignment]
     NCNN_AVAILABLE = False
+    _NCNN_IMPORT_ERROR = f"{type(_e).__name__}: {_e}"
 
 from PIL import Image, ImageFilter, ImageOps
 import hashlib
@@ -204,9 +212,9 @@ def sr_unavailable_reason() -> Optional[str]:
     if os.environ.get("OCR_AI_SR_ENABLED", "1").strip().lower() in ("0", "false", "off", "no"):
         return "disabled by OCR_AI_SR_ENABLED"
     if not NCNN_AVAILABLE:
-        return "ncnn runtime not importable"
+        return f"ncnn runtime not importable ({_NCNN_IMPORT_ERROR[:160]})"
     if np is None:
-        return "numpy not importable"
+        return f"numpy not importable ({_NUMPY_IMPORT_ERROR[:160]})"
     return _sr_fail_reason or "model files missing"
 
 
