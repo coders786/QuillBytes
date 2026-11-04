@@ -1542,6 +1542,13 @@ class GeminiDocumentProvider:
             if cancel_check is not None and cancel_check():
                 raise BatchCancelled(f"user cancelled before {what}")
 
+        storm = {"seen": False}
+        """True once ANY upstream 503/429-capacity (or transport-storm) error
+        has been observed in THIS page run. Deadline signals raised afterwards
+        carry the 'model capacity storm' marker so the API layer and UI can
+        tell the user the honest cause — Google-side overload, not their
+        document and not a hang."""
+
         def _sleep_cancellable(total_s: float) -> None:
             """Backoff sleep that reacts to a user cancel within ~1s instead
             of making the user wait out the whole 503-backoff window."""
@@ -1561,9 +1568,14 @@ class GeminiDocumentProvider:
             _cancel_guard(what)
             r = _remaining()
             if r is not None and r < min_s:
+                stamp = (
+                    " (model capacity storm observed this run — 503/429 from upstream)"
+                    if storm["seen"]
+                    else ""
+                )
                 raise EngineDeadlineExceeded(
                     f"Engine job deadline reached ({int(max(0, r))}s left) before {what} — "
-                    "run ended honestly so the batch can be retried from its saved progress"
+                    f"run ended honestly so the batch can be retried from its saved progress{stamp}"
                 )
             return r
         # SDK import + Client construction + image encoding are all paid at
@@ -1831,6 +1843,7 @@ class GeminiDocumentProvider:
                     win_client = attempt_client
                     win_config = config
                     return self._finalize(salvaged, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
+                storm["seen"] = True  # upstream refused the stream — capacity/transport storm
                 self._emit(job_id, "status", stage="engine", message=f"Streaming unavailable, retrying non-streaming ({msg[:120]})")
                 try:
                     # Heavy runs (code-execution rounds + tens of thousands of
@@ -1912,6 +1925,8 @@ class GeminiDocumentProvider:
                         or "connection reset" in low2
                         or "internal server error" in low2
                     )
+                    if transient:
+                        storm["seen"] = True  # any capacity/transport failure stamps the run
                     if transient and attempt < 4:
                         wait_s = 12 * (attempt + 1) + random.uniform(0.5, 2.0)
                         r_b = _remaining()

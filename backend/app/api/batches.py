@@ -611,7 +611,7 @@ def execute_batch_extraction(
             batch.error_message = f"Engine deadline: {raw}"
             db.commit()
         if job_id:
-            if "capacity backoff" in raw:
+            if "capacity" in raw:
                 friendly = (
                     "Google's AI service is overloaded right now (503/429) — the engine kept "
                     "retrying until this run's time budget (~255s) ran out. Nothing is wrong "

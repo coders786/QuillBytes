@@ -218,7 +218,7 @@ export default function BatchReviewPage() {
           setNotice(
             `${b.error_message} Pick a different model above if needed — already-extracted pages are skipped on the next run.`
           );
-        } else if (b.error_message.includes("capacity backoff")) {
+        } else if (b.error_message.includes("capacity")) {
           // Deadline burned out inside the 503/429 retry loop = Google-side
           // overload, not the user's document. Say so in plain words.
           setExtractError(
@@ -270,7 +270,7 @@ export default function BatchReviewPage() {
     }
   }
 
-  async function handleStartExtraction(fresh = false) {
+  async function handleStartExtraction(fresh = false, overrides?: { model?: string }) {
     setExtracting(true);
     setExtractError(null);
     setNotice(null);
@@ -287,7 +287,7 @@ export default function BatchReviewPage() {
       // completed batch) is the ONLY path that re-extracts and replaces.
       const forceRetry = !fresh && !!extractError;
       const started = await startExtractStream(batchId, {
-        model: selectedModel || undefined,
+        model: overrides?.model ?? selectedModel || undefined,
         thinkingLevel: selectedThinking || undefined,
         mode: hyperMode ? "hyper" : undefined,
         retry: forceRetry,
@@ -774,6 +774,29 @@ export default function BatchReviewPage() {
           <div className="min-w-0">
             <span className="font-bold">Extraction error: </span>
             <span className="break-words">{extractError}</span>
+            {/* CAPACITY-STORM SHORTCUT: when the run died to Google-side
+                503/429 overload, the fastest honest fix is a different
+                capacity pool — offer the model switch as ONE click instead
+                of making the user find the selector and re-run by hand. */}
+            {extractError.includes("capacity") &&
+              !extracting &&
+              (() => {
+                const effective = selectedModel || health?.gemini_model || "";
+                const alt = (health?.available_models ?? FALLBACK_MODELS).find(
+                  (m) => m.id && m.id !== effective
+                );
+                return alt ? (
+                  <button
+                    onClick={() => {
+                      setSelectedModel(alt.id);
+                      handleStartExtraction(false, { model: alt.id });
+                    }}
+                    className="ml-2 underline font-semibold hover:text-red-950"
+                  >
+                    Retry on {modelLabel(alt)} →
+                  </button>
+                ) : null;
+              })()}
           </div>
           <button
             onClick={() => setExtractError(null)}
