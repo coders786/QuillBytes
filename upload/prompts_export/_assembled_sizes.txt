@@ -1,0 +1,6 @@
+| sindhi | general | 56,384 |
+| sindhi | mathematics | 58,728 |
+| urdu | general | 14,749 |
+| urdu | mathematics | 17,093 |
+| english | general | 14,548 |
+| english | mathematics | 16,892 |
