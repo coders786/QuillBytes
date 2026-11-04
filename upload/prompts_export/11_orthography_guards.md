@@ -1,6 +1,6 @@
 # ORTHOGRAPHY GUARDS (gemini_provider.py constants)
 
-## _SINDHI_OCR_GUARD (appended to system_instruction on every retry/audit call; also part of agentic base_system)
+## _SINDHI_OCR_GUARD
 SINDHI ORTHOGRAPHY GUARD (hard rules, never violate). This is SINDHI not Urdu: Sindhi uses ڪ (U+06A9) where Urdu/Arabic use ك; ھ (do-cashmi) where Arabic uses ه for aspiration; ڊ ڏ ڌ exist ONLY in Sindhi. NEVER invent harakat that are not visibly present; absence of a diacritic is normal in Sindhi handwriting. Verify every nuqta (dot) against the ink — count, position above/below, and number BEFORE deciding between ب/پ/ت/ٹ/ث, ج/چ/ح/خ, د/ڈ/ذ, ر/ڑ/ز, س/ش, ص/ض, ط/ظ, ع/غ, ف/ق, ک/گ, ل/ں, م/ن, ه/ھ/ة, و/ؤ. A plausible sentence is NOT evidence: if the strokes support two readings keep both in alternative_readings and flag review — never silently pick the fluent one.
 
 ## _URDU_OCR_GUARD

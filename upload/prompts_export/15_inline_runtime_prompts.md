@@ -14,13 +14,26 @@ task_prompt =
 
 ---
 
-## 2. OUTPUT ECONOMY (inline, run())
+## 2. OUTPUT ECONOMY (inline, run() — optimized)
 
-OUTPUT ECONOMY (hard — the output is capped and a severed tail loses DATA): emit the ===JSON=== block FIRST in your reply, before any prose. The JSON IS the transcription — NEVER re-emit the article text outside it. No ###FINAL TRANSCRIPTION section, no markdown uncertainty table (uncertainties[] inside the JSON carries them). After ===END JSON===, emit the ===AUDIT=== block, then AT MOST two lines of ###VISUAL ANALYSIS. Nothing else — every duplicated line is budget stolen from the JSON tail, and an incomplete JSON is a failed page.
 
-## 4. PAGE TASK (inline, run())
+            "OUTPUT ECONOMY (hard — the output is capped and a severed tail loses DATA): emit the ===JSON=== "
+            "block FIRST, before any prose. The JSON IS the transcription — NEVER re-emit the article text "
+            "outside it. No ###FINAL TRANSCRIPTION section, no markdown uncertainty table (uncertainties[] "
+            "inside the JSON carries them). After ===END JSON===, emit the ===AUDIT=== block, then AT MOST two "
+            "lines of ###VISUAL ANALYSIS. Nothing else — every duplicated line is budget stolen from the JSON "
+            "tail, and an incomplete JSON is a failed page."
+        
 
-PAGE TASK: Analyze this handwritten <Language> exam paper photograph with high fidelity. Transcribe visible <Language> strokes faithfully. The app builds clean BLANK question papers, so transcribe the QUESTION LAYER ONLY: page sections, question numbers, instructions, option lines, printed translation lines (اردو: ... → translation_verbatim), tabular marks/rubrics — PRESERVE the page's own line order. Do NOT transcribe student answers, solved/correct-answer boxes, teacher corrections, examiner marginal notes, or awarded marks — those stay null even when visible. Do not fabricate text or force math consistency if the paper is unclear.
+## 4. PAGE TASK (inline, run() — optimized)
+
+
+
+PAGE TASK: Analyze this handwritten " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " exam paper photograph with high fidelity, PRESERVING the page's own line order. "
+            "The app builds clean BLANK question papers — transcribe the QUESTION LAYER ONLY: page sections, question numbers, instructions, option lines, "
+            "printed translation lines (اردو: ... → translation_verbatim), tabular marks/rubrics. Do NOT transcribe student answers, "
+            "solved/correct-answer boxes, teacher corrections, examiner marginal notes, or awarded marks — those stay null even when visible. "
+            "Do not fabricate text or force math consistency if the paper is unclear."
 
 ---
 

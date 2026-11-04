@@ -28,16 +28,16 @@ not by editing the prompt).
 | urdu   | `06_urdu_ocr_master_v1.md` | → 05 |
 | english| `07_english_ocr_master_v1.md` | → 05 |
 
-## ASSEMBLED SYSTEM-PROMPT SIZES (measured live from the loader)
+## ASSEMBLED SYSTEM-PROMPT SIZES (measured after R7 few-shots + constant optimization, commit 0cba1d1)
 
 | language | subject | chars |
 |---|---|---|
-| sindhi | general | 56,384 |
-| sindhi | mathematics | 58,728 |
-| urdu | general | 14,749 |
-| urdu | mathematics | 17,093 |
-| english | general | 14,548 |
-| english | mathematics | 16,892 |
+| sindhi | general | 58,088 |
+| sindhi | mathematics | 60,432 |
+| urdu | general | 16,414 |
+| urdu | mathematics | 18,758 |
+| english | general | 16,213 |
+| english | mathematics | 18,557 |
 
 (sindhi+maths is the biggest prompt — sindhi OG + addendum + maths article, all verbatim)
 
@@ -87,7 +87,7 @@ not by editing the prompt).
 | file | what | size |
 |---|---|---|
 | 01_sindhi_ocr_master_full__OG_LIVE.md | OG deep-research master (LIVE, verbatim, never compressed) | 50,117 B |
-| 02_runtime_addendum__R1-R6.md | R1 tools / R2 output shape / R3 audit / R4 JSON / R5 questions-only / R6 think-predict | 8,364 B |
+| 02_runtime_addendum__R1-R6.md | R1 tools / R2 output shape / R3 audit / R4 JSON / R5 questions-only / R6 think-predict / R7 few-shot thinking examples (worked traces) | 8,364 B |
 | 03_sindhi_ocr_master_v4__fallback.md | v4 condensed (Situational Playbook) — FALLBACK only | 18,807 B |
 | 04_sindhi_ocr_master_v3__fallback.md | v3 deep-research condensed — FALLBACK only | 17,504 B |
 | 05_sindhi_ocr_system__last_resort.md | original short system prompt — LAST RESORT | 4,804 B |
