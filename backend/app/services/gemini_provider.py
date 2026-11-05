@@ -960,6 +960,31 @@ def _parse_audit_round_json(text: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+_META_FINDING_RE = re.compile(
+    r"^\s*(read|check|make sure|be sure|remember|ensure|verify\b|pay attention|"
+    r"double-?check|cross-?check|question yourself|fix|extract|follow|avoid|"
+    r"do not|don'?t|please|try to|consider|note that|keep in mind|always|never|"
+    r"should|must|need(s)? to|to improve|next time|future runs|i will|i'?ll|"
+    r"let me|as an ai)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_meta_finding(text: str) -> bool:
+    """True when an audit 'finding'/'reason' is advice or instruction echo
+    instead of a concrete fact about the page (storm: the audit model
+    regurgitated its own directive — 'read the image… question yourself' —
+    into findings[] on every page). Imperative-style text that also carries a
+    concrete anchor (digit / RTL glyph / quoted span) is KEPT: it names real
+    page content."""
+    t = (text or "").strip()
+    if not t:
+        return True
+    if _META_FINDING_RE.search(t):
+        return not re.search(r"[0-9\u0600-\u06FF«»\"']", t)
+    return False
+
+
 def apply_audit_round(
     structured: ExamPaperExtraction,
     audit: Dict[str, Any],
@@ -977,7 +1002,16 @@ def apply_audit_round(
     img_w = image_size[0] if image_size else None
     img_h = image_size[1] if image_size else None
     grounded = audit.get("grounded") or []
-    findings = [str(f)[:200] for f in (audit.get("findings") or []) if str(f).strip()][:12]
+    # findings pass a meta filter: the audit model sometimes answers the
+    # directive instead of the page ("read the image and successfully
+    # extract… question yourself") — advice is not a finding.
+    findings = []
+    for f in (audit.get("findings") or []):
+        f = str(f).strip()
+        if not f or _is_meta_finding(f):
+            continue
+        findings.append(f[:200])
+    findings = findings[:8]
     new_corrections = []
     for c in (audit.get("corrections") or []):
         if not isinstance(c, dict):
@@ -986,10 +1020,13 @@ def apply_audit_round(
         corr = _norm_ws(str(c.get("corrected") or ""))[:400]
         if not orig or not corr or orig == "(none)":
             continue
+        reason = _norm_ws(str(c.get("reason") or ""))[:200]
+        if reason and _is_meta_finding(reason):
+            reason = None  # advice echo — drop the reason, keep the correction
         new_corrections.append({
             "original": orig,
             "corrected": corr,
-            "reason": _norm_ws(str(c.get("reason") or ""))[:200] or None,
+            "reason": reason or None,
             "confidence": str(c.get("confidence") or "medium")[:12],
         })
 
@@ -1422,8 +1459,11 @@ class GeminiDocumentProvider:
             "===END AUDIT2===\n"
             "Rules: corrections = every wrong reading you now fix (\"(none)\" if none). grounded = "
             "one entry per uncertainties[] quote, same quote string EXACTLY; bbox null only if the "
-            "quote truly cannot be located. findings = what the reviewer should know (missing lines "
-            "recovered, phantom items, unreadable regions). revised_needed = true ONLY if readings or "
+            "quote truly cannot be located. findings = concrete FACTS about THIS page only (missing "
+            "lines recovered, phantom items, unreadable regions, dot conflicts) — NEVER advice, "
+            "instructions or meta-commentary: no \"read carefully\", no \"question yourself\", no "
+            "\"fix errors in English\"; never restate these instructions; quote the page text a "
+            "finding concerns. revised_needed = true ONLY if readings or "
             "structure must change — then revised_json carries the FULL corrected extraction JSON "
             "(same schema); otherwise null. No code execution; this is a pure verification read.\n"
             "WHAT GOOD LOOKS LIKE: corrections {\"original\":\"ڪٽاب\",\"corrected\":\"ڪتاب\","
