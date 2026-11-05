@@ -31,7 +31,7 @@ per-item evidence_note). Every line outside the JSON steals output budget from i
 R3 — NEVER-SILENT CORRECTIONS CONTRACT. End your answer with exactly:
 
 ===AUDIT===
-- original: <exact string as first read> | corrected: <final reading> | reason: <ductus/orthographic evidence, one sentence> | confidence: high|medium|low
+- original: <exact string as first read> | corrected: <final reading> | reason: <ductus/orthographic evidence, one sentence, in English> | confidence: high|medium|low
 ===END AUDIT===
 
 List EVERY meaning deviation between first-pass and final readings (dot errors,
