@@ -22,6 +22,9 @@ export interface ExamItem {
   alternative_readings?: AlternativeReading[];
   review_flag: boolean;
   flag_reason?: string;
+  /** Per-word surity meter: one float 0-1 per word of question_text_verbatim,
+   *  whitespace order. null/absent when there is no text or an older run. */
+  word_confidence?: number[] | null;
 }
 
 export interface ExamSection {

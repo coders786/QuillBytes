@@ -78,6 +78,32 @@ function modelLabel(m: ModelOption): string {
  *  0-100 score with its evidence factor breakdown. This is the app's OWN
  *  measurement (backend Python tooling), deliberately separate from the
  *  model's self-assessed confidence chips. */
+/** WORD SURITY METER — one segment per word of the question text, colored by
+ *  the model's per-word confidence (word_confidence[]). Emerald = certain ink
+ *  (≥0.95), amber = judgment call (0.75-0.95), red = doubtful (<0.75, the word
+ *  also appears in uncertainties[]). Hover a segment for the word + score. */
+function WordSurityMeter({ text, conf }: { text: string; conf?: number[] | null }) {
+  const words = (text || "").split(/\s+/).filter(Boolean);
+  if (!words.length || !conf || conf.length === 0) return null;
+  const color = (c: number) => (c >= 0.95 ? "bg-emerald-500" : c >= 0.75 ? "bg-amber-400" : "bg-red-500");
+  return (
+    <div className="flex flex-wrap items-center gap-1" dir="auto">
+      <span className="text-[9px] font-bold uppercase tracking-wider text-slate-400">surity</span>
+      {words.map((w, i) => {
+        const c = typeof conf[i] === "number" ? conf[i] : null;
+        return (
+          <span
+            key={i}
+            title={`${w} — ${c != null ? `${Math.round(c * 100)}% sure` : "unscored"}`}
+            className={`inline-block h-1.5 rounded-full ${c != null ? color(c) : "bg-slate-300"}`}
+            style={{ width: `${Math.max(6, Math.min(28, 6 + w.length * 2))}px` }}
+          />
+        );
+      })}
+    </div>
+  );
+}
+
 function CertaintyPanel({ score, report }: { score: number; report?: CertaintyReport | null }) {
   const band = report?.band ?? (score >= 85 ? "high" : score >= 65 ? "medium" : "low");
   const bandCls =
@@ -1306,6 +1332,12 @@ export default function BatchReviewPage() {
                                 {item.assigned_marks ?? "—"} Marks
                               </span>
                             </div>
+
+                            {/* Per-word surity meter (word_confidence[]) */}
+                            <WordSurityMeter
+                              text={item.question_text_verbatim || ""}
+                              conf={item.word_confidence}
+                            />
 
                             {/* Printed option lines (question layer — exported to the paper) */}
                             {item.options && item.options.length > 0 && (

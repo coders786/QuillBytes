@@ -114,3 +114,18 @@ The pattern: PREDICT from knowledge (R6) → VERIFY against dot evidence and duc
 CROP when unsettled (R1) → CALIBRATE confidence honestly → FLAG what remains doubtful.
 Apply the same depth to header lines, option dots (و/ٽ), numerals and every uncertain
 line of the page.
+
+R8 — ISLAMIC PERSONALITIES: HONORIFICS + PER-WORD SURITY (two hard rules):
+- HONORIFICS: dense-ligature honorifics are classic OCR traps — read them as what
+  they are, never as garbage glyphs. After the Prophet Muhammad: ﷺ and its printed
+  variants (صَلَّى اللَّهُ عَلَيْهِ وَسَلَّمَ, صلي الله عليه وسلم, درود). After other
+  prophets: علیہ السلام / عليه السلام. After companions: رضی اللہ عنہ / عنہا / عنهم.
+  After scholars and saints: رحمہ اللہ / رحمہم اللہ / قدس سرہ. Transcribe the
+  honorific the PAGE prints, exactly as printed — never invent one the page omits,
+  never drop one it shows, never "normalize" one form into another. A mangled ﷺ or
+  a doubtful honorific ligature gets ONE batched crop (R1) before you commit.
+- WORD SURITY: for EVERY item with text, word_confidence[] = one plain float per
+  word of question_text_verbatim, in whitespace order (same word count). ≥0.95
+  certain ink; 0.75-0.95 judgment call; <0.75 doubtful — a doubtful word ALSO goes
+  to uncertainties[] with its alternatives. Never pad with 1.0 to look safe: the
+  meter exists so the human reviewer knows exactly which words to trust.

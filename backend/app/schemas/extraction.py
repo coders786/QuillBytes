@@ -79,6 +79,25 @@ class ExamItem(BaseModel):
     alternative_readings: List[AlternativeReading] = Field(default_factory=list, description="Alternative readings if ambiguous — each an OBJECT {\"reading\": string, \"reason\": string}, never a plain string")
     review_flag: bool = Field(default=False, description="Flagged if marks or text require human confirmation")
     flag_reason: Optional[str] = Field(default=None, description="Explanation for the review flag")
+    word_confidence: Optional[List[float]] = Field(default=None, description="Per-word surity meter: one float 0.0-1.0 per word of question_text_verbatim, aligned in whitespace order; null when there is no text")
+
+    @field_validator("word_confidence", mode="before")
+    @classmethod
+    def _coerce_word_confidence(cls, v: Any) -> Optional[List[float]]:
+        """Coerce the per-word surity meter: tolerate ints/strings, clamp to
+        0-1, drop non-numeric entries — a bad meter must never fail a page."""
+        if not isinstance(v, list):
+            return None
+        out: List[float] = []
+        for x in v:
+            try:
+                f = float(x)
+            except (TypeError, ValueError):
+                continue
+            if f != f:  # NaN
+                continue
+            out.append(round(min(1.0, max(0.0, f)), 2))
+        return out or None
 
     @field_validator("alternative_readings", mode="before")
     @classmethod
