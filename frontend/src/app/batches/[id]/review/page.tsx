@@ -46,7 +46,7 @@ import {
 import { BackendImage } from "@/components/BackendImage";
 import type { BackendHealth, ModelOption } from "@/lib/api";
 import LiveOcrConsole from "@/components/LiveOcrConsole";
-import { UncertainText, ImageUncertaintyOverlay, UncertaintyPanel } from "@/components/UncertaintyLayer";
+import { UncertainText, UncertaintyPanel } from "@/components/UncertaintyLayer";
 import GoogleDocsPanel from "@/components/GoogleDocsPanel";
 import PaperPreview from "@/components/PaperPreview";
 import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIssue, CertaintyReport } from "@/lib/types";
@@ -955,12 +955,14 @@ export default function BatchReviewPage() {
                   alt="Document Scan"
                   className="max-w-full rounded shadow-md object-contain transition-transform duration-150"
                 />
-                {/* AI uncertainty boxes — Gemini 0-1000 bbox convention, scales with zoom */}
-                <ImageUncertaintyOverlay
+                {/* PAPER HIGHLIGHTING DISABLED (user directive): the uncertainty-box
+                    overlay over the scan is off — the model no longer emits bboxes
+                    and the uncertainty list below carries the review signal. */}
+                {/* <ImageUncertaintyOverlay
                   uncertainties={uncertainties}
                   activeId={activeUid}
                   onSelect={(u) => handleSelectUncertainty(u, "image")}
-                />
+                /> */}
               </div>
             ) : (
               <div className="text-slate-400 text-xs">No image loaded</div>

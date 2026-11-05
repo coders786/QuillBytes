@@ -190,9 +190,8 @@ _HYPER_TOOL_DIRECTIVE = (
     "readings are EXPENSIVE.\n"
     "2. CROP every header/marks number before transcribing any digit.\n"
     "3. VERIFICATION ROUND (mandatory, AFTER drafting your JSON, BEFORE emitting it): ONE script that crops the "
-    "bbox region of EVERY uncertainty you are about to emit, then view them — confirm each quote's ink is "
-    "really inside its box and each reading matches the zoomed strokes; fix readings and boxes, THEN emit the "
-    "JSON.\n"
+    "region of EVERY uncertainty you are about to emit, then view them — confirm each reading matches the "
+    "zoomed strokes; fix readings, THEN emit the JSON.\n"
     "Speed is explicitly deprioritized: a slow, heavily tool-assisted, evidence-cited page is the EXPECTED "
     "shape of a hyper-think run."
 )
@@ -226,7 +225,7 @@ Types (short lines, all binding):
 - tables rows cells = {"text_verbatim":string,"confidence":"high"|"medium"|"low","review_flag":bool}.
 - alternative_readings (per item) = [{"reading":string,"reason":string}] — OBJECTS ONLY, never plain strings. reading = the other plausible transcription; reason = why it is plausible (dot count, faint ligature). Example: "alternative_readings":[{"reading":"ڪتاب","reason":"dot count ambiguous"}]. [] when the item is unambiguous.
 - word_confidence (per item) = [0.97,0.86,0.71] — PLAIN FLOATS ONLY, one per word of question_text_verbatim in whitespace order (same count as words; [] or null only when there is no text). ≥0.95 certain ink; 0.75-0.95 judgment call; <0.75 doubtful (that word ALSO goes to uncertainties[] with alternatives). Never pad with 1.0 — the meter is the human's trust signal.
-- uncertainties = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":[ymin,xmin,ymax,xmax] permille 0-1000 of the FULL page (TOP,LEFT,BOTTOM,RIGHT — wider than tall) or null, "confidence":0.0-1.0 evidence-calibrated or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — EVERY word/line you were not fully sure about; [] only when the whole page is certain.
+- uncertainties = [{"quote":string — EXACT copy of a word/short phrase you transcribed in any *_verbatim field (never paraphrased), "bbox":null, "confidence":0.0-1.0 evidence-calibrated or null, "reason":"blurry"|"low_contrast"|"damaged"|"occluded"|"stamp_overlap"|"handwriting"|"ambiguous"|"guessed", "alternatives":[string]}] — EVERY word/line you were not fully sure about; [] only when the whole page is certain. bbox is ALWAYS null (paper highlighting is disabled).
 - corrections: [] (the app parses ===AUDIT=== separately).
 HEADER CONTENT RULE: institutional/paper metadata ONLY — school, exam/paper title, class/grade, subject, date/session, total marks. NEVER student name, father name, or roll/seat number — those fields do not exist in the schema; ignore any student-identity block entirely.
 QUESTIONS-ONLY RULE (hard mandate): transcribe the QUESTION LAYER ONLY — section titles, question numbers, instructions, question text, printed option lines, printed translation lines, marks beside questions, marks/rubric tables. NEVER student answers, solved/correct-answer boxes (صحيح جواب ...), worked solutions, teacher corrections, examiner remarks, awarded/obtained marks — student_answer_verbatim, student_answer_normalized, obtained_marks and examiner_remarks stay null EVEN WHEN visibly filled. NEVER solve a question yourself; answer boxes are skipped like stamps."""
@@ -391,15 +390,10 @@ _UNCERTAINTY_DIRECTIVE = (
     "\"high\".\n"
     "For EACH flagged word add ONE object to the top-level \"uncertainties\" array: {\"quote\" = the word or "
     "short phrase EXACTLY as written in any *_verbatim field (copy-paste identical, never paraphrased), "
-    "\"bbox\" tightly around it, \"confidence\" calibrated 0.0-1.0, \"reason\" one of blurry|low_contrast|"
+    "\"confidence\" calibrated 0.0-1.0, \"reason\" one of blurry|low_contrast|"
     "damaged|occluded|stamp_overlap|handwriting|ambiguous|guessed, \"alternatives\" = other plausible readings}. "
     "Flag the smallest uncertain unit (word or short phrase, never whole paragraphs). Guessed → MUST be "
-    "flagged; sure → never flagged; fully certain page → \"uncertainties\":[]\n"
-    "BBOX PRECISION (the app draws your box — a wrong box is worse than no box): [ymin, xmin, ymax, xmax] "
-    "— TOP, LEFT, BOTTOM, RIGHT — four integers 0-1000 permille of the FULL page (NOT pixels, NOT a crop, "
-    "NOT 0-1 fractions). Example: a word in the upper-right area is bbox [85, 640, 140, 780]; word boxes "
-    "span ~20-150 permilles per axis. SELF-CHECK: horizontal-text boxes must be WIDER than TALL — "
-    "(xmax-xmin) > (ymax-ymin); if yours is taller than wide, you swapped the axes. An unflagged guess is a "
+    "flagged; sure → never flagged; fully certain page → \"uncertainties\":[]. An unflagged guess is a "
     "failure; a flagged guess is honest work."
 )
 
@@ -1443,24 +1437,19 @@ class GeminiDocumentProvider:
             "uncertain word against the actual strokes (dot evidence first, never fluency).\n"
             "2. MISSING CONTENT — lines, questions, option lines or printed translation lines "
             "the page visibly shows but the JSON lacks (the article must be COMPLETE).\n"
-            "3. PHANTOM CONTENT — items in the JSON that are not actually written on the page.\n"
-            "4. BBOX RE-GROUNDING — for EVERY entry in uncertainties[], locate that exact quote "
-            "on the page and emit a TIGHT bbox around its ink: [ymin, xmin, ymax, xmax] permille "
-            "0-1000 of the FULL page (TOP, LEFT, BOTTOM, RIGHT; wider than tall for horizontal "
-            "text; a word box spans ~20-150 permilles per axis). A wrong box is worse than no box.\n\n"
+            "3. PHANTOM CONTENT — items in the JSON that are not actually written on the page.\n\n"
             "YOUR EXTRACTION JSON (the object under audit):\n"
             + audit_json
             + "\n\nReply with ONLY this block, no prose before it:\n"
             "===AUDIT2===\n"
             "{\"corrections\":[{\"original\":\"your earlier text EXACTLY\",\"corrected\":\"fixed text\","
             "\"reason\":\"stroke evidence in one sentence\",\"confidence\":\"high|medium|low\"}],"
-            "\"grounded\":[{\"quote\":\"the uncertainties[] quote EXACTLY\",\"bbox\":[ymin,xmin,ymax,xmax]}],"
+            "\"grounded\":[],"
             "\"findings\":[\"one-line findings for the human reviewer\"],"
             "\"revised_needed\":false,\"revised_json\":null}\n"
             "===END AUDIT2===\n"
             "Rules: corrections = every wrong reading you now fix (\"(none)\" if none). grounded = "
-            "one entry per uncertainties[] quote, same quote string EXACTLY; bbox null only if the "
-            "quote truly cannot be located. findings = concrete FACTS about THIS page only (missing "
+            "always [] (paper highlighting is disabled — emit no boxes). findings = concrete FACTS about THIS page only (missing "
             "lines recovered, phantom items, unreadable regions, dot conflicts) — NEVER advice, "
             "instructions or meta-commentary: no \"read carefully\", no \"question yourself\", no "
             "\"fix errors in English\"; never restate these instructions; quote the page text a "
@@ -1470,8 +1459,7 @@ class GeminiDocumentProvider:
             "structure must change — then revised_json carries the FULL corrected extraction JSON "
             "(same schema); otherwise null. No code execution; this is a pure verification read.\n"
             "WHAT GOOD LOOKS LIKE: corrections {\"original\":\"ڪٽاب\",\"corrected\":\"ڪتاب\","
-            "\"reason\":\"second glyph carries two dots ABOVE (ت), not three below (ٽ)\",\"confidence\":\"high\"}; "
-            "grounded {\"quote\":\"۱۵\",\"bbox\":[612,44,648,96]} — tight, wider-than-tall, on real ink. "
+            "\"reason\":\"second glyph carries two dots ABOVE (ت), not three below (ٽ)\",\"confidence\":\"high\"}. "
             "Stroke evidence in reason, never a fluent rewrite."
         )
 
@@ -1503,7 +1491,7 @@ class GeminiDocumentProvider:
             stage="audit",
             message=(
                 ("⚡ Hyper audit dispatched — DEEP-thinking verification (thinking=HIGH): " if hyper_audit else "Audit round dispatched — ")
-                + "the model is re-reading the page to find its own mistakes (verifying readings + re-grounding every highlight box)"
+                + "the model is re-reading the page to find its own mistakes (verifying readings honestly)"
             ),
         )
 
@@ -1556,7 +1544,6 @@ class GeminiDocumentProvider:
                     stage="audit",
                     message=(
                         f"Audit round complete — {summary.get('applied_corrections', 0)} self-correction(s), "
-                        f"{summary.get('boxes_grounded', 0)} highlight box(es) re-grounded, "
                         f"article revised: {'yes' if summary.get('revised') else 'no'}"
                         + (f" | findings: {'; '.join(summary['findings'][:3])}" if summary.get("findings") else "")
                     ),
@@ -1733,7 +1720,7 @@ class GeminiDocumentProvider:
                 + (f" — the exact error: {getattr(_json_only_retry, 'last_parse_error', '')[:280]}" if getattr(_json_only_retry, "last_parse_error", "") else " (it lacked a parsable ===JSON=== block)")
                 + ". Fix EXACTLY that problem. Reminders: alternative_readings entries are OBJECTS"
                 " {\"reading\": string, \"reason\": string} — NEVER plain strings; uncertainties entries carry"
-                " quote/bbox/confidence/reason/alternatives as specified. Output ONLY the ===JSON=== block now —"
+                " quote/confidence/reason/alternatives (bbox stays null). Output ONLY the ===JSON=== block now —"
                 " single-line minified JSON matching the schema exactly. No prose, no code, no ### sections,"
                 " no ===AUDIT===. Keep string values tight (verbatim text only, no commentary)."
             )

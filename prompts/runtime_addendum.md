@@ -100,8 +100,8 @@ Example B — doubtful numeral (crop-settled):
   do not assume. Unsettled at full resolution → exactly the R1 case: ONE batched crop of
   the marks margins — the faint glyph has no closed loop → ink scatter, not ۰. Reading ۱۵
   at confidence 0.71 (judgment-call band), honest flag out: uncertainties[] entry
-  {"quote":"۱۵","bbox":[612,44,648,96],"confidence":0.71,"reason":"handwriting",
-  "alternatives":["۱۵۰"]} — bbox wider than tall, permille of the full page. A
+  {"quote":"۱۵","confidence":0.71,"reason":"handwriting",
+  "alternatives":["۱۵۰"]}. A
   confident-but-unflagged ۱۵ would be a silent lie; the flag IS the work.
 
 Example C — the ANTI-PATTERN (forbidden): fluent strokes while the sentence asserts
