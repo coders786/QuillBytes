@@ -59,6 +59,16 @@ ADDENDUM_PATH = os.path.join(PROMPTS_DIR, "runtime_addendum.md")
 SYSTEM_PROMPT_PATH = os.path.join(PROMPTS_DIR, "sindhi_ocr_system.md")
 SITUATIONS_DIR = os.path.join(PROMPTS_DIR, "situations")
 
+# Honest 404 story: storage is per-instance (SQLite under /tmp), so a server
+# restart or a Vercel redeploy rotates instances and earlier batches vanish.
+# The old bare "Batch not found" read like a bug — this explains the actual
+# mechanics and the way out.
+BATCH_GONE_DETAIL = (
+    "Batch not found on this server instance — a restart or redeploy rotates "
+    "isolated per-instance storage, so batches created before it are gone. "
+    "Re-create the batch from the Batches page."
+)
+
 # Paper language support: each language has its own master prompt; situation
 # articles (pre-written OCR situation handling) inject by language and subject.
 ALLOWED_LANGUAGES = ("sindhi", "urdu", "english")
@@ -286,7 +296,7 @@ def get_batch(
 ):
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
     return batch
 
 @router.post("/{batch_id}/reorder", response_model=BatchResponse)
@@ -299,7 +309,7 @@ def confirm_or_update_page_order(
     """Allows user to manually reorder pages before extraction."""
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
 
     page_dict = {p.id: p for p in batch.pages}
     for item in req.pages:
@@ -665,7 +675,7 @@ def trigger_batch_extraction(
     """Triggers background Gemini extraction (legacy, no stream)."""
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
     mode_norm = _validate_mode_or_400(mode)
 
     batch.status = "extracting"
@@ -732,7 +742,7 @@ def trigger_batch_extraction_stream(
 
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
     if batch.status == "extracting":
         updated = batch.updated_at
         if updated and updated.tzinfo is None:
@@ -934,7 +944,7 @@ def approve_batch(
     """Approves batch after human review."""
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
 
     batch.status = "approved"
     db.commit()
@@ -950,7 +960,7 @@ def generate_batch_pdf(
     """Compiles the verified multi-page Sindhi PDF in confirmed page sequence."""
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
 
     pages = sorted(batch.pages, key=lambda x: x.sequence_order)
     extractions = []
@@ -999,7 +1009,7 @@ def download_batch_json(
 ):
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
 
     pages = sorted(batch.pages, key=lambda x: x.sequence_order)
     export_data = {
@@ -1029,7 +1039,7 @@ def download_batch_csv(
 ):
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
 
     pages = sorted(batch.pages, key=lambda x: x.sequence_order)
     output = io.StringIO()
@@ -1079,7 +1089,7 @@ def list_batch_extractions(
     """
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
 
     pages = sorted(batch.pages, key=lambda x: x.sequence_order)
     return [
@@ -1105,7 +1115,7 @@ def download_batch_html(
     """
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
     if not batch:
-        raise HTTPException(status_code=404, detail="Batch not found")
+        raise HTTPException(status_code=404, detail=BATCH_GONE_DETAIL)
 
     pages = sorted(batch.pages, key=lambda x: x.sequence_order)
     extractions = []
