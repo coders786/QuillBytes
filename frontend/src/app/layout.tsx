@@ -1,7 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
 import Link from "next/link";
-import { FileText, Database, ShieldCheck, Layers } from "lucide-react";
+import { FileText, Database, ShieldCheck, Layers, Sparkles } from "lucide-react";
 
 export const metadata: Metadata = {
   title: "SonarDocs | Handwritten Sindhi Document Automation SaaS",
@@ -38,6 +38,14 @@ export default function RootLayout({
             </div>
 
             <nav className="flex items-center space-x-1 sm:space-x-3">
+              <Link
+                href="/compose"
+                className="px-2 sm:px-3 py-2 rounded-md text-sm font-bold text-emerald-700 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 flex items-center gap-1.5 transition-colors"
+              >
+                <Sparkles className="w-4 h-4 text-emerald-600" />
+                <span className="hidden sm:inline">Chat Composer</span>
+                <span className="sm:hidden">Compose</span>
+              </Link>
               <Link
                 href="/"
                 className="px-2 sm:px-3 py-2 rounded-md text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 flex items-center gap-1.5 transition-colors"

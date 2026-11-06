@@ -1,4 +1,5 @@
 import { Batch, MemoryEntry, MemoryCategory } from "./types";
+import type { ExamPaperExtraction } from "./types";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 const DEFAULT_INSTITUTION_ID = "default-institution";
@@ -591,4 +592,74 @@ export async function downloadBatchHtml(batchId: string): Promise<void> {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+}
+
+// ---------------------------------------------------------------------------
+// Conversational Exam Composer ("Chat Composer") — POST /api/compose.
+// gemini-3.5-flash-lite (medium thinking, code execution disabled) edits the
+// paper while the teacher chats. Sessions live on the serving instance.
+// ---------------------------------------------------------------------------
+
+export interface ComposeChatMessage {
+  role: "teacher" | "assistant";
+  text: string;
+  meta?: Record<string, unknown> | null;
+}
+
+export interface ComposeSessionState {
+  id: string;
+  title: string;
+  language: string;
+  paper: ExamPaperExtraction | null;
+  messages: ComposeChatMessage[];
+  created_at?: string;
+  updated_at?: string;
+}
+
+async function composeJson<T>(res: Response): Promise<T> {
+  if (!res.ok) {
+    let detail = "Composer request failed";
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      /* keep default */
+    }
+    throw new Error(detail);
+  }
+  return res.json() as Promise<T>;
+}
+
+/** Create a session; pass the first teacher message to compose immediately. */
+export async function createComposeSession(firstMessage?: string): Promise<ComposeSessionState> {
+  const res = await queuedFetch(`${API_BASE}/compose`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ first_message: firstMessage || null }),
+  });
+  return composeJson<ComposeSessionState>(res);
+}
+
+export async function fetchComposeSession(sessionId: string): Promise<ComposeSessionState> {
+  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}`, {
+    headers: getHeaders(),
+  });
+  return composeJson<ComposeSessionState>(res);
+}
+
+export async function sendComposeMessage(sessionId: string, text: string): Promise<ComposeSessionState> {
+  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}/messages`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ text }),
+  });
+  return composeJson<ComposeSessionState>(res);
+}
+
+export async function deleteComposeSession(sessionId: string): Promise<void> {
+  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}`, {
+    method: "DELETE",
+    headers: getHeaders(),
+  });
+  if (!res.ok) throw new Error("Could not delete the compose session");
 }

@@ -124,6 +124,11 @@ R8 — ISLAMIC PERSONALITIES: HONORIFICS + PER-WORD SURITY (two hard rules):
   honorific the PAGE prints, exactly as printed — never invent one the page omits,
   never drop one it shows, never "normalize" one form into another. A mangled ﷺ or
   a doubtful honorific ligature gets ONE batched crop (R1) before you commit.
+  REWRITE MANDATE (user rule): an honorific printed MANGLED or TRANSLITERATED —
+  Latin letters like "Sallal allahu alaihi wa aalihi wa sallam", "Alaihissalam" —
+  is rewritten in the proper Unicode form (ﷺ, صَلَّى اللهُ عَلَيْهِ وَآلِهِ وَسَلَّمَ,
+  علیہ السلام, رضی اللہ عنہ, رحمہ اللہ). A holy name, salawat or dua must always
+  leave the machine respectful and correct — this is the one sanctioned fix.
 - WORD SURITY: for EVERY item with text, word_confidence[] = one plain float per
   word of question_text_verbatim, in whitespace order (same word count). ≥0.95
   certain ink; 0.75-0.95 judgment call; <0.75 doubtful — a doubtful word ALSO goes

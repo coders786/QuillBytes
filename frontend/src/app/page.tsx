@@ -12,6 +12,8 @@ import {
   FileText,
   Database,
   ArrowRight,
+  ArrowLeft,
+  Sparkles,
   RefreshCw,
   X,
   FileCode,
@@ -186,6 +188,22 @@ export default function DashboardPage() {
         )}
 
       {/* Main Grid: Upload Dropzone + Recent Batches */}
+      <Link
+        href="/compose"
+        className="mb-8 flex items-center justify-between gap-4 bg-gradient-to-l from-emerald-600 to-emerald-500 hover:from-emerald-700 hover:to-emerald-600 text-white px-5 sm:px-7 py-4 rounded-xl shadow-md transition group"
+      >
+        <span className="flex items-center gap-3">
+          <Sparkles className="w-6 h-6 flex-shrink-0" />
+          <span>
+            <span className="block text-sm sm:text-base font-bold">Chat Composer — ڳالهائي، پرچو ٺاه</span>
+            <span className="block text-xs text-emerald-50 mt-0.5">
+              No scanner needed: tell the AI what paper you need (class, subject, questions) and edit it by simply chatting. MCQs, 1-page layout, print-ready.
+            </span>
+          </span>
+        </span>
+        <ArrowLeft className="w-5 h-5 flex-shrink-0 group-hover:-translate-x-1 transition-transform rtl:rotate-180" />
+      </Link>
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
         {/* Upload Column */}
         <div className="lg:col-span-1 bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
