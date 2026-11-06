@@ -166,6 +166,7 @@ export default function ComposePage() {
                   key={s.label}
                   onClick={() => send(s.text)}
                   disabled={sending}
+                  dir="auto"
                   className="text-left px-3.5 py-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 hover:border-emerald-300 text-sm font-semibold text-emerald-900 transition disabled:opacity-50"
                 >
                   {s.label}
