@@ -67,6 +67,21 @@ def _to_out(s: ComposeSession) -> ComposeSessionOut:
     )
 
 
+def _engine_503(exc: Exception) -> HTTPException:
+    """Honest 503: friendly message first, plus a compact technical hint so
+    failures are diagnosable from the client (upstream quota/region errors
+    otherwise vanish into a bare 503)."""
+    hint = str(exc) or exc.__class__.__name__
+    hint = " ".join(hint.split())[:180]
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=(
+            "The composer engine is temporarily unavailable — please try again in a moment. "
+            f"[{exc.__class__.__name__}: {hint}]"
+        ),
+    )
+
+
 def _get_session(db: Session, institution_id: str, session_id: str) -> ComposeSession:
     s = (
         db.query(ComposeSession)
@@ -118,11 +133,8 @@ def create_compose_session(
         s.language = _sniff_language(first)
         try:
             result = run_compose_turn(None, [], first, mode=mode)
-        except Exception:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="The composer engine is temporarily unavailable — please try again in a moment.",
-            )
+        except Exception as exc:
+            raise _engine_503(exc)
         _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
         if result.get("changed") and result.get("paper"):
             s.paper_json = result["paper"]
@@ -158,11 +170,8 @@ def send_compose_message(
     mode = s.mode if s.mode in MODES else "instant"
     try:
         result = run_compose_turn(s.paper_json, prior, text, mode=mode, intake=s.intake_json)
-    except Exception:
-        raise HTTPException(
-            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="The composer engine is temporarily unavailable — please try again in a moment.",
-        )
+    except Exception as exc:
+        raise _engine_503(exc)
     _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
     if result.get("changed") and result.get("paper"):
         s.paper_json = result["paper"]
