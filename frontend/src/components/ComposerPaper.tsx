@@ -73,7 +73,7 @@ const SHEET_CSS = `
 .composer-rule { border:0; border-bottom:2pt solid var(--ink); margin:6pt 0 8pt; }
 .composer-sec-title { text-align:center; font-weight:700; font-size:12pt; margin:8pt 0 2pt; }
 .composer-sec-inst { text-align:center; font-weight:700; font-size:10.5pt; margin:0 0 6pt; }
-.composer-cols { column-count:2; column-gap:6mm; column-fill:auto; }
+.composer-cols { column-count:2; column-gap:6mm; }
 .composer-q { margin:0 0 4.5pt; break-inside:avoid; page-break-inside:avoid; }
 .composer-q.q-descriptive { column-span:all; margin:0 0 5.5pt; }
 .composer-q .q-num { font-weight:700; }
@@ -275,11 +275,7 @@ export default function ComposerPaper({
                     <p className="composer-sec-inst">{sec.section_instructions}</p>
                   )}
                   <div className={useCols ? "composer-cols" : ""}>
-                    {rendered.map((r, i) => (
-                      <span key={i} style={{ display: "contents" }}>
-                        {r.node}
-                      </span>
-                    ))}
+                    {rendered.map((r) => r.node)}
                   </div>
                 </section>
               );
