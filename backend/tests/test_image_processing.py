@@ -75,7 +75,7 @@ def test_full_pipeline_image_processing():
 
         result = process_page_image(input_file, output_file)
 
-        assert os.path.exists(output_file)
+        assert os.path.exists(result["processed_file_path"])
         assert result["original_width"] == 400
         assert result["original_height"] == 500
         assert "perceptual_hash" in result

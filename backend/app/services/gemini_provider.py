@@ -242,6 +242,20 @@ _MASTER_SECTION_DROP = re.compile(r"^#.*?(MASTER PROMPT|RUNTIME ADDENDUM).*?$", 
 _MODEL_IMAGE_MAX_EDGE = 2000
 _MODEL_IMAGE_JPEG_QUALITY = 85
 _MODEL_IMAGE_PASSTHROUGH_BYTES = 1_200_000  # small-enough originals go as-is
+# PNG payload cap: lossless (nuqta-safe) payloads are larger than JPEG — a
+# hard ceiling keeps pathological pages from exploding the inline base64.
+_MODEL_IMAGE_PNG_MAX_BYTES = 12_000_000
+
+
+def _mime_for(data: bytes) -> str:
+    """Sniff the actual image mime from magic bytes — the payload may be PNG
+    (nuqta-safe mode) or JPEG (legacy/fallback); the API rejects a mismatched
+    declared mime."""
+    if data[:8] == b"\x89PNG\r\n\x1a\n":
+        return "image/png"
+    if data[:2] == b"\xff\xd8":
+        return "image/jpeg"
+    return "image/jpeg"
 
 
 def _prepare_model_image(image_path: str) -> Tuple[bytes, int]:
@@ -252,7 +266,14 @@ def _prepare_model_image(image_path: str) -> Tuple[bytes, int]:
     prepared bytes so no path pays the encode cost twice.
     Results are cached by (path, mtime): warm_gemini_runtime() pre-encodes
     inside the extract POST (full request CPU) so the background worker —
-    which Vercel Fluid runs on heavily throttled CPU — reuses them free."""
+    which Vercel Fluid runs on heavily throttled CPU — reuses them free.
+
+    NUQTA-SAFE MODE (MODEL_IMAGE_FORMAT=png): the re-encode path writes
+    LOSSLESS PNG. Sindhi/Urdu dot counts are the highest-value pixels in the
+    whole pipeline and JPEG chroma subsampling measurably blurs sub-glyph
+    dots at exam-paper sizes; the larger payload is accepted deliberately
+    (hard cap _MODEL_IMAGE_PNG_MAX_BYTES falls back to high-quality JPEG).
+    """
     try:
         st = os.stat(image_path)
         cache_key = f"{image_path}:{int(st.st_mtime)}:{st.st_size}"
@@ -265,6 +286,7 @@ def _prepare_model_image(image_path: str) -> Tuple[bytes, int]:
     with open(image_path, "rb") as f:
         raw = f.read()
     upscaled_for_clarity = False
+    png_mode = str(getattr(settings, "MODEL_IMAGE_FORMAT", "png")).lower() == "png"
     try:
         from PIL import Image as _PILImage, ImageOps, ImageFilter
 
@@ -286,7 +308,8 @@ def _prepare_model_image(image_path: str) -> Tuple[bytes, int]:
                 w, h = im.size
                 long_edge = max(w, h)
                 upscaled_for_clarity = True
-            if not upscaled_for_clarity and long_edge <= _MODEL_IMAGE_MAX_EDGE and len(raw) <= _MODEL_IMAGE_PASSTHROUGH_BYTES:
+            src_is_png = raw[:8] == b"\x89PNG\r\n\x1a\n"
+            if not upscaled_for_clarity and long_edge <= _MODEL_IMAGE_MAX_EDGE and len(raw) <= (_MODEL_IMAGE_PNG_MAX_BYTES if (png_mode and src_is_png) else _MODEL_IMAGE_PASSTHROUGH_BYTES):
                 out = raw
             else:
                 scale = min(1.0, _MODEL_IMAGE_MAX_EDGE / float(long_edge))
@@ -296,13 +319,23 @@ def _prepare_model_image(image_path: str) -> Tuple[bytes, int]:
                         _PILImage.Resampling.LANCZOS,
                     )
                 buf = io.BytesIO()
-                im.convert("RGB").save(
-                    buf, "JPEG", quality=_MODEL_IMAGE_JPEG_QUALITY, optimize=True
-                )
+                if png_mode:
+                    im.convert("RGB").save(buf, "PNG", optimize=True)
+                    if len(buf.getvalue()) > _MODEL_IMAGE_PNG_MAX_BYTES:
+                        # Pathological page: fall back to the highest JPEG
+                        # quality rather than shipping a 12MB+ blob.
+                        buf = io.BytesIO()
+                        im.convert("RGB").save(buf, "JPEG", quality=97, optimize=True)
+                else:
+                    im.convert("RGB").save(
+                        buf, "JPEG", quality=_MODEL_IMAGE_JPEG_QUALITY, optimize=True
+                    )
                 out = buf.getvalue()
-                # never make the payload BIGGER than the source
-                if not upscaled_for_clarity and len(out) >= len(raw):
-                    out = raw
+                if not png_mode:
+                    # never make the payload BIGGER than the source (JPEG mode only —
+                    # in nuqta-safe PNG mode the larger lossless payload is the point)
+                    if not upscaled_for_clarity and len(out) >= len(raw):
+                        out = raw
     except Exception:
         out = raw
     result = (out, len(raw))
@@ -336,6 +369,313 @@ except Exception:  # pragma: no cover — dependency missing/misbundled
 
 _CLIENT_CACHE: Dict[Tuple[str, int], Any] = {}
 _MODEL_IMAGE_CACHE: Dict[str, Tuple[bytes, int]] = {}
+
+# ---------------------------------------------------------------------------
+# CONTEXT CACHING (explicit) — the master system prompt (~20.7k chars) is
+# identical across every page of a situation, so it is cached per
+# (key-tail, model, prompt-hash) and referenced via GenerateContentConfig
+# (cached_content=...). Explicit caching is supported on Gemini 3 / 2.5 via
+# generateContent; any failure silently degrades to the uncached call.
+# Registry is per-process; serverless instances are short-lived anyway.
+_CACHE_REGISTRY: Dict[Tuple[str, str, str], Tuple[str, float]] = {}
+
+
+def _cache_registry_key(api_key: str, model: str, system_text: str, has_tools: bool) -> Tuple[str, str, str]:
+    """Stable registry key for a context cache — key-tail (never the full
+    secret), model id, and a hash of the exact cached system text + tool flag."""
+    import hashlib
+    return (
+        (api_key or "")[-8:],
+        model,
+        hashlib.sha1(((system_text or "") + ("T" if has_tools else "N")).encode("utf-8")).hexdigest(),
+    )
+
+
+def _get_or_create_context_cache(client: Any, api_key: str, model: str, system_text: str, tools_opt: Any) -> Optional[str]:
+    """Create-once / reuse-after context cache for the master prompt.
+    Returns the cache resource name or None (feature off / API refused) —
+    callers must always be able to proceed uncached."""
+    if not getattr(settings, "GEMINI_CONTEXT_CACHING", True):
+        return None
+    ttl = int(getattr(settings, "GEMINI_CONTEXT_CACHE_TTL_SECONDS", 3600) or 3600)
+    try:
+        genai, types = _ensure_sdk()
+        key = _cache_registry_key(api_key, model, system_text, tools_opt is not None)
+        hit = _CACHE_REGISTRY.get(key)
+        now = time.time()
+        if hit and (now - hit[1]) < max(60, ttl - 120):
+            return hit[0]
+        cfg_kwargs: Dict[str, Any] = {
+            "system_instruction": system_text,
+            "ttl": f"{ttl}s",
+            "display_name": f"sonardocs-{model[:24]}",
+        }
+        if tools_opt is not None:
+            cfg_kwargs["tools"] = tools_opt
+        cache = client.caches.create(model=model, config=types.CreateCachedContentConfig(**cfg_kwargs))
+        name = getattr(cache, "name", None)
+        if not name:
+            return None
+        if len(_CACHE_REGISTRY) > 24:
+            _CACHE_REGISTRY.clear()
+        _CACHE_REGISTRY[key] = (name, now)
+        return name
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------------------
+# SCHEMA-CONSTRAINED DECODING — pass 1 output is decoded against this exact
+# OpenAPI subset (Google: the code-execution tool makes responseSchema
+# unavailable, so schema mode runs TOOL-FREE; the deterministic zoom re-read
+# covers the lost model-chosen crops). Shape mirrors _JSON_SCHEMA_DESCRIPTION
+# (the textual rules stay in the prompt — they carry content policy, the
+# schema enforces structure). Deliberately EXCLUDES corrections/audit_round:
+# corrections were parsed from the free-form ===AUDIT=== block, which pure
+# JSON output does not contain; audit_round is populated by the app.
+_EXTRACTION_RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "header": {
+            "type": "object",
+            "properties": {
+                "institution_name_verbatim": {"type": "string", "nullable": True},
+                "institution_name_normalized": {"type": "string", "nullable": True},
+                "exam_title": {"type": "string", "nullable": True},
+                "class_or_grade": {"type": "string", "nullable": True},
+                "subject_name": {"type": "string", "nullable": True},
+                "date_or_session": {"type": "string", "nullable": True},
+                "total_marks": {"type": "number", "nullable": True},
+            },
+        },
+        "sections": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "section_title": {"type": "string"},
+                    "section_instructions": {"type": "string", "nullable": True},
+                    "items": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "item_type": {"type": "string", "nullable": True},
+                                "question_number": {"type": "string", "nullable": True},
+                                "question_text_verbatim": {"type": "string", "nullable": True},
+                                "options": {"type": "array", "items": {"type": "string"}},
+                                "translation_verbatim": {"type": "string", "nullable": True},
+                                "assigned_marks": {"type": "number", "nullable": True},
+                                "confidence": {"type": "string", "nullable": True},
+                                "evidence_note": {"type": "string", "nullable": True},
+                                "alternative_readings": {
+                                    "type": "array",
+                                    "items": {
+                                        "type": "object",
+                                        "properties": {
+                                            "reading": {"type": "string"},
+                                            "reason": {"type": "string"},
+                                        },
+                                        "required": ["reading", "reason"],
+                                    },
+                                },
+                                "review_flag": {"type": "boolean", "nullable": True},
+                                "flag_reason": {"type": "string", "nullable": True},
+                                "word_confidence": {"type": "array", "items": {"type": "number"}, "nullable": True},
+                            },
+                        },
+                    },
+                },
+                "required": ["section_title", "items"],
+            },
+        },
+        "tables": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "table_title": {"type": "string", "nullable": True},
+                    "headers": {"type": "array", "items": {"type": "string"}},
+                    "rows": {
+                        "type": "array",
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "text_verbatim": {"type": "string"},
+                                    "confidence": {"type": "string", "nullable": True},
+                                    "review_flag": {"type": "boolean", "nullable": True},
+                                },
+                                "required": ["text_verbatim"],
+                            },
+                        },
+                    },
+                },
+            },
+        },
+        "examiner_remarks": {"type": "string", "nullable": True},
+        "page_level_notes": {"type": "string", "nullable": True},
+        "uncertainties": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "quote": {"type": "string"},
+                    "bbox": {"type": "array", "items": {"type": "number"}, "nullable": True},
+                    "confidence": {"type": "number", "nullable": True},
+                    "reason": {"type": "string", "nullable": True},
+                    "alternatives": {"type": "array", "items": {"type": "string"}},
+                },
+                "required": ["quote"],
+            },
+        },
+    },
+    "required": ["header", "sections"],
+}
+
+# Zoom re-read answer shape: one corrected reading per crop id.
+_ZOOM_RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "readings": {
+            "type": "array",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "id": {"type": "string"},
+                    "text": {"type": "string"},
+                    "confidence": {"type": "number"},
+                },
+                "required": ["id", "text", "confidence"],
+            },
+        }
+    },
+    "required": ["readings"],
+}
+
+# Thinking-router verdict shape (small AI judges page difficulty/density).
+_ROUTER_RESPONSE_SCHEMA: Dict[str, Any] = {
+    "type": "object",
+    "properties": {
+        "difficulty": {"type": "string", "enum": ["clean", "moderate", "messy", "damaged"]},
+        "density": {"type": "string", "enum": ["sparse", "normal", "dense"]},
+        "reason": {"type": "string"},
+    },
+    "required": ["difficulty", "density"],
+}
+
+
+def _thinking_from_router_verdict(verdict: Optional[Dict[str, Any]], page_quality: Optional[Dict[str, Any]]) -> Optional[str]:
+    """Map the small-AI router verdict (+ the deterministic quality report) to
+    a thinking level. Conservative contract: NEVER returns "high" (that is
+    hyper-mode territory); anything uncertain keeps the engine default."""
+    if not isinstance(verdict, dict):
+        return None
+    difficulty = str(verdict.get("difficulty") or "").strip().lower()
+    if difficulty == "clean":
+        # Deterministic floor: a blurry page is never routed low, whatever the
+        # small model believes.
+        if isinstance(page_quality, dict):
+            if page_quality.get("is_blurry") or page_quality.get("blur_warning"):
+                return "medium"
+        return "low"
+    return None  # None = caller keeps the engine default (medium/high)
+
+
+def _merge_zoom_readings(extraction_dict: Dict[str, Any], readings: List[Dict[str, Any]]) -> Tuple[Dict[str, Any], int]:
+    """Deterministically merge zoom re-read results into the extraction dict.
+
+    For each reading {id, text, confidence}: find the uncertainty item, locate
+    its quote in the owning field (header / section instructions / question
+    text / options / translations / table cells) and replace the FIRST exact
+    occurrence — verbatim mandate: the zoom pass CORRECTS a misread, it never
+    rewrites surrounding text. Same-text readings only bump the stored
+    confidence. Returns (new_dict, changed_field_count)."""
+    sd = json.loads(json.dumps(extraction_dict, ensure_ascii=False))  # deep copy
+    by_id = {str(u.get("id")): u for u in (sd.get("uncertainties") or []) if u.get("id")}
+    changed = 0
+
+    def _norm(s: str) -> str:
+        return re.sub(r"\s+", " ", str(s or "")).strip()
+
+    def _replace_in_fields(node: Any, old: str, new: str) -> bool:
+        """Depth-first replace of the first exact quote occurrence in any
+        string field of the extraction tree (skips the uncertainties list —
+        that is updated separately)."""
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k == "uncertainties":
+                    continue
+                if isinstance(v, str):
+                    idx = v.find(old)
+                    if idx >= 0:
+                        node[k] = v[:idx] + new + v[idx + len(old):]
+                        return True
+                elif _replace_in_fields(v, old, new):
+                    return True
+        elif isinstance(node, list):
+            for v in node:
+                if _replace_in_fields(v, old, new):
+                    return True
+        return False
+
+    def _bump_word_confidence(node: Any, old: str, new: str, conf: float) -> None:
+        """Best-effort: inside every item's word_confidence, raise the words
+        spanned by the corrected quote to the new confidence. Matches EITHER
+        the old quote or its replacement (the replacement runs first, so the
+        owning text now carries `new`)."""
+        for sec in (node.get("sections") or []):
+            for item in (sec.get("items") or []):
+                wc = item.get("word_confidence")
+                text = item.get("question_text_verbatim") or ""
+                if not wc:
+                    continue
+                words = text.split(" ")
+                for target in (old, new):
+                    qwords = target.split(" ")
+                    n = len(qwords)
+                    if n == 0 or n > len(words):
+                        continue
+                    hit = False
+                    for i in range(len(words) - n + 1):
+                        if _norm(" ".join(words[i:i + n])) == _norm(target):
+                            for j in range(i, i + n):
+                                if j < len(wc):
+                                    wc[j] = round(min(1.0, max(0.0, conf)), 2)
+                            hit = True
+                            break
+                    if hit:
+                        break
+
+    for r in (readings or []):
+        if not isinstance(r, dict):
+            continue
+        rid = str(r.get("id") or "")
+        u = by_id.get(rid)
+        if not u:
+            continue
+        old_quote = str(u.get("quote") or "").strip()
+        new_text = str(r.get("text") or "").strip()
+        try:
+            conf = float(r.get("confidence"))
+        except (TypeError, ValueError):
+            conf = None
+        if not old_quote or not new_text:
+            continue
+        old_n, new_n = _norm(old_quote), _norm(new_text)
+        if old_n == new_n:
+            if conf is not None and conf > (u.get("confidence") or 0.0):
+                u["confidence"] = round(min(1.0, conf), 2)
+            continue
+        if _replace_in_fields(sd, old_quote, new_text):
+            changed += 1
+            _bump_word_confidence(sd, old_quote, new_text, conf if conf is not None else 0.9)
+            u["quote"] = new_text
+            if conf is not None:
+                u["confidence"] = round(min(1.0, conf), 2)
+            u["evidence_note"] = ((str(u.get("evidence_note") or "") + " | ").strip(" |") + "zoom re-read corrected")[:200]
+    return sd, changed
 
 
 def _get_or_build_client(api_key: str, timeout_ms: int = 180000):
@@ -1234,6 +1574,7 @@ class GeminiDocumentProvider:
         deadline: Optional[float] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
         page_quality: Optional[Dict[str, Any]] = None,
+        thinking_level_override: Optional[str] = None,
     ) -> ExtractionResultPayload:
         """`deadline`: absolute time.time() after which the engine MUST stop
         gracefully (serverless job budget). Checked before every network
@@ -1250,7 +1591,12 @@ class GeminiDocumentProvider:
         `page_quality`: the PYTHON page-quality report (app/services/
         certainty.py) measured on this exact image — its briefing is injected
         into the task prompt so the model knows where to distrust fluency and
-        where to spend crops."""
+        where to spend crops.
+
+        `thinking_level_override`: per-page routed thinking level (the
+        small-AI quality router in batches.py). Only lowers/raises the
+        transcription pass; the audit pass gets the same override so a fast
+        page reads fast end to end."""
         started = time.time()
 
         if not os.path.exists(image_path):
@@ -1268,6 +1614,11 @@ class GeminiDocumentProvider:
         # system prompt — so it sits right next to the image on every call.
         # HYPER-THINK MODE swaps this for the exhaustive directive (RAISED
         # python tool budget + mandatory crop verification round).
+        # SCHEMA MODE: the output is decoded against a strict JSON schema, and
+        # schema decoding is incompatible with the code-execution tool (see
+        # _JSON_SCHEMA_DESCRIPTION note) — pass 1 runs TOOL-FREE and the
+        # deterministic zoom re-read covers the lost model-chosen crops.
+        schema_mode = bool(getattr(settings, "GEMINI_RESPONSE_SCHEMA", True))
         speed_directive = (
             "EXECUTION DIRECTIVE — TOOLS PREFERRED, NEVER EXCESSIVE (NON-NEGOTIABLE): whenever any word, digit, "
             "dot pattern or header line is not clearly legible at full resolution, USE your code-execution tool: "
@@ -1278,7 +1629,17 @@ class GeminiDocumentProvider:
             "application tool budget). One well-planned batched round is the expected shape; deliver the "
             "complete answer right after viewing your crops."
         )
-        tool_directive = _HYPER_TOOL_DIRECTIVE if self.mode == "hyper" else speed_directive
+        schema_directive = (
+            "SCHEMA MODE (NON-NEGOTIABLE): your reply is machine-decoded against a strict JSON schema — emit ONLY the "
+            "JSON object, nothing else. No ===JSON=== fences, no ===END JSON===, no ===AUDIT=== block, no prose sections, "
+            "no markdown. When a word is not clearly legible: transcribe your best evidence-based reading, score its "
+            "confidence honestly and add it to uncertainties[] — a deterministic zoom pass re-reads flagged regions at "
+            "high resolution automatically, so a blind fluent guess is still NOT acceptable."
+        )
+        if schema_mode:
+            tool_directive = schema_directive
+        else:
+            tool_directive = _HYPER_TOOL_DIRECTIVE if self.mode == "hyper" else speed_directive
 
         # OUTPUT ECONOMY (user mandate: the article came back incomplete and
         # token-hungry): the previous contract made the model write the whole
@@ -1286,6 +1647,8 @@ class GeminiDocumentProvider:
         # JSON) plus a markdown uncertainty table — with the JSON emitted
         # LAST, so the output cap severed the JSON tail and pages ended up
         # incomplete. New contract: JSON first, no duplicated prose.
+        # In SCHEMA MODE this whole contract is replaced by the schema
+        # directive above (pure JSON output has no === blocks at all).
         output_economy = (
             "OUTPUT ECONOMY (hard — the output is capped and a severed tail loses DATA): emit the ===JSON=== "
             "block FIRST, before any prose. The JSON IS the transcription — NEVER re-emit the article text "
@@ -1294,6 +1657,8 @@ class GeminiDocumentProvider:
             "lines of ###VISUAL ANALYSIS. Nothing else — every duplicated line is budget stolen from the JSON "
             "tail, and an incomplete JSON is a failed page."
         )
+        if schema_mode:
+            output_economy = ""
 
         # PYTHON PAGE-QUALITY REPORT (deterministic tooling output — evidence,
         # not guesswork): measured on the exact bytes being sent, injected so
@@ -1324,7 +1689,7 @@ class GeminiDocumentProvider:
 
         task_prompt = (
             tool_directive
-            + "\n\n" + output_economy
+            + ("\n\n" + output_economy if output_economy else "")
             + quality_block
             + "\n\nPAGE TASK: Analyze this handwritten " + _LANGUAGE_LABELS.get(self.language, "Sindhi") + " exam paper photograph with high fidelity, PRESERVING the page's own line order. "
             "The app builds clean BLANK question papers — transcribe the QUESTION LAYER ONLY: page sections, question numbers, instructions, option lines, "
@@ -1336,14 +1701,18 @@ class GeminiDocumentProvider:
             + f"{memory_section}"
             + _JSON_SCHEMA_DESCRIPTION
         )
-        mode_note = "hyper-think directive: integral reasoning + raised python tool budget" if self.mode == "hyper" else "prefer-tools-never-excessive directive: ON"
+        mode_note = (
+            "schema-constrained decoding: ON (tool-free pass)" if schema_mode
+            else ("hyper-think directive: integral reasoning + raised python tool budget" if self.mode == "hyper" else "prefer-tools-never-excessive directive: ON")
+        )
         self._emit(job_id, "status", stage="prompt", message=f"Master prompt loaded ({len(system_instruction)} chars) + task instructions ({mode_note})")
 
+        routed_note = f" (routed thinking={thinking_level_override})" if thinking_level_override else ""
         gemini_error: Optional[Exception] = None
         if self.api_key:
-            self._emit(job_id, "status", stage="engine", message=f"Gemini {self.model_id} (thinking={self.thinking_level}, code_execution={self.enable_code_execution})")
+            self._emit(job_id, "status", stage="engine", message=f"Gemini {self.model_id} (thinking={thinking_level_override or self.thinking_level}{routed_note}, code_execution={self.enable_code_execution and not schema_mode})")
             try:
-                payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline, cancel_check=cancel_check)
+                payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline, cancel_check=cancel_check, thinking_level_override=thinking_level_override)
                 payload.execution_time_seconds = round(time.time() - started, 2)
                 return payload
             except GeminiAuthError:
@@ -1386,6 +1755,7 @@ class GeminiDocumentProvider:
         job_id: Optional[str] = None,
         deadline: Optional[float] = None,
         cancel_check: Optional[Callable[[], bool]] = None,
+        thinking_level_override: Optional[str] = None,
     ) -> Tuple[Optional[ExamPaperExtraction], Optional[Dict[str, Any]]]:
         def _remaining() -> Optional[float]:
             return None if deadline is None else deadline - time.time()
@@ -1465,11 +1835,16 @@ class GeminiDocumentProvider:
 
         genai, types = _ensure_sdk()
         is_legacy_25 = self.model_id.startswith("gemini-2.5")
+        thinking_map_audit = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
         # Verification pass: standard mode keeps it fast/focused (the heavy
         # reading already happened); HYPER-THINK deliberately goes DEEP —
         # the audit is the "find your own mistakes" round and the user has
-        # commanded maximum deliberation.
+        # commanded maximum deliberation. A routed page (small-AI router said
+        # "clean") keeps its fast lane end to end: audit follows the same
+        # routed level (only when it LOWERS the default — never below LOW).
         tl = "HIGH" if hyper_audit else "LOW"
+        if not hyper_audit and thinking_level_override in ("low", "medium"):
+            tl = thinking_map_audit.get(thinking_level_override, tl)
         legacy_audit_budget = 12288 if hyper_audit else 256
 
         def _make_audit_config() -> Any:
@@ -1510,7 +1885,7 @@ class GeminiDocumentProvider:
                     response = client.models.generate_content(
                         model=self.model_id,
                         contents=[
-                            types.Part.from_bytes(data=prepared_bytes, mime_type="image/jpeg"),
+                            types.Part.from_bytes(data=prepared_bytes, mime_type=_mime_for(prepared_bytes)),
                             audit_prompt,
                         ],
                         config=_make_audit_config(),
@@ -1565,9 +1940,262 @@ class GeminiDocumentProvider:
         return None, None
 
     # ------------------------------------------------------------------
+    # SMALL-AI THINKING ROUTER — a tiny flash-lite call judges page
+    # difficulty (clean/printed vs messy/damaged) so the transcription pass
+    # spends thinking=LOW on easy pages and the engine default (medium/high)
+    # only where the handwriting actually needs it. ~258-516 image tokens,
+    # ~200 output tokens, minimal thinking — a fraction of the latency it
+    # saves on clean pages.
+    # ------------------------------------------------------------------
+    def route_thinking_level(
+        self,
+        image_path: str,
+        page_quality: Optional[Dict[str, Any]] = None,
+        job_id: Optional[str] = None,
+        deadline: Optional[float] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Optional[str]:
+        if not self.api_key:
+            return None
+        if not getattr(settings, "GEMINI_THINKING_ROUTER", True):
+            return None
+
+        def _remaining() -> Optional[float]:
+            return None if deadline is None else deadline - time.time()
+
+        r = _remaining()
+        if r is not None and r < 25.0:
+            return None
+        if cancel_check is not None and cancel_check():
+            raise BatchCancelled("user cancelled before the thinking router")
+
+        try:
+            from PIL import Image as _PILImage, ImageOps
+
+            with Image.open(image_path) as im:
+                im = ImageOps.exif_transpose(im)
+                w, h = im.size
+                scale = min(1.0, 768.0 / float(max(w, h)))
+                if scale < 1.0:
+                    im = im.resize((max(1, round(w * scale)), max(1, round(h * scale))), _PILImage.Resampling.LANCZOS)
+                buf = io.BytesIO()
+                im.convert("RGB").save(buf, "JPEG", quality=85)
+                thumb = buf.getvalue()
+        except Exception:
+            return None
+
+        prompt = (
+            "You triage handwritten exam-paper photographs for an OCR engine. Judge ONLY how hard this page "
+            "will be to transcribe: difficulty = clean (ruled/printed or very neat consistent handwriting), "
+            "moderate (normal handwriting, readable), messy (irregular sizes/slant, crowded lines), damaged "
+            "(blur, stains, cuts, faint ink). density = sparse (few lines) / normal / dense (many long lines). "
+            "One-word reason. No transcription."
+        )
+        t0 = time.time()
+        try:
+            genai, types = _ensure_sdk()
+            client = _get_or_build_client(self.api_key, 30000)
+            is_legacy = str(settings.GEMINI_ROUTER_MODEL).startswith("gemini-2.5")
+            config = types.GenerateContentConfig(
+                temperature=0.0,
+                max_output_tokens=300,
+                thinking_config=(
+                    types.ThinkingConfig(thinking_budget=0, include_thoughts=False)
+                    if is_legacy
+                    else types.ThinkingConfig(thinking_level="minimal", include_thoughts=False)
+                ),
+                response_mime_type="application/json",
+                response_schema=_ROUTER_RESPONSE_SCHEMA,
+            )
+            response = client.models.generate_content(
+                model=str(settings.GEMINI_ROUTER_MODEL),
+                contents=[
+                    types.Part.from_bytes(data=thumb, mime_type="image/jpeg"),
+                    prompt,
+                ],
+                config=config,
+            )
+            raw = (getattr(response, "text", "") or "").strip()
+            verdict = None
+            if raw:
+                try:
+                    verdict = json.loads(raw)
+                except Exception:
+                    parsed = getattr(response, "parsed", None)
+                    verdict = parsed if isinstance(parsed, dict) else None
+            routed = _thinking_from_router_verdict(verdict, page_quality)
+            if routed:
+                self._emit(
+                    job_id,
+                    "status",
+                    stage="router",
+                    message=(
+                        f"Thinking router: page judged '{(verdict or {}).get('difficulty', '?')}' "
+                        f"({(verdict or {}).get('reason', '')[:60]}) → thinking={routed} "
+                        f"({(time.time() - t0) * 1000:.0f} ms, {str(settings.GEMINI_ROUTER_MODEL)})"
+                    ),
+                )
+            return routed
+        except BatchCancelled:
+            raise
+        except Exception:
+            return None  # router must never block a page — engine default applies
+
+    # ------------------------------------------------------------------
+    # UNCERTAINTY-DRIVEN ZOOM RE-READ — the deterministic answer to the
+    # model-chosen crops lost with schema mode: after pass 1, every flagged
+    # uncertainty WITH a bbox is cropped from the FULL-RESOLUTION stored page
+    # (zoomed 2x when small) and re-read in ONE batched call. Corrections are
+    # merged verbatim (first exact occurrence) — the pass fixes readings, it
+    # never rewrites surrounding text. Skips silently when there is nothing
+    # to re-read; never fails the page.
+    # ------------------------------------------------------------------
+    def zoom_reread_document(
+        self,
+        image_path: str,
+        structured: ExamPaperExtraction,
+        job_id: Optional[str] = None,
+        deadline: Optional[float] = None,
+        cancel_check: Optional[Callable[[], bool]] = None,
+    ) -> Optional[ExamPaperExtraction]:
+        if not self.api_key:
+            return None
+        if not getattr(settings, "GEMINI_ZOOM_REREAD", True):
+            return None
+
+        def _remaining() -> Optional[float]:
+            return None if deadline is None else deadline - time.time()
+
+        r = _remaining()
+        if r is not None and r < 40.0:
+            self._emit(job_id, "status", stage="zoom", message=f"Zoom re-read skipped — only {int(max(0, r))}s of budget left (first-pass readings kept)")
+            return None
+        if cancel_check is not None and cancel_check():
+            raise BatchCancelled("user cancelled before the zoom re-read")
+
+        # TARGETS: flagged words/lines with a usable bbox, lowest confidence
+        # first (worst readings get the scarce crop budget).
+        unc_list = list(structured.uncertainties or [])
+        targets = []
+        for u in unc_list:
+            bbox = u.bbox if (u.bbox and len(u.bbox) == 4) else None
+            if not bbox:
+                continue  # paper highlighting disabled → most bboxes are null; nothing to crop
+            conf = u.confidence if u.confidence is not None else 0.0
+            if conf >= 0.8:
+                continue  # already trusted
+            targets.append((conf, u))
+        targets.sort(key=lambda t: t[0])
+        max_crops = int(getattr(settings, "GEMINI_ZOOM_MAX_CROPS", 8) or 8)
+        targets = targets[:max_crops]
+        if not targets:
+            return None
+
+        try:
+            from PIL import Image as _PILImage, ImageOps
+
+            with Image.open(image_path) as im:
+                im = ImageOps.exif_transpose(im)
+                W, H = im.size
+                crops: List[Tuple[str, bytes]] = []
+                for conf, u in targets:
+                    ymin, xmin, ymax, xmax = [float(v) for v in u.bbox]  # normalized 0-1000 (Gemini convention)
+                    px1, py1, px2, py2 = xmin / 1000.0 * W, ymin / 1000.0 * H, xmax / 1000.0 * W, ymax / 1000.0 * H
+                    pad_x = max(6.0, (px2 - px1) * 0.06)
+                    pad_y = max(6.0, (py2 - py1) * 0.25)
+                    box = (
+                        max(0, int(px1 - pad_x)),
+                        max(0, int(py1 - pad_y)),
+                        min(W, int(px2 + pad_x)),
+                        min(H, int(py2 + pad_y)),
+                    )
+                    if box[2] - box[0] < 4 or box[3] - box[1] < 4:
+                        continue
+                    crop = im.crop(box)
+                    cw, ch = crop.size
+                    if cw < 640:  # ZOOM: small crops are upscaled so strokes enter the model big
+                        k = min(3.0, 640.0 / float(cw))
+                        crop = crop.resize((max(1, round(cw * k)), max(1, round(ch * k))), _PILImage.Resampling.LANCZOS)
+                    cbuf = io.BytesIO()
+                    crop.convert("RGB").save(cbuf, "PNG", optimize=True)
+                    crops.append((str(u.id or f"u{len(crops) + 1}"), cbuf.getvalue()))
+        except Exception:
+            return None
+        if not crops:
+            return None
+
+        lines = [
+            "ZOOM RE-READ: you are given high-resolution CROPS of words/lines that a first pass transcribed with low confidence. "
+            "For EVERY crop, transcribe EXACTLY what is written — same script as the page (Sindhi/Urdu exam paper), "
+            "preserving original spelling and letter forms; count nuqtas from the strokes, never from fluency. "
+            "id = the crop id given before each image. confidence = your reading confidence 0.0-1.0. "
+            "If a crop is truly illegible, transcribe your best reading with a LOW confidence — never skip an id."
+        ]
+        contents: List[Any] = [lines]
+        genai, types = _ensure_sdk()
+        for cid, data in crops:
+            contents.append(f"CROP {cid}:")
+            contents.append(types.Part.from_bytes(data=data, mime_type="image/png"))
+
+        self._emit(job_id, "status", stage="zoom", message=f"Zoom re-read dispatched — {len(crops)} low-confidence region(s) re-read from full-resolution crops")
+        t0 = time.time()
+        try:
+            client = _get_or_build_client(self.api_key, 90000)
+            is_legacy_25 = self.model_id.startswith("gemini-2.5")
+            config = types.GenerateContentConfig(
+                temperature=float(getattr(settings, "GEMINI_TEMPERATURE", 0.0)),
+                max_output_tokens=4096,
+                thinking_config=(
+                    types.ThinkingConfig(thinking_budget=512, include_thoughts=False)
+                    if is_legacy_25
+                    else types.ThinkingConfig(thinking_level="LOW", include_thoughts=False)
+                ),
+                response_mime_type="application/json",
+                response_schema=_ZOOM_RESPONSE_SCHEMA,
+                media_resolution="MEDIA_RESOLUTION_HIGH",
+            )
+            response = client.models.generate_content(model=self.model_id, contents=contents, config=config)
+            raw = (getattr(response, "text", "") or "").strip()
+            if not raw:
+                self._emit(job_id, "status", stage="zoom", message="Zoom re-read returned nothing — first-pass readings kept")
+                return None
+            try:
+                data = json.loads(raw)
+            except Exception:
+                parsed = getattr(response, "parsed", None)
+                data = parsed if isinstance(parsed, dict) else None
+            readings = (data or {}).get("readings") if isinstance(data, dict) else None
+            if not isinstance(readings, list) or not readings:
+                self._emit(job_id, "status", stage="zoom", message="Zoom re-read produced no usable readings — first-pass readings kept")
+                return None
+            sd = structured.model_dump()
+            new_sd, changed = _merge_zoom_readings(sd, readings)
+            usage = getattr(response, "usage_metadata", None)
+            self._emit(
+                job_id,
+                "zoom",
+                crops=len(crops),
+                corrections=changed,
+                elapsed_ms=int((time.time() - t0) * 1000),
+                message=(
+                    f"Zoom re-read: {len(crops)} crop(s) re-read in {(time.time() - t0):.1f}s — "
+                    + (f"{changed} reading(s) corrected" if changed else "first-pass readings confirmed")
+                ),
+            )
+            try:
+                return ExamPaperExtraction.model_validate(new_sd)
+            except Exception:
+                return None
+        except BatchCancelled:
+            raise
+        except Exception as e:
+            self._emit(job_id, "status", stage="zoom", message=f"Zoom re-read unavailable ({str(e)[:120]}) — first-pass readings kept")
+            return None
+
+    # ------------------------------------------------------------------
     # RUNTIME 1 — native Gemini with streaming thoughts + code execution
     # ------------------------------------------------------------------
-    def _extract_via_gemini(self, image_path: str, system_instruction: str, task_prompt: str, job_id: Optional[str], deadline: Optional[float] = None, cancel_check: Optional[Callable[[], bool]] = None) -> ExtractionResultPayload:
+    def _extract_via_gemini(self, image_path: str, system_instruction: str, task_prompt: str, job_id: Optional[str], deadline: Optional[float] = None, cancel_check: Optional[Callable[[], bool]] = None, thinking_level_override: Optional[str] = None) -> ExtractionResultPayload:
         def _remaining() -> Optional[float]:
             """Seconds left in the job budget (None = unlimited, local dev)."""
             return None if deadline is None else deadline - time.time()
@@ -1653,13 +2281,16 @@ class GeminiDocumentProvider:
             )
 
         thinking_map = {"low": "LOW", "medium": "MEDIUM", "high": "HIGH"}
-        tl = thinking_map.get((self.thinking_level or "medium").lower(), "MEDIUM")
+        effective_thinking = (thinking_level_override or self.thinking_level or "medium").lower()
+        if effective_thinking not in thinking_map:
+            effective_thinking = (self.thinking_level or "medium").lower()
+        tl = thinking_map.get(effective_thinking, "MEDIUM")
         media_map = {"low": "MEDIA_RESOLUTION_LOW", "medium": "MEDIA_RESOLUTION_MEDIUM", "high": "MEDIA_RESOLUTION_HIGH"}
         mr = media_map.get((self.media_resolution or "high").lower(), "MEDIA_RESOLUTION_HIGH")
         # 2.5-generation models reject thinking_level and media_resolution —
         # they predate both fields. Translate the selected level into a budget.
         is_legacy_25 = self.model_id.startswith("gemini-2.5")
-        legacy_budget = self.THINKING_BUDGET_MAP.get((self.thinking_level or "medium").lower(), 2048)
+        legacy_budget = self.THINKING_BUDGET_MAP.get(effective_thinking, 2048)
 
         # media_resolution is a newer GenerateContentConfig field — probe it
         # locally (pydantic validation, no network) so older SDK pins degrade.
@@ -1671,16 +2302,62 @@ class GeminiDocumentProvider:
             except Exception:
                 mr_supported = False
 
-        tools_opt = [types.Tool(code_execution=types.ToolCodeExecution())] if self.enable_code_execution else None
+        # SCHEMA-CONSTRAINED DECODING (stability mandate): the output is
+        # decoded against _EXTRACTION_RESPONSE_SCHEMA. Google documents that
+        # the code-execution tool and responseSchema are mutually exclusive,
+        # so schema mode runs TOOL-FREE — the deterministic zoom re-read in
+        # batches.py covers the lost model-chosen crops. A first-attempt 400
+        # that names the schema flips the whole run back to the free-form
+        # contract (honest stream event, remaining attempts unaffected).
+        schema_state = {"ok": bool(getattr(settings, "GEMINI_RESPONSE_SCHEMA", True))}
 
-        def _make_config():
-            """Everything travels inline in the request: system instruction
-            (master prompt + guard), tools, thinking, media resolution."""
+        tools_opt = (
+            [types.Tool(code_execution=types.ToolCodeExecution())]
+            if (self.enable_code_execution and not schema_state["ok"])
+            else None
+        )
+
+        # EXPLICIT CONTEXT CACHING: the master prompt (+ guard, + tools when
+        # tool-free) is identical for every page of this situation — cache it
+        # once per (key, model, prompt-hash) and reference it per request.
+        # Any refusal (unsupported model/SDK/TTL) silently keeps the inline
+        # system_instruction path.
+        cached_name: Optional[str] = None
+        try:
+            types.GenerateContentConfig(cached_content="cachedContents/probe")
+            primary_key = self.key_pool[0] if self.key_pool else self.api_key
+            cached_name = _get_or_create_context_cache(
+                client,
+                primary_key,
+                self.model_id,
+                system_instruction + self.orthography_guard,
+                tools_opt,
+            )
+            if cached_name:
+                self._emit(
+                    job_id,
+                    "status",
+                    stage="engine",
+                    message=(
+                        f"Master prompt context-cached ({cached_name}) — system instruction served "
+                        "from cache (cheaper + faster input processing)"
+                    ),
+                )
+        except Exception:
+            cached_name = None
+
+        def _make_config(with_cached: Optional[str]):
+            """Assemble the request config. When `with_cached` is set the
+            system instruction AND tools travel inside the cached content and
+            are omitted from the request; schema fields stay per-request."""
             # HYPER-THINK raises the output floor: the mandatory verification
             # round + evidence citations spend more of the shared cap.
             out_floor = 65000 if self.mode == "hyper" else 48000
             kwargs: Dict[str, Any] = dict(
-                temperature=0.1,
+                # TEMPERATURE 0.0 (stability mandate): transcription must be
+                # reproducible — sampling variance was the #1 run-to-run
+                # instability source.
+                temperature=float(getattr(settings, "GEMINI_TEMPERATURE", 0.0)),
                 # Output budget MUST exceed thinking+sections+JSON: thinking
                 # tokens SHARE this cap on Gemini 3, so a heavy page (medium
                 # thinking + ### sections + minified Sindhi JSON) severed the
@@ -1693,15 +2370,23 @@ class GeminiDocumentProvider:
                     if is_legacy_25
                     else types.ThinkingConfig(thinking_level=tl, include_thoughts=True)
                 ),
-                tools=tools_opt,
-                system_instruction=system_instruction + self.orthography_guard,
             )
+            if with_cached:
+                kwargs["cached_content"] = with_cached
+            else:
+                if tools_opt:
+                    kwargs["tools"] = tools_opt
+                kwargs["system_instruction"] = system_instruction + self.orthography_guard
+            if schema_state["ok"]:
+                kwargs["response_mime_type"] = "application/json"
+                kwargs["response_schema"] = _EXTRACTION_RESPONSE_SCHEMA
             if mr_supported:
                 kwargs["media_resolution"] = mr
             return types.GenerateContentConfig(**kwargs)
 
         win_client = client
-        win_config = _make_config()
+        win_cached: Optional[str] = None
+        win_config = _make_config(None)
 
         input_tokens = 0
         output_tokens = 0
@@ -1725,16 +2410,23 @@ class GeminiDocumentProvider:
                 " no ===AUDIT===. Keep string values tight (verbatim text only, no commentary)."
             )
             retry_kwargs: Dict[str, Any] = dict(
-                temperature=0.1,
+                temperature=float(getattr(settings, "GEMINI_TEMPERATURE", 0.0)),
                 max_output_tokens=max(settings.MAX_OUTPUT_TOKENS, 65000),
                 thinking_config=(
                     types.ThinkingConfig(thinking_budget=512, include_thoughts=True)
                     if is_legacy_25
                     else types.ThinkingConfig(thinking_level="LOW", include_thoughts=False)
                 ),
-                tools=tools_opt,
-                system_instruction=system_instruction + self.orthography_guard,
             )
+            if win_cached:
+                retry_kwargs["cached_content"] = win_cached
+            else:
+                if tools_opt:
+                    retry_kwargs["tools"] = tools_opt
+                retry_kwargs["system_instruction"] = system_instruction + self.orthography_guard
+            if schema_state["ok"]:
+                retry_kwargs["response_mime_type"] = "application/json"
+                retry_kwargs["response_schema"] = _EXTRACTION_RESPONSE_SCHEMA
             if mr_supported:
                 retry_kwargs["media_resolution"] = mr
             retry_config = types.GenerateContentConfig(**retry_kwargs)
@@ -1744,7 +2436,7 @@ class GeminiDocumentProvider:
                 response = win_client.models.generate_content(
                     model=self.model_id,
                     contents=[
-                        types.Part.from_bytes(data=prepared_bytes, mime_type="image/jpeg"),
+                        types.Part.from_bytes(data=prepared_bytes, mime_type=_mime_for(prepared_bytes)),
                         corrective,
                     ],
                     config=retry_config,
@@ -1788,12 +2480,13 @@ class GeminiDocumentProvider:
             _guard_dispatch(f"Gemini request {attempt + 1}/5", 30.0)
             try:
                 attempt_client = _client_for(attempt)
-                config = _make_config()
+                attempt_cached = cached_name if attempt == 0 else None  # cache lives on the primary key
+                config = _make_config(attempt_cached)
                 self._emit(
                     job_id,
                     "status",
                     stage="engine",
-                    message=f"Request {attempt + 1}/5 dispatched to Gemini ({payload_kb:.0f} KB image inline) — waiting for first output",
+                    message=f"Request {attempt + 1}/5 dispatched to Gemini ({payload_kb:.0f} KB image inline{', cached system prompt' if attempt_cached else ''}) — waiting for first output",
                 )
                 hb = self._start_ttft_heartbeat(
                     job_id,
@@ -1803,7 +2496,7 @@ class GeminiDocumentProvider:
                     stream = attempt_client.models.generate_content_stream(
                         model=self.model_id,
                         contents=[
-                            types.Part.from_bytes(data=prepared_bytes, mime_type="image/jpeg"),
+                            types.Part.from_bytes(data=prepared_bytes, mime_type=_mime_for(prepared_bytes)),
                             task_prompt,
                         ],
                         config=config,
@@ -1861,13 +2554,32 @@ class GeminiDocumentProvider:
                     # may look shortened in the review workspace.
                     self._emit(job_id, "status", stage="page", message="Output hit the token cap (finish_reason MAX_TOKENS) — JSON tail truncated; structured repair engaged")
                 win_client = attempt_client
+                win_cached = attempt_cached
                 win_config = config
-                return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
+                return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=effective_thinking, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
             except GeminiExtractionError:
                 raise
             except Exception as e:  # streaming may be unsupported → salvage or degrade to non-streaming
                 last_err = e
                 msg = str(e)
+                # SCHEMA-FATAL FALLBACK: an API that rejects the schema itself
+                # (400 INVALID_ARGUMENT naming responseSchema/tools conflict)
+                # must not burn all 5 attempts — flip this run back to the
+                # proven free-form contract and retry the same attempt.
+                if schema_state["ok"]:
+                    low = msg.lower()
+                    if (
+                        ("schema" in low or "response_mime_type" in low)
+                        and ("400" in msg or "invalid_argument" in low or "invalid argument" in low)
+                    ):
+                        schema_state["ok"] = False
+                        self._emit(
+                            job_id,
+                            "status",
+                            stage="engine",
+                            message=f"Schema-constrained decoding rejected by the API ({msg[:140]}) — falling back to the free-form ===JSON=== contract",
+                        )
+                        continue
                 if "User location is not supported" in msg or "FAILED_PRECONDITION" in msg:
                     raise GeminiExtractionError(f"Gemini geo-block: {msg[:300]}") from e
                 # Transport salvage: if the stream died AFTER visible text was
@@ -1881,8 +2593,9 @@ class GeminiDocumentProvider:
                 if salvaged:
                     self._emit(job_id, "status", stage="engine", message=f"Stream interrupted mid-reply ({msg[:90]}) — salvaging partial output ({len(salvaged)} chars) into the repair chain")
                     win_client = attempt_client
+                    win_cached = attempt_cached
                     win_config = config
-                    return self._finalize(salvaged, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
+                    return self._finalize(salvaged, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=effective_thinking, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
                 storm["seen"] = True  # upstream refused the stream — capacity/transport storm
                 self._emit(job_id, "status", stage="engine", message=f"Streaming unavailable, retrying non-streaming ({msg[:120]})")
                 try:
@@ -1914,7 +2627,7 @@ class GeminiDocumentProvider:
                         response = ns_client.models.generate_content(
                             model=self.model_id,
                             contents=[
-                                types.Part.from_bytes(data=prepared_bytes, mime_type="image/jpeg"),
+                                types.Part.from_bytes(data=prepared_bytes, mime_type=_mime_for(prepared_bytes)),
                                 task_prompt,
                             ],
                             config=config,
@@ -1939,8 +2652,9 @@ class GeminiDocumentProvider:
                     if not text_out:
                         raise GeminiExtractionError("Gemini returned no content")
                     win_client = attempt_client
+                    win_cached = attempt_cached
                     win_config = config
-                    return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=self.thinking_level, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
+                    return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=effective_thinking, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
                 except GeminiExtractionError:
                     raise
                 except Exception as e2:

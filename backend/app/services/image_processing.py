@@ -45,6 +45,117 @@ import threading
 import time
 from typing import Tuple, Dict, Any, List, Optional
 
+
+def _model_image_png() -> bool:
+    """NUQTA-SAFE stored pages: when MODEL_IMAGE_FORMAT=png (default) the
+    processed page is stored as LOSSLESS PNG so the model payload, the review
+    viewer and every later re-read share the exact same dot-precise pixels.
+    JPEG chroma subsampling measurably blurs sub-glyph nuqtas at exam-paper
+    sizes — the top failure mode of Sindhi/Urdu transcription."""
+    try:
+        from app.config import settings as _s
+        return str(getattr(_s, "MODEL_IMAGE_FORMAT", "png")).lower() == "png"
+    except Exception:
+        return True
+
+
+def _processed_output_path(output_path: str) -> str:
+    """Return the output path with the extension matching the configured
+    stored format (PNG by default) so serving/CDNs see a truthful mime."""
+    if _model_image_png() and not output_path.lower().endswith(".png"):
+        return os.path.splitext(output_path)[0] + ".png"
+    return output_path
+
+
+def _save_processed_image(pil_rgb: Image.Image, output_path: str) -> str:
+    out = _processed_output_path(output_path)
+    os.makedirs(os.path.dirname(out) or ".", exist_ok=True)
+    if _model_image_png():
+        pil_rgb.save(out, "PNG", optimize=True)
+    else:
+        pil_rgb.save(out, "JPEG", quality=95)
+    return out
+
+
+def dewarp_page(cv_img):
+    """CONSERVATIVE page-curvature (dewarp) correction — ZERO token cost.
+
+    Phone photos of notebooks curve text lines (page bend), which deskew
+    cannot fix: it corrects global ROTATION only. Method: horizontal ink
+    density profiles are computed per vertical slice; adjacent profiles are
+    cross-correlated over a bounded shift window and the accumulated
+    per-column displacement field is inverse-warped with cv2.remap.
+
+    Safety rails (a bad warp damages the page — skip on ANY doubt):
+    - needs confident correlations on at least half the slices;
+    - displacement field is mean-centered, clipped to ±5% page height;
+    - no-op when peak displacement < 1% of height;
+    - any exception returns the ORIGINAL image untouched."""
+    if not CV_AVAILABLE or np is None:
+        return cv_img, ""
+    try:
+        gray = cv2.cvtColor(cv_img, cv2.COLOR_BGR2GRAY)
+        h, w = gray.shape
+        if h < 200 or w < 400:
+            return cv_img, ""
+        binimg = cv2.adaptiveThreshold(
+            ~gray, 255, cv2.ADAPTIVE_THRESH_MEAN_C, cv2.THRESH_BINARY, 15, -2
+        )
+        # keep only long horizontal structures (text-line strokes)
+        horizontal = cv2.morphologyEx(
+            binimg,
+            cv2.MORPH_OPEN,
+            cv2.getStructuringElement(cv2.MORPH_RECT, (max(8, w // 40), 1)),
+        )
+        n_slices = 12
+        slice_w = w // n_slices
+        if slice_w < 40:
+            return cv_img, ""
+        profiles = []
+        for i in range(n_slices):
+            seg = horizontal[:, i * slice_w: (i + 1) * slice_w]
+            profiles.append(seg.sum(axis=1).astype(np.float32))
+        offsets = [0.0]
+        confident = 0
+        max_shift = int(h * 0.06)
+        for i in range(1, n_slices):
+            ref, cur = profiles[i - 1], profiles[i]
+            best, best_v = 0, -1.0
+            for s in range(-max_shift, max_shift + 1, 2):
+                if s >= 0:
+                    a = cur[s:]
+                    b = ref[: len(a)]
+                else:
+                    a = cur[: len(cur) + s]
+                    b = ref[-s: -s + len(a)]
+                if len(a) < h // 4:
+                    continue
+                sa, sb = float(np.std(a)), float(np.std(b))
+                v = float(np.corrcoef(a, b)[0, 1]) if (sa > 0 and sb > 0) else -1.0
+                if v > best_v:
+                    best_v, best = v, float(s)
+            if best_v > 0.55:
+                confident += 1
+            offsets.append(offsets[-1] + best)
+        if confident < max(4, n_slices // 2):
+            return cv_img, ""  # low confidence — never warp on a guess
+        offs = np.array(offsets, dtype=np.float32)
+        offs -= offs.mean()  # straighten relative to the page, not absolute
+        xs = np.arange(n_slices, dtype=np.float32) * slice_w + slice_w / 2.0
+        lim = h * 0.05
+        offs = np.clip(offs, -lim, lim)
+        if float(np.abs(offs).max()) < h * 0.01:
+            return cv_img, ""  # curvature too small to matter
+        map_x, map_y = np.meshgrid(
+            np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32), indexing="xy"
+        )
+        shift_per_col = np.interp(map_x[0, :], xs, offs).astype(np.float32)
+        map_y_src = (map_y + shift_per_col[None, :]).astype(np.float32)
+        out = cv2.remap(cv_img, map_x, map_y_src, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        return out, f"Dewarped page curvature (peak {float(np.abs(offs).max()):.0f}px corrected)"
+    except Exception:
+        return cv_img, ""
+
 def correct_exif_orientation(pil_image: Image.Image) -> Tuple[Image.Image, bool]:
     """Corrects image orientation based on EXIF tags without quality loss."""
     try:
@@ -428,19 +539,18 @@ def process_page_image(input_path: str, output_path: str) -> Dict[str, Any]:
         enhanced, ench_ops = enhance_for_clarity(corrected_pil)
         transformations.extend(ench_ops)
         os.makedirs(os.path.dirname(output_path), exist_ok=True)
-        rgb = enhanced.convert("RGB")
-        rgb.save(output_path, "JPEG", quality=95)
+        saved_path = _save_processed_image(enhanced.convert("RGB"), output_path)
         return {
             "original_width": corrected_pil.width,
             "original_height": corrected_pil.height,
-            "processed_width": rgb.width,
-            "processed_height": rgb.height,
+            "processed_width": enhanced.width,
+            "processed_height": enhanced.height,
             "blur_score": None,
             "is_blurry": False,
             "skew_angle": 0.0,
             "perceptual_hash": p_hash,
             "transformations_applied": transformations,
-            "processed_file_path": output_path
+            "processed_file_path": saved_path
         }
 
     # Convert to OpenCV BGR
@@ -459,6 +569,12 @@ def process_page_image(input_path: str, output_path: str) -> Dict[str, Any]:
         cv_img = rotate_image(cv_img, -skew_angle)
         transformations.append(f"Deskewed by {-skew_angle:.1f} degrees")
 
+    # 3b. Page-curvature dewarp (ZERO token cost — local OpenCV): phone
+    #     photos of notebooks bend text lines; deskew fixes rotation only.
+    cv_img, dewarp_note = dewarp_page(cv_img)
+    if dewarp_note:
+        transformations.append(dewarp_note)
+
     # 4. Illumination balance
     norm_img = normalize_illumination(cv_img)
     transformations.append("Illumination normalized (CLAHE)")
@@ -472,9 +588,9 @@ def process_page_image(input_path: str, output_path: str) -> Dict[str, Any]:
     enhanced, ench_ops = enhance_for_clarity(pil_after_cv)
     transformations.extend(ench_ops)
 
-    # 6. Save processed image
-    os.makedirs(os.path.dirname(output_path), exist_ok=True)
-    enhanced.convert("RGB").save(output_path, "JPEG", quality=95)
+    # 6. Save processed image (nuqta-safe PNG by default — the stored page
+    #    feeds the model, the viewer and every later zoom re-read)
+    saved_path = _save_processed_image(enhanced.convert("RGB"), output_path)
 
     final_w, final_h = enhanced.size
 
@@ -488,5 +604,5 @@ def process_page_image(input_path: str, output_path: str) -> Dict[str, Any]:
         "skew_angle": skew_angle,
         "perceptual_hash": p_hash,
         "transformations_applied": transformations,
-        "processed_file_path": output_path
+        "processed_file_path": saved_path
     }

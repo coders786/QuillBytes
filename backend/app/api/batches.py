@@ -244,7 +244,7 @@ async def create_batch_and_upload_pages(
             batch_id=batch.id,
             original_filename=uploaded_file.filename,
             file_path=orig_path,
-            processed_file_path=proc_path,
+            processed_file_path=proc_result.get("processed_file_path") or proc_path,
             file_size_bytes=file_size,
             image_width=proc_result["processed_width"],
             image_height=proc_result["processed_height"],
@@ -391,6 +391,35 @@ def execute_batch_extraction(
         )
         active_memory = InstitutionalMemoryService.compile_active_context(db, institution_id)
 
+        # LEXICON VOCABULARY (built once per batch run — zero tokens): the
+        # institution's approved extractions are the ground-truth word list;
+        # below the calibration floor the guard stays silent by design.
+        _lexicon_vocab = set()
+        try:
+            from app.services import lexicon_guard as _lexicon_build
+            vocab_rows = (
+                db.query(ExtractionResult.structured_data)
+                .join(DocumentPage, ExtractionResult.page_id == DocumentPage.id)
+                .join(Batch, DocumentPage.batch_id == Batch.id)
+                .filter(
+                    Batch.institution_id == institution_id,
+                    Batch.status.in_(["approved", "pdf_generated"]),
+                )
+                .order_by(ExtractionResult.id.desc())
+                .limit(_lexicon_build.MAX_VOCAB_PAGES)
+                .all()
+            )
+            _lexicon_vocab = _lexicon_build.collect_approved_vocabulary(vocab_rows)
+            if job_id and len(_lexicon_vocab) >= _lexicon_build.CALIBRATION_FLOOR:
+                ocr_stream.emit(
+                    job_id,
+                    "status",
+                    stage="lexicon",
+                    message=f"Lexicon guard armed — {len(_lexicon_vocab)}-word vocabulary from this institution's approved papers",
+                )
+        except Exception:
+            _lexicon_vocab = set()
+
         provider = GeminiDocumentProvider(
             model_override=model_override,
             thinking_override=thinking_override,
@@ -465,6 +494,25 @@ def execute_batch_extraction(
             except Exception:
                 page_quality = None
 
+            # SMALL-AI THINKING ROUTER: a tiny flash-lite call judges page
+            # difficulty (clean vs messy) — clean pages run thinking=LOW (much
+            # faster), everything else keeps the engine default. Skipped when
+            # the user manually selected a thinking level (their choice wins).
+            routed_thinking: Optional[str] = None
+            if not thinking_override:
+                try:
+                    routed_thinking = provider.route_thinking_level(
+                        img_to_extract,
+                        page_quality=page_quality,
+                        job_id=job_id,
+                        deadline=deadline,
+                        cancel_check=(lambda: ocr_stream.is_cancel_requested(job_id)) if job_id else None,
+                    )
+                except BatchCancelled:
+                    raise
+                except Exception:
+                    routed_thinking = None
+
             payload = provider.extract_document(
                 image_path=img_to_extract,
                 system_instruction=sys_prompt,
@@ -473,7 +521,28 @@ def execute_batch_extraction(
                 deadline=deadline,
                 cancel_check=(lambda: ocr_stream.is_cancel_requested(job_id)) if job_id else None,
                 page_quality=page_quality,
+                **({"thinking_level_override": routed_thinking} if routed_thinking else {}),
             )
+
+            # ZOOM RE-READ (uncertainty-driven, deterministic): flagged words
+            # are re-read from full-resolution crops in ONE batched call and
+            # merged verbatim. Runs BEFORE the audit so the auditor verifies
+            # the corrected readings. Never fails the page.
+            try:
+                zoomed = provider.zoom_reread_document(
+                    img_to_extract,
+                    payload.extraction,
+                    job_id=job_id,
+                    deadline=deadline,
+                    cancel_check=(lambda: ocr_stream.is_cancel_requested(job_id)) if job_id else None,
+                )
+                if zoomed is not None:
+                    payload.extraction = zoomed
+            except BatchCancelled:
+                raise
+            except Exception:
+                if job_id:
+                    ocr_stream.emit(job_id, "status", stage="zoom", message="Zoom re-read skipped (error) — first-pass readings kept")
 
             # AI AUDIT ROUND (user mandate: "it must run an audit round to find
             # its own mistakes"). One focused second pass over the same page:
@@ -481,7 +550,9 @@ def execute_batch_extraction(
             # RE-GROUNDS every uncertainty bbox (the fix for misplaced
             # highlights). Budget/cancel guarded inside; a failed or skipped
             # audit NEVER fails the page — the first-pass result is kept.
-            audited, _audit_summary = provider.audit_document(
+            # getattr-defensive for stub providers in tests: the routed
+            # thinking kwarg travels only when the router actually fired.
+            audit_kwargs = dict(
                 image_path=img_to_extract,
                 structured=payload.extraction,
                 system_instruction=sys_prompt,
@@ -489,8 +560,31 @@ def execute_batch_extraction(
                 deadline=deadline,
                 cancel_check=(lambda: ocr_stream.is_cancel_requested(job_id)) if job_id else None,
             )
+            if routed_thinking:
+                audit_kwargs["thinking_level_override"] = routed_thinking
+            audited, _audit_summary = provider.audit_document(**audit_kwargs)
             if audited is not None:
                 payload = rebuild_payload_after_audit(payload, audited)
+
+            # LEXICON GUARD (zero-token, deterministic): flag words never seen
+            # in this institution's APPROVED papers as amber uncertainties —
+            # a fluent-hallucination tripwire. Never rewrites anything.
+            try:
+                from app.services import lexicon_guard as _lexicon
+                new_sd, flagged = _lexicon.flag_unfamiliar_words(
+                    payload.extraction.model_dump(), _lexicon_vocab
+                )
+                if flagged:
+                    payload.extraction = ExamPaperExtraction.model_validate(new_sd)
+                    if job_id:
+                        ocr_stream.emit(
+                            job_id,
+                            "status",
+                            stage="lexicon",
+                            message=f"Lexicon guard: {flagged} word(s) not seen in approved papers flagged for review (nothing rewritten)",
+                        )
+            except Exception:
+                pass
 
             # Run deterministic validation
             issues = validate_exam_paper(payload.extraction)

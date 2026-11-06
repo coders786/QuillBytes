@@ -14,6 +14,17 @@ class Settings(BaseSettings):
     GEMINI_ENABLE_CODE_EXECUTION: bool = Field(default=True, description="Enable code execution tool — available but budget-limited by the master prompt")
     GEMINI_MEDIA_RESOLUTION: str = Field(default="high", description="Image media resolution: low, medium, high (high = fine tiles, fewer crops needed)")
 
+    # OCR STABILITY & SPEED PROGRAM (2026-02 research rollout)
+    GEMINI_TEMPERATURE: float = Field(default=0.0, description="Transcription-pass sampling temperature — 0.0 maximizes run-to-run stability")
+    GEMINI_RESPONSE_SCHEMA: bool = Field(default=True, description="Schema-constrained decoding for the transcription pass (responseSchema). Incompatible with the code-execution tool — when on, pass 1 runs tool-free and the deterministic zoom re-read covers crops")
+    GEMINI_CONTEXT_CACHING: bool = Field(default=True, description="Explicit context caching of the master system prompt per (key, model, prompt-hash) — cuts input processing + cost per page")
+    GEMINI_CONTEXT_CACHE_TTL_SECONDS: int = Field(default=3600, description="Context-cache TTL in seconds")
+    GEMINI_THINKING_ROUTER: bool = Field(default=True, description="Small-AI page-difficulty router (flash-lite, minimal thinking) that picks thinking=low for clean pages, medium otherwise")
+    GEMINI_ROUTER_MODEL: str = Field(default="gemini-3.5-flash-lite", description="Model used by the thinking router — must be a small, cheap one")
+    GEMINI_ZOOM_REREAD: bool = Field(default=True, description="Uncertainty-driven zoom re-read: crop low-confidence regions at high resolution and re-read them deterministically")
+    GEMINI_ZOOM_MAX_CROPS: int = Field(default=8, description="Max zoom re-read crops per page (cost cap)")
+    MODEL_IMAGE_FORMAT: str = Field(default="png", description="Format of the model-facing page payload: png (nuqta-safe lossless) or jpeg (legacy)")
+
     # Fallback pipeline (local VLM via ocr-service) — used when Gemini is not
     # configured or fails; every fallback use is disclosed in the stream + UI.
     OCR_FALLBACK_ENABLED: bool = Field(default=True, description="Allow local VLM fallback when Gemini unavailable")

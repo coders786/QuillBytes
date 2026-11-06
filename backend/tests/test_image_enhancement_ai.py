@@ -134,7 +134,7 @@ def test_process_page_image_small_photo_is_upscaled(tmp_path):
     dst = tmp_path / "out.jpg"
     _synthetic_page().save(src, "JPEG", quality=90)
     result = ip.process_page_image(str(src), str(dst))
-    assert os.path.exists(dst)
+    assert os.path.exists(result["processed_file_path"])
     # long edge doubled-ish (AI SR or LANCZOS), capped at 2600
     assert max(result["processed_width"], result["processed_height"]) >= 1200
     assert max(result["processed_width"], result["processed_height"]) <= 2600

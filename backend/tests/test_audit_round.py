@@ -423,7 +423,7 @@ def test_process_page_image_pil_path_enhances(tmp_path, monkeypatch):
     src.write_bytes(_synthetic_jpeg_bytes(w=1000, h=1400))
     out = tmp_path / "out.jpg"
     result = process_page_image(str(src), str(out))
-    with Image.open(out) as im:
+    with Image.open(result["processed_file_path"]) as im:
         assert max(im.size) >= 1500
     assert result["processed_width"] >= 1400
     assert any("upscaled" in t for t in result["transformations_applied"])
