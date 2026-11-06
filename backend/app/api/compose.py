@@ -354,7 +354,7 @@ def send_compose_message(
     return _to_out(s)
 
 
-@router.post("/{session_id}/pdf")
+@router.get("/{session_id}/pdf")
 def compose_session_pdf(
     session_id: str,
     db: Session = Depends(get_db),

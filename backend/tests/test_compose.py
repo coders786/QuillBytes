@@ -857,14 +857,19 @@ def test_api_rename_session(client, fake_engine):
 
 
 def test_api_pdf_endpoint(client, fake_engine):
-    """POST /pdf on a session with a paper -> real PDF bytes; without a
-    paper -> 404 'No paper yet'; missing session -> honest 404."""
+    """GET /pdf on a session with a paper -> real PDF bytes; without a
+    paper -> honest 404. (GET, not POST — the frontend fetches it as a
+    plain download and the route stays link-shareable; the POST/GET
+    mismatch was found as a live 405 in browser E2E.)"""
     sid = client.post(
         "/api/compose",
         json={"first_message": "make a paper"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
-    res = client.post(f"/api/compose/{sid}/pdf", headers={"x-institution-id": "inst-compose"})
+    # POST must fail — the route is a GET now
+    res_post = client.post(f"/api/compose/{sid}/pdf", headers={"x-institution-id": "inst-compose"})
+    assert res_post.status_code == 405
+    res = client.get(f"/api/compose/{sid}/pdf", headers={"x-institution-id": "inst-compose"})
     assert res.status_code == 200, res.text
     assert res.headers["content-type"].startswith("application/pdf")
     assert res.content[:4] == b"%PDF"
@@ -876,11 +881,11 @@ def test_api_pdf_endpoint(client, fake_engine):
         json={},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
-    res2 = client.post(f"/api/compose/{sid2}/pdf", headers={"x-institution-id": "inst-compose"})
+    res2 = client.get(f"/api/compose/{sid2}/pdf", headers={"x-institution-id": "inst-compose"})
     assert res2.status_code == 404
     assert res2.json()["detail"] == "No paper yet — compose one first."
     # missing session -> honest 404
-    res3 = client.post("/api/compose/does-not-exist/pdf", headers={"x-institution-id": "inst-compose"})
+    res3 = client.get("/api/compose/does-not-exist/pdf", headers={"x-institution-id": "inst-compose"})
     assert res3.status_code == 404
     assert "per-instance storage" in res3.json()["detail"]
 

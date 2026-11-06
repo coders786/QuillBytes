@@ -734,10 +734,21 @@ export async function createComposeSession(
   return composeJson<ComposeSessionState>(res);
 }
 
-export async function fetchComposeSession(sessionId: string): Promise<ComposeSessionState> {
+export async function fetchComposeSession(
+  sessionId: string
+): Promise<ComposeSessionState> {
   const res = await queuedFetch(`${API_BASE}/compose/${sessionId}`, {
     headers: getHeaders(),
   });
+  if (!res.ok) {
+    // carry the status so callers can tell "gone" (instance rotated) from
+    // a transient failure and prune their local registry accordingly
+    const err = new Error("That chat isn't available right now.") as Error & {
+      status?: number;
+    };
+    err.status = res.status;
+    throw err;
+  }
   return composeJson<ComposeSessionState>(res);
 }
 
@@ -751,13 +762,93 @@ export interface ComposeSessionSummary {
   updated_at: string | null;
 }
 
-/** List every compose session for this device, newest activity first. */
+/** List every compose session for this device, newest activity first.
+ *  Accepts BOTH wire shapes — the API returns {"sessions": [...]}; a bare
+ *  array is tolerated defensively (integration E2E caught the mismatch:
+ *  the sidebar was permanently "No chats yet"). */
 export async function listComposeSessions(): Promise<ComposeSessionSummary[]> {
   const res = await queuedFetch(`${API_BASE}/compose`, {
     headers: getHeaders(),
   });
   const data = await composeJson<unknown>(res);
-  return Array.isArray(data) ? (data as ComposeSessionSummary[]) : [];
+  const rows = Array.isArray(data)
+    ? data
+    : (data as { sessions?: unknown[] } | null | undefined)?.sessions;
+  return Array.isArray(rows) ? (rows as ComposeSessionSummary[]) : [];
+}
+
+// ---------------------------------------------------------------------------
+// Device-local session registry
+// ---------------------------------------------------------------------------
+
+const SESSION_REGISTRY_KEY = "sd_session_registry";
+const REGISTRY_CAP = 50;
+
+function readRegistry(): ComposeSessionSummary[] {
+  if (typeof window === "undefined") return [];
+  try {
+    const raw = window.localStorage.getItem(SESSION_REGISTRY_KEY);
+    const parsed = raw ? JSON.parse(raw) : [];
+    return Array.isArray(parsed)
+      ? parsed.filter((x): x is ComposeSessionSummary => !!x && typeof (x as ComposeSessionSummary).id === "string")
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeRegistry(list: ComposeSessionSummary[]): void {
+  try {
+    window.localStorage.setItem(SESSION_REGISTRY_KEY, JSON.stringify(list.slice(0, REGISTRY_CAP)));
+  } catch {
+    /* best-effort — storage may be full or partitioned */
+  }
+}
+
+/** Remember/refresh a session this device created or opened. The sidebar
+ *  merges this with the server list: on serverless per-instance storage a
+ *  list call can land on a lambda that has never seen this device's
+ *  sessions — the registry keeps them reachable from this device. */
+export function rememberSession(s: ComposeSessionSummary): void {
+  if (typeof window === "undefined") return;
+  writeRegistry([s, ...readRegistry().filter((x) => x.id !== s.id)]);
+}
+
+/** Drop a session from the device registry (deleted, or 404-gone). */
+export function forgetSession(id: string): void {
+  if (typeof window === "undefined") return;
+  writeRegistry(readRegistry().filter((x) => x.id !== id));
+}
+
+/** The device registry as-is (used to seed the sidebar before/without the
+ *  server list). */
+export function listLocalSessions(): ComposeSessionSummary[] {
+  return readRegistry();
+}
+
+/** Server rows win on conflict; registry-only rows (this device, another
+ *  instance) are kept so the chat stays one tap away. */
+export function mergeSessionLists(
+  server: ComposeSessionSummary[],
+  local: ComposeSessionSummary[]
+): ComposeSessionSummary[] {
+  const byId = new Map<string, ComposeSessionSummary>();
+  for (const s of local) byId.set(s.id, s);
+  for (const s of server) byId.set(s.id, s);
+  return [...byId.values()];
+}
+
+/** Derive a sidebar row from a full session payload (after create/send/
+ *  rename turns) so the registry stays fresh without an extra request. */
+export function sessionSummaryOf(s: ComposeSessionState): ComposeSessionSummary {
+  return {
+    id: s.id,
+    title: s.title || "New paper",
+    mode: s.mode ?? "chat",
+    has_paper: !!s.paper,
+    created_at: s.created_at ?? null,
+    updated_at: s.updated_at ?? null,
+  };
 }
 
 /** Rename a chat (sidebar ⋯ menu). Returns the refreshed session. */

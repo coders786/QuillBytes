@@ -6,9 +6,14 @@ import {
   createComposeSession,
   deleteComposeSession,
   fetchComposeSession,
+  forgetSession,
   listComposeSessions,
+  listLocalSessions,
+  mergeSessionLists,
+  rememberSession,
   renameComposeSession,
   sendComposeMessage,
+  sessionSummaryOf,
   sniffPaperLanguage,
   type ComposeSessionState,
   type ComposeSessionSummary,
@@ -64,18 +69,22 @@ export default function ChatShell() {
     activeIdRef.current = activeSession?.id ?? null;
   }, [activeSession]);
 
-  /** Quietly refresh the sidebar list after any session mutation. */
+  /** Quietly refresh the sidebar list after any session mutation. The
+   *  device registry is merged in — a list call can land on a serverless
+   *  instance that has never seen this device's sessions. */
   const refreshSessions = useCallback(async () => {
     try {
-      const list = await listComposeSessions();
+      const server = await listComposeSessions();
       if (!mountedRef.current) return;
-      setSessions(sortSessions(list));
+      setSessions(sortSessions(mergeSessionLists(server, listLocalSessions())));
     } catch {
       /* best-effort — the list stays as it was */
     }
   }, []);
 
   useEffect(() => {
+    // Instant paint from the device registry, then reconcile with the server.
+    setSessions(sortSessions(listLocalSessions()));
     void refreshSessions();
   }, [refreshSessions]);
 
@@ -105,6 +114,7 @@ export default function ChatShell() {
         if (mountedRef.current && activeIdRef.current === sid) {
           setActiveSession(next);
         }
+        rememberSession(sessionSummaryOf(next));
       } catch {
         if (mountedRef.current && activeIdRef.current === sid) {
           setFailedSend({ text: trimmed, imageDataUrl });
@@ -130,9 +140,12 @@ export default function ChatShell() {
         const session = await fetchComposeSession(id);
         if (!mountedRef.current || selectSeqRef.current !== seq) return; // stale
         setActiveSession(session);
-      } catch {
+        rememberSession(sessionSummaryOf(session));
+      } catch (e) {
+        const gone = (e as { status?: number })?.status === 404;
+        if (gone) forgetSession(id); // instance rotated — stop offering it
         if (mountedRef.current && selectSeqRef.current === seq) {
-          setError("Couldn't open that chat.");
+          setError(gone ? "That chat is no longer on the server." : "Couldn't open that chat.");
         }
       } finally {
         if (mountedRef.current && selectSeqRef.current === seq) {
@@ -157,6 +170,7 @@ export default function ChatShell() {
       try {
         const updated = await renameComposeSession(id, title);
         if (!mountedRef.current) return;
+        rememberSession(sessionSummaryOf(updated));
         if (activeIdRef.current === updated.id) setActiveSession(updated);
       } catch {
         /* keep the old title */
@@ -168,6 +182,7 @@ export default function ChatShell() {
 
   const handleDelete = useCallback(
     async (id: string) => {
+      forgetSession(id);
       try {
         await deleteComposeSession(id);
       } catch {

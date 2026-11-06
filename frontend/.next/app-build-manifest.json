@@ -22,7 +22,7 @@
       "static/chunks/main-app-c2bf65c7511880e1.js",
       "static/chunks/297-7295b248ad97a1e5.js",
       "static/chunks/418-ce87e77d0c4729cd.js",
-      "static/chunks/960-30391ba34516fcbf.js",
+      "static/chunks/960-b0ffc4c3b550722d.js",
       "static/chunks/app/batches/[id]/review/page-9ecfab5552329cff.js"
     ],
     "/compose/page": [
@@ -38,8 +38,8 @@
       "static/chunks/255-b1e2483a7e02feee.js",
       "static/chunks/main-app-c2bf65c7511880e1.js",
       "static/chunks/297-7295b248ad97a1e5.js",
-      "static/chunks/960-30391ba34516fcbf.js",
-      "static/chunks/app/page-d8666d5992238bf6.js"
+      "static/chunks/960-b0ffc4c3b550722d.js",
+      "static/chunks/app/page-0c8206ac809b22f9.js"
     ],
     "/memory/page": [
       "static/chunks/webpack-2eb758dea75faf50.js",
@@ -47,7 +47,7 @@
       "static/chunks/255-b1e2483a7e02feee.js",
       "static/chunks/main-app-c2bf65c7511880e1.js",
       "static/chunks/297-7295b248ad97a1e5.js",
-      "static/chunks/960-30391ba34516fcbf.js",
+      "static/chunks/960-b0ffc4c3b550722d.js",
       "static/chunks/app/memory/page-890e3309730acbb3.js"
     ],
     "/dashboard/page": [
@@ -56,7 +56,7 @@
       "static/chunks/255-b1e2483a7e02feee.js",
       "static/chunks/main-app-c2bf65c7511880e1.js",
       "static/chunks/297-7295b248ad97a1e5.js",
-      "static/chunks/960-30391ba34516fcbf.js",
+      "static/chunks/960-b0ffc4c3b550722d.js",
       "static/chunks/app/dashboard/page-aff5e3115e1651aa.js"
     ]
   }
