@@ -16,11 +16,8 @@ import {
   Save,
   Download,
   Database,
-  ChevronRight,
-  ChevronLeft,
   Sparkles,
   Info,
-  Layers,
   Terminal,
   ExternalLink,
   HardDriveUpload,
@@ -50,6 +47,8 @@ import { UncertainText, UncertaintyPanel } from "@/components/UncertaintyLayer";
 import GoogleDocsPanel from "@/components/GoogleDocsPanel";
 import PaperPreview from "@/components/PaperPreview";
 import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIssue, CertaintyReport } from "@/lib/types";
+import LegacyHeader from "@/components/chat/LegacyHeader";
+import LegacyFooter from "@/components/chat/LegacyFooter";
 
 /**
  * Fallback roster — mirrors the backend MODEL_REGISTRY (ai.google.dev roster,
@@ -457,25 +456,37 @@ export default function BatchReviewPage() {
 
   if (loadError) {
     return (
-      <div className="py-16 px-4 max-w-xl mx-auto text-center space-y-4">
-        <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto" />
-        <h1 className="text-base font-bold text-slate-800">Batch unavailable</h1>
-        <p className="text-xs text-slate-600 leading-relaxed break-words">{loadError}</p>
-        <Link
-          href="/"
-          className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition"
-        >
-          Back to Batches
-        </Link>
+      <div className="min-h-screen flex flex-col bg-slate-50">
+        <LegacyHeader />
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <div className="py-16 px-4 max-w-xl mx-auto text-center space-y-4">
+            <AlertTriangle className="w-10 h-10 text-amber-500 mx-auto" />
+            <h1 className="text-base font-bold text-slate-800">Batch unavailable</h1>
+            <p className="text-xs text-slate-600 leading-relaxed break-words">{loadError}</p>
+            <Link
+              href="/dashboard"
+              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-semibold shadow-sm transition"
+            >
+              Back to Batches
+            </Link>
+          </div>
+        </main>
+        <LegacyFooter />
       </div>
     );
   }
 
   if (loading || !batch) {
     return (
-      <div className="py-20 text-center text-slate-500 flex items-center justify-center gap-2">
-        <RefreshCw className="w-5 h-5 animate-spin" />
-        Loading review workspace...
+      <div className="min-h-screen flex flex-col bg-slate-50">
+        <LegacyHeader />
+        <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+          <div className="py-20 text-center text-slate-500 flex items-center justify-center gap-2">
+            <RefreshCw className="w-5 h-5 animate-spin" />
+            Loading review workspace...
+          </div>
+        </main>
+        <LegacyFooter />
       </div>
     );
   }
@@ -494,13 +505,17 @@ export default function BatchReviewPage() {
     : "Extract (engine status unknown)";
 
   return (
-    <div className="space-y-4">
+    <div className="min-h-screen flex flex-col bg-slate-50">
+      <LegacyHeader />
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <div className="space-y-4">
       {/* Top Breadcrumb & Workflow Action Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-white p-4 rounded-xl border border-slate-200 shadow-sm">
         <div className="flex items-center gap-3 min-w-0">
           <Link
-            href="/"
+            href="/dashboard"
             className="p-1.5 rounded-lg border border-slate-200 hover:bg-slate-50 text-slate-600 transition flex-shrink-0"
+            aria-label="Back to batches"
           >
             <ArrowLeft className="w-4 h-4" />
           </Link>
@@ -1511,6 +1526,9 @@ export default function BatchReviewPage() {
         language={batch?.language || "sindhi"}
         title={batch?.title || ""}
       />
+        </div>
+      </main>
+      <LegacyFooter />
     </div>
   );
 }

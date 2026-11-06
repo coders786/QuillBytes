@@ -4,11 +4,18 @@ One chat session = one paper being composed. Sessions live in the
 per-instance SQLite (same lifetime as batches). The engine is
 gemini-3.5-flash-lite (medium thinking, code execution disabled) —
 see app/services/compose_engine.py.
+
+Engine v2: "chat" is the default mode (free conversation that escalates
+into the short intake once the teacher wants a paper); teachers can send
+photos (data URLs, multimodal turns), sessions can be listed / renamed,
+and the current paper can be exported as PDF.
 """
 from fastapi import APIRouter, Depends, HTTPException, Header, status
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
-from typing import Optional
+from typing import Any, Dict, List, Optional
 import re
+import tempfile
 
 from app.database import get_db
 from app.models.compose import ComposeSession
@@ -17,17 +24,23 @@ from app.schemas.compose import (
     ComposeMessageIn,
     ComposeSessionCreate,
     ComposeSessionOut,
+    ComposeSessionRename,
+    ComposeSessionSummary,
 )
+from app.schemas.extraction import ExamPaperExtraction
 from app.services.compose_engine import (
+    CHAT_GREETING,
     GREETING,
     INTERVIEW_GREETING,
     MAX_STORED_MESSAGES,
     run_compose_turn,
 )
+from app.services.pdf_generator import generate_sindhi_pdf
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
 
-MODES = ("instant", "interview")
+MODES = ("chat", "instant", "interview")
+DEFAULT_MODE = "chat"  # engine v2: unified chat is the default (was "instant")
 
 GONE_DETAIL = (
     "Compose session not found on this server instance — a restart or redeploy "
@@ -45,6 +58,12 @@ def get_current_institution_id(x_institution_id: Optional[str] = Header(None)) -
     return x_institution_id or "default-institution"
 
 
+def _resolve_mode(raw: Optional[str]) -> str:
+    """Absent/unknown/legacy-null mode -> "chat". Stored "instant"/"interview"
+    (legacy sessions) keep their behaviour — they are in MODES."""
+    return raw if raw in MODES else DEFAULT_MODE
+
+
 def _sniff_language(text: str) -> str:
     if _SINDHI_CHARS.search(text or ""):
         return "sindhi"
@@ -53,12 +72,50 @@ def _sniff_language(text: str) -> str:
     return "english"
 
 
+def _paper_language(paper: Dict[str, Any], fallback: str) -> str:
+    """The paper's own content decides the PDF language — the session hint
+    (column default "sindhi", sniffed once from the first chat message) is
+    only the fallback for a contentless paper. An English chat that produced
+    an English paper must not print Sindhi labels/RTL, and a Sindhi paper
+    from an English-typed chat must still print Sindhi. Mirrors the
+    frontend's sniffPaperLanguage (see frontend/src/lib/api.ts)."""
+    parts: List[str] = []
+
+    def _collect(v: Any) -> None:
+        if isinstance(v, str):
+            parts.append(v)
+        elif isinstance(v, list):
+            for x in v:
+                _collect(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                _collect(x)
+
+    _collect(paper or {})
+    text = " ".join(parts)
+    if not text.strip():
+        return fallback if fallback in ("sindhi", "urdu", "english") else "sindhi"
+    if _SINDHI_CHARS.search(text):
+        return "sindhi"
+    if _ARABIC_CHARS.search(text):
+        return "urdu"
+    return "english"
+
+
+def _greeting_for(mode: str) -> str:
+    if mode == "interview":
+        return INTERVIEW_GREETING
+    if mode == "instant":
+        return GREETING
+    return CHAT_GREETING
+
+
 def _to_out(s: ComposeSession) -> ComposeSessionOut:
     return ComposeSessionOut(
         id=s.id,
         title=s.title or "New paper",
         language=s.language or "sindhi",
-        mode=s.mode if s.mode in MODES else "instant",
+        mode=_resolve_mode(s.mode),
         paper=s.paper_json,
         intake=s.intake_json,
         messages=[ChatMessage.model_validate(m) for m in (s.messages or [])],
@@ -100,7 +157,36 @@ def _append(db: Session, s: ComposeSession, role: str, text: str, meta: Optional
         entry["meta"] = meta
     msgs.append(entry)
     s.messages = msgs[-MAX_STORED_MESSAGES:]
-    s.updated_at = s.updated_at  # onupdate handles it
+    # FIX-4: no explicit `s.updated_at = s.updated_at` touch — the Column
+    # onupdate fires on the flush of the reassignment above; the old
+    # self-assignment was a misleading no-op.
+
+
+def _is_default_title(s: ComposeSession) -> bool:
+    return s.title in (None, "", "New paper")
+
+
+def _auto_title(s: ComposeSession, teacher_text: str) -> None:
+    """FIX-3: while the title is still the default, promote the teacher's
+    first message to the session title (first 48 chars, whitespace
+    collapsed). The header-based label below takes precedence when it fires —
+    this is the fallback for turns that do not ship a paper."""
+    if not _is_default_title(s):
+        return
+    t = " ".join((teacher_text or "").split())[:48].strip()
+    if t:
+        s.title = t
+
+
+def _title_from_paper(s: ComposeSession, paper: Dict[str, Any]) -> None:
+    """Existing header-based auto-title, kept verbatim in spirit: when a
+    paper arrives and the title is still default, use the exam title /
+    subject label. Applied BEFORE _auto_title so the header label wins
+    (FIX-3 precedence)."""
+    hdr = (paper.get("header") or {})
+    label = hdr.get("exam_title") or hdr.get("subject_name")
+    if label and _is_default_title(s):
+        s.title = str(label)[:255]
 
 
 @router.post("", response_model=ComposeSessionOut, status_code=status.HTTP_201_CREATED)
@@ -113,19 +199,24 @@ def create_compose_session(
     draft immediately when `first_message` is present (one round trip for the
     teacher's very first action).
 
-    mode="interview" starts the conversational interrogation instead: the
-    greeting is the first question and the engine interviews one question
-    per turn until the intake checklist is ready (or the teacher cuts it
+    mode="chat" (default) is the unified conversation: free chat that
+    escalates into a short intake once the teacher wants a paper (or sends
+    a photo of one). "instant" composes on the very first message;
+    "interview" starts the conversational interrogation instead: the
+    greeting is the first question and the engine asks one question per
+    turn until the intake checklist is ready (or the teacher cuts it
     short) — then it composes.
     """
-    mode = dto.mode if dto.mode in MODES else "instant"
+    mode = _resolve_mode(dto.mode)
     s = ComposeSession(institution_id=institution_id, messages=[], mode=mode)
     if dto.title:
         s.title = dto.title[:255]
     db.add(s)
-    db.commit()
-    db.refresh(s)
-    _append(db, s, "assistant", INTERVIEW_GREETING if mode == "interview" else GREETING)
+    # FIX-1: nothing is durable until the engine succeeds. flush() gives the
+    # row an identity inside the open transaction (no commit yet) so the
+    # failure path below can delete it again — no orphan "New paper" rows.
+    db.flush()
+    _append(db, s, "assistant", _greeting_for(mode))
 
     if dto.first_message and dto.first_message.strip():
         first = dto.first_message.strip()[:4000]
@@ -134,15 +225,47 @@ def create_compose_session(
         try:
             result = run_compose_turn(None, [], first, mode=mode)
         except Exception as exc:
+            db.delete(s)
+            db.commit()
             raise _engine_503(exc)
         _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
         if result.get("changed") and result.get("paper"):
             s.paper_json = result["paper"]
+            _title_from_paper(s, result["paper"])
         if result.get("intake"):
             s.intake_json = result["intake"]
+        _auto_title(s, first)
     db.commit()
     db.refresh(s)
     return _to_out(s)
+
+
+@router.get("")
+def list_compose_sessions(
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+) -> Dict[str, Any]:
+    """Session list for the sidebar: institution-scoped, most recently
+    active first (updated_at DESC, created_at DESC tiebreak)."""
+    rows = (
+        db.query(ComposeSession)
+        .filter(ComposeSession.institution_id == institution_id)
+        .order_by(ComposeSession.updated_at.desc(), ComposeSession.created_at.desc())
+        .all()
+    )
+    return {
+        "sessions": [
+            ComposeSessionSummary(
+                id=s.id,
+                title=s.title or "New paper",
+                mode=_resolve_mode(s.mode),
+                has_paper=s.paper_json is not None,
+                created_at=s.created_at,
+                updated_at=s.updated_at,
+            )
+            for s in rows
+        ]
+    }
 
 
 @router.get("/{session_id}", response_model=ComposeSessionOut)
@@ -154,6 +277,21 @@ def get_compose_session(
     return _to_out(_get_session(db, institution_id, session_id))
 
 
+@router.patch("/{session_id}", response_model=ComposeSessionOut)
+def rename_compose_session(
+    session_id: str,
+    dto: ComposeSessionRename,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    """Rename a session (teacher-facing title in the session list)."""
+    s = _get_session(db, institution_id, session_id)
+    s.title = dto.title.strip()[:255]
+    db.commit()
+    db.refresh(s)
+    return _to_out(s)
+
+
 @router.post("/{session_id}/messages", response_model=ComposeSessionOut)
 def send_compose_message(
     session_id: str,
@@ -162,28 +300,87 @@ def send_compose_message(
     institution_id: str = Depends(get_current_institution_id),
 ):
     s = _get_session(db, institution_id, session_id)
-    text = dto.text.strip()[:4000]
+    text = (dto.text or "").strip()[:4000]
     prior = list(s.messages or [])
-    _append(db, s, "teacher", text)
-    if not s.language:
+    if dto.image_data_url:
+        # Photo turn: keep the teacher's text ("" when absent) and stamp the
+        # data URL on the teacher message so photo turns are auditable.
+        _append(db, s, "teacher", text, meta={"image_data_url": dto.image_data_url})
+    else:
+        _append(db, s, "teacher", text)
+    if not s.language and text:
         s.language = _sniff_language(text)
-    mode = s.mode if s.mode in MODES else "instant"
+    mode = _resolve_mode(s.mode)
     try:
-        result = run_compose_turn(s.paper_json, prior, text, mode=mode, intake=s.intake_json)
+        result = run_compose_turn(
+            s.paper_json,
+            prior,
+            text or "",
+            mode=mode,
+            intake=s.intake_json,
+            image_data_url=dto.image_data_url,
+        )
+    except ValueError:
+        # Engine-side data-URL validation failure — friendly 422; the turn is
+        # not persisted (nothing was committed, the staged message is lost).
+        raise HTTPException(
+            status_code=422,
+            detail="That photo couldn't be read — try sending it again.",
+        )
     except Exception as exc:
-        raise _engine_503(exc)
+        # FIX-2: an engine hiccup must never lose the teacher's message —
+        # store an honest apology, keep the stored paper untouched, and
+        # return the session 200 so the teacher can simply resend.
+        _append(
+            db,
+            s,
+            "assistant",
+            "I hit a snag on my side — please send that again in a moment.",
+            meta={"engine_error": True},
+        )
+        _auto_title(s, text)
+        db.commit()
+        db.refresh(s)
+        return _to_out(s)
     _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
     if result.get("changed") and result.get("paper"):
         s.paper_json = result["paper"]
-        hdr = (result["paper"].get("header") or {})
-        label = hdr.get("exam_title") or hdr.get("subject_name")
-        if label and (not s.title or s.title == "New paper"):
-            s.title = str(label)[:255]
+        _title_from_paper(s, result["paper"])
     if result.get("intake"):
         s.intake_json = result["intake"]
+    _auto_title(s, text)
     db.commit()
     db.refresh(s)
     return _to_out(s)
+
+
+@router.post("/{session_id}/pdf")
+def compose_session_pdf(
+    session_id: str,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+) -> FileResponse:
+    """Render the session's current paper to a board-style A4 PDF."""
+    s = _get_session(db, institution_id, session_id)
+    if s.paper_json is None:
+        raise HTTPException(status_code=404, detail="No paper yet — compose one first.")
+    extraction = ExamPaperExtraction.model_validate(s.paper_json)
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", (s.title or "paper"))[:40].strip("-").lower() or "paper"
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+        path = tmp.name
+    generate_sindhi_pdf(
+        [extraction],
+        path,
+        # Content decides the print language; the session hint is only the
+        # fallback (see _paper_language).
+        language=_paper_language(s.paper_json, s.language or "sindhi"),
+    )
+    # NOTE: NamedTemporaryFile(delete=False) + FileResponse — Starlette's
+    # FileResponse does NOT unlink the file after sending it. That is
+    # acceptable here: the file lives on ephemeral /tmp storage which the
+    # OS reaps; delete=False is what lets the file survive until the
+    # response has been fully streamed.
+    return FileResponse(path, media_type="application/pdf", filename=f"{slug}.pdf")
 
 
 @router.delete("/{session_id}")

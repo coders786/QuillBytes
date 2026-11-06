@@ -14,6 +14,7 @@ Pins (user mandate, 2026-11-05):
 The Gemini call itself is mocked — no network in tests.
 """
 
+import base64
 import json
 
 import pytest
@@ -31,6 +32,8 @@ from app.services.compose_engine import (
     INTAKE_END,
     INTAKE_START,
     INTERVIEW_GREETING,
+    CHAT_GREETING,
+    SUGGEST_CAMERA,
     _extract_intake,
     _merge_intake,
     _parse_paper_blob,
@@ -432,10 +435,12 @@ def test_engine_instant_mode_ignores_intake_path(monkeypatch):
 
     monkeypatch.setattr(compose_engine, "_call_model", _fake_call)
     monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
-    result = compose_engine.run_compose_turn(None, [], "ڪلاس 5 جو سنڌي پرچو")
+    # mode="instant" passed EXPLICITLY (engine default is "chat" since v2)
+    result = compose_engine.run_compose_turn(None, [], "ڪلاس 5 جو سنڌي پرچو", mode="instant")
     assert captured["system"] == SYSTEM_PROMPT  # no addendum in instant mode
     assert "INTAKE CHECKLIST" not in captured["content"]
     assert result["intake"] is None
+    assert result["meta"]["mode"] == "instant"
 
 
 def test_api_create_interview_session_greeting_is_first_question(client, fake_engine):
@@ -456,14 +461,18 @@ def test_api_create_interview_session_greeting_is_first_question(client, fake_en
     assert body["intake"] is None
 
 
-def test_api_create_without_mode_defaults_to_instant(client, fake_engine):
+def test_api_create_without_mode_defaults_to_chat(client, fake_engine):
+    """Engine v2: absent mode -> "chat" (was "instant" pre-v2), and the
+    chat greeting is the new plain ChatGPT-like opener."""
     body = client.post(
         "/api/compose",
         json={},
         headers={"x-institution-id": "inst-compose"},
     ).json()
-    assert body["mode"] == "instant"
+    assert body["mode"] == "chat"
+    assert body["messages"][0]["text"] == CHAT_GREETING
     assert body["messages"][0]["text"] != INTERVIEW_GREETING
+    assert fake_engine["n"] == 0  # greeting is static — no model call spent
 
 
 def test_api_interview_turn_stores_intake_and_paper(client, monkeypatch):
@@ -593,4 +602,498 @@ def test_api_rejects_unknown_mode_gracefully(client, fake_engine):
         json={"mode": "yolo"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
-    assert body["mode"] == "instant"  # unknown mode falls back, no 500
+    # engine v2: unknown mode falls back to "chat" (was "instant"), no 500
+    assert body["mode"] == "chat"
+    assert body["messages"][0]["text"] == CHAT_GREETING
+
+
+# ---------------------------------------------------------------------------
+# 5. engine v2 — chat default, camera signal, image turns
+# ---------------------------------------------------------------------------
+
+def _png_data_url(payload: bytes) -> str:
+    return "data:image/png;base64," + base64.b64encode(payload).decode()
+
+
+def _chat_no_paper_fake(monkeypatch, reply_text: str, intake_json: str = '{"class_or_grade": "5"}'):
+    """Chat-mode fake: plain reply + INTAKE block, NO paper block."""
+
+    def _fake(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        return (
+            f"{reply_text}\n"
+            f"{INTAKE_START}\n{intake_json}\n{INTAKE_END}"
+        )
+
+    monkeypatch.setattr(compose_engine, "_call_model", _fake)
+    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+
+
+def test_api_chat_free_turn_stores_intake_no_paper(client, monkeypatch):
+    """Free-chat turn: plain reply + INTAKE with one field -> 200, no paper,
+    intake persisted, and no bookkeeping markers leak into the reply."""
+    _chat_no_paper_fake(monkeypatch, "Great! Which subject is the paper for?")
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    body = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "I need a paper for class 5"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body["paper"] is None
+    assert body["intake"]["class_or_grade"] == "5"
+    assert body["intake"]["ready"] is False
+    last = body["messages"][-1]
+    assert last["role"] == "assistant"
+    assert INTAKE_START not in last["text"]
+    assert PAPER_START not in last["text"]
+    assert SUGGEST_CAMERA not in last["text"]
+    assert last["text"].startswith("Great!")
+    assert last["meta"]["mode"] == "chat"
+    assert last["meta"]["suggest_camera"] is False
+    assert last["meta"]["image_processed"] is False
+
+
+def test_api_chat_suggest_camera_marker_stripped(client, monkeypatch):
+    """The model may end its reply with the camera signal on its own line —
+    it must be stripped from the stored text and surfaced in meta."""
+    reply = "Happy to! If you have last year's paper, a photo would help a lot."
+    fake_reply = reply + "\n" + SUGGEST_CAMERA
+    _chat_no_paper_fake(monkeypatch, fake_reply)
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    body = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "can you copy last year's paper?"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    last = body["messages"][-1]
+    assert SUGGEST_CAMERA not in last["text"]
+    assert last["text"] == reply  # marker + its blank line tidied away
+    assert last["meta"]["suggest_camera"] is True
+    assert body["intake"]["class_or_grade"] == "5"  # intake still captured
+
+
+def test_api_image_turn_multimodal_contents_and_meta(client, monkeypatch):
+    """Image turn: the engine call must receive LIST contents whose first
+    element carries the decoded bytes; the teacher message keeps the data
+    URL in meta, the assistant meta reports image_processed."""
+    img_bytes = b"\x89PNG\r\n\x1a\n fake-image-bytes"
+    url = _png_data_url(img_bytes)
+    seen = {}
+
+    def _fake(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        seen["contents"] = user_content
+        return (
+            "I can see a Class 5 Sindhi annual paper with 50 marks.\n"
+            f"{INTAKE_START}\n"
+            '{"class_or_grade": "5", "subject_name": "Sindhi", "ready": false}\n'
+            f"{INTAKE_END}"
+        )
+
+    monkeypatch.setattr(compose_engine, "_call_model", _fake)
+    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"image_data_url": url},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    # the model call saw a multimodal list: [image Part, text with the note]
+    contents = seen["contents"]
+    assert isinstance(contents, list) and len(contents) == 2
+    assert contents[0].inline_data.data == img_bytes
+    assert contents[0].inline_data.mime_type == "image/png"
+    assert isinstance(contents[1], str)
+    assert "sent a photo" in contents[1]
+    # teacher message persisted with the photo meta (text empty when absent)
+    teacher = [m for m in body["messages"] if m["role"] == "teacher"][-1]
+    assert teacher["text"] == ""
+    assert teacher["meta"]["image_data_url"] == url
+    # assistant meta reports the processed image + the read intake
+    assistant = body["messages"][-1]
+    assert assistant["meta"]["image_processed"] is True
+    assert body["intake"]["subject_name"] == "Sindhi"
+    assert body["paper"] is None
+
+
+# ---------------------------------------------------------------------------
+# 6. engine v2 — API robustness (FIX-1/2), list / rename / pdf, auto-title
+# ---------------------------------------------------------------------------
+
+def test_api_message_turn_engine_failure_returns_200_apology(client, monkeypatch):
+    """FIX-2: engine failure on a message turn -> 200 + apology message with
+    engine_error meta. The teacher's words are persisted and the stored
+    paper is untouched (no silent rollback loss)."""
+    # first: the standard paper-shipping fake so the create seeds a paper
+    def _paper_fake(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        return (
+            "Here's your paper ✓\n"
+            f"{PAPER_START}\n{json.dumps(GOOD_PAPER, ensure_ascii=False)}\n{PAPER_END}"
+        )
+
+    monkeypatch.setattr(compose_engine, "_call_model", _paper_fake)
+    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    sid = client.post(
+        "/api/compose",
+        json={"first_message": "make a paper"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    seeded = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()
+    assert seeded["paper"] is not None
+    snapshot = json.dumps(seeded["paper"], sort_keys=True)
+
+    # now: the engine breaks on the NEXT turn
+    def _boom(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        raise RuntimeError("model exploded")
+
+    monkeypatch.setattr(compose_engine, "_call_model", _boom)
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "please fix question 3"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    roles = [m["role"] for m in body["messages"]]
+    assert roles[-2:] == ["teacher", "assistant"]
+    assert body["messages"][-2]["text"] == "please fix question 3"  # never lost
+    apology = body["messages"][-1]
+    assert "snag" in apology["text"]
+    assert apology["meta"] == {"engine_error": True}
+    assert json.dumps(body["paper"], sort_keys=True) == snapshot  # paper untouched
+
+
+def test_api_create_engine_failure_leaves_no_orphan(client, monkeypatch):
+    """FIX-1: create-with-first-message engine failure -> 503 AND nothing is
+    persisted — a later list shows zero sessions for the institution."""
+
+    def _boom(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        raise RuntimeError("engine down")
+
+    monkeypatch.setattr(compose_engine, "_call_model", _boom)
+    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    res = client.post(
+        "/api/compose",
+        json={"first_message": "hello there"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 503
+    assert "temporarily unavailable" in res.json()["detail"]
+    listing = client.get("/api/compose", headers={"x-institution-id": "inst-compose"})
+    assert listing.status_code == 200
+    assert listing.json() == {"sessions": []}  # no orphan "New paper" session
+
+
+def test_api_list_sessions_order_flags_and_scoping(client, fake_engine):
+    """GET /compose: newest-first ordering, has_paper flags, institution
+    scoping (a second institution sees none)."""
+    a_id = client.post(
+        "/api/compose",
+        json={"first_message": "make a paper"},  # engine fake ships GOOD_PAPER
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    b_id = client.post(
+        "/api/compose",
+        json={},  # greeting only -> no paper
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    res = client.get("/api/compose", headers={"x-institution-id": "inst-compose"})
+    assert res.status_code == 200
+    rows = res.json()["sessions"]
+    assert [r["id"] for r in rows] == [b_id, a_id]  # newest activity first
+    flags = {r["id"]: r["has_paper"] for r in rows}
+    assert flags[a_id] is True
+    assert flags[b_id] is False
+    by_id = {r["id"]: r for r in rows}
+    assert by_id[b_id]["title"] == "New paper"  # fallback title
+    assert by_id[b_id]["mode"] == "chat"
+    assert set(by_id[a_id].keys()) >= {"id", "title", "mode", "has_paper", "created_at", "updated_at"}
+    # institution scoping holds for the list endpoint too
+    other = client.get("/api/compose", headers={"x-institution-id": "inst-other"}).json()
+    assert other == {"sessions": []}
+
+
+def test_api_rename_session(client, fake_engine):
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    res = client.patch(
+        f"/api/compose/{sid}",
+        json={"title": "Annual exam draft"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["title"] == "Annual exam draft"
+    # empty title is rejected by the schema (min_length=1) -> 422
+    res2 = client.patch(
+        f"/api/compose/{sid}",
+        json={"title": ""},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res2.status_code == 422
+    # missing session -> the honest per-instance 404
+    res3 = client.patch(
+        "/api/compose/does-not-exist",
+        json={"title": "x"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res3.status_code == 404
+    assert "per-instance storage" in res3.json()["detail"]
+
+
+def test_api_pdf_endpoint(client, fake_engine):
+    """POST /pdf on a session with a paper -> real PDF bytes; without a
+    paper -> 404 'No paper yet'; missing session -> honest 404."""
+    sid = client.post(
+        "/api/compose",
+        json={"first_message": "make a paper"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    res = client.post(f"/api/compose/{sid}/pdf", headers={"x-institution-id": "inst-compose"})
+    assert res.status_code == 200, res.text
+    assert res.headers["content-type"].startswith("application/pdf")
+    assert res.content[:4] == b"%PDF"
+    # Sindhi title slugs to nothing -> "paper"; check the filename header
+    assert 'filename="paper.pdf"' in res.headers.get("content-disposition", "")
+    # session without a paper
+    sid2 = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    res2 = client.post(f"/api/compose/{sid2}/pdf", headers={"x-institution-id": "inst-compose"})
+    assert res2.status_code == 404
+    assert res2.json()["detail"] == "No paper yet — compose one first."
+    # missing session -> honest 404
+    res3 = client.post("/api/compose/does-not-exist/pdf", headers={"x-institution-id": "inst-compose"})
+    assert res3.status_code == 404
+    assert "per-instance storage" in res3.json()["detail"]
+
+
+def test_api_auto_title_from_first_message(client, monkeypatch):
+    """FIX-3: no paper shipped -> title becomes the 48-char prefix of the
+    teacher's first message (whitespace collapsed)."""
+    _chat_no_paper_fake(monkeypatch, "Got it — working on it.")
+    msg = "Class 5   Sindhi paper with 20 MCQs for the annual test please"
+    body = client.post(
+        "/api/compose",
+        json={"first_message": msg},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    expected = " ".join(msg.split())[:48]
+    assert body["title"] == expected
+    assert body["title"].startswith("Class 5 Sindhi paper with 20 MCQs")
+
+
+def test_api_auto_title_header_label_takes_precedence(client, fake_engine):
+    """FIX-3 precedence: when the reply ships a paper with a header, the
+    header label (exam title) wins over the teacher-message prefix."""
+    body = client.post(
+        "/api/compose",
+        json={"first_message": "just make a nice paper for me quickly please"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body["paper"] is not None
+    assert body["title"] == GOOD_PAPER["header"]["exam_title"]  # ساليانو امتحان ۲۰۲۶
+
+
+def test_api_auto_title_on_message_turn(client, monkeypatch):
+    """FIX-3 on message turns: a paper-less chat session gets titled from the
+    first teacher message once one arrives."""
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    assert client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()["title"] == "New paper"
+    _chat_no_paper_fake(monkeypatch, "Sure, noted.")
+    body = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "quarterly test for class 6 science"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body["title"] == "quarterly test for class 6 science"
+
+
+def test_api_image_validation_errors(client, monkeypatch):
+    """Bad photos -> friendly 422 'That photo couldn't be read' — plain URLs,
+    non-whitelisted mimes, and over-6MB decoded payloads."""
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+
+    # 1. plain URL (not a data: URL)
+    r1 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"image_data_url": "https://example.com/paper.png"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert r1.status_code == 422
+    assert r1.json()["detail"] == "That photo couldn't be read — try sending it again."
+
+    # 2. whitelisted scheme but non-whitelisted mime (gif)
+    r2 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"image_data_url": _png_data_url(b"GIF89a").replace("image/png", "image/gif")},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert r2.status_code == 422
+    assert r2.json()["detail"] == "That photo couldn't be read — try sending it again."
+
+    # 3. oversized: >6MB decoded (padding), still under the 9M schema cap
+    huge = _png_data_url(b"x" * (6 * 1024 * 1024 + 1))
+    assert len(huge) < 9_000_000
+    r3 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"image_data_url": huge},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert r3.status_code == 422
+    assert r3.json()["detail"] == "That photo couldn't be read — try sending it again."
+
+
+def test_api_empty_message_rejected(client, monkeypatch):
+    """No text AND no photo -> 422 'Send a message or a photo' (schema-level
+    model validator; nothing reaches the engine)."""
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    r1 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "   "},  # whitespace-only text, no photo
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert r1.status_code == 422
+    assert "Send a message or a photo" in r1.text
+    r2 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={},  # neither text nor photo
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert r2.status_code == 422
+    assert "Send a message or a photo" in r2.text
+
+
+def test_api_legacy_instant_and_interview_modes_kept(client, fake_engine):
+    """Legacy modes keep their stored behaviour: "instant" greets with the
+    original GREETING and composes without tracking; "interview" keeps the
+    interrogation greeting (already pinned above) — both stay sticky on
+    message turns."""
+    body = client.post(
+        "/api/compose",
+        json={"mode": "instant"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body["mode"] == "instant"
+    assert body["messages"][0]["text"].startswith("Hi! I'm your paper companion")
+    assert fake_engine["n"] == 0  # static greeting
+    # instant + first_message composes immediately, no intake tracking
+    body2 = client.post(
+        "/api/compose",
+        json={"mode": "instant", "first_message": "class 5 sindhi paper"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body2["mode"] == "instant"
+    assert body2["paper"] is not None  # composed on the very first message
+    assert body2["messages"][-1]["meta"]["mode"] == "instant"
+    # interview greeting still the interrogation opener
+    body3 = client.post(
+        "/api/compose",
+        json={"mode": "interview"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body3["mode"] == "interview"
+    assert body3["messages"][0]["text"] == INTERVIEW_GREETING
+
+
+# ---------------------------------------------------------------------------
+# paper-language sniffing — the paper's content decides the print language
+# ---------------------------------------------------------------------------
+
+def test_paper_language_sniff_sindhi_wins_over_fallback():
+    """GOOD_PAPER is Sindhi content — sniffing must say sindhi even when the
+    session hint says english (English-typed chat, Sindhi paper)."""
+    from app.api.compose import _paper_language
+
+    assert _paper_language(GOOD_PAPER, "english") == "sindhi"
+
+
+def test_paper_language_sniff_english_wins_over_sindhi_default():
+    """An English paper from a session whose language column still holds the
+    "sindhi" default (never re-sniffed — the latent bug) must print English,
+    not Sindhi labels/RTL."""
+    from app.api.compose import _paper_language
+
+    english_paper = {
+        "header": {
+            "institution_name_verbatim": "Public School",
+            "exam_title": "Annual Examination 2026",
+            "class_or_grade": "Class 5",
+            "subject_name": "English",
+            "total_marks": 50,
+        },
+        "sections": [
+            {
+                "section_title": "Section A",
+                "items": [
+                    {
+                        "question_number": "1",
+                        "question_text_verbatim": "Choose the correct answer",
+                        "options": ["cat", "dog", "bat", "hat"],
+                        "assigned_marks": 1,
+                    }
+                ],
+            }
+        ],
+    }
+    assert _paper_language(english_paper, "sindhi") == "english"
+
+
+def test_paper_language_sniff_empty_paper_falls_back():
+    """A contentless paper falls back to the session hint."""
+    from app.api.compose import _paper_language
+
+    assert _paper_language({"header": {}, "sections": []}, "urdu") == "urdu"
+    assert _paper_language(None, "english") == "english"
+
+
+def test_paper_language_sniff_honorific_stays_english():
+    """ﷺ (U+FDFA) lives OUTSIDE the Arabic block — an English paper carrying
+    the honorific must still sniff as English."""
+    from app.api.compose import _paper_language
+
+    paper = {
+        "header": {"exam_title": "Islamic Studies Test"},
+        "sections": [
+            {
+                "section_title": "Section A",
+                "items": [
+                    {
+                        "question_text_verbatim": "The Prophet Muhammad ﷺ was born in",
+                        "options": ["Makkah", "Madinah", "Taif", "Yemen"],
+                        "assigned_marks": 1,
+                    }
+                ],
+            }
+        ],
+    }
+    assert _paper_language(paper, "sindhi") == "english"

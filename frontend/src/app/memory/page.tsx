@@ -6,16 +6,9 @@ import {
   Database,
   Plus,
   Search,
-  CheckCircle2,
-  XCircle,
   Edit2,
   Trash2,
-  Sparkles,
-  Layers,
-  ArrowLeft,
   RefreshCw,
-  Tag,
-  ShieldCheck,
   Save,
 } from "lucide-react";
 import {
@@ -26,6 +19,8 @@ import {
   deleteMemory,
 } from "@/lib/api";
 import { MemoryEntry, MemoryCategory } from "@/lib/types";
+import LegacyHeader from "@/components/chat/LegacyHeader";
+import LegacyFooter from "@/components/chat/LegacyFooter";
 
 export default function InstitutionalMemoryPage() {
   const [memories, setMemories] = useState<MemoryEntry[]>([]);
@@ -141,7 +136,10 @@ export default function InstitutionalMemoryPage() {
   ];
 
   return (
-    <div className="space-y-6">
+    <div className="min-h-screen flex flex-col bg-slate-50">
+      <LegacyHeader />
+      <main className="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+        <div className="space-y-6">
       {/* Header Banner */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-white p-5 rounded-xl border border-slate-200 shadow-sm">
         <div>
@@ -404,6 +402,9 @@ export default function InstitutionalMemoryPage() {
           </form>
         </div>
       )}
+        </div>
+      </main>
+      <LegacyFooter />
     </div>
   );
 }

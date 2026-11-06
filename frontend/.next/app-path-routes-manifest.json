@@ -1,0 +1,8 @@
+{
+  "/_not-found/page": "/_not-found",
+  "/batches/[id]/review/page": "/batches/[id]/review",
+  "/compose/page": "/compose",
+  "/page": "/",
+  "/memory/page": "/memory",
+  "/dashboard/page": "/dashboard"
+}

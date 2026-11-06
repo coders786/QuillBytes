@@ -1,4 +1,8 @@
 {
+  "/_not-found/page": "app/_not-found/page.js",
+  "/batches/[id]/review/page": "app/batches/[id]/review/page.js",
+  "/compose/page": "app/compose/page.js",
   "/page": "app/page.js",
-  "/batches/[id]/review/page": "app/batches/[id]/review/page.js"
+  "/memory/page": "app/memory/page.js",
+  "/dashboard/page": "app/dashboard/page.js"
 }

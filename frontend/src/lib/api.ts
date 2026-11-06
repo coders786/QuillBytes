@@ -4,6 +4,64 @@ import type { ExamPaperExtraction } from "./types";
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 const DEFAULT_INSTITUTION_ID = "default-institution";
 
+const GUEST_ID_STORAGE_KEY = "sd_guest_id";
+
+/**
+ * Stable per-device guest id (localStorage) — used as the institution id for
+ * every request until real sign-in exists, so a teacher's chats stay scoped
+ * to their own device. SSR-safe: on the server the default institution id is
+ * returned instead (all API calls happen in the browser anyway).
+ */
+export function getGuestId(): string {
+  if (typeof window === "undefined") return DEFAULT_INSTITUTION_ID;
+  try {
+    const existing = window.localStorage.getItem(GUEST_ID_STORAGE_KEY);
+    if (existing) return existing;
+    const fresh =
+      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+        ? crypto.randomUUID()
+        : `guest-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    window.localStorage.setItem(GUEST_ID_STORAGE_KEY, fresh);
+    return fresh;
+  } catch {
+    return DEFAULT_INSTITUTION_ID;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Paper language sniffing
+// ---------------------------------------------------------------------------
+
+/**
+ * Sindhi-specific letters (ڪ ڏ ٿ ٽ ڄ ڙ ڱ ڻ) — Urdu shares the Arabic block
+ * but not these. ﷺ (U+FDFA) lives OUTSIDE the Arabic block, so an English
+ * paper carrying the honorific still sniffs as English.
+ */
+const SINDHI_LETTERS = /[ڪڏٿٽڄڙڱڻں]/;
+const ARABIC_BLOCK = /[\u0600-\u06FF]/;
+
+/**
+ * The paper's own content decides its language — NOT the session hint
+ * (which defaults to "sindhi" and is sniffed only once from the first chat
+ * message). An English conversation that produces an English paper must not
+ * print Sindhi option letters / RTL layout, and vice versa.
+ */
+export function sniffPaperLanguage(
+  paper: unknown
+): "sindhi" | "urdu" | "english" {
+  const parts: string[] = [];
+  const collect = (v: unknown) => {
+    if (typeof v === "string") parts.push(v);
+    else if (Array.isArray(v)) v.forEach(collect);
+    else if (v && typeof v === "object") Object.values(v).forEach(collect);
+  };
+  collect(paper);
+  const text = parts.join(" ");
+  if (SINDHI_LETTERS.test(text)) return "sindhi";
+  if (ARABIC_BLOCK.test(text)) return "urdu";
+  return "english";
+}
+
 /**
  * Serialize ALL backend requests through a single-flight queue.
  *
@@ -44,7 +102,7 @@ async function queuedFetchRetry(
 
 function getHeaders(customHeaders: Record<string, string> = {}) {
   return {
-    "x-institution-id": DEFAULT_INSTITUTION_ID,
+    "x-institution-id": getGuestId(),
     ...customHeaders,
   };
 }
@@ -600,10 +658,22 @@ export async function downloadBatchHtml(batchId: string): Promise<void> {
 // paper while the teacher chats. Sessions live on the serving instance.
 // ---------------------------------------------------------------------------
 
+/** Extra structured data the composer can attach to a chat message. */
+export interface ComposeMessageMeta {
+  /** Photo the teacher sent (downscaled JPEG data URL), rendered inline. */
+  image_data_url?: string;
+  /** Assistant hint: invite the teacher to send a photo (camera chip). */
+  suggest_camera?: boolean;
+  /** The engine failed to process this turn — the UI offers a retry. */
+  engine_error?: boolean;
+  /** Forward-compatible: the engine may attach other fields. */
+  [key: string]: unknown;
+}
+
 export interface ComposeChatMessage {
   role: "teacher" | "assistant";
   text: string;
-  meta?: Record<string, unknown> | null;
+  meta?: ComposeMessageMeta | null;
 }
 
 /** Interview mode: the structured intake checklist the engine fills while
@@ -671,13 +741,63 @@ export async function fetchComposeSession(sessionId: string): Promise<ComposeSes
   return composeJson<ComposeSessionState>(res);
 }
 
-export async function sendComposeMessage(sessionId: string, text: string): Promise<ComposeSessionState> {
+/** One row of the sidebar's chat list (GET /api/compose). */
+export interface ComposeSessionSummary {
+  id: string;
+  title: string;
+  mode: string;
+  has_paper: boolean;
+  created_at: string | null;
+  updated_at: string | null;
+}
+
+/** List every compose session for this device, newest activity first. */
+export async function listComposeSessions(): Promise<ComposeSessionSummary[]> {
+  const res = await queuedFetch(`${API_BASE}/compose`, {
+    headers: getHeaders(),
+  });
+  const data = await composeJson<unknown>(res);
+  return Array.isArray(data) ? (data as ComposeSessionSummary[]) : [];
+}
+
+/** Rename a chat (sidebar ⋯ menu). Returns the refreshed session. */
+export async function renameComposeSession(
+  sessionId: string,
+  title: string
+): Promise<ComposeSessionState> {
+  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}`, {
+    method: "PATCH",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ title }),
+  });
+  return composeJson<ComposeSessionState>(res);
+}
+
+/** Send a teacher turn. Optionally attach a photo as a downscaled JPEG
+ *  data URL (camera capture path) — text may be empty when only a photo is
+ *  sent. */
+export async function sendComposeMessage(
+  sessionId: string,
+  text: string,
+  imageDataUrl?: string
+): Promise<ComposeSessionState> {
   const res = await queuedFetch(`${API_BASE}/compose/${sessionId}/messages`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ text }),
+    body: JSON.stringify(
+      imageDataUrl ? { text, image_data_url: imageDataUrl } : { text }
+    ),
   });
   return composeJson<ComposeSessionState>(res);
+}
+
+/** Download the session's rendered paper as a PDF blob. */
+export async function fetchComposePdf(sessionId: string): Promise<Blob> {
+  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}/pdf`, {
+    headers: getHeaders(),
+  });
+  if (!res.ok) throw new Error("The paper file is not ready yet");
+  return res.blob();
 }
 
 export async function deleteComposeSession(sessionId: string): Promise<void> {

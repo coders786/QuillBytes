@@ -16,8 +16,14 @@ Design (user mandate):
   never mentions JSON/models/schemas, and always produces a paper first,
   questions later.
 
-TWO MODES:
-- "instant" (default, original behaviour): compose on the very first
+THREE MODES:
+- "chat" (default, engine v2): unified free conversation. The companion
+  chats normally; the moment the teacher wants a paper (or sends a photo of
+  one) it escalates into the SAME short intake as interview mode and
+  composes the moment the essentials are known. While no paper exists it
+  still reports the ===INTAKE_JSON=== checklist every turn, and may ask for
+  a photo of an existing paper with the ===SUGGEST_CAMERA=== signal.
+- "instant" (original behaviour): compose on the very first
   message and state assumptions — no interrogation.
 - "interview": conversational INTERROGATION first. The engine asks exactly
   one question per turn (class → subject → exam type → marks/time →
@@ -33,6 +39,7 @@ transcript, new message, mode, intake checklist) and returns the reply +
 full paper. Robust to truncated/loose model JSON via the shared salvage
 helpers.
 """
+import base64
 import json
 import time
 from typing import Any, Dict, List, Optional, Tuple
@@ -59,6 +66,12 @@ PAPER_UNCHANGED = "===PAPER_UNCHANGED==="
 
 INTAKE_START = "===INTAKE_JSON==="
 INTAKE_END = "===END_INTAKE_JSON==="
+
+# Chat-mode (engine v2) signal: the model asks the teacher to send a photo
+# of an existing paper and puts this marker alone on its own line after the
+# reply. The engine strips it from the teacher-visible text and surfaces it
+# in meta["suggest_camera"] so the UI can offer camera input.
+SUGGEST_CAMERA = "===SUGGEST_CAMERA==="
 
 # Interview-mode checklist fields the model reports each turn. Everything
 # is a short string (the teacher's own words) or null; `ready` flips true
@@ -89,6 +102,13 @@ INTERVIEW_GREETING = (
     "exactly right — first one: which class is the paper for? (If you already know everything, "
     "just type it all at once — e.g. \"Class 5, Sindhi, annual exam, 20 MCQs, 50 marks\" — "
     "and I'll compose immediately.)"
+)
+
+# Chat mode (engine v2 default): plain, ChatGPT-like opener. English-only,
+# zero mode/engine words — it must read like any familiar chat assistant.
+CHAT_GREETING = (
+    "Hi! What are we making today? Tell me about the paper you need, send a photo "
+    "of one, or just ask me anything."
 )
 
 _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate):
@@ -203,6 +223,73 @@ Fill every field the teacher has told you so far (their own words, short); leave
 rest null. Set "ready": true on the turn where you compose the paper — that turn also
 carries the {PAPER_START} block with the complete paper. Never mention this report to
 the teacher — it is bookkeeping, not conversation."""
+
+
+# ---------------------------------------------------------------------------
+# CHAT MODE (engine v2) — free conversation that escalates into the intake
+# ---------------------------------------------------------------------------
+# Appended to SYSTEM_PROMPT while (mode == "chat" AND no paper yet). Same
+# shape as the interview addendum: friendly chat first; the SHORT intake
+# (one question per turn) only once the teacher actually wants a paper.
+
+_CHAT_ADDENDUM = f"""
+
+CHAT MODE — FRIENDLY FIRST, INTERROGATE ONLY WHEN THE TEACHER WANTS A PAPER
+(this turn and until a paper exists):
+Normal friendly chat comes first: answer in 1-3 short sentences, no forced
+questions. If the teacher isn't asking about papers, just talk normally — do
+not steer the conversation into one.
+When the teacher wants a paper (a new exam/test/worksheet, or sends a photo
+of one), run the SHORT intake. Ask EXACTLY ONE simple question per turn, in
+this order, skipping anything the teacher already told you (never re-ask a
+known fact):
+1. Class/grade — "Which class is this for?"
+2. Subject — "Which subject?"
+3. Exam type — monthly / quarterly / annual / test?
+4. Total marks and time — "Total marks, and how long?"
+5. Question style and count — "MCQs, short or descriptive — and how many?"
+6. Any special topics, chapters or requests (honorifics, duas, name/roll box…)?
+
+Chat rules:
+- If the teacher volunteers several answers at once, absorb them and ask the
+  next MISSING item only.
+- If the teacher says "just make it" (any language: رڳو ٺاهي ڏيو / بس بنا دو) or grows
+  impatient — stop asking, state your assumptions in one sentence, and compose the
+  paper in that same turn.
+- HARD LIMIT: after at most 6 question turns you MUST compose, filling gaps with
+  sensible stated assumptions (default Class 5 Sindhi MCQ paper).
+- The essentials are class, subject, marks and question count/style — once those
+  are known, compose the paper in the SAME turn.
+- If a photo of an existing paper would answer several questions at once, ask
+  them to send it (short, warm) and put {SUGGEST_CAMERA} alone on its own line
+  after the reply.
+
+INTAKE REPORT (every turn while interviewing, after your reply):
+{INTAKE_START}
+{{"class_or_grade": str|null, "subject_name": str|null, "exam_type": str|null,
+ "total_marks": str|null, "duration": str|null, "question_style": str|null,
+ "question_count": str|null, "topics": str|null, "ready": false}}
+{INTAKE_END}
+Fill every field the teacher has told you so far (their own words, short); leave the
+rest null. Set "ready": true on the turn where you compose the paper — that turn also
+carries the {PAPER_START} block with the complete paper. Never mention this report to
+the teacher — it is bookkeeping, not conversation."""
+
+
+# ---------------------------------------------------------------------------
+# IMAGE TURNS (engine v2) — the model's own vision reads the photo
+# ---------------------------------------------------------------------------
+# Appended to the TEXT part of the user content on image turns (the decoded
+# photo rides alongside as a multimodal Part).
+
+_IMAGE_TURN_NOTE = """The teacher sent a photo (attached). Read everything you can.
+- If it's an exam paper/worksheet, fill the intake report from what you read
+  (class, subject, exam type, marks, time, school).
+- Reply with a SHORT list of what you recognized, then ask the ONE most
+  important missing question — or, if essentials are now known, compose the
+  paper in this same turn.
+- If the photo is something else (textbook page, notes), say what you see in
+  one sentence and continue normally."""
 
 
 # ---------------------------------------------------------------------------
@@ -330,6 +417,77 @@ def _merge_intake(
 
 
 # ---------------------------------------------------------------------------
+# image turns (engine v2) — data-URL decode + camera-signal stripping
+# ---------------------------------------------------------------------------
+
+_ALLOWED_IMAGE_MIMES = ("image/png", "image/jpeg", "image/jpg", "image/webp")
+_MAX_DECODED_IMAGE_BYTES = 6 * 1024 * 1024  # 6MB decoded cap
+
+
+def _decode_data_url(data_url: str) -> Tuple[bytes, str]:
+    """Validate + decode a `data:image/...;base64,...` URL into (bytes, mime).
+
+    Strict on purpose — the router turns any ValueError into a friendly 422:
+    - scheme must be data:, payload must be ;base64 and non-empty;
+    - mime whitelist: png / jpeg / jpg (normalized to jpeg) / webp;
+    - base64 must decode to non-empty bytes;
+    - decoded size capped at 6MB.
+    """
+    s = (data_url or "").strip()
+    if not s.startswith("data:"):
+        raise ValueError("Not a data: URL — send the photo as a data:image/...;base64,... URL")
+    header, sep, payload = s.partition(",")
+    if not sep or not payload:
+        raise ValueError("Data URL has no payload")
+    params = header[len("data:"):]
+    mime = params.split(";", 1)[0].strip().lower()
+    if mime not in _ALLOWED_IMAGE_MIMES:
+        raise ValueError(f"Unsupported image type {mime or '(none)'} — use PNG, JPEG or WebP")
+    if ";base64" not in header.lower():
+        raise ValueError("Data URL is not base64-encoded")
+    try:
+        raw = base64.b64decode(payload)
+    except Exception as exc:  # binascii.Error and friends — all bad input
+        raise ValueError(f"Bad base64 image data: {exc}")
+    if not raw:
+        raise ValueError("Empty image data")
+    if len(raw) > _MAX_DECODED_IMAGE_BYTES:
+        raise ValueError("Photo is too large (over 6MB decoded)")
+    # jpg is not an official IANA type — the API wants image/jpeg
+    return raw, ("image/jpeg" if mime == "image/jpg" else mime)
+
+
+def _strip_camera_marker(reply: str) -> str:
+    """Remove the ===SUGGEST_CAMERA=== signal from a teacher-visible reply and
+    tidy what it leaves behind (own-line marker -> stray blank lines, split
+    words). Purely cosmetic bookkeeping — the signal lives in meta."""
+    out = (reply or "").replace(SUGGEST_CAMERA, " ")
+    lines: List[str] = []
+    for raw in out.splitlines():
+        line = " ".join(raw.split())  # trim ends + collapse inner space runs
+        if line:
+            lines.append(line)
+        elif lines and lines[-1]:
+            lines.append("")  # collapse runs of blank lines to one
+    while lines and not lines[-1]:
+        lines.pop()
+    return "\n".join(lines)
+
+
+def _with_retry_note(contents: Any, note: str) -> Any:
+    """Append the corrective-retry note to the TEXT part of the contents.
+    Image parts pass through untouched — the retry must see the photo too."""
+    if isinstance(contents, list):
+        out = list(contents)
+        for i in range(len(out) - 1, -1, -1):
+            if isinstance(out[i], str):
+                out[i] = out[i] + note
+                return out
+        return out
+    return contents + note
+
+
+# ---------------------------------------------------------------------------
 # engine turn — key pool with rotation on TRANSIENT upstream errors
 # ---------------------------------------------------------------------------
 # The composer attaches no tools and uses no context caching, so unlike the
@@ -362,17 +520,19 @@ def _is_transient_error(exc: Exception) -> bool:
 def _call_model_rotating(
     client_builder: Any,
     types: Any,
-    user_content: str,
+    contents: Any,
     system_instruction: str,
 ) -> Tuple[str, Any]:
-    """Try each pool key in order on transient errors. Returns
-    (model_text, client_that_worked) so the corrective retry reuses the
-    working key. Raises the last transient error if every key fails."""
+    """Try each pool key in order on transient errors. `contents` is the
+    already-shaped user content (a plain string, or the multimodal
+    [image_part, text] list on image turns). Returns (model_text,
+    client_that_worked) so the corrective retry reuses the working key.
+    Raises the last transient error if every key fails."""
     last_exc: Optional[Exception] = None
     for api_key in _candidate_keys():
         client = client_builder(api_key, CALL_TIMEOUT_MS)
         try:
-            text = _call_model(client, types, user_content, system_instruction=system_instruction)
+            text = _call_model(client, types, contents, system_instruction=system_instruction)
             return text, client
         except Exception as exc:  # noqa: BLE001 — classified below
             if _is_transient_error(exc):
@@ -415,7 +575,11 @@ def _build_user_content(
     )
 
 
-def _call_model(client: Any, types: Any, user_content: str, system_instruction: str = SYSTEM_PROMPT) -> str:
+def _call_model(client: Any, types: Any, contents: Any, system_instruction: str = SYSTEM_PROMPT) -> str:
+    """One model call. `contents` is passed through as given — a plain
+    string for text turns, or the multimodal [Part.from_bytes(...), text]
+    list for image turns (the caller owns the shape; nothing is rebuilt
+    here)."""
     is_legacy = COMPOSER_MODEL.startswith("gemini-2.5")
     thinking = (
         types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
@@ -431,7 +595,7 @@ def _call_model(client: Any, types: Any, user_content: str, system_instruction: 
     )
     response = client.models.generate_content(
         model=COMPOSER_MODEL,
-        contents=[user_content],
+        contents=contents,
         config=config,
     )
     return (getattr(response, "text", "") or "").strip()
@@ -441,38 +605,65 @@ def run_compose_turn(
     paper: Optional[Dict[str, Any]],
     history: List[Dict[str, Any]],
     user_text: str,
-    mode: str = "instant",
+    mode: str = "chat",
     intake: Optional[Dict[str, Any]] = None,
+    image_data_url: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One teacher turn -> {reply, paper|None, changed, intake|None, meta}.
 
-    mode="interview" (and no paper yet) switches the system prompt to the
-    interrogation contract: one question per turn, ===INTAKE_JSON=== report,
-    compose when the checklist is ready. The moment a paper exists the
-    interview is over — later turns use the standard refine prompt.
+    mode="chat" (default): friendly free conversation; once the teacher
+    wants a paper (or sends a photo of one) it escalates into the SHORT
+    intake — one question per turn with an ===INTAKE_JSON=== report — and
+    composes the moment the essentials are known. mode="interview" keeps
+    the full interrogation contract; mode="instant" composes immediately.
+    In every mode the tracking ends the moment a paper exists — later turns
+    use the standard refine prompt.
+
+    image_data_url (optional): a data:image/...;base64,... photo. It is
+    decoded here and attached to the turn as a multimodal part so the
+    model's own vision can read it; invalid data URLs raise ValueError
+    (the router maps that to a friendly 422).
 
     Never raises for model-level hiccups: on failure it returns the last good
     paper untouched with an honest apology reply. Network/auth errors from the
-    SDK do propagate (the router maps them to a 503).
+    SDK do propagate (the router maps them to a 503 or an apology turn).
     """
     t0 = time.time()
-    interviewing = (mode == "interview") and not paper
-    system_prompt = SYSTEM_PROMPT + _INTERVIEW_ADDENDUM if interviewing else SYSTEM_PROMPT
-    if interviewing:
-        intake = _merge_intake(intake, None)  # normalize the stored checklist
+    has_paper = paper is not None
+    tracking = (not has_paper) and mode in ("chat", "interview")
+    if mode == "chat" and tracking:
+        system_prompt = SYSTEM_PROMPT + _CHAT_ADDENDUM
+    elif mode == "interview" and tracking:
+        system_prompt = SYSTEM_PROMPT + _INTERVIEW_ADDENDUM
+    else:
+        system_prompt = SYSTEM_PROMPT
+    if tracking:
+        # normalize the stored checklist — chat AND interview (was
+        # interview-only), so a raw/legacy checklist can never crash the merge
+        intake = _merge_intake(intake, None)
 
     genai, types = _ensure_sdk()
-    content = _build_user_content(
+    contents: Any = _build_user_content(
         json.dumps(paper, ensure_ascii=False) if paper else None,
         history,
         user_text,
-        intake=intake if interviewing else None,
+        intake=intake if tracking else None,
     )
-    text, client = _call_model_rotating(_get_or_build_client, types, content, system_prompt)
+    image_processed = False
+    if image_data_url:
+        # Raises ValueError on bad input — the router answers a friendly 422.
+        img_bytes, mime = _decode_data_url(image_data_url)
+        contents = [
+            types.Part.from_bytes(data=img_bytes, mime_type=mime),
+            contents + "\n\n" + _IMAGE_TURN_NOTE,
+        ]
+        image_processed = True
+
+    text, client = _call_model_rotating(_get_or_build_client, types, contents, system_prompt)
 
     # Intake block first — it is bookkeeping and must never leak into the
     # teacher-visible reply, whether or not a paper block follows it.
-    if interviewing:
+    if tracking:
         text, incoming_intake = _extract_intake(text)
     else:
         incoming_intake = None
@@ -482,13 +673,15 @@ def run_compose_turn(
     if PAPER_START in text and new_paper is None:
         # The model tried to ship a paper but the JSON was unusable — one
         # strict corrective retry before falling back to the last good paper.
-        nudge = content + (
+        # Same contents as the original call (photo included on image turns).
+        nudged = _with_retry_note(
+            contents,
             "\n\nSYSTEM NOTE: your previous ===PAPER_JSON=== block was not valid JSON for the schema. "
-            "Resend the reply with ONE corrected ===PAPER_JSON=== block containing the complete paper."
+            "Resend the reply with ONE corrected ===PAPER_JSON=== block containing the complete paper.",
         )
         try:
-            text2 = _call_model(client, types, nudge, system_instruction=system_prompt)
-            if interviewing:
+            text2 = _call_model(client, types, nudged, system_instruction=system_prompt)
+            if tracking:
                 text2, incoming_intake2 = _extract_intake(text2)
                 if incoming_intake2:
                     incoming_intake = incoming_intake2
@@ -501,14 +694,21 @@ def run_compose_turn(
             fix_note = "paper-json-retry-failed"
 
     merged_intake = None
-    if interviewing:
+    if tracking:
         merged_intake = _merge_intake(intake, incoming_intake)
-        # A paper composed this turn ends the interview, whatever the report said.
+        # A paper composed this turn ends the tracking, whatever the report said.
         if new_paper is not None:
             merged_intake["ready"] = True
 
+    # Camera signal: the model may ask for a photo of an existing paper and
+    # flag it with the marker. Strip it from the teacher-visible reply and
+    # surface it in meta so the UI can offer camera input.
+    suggest_camera = SUGGEST_CAMERA in (reply or "")
+    if suggest_camera:
+        reply = _strip_camera_marker(reply)
+
     if not reply:
-        if interviewing and new_paper is None:
+        if tracking and new_paper is None:
             reply = "Got it — what else should I know?"
         else:
             reply = (
@@ -524,8 +724,10 @@ def run_compose_turn(
             "engine": COMPOSER_MODEL,
             "thinking": COMPOSER_THINKING,
             "code_execution": False,
-            "mode": "interview" if interviewing else mode,
+            "mode": mode,
             "elapsed_ms": int((time.time() - t0) * 1000),
             "note": fix_note,
+            "suggest_camera": bool(suggest_camera),
+            "image_processed": bool(image_processed),
         },
     }
