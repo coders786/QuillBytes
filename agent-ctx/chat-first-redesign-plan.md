@@ -186,3 +186,49 @@ Parallelizable: P2-backend ∥ P2-frontend-auth; P4-camera ∥ P5-pdf/share (aft
 - **Guest→account migration**: on sign-in, backend merges chats by device id → user id
   (one-time claim endpoint in P2).
 - **Legacy surfaces** stay reachable from account tab; no removals this milestone.
+
+---
+
+## BUILD LOG — P1/P3/P4/P5/P6-lite shipped (commit 034b4c9 + 2 fix commits)
+
+**Shipped:** unified chat engine v2 (default mode "chat", legacy modes kept),
+photo turns via flash-lite vision with intake prefill, suggest-camera signal,
+AR camera overlay (level/light/fits/sharp pills, gated shutter, gallery
+fallback), Web Speech dictation, inline paper preview + Download/Share/
+WhatsApp, sidebar history with rename/delete, account tab, guest device
+identity, GET/PATCH/list endpoints, GET /pdf. 173 backend tests green.
+
+**Bugs found & fixed during the build (the bug-hunt pass):**
+1. Orphan "New paper" sessions persisted when create's engine call failed
+   (FIX-1: flush→engine→delete-on-fail).
+2. Teacher messages silently rolled back on engine failure (FIX-2: apology
+   + engine_error meta + 200 — words are never lost).
+3. No auto-titles (FIX-3: 48-char prefix, header label precedence).
+4. Post-paper camera signal NEVER fired — the ===SUGGEST_CAMERA===
+   instruction lived only in the pre-paper addendum (caught in production
+   E2E; moved into the base system prompt; pin test added).
+5. English papers printed with Sindhi RTL labels — session.language default
+   "sindhi" was never re-sniffed; now the paper's own content decides the
+   language (frontend preview + backend PDF, mirrored sniffers).
+6. Photo sent before any session existed was dropped silently (create-then-
+   send two-step in ChatShell).
+7. Camera error screen was a dead end — gallery picker unreachable without
+   a webcam (gallery now renders in both states).
+8. PDF download 405: frontend GET vs backend POST route (route is GET now;
+   also the link-shareable shape).
+9. Sidebar permanently "No chats yet": client expected a bare JSON array,
+   API returns {"sessions":[...]} — cross-task contract mismatch caught
+   only in browser E2E.
+10. PDF blob cache busted on every chat turn (revision now = paper content,
+    not session updated_at).
+
+**Known gaps (next):** durable Postgres (per-instance SQLite still loses
+chats on redeploy — device registry mitigates same-device), Google sign-in
+(currently guest-only), Gemini Live voice (Web Speech shipped instead),
+public shareable PDF links.
+
+**Verification:** production golden path E2E (API: create→compose→camera-
+suggest→real photo turn→list→rename→pdf→delete, all green) + agent-browser
+(desktop+mobile: hero render, send→inline preview card, sidebar instant
+update via registry, PDF 200, zero console errors). Sandbox preview panel
+mirrors the production app via iframe (/ route).
