@@ -955,9 +955,10 @@ export default function BatchReviewPage() {
                   alt="Document Scan"
                   className="max-w-full rounded shadow-md object-contain transition-transform duration-150"
                 />
-                {/* PAPER HIGHLIGHTING DISABLED (user directive): the uncertainty-box
-                    overlay over the scan is off — the model no longer emits bboxes
-                    and the uncertainty list below carries the review signal. */}
+                {/* PAPER HIGHLIGHTING DISABLED (user directive): nothing is drawn
+                    on the scan — uncertain LINES are highlighted only in the
+                    digitized section, and the uncertainty list carries the
+                    navigation signal. */}
                 {/* <ImageUncertaintyOverlay
                   uncertainties={uncertainties}
                   activeId={activeUid}

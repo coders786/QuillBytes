@@ -1,20 +1,23 @@
 "use client";
 
-import { useMemo } from "react";
+import { Fragment, useMemo } from "react";
 import { Highlighter, MousePointerClick } from "lucide-react";
 import type { UncertaintyItem } from "@/lib/types";
 
 /**
  * Uncertainty highlighting system (Feature: "flag what the AI did not
- * understand") — one data contract (UncertaintyItem) drives THREE surfaces:
+ * understand") — one data contract (UncertaintyItem) drives TWO surfaces,
+ * BOTH confined to the digitized section (user mandate: highlight the LINE
+ * in the digitized text only — NEVER draw anything on the paper scan):
  *
- *   1. ImageUncertaintyOverlay — SVG rects drawn over the page scan using the
- *      Gemini spatial-grounding bbox convention [ymin, xmin, ymax, xmax]
- *      normalized 0-1000, scaled with the zoom transform via viewBox.
- *   2. UncertainText — renders extracted text with <mark> highlights wrapped
- *      around the exact uncertain quote (whitespace-flexible matching).
- *   3. UncertaintyPanel — reviewable list of every flagged span (reason,
- *      confidence, alternatives) that double-clicks as a navigation index.
+ *   1. UncertainText — renders extracted text line by line; any row that
+ *      contains an uncertain quote gets the WHOLE LINE highlighted
+ *      (whitespace-flexible quote matching per row, cross-row fallback).
+ *   2. UncertaintyPanel — reviewable list of every flagged span (reason,
+ *      confidence, alternatives) that doubles as a navigation index.
+ *
+ * The old ImageUncertaintyOverlay (SVG bboxes over the page scan) is kept
+ * below for reference but is intentionally NOT mounted anywhere.
  *
  * Severity colors: amber = medium confidence (>= 0.5), red = low (< 0.5).
  */
@@ -101,21 +104,33 @@ export function findQuoteRange(
   return first ? [first.index, first.index + first[0].length] : null;
 }
 
-function markClasses(u: UncertaintyItem, activeId: string | null): string {
-  const sev = uncertaintySeverity(u);
+/** Worst severity across a set of hits (red beats amber). */
+function worstSeverity(hits: UncertaintyItem[]): "low" | "medium" {
+  return hits.some((u) => uncertaintySeverity(u) === "low") ? "low" : "medium";
+}
+
+function lineClasses(hits: UncertaintyItem[], activeId: string | null): string {
+  const sev = worstSeverity(hits);
   const base =
     sev === "low"
       ? "bg-red-200/80 text-red-950 hover:bg-red-300/80"
       : "bg-amber-200/80 text-amber-950 hover:bg-amber-300/80";
-  const active = activeId && u.id === activeId
-    ? sev === "low"
-      ? "ring-2 ring-red-500 ring-offset-1"
-      : "ring-2 ring-amber-500 ring-offset-1"
-    : "";
+  const active =
+    activeId && hits.some((u) => u.id && u.id === activeId)
+      ? sev === "low"
+        ? "ring-2 ring-red-500 ring-offset-1"
+        : "ring-2 ring-amber-500 ring-offset-1"
+      : "";
   return `${base} ${active}`;
 }
 
-/** Renders `text` with <mark> highlights around every uncertain quote found in it. */
+/**
+ * Renders `text` LINE BY LINE: every row containing an uncertain quote gets
+ * the WHOLE LINE highlighted (digitized section only — the paper scan stays
+ * clean). Row color takes the worst hit's severity; clicking the row selects
+ * the active hit, else the first. Explicit \n rows render as real line breaks
+ * so the digitized text mirrors the printed rows of the paper.
+ */
 export function UncertainText({
   text,
   uncertainties,
@@ -127,44 +142,72 @@ export function UncertainText({
   activeId: string | null;
   onSelect?: (u: UncertaintyItem) => void;
 }) {
-  const parts = useMemo(() => {
+  const rows = useMemo(() => {
     const t = text || "";
-    if (!uncertainties?.length || !t) return null;
-    const spans: { start: number; end: number; u: UncertaintyItem }[] = [];
-    for (const u of uncertainties) {
+    if (!t) return [] as { row: string; hits: UncertaintyItem[] }[];
+    const list = t.split("\n").map((row) => ({ row, hits: [] as UncertaintyItem[] }));
+    const starts: number[] = [];
+    let off = 0;
+    for (const { row } of list) {
+      starts.push(off);
+      off += row.length + 1; // +1 for the consumed \n
+    }
+    for (const u of uncertainties || []) {
       if (!u?.quote) continue;
-      const r = findQuoteRange(t, u.quote);
-      if (r) spans.push({ start: r[0], end: r[1], u });
+      let hit = false;
+      for (let i = 0; i < list.length; i++) {
+        if (list[i].row.trim() && findQuoteRange(list[i].row, u.quote)) {
+          list[i].hits.push(u);
+          hit = true;
+        }
+      }
+      if (!hit) {
+        // Quote may span a line break — highlight every row it touches.
+        const r = findQuoteRange(t, u.quote);
+        if (r) {
+          for (let i = 0; i < list.length; i++) {
+            const rs = starts[i];
+            const re = rs + list[i].row.length;
+            if (r[0] < re && r[1] > rs) list[i].hits.push(u);
+          }
+        }
+      }
     }
-    if (!spans.length) return null;
-    spans.sort((a, b) => a.start - b.start || a.end - b.end);
-    const kept = spans.filter((s, i) => i === 0 || s.start >= spans[i - 1].end);
-    const out: { text: string; u?: UncertaintyItem }[] = [];
-    let cur = 0;
-    for (const s of kept) {
-      if (s.start > cur) out.push({ text: t.slice(cur, s.start) });
-      out.push({ text: t.slice(s.start, s.end), u: s.u });
-      cur = s.end;
-    }
-    if (cur < t.length) out.push({ text: t.slice(cur) });
-    return out;
+    return list;
   }, [text, uncertainties]);
 
-  if (!parts) return <>{text}</>;
+  if (!rows.length) return null;
+
   return (
     <>
-      {parts.map((p, i) => {
-        const u = p.u;
-        if (!u) return <span key={i}>{p.text}</span>;
+      {rows.map((ln, i) => {
+        const eol = i < rows.length - 1 ? <br /> : null;
+        if (!ln.hits.length) {
+          return (
+            <Fragment key={i}>
+              {ln.row}
+              {eol}
+            </Fragment>
+          );
+        }
+        const primary =
+          ln.hits.find((u) => u.id && u.id === activeId) || ln.hits[0];
+        const tip = ln.hits
+          .map(
+            (u) =>
+              `${u.reason || "uncertain"}${typeof u.confidence === "number" ? ` · ${Math.round(u.confidence * 100)}%` : ""}`
+          )
+          .join(" | ");
         return (
           <mark
             key={i}
-            data-uid={u.id}
-            title={`${u.reason || "uncertain"}${typeof u.confidence === "number" ? ` · ${Math.round(u.confidence * 100)}%` : ""}`}
-            onClick={() => onSelect?.(u)}
-            className={`${markClasses(u, activeId)} cursor-pointer rounded-sm px-0.5 transition-colors`}
+            data-uid={primary.id || undefined}
+            title={tip}
+            onClick={() => onSelect?.(primary)}
+            className={`${lineClasses(ln.hits, activeId)} cursor-pointer rounded-sm px-0.5 transition-colors`}
           >
-            {p.text}
+            {ln.row}
+            {eol}
           </mark>
         );
       })}
@@ -172,7 +215,8 @@ export function UncertainText({
   );
 }
 
-/** SVG overlay of uncertainty bboxes, drawn on top of the page scan. */
+/** SVG overlay of uncertainty bboxes over the page scan — DISABLED (user
+ *  mandate: nothing is ever drawn on the paper). Kept unmounted for record. */
 export function ImageUncertaintyOverlay({
   uncertainties,
   activeId,
@@ -245,7 +289,7 @@ export function UncertaintyPanel({
           {low ? ` · ${low} low` : ""})
         </span>
         <span className="text-[10px] text-amber-600 hidden sm:flex items-center gap-1">
-          <MousePointerClick className="w-3 h-3" /> click to jump between scan &amp; doc
+          <MousePointerClick className="w-3 h-3" /> click to jump to the highlighted line in the digitized text
         </span>
       </div>
       <div className="max-h-40 overflow-y-auto space-y-1.5 pr-1">
@@ -281,11 +325,6 @@ export function UncertaintyPanel({
                   <span className="text-[10px] px-1.5 py-0.5 rounded bg-slate-100 text-slate-600">
                     {u.reason || "unclear"}
                   </span>
-                  {Array.isArray(u.bbox) && u.bbox.length === 4 && (
-                    <span className="text-[9px] px-1 py-0.5 rounded bg-slate-100 text-slate-400 font-mono">
-                      on scan
-                    </span>
-                  )}
                 </span>
               </span>
               {u.alternatives && u.alternatives.length > 0 && (
