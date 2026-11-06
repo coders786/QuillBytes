@@ -195,7 +195,7 @@ export default function DashboardPage() {
         <span className="flex items-center gap-3">
           <Sparkles className="w-6 h-6 flex-shrink-0" />
           <span>
-            <span className="block text-sm sm:text-base font-bold">Chat Composer — ڳالهائي، پرچو ٺاه</span>
+            <span className="block text-sm sm:text-base font-bold">Chat Composer — chat your paper into existence</span>
             <span className="block text-xs text-emerald-50 mt-0.5">
               No scanner needed: tell the AI what paper you need (class, subject, questions) and edit it by simply chatting. MCQs, 1-page layout, print-ready.
             </span>

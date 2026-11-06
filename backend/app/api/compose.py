@@ -56,7 +56,7 @@ def _sniff_language(text: str) -> str:
 def _to_out(s: ComposeSession) -> ComposeSessionOut:
     return ComposeSessionOut(
         id=s.id,
-        title=s.title or "نئون پرچو",
+        title=s.title or "New paper",
         language=s.language or "sindhi",
         mode=s.mode if s.mode in MODES else "instant",
         paper=s.paper_json,
@@ -177,7 +177,7 @@ def send_compose_message(
         s.paper_json = result["paper"]
         hdr = (result["paper"].get("header") or {})
         label = hdr.get("exam_title") or hdr.get("subject_name")
-        if label and (not s.title or s.title == "نئون پرچو"):
+        if label and (not s.title or s.title == "New paper"):
             s.title = str(label)[:255]
     if result.get("intake"):
         s.intake_json = result["intake"]

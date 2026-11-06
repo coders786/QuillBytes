@@ -136,6 +136,12 @@ def test_system_prompt_carries_user_mandates():
     assert "NEVER mention JSON" in SYSTEM_PROMPT
     # Options arrive without letter prefixes; UI prints (الف)… itself
     assert "WITHOUT letter prefixes" in SYSTEM_PROMPT
+    # Language policy (user mandate: app UI English-only; bot mirrors the
+    # teacher per turn, ChatGPT-style, defaulting to English)
+    assert "DEFAULT TO ENGLISH" in SYSTEM_PROMPT
+    assert "mirror the language" in SYSTEM_PROMPT
+    # no Sindhi/Urdu default anywhere in the conversation policy
+    assert "default to Sindhi" not in SYSTEM_PROMPT
 
 
 # ---------------------------------------------------------------------------
@@ -444,7 +450,9 @@ def test_api_create_interview_session_greeting_is_first_question(client, fake_en
     # static greeting — no model call spent on it
     assert fake_engine["n"] == 0
     assert body["messages"] == [{"role": "assistant", "text": INTERVIEW_GREETING, "meta": None}]
-    assert "ڪلاس" in body["messages"][0]["text"]  # asks class first
+    assert "class" in body["messages"][0]["text"].lower()  # asks class first
+    # UI language mandate: greetings are English (bot mirrors the teacher per-turn)
+    assert body["messages"][0]["text"] == INTERVIEW_GREETING
     assert body["intake"] is None
 
 

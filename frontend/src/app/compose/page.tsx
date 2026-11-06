@@ -27,7 +27,7 @@ import type { ExamPaperExtraction } from "@/lib/types";
 /**
  * Chat Composer — conversational exam paper designer for teachers.
  *
- * Teacher-first UX (teachers are not tech-savvy):
+ * UX (user mandate: the APP UI is English-only — simple, like ChatGPT):
  *  - No forms, no jargon: one chat box + one live paper.
  *  - TWO WAYS TO START:
  *      ⚡ Instant (default) — single-tap starter chips; the engine composes
@@ -37,6 +37,9 @@ import type { ExamPaperExtraction } from "@/lib/types";
  *         question style/count → special requests) and composes once the
  *         essentials are known. The intake checklist card shows live
  *         progress so the teacher always sees how many questions remain.
+ *  - The BOT mirrors the teacher's language (ChatGPT behaviour) and
+ *    defaults to English; the printed paper artifact keeps the exam's own
+ *    language (Sindhi/Urdu papers render RTL with Eastern digits).
  *  - The page badge is the money-saver: it shows the live print-page count
  *    (target 1 page, hard cap 3) so the teacher sees the cost as they compose.
  *  - Desktop: paper left (the artifact), chat right — the same split the
@@ -45,33 +48,33 @@ import type { ExamPaperExtraction } from "@/lib/types";
 
 const STARTERS: { label: string; text: string }[] = [
   {
-    label: "ڪلاس 5 جو سنڌي پرچو — 20 MCQs",
-    text: "ڪلاس 5 جو سنڌي جو پرچو ٺاهيو: 20 MCQs، ڪل 50 مارڪ، ساليانو امتحان.",
+    label: "Class 5 Sindhi paper — 20 MCQs",
+    text: "Make a Class 5 Sindhi paper: 20 MCQs, 50 marks total, annual exam.",
   },
   {
     label: "Class 8 Science MCQ paper",
     text: "Make a Class 8 Science MCQ paper: 20 questions, total 40 marks, annual exam.",
   },
   {
-    label: "ڪلاس 6 رياضي — 15 سوال",
-    text: "ڪلاس 6 جي رياضي جو پرچو ٺاهيو: 15 مختصر سوال، ڪل 60 مارڪ.",
+    label: "Class 6 Maths — 15 short questions",
+    text: "Make a Class 6 Maths paper: 15 short questions, 60 marks total.",
   },
   {
-    label: "درود ۽ سلام سان شروع ٿيندڙ پرچو",
-    text: "ھڪ سنڌي پرچو ٺاهيو جنھن جي شروعات درود ۽ سلام سان ٿيندي ھجي — نبي ڪريم ﷺ جي حوالن سان ٻه سوال پڻ شامل ڪريو.",
+    label: "Paper starting with Durood & Salam",
+    text: "Make a Sindhi paper that opens with Durood and Salam — include two questions about the Prophet Muhammad ﷺ.",
   },
 ];
 
 /** Interview mode: the interrogation checklist, in engine question order.
  *  A step lights up when the teacher has answered it — mirrors the backend
  *  INTAKE_FIELDS contract. */
-const INTAKE_STEPS: { key: keyof ComposeIntake; sindhi: string; english: string }[] = [
-  { key: "class_or_grade", sindhi: "ڪلاس", english: "Class" },
-  { key: "subject_name", sindhi: "مضمون", english: "Subject" },
-  { key: "exam_type", sindhi: "امتحان جو قسم", english: "Exam type" },
-  { key: "total_marks", sindhi: "مارڪ ۽ وقت", english: "Marks + time" },
-  { key: "question_style", sindhi: "سوال جو انداز", english: "Question style" },
-  { key: "question_count", sindhi: "سوالن جو تعداد", english: "Question count" },
+const INTAKE_STEPS: { key: keyof ComposeIntake; label: string }[] = [
+  { key: "class_or_grade", label: "Class" },
+  { key: "subject_name", label: "Subject" },
+  { key: "exam_type", label: "Exam type" },
+  { key: "total_marks", label: "Marks + time" },
+  { key: "question_style", label: "Question style" },
+  { key: "question_count", label: "Question count" },
 ];
 
 function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
@@ -175,10 +178,10 @@ export default function ComposePage() {
 
   const badge =
     pages <= 1
-      ? { cls: "bg-emerald-100 text-emerald-800 border-emerald-200", text: lang === "english" ? "1 page ✓" : "1 صفحو ✓" }
+      ? { cls: "bg-emerald-100 text-emerald-800 border-emerald-200", text: "1 page ✓" }
       : pages <= 3
-      ? { cls: "bg-amber-100 text-amber-800 border-amber-200", text: lang === "english" ? `≈ ${pages} pages` : `≈ ${pages} صفحا` }
-      : { cls: "bg-red-100 text-red-700 border-red-200", text: lang === "english" ? `≈ ${pages} pages — too long!` : `≈ ${pages} صفحا — تمام ڊگهو!` };
+      ? { cls: "bg-amber-100 text-amber-800 border-amber-200", text: `≈ ${pages} pages` }
+      : { cls: "bg-red-100 text-red-700 border-red-200", text: `≈ ${pages} pages — too long!` };
 
   const chatPane = (
     <div className="flex flex-col h-full min-h-0">
@@ -202,15 +205,14 @@ export default function ComposePage() {
             <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm">
               <p className="text-sm font-semibold text-slate-800 flex items-center gap-2">
                 <Sparkles className="w-4 h-4 text-emerald-600" />
-                ڳالهائي پنهنجو پرچو ٺاهيو
+                Chat your paper into existence
               </p>
               <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
-                ٻئي رستا آهن: <b>فوري</b> — ھيٺ ڪنهن به سٽ تي ڪلڪ ڪريو ۽ پرچو فوراً ٺهندو، يا <b>انٽرويو</b> — آئون پهرين ٿورا سوال پڇندس تہ پرچو اٽڪل اهڙو ٺاهيان جيئن توهان چاهيو.
+                Two ways to start: <b>Instant</b> — tap a suggestion below and the paper composes
+                right away; or <b>Interview</b> — I ask a few quick questions first, then compose
+                it exactly how you want.
                 <br />
-                <span className="text-slate-400">
-                  (Two ways to start: Instant — tap a suggestion and the paper composes right
-                  away; or Interview — I ask a few quick questions first, then compose.)
-                </span>
+                <span className="text-slate-400">(Type in English, Sindhi or Urdu — I reply in the language you use.)</span>
               </p>
             </div>
             {/* Mode picker */}
@@ -225,7 +227,7 @@ export default function ComposePage() {
                     : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
                 }`}
               >
-                ⚡ فوري — Instant
+                ⚡ Instant
               </button>
               <button
                 role="tab"
@@ -237,7 +239,7 @@ export default function ComposePage() {
                     : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
                 }`}
               >
-                🗣 انٽرويو — Interview
+                🗣 Interview
               </button>
             </div>
             {newMode === "instant" ? (
@@ -257,16 +259,15 @@ export default function ComposePage() {
             ) : (
               <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
                 <p className="text-sm font-semibold text-slate-800 flex items-center gap-2">
-                  🗣 پهرين پڇيو، پوءِ پرچو
+                  🗣 Ask me first, then compose
                 </p>
                 <p className="text-xs text-slate-500 leading-relaxed">
-                  آئون هڪ وقت ۾ هڪ سوال پڇندس — ڪلاس، مضمون، امتحان جو قسم، مارڪ ۽ وقت، سوالن جو انداز.
-                  جيڪي ٻڌايو، اُهو ياد رهندو؛ سڀ معلوم ٿي وڃي تہ پرچو فوراً ٺاهي ڏيندس. جلدي آهي تہ لکو “رڳو ٺاهي ڏيو”.
+                  I&apos;ll ask one question at a time — class, subject, exam type, marks &amp; time,
+                  question style. Everything you tell me is remembered; once the essentials are in,
+                  the paper composes immediately. In a hurry? Just say &quot;just make it&quot;.
                   <br />
                   <span className="text-slate-400">
-                    (I ask one question at a time — class, subject, exam type, marks &amp; time,
-                    question style. Everything you tell me is remembered; once the essentials are
-                    in, I compose immediately. In a hurry? Just say “just make it”.)
+                    (Type in English, Sindhi or Urdu — I reply in the language you use.)
                   </span>
                 </p>
                 <button
@@ -275,7 +276,7 @@ export default function ComposePage() {
                   className="w-full px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-bold shadow-sm transition flex items-center justify-center gap-2"
                 >
                   {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageSquare className="w-4 h-4" />}
-                  انٽرويو شروع ڪريو — Start the interview
+                  Start the interview
                 </button>
               </div>
             )}
@@ -286,7 +287,7 @@ export default function ComposePage() {
           <div className="bg-white border border-emerald-200 rounded-xl p-3 shadow-sm" aria-label="Interview progress">
             <div className="flex items-center justify-between gap-2 mb-2">
               <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
-                🗣 Interview — پرچي جي تياري
+                🗣 Interview — building your brief
               </span>
               <span className="text-[10px] font-mono text-slate-500" dir="auto">
                 {answered}/{INTAKE_STEPS.length}
@@ -299,7 +300,7 @@ export default function ComposePage() {
                 return (
                   <span
                     key={s.key}
-                    title={done ? `${s.english}: ${v}` : `${s.english}: not asked yet`}
+                    title={done ? `${s.label}: ${v}` : `${s.label}: not answered yet`}
                     className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold border transition ${
                       done
                         ? "bg-emerald-50 border-emerald-300 text-emerald-800"
@@ -307,7 +308,7 @@ export default function ComposePage() {
                     }`}
                   >
                     {done ? <Check className="w-3 h-3" /> : <Circle className="w-3 h-3" />}
-                    {s.sindhi}
+                    {s.label}
                   </span>
                 );
               })}
@@ -348,7 +349,7 @@ export default function ComposePage() {
           <div className="flex justify-start">
             <div className="px-3.5 py-2.5 rounded-2xl rounded-bl-md bg-white border border-slate-200 text-sm text-slate-500 shadow-sm flex items-center gap-2">
               <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
-              {interviewing ? "اڳيون سوال سوچيو وحي رهيو آهي…" : "پرچو ٺاهيو وحي رهيو آهي…"}
+              {interviewing ? "Thinking of the next question…" : "Composing your paper…"}
             </div>
           </div>
         )}
@@ -387,7 +388,7 @@ export default function ComposePage() {
             }}
             rows={2}
             dir="auto"
-            placeholder="لکو: ڪلاس 5 جو سنڌي پرچو 20 MCQs سان…"
+            placeholder="e.g. Class 5 Sindhi paper with 20 MCQs…"
             className="flex-1 resize-none px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 text-sm outline-none"
             aria-label="Message the paper composer"
           />
@@ -402,7 +403,7 @@ export default function ComposePage() {
         </div>
         <p className="mt-1.5 text-[10px] text-slate-400 flex items-center gap-1">
           <Paperclip className="w-3 h-3" />
-          Sindhi، Urdu يا English — جيڪا ٻولي ۾ ڳالهايو، اها سمجهان ٿو
+          English, Sindhi or Urdu — I reply in the language you use
         </p>
       </form>
     </div>
@@ -441,10 +442,12 @@ export default function ComposePage() {
         <div>
           <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
             <Sparkles className="w-5 h-5 text-emerald-600" />
-            Chat Composer — ڳالهائي، پرچو ٺاه
+            Chat Composer — chat your paper into existence
           </h1>
           <p className="text-xs text-slate-500 mt-0.5">
-            ٻه رستا: <b>فوري</b> — ڪلاس، subject ۽ سوال ٻڌايو ۽ پرچو فوراً ٺهي ويندو؛ يا <b>انٽرويو</b> — آئون پنهنجو پڇڻ شروع ڪندس، هڪ وقت ۾ هڪ سوال. پوءِ رڳو ڳالهايو: “سوال 3 ڪٺو ڪريو”، “5 MCQs وڌائي”.
+            Two ways: <b>Instant</b> — say the class, subject and questions and the paper composes
+            right away; or <b>Interview</b> — I ask one question at a time first. Then just keep
+            chatting: &quot;shorten question 3&quot;, &quot;add 5 MCQs&quot;.
           </p>
         </div>
         <Link

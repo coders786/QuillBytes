@@ -19,7 +19,7 @@ class ComposeSession(Base):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     institution_id = Column(String(36), nullable=False, index=True)
-    title = Column(String(255), default="نئون پرچو")
+    title = Column(String(255), default="New paper")
     language = Column(String(20), default="sindhi")  # sindhi, urdu, english
     # "instant" — compose on the very first message, state assumptions
     # (default, original behaviour). "interview" — conversational

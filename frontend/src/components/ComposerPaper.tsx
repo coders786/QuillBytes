@@ -196,7 +196,7 @@ export default function ComposerPaper({
 
   const header = paper?.header;
   const school =
-    (header?.institution_name_verbatim || "").trim() || "امتحاني پرچو";
+    (header?.institution_name_verbatim || "").trim() || (isRtl ? "امتحاني پرچو" : "Examination Paper");
   const examBits = [
     (header?.exam_title || "").trim() || (isRtl ? "ساليانو امتحان" : "Annual Examination"),
     (header?.date_or_session || "").trim(),
@@ -240,10 +240,10 @@ export default function ComposerPaper({
           <div className="composer-sheet composer-empty">
             {composing ? (
               <span className="inline-flex items-center gap-2">
-                <Loader2 className="h-4 w-4 animate-spin" /> پهريون پرچو ٺاهيو وحي رهيو آهي…
+                <Loader2 className="h-4 w-4 animate-spin" /> Composing your first paper…
               </span>
             ) : (
-              "پرچو هتي ظاهر ٿيندو — کاٻي پاسي ڳالهائي ۽ پرچو ٺاهجي ويندو"
+              "Your paper will appear here — chat on the left and it builds itself"
             )}
           </div>
         ) : (
