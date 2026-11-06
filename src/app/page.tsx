@@ -1,31 +1,28 @@
-'use client'
+export const metadata = {
+  title: "SonarDocs — Papers, made by chatting",
+};
 
+/**
+ * Sandbox preview mirror — the live SonarDocs chat app (Vercel production)
+ * is embedded full-viewport so the Preview Panel shows the real product.
+ * The app itself lives in the SonarDocs repo and deploys to
+ * https://sonar-docs.vercel.app (CORS allows localhost:3000 origins).
+ */
 export default function Home() {
   return (
-    <div style={{
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      justifyContent: 'center',
-      minHeight: '100vh',
-      gap: '2rem',
-      padding: '1rem'
-    }}>
-      <div style={{
-        position: 'relative',
-        width: '6rem',
-        height: '6rem'
-      }}>
-        <img
-          src="/logo.svg"
-          alt="Z.ai Logo"
-          style={{
-            width: '100%',
-            height: '100%',
-            objectFit: 'contain'
-          }}
-        />
-      </div>
-    </div>
-  )
+    <iframe
+      id="sd-app"
+      src="https://sonar-docs.vercel.app"
+      title="SonarDocs — Papers, made by chatting"
+      style={{
+        position: "fixed",
+        inset: 0,
+        width: "100vw",
+        height: "100vh",
+        border: "none",
+        background: "#fff",
+      }}
+      allow="camera; microphone; clipboard-write"
+    />
+  );
 }
