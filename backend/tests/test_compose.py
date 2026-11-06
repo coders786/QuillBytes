@@ -1097,3 +1097,20 @@ def test_paper_language_sniff_honorific_stays_english():
         ],
     }
     assert _paper_language(paper, "sindhi") == "english"
+
+
+def test_system_prompt_carries_camera_signal_in_every_state():
+    """The ===SUGGEST_CAMERA=== instruction lives in the BASE system prompt,
+    not only the pre-paper chat addendum — a teacher refining an existing
+    paper who mentions a photo must still get the camera chip (found in
+    production E2E: post-paper turns never emitted the marker)."""
+    from app.services.compose_engine import (
+        SUGGEST_CAMERA,
+        SYSTEM_PROMPT,
+        _CHAT_ADDENDUM,
+    )
+
+    assert SUGGEST_CAMERA in SYSTEM_PROMPT
+    assert "PHOTOS (any time" in SYSTEM_PROMPT
+    # the addendum keeps its own (contextual) copy for the intake phase
+    assert SUGGEST_CAMERA in _CHAT_ADDENDUM
