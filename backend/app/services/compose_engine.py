@@ -16,9 +16,22 @@ Design (user mandate):
   never mentions JSON/models/schemas, and always produces a paper first,
   questions later.
 
+TWO MODES:
+- "instant" (default, original behaviour): compose on the very first
+  message and state assumptions — no interrogation.
+- "interview": conversational INTERROGATION first. The engine asks exactly
+  one question per turn (class → subject → exam type → marks/time →
+  question style/count → special requests), tracks the answers in a
+  structured intake checklist (===INTAKE_JSON=== report each turn, merged
+  deterministically server-side — an answered field is never lost), and
+  composes the paper the moment the essentials are known, the teacher
+  says "just make it", or 6 question turns pass. Once a paper exists the
+  interview is over: later turns use the standard refine prompt.
+
 Stateless per call: each turn receives (authoritative paper, trimmed
-transcript, new message) and returns the reply + full paper. Robust to
-truncated/loose model JSON via the shared salvage helpers.
+transcript, new message, mode, intake checklist) and returns the reply +
+full paper. Robust to truncated/loose model JSON via the shared salvage
+helpers.
 """
 import json
 import time
@@ -44,12 +57,38 @@ PAPER_START = "===PAPER_JSON==="
 PAPER_END = "===END_PAPER_JSON==="
 PAPER_UNCHANGED = "===PAPER_UNCHANGED==="
 
+INTAKE_START = "===INTAKE_JSON==="
+INTAKE_END = "===END_INTAKE_JSON==="
+
+# Interview-mode checklist fields the model reports each turn. Everything
+# is a short string (the teacher's own words) or null; `ready` flips true
+# when the essentials are known and the paper must be composed.
+INTAKE_FIELDS = (
+    "class_or_grade",
+    "subject_name",
+    "exam_type",
+    "total_marks",
+    "duration",
+    "question_style",
+    "question_count",
+    "topics",
+)
+
 GREETING = (
     "السلام عليڪم! آئون توهان جو پرچو دوست آهيان. "
     "مون کي ٻڌايو ته ڪهڙو پرچو ٺاهيو آهي — مثال طور: “ڪلاس 5 جو سنڌي پرچو، 20 MCQs، ڪل مارڪ 50”. "
     "آئون فوراً پرچو ٺاهي ڏيندس، پوءِ اسان گڏجي کانئس ڳالهائيندا رهنداسين. "
     "(Tell me about your paper in Sindhi, Urdu or English — I will compose it right away, "
     "then we refine it together by simply chatting.)"
+)
+
+# Interview mode: the greeting IS the first interrogation question — no
+# model call is spent on it. Static, bilingual, asks for class first and
+# tells the teacher they can dump everything at once.
+INTERVIEW_GREETING = (
+    "السلام عليڪم! آئون توهان جو پرچو دوست آهيان. ٿورو سوال پڇندس تہ جلد ۾ جلد ٺيڪ پرچو ٺاهي سگهان — "
+    "پهرين: ڪهڙي ڪلاس جو پرچو آهي؟ (If you already know everything, just type it all at once — "
+    "e.g. “Class 5, Sindhi, annual exam, 20 MCQs, 50 marks” — and I will compose immediately.)"
 )
 
 _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate):
@@ -113,6 +152,50 @@ STYLE:
 - On the very first message, compose the paper right away.
 - If the teacher writes something unrelated to exam papers, answer in one short sentence
   and steer gently back to the paper."""
+
+# ---------------------------------------------------------------------------
+# INTERVIEW MODE — conversational interrogation (intake interview)
+# ---------------------------------------------------------------------------
+# Appended to SYSTEM_PROMPT while (mode == "interview" AND no paper yet).
+# The moment a paper exists, the interview is over — turns fall back to the
+# standard refine behaviour above, so the interrogation never restarts.
+
+_INTERVIEW_ADDENDUM = f"""
+
+INTERVIEW MODE — INTERROGATE FIRST, COMPOSE LATER (this turn and until a paper exists):
+Instead of composing right away, you run a SHORT intake interview. Ask EXACTLY ONE
+simple question per turn, in this order, skipping anything the teacher already told
+you (never re-ask a known fact):
+1. Class/grade — ڪهڙي ڪلاس؟
+2. Subject — ڪهڙو مضمون؟
+3. Exam type — mahina / quarterly / annual / test?
+4. Total marks and time — ڪل مارڪ ۽ وقت؟
+5. Question style and count — MCQ / مختصر / تفصيلي، ڪيترا سوال؟
+6. Any special topics, chapters or requests (honorifics, duas, name/roll box…)?
+
+Interview rules:
+- One question per turn, 1-2 short sentences, warm and concrete — never a form, never
+  several questions bundled into one turn.
+- If the teacher volunteers several answers at once, absorb them and ask the next
+  MISSING item only.
+- If the teacher says "just make it" / "رڳو ٺاهي ڏيو" or grows impatient — stop asking,
+  state your assumptions in one sentence, and compose the paper in that same turn.
+- HARD LIMIT: after at most 6 question turns you MUST compose, filling gaps with
+  sensible stated assumptions (default Class 5 Sindhi MCQ paper).
+- The essentials are class, subject, marks and question count/style — once those are
+  known (or the teacher ends the interview), compose the paper in the SAME turn; do
+  not ask item 6 if the teacher seems ready.
+
+INTAKE REPORT (every turn while interviewing, after your reply):
+{INTAKE_START}
+{{"class_or_grade": str|null, "subject_name": str|null, "exam_type": str|null,
+ "total_marks": str|null, "duration": str|null, "question_style": str|null,
+ "question_count": str|null, "topics": str|null, "ready": false}}
+{INTAKE_END}
+Fill every field the teacher has told you so far (their own words, short); leave the
+rest null. Set "ready": true on the turn where you compose the paper — that turn also
+carries the {PAPER_START} block with the complete paper. Never mention this report to
+the teacher — it is bookkeeping, not conversation."""
 
 
 # ---------------------------------------------------------------------------
@@ -179,6 +262,67 @@ def _split_compose_reply(text: str) -> Tuple[str, Optional[Dict[str, Any]], bool
 
 
 # ---------------------------------------------------------------------------
+# interview mode — intake report parsing + deterministic merge
+# ---------------------------------------------------------------------------
+
+def _extract_intake(text: str) -> Tuple[str, Optional[Dict[str, Any]]]:
+    """Pull the ===INTAKE_JSON=== block out of a model turn.
+
+    Returns (text_without_the_block, intake_dict|None). Tolerates a missing
+    END marker (autoclose) and code fences — the block is bookkeeping and
+    must never leak into the teacher-visible reply.
+    """
+    t = text or ""
+    if INTAKE_START not in t:
+        return t, None
+    before, rest = t.split(INTAKE_START, 1)
+    if INTAKE_END in rest:
+        blob, after = rest.split(INTAKE_END, 1)
+    else:
+        blob, after = rest, ""
+    reply = f"{before} {after}".strip()
+    for cand in (blob.strip().strip("`"), _autoclose_truncated_json(blob.strip().strip("`"))):
+        try:
+            data = json.loads(cand)
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            return reply, data
+    return reply, None
+
+
+def _merge_intake(
+    stored: Optional[Dict[str, Any]],
+    incoming: Optional[Dict[str, Any]],
+) -> Dict[str, Any]:
+    """Deterministically merge the model's intake report into the stored
+    checklist. Rules:
+    - only INTAKE_FIELDS + "ready" are considered (model noise ignored);
+    - an answered field is never lost — a later null never erases it;
+    - an explicit non-null answer UPDATES the value (teachers correct
+      themselves: "نه، ڪلاس 6");
+    - `ready` is sticky — once true it stays true.
+    """
+    merged: Dict[str, Any] = {f: None for f in INTAKE_FIELDS}
+    merged["ready"] = False
+    for field in INTAKE_FIELDS:
+        v = (stored or {}).get(field)
+        if isinstance(v, str) and v.strip():
+            merged[field] = v.strip()
+    if (stored or {}).get("ready"):
+        merged["ready"] = True
+    for field in INTAKE_FIELDS:
+        v = (incoming or {}).get(field)
+        if isinstance(v, str) and v.strip():
+            merged[field] = v.strip()
+        elif isinstance(v, (int, float)) and not isinstance(v, bool):
+            merged[field] = str(v)
+    if (incoming or {}).get("ready"):
+        merged["ready"] = True
+    return merged
+
+
+# ---------------------------------------------------------------------------
 # engine turn
 # ---------------------------------------------------------------------------
 
@@ -186,6 +330,7 @@ def _build_user_content(
     paper_json: Optional[str],
     history: List[Dict[str, Any]],
     user_text: str,
+    intake: Optional[Dict[str, Any]] = None,
 ) -> str:
     turns = []
     for m in history[-MAX_HISTORY_TURNS:]:
@@ -195,14 +340,21 @@ def _build_user_content(
             turns.append(f"{who}: {body}")
     transcript = "\n".join(turns) or "(this is the first message)"
     paper = paper_json if paper_json and paper_json.strip() else "(no paper yet — none exists)"
+    intake_block = ""
+    if intake is not None:
+        intake_block = (
+            f"\nINTAKE CHECKLIST (what the teacher has told you so far — never re-ask a "
+            f"filled field):\n{json.dumps(intake, ensure_ascii=False)}\n"
+        )
     return (
-        f"CURRENT PAPER (authoritative latest — edit from this state):\n{paper}\n\n"
+        f"CURRENT PAPER (authoritative latest — edit from this state):\n{paper}\n"
+        f"{intake_block}\n"
         f"RECENT CONVERSATION:\n{transcript}\n\n"
         f"TEACHER'S NEW MESSAGE:\n{user_text.strip()}"
     )
 
 
-def _call_model(client: Any, types: Any, user_content: str) -> str:
+def _call_model(client: Any, types: Any, user_content: str, system_instruction: str = SYSTEM_PROMPT) -> str:
     is_legacy = COMPOSER_MODEL.startswith("gemini-2.5")
     thinking = (
         types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
@@ -213,7 +365,7 @@ def _call_model(client: Any, types: Any, user_content: str) -> str:
         temperature=0.55,
         max_output_tokens=MAX_OUTPUT_TOKENS,
         thinking_config=thinking,
-        system_instruction=SYSTEM_PROMPT,
+        system_instruction=system_instruction,
         # NOTE: no tools — code execution is DISABLED for the composer.
     )
     response = client.models.generate_content(
@@ -228,14 +380,26 @@ def run_compose_turn(
     paper: Optional[Dict[str, Any]],
     history: List[Dict[str, Any]],
     user_text: str,
+    mode: str = "instant",
+    intake: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """One teacher turn -> {reply, paper|None, changed, meta}.
+    """One teacher turn -> {reply, paper|None, changed, intake|None, meta}.
+
+    mode="interview" (and no paper yet) switches the system prompt to the
+    interrogation contract: one question per turn, ===INTAKE_JSON=== report,
+    compose when the checklist is ready. The moment a paper exists the
+    interview is over — later turns use the standard refine prompt.
 
     Never raises for model-level hiccups: on failure it returns the last good
     paper untouched with an honest apology reply. Network/auth errors from the
     SDK do propagate (the router maps them to a 503).
     """
     t0 = time.time()
+    interviewing = (mode == "interview") and not paper
+    system_prompt = SYSTEM_PROMPT + _INTERVIEW_ADDENDUM if interviewing else SYSTEM_PROMPT
+    if interviewing:
+        intake = _merge_intake(intake, None)  # normalize the stored checklist
+
     genai, types = _ensure_sdk()
     pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
     api_key = (pool[0] if pool else "") or settings.GEMINI_API_KEY or ""
@@ -244,12 +408,20 @@ def run_compose_turn(
         json.dumps(paper, ensure_ascii=False) if paper else None,
         history,
         user_text,
+        intake=intake if interviewing else None,
     )
-    text = _call_model(client, types, content)
+    text = _call_model(client, types, content, system_instruction=system_prompt)
+
+    # Intake block first — it is bookkeeping and must never leak into the
+    # teacher-visible reply, whether or not a paper block follows it.
+    if interviewing:
+        text, incoming_intake = _extract_intake(text)
+    else:
+        incoming_intake = None
     reply, new_paper, changed = _split_compose_reply(text)
 
     fix_note = None
-    if "===PAPER_JSON===" in text and new_paper is None:
+    if PAPER_START in text and new_paper is None:
         # The model tried to ship a paper but the JSON was unusable — one
         # strict corrective retry before falling back to the last good paper.
         nudge = content + (
@@ -257,7 +429,11 @@ def run_compose_turn(
             "Resend the reply with ONE corrected ===PAPER_JSON=== block containing the complete paper."
         )
         try:
-            text2 = _call_model(client, types, nudge)
+            text2 = _call_model(client, types, nudge, system_instruction=system_prompt)
+            if interviewing:
+                text2, incoming_intake2 = _extract_intake(text2)
+                if incoming_intake2:
+                    incoming_intake = incoming_intake2
             reply2, new_paper2, changed2 = _split_compose_reply(text2)
             if new_paper2 is not None:
                 reply, new_paper, changed = reply2, new_paper2, changed2
@@ -266,17 +442,29 @@ def run_compose_turn(
         except Exception:
             fix_note = "paper-json-retry-failed"
 
+    merged_intake = None
+    if interviewing:
+        merged_intake = _merge_intake(intake, incoming_intake)
+        # A paper composed this turn ends the interview, whatever the report said.
+        if new_paper is not None:
+            merged_intake["ready"] = True
+
     if not reply:
-        reply = "ٺيڪ آهي — پرچو اپڊيٽ ٿي ويو آهي." if changed else "چئو، ڇا تبديلي ڪرڻي آهي؟"
+        if interviewing and new_paper is None:
+            reply = "ٺيڪ — اڳيون ڳالھ ٻڌايو."
+        else:
+            reply = "ٺيڪ آهي — پرچو اپڊيٽ ٿي ويو آهي." if changed else "چئو، ڇا تبديلي ڪرڻي آهي؟"
 
     return {
         "reply": reply,
         "paper": new_paper,
         "changed": bool(changed and new_paper is not None),
+        "intake": merged_intake,
         "meta": {
             "engine": COMPOSER_MODEL,
             "thinking": COMPOSER_THINKING,
             "code_execution": False,
+            "mode": "interview" if interviewing else mode,
             "elapsed_ms": int((time.time() - t0) * 1000),
             "note": fix_note,
         },

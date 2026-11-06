@@ -606,11 +606,29 @@ export interface ComposeChatMessage {
   meta?: Record<string, unknown> | null;
 }
 
+/** Interview mode: the structured intake checklist the engine fills while
+ *  interrogating the teacher (one question per turn). Null = not asked yet. */
+export interface ComposeIntake {
+  class_or_grade: string | null;
+  subject_name: string | null;
+  exam_type: string | null;
+  total_marks: string | null;
+  duration: string | null;
+  question_style: string | null;
+  question_count: string | null;
+  topics: string | null;
+  ready: boolean;
+}
+
+export type ComposeMode = "instant" | "interview";
+
 export interface ComposeSessionState {
   id: string;
   title: string;
   language: string;
+  mode?: ComposeMode; // instant (default) | interview
   paper: ExamPaperExtraction | null;
+  intake?: ComposeIntake | null; // interview mode only
   messages: ComposeChatMessage[];
   created_at?: string;
   updated_at?: string;
@@ -630,12 +648,18 @@ async function composeJson<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-/** Create a session; pass the first teacher message to compose immediately. */
-export async function createComposeSession(firstMessage?: string): Promise<ComposeSessionState> {
+/** Create a session; pass the first teacher message to compose immediately
+ *  (instant mode), or mode="interview" to start the conversational
+ *  interrogation — the engine asks one question per turn and composes once
+ *  the intake checklist is ready. */
+export async function createComposeSession(
+  firstMessage?: string,
+  mode?: ComposeMode
+): Promise<ComposeSessionState> {
   const res = await queuedFetch(`${API_BASE}/compose`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ first_message: firstMessage || null }),
+    body: JSON.stringify({ first_message: firstMessage || null, mode: mode || "instant" }),
   });
   return composeJson<ComposeSessionState>(res);
 }

@@ -27,6 +27,12 @@ from app.services.compose_engine import (
     PAPER_START,
     PAPER_UNCHANGED,
     SYSTEM_PROMPT,
+    _INTERVIEW_ADDENDUM,
+    INTAKE_END,
+    INTAKE_START,
+    INTERVIEW_GREETING,
+    _extract_intake,
+    _merge_intake,
     _parse_paper_blob,
     _split_compose_reply,
 )
@@ -87,7 +93,7 @@ def fake_engine(monkeypatch):
     """Replace the model call + client build; the fixture records the config."""
     calls = {"n": 0}
 
-    def _fake_call(client_obj, types, user_content):
+    def _fake_call(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
         calls["n"] += 1
         calls["last_content"] = user_content
         return (
@@ -198,7 +204,7 @@ def test_run_compose_turn_returns_meta(fake_engine):
 def test_run_compose_turn_retries_bad_json_then_gives_up(monkeypatch):
     state = {"n": 0}
 
-    def _bad(client_obj, types, user_content):
+    def _bad(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
         state["n"] += 1
         # Parses as JSON after salvage but FAILS ExamPaperExtraction validation
         # (header must be an object) — the engine must retry once, then fall
@@ -250,7 +256,7 @@ def test_api_message_turn_updates_paper(client, fake_engine):
     # an UNCHANGED turn keeps the stored paper byte-identical
     snapshot = json.dumps(after["paper"], sort_keys=True)
 
-    def _unchanged(client_obj, types, user_content):
+    def _unchanged(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
         return f"اڃا ڪجهه؟\n{PAPER_UNCHANGED}"
 
     from app.services import compose_engine as ce
@@ -285,3 +291,232 @@ def test_api_institution_scoping(client, fake_engine):
     ).json()["id"]
     res = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-B"})
     assert res.status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# 4. interview mode — conversational interrogation (intake interview)
+# ---------------------------------------------------------------------------
+
+def test_interview_prompt_is_an_addendum_over_the_same_mandates():
+    # The interview contract EXTENDS the composer prompt; every original
+    # user mandate (page economy, honorifics, no-tech-jargon) still applies.
+    assert "INTERVIEW MODE" in _INTERVIEW_ADDENDUM
+    assert "EXACTLY ONE" in _INTERVIEW_ADDENDUM
+    assert INTAKE_START in _INTERVIEW_ADDENDUM
+    assert PAPER_START in _INTERVIEW_ADDENDUM
+    # one question per turn, never bundled
+    assert "One question per turn" in _INTERVIEW_ADDENDUM
+    # escape hatches: impatience + hard limit
+    assert "just make it" in _INTERVIEW_ADDENDUM
+    assert "6 question turns" in _INTERVIEW_ADDENDUM
+
+
+def test_extract_intake_strips_block_and_autocloses():
+    text = (
+        "ٺيڪ — ڪهڙو مضمون؟\n"
+        f"{INTAKE_START}\n"
+        '{"class_or_grade": "5", "subject_name": null, "ready": false}\n'
+        f"{INTAKE_END}"
+    )
+    reply, intake = _extract_intake(text)
+    assert intake == {"class_or_grade": "5", "subject_name": None, "ready": False}
+    assert INTAKE_START not in reply
+    assert "مضمون" in reply
+    # missing END marker still parses (autoclose salvage)
+    text2 = "پڇيو\n" + INTAKE_START + '\n{"class_or_grade": "6"'
+    reply2, intake2 = _extract_intake(text2)
+    assert intake2 == {"class_or_grade": "6"}
+    assert reply2 == "پڇيو"
+    # no block -> passthrough
+    reply3, intake3 = _extract_intake("رڳو جواب")
+    assert intake3 is None
+    assert reply3 == "رڳو جواب"
+
+
+def test_merge_intake_never_loses_answers():
+    stored = {"class_or_grade": "5", "subject_name": "سنڌي", "ready": False}
+    incoming = {"class_or_grade": None, "total_marks": "50", "bogus_field": "noise", "ready": False}
+    merged = _merge_intake(stored, incoming)
+    # answered fields survive nulls; new answers fill in; noise ignored
+    assert merged["class_or_grade"] == "5"
+    assert merged["subject_name"] == "سنڌي"
+    assert merged["total_marks"] == "50"
+    assert "bogus_field" not in merged
+    assert merged["ready"] is False
+    # ready is sticky
+    assert _merge_intake({"ready": True}, {"ready": False})["ready"] is True
+    # numeric answers are stringified
+    assert _merge_intake(None, {"question_count": 20})["question_count"] == "20"
+    # an explicit correction updates the value
+    assert _merge_intake({"class_or_grade": "5"}, {"class_or_grade": "6"})["class_or_grade"] == "6"
+
+
+def test_engine_interview_mode_selects_interview_prompt_and_tracks_intake(monkeypatch):
+    captured = {}
+
+    def _fake_call(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        captured["system"] = system_instruction
+        captured["content"] = user_content
+        return (
+            "ٺيڪ — ڪهڙو مضمون آهي؟\n"
+            f"{INTAKE_START}\n"
+            '{"class_or_grade": "5", "subject_name": null, "exam_type": null, '
+            '"total_marks": null, "duration": null, "question_style": null, '
+            '"question_count": null, "topics": null, "ready": false}\n'
+            f"{INTAKE_END}"
+        )
+
+    monkeypatch.setattr(compose_engine, "_call_model", _fake_call)
+    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    result = compose_engine.run_compose_turn(None, [], "ڪلاس 5", mode="interview")
+    # interview prompt = base prompt + addendum; intake checklist carried to model
+    assert captured["system"] == SYSTEM_PROMPT + _INTERVIEW_ADDENDUM
+    assert "INTAKE CHECKLIST" in captured["content"]
+    assert result["meta"]["mode"] == "interview"
+    assert result["paper"] is None
+    assert result["intake"]["class_or_grade"] == "5"
+    assert result["intake"]["ready"] is False
+    # the intake block never leaks into the teacher-visible reply
+    assert INTAKE_START not in result["reply"]
+
+
+def test_engine_interview_ends_when_paper_composed(monkeypatch):
+    def _fake_call(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        return (
+            "پرچو تيار آهي ✓\n"
+            f"{INTAKE_START}\n"
+            '{"class_or_grade": "5", "subject_name": "سنڌي", "total_marks": "50", '
+            '"question_count": "20", "question_style": "MCQ", "ready": true}\n'
+            f"{INTAKE_END}\n"
+            f"{PAPER_START}\n{json.dumps(GOOD_PAPER, ensure_ascii=False)}\n{PAPER_END}"
+        )
+
+    monkeypatch.setattr(compose_engine, "_call_model", _fake_call)
+    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    result = compose_engine.run_compose_turn(None, [], "رڳو ٺاهي ڏيو", mode="interview")
+    assert result["changed"] is True
+    assert result["paper"] is not None
+    assert result["intake"]["ready"] is True
+    assert INTAKE_START not in result["reply"]
+    # with a paper now existing, the NEXT turn falls back to the refine prompt
+    captured = {}
+
+    def _fake_refine(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        captured["system"] = system_instruction
+        return f"ٺيڪ\n{PAPER_UNCHANGED}"
+
+    monkeypatch.setattr(compose_engine, "_call_model", _fake_refine)
+    result2 = compose_engine.run_compose_turn(
+        result["paper"], [], "سوال 3 ڪڍو", mode="interview", intake=result["intake"]
+    )
+    assert captured["system"] == SYSTEM_PROMPT  # interrogation over
+    assert result2["meta"]["mode"] == "interview"  # session mode is sticky
+
+
+def test_engine_instant_mode_ignores_intake_path(monkeypatch):
+    captured = {}
+
+    def _fake_call(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        captured["system"] = system_instruction
+        captured["content"] = user_content
+        return (
+            "پرچو تيار آهي — 20 MCQs، هڪ صفحو.\n"
+            f"{PAPER_START}\n{json.dumps(GOOD_PAPER, ensure_ascii=False)}\n{PAPER_END}"
+        )
+
+    monkeypatch.setattr(compose_engine, "_call_model", _fake_call)
+    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    result = compose_engine.run_compose_turn(None, [], "ڪلاس 5 جو سنڌي پرچو")
+    assert captured["system"] == SYSTEM_PROMPT  # no addendum in instant mode
+    assert "INTAKE CHECKLIST" not in captured["content"]
+    assert result["intake"] is None
+
+
+def test_api_create_interview_session_greeting_is_first_question(client, fake_engine):
+    res = client.post(
+        "/api/compose",
+        json={"mode": "interview"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["mode"] == "interview"
+    # static greeting — no model call spent on it
+    assert fake_engine["n"] == 0
+    assert body["messages"] == [{"role": "assistant", "text": INTERVIEW_GREETING, "meta": None}]
+    assert "ڪلاس" in body["messages"][0]["text"]  # asks class first
+    assert body["intake"] is None
+
+
+def test_api_create_without_mode_defaults_to_instant(client, fake_engine):
+    body = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body["mode"] == "instant"
+    assert body["messages"][0]["text"] != INTERVIEW_GREETING
+
+
+def test_api_interview_turn_stores_intake_and_paper(client, monkeypatch):
+    sid = client.post(
+        "/api/compose",
+        json={"mode": "interview"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+
+    # turn 1: one question + intake report (no paper yet)
+    def _ask_subject(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        return (
+            "ٺيڪ — ڪهڙو مضمون آهي؟\n"
+            f"{INTAKE_START}\n"
+            '{"class_or_grade": "5", "subject_name": null, "exam_type": null, '
+            '"total_marks": null, "duration": null, "question_style": null, '
+            '"question_count": null, "topics": null, "ready": false}\n'
+            f"{INTAKE_END}"
+        )
+
+    monkeypatch.setattr(compose_engine, "_call_model", _ask_subject)
+    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    body = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "ڪلاس 5"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body["intake"]["class_or_grade"] == "5"
+    assert body["intake"]["ready"] is False
+    assert body["paper"] is None
+
+    # turn 2: essentials known -> compose; intake carried forward and merged
+    def _compose(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        assert "INTAKE CHECKLIST" in user_content  # stored checklist round-trips
+        assert '"class_or_grade": "5"' in user_content
+        return (
+            "پرچو تيار آهي ✓\n"
+            f"{INTAKE_START}\n"
+            '{"class_or_grade": "5", "subject_name": "سنڌي", "total_marks": "50", '
+            '"question_count": "20", "question_style": "MCQ", "ready": true}\n'
+            f"{INTAKE_END}\n"
+            f"{PAPER_START}\n{json.dumps(GOOD_PAPER, ensure_ascii=False)}\n{PAPER_END}"
+        )
+
+    monkeypatch.setattr(compose_engine, "_call_model", _compose)
+    body2 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "سنڌي، ساليانو، 20 MCQs، 50 مارڪ"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body2["paper"] is not None
+    assert body2["intake"]["subject_name"] == "سنڌي"
+    assert body2["intake"]["class_or_grade"] == "5"  # nothing lost between turns
+    assert body2["intake"]["ready"] is True
+    assert body2["mode"] == "interview"  # sticky for the session
+
+
+def test_api_rejects_unknown_mode_gracefully(client, fake_engine):
+    body = client.post(
+        "/api/compose",
+        json={"mode": "yolo"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body["mode"] == "instant"  # unknown mode falls back, no 500

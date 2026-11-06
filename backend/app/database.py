@@ -43,5 +43,12 @@ def ensure_schema_upgrades() -> None:
                 conn.execute(text("ALTER TABLE extraction_results ADD COLUMN certainty_score FLOAT"))
             if "certainty_json" not in ext_cols:
                 conn.execute(text("ALTER TABLE extraction_results ADD COLUMN certainty_json JSON"))
+        # compose_sessions: interview mode + intake checklist (interrogation release)
+        compose_cols = [c["name"] for c in insp.get_columns("compose_sessions")]
+        with engine.begin() as conn:
+            if "mode" not in compose_cols:
+                conn.execute(text("ALTER TABLE compose_sessions ADD COLUMN mode VARCHAR(20) DEFAULT 'instant'"))
+            if "intake_json" not in compose_cols:
+                conn.execute(text("ALTER TABLE compose_sessions ADD COLUMN intake_json JSON"))
     except Exception:
         pass

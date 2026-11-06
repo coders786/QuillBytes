@@ -20,11 +20,14 @@ from app.schemas.compose import (
 )
 from app.services.compose_engine import (
     GREETING,
+    INTERVIEW_GREETING,
     MAX_STORED_MESSAGES,
     run_compose_turn,
 )
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
+
+MODES = ("instant", "interview")
 
 GONE_DETAIL = (
     "Compose session not found on this server instance — a restart or redeploy "
@@ -55,7 +58,9 @@ def _to_out(s: ComposeSession) -> ComposeSessionOut:
         id=s.id,
         title=s.title or "نئون پرچو",
         language=s.language or "sindhi",
+        mode=s.mode if s.mode in MODES else "instant",
         paper=s.paper_json,
+        intake=s.intake_json,
         messages=[ChatMessage.model_validate(m) for m in (s.messages or [])],
         created_at=s.created_at,
         updated_at=s.updated_at,
@@ -91,21 +96,28 @@ def create_compose_session(
 ):
     """Create a chat session with the greeting; optionally compose the first
     draft immediately when `first_message` is present (one round trip for the
-    teacher's very first action)."""
-    s = ComposeSession(institution_id=institution_id, messages=[])
+    teacher's very first action).
+
+    mode="interview" starts the conversational interrogation instead: the
+    greeting is the first question and the engine interviews one question
+    per turn until the intake checklist is ready (or the teacher cuts it
+    short) — then it composes.
+    """
+    mode = dto.mode if dto.mode in MODES else "instant"
+    s = ComposeSession(institution_id=institution_id, messages=[], mode=mode)
     if dto.title:
         s.title = dto.title[:255]
     db.add(s)
     db.commit()
     db.refresh(s)
-    _append(db, s, "assistant", GREETING)
+    _append(db, s, "assistant", INTERVIEW_GREETING if mode == "interview" else GREETING)
 
     if dto.first_message and dto.first_message.strip():
         first = dto.first_message.strip()[:4000]
         _append(db, s, "teacher", first)
         s.language = _sniff_language(first)
         try:
-            result = run_compose_turn(None, [], first)
+            result = run_compose_turn(None, [], first, mode=mode)
         except Exception:
             raise HTTPException(
                 status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -114,6 +126,8 @@ def create_compose_session(
         _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
         if result.get("changed") and result.get("paper"):
             s.paper_json = result["paper"]
+        if result.get("intake"):
+            s.intake_json = result["intake"]
     db.commit()
     db.refresh(s)
     return _to_out(s)
@@ -141,8 +155,9 @@ def send_compose_message(
     _append(db, s, "teacher", text)
     if not s.language:
         s.language = _sniff_language(text)
+    mode = s.mode if s.mode in MODES else "instant"
     try:
-        result = run_compose_turn(s.paper_json, prior, text)
+        result = run_compose_turn(s.paper_json, prior, text, mode=mode, intake=s.intake_json)
     except Exception:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
@@ -155,6 +170,8 @@ def send_compose_message(
         label = hdr.get("exam_title") or hdr.get("subject_name")
         if label and (not s.title or s.title == "نئون پرچو"):
             s.title = str(label)[:255]
+    if result.get("intake"):
+        s.intake_json = result["intake"]
     db.commit()
     db.refresh(s)
     return _to_out(s)
