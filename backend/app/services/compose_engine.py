@@ -330,6 +330,60 @@ def _merge_intake(
 
 
 # ---------------------------------------------------------------------------
+# engine turn — key pool with rotation on TRANSIENT upstream errors
+# ---------------------------------------------------------------------------
+# The composer attaches no tools and uses no context caching, so unlike the
+# OCR pipeline (which binds to the primary key for cache affinity) it can
+# safely rotate through the key pool when a key's model tier is saturated
+# (503 UNAVAILABLE / 429 RESOURCE_EXHAUSTED / 5xx). Persistent errors
+# (400 FAILED_PRECONDITION, auth, schema) are NOT retried on other keys.
+
+_TRANSIENT_MARKERS = ("unavailable", "resource_exhausted", "overloaded", "high demand", "rate limit", "quota")
+
+
+def _candidate_keys() -> List[str]:
+    pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
+    if pool:
+        return pool
+    # no pool configured — single candidate, exactly the pre-rotation
+    # behaviour (an empty string reaches the client builder and the SDK
+    # raises its own auth error, which is persistent -> no rotation loop)
+    return [(settings.GEMINI_API_KEY or "").strip()]
+
+
+def _is_transient_error(exc: Exception) -> bool:
+    code = getattr(exc, "code", None)
+    if isinstance(code, int) and code in (429, 500, 502, 503):
+        return True
+    msg = str(exc).lower()
+    return any(m in msg for m in _TRANSIENT_MARKERS)
+
+
+def _call_model_rotating(
+    client_builder: Any,
+    types: Any,
+    user_content: str,
+    system_instruction: str,
+) -> Tuple[str, Any]:
+    """Try each pool key in order on transient errors. Returns
+    (model_text, client_that_worked) so the corrective retry reuses the
+    working key. Raises the last transient error if every key fails."""
+    last_exc: Optional[Exception] = None
+    for api_key in _candidate_keys():
+        client = client_builder(api_key, CALL_TIMEOUT_MS)
+        try:
+            text = _call_model(client, types, user_content, system_instruction=system_instruction)
+            return text, client
+        except Exception as exc:  # noqa: BLE001 — classified below
+            if _is_transient_error(exc):
+                last_exc = exc
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
+
+
+# ---------------------------------------------------------------------------
 # engine turn
 # ---------------------------------------------------------------------------
 
@@ -408,16 +462,13 @@ def run_compose_turn(
         intake = _merge_intake(intake, None)  # normalize the stored checklist
 
     genai, types = _ensure_sdk()
-    pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
-    api_key = (pool[0] if pool else "") or settings.GEMINI_API_KEY or ""
-    client = _get_or_build_client(api_key, CALL_TIMEOUT_MS)
     content = _build_user_content(
         json.dumps(paper, ensure_ascii=False) if paper else None,
         history,
         user_text,
         intake=intake if interviewing else None,
     )
-    text = _call_model(client, types, content, system_instruction=system_prompt)
+    text, client = _call_model_rotating(_get_or_build_client, types, content, system_prompt)
 
     # Intake block first — it is bookkeeping and must never leak into the
     # teacher-visible reply, whether or not a paper block follows it.

@@ -521,6 +521,72 @@ def test_api_interview_turn_stores_intake_and_paper(client, monkeypatch):
     assert body2["mode"] == "interview"  # sticky for the session
 
 
+def test_engine_rotates_keys_on_transient_errors(monkeypatch):
+    """503 UNAVAILABLE on key 1 -> the engine retries on key 2 and succeeds;
+    persistent errors (400) are NOT retried on other keys."""
+    from app.services import compose_engine as ce
+
+    captured_keys = []
+
+    def _fake_builder(key, ms):
+        captured_keys.append(key)
+        return object()
+
+    calls = {"n": 0}
+
+    class _FakeServerError(Exception):
+        code = 503
+
+    def _flaky(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        calls["n"] += 1
+        if len(captured_keys) == 1:
+            raise _FakeServerError(
+                "503 UNAVAILABLE. {'error': {'message': 'This model is currently "
+                "experiencing high demand.'}}"
+            )
+        return (
+            "Here's your paper ✓\n"
+            f"{PAPER_START}\n{json.dumps(GOOD_PAPER, ensure_ascii=False)}\n{PAPER_END}"
+        )
+
+    monkeypatch.setattr(ce, "_call_model", _flaky)
+    monkeypatch.setattr(ce, "_get_or_build_client", _fake_builder)
+    monkeypatch.setattr(
+        ce, "_candidate_keys", lambda: ["key-A", "key-B"]
+    )
+    result = ce.run_compose_turn(None, [], "make it")
+    assert captured_keys == ["key-A", "key-B"]  # rotated once
+    assert calls["n"] == 2
+    assert result["changed"] is True
+
+
+def test_engine_does_not_rotate_on_persistent_errors(monkeypatch):
+    from app.services import compose_engine as ce
+
+    captured_keys = []
+
+    def _fake_builder(key, ms):
+        captured_keys.append(key)
+        return object()
+
+    class _FakeRegionError(Exception):
+        code = 400
+
+    def _region_blocked(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
+        raise _FakeRegionError("400 FAILED_PRECONDITION. User location is not supported.")
+
+    monkeypatch.setattr(ce, "_call_model", _region_blocked)
+    monkeypatch.setattr(ce, "_get_or_build_client", _fake_builder)
+    monkeypatch.setattr(ce, "_candidate_keys", lambda: ["key-A", "key-B"])
+    try:
+        ce.run_compose_turn(None, [], "make it")
+        raised = False
+    except _FakeRegionError:
+        raised = True
+    assert raised
+    assert captured_keys == ["key-A"]  # no rotation for persistent errors
+
+
 def test_api_rejects_unknown_mode_gracefully(client, fake_engine):
     body = client.post(
         "/api/compose",
