@@ -492,7 +492,9 @@ def _agent_generate(client: Any, types: Any, contents: Any, system: str, tools: 
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
     return client.models.generate_content(
-        model=PAPER_MODEL, contents=contents, config=config
+        model=COMPOSER_MODEL,  # the CHAT loop: fast lite model (user pin)
+        contents=contents,
+        config=config,
     )
 
 

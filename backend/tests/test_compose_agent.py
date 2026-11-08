@@ -692,6 +692,23 @@ def test_agent_loop_share_request_on_existing_paper(monkeypatch):
     assert result["meta"]["suggest_camera"] is False
 
 
+def test_agent_generate_stays_on_the_chat_model(monkeypatch):
+    """USER PIN: the conversation loop runs gemini-3.5-flash-lite — only the
+    paper composition upgrades to the stronger engine. Found live: a global
+    replace accidentally moved the chat loop onto PAPER_MODEL and every
+    teacher turn turned into a heavy slow call."""
+    from app.services.compose_engine import COMPOSER_MODEL, PAPER_MODEL
+
+    fake = _FakeClient([_Resp("hello!")])
+    types = ca._ensure_sdk()[1]
+    monkeypatch.setattr(ca, "_ensure_sdk", lambda: (None, types))
+    monkeypatch.setattr(ca, "_get_or_build_client", lambda *a, **k: fake)
+    tools = ca._build_tools(types)
+    ca._agent_generate(fake, types, "hi", "sys", tools)
+    assert fake.models.calls[0]["model"] == COMPOSER_MODEL
+    assert fake.models.calls[0]["model"] != PAPER_MODEL
+
+
 def test_paper_engine_is_the_appropriate_model(monkeypatch):
     """USER MANDATE: chat loop stays on the lite model; the paper itself is
     written by the stronger production engine (PAPER_MODEL)."""
