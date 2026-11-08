@@ -671,14 +671,28 @@ def run_agent_turn(
             function_response_parts.append(_function_response_part(types, name, ok, payload))
 
         # Advance the conversation: the model's call turn + the tool results.
-        model_parts: List[Any] = []
-        text_part = (getattr(response, "text", "") or "").strip()
-        if text_part:
-            model_parts.append(types.Part.from_text(text=text_part))
-        for name, args in calls:
-            model_parts.append(types.Part(
-                function_call=types.FunctionCall(name=name, args=args)
-            ))
+        # IMPORTANT (found live in production): thinking models stamp each
+        # function-call part with a thought_signature; the API REJECTS the
+        # follow-up request if the model turn in history loses it ("Function
+        # call is missing a thought_signature"). So the model turn must reuse
+        # the response's ORIGINAL parts whenever they exist — reconstruction
+        # (name+args only) is only the fallback for test doubles.
+        model_parts: Optional[List[Any]] = None
+        candidates = getattr(response, "candidates", None) or []
+        if candidates:
+            content = getattr(candidates[0], "content", None)
+            parts = getattr(content, "parts", None) or []
+            if parts:
+                model_parts = list(parts)
+        if not model_parts:
+            model_parts = []
+            text_part = (getattr(response, "text", "") or "").strip()
+            if text_part:
+                model_parts.append(types.Part.from_text(text=text_part))
+            for name, args in calls:
+                model_parts.append(types.Part(
+                    function_call=types.FunctionCall(name=name, args=args)
+                ))
         contents = list(contents)
         contents.append(types.Content(role="model", parts=model_parts))
         contents.append(types.Content(role="user", parts=function_response_parts))

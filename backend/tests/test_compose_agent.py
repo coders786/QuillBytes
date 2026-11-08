@@ -456,3 +456,46 @@ def test_agent_safety_net_silent_when_paper_composed(monkeypatch):
     result = ca.run_agent_turn(None, [], "make it")
     assert result["changed"] is True
     assert [e["type"] for e in result["tool_events"]] == ["paper_composed"]
+
+
+def test_agent_loop_preserves_thought_signatures(monkeypatch):
+    """Found live in production: thinking models stamp function-call parts
+    with a thought_signature; the API rejects the follow-up turn if the
+    model turn in history loses it. The loop must reuse the response's
+    ORIGINAL candidate parts verbatim (reconstruction is fallback-only)."""
+    from app.services import compose_agent as ca
+    _genai, types = ca._ensure_sdk()
+
+    signed_call = types.FunctionCall(name="save_intake", args={"fields": {"class_or_grade": "5"}})
+    signed_part = types.Part(function_call=signed_call, thought_signature=b"\x9a\x02signature")
+    response = _FakeResponse(calls=[signed_call], text="")
+    response.candidates = [type("C", (), {"content": type(
+        "Content", (), {"parts": [signed_part]}, )()})()]
+
+    # patch the boundary to return OUR response (not the fixture's shape)
+    recorded = {"contents": []}
+
+    def _fake_rotating(builder, fn):
+        return fn(object())
+
+    def _fake_generate(client, t, contents, system, tools):
+        recorded["contents"].append(contents)
+        if len(recorded["contents"]) == 1:
+            return response
+        return _FakeResponse(calls=[], text="Which subject?")
+
+    def _fake_compose(client, t, contents):
+        return json.loads(json.dumps(GOOD_PAPER))
+
+    monkeypatch.setattr(ca, "_rotating", _fake_rotating)
+    monkeypatch.setattr(ca, "_agent_generate", _fake_generate)
+    monkeypatch.setattr(ca, "_structured_compose_call", _fake_compose)
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
+
+    result = ca.run_agent_turn(None, [], "class 5 please")
+    assert result["intake"]["class_or_grade"] == "5"
+    assert result["reply"] == "Which subject?"
+    # the SECOND generate call's model turn carries the ORIGINAL signed part
+    second = recorded["contents"][1]
+    model_turn = second[1]
+    assert getattr(model_turn.parts[0], "thought_signature", None) == b"\x9a\x02signature"

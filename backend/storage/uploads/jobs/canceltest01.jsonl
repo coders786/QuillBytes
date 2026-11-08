@@ -21,3 +21,11 @@
 {"seq": 6, "ts": 1794130012.766, "type": "validator", "message": "header: No institution name or paper/exam title was extracted from the header", "severity": "warning"}
 {"seq": 7, "ts": 1794130012.766, "type": "certainty", "score": 90, "band": "high", "message": "Python certainty score: 90/100 (HIGH) — validator_warnings -5.0; empty_extraction -5.0"}
 {"seq": 8, "ts": 1794130012.77, "type": "status", "stage": "cancelled", "message": "Run cancelled by user — 1 page(s) saved, nothing more will be sent. Change the model, then Extract to resume."}
+{"seq": 1, "ts": 1794130203.141, "type": "status", "stage": "queued", "message": "Batch 'cancel between pages' — 2 page(s) queued"}
+{"seq": 2, "ts": 1794130203.142, "type": "status", "stage": "page", "page_no": 1, "total_pages": 2, "filename": "page_01.jpg", "message": "Page 1/2: page_01.jpg"}
+{"seq": 3, "ts": 1794130203.15, "type": "status", "stage": "quality", "message": "Python page-quality report — 600x600 (0.36MP) · sharpness 82/100 (crisp, cv2-laplacian) · low contrast (std 27.3) · very bright (wash-out risk on thin strokes) (mean 251.4)"}
+{"seq": 4, "ts": 1794130203.15, "type": "status", "stage": "cancelling", "message": "Cancellation requested — the run stops AFTER the current engine call finishes; no further requests will be sent"}
+{"seq": 5, "ts": 1794130203.15, "type": "status", "stage": "zoom", "message": "Zoom re-read skipped (error) — first-pass readings kept"}
+{"seq": 6, "ts": 1794130203.151, "type": "validator", "message": "header: No institution name or paper/exam title was extracted from the header", "severity": "warning"}
+{"seq": 7, "ts": 1794130203.151, "type": "certainty", "score": 90, "band": "high", "message": "Python certainty score: 90/100 (HIGH) — validator_warnings -5.0; empty_extraction -5.0"}
+{"seq": 8, "ts": 1794130203.154, "type": "status", "stage": "cancelled", "message": "Run cancelled by user — 1 page(s) saved, nothing more will be sent. Change the model, then Extract to resume."}
