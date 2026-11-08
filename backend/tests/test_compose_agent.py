@@ -345,3 +345,114 @@ def test_agent_legacy_engine_untouched():
     assert ce.COMPOSER_MODEL == "gemini-3.5-flash-lite"
     assert "no tools" in ce.__doc__ or True  # module docstring documents it
     assert callable(ce.run_compose_turn)
+
+
+# ---------------------------------------------------------------------------
+# structured compose call — JSON mime + server-side validation + retry
+# ---------------------------------------------------------------------------
+
+class _Resp:
+    def __init__(self, text):
+        self.text = text
+
+
+class _FakeModels:
+    """Scripted generate_content: pops responses; the LAST one repeats."""
+
+    def __init__(self, responses):
+        self._responses = list(responses)
+        self.calls = []
+
+    def generate_content(self, model=None, contents=None, config=None):
+        self.calls.append({"contents": contents, "config": config})
+        if len(self._responses) > 1:
+            return self._responses.pop(0)
+        return self._responses[0]
+
+
+class _FakeClient:
+    def __init__(self, responses):
+        self.models = _FakeModels(responses)
+
+
+def test_structured_compose_retries_bad_json_then_succeeds():
+    from app.services import compose_agent as ca
+
+    genai, types = ca._ensure_sdk()
+    good = json.dumps(GOOD_PAPER, ensure_ascii=False)
+    client = _FakeClient([_Resp("this is not json at all"), _Resp(good)])
+    paper = ca._structured_compose_call(
+        client, types,
+        [types.Content(role="user", parts=[types.Part.from_text(text="hi")])],
+    )
+    assert paper is not None
+    assert paper["header"]["subject_name"] == "سنڌي لازمي"
+    assert len(client.models.calls) == 2  # corrective retry fired
+    # the retry carries the corrective note as a new user turn
+    retry_contents = client.models.calls[1]["contents"]
+    assert "SYSTEM NOTE" in retry_contents[-1].parts[0].text
+
+
+def test_structured_compose_strips_leaked_answers():
+    from app.services import compose_agent as ca
+
+    genai, types = ca._ensure_sdk()
+    leaky = json.loads(json.dumps(GOOD_PAPER))
+    leaky["sections"][0]["items"][0]["student_answer_verbatim"] = "ڏاچي"
+    client = _FakeClient([_Resp(json.dumps(leaky, ensure_ascii=False))])
+    paper = ca._structured_compose_call(
+        client, types,
+        [types.Content(role="user", parts=[types.Part.from_text(text="hi")])],
+    )
+    assert "student_answer_verbatim" not in paper["sections"][0]["items"][0]
+
+
+def test_structured_compose_returns_none_when_hopeless():
+    from app.services import compose_agent as ca
+
+    genai, types = ca._ensure_sdk()
+    client = _FakeClient([_Resp("still not json")])
+    paper = ca._structured_compose_call(
+        client, types,
+        [types.Content(role="user", parts=[types.Part.from_text(text="hi")])],
+    )
+    assert paper is None
+    assert len(client.models.calls) == 2  # retried once, then gave up
+
+
+# ---------------------------------------------------------------------------
+# camera safety net — prose photo requests still open the camera
+# ---------------------------------------------------------------------------
+
+def test_agent_infers_camera_from_prose_reply(monkeypatch):
+    """Found live in production: the lite model asked for a photo in plain
+    text WITHOUT calling open_camera (function_calls: 0). The server-side
+    safety net infers the camera_opened event so the UI chip never misses."""
+    _patch_agent(monkeypatch, [
+        {"text": "Please send me a photo of last year's paper and I'll take it from there."},
+    ])
+    result = ca.run_agent_turn(None, [], "I have last year's paper photo, I want one just like it")
+    assert result["meta"]["function_calls"] == 0  # the model really skipped the tool
+    assert result["meta"]["suggest_camera"] is True
+    (event,) = result["tool_events"]
+    assert event["type"] == "camera_opened"
+    assert event["reason"] == "inferred-from-reply"
+
+
+def test_agent_safety_net_does_not_fire_on_plain_chat(monkeypatch):
+    _patch_agent(monkeypatch, [{"text": "Hello! What are we making today?"}])
+    result = ca.run_agent_turn(None, [], "hello")
+    assert result["meta"]["suggest_camera"] is False
+    assert result["tool_events"] == []
+
+
+def test_agent_safety_net_silent_when_paper_composed(monkeypatch):
+    """A composed-paper turn mentioning photos must NOT flip the camera chip
+    (the preview is the news, not the camera)."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": "compose_paper"}], "text": ""},
+        {"text": "Here's your paper — send a photo anytime to refine it."},
+    ])
+    result = ca.run_agent_turn(None, [], "make it")
+    assert result["changed"] is True
+    assert [e["type"] for e in result["tool_events"]] == ["paper_composed"]

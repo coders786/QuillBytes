@@ -21,10 +21,11 @@ TOOLS (server-executed):
   genuinely model-driven.
 - compose_paper()       — the model triggers composition when the essentials
   are known (or the teacher is impatient). The server runs a SECOND model
-  call in strict structured-output mode (response_schema=ExamPaperExtraction)
-  so the paper JSON is schema-valid by construction — the lite model never
-  has to hand-format paper JSON inside prose again. The result rides back to
-  the agent as a tool result, and the agent confirms to the teacher warmly.
+  call pinned to JSON output (response_mime_type=application/json) with the
+  paper shape spelled out in its instruction, validated server-side against
+  ExamPaperExtraction with the shared salvage helpers. The result rides
+  back to the agent as a tool result, and the agent confirms to the teacher
+  warmly.
 
 AGENT LOOP (max AGENT_MAX_STEPS generate calls per turn):
     contents = transcript + new message (+ photo part)
@@ -41,8 +42,6 @@ import json
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.config import settings
-from app.schemas.extraction import ExamPaperExtraction
 from app.services.compose_engine import (
     COMPOSER_MODEL,
     COMPOSER_THINKING,
@@ -51,11 +50,11 @@ from app.services.compose_engine import (
     _decode_data_url,
     _is_transient_error,
     _candidate_keys,
+    _parse_paper_blob,
 )
 from app.services.gemini_provider import (
     _ensure_sdk,
     _get_or_build_client,
-    _autoclose_truncated_json,
 )
 
 AGENT_MAX_STEPS = 5  # generate calls per teacher turn (loop + retries)
@@ -126,6 +125,8 @@ YOUR TOOLS — and when to use them:
    the teacher hints they have one ("I have last year's paper", "make one like this").
    One short warm sentence in your reply ("Send me a photo of it and I'll take it from
    there") + the call. The camera opens on their screen — never explain upload steps.
+   IMPORTANT: whenever your reply invites the teacher to send a photo you MUST call
+   open_camera in the SAME turn — the sentence alone opens nothing on their screen.
 3. {TOOL_COMPOSE_PAPER}: call it to actually make/update the paper, the moment
       (a) the essentials are known (class, subject, marks, question style/count),
       (b) the teacher says "just make it" in any language (رڳو ٺاهي ڏيو / بس بنا دو)
@@ -381,11 +382,22 @@ def _agent_generate(client: Any, types: Any, contents: Any, system: str, tools: 
 
 
 def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional[Dict[str, Any]]:
-    """The compose_paper power: a second model call in STRICT structured-output
-    mode (response_mime_type=application/json + response_schema). The paper is
-    schema-valid by construction — no prose markers to parse, no salvage
-    needed. Returns the validated paper dict or None on a hard failure (the
-    tool result reports it to the agent, who handles it in conversation)."""
+    """The compose_paper power: a second model call pinned to JSON output
+    (response_mime_type=application/json). The paper's exact shape is spelled
+    out in the system instruction and the output is validated + salvaged
+    server-side with the shared helpers (parse -> ExamPaperExtraction ->
+    answers stripped, truncation repaired).
+
+    NOTE: response_schema (the pydantic model) is deliberately NOT set —
+    the SDK-generated schema carries additionalProperties, which the Gemini
+    Developer API rejects outright ("only supported in Gemini Enterprise
+    Agent Platform mode" — found live in production). Free-form JSON mime
+    mode + strict server validation is the compatible contract.
+
+    Returns the validated paper dict or None on a hard failure (the tool
+    result reports it to the agent, who handles it in conversation). One
+    corrective retry runs when the first output is not valid paper JSON.
+    """
     is_legacy = COMPOSER_MODEL.startswith("gemini-2.5")
     thinking = (
         types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
@@ -397,44 +409,51 @@ def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional
         max_output_tokens=MAX_OUTPUT_TOKENS,
         thinking_config=thinking,
         system_instruction=(
-            "You are the paper-writing engine inside SonarDocs. Produce the COMPLETE "
-            "exam paper as JSON matching the schema, honouring the whole conversation, "
-            "the intake facts and the existing paper (when one exists, edit it — never "
-            "drop its good questions unless asked). Questions ONLY — never answers or "
-            "solutions. MCQ options are plain strings WITHOUT letter prefixes, 4 per "
-            "MCQ. One A4 page target, hard 3-page cap. total_marks equals the sum of "
-            "question marks. Honorifics in proper Unicode (ﷺ, علیہ السلام…), never "
+            "You are the paper-writing engine inside SonarDocs. Output ONLY the JSON "
+            "of the complete exam paper — no commentary, no code fences — exactly in "
+            "this shape:\n"
+            '{"header": {"institution_name_verbatim": str|null, "exam_title": str|null, '
+            '"class_or_grade": str|null, "subject_name": str|null, "date_or_session": '
+            'str|null, "total_marks": number|null}, "sections": [{"section_title": str, '
+            '"section_instructions": str|null, "items": [{"question_number": str|null, '
+            '"question_text_verbatim": str, "options": ["..."], "assigned_marks": '
+            'number|null, "translation_verbatim": str|null}]}]}\n'
+            "Honour the whole conversation, the intake facts and the existing paper "
+            "(when one exists, edit it — never drop its good questions unless asked). "
+            "Questions ONLY — never answers or solutions. MCQ options are plain strings "
+            "WITHOUT letter prefixes, 4 per MCQ, [] for descriptive questions. One A4 "
+            "page target, hard 3-page cap. total_marks equals the sum of question "
+            "marks. Honorifics in proper Unicode (\ufdfa, \u0639\u0644\u06cc\u06c1 \u0627\u0644\u0633\u0644\u0627\u0645\u2026), never "
             "transliteration. Eastern digits on Sindhi/Urdu papers, Western on English."
         ),
         response_mime_type="application/json",
-        response_schema=ExamPaperExtraction,
     )
+
     response = client.models.generate_content(
         model=COMPOSER_MODEL, contents=contents, config=config
     )
     raw = (getattr(response, "text", "") or "").strip()
+    paper = _parse_paper_blob(raw) if raw else None
+    if paper is not None:
+        return paper
     if not raw:
         return None
-    # Structured mode is strict, but be resilient to stray fences anyway.
-    for cand in (raw, _autoclose_truncated_json(raw)):
-        try:
-            data = json.loads(cand)
-        except Exception:
-            continue
-        if isinstance(data, dict):
-            try:
-                validated = ExamPaperExtraction.model_validate(data)
-            except Exception:
-                continue
-            clean = json.loads(validated.model_dump_json(exclude_none=False))
-            for sec in clean.get("sections", []):
-                for item in sec.get("items", []):
-                    item.pop("student_answer_verbatim", None)
-                    item.pop("student_answer_normalized", None)
-                    item.pop("obtained_marks", None)
-            clean.pop("student_answer_verbatim", None)
-            return clean
-    return None
+    # One corrective retry — same config, note appended as a new user turn.
+    note = (
+        "SYSTEM NOTE: your previous output was not valid paper JSON for the shape above. "
+        "Resend ONLY the corrected complete paper JSON."
+    )
+    retry_contents = list(contents) + [
+        types.Content(role="user", parts=[types.Part.from_text(text=note)])
+    ]
+    try:
+        response2 = client.models.generate_content(
+            model=COMPOSER_MODEL, contents=retry_contents, config=config
+        )
+    except Exception:
+        return None
+    raw2 = (getattr(response2, "text", "") or "").strip()
+    return _parse_paper_blob(raw2) if raw2 else None
 
 
 def _rotating(client_builder: Any, fn) -> Any:
@@ -673,6 +692,22 @@ def run_agent_turn(
             reply = "Go ahead — send me a photo when you're ready."
         else:
             reply = "Got it — what else should I know?"
+
+    # SAFETY NET (found live in production): the lite model sometimes asks for
+    # a photo in plain prose without calling open_camera — the words alone
+    # open nothing on the teacher's screen. When the reply clearly invites a
+    # photo and no tool event fired, infer the camera_opened event (reason is
+    # honest about the inference) so the camera chip never misses.
+    if (
+        state.get("paper") is None
+        and not any(e["type"] == "camera_opened" for e in state["tool_events"])
+        and reply
+    ):
+        lowered = reply.lower()
+        if any(w in lowered for w in ("photo", "camera", "picture", "snap", "تصوير", "ڪيمرا")):
+            state["tool_events"].append(
+                {"type": "camera_opened", "reason": "inferred-from-reply"}
+            )
 
     return {
         "reply": reply.strip(),
