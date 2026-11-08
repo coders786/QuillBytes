@@ -276,14 +276,20 @@ def compose_engine_ping(db: Session = Depends(get_db)):
     ok / error class / elapsed — so a live outage is distinguishable from a
     code hang. No user data involved."""
     import time as _t
-    from app.services.compose_agent import _rotating, _get_or_build_client, AGENT_PING as _ping
+    from fastapi import Query
+    from app.services.compose_agent import (
+        _rotating, _get_or_build_client, AGENT_PING, AGENT_PING_HEAVY,
+    )
+    heavy = bool(Query(default=False))
+    fn = AGENT_PING_HEAVY if heavy else AGENT_PING
     t0 = _t.time()
     try:
-        text = _rotating(_get_or_build_client, lambda client: _ping(client))
-        return {"ok": True, "elapsed_ms": int((_t.time() - t0) * 1000), "reply": (text or "")[:80]}
+        text = _rotating(_get_or_build_client, fn)
+        return {"ok": True, "heavy": heavy, "elapsed_ms": int((_t.time() - t0) * 1000), "reply": (text or "")[:80]}
     except Exception as exc:  # noqa: BLE001 — this endpoint exists to report it
         return {
             "ok": False,
+            "heavy": heavy,
             "elapsed_ms": int((_t.time() - t0) * 1000),
             "error_class": exc.__class__.__name__,
             "error": " ".join(str(exc).split())[:300],

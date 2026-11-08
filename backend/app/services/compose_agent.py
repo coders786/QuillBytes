@@ -842,6 +842,17 @@ def AGENT_PING(client: Any) -> str:
     return (getattr(response, "text", "") or "").strip()
 
 
+def AGENT_PING_HEAVY(client: Any) -> str:
+    """The EXACT wire a teacher turn runs — full system instruction, all 8
+    tool declarations, thinking — on a one-word message. Isolates whether
+    the heavy request shape itself trips the model deadline."""
+    _genai, types = _ensure_sdk()
+    response = _agent_generate(
+        client, types, "Reply with exactly: ok", AGENT_SYSTEM_PROMPT, _build_tools(types)
+    )
+    return (getattr(response, "text", "") or "").strip()
+
+
 def _function_response_part(types: Any, name: str, ok: bool, payload: Dict[str, Any]) -> Any:
     return types.Part.from_function_response(name=name, response={"ok": ok, **payload})
 
