@@ -547,7 +547,12 @@ def _call_model_rotating(
     client_that_worked) so the corrective retry reuses the working key.
     Raises the last transient error if every key fails."""
     last_exc: Optional[Exception] = None
-    for api_key in _candidate_keys():
+    started = time.monotonic()
+    for i, api_key in enumerate(_candidate_keys()):
+        # Same wall budget as the agent loop (compose_agent._rotating): a
+        # sustained storm must fail fast and honestly, not hang the turn.
+        if i > 0 and (time.monotonic() - started) > 100:
+            break
         client = client_builder(api_key, CALL_TIMEOUT_MS)
         try:
             text = _call_model(client, types, contents, system_instruction=system_instruction)
