@@ -499,3 +499,17 @@ def test_agent_loop_preserves_thought_signatures(monkeypatch):
     second = recorded["contents"][1]
     model_turn = second[1]
     assert getattr(model_turn.parts[0], "thought_signature", None) == b"\x9a\x02signature"
+
+
+def test_agent_safety_net_silent_when_session_has_paper(monkeypatch):
+    """Found in live E2E: a free-chat turn on a session that ALREADY has a
+    paper must not flip the camera chip — the net scopes to paper-less
+    sessions (the session's paper, not this turn's compose state)."""
+    _patch_agent(monkeypatch, [
+        {"text": "I can help you build, update, or format any school exam paper — send a photo anytime."},
+    ])
+    # session carries an existing paper -> the net must stay silent
+    result = ca.run_agent_turn(GOOD_PAPER, [], "what can you do?")
+    assert result["paper"] is None  # no new compose this turn
+    assert result["meta"]["suggest_camera"] is False
+    assert result["tool_events"] == []
