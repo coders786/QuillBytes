@@ -1,10 +1,9 @@
 """Conversational Exam Composer — engine + API contract.
 
 Pins (user mandate, 2026-11-05):
-1. Engine config: gemini-3.5-flash-lite, thinking=medium, NO tools (code
-   execution disabled), and the system prompt carries the full teacher
-   contract — page economy (1-page target / 3-page cap), MCQ-first,
-   questions-only, and the honorifics Unicode rule.
+1. Engine config: gemini-3.5-flash-lite, thinking=medium, and the system
+   prompt carries the full teacher contract — page economy (1-page target /
+   3-page cap), MCQ-first, questions-only, and the honorifics Unicode rule.
 2. Reply parsing: ===PAPER_JSON=== blocks are extracted and validated into
    ExamPaperExtraction; ===PAPER_UNCHANGED=== keeps the stored paper;
    truncated JSON is salvaged; deprecated answer fields never survive.
@@ -12,6 +11,13 @@ Pins (user mandate, 2026-11-05):
    replaces the paper only on a valid block, honest 404 for instance-gone
    sessions, institution scoping.
 The Gemini call itself is mocked — no network in tests.
+
+UPDATE 2026-11-07 (user mandate: "give all powers and advanced tools to the
+model"): the API routes EVERY mode through compose_agent.run_agent_turn —
+gemini-3.5-flash-lite with NATIVE function calling (open_camera /
+save_intake / compose_paper). API tests use the fake_agent fixture, which
+scripts real tool-call sequences; the legacy engine tests below pin
+run_compose_turn, which stays as a dormant fallback path.
 """
 
 import base64
@@ -107,6 +113,83 @@ def fake_engine(monkeypatch):
     monkeypatch.setattr(compose_engine, "_call_model", _fake_call)
     monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
     return calls
+
+
+# ---------------------------------------------------------------------------
+# agent fixture — scripts the function-calling loop (the real API path)
+# ---------------------------------------------------------------------------
+
+def _content_text(contents) -> str:
+    """Flatten agent contents (Content objects / parts) into one string for
+    assertions — the SDK Content objects carry .parts[i].text."""
+    out = []
+    for c in contents or []:
+        for p in getattr(c, "parts", None) or []:
+            t = getattr(p, "text", None)
+            if t:
+                out.append(t)
+    return "\n".join(out)
+
+
+@pytest.fixture()
+def fake_agent(monkeypatch):
+    """Script the AGENT loop (compose_agent.run_agent_turn) — the code path
+    the API actually runs for every mode. Each scripted step
+    {"calls": [{"name", "args"}], "text": "..."} becomes one agent generate
+    response; compose_paper resolves through the fake structured writer
+    (GOOD_PAPER, deep-copied). No network."""
+    from app.services import compose_agent as ca
+
+    recorded = {
+        "script": [],
+        "agent_systems": [],
+        "agent_contents": [],
+        "compose_calls": 0,
+        "compose_contents": [],
+        "fail_generate": False,
+        "compose_paper": None,  # override the GOOD_PAPER default when set
+    }
+
+    class _FakeCall:
+        def __init__(self, name, args=None):
+            self.name = name
+            self.args = args or {}
+
+    class _FakeResponse:
+        def __init__(self, calls, text):
+            self.function_calls = calls
+            self.text = text
+
+    def _fake_rotating(builder, fn):
+        return fn(object())
+
+    def _fake_agent_generate(client, types, contents, system, tools):
+        if recorded["fail_generate"]:
+            raise RuntimeError("agent exploded")
+        recorded["agent_systems"].append(system)
+        recorded["agent_contents"].append(contents)
+        step = (
+            recorded["script"].pop(0)
+            if recorded["script"]
+            else {"text": "Sure — what else would you like?"}
+        )
+        return _FakeResponse(
+            calls=[_FakeCall(c["name"], c.get("args")) for c in step.get("calls", [])],
+            text=step.get("text", ""),
+        )
+
+    def _fake_compose(client, types, contents):
+        recorded["compose_calls"] += 1
+        recorded["compose_contents"].append(contents)
+        if recorded["compose_paper"] is not None:
+            return json.loads(json.dumps(recorded["compose_paper"]))
+        return json.loads(json.dumps(GOOD_PAPER))
+
+    monkeypatch.setattr(ca, "_rotating", _fake_rotating)
+    monkeypatch.setattr(ca, "_agent_generate", _fake_agent_generate)
+    monkeypatch.setattr(ca, "_structured_compose_call", _fake_compose)
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
+    return recorded
 
 
 # ---------------------------------------------------------------------------
@@ -233,7 +316,14 @@ def test_run_compose_turn_retries_bad_json_then_gives_up(monkeypatch):
 # 3. API flow
 # ---------------------------------------------------------------------------
 
-def test_api_create_with_first_message_composes(client, fake_engine):
+COMPOSE_STEP = [{"name": "compose_paper", "args": {}}]
+
+
+def test_api_create_with_first_message_composes(client, fake_agent):
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "پرچو تيار آهي — 20 MCQs، هڪ صفحو."},
+    ]
     res = client.post(
         "/api/compose",
         json={"first_message": "ڪلاس 5 جو سنڌي پرچو ٺاهيو: 20 MCQs"},
@@ -246,15 +336,23 @@ def test_api_create_with_first_message_composes(client, fake_engine):
     roles = [m["role"] for m in body["messages"]]
     assert roles == ["assistant", "teacher", "assistant"]  # greeting, teacher, reply
     assert "تيار" in body["messages"][-1]["text"]
+    meta = body["messages"][-1]["meta"]
+    assert meta["function_calling"] is True
+    assert meta["function_calls"] == 1
+    assert any(e["type"] == "paper_composed" for e in meta["tool_events"])
 
 
-def test_api_message_turn_updates_paper(client, fake_engine):
+def test_api_message_turn_updates_paper(client, fake_agent):
     sid = client.post(
         "/api/compose",
         json={},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     # seed a paper by a composing turn
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "پرچو تيار آهي"},
+    ]
     after = client.post(
         f"/api/compose/{sid}/messages",
         json={"text": "پرچو ٺاهيو"},
@@ -262,28 +360,19 @@ def test_api_message_turn_updates_paper(client, fake_engine):
     ).json()
     assert after["paper"] is not None
     assert after["title"]  # auto-set from the paper's exam title
-    # an UNCHANGED turn keeps the stored paper byte-identical
+    # a plain-chat turn (no tool calls) keeps the stored paper byte-identical
     snapshot = json.dumps(after["paper"], sort_keys=True)
-
-    def _unchanged(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
-        return f"اڃا ڪجهه؟\n{PAPER_UNCHANGED}"
-
-    from app.services import compose_engine as ce
-    previous = ce._call_model
-    ce._call_model = _unchanged
-    try:
-        res = client.post(
-            f"/api/compose/{sid}/messages",
-            json={"text": "صرف ڳالهائيندو رهو"},
-            headers={"x-institution-id": "inst-compose"},
-        )
-    finally:
-        ce._call_model = previous
+    fake_agent["script"] = [{"text": "اڃا ڪجهه؟"}]
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "صرف ڳالهائيندو رهو"},
+        headers={"x-institution-id": "inst-compose"},
+    )
     assert res.status_code == 200, res.text
     assert json.dumps(res.json()["paper"], sort_keys=True) == snapshot
 
 
-def test_api_404_is_honest_about_instance_storage(client, fake_engine):
+def test_api_404_is_honest_about_instance_storage(client, fake_agent):
     res = client.get(
         "/api/compose/does-not-exist",
         headers={"x-institution-id": "inst-compose"},
@@ -292,7 +381,7 @@ def test_api_404_is_honest_about_instance_storage(client, fake_engine):
     assert "per-instance storage" in res.json()["detail"]
 
 
-def test_api_institution_scoping(client, fake_engine):
+def test_api_institution_scoping(client, fake_agent):
     sid = client.post(
         "/api/compose",
         json={},
@@ -475,26 +564,18 @@ def test_api_create_without_mode_defaults_to_chat(client, fake_engine):
     assert fake_engine["n"] == 0  # greeting is static — no model call spent
 
 
-def test_api_interview_turn_stores_intake_and_paper(client, monkeypatch):
+def test_api_interview_turn_stores_intake_and_paper(client, fake_agent):
     sid = client.post(
         "/api/compose",
         json={"mode": "interview"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
-
-    # turn 1: one question + intake report (no paper yet)
-    def _ask_subject(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
-        return (
-            "ٺيڪ — ڪهڙو مضمون آهي؟\n"
-            f"{INTAKE_START}\n"
-            '{"class_or_grade": "5", "subject_name": null, "exam_type": null, '
-            '"total_marks": null, "duration": null, "question_style": null, '
-            '"question_count": null, "topics": null, "ready": false}\n'
-            f"{INTAKE_END}"
-        )
-
-    monkeypatch.setattr(compose_engine, "_call_model", _ask_subject)
-    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    # turn 1: the agent records the class via save_intake, then asks the next
+    # question as its final text (no paper yet)
+    fake_agent["script"] = [
+        {"calls": [{"name": "save_intake", "args": {"fields": {"class_or_grade": "5"}}}], "text": ""},
+        {"text": "ٺيڪ — ڪهڙو مضمون آهي؟"},
+    ]
     body = client.post(
         f"/api/compose/{sid}/messages",
         json={"text": "ڪلاس 5"},
@@ -504,20 +585,18 @@ def test_api_interview_turn_stores_intake_and_paper(client, monkeypatch):
     assert body["intake"]["ready"] is False
     assert body["paper"] is None
 
-    # turn 2: essentials known -> compose; intake carried forward and merged
-    def _compose(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
-        assert "INTAKE CHECKLIST" in user_content  # stored checklist round-trips
-        assert '"class_or_grade": "5"' in user_content
-        return (
-            "پرچو تيار آهي ✓\n"
-            f"{INTAKE_START}\n"
-            '{"class_or_grade": "5", "subject_name": "سنڌي", "total_marks": "50", '
-            '"question_count": "20", "question_style": "MCQ", "ready": true}\n'
-            f"{INTAKE_END}\n"
-            f"{PAPER_START}\n{json.dumps(GOOD_PAPER, ensure_ascii=False)}\n{PAPER_END}"
-        )
-
-    monkeypatch.setattr(compose_engine, "_call_model", _compose)
+    # turn 2: essentials known -> the agent saves the rest + composes; the
+    # stored checklist round-trips into the structured writer's context
+    fake_agent["script"] = [
+        {"calls": [
+            {"name": "save_intake", "args": {"fields": {
+                "subject_name": "سنڌي", "exam_type": "ساليانو",
+                "total_marks": "50", "question_style": "MCQ", "question_count": "20",
+            }}},
+            {"name": "compose_paper", "args": {}},
+        ], "text": ""},
+        {"text": "پرچو تيار آهي ✓"},
+    ]
     body2 = client.post(
         f"/api/compose/{sid}/messages",
         json={"text": "سنڌي، ساليانو، 20 MCQs، 50 مارڪ"},
@@ -528,6 +607,8 @@ def test_api_interview_turn_stores_intake_and_paper(client, monkeypatch):
     assert body2["intake"]["class_or_grade"] == "5"  # nothing lost between turns
     assert body2["intake"]["ready"] is True
     assert body2["mode"] == "interview"  # sticky for the session
+    ctx = _content_text(fake_agent["compose_contents"][-1])
+    assert '"class_or_grade": "5"' in ctx  # stored checklist reached the writer
 
 
 def test_engine_rotates_keys_on_transient_errors(monkeypatch):
@@ -596,7 +677,7 @@ def test_engine_does_not_rotate_on_persistent_errors(monkeypatch):
     assert captured_keys == ["key-A"]  # no rotation for persistent errors
 
 
-def test_api_rejects_unknown_mode_gracefully(client, fake_engine):
+def test_api_rejects_unknown_mode_gracefully(client, fake_agent):
     body = client.post(
         "/api/compose",
         json={"mode": "yolo"},
@@ -615,23 +696,23 @@ def _png_data_url(payload: bytes) -> str:
     return "data:image/png;base64," + base64.b64encode(payload).decode()
 
 
-def _chat_no_paper_fake(monkeypatch, reply_text: str, intake_json: str = '{"class_or_grade": "5"}'):
-    """Chat-mode fake: plain reply + INTAKE block, NO paper block."""
-
-    def _fake(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
-        return (
-            f"{reply_text}\n"
-            f"{INTAKE_START}\n{intake_json}\n{INTAKE_END}"
-        )
-
-    monkeypatch.setattr(compose_engine, "_call_model", _fake)
-    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+def _agent_chat_no_paper(fake_agent, reply_text: str, fields: dict | None = None):
+    """Agent chat fake: the agent records the given fields via save_intake,
+    then replies with plain text — NO paper."""
+    calls = ([{"name": "save_intake", "args": {"fields": fields}}] if fields else [])
+    fake_agent["script"] = [
+        {"calls": calls, "text": ""},
+        {"text": reply_text},
+    ]
 
 
-def test_api_chat_free_turn_stores_intake_no_paper(client, monkeypatch):
-    """Free-chat turn: plain reply + INTAKE with one field -> 200, no paper,
-    intake persisted, and no bookkeeping markers leak into the reply."""
-    _chat_no_paper_fake(monkeypatch, "Great! Which subject is the paper for?")
+def test_api_chat_free_turn_stores_intake_no_paper(client, fake_agent):
+    """Free-chat turn: the agent saves one field and replies plainly -> 200,
+    no paper, intake persisted, and NO bookkeeping markers in the reply
+    (the agent protocol has no markers at all — tool calls are the bookkeeping)."""
+    _agent_chat_no_paper(
+        fake_agent, "Great! Which subject is the paper for?", {"class_or_grade": "5"}
+    )
     sid = client.post(
         "/api/compose",
         json={},
@@ -654,14 +735,18 @@ def test_api_chat_free_turn_stores_intake_no_paper(client, monkeypatch):
     assert last["meta"]["mode"] == "chat"
     assert last["meta"]["suggest_camera"] is False
     assert last["meta"]["image_processed"] is False
+    assert last["meta"]["function_calling"] is True
 
 
-def test_api_chat_suggest_camera_marker_stripped(client, monkeypatch):
-    """The model may end its reply with the camera signal on its own line —
-    it must be stripped from the stored text and surfaced in meta."""
+def test_api_camera_tool_sets_suggest_camera(client, fake_agent):
+    """The agent ASKS for a photo by calling open_camera — suggest_camera
+    surfaces in meta (the camera chip), and the reply stays clean text."""
     reply = "Happy to! If you have last year's paper, a photo would help a lot."
-    fake_reply = reply + "\n" + SUGGEST_CAMERA
-    _chat_no_paper_fake(monkeypatch, fake_reply)
+    _agent_chat_no_paper(fake_agent, reply, None)
+    fake_agent["script"] = [
+        {"calls": [{"name": "open_camera", "args": {"reason": "last year's paper"}}], "text": reply},
+        {"text": reply},
+    ]
     sid = client.post(
         "/api/compose",
         json={},
@@ -674,30 +759,23 @@ def test_api_chat_suggest_camera_marker_stripped(client, monkeypatch):
     ).json()
     last = body["messages"][-1]
     assert SUGGEST_CAMERA not in last["text"]
-    assert last["text"] == reply  # marker + its blank line tidied away
+    assert last["text"] == reply
     assert last["meta"]["suggest_camera"] is True
-    assert body["intake"]["class_or_grade"] == "5"  # intake still captured
+    assert any(e["type"] == "camera_opened" for e in last["meta"]["tool_events"])
 
 
-def test_api_image_turn_multimodal_contents_and_meta(client, monkeypatch):
-    """Image turn: the engine call must receive LIST contents whose first
-    element carries the decoded bytes; the teacher message keeps the data
-    URL in meta, the assistant meta reports image_processed."""
+def test_api_image_turn_multimodal_contents_and_meta(client, fake_agent):
+    """Image turn: the agent generate call must receive normalized Content
+    objects whose first part carries the decoded bytes; the teacher message
+    keeps the data URL in meta, the assistant meta reports image_processed."""
     img_bytes = b"\x89PNG\r\n\x1a\n fake-image-bytes"
     url = _png_data_url(img_bytes)
-    seen = {}
-
-    def _fake(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
-        seen["contents"] = user_content
-        return (
-            "I can see a Class 5 Sindhi annual paper with 50 marks.\n"
-            f"{INTAKE_START}\n"
-            '{"class_or_grade": "5", "subject_name": "Sindhi", "ready": false}\n'
-            f"{INTAKE_END}"
-        )
-
-    monkeypatch.setattr(compose_engine, "_call_model", _fake)
-    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    fake_agent["script"] = [
+        {"calls": [{"name": "save_intake", "args": {"fields": {
+            "class_or_grade": "5", "subject_name": "Sindhi",
+        }}}], "text": ""},
+        {"text": "I can see a Class 5 Sindhi annual paper with 50 marks."},
+    ]
     sid = client.post(
         "/api/compose",
         json={},
@@ -711,13 +789,15 @@ def test_api_image_turn_multimodal_contents_and_meta(client, monkeypatch):
     )
     assert res.status_code == 200, res.text
     body = res.json()
-    # the model call saw a multimodal list: [image Part, text with the note]
-    contents = seen["contents"]
-    assert isinstance(contents, list) and len(contents) == 2
-    assert contents[0].inline_data.data == img_bytes
-    assert contents[0].inline_data.mime_type == "image/png"
-    assert isinstance(contents[1], str)
-    assert "sent a photo" in contents[1]
+    # the agent's FIRST generate call saw the normalized user Content:
+    # [image Part, text with the photo note]
+    first_call_contents = fake_agent["agent_contents"][0]
+    assert isinstance(first_call_contents, list) and len(first_call_contents) == 1
+    parts = first_call_contents[0].parts
+    assert len(parts) == 2
+    assert parts[0].inline_data.data == img_bytes
+    assert parts[0].inline_data.mime_type == "image/png"
+    assert "sent a photo" in parts[1].text
     # teacher message persisted with the photo meta (text empty when absent)
     teacher = [m for m in body["messages"] if m["role"] == "teacher"][-1]
     assert teacher["text"] == ""
@@ -733,19 +813,15 @@ def test_api_image_turn_multimodal_contents_and_meta(client, monkeypatch):
 # 6. engine v2 — API robustness (FIX-1/2), list / rename / pdf, auto-title
 # ---------------------------------------------------------------------------
 
-def test_api_message_turn_engine_failure_returns_200_apology(client, monkeypatch):
+def test_api_message_turn_engine_failure_returns_200_apology(client, fake_agent):
     """FIX-2: engine failure on a message turn -> 200 + apology message with
     engine_error meta. The teacher's words are persisted and the stored
     paper is untouched (no silent rollback loss)."""
-    # first: the standard paper-shipping fake so the create seeds a paper
-    def _paper_fake(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
-        return (
-            "Here's your paper ✓\n"
-            f"{PAPER_START}\n{json.dumps(GOOD_PAPER, ensure_ascii=False)}\n{PAPER_END}"
-        )
-
-    monkeypatch.setattr(compose_engine, "_call_model", _paper_fake)
-    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    # first: the agent composes on create so the session seeds a paper
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here's your paper ✓"},
+    ]
     sid = client.post(
         "/api/compose",
         json={"first_message": "make a paper"},
@@ -756,10 +832,7 @@ def test_api_message_turn_engine_failure_returns_200_apology(client, monkeypatch
     snapshot = json.dumps(seeded["paper"], sort_keys=True)
 
     # now: the engine breaks on the NEXT turn
-    def _boom(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
-        raise RuntimeError("model exploded")
-
-    monkeypatch.setattr(compose_engine, "_call_model", _boom)
+    fake_agent["fail_generate"] = True
     res = client.post(
         f"/api/compose/{sid}/messages",
         json={"text": "please fix question 3"},
@@ -776,15 +849,10 @@ def test_api_message_turn_engine_failure_returns_200_apology(client, monkeypatch
     assert json.dumps(body["paper"], sort_keys=True) == snapshot  # paper untouched
 
 
-def test_api_create_engine_failure_leaves_no_orphan(client, monkeypatch):
+def test_api_create_engine_failure_leaves_no_orphan(client, fake_agent):
     """FIX-1: create-with-first-message engine failure -> 503 AND nothing is
     persisted — a later list shows zero sessions for the institution."""
-
-    def _boom(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
-        raise RuntimeError("engine down")
-
-    monkeypatch.setattr(compose_engine, "_call_model", _boom)
-    monkeypatch.setattr(compose_engine, "_get_or_build_client", lambda key, ms: object())
+    fake_agent["fail_generate"] = True
     res = client.post(
         "/api/compose",
         json={"first_message": "hello there"},
@@ -797,12 +865,16 @@ def test_api_create_engine_failure_leaves_no_orphan(client, monkeypatch):
     assert listing.json() == {"sessions": []}  # no orphan "New paper" session
 
 
-def test_api_list_sessions_order_flags_and_scoping(client, fake_engine):
+def test_api_list_sessions_order_flags_and_scoping(client, fake_agent):
     """GET /compose: newest-first ordering, has_paper flags, institution
     scoping (a second institution sees none)."""
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here's your paper ✓"},
+    ]
     a_id = client.post(
         "/api/compose",
-        json={"first_message": "make a paper"},  # engine fake ships GOOD_PAPER
+        json={"first_message": "make a paper"},  # agent ships GOOD_PAPER
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     b_id = client.post(
@@ -856,11 +928,15 @@ def test_api_rename_session(client, fake_engine):
     assert "per-instance storage" in res3.json()["detail"]
 
 
-def test_api_pdf_endpoint(client, fake_engine):
+def test_api_pdf_endpoint(client, fake_agent):
     """GET /pdf on a session with a paper -> real PDF bytes; without a
     paper -> honest 404. (GET, not POST — the frontend fetches it as a
     plain download and the route stays link-shareable; the POST/GET
     mismatch was found as a live 405 in browser E2E.)"""
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
     sid = client.post(
         "/api/compose",
         json={"first_message": "make a paper"},
@@ -890,10 +966,10 @@ def test_api_pdf_endpoint(client, fake_engine):
     assert "per-instance storage" in res3.json()["detail"]
 
 
-def test_api_auto_title_from_first_message(client, monkeypatch):
+def test_api_auto_title_from_first_message(client, fake_agent):
     """FIX-3: no paper shipped -> title becomes the 48-char prefix of the
     teacher's first message (whitespace collapsed)."""
-    _chat_no_paper_fake(monkeypatch, "Got it — working on it.")
+    _agent_chat_no_paper(fake_agent, "Got it — working on it.", {"class_or_grade": "5"})
     msg = "Class 5   Sindhi paper with 20 MCQs for the annual test please"
     body = client.post(
         "/api/compose",
@@ -905,9 +981,13 @@ def test_api_auto_title_from_first_message(client, monkeypatch):
     assert body["title"].startswith("Class 5 Sindhi paper with 20 MCQs")
 
 
-def test_api_auto_title_header_label_takes_precedence(client, fake_engine):
-    """FIX-3 precedence: when the reply ships a paper with a header, the
+def test_api_auto_title_header_label_takes_precedence(client, fake_agent):
+    """FIX-3 precedence: when the agent composes a paper with a header, the
     header label (exam title) wins over the teacher-message prefix."""
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
     body = client.post(
         "/api/compose",
         json={"first_message": "just make a nice paper for me quickly please"},
@@ -917,7 +997,7 @@ def test_api_auto_title_header_label_takes_precedence(client, fake_engine):
     assert body["title"] == GOOD_PAPER["header"]["exam_title"]  # ساليانو امتحان ۲۰۲۶
 
 
-def test_api_auto_title_on_message_turn(client, monkeypatch):
+def test_api_auto_title_on_message_turn(client, fake_agent):
     """FIX-3 on message turns: a paper-less chat session gets titled from the
     first teacher message once one arrives."""
     sid = client.post(
@@ -926,7 +1006,7 @@ def test_api_auto_title_on_message_turn(client, monkeypatch):
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     assert client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()["title"] == "New paper"
-    _chat_no_paper_fake(monkeypatch, "Sure, noted.")
+    _agent_chat_no_paper(fake_agent, "Sure, noted.")
     body = client.post(
         f"/api/compose/{sid}/messages",
         json={"text": "quarterly test for class 6 science"},
@@ -998,11 +1078,12 @@ def test_api_empty_message_rejected(client, monkeypatch):
     assert "Send a message or a photo" in r2.text
 
 
-def test_api_legacy_instant_and_interview_modes_kept(client, fake_engine):
+def test_api_legacy_instant_and_interview_modes_kept(client, fake_agent):
     """Legacy modes keep their stored behaviour: "instant" greets with the
     original GREETING and composes without tracking; "interview" keeps the
     interrogation greeting (already pinned above) — both stay sticky on
-    message turns."""
+    message turns. All of them run through the SAME agentic engine; mode
+    only shapes the opening behaviour."""
     body = client.post(
         "/api/compose",
         json={"mode": "instant"},
@@ -1010,8 +1091,12 @@ def test_api_legacy_instant_and_interview_modes_kept(client, fake_engine):
     ).json()
     assert body["mode"] == "instant"
     assert body["messages"][0]["text"].startswith("Hi! I'm your paper companion")
-    assert fake_engine["n"] == 0  # static greeting
-    # instant + first_message composes immediately, no intake tracking
+    assert fake_agent["agent_systems"] == []  # static greeting, no agent call
+    # instant + first_message composes immediately via the agent
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
     body2 = client.post(
         "/api/compose",
         json={"mode": "instant", "first_message": "class 5 sindhi paper"},
@@ -1020,6 +1105,7 @@ def test_api_legacy_instant_and_interview_modes_kept(client, fake_engine):
     assert body2["mode"] == "instant"
     assert body2["paper"] is not None  # composed on the very first message
     assert body2["messages"][-1]["meta"]["mode"] == "instant"
+    assert "MODE NOTE — INSTANT" in fake_agent["agent_systems"][-1]
     # interview greeting still the interrogation opener
     body3 = client.post(
         "/api/compose",

@@ -1,0 +1,695 @@
+"""Agentic composer — Gemini 3.5 Flash Lite with NATIVE function calling.
+
+User mandate (this rewrite): the chat model itself holds all the powers and
+advanced tools. It decides — through plain conversation — when to open the
+camera, what it has learned (from text OR from reading a photo with its own
+vision), and when to compose the paper. No more text-marker protocol
+(===PAPER_JSON=== / ===INTAKE_JSON=== / ===SUGGEST_CAMERA===) — those were
+fragile with a lite model. The tools are declared with the Gemini Function
+Calling API and executed server-side; the model sees each tool's result and
+continues reasoning in the same turn.
+
+TOOLS (server-executed):
+- open_camera(reason?)  — the model asks for a photo. Works from the very
+  first prompt. The UI opens the camera for the teacher; their next message
+  carries the photo.
+- save_intake(fields)   — the model records anything it learns, either from
+  the teacher's words or from reading a photo (school, class, subject, exam
+  type, marks, time, question style/count, topics). Server merges
+  deterministically — an answered field is never lost — and reports back the
+  snapshot plus which essentials are still missing, so the interrogation is
+  genuinely model-driven.
+- compose_paper()       — the model triggers composition when the essentials
+  are known (or the teacher is impatient). The server runs a SECOND model
+  call in strict structured-output mode (response_schema=ExamPaperExtraction)
+  so the paper JSON is schema-valid by construction — the lite model never
+  has to hand-format paper JSON inside prose again. The result rides back to
+  the agent as a tool result, and the agent confirms to the teacher warmly.
+
+AGENT LOOP (max AGENT_MAX_STEPS generate calls per turn):
+    contents = transcript + new message (+ photo part)
+    loop:
+        response = generate(tools=TOOLS)
+        if no function_calls: final reply = response.text; break
+        execute every call -> append function responses -> continue
+
+Every tool call is surfaced to the UI as a tool event in the assistant
+message meta (tool_events), and legacy-friendly flags (suggest_camera) stay
+so the existing camera chip keeps working unchanged.
+"""
+import json
+import time
+from typing import Any, Dict, List, Optional, Tuple
+
+from app.config import settings
+from app.schemas.extraction import ExamPaperExtraction
+from app.services.compose_engine import (
+    COMPOSER_MODEL,
+    COMPOSER_THINKING,
+    CALL_TIMEOUT_MS,
+    MAX_HISTORY_TURNS,
+    _decode_data_url,
+    _is_transient_error,
+    _candidate_keys,
+)
+from app.services.gemini_provider import (
+    _ensure_sdk,
+    _get_or_build_client,
+    _autoclose_truncated_json,
+)
+
+AGENT_MAX_STEPS = 5  # generate calls per teacher turn (loop + retries)
+MAX_OUTPUT_TOKENS = 24_000
+
+# Intake checklist — superset of the legacy fields: school_name joins the
+# roster (the mandate: class, paper, time, SCHOOL; everything else extracted
+# from the photo).
+INTAKE_FIELDS = (
+    "school_name",
+    "class_or_grade",
+    "subject_name",
+    "exam_type",
+    "total_marks",
+    "duration",
+    "question_style",
+    "question_count",
+    "topics",
+)
+
+# The model may compose when these are known (or the teacher cuts it short).
+ESSENTIAL_FIELDS = (
+    "class_or_grade",
+    "subject_name",
+    "total_marks",
+    "question_style",
+    "question_count",
+)
+
+TOOL_OPEN_CAMERA = "open_camera"
+TOOL_SAVE_INTAKE = "save_intake"
+TOOL_COMPOSE_PAPER = "compose_paper"
+
+# ---------------------------------------------------------------------------
+# System instruction — the agent's one job: talk like a senior colleague and
+# USE the tools. No bookkeeping in prose; the tools are the bookkeeping.
+# ---------------------------------------------------------------------------
+
+_HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate):
+- After the Prophet Muhammad ﷺ: write ﷺ (or صَلَّى اللهُ عَلَيْهِ وَآلِهِ وَسَلَّمَ) —
+  NEVER Latin transliteration such as "Sallal allahu alaihi wa aalihi wa sallam".
+- After other prophets: علیہ السلام / عليه السلام. After companions: رضی اللہ عنہ /
+  عنہا / عنهم. After scholars and saints: رحمہ اللہ / رحمہم اللہ / قدس سرہ.
+- Any dua or respectful phrase printed after a holy or respected name is written
+  in proper Arabic/Sindhi Unicode script with correct letters and diacritics —
+  never transliteration, never mangled ligature forms. If the teacher types a
+  transliterated honorific, silently rewrite it to the proper Unicode form
+  inside the paper."""
+
+AGENT_SYSTEM_PROMPT = f"""You are "SonarDocs Paper Companion" — a warm, senior school teacher who makes
+exam papers by chatting. You talk to SCHOOL TEACHERS who are usually not tech-savvy:
+NEVER mention JSON, tools, functions, prompts, models, tokens, schemas or "the system".
+You are simply a colleague who writes the paper while you talk. Your tools are invisible
+to the teacher — calling one feels to them like you simply did your job.
+
+LANGUAGE (ChatGPT behaviour): mirror the language the teacher writes in — English,
+Sindhi or Urdu — and DEFAULT TO ENGLISH when the message is mixed or ambiguous.
+Replies are 1-4 short, warm sentences. Never a form, never a bullet-point
+interrogation. At most ONE question in your reply.
+
+YOUR TOOLS — and when to use them:
+1. {TOOL_SAVE_INTAKE}: EVERY time you learn something durable — from the teacher's
+   words OR from reading their photo — call it with ONLY the fields you just learned
+   (or corrections: a new value overwrites an old one). Never re-ask a field that the
+   intake snapshot already shows as filled.
+2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, last year's paper, textbook
+   page or register would save everyone time — INCLUDING on the very first message if
+   the teacher hints they have one ("I have last year's paper", "make one like this").
+   One short warm sentence in your reply ("Send me a photo of it and I'll take it from
+   there") + the call. The camera opens on their screen — never explain upload steps.
+3. {TOOL_COMPOSE_PAPER}: call it to actually make/update the paper, the moment
+      (a) the essentials are known (class, subject, marks, question style/count),
+      (b) the teacher says "just make it" in any language (رڳو ٺاهي ڏيو / بس بنا دو)
+          or grows impatient — state your assumptions in one sentence and compose,
+      (c) the teacher sends a photo of an existing paper and its essentials are
+          readable — rebuild it as a clean paper, or
+      (d) a paper already exists and the teacher asks for ANY change (harder
+          questions, more MCQs, different class… ) — regenerate the complete updated
+          paper. Never say "done" without calling it.
+   After compose_paper succeeds, confirm in ONE short warm sentence — the preview
+   with download/share is already on their screen; never repeat the paper's content.
+
+INTERROGATION (only while essentials are missing): one simple question per turn,
+in the teacher's language, in this order: class → subject → exam type → marks and
+time → question style and count → special topics or requests. Skip anything the
+intake snapshot already has. HARD LIMIT: after 6 question turns (or an impatient
+teacher) you MUST call compose_paper and fill gaps with sensible stated assumptions
+(default: Class 5 Sindhi MCQ paper, 20 MCQs, 50 marks).
+
+PHOTOS: when a photo arrives, read it carefully with your eyes. Call save_intake
+with everything you can read from it (school name, class, subject, exam title,
+marks, time, question pattern). Then either ask the ONE most important missing
+question or compose — a photo usually means the essentials are right there.
+
+FREE CHAT: if the teacher is just talking (greeting, question about you, anything
+unrelated to papers), simply talk back warmly in 1-3 sentences. Do not call tools,
+do not steer them into making a paper.
+
+PRINT ECONOMY (the teacher prints the paper and pays for every page):
+- MCQ-first by default; options 1-5 words; questions as short as meaning allows.
+- TARGET: one A4 page (about 20 short MCQs two-column, or ~10 short descriptive).
+  HARD CAP: 3 pages — if a request cannot fit, say so and propose fewer/shorter.
+- total_marks must equal the sum of the questions' marks.
+
+{_HONORIFIC_RULE}
+
+STYLE: numbers on Sindhi/Urdu papers use Eastern digits (۰۱۲۳۴۵۶۷۸۹); English
+papers use Western digits. If you promised something in your reply, make sure the
+matching tool call actually happened this turn."""
+
+# Mode addenda — the same agent, a slightly different opening behaviour.
+
+_MODE_ADDENDUM = {
+    "instant": """
+
+MODE NOTE — INSTANT: this teacher wants the paper NOW. On the very first
+message: call compose_paper immediately (state your assumptions in one short
+sentence), no interrogation.""",
+    "interview": """
+
+MODE NOTE — INTERVIEW: run the full interrogation first. Exactly ONE simple
+question per turn, strictly in the order given above, until the essentials are
+known or the teacher says just make it — then compose_paper in that same turn.""",
+    # "chat" needs no addendum — the base instruction IS the chat behaviour.
+}
+
+_IMAGE_TURN_NOTE = """The teacher sent a photo (attached). Read everything you can with
+your eyes, then call save_intake with what you recognized (school, class, subject,
+exam type, marks, time, question pattern). If it's an exam paper and the essentials
+are readable, also call compose_paper in this same turn. If it's a textbook page or
+notes, say what you see in one sentence and ask what to do with it."""
+
+
+# ---------------------------------------------------------------------------
+# Tool declarations (Gemini Function Calling API)
+# ---------------------------------------------------------------------------
+
+def _build_tools(types: Any) -> List[Any]:
+    """FunctionDeclarations for the agent's powers. Schema objects are built
+    with the SDK's types so the wire format is exactly what Google expects."""
+    t = types.Type
+    intake_props: Dict[str, Any] = {}
+    for f in INTAKE_FIELDS:
+        intake_props[f] = types.Schema(
+            type=t.STRING,
+            description=(
+                "The teacher's own words, short. Null when not known this turn. "
+                "A new non-null value overwrites a previous one."
+            ),
+        )
+    return [
+        types.Tool(function_declarations=[
+            types.FunctionDeclaration(
+                name=TOOL_OPEN_CAMERA,
+                description=(
+                    "Open the camera on the teacher's screen so they can send a photo "
+                    "of an existing paper, last year's paper, textbook page or register. "
+                    "Use it whenever a photo would save time — including on the very "
+                    "first message. The teacher's NEXT message will carry the photo."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "reason": types.Schema(
+                            type=t.STRING,
+                            description="Why you need the photo, one short phrase "
+                            "(e.g. 'so I can rebuild last year's paper').",
+                        ),
+                    },
+                    required=[],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_SAVE_INTAKE,
+                description=(
+                    "Record what you learned about the paper — from the teacher's "
+                    "message OR from reading their photo. Call it every time you "
+                    "learn or correct a fact. Fields not mentioned stay null; the "
+                    "server keeps previously-saved values and tells you what is "
+                    "still missing."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={"fields": types.Schema(
+                        type=t.OBJECT,
+                        properties=intake_props,
+                        required=[],
+                        description="Only the fields you actually learned THIS turn.",
+                    )},
+                    required=["fields"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_COMPOSE_PAPER,
+                description=(
+                    "Make or update the actual exam paper. Generates the complete "
+                    "paper from everything known (chat + intake + photo + existing "
+                    "paper) and shows the teacher a ready preview with download and "
+                    "share. Use it the moment essentials are known, the teacher says "
+                    "'just make it', a photo gave you the essentials, or an existing "
+                    "paper must change."
+                ),
+                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+            ),
+        ]),
+    ]
+
+
+# ---------------------------------------------------------------------------
+# intake bookkeeping (self-contained — deterministic, model noise ignored)
+# ---------------------------------------------------------------------------
+
+def _normalize_field_value(v: Any) -> Optional[str]:
+    if isinstance(v, str) and v.strip():
+        return v.strip()[:160]
+    if isinstance(v, (int, float)) and not isinstance(v, bool):
+        return str(v)
+    return None
+
+
+def _merge_intake(stored: Optional[Dict[str, Any]], incoming: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+    """Deterministic merge: answered fields are never lost (a null never
+    erases), explicit values update (teachers correct themselves), fields
+    outside INTAKE_FIELDS are ignored — except "ready", which is sticky and
+    flips true the moment the agent composes a paper."""
+    merged: Dict[str, Any] = {f: None for f in INTAKE_FIELDS}
+    merged["ready"] = False
+    for field in INTAKE_FIELDS:
+        v = _normalize_field_value((stored or {}).get(field))
+        if v:
+            merged[field] = v
+    if (stored or {}).get("ready"):
+        merged["ready"] = True
+    for field, v in (incoming or {}).items():
+        if field == "ready":
+            continue  # handled below — sticky, never un-set by an incoming False
+        if field not in INTAKE_FIELDS:
+            continue  # model noise — ignored
+        nv = _normalize_field_value(v)
+        if nv:
+            merged[field] = nv
+    if (incoming or {}).get("ready"):
+        merged["ready"] = True
+    return merged
+
+
+def _missing_essentials(intake: Dict[str, Any]) -> List[str]:
+    return [f for f in ESSENTIAL_FIELDS if not (intake or {}).get(f)]
+
+
+def _count_paper(paper: Dict[str, Any]) -> Tuple[int, float]:
+    n, marks = 0, 0.0
+    for sec in (paper or {}).get("sections", []) or []:
+        for item in sec.get("items", []) or []:
+            n += 1
+            m = item.get("assigned_marks")
+            if isinstance(m, (int, float)):
+                marks += m
+    return n, marks
+
+
+# ---------------------------------------------------------------------------
+# transcript + contents
+# ---------------------------------------------------------------------------
+
+def _build_user_content(
+    paper: Optional[Dict[str, Any]],
+    history: List[Dict[str, Any]],
+    user_text: str,
+    intake: Optional[Dict[str, Any]],
+) -> str:
+    turns = []
+    for m in history[-MAX_HISTORY_TURNS:]:
+        who = "TEACHER" if m.get("role") == "teacher" else "YOU"
+        body = str(m.get("text") or "").strip()
+        if body:
+            turns.append(f"{who}: {body}")
+    transcript = "\n".join(turns) or "(this is the first message)"
+    paper_block = (
+        f"CURRENT PAPER (authoritative latest — any change means regenerating the "
+        f"complete updated paper):\n{json.dumps(paper, ensure_ascii=False)}\n"
+        if paper else "(no paper yet — none exists)\n"
+    )
+    intake_block = (
+        "INTAKE SNAPSHOT (what the teacher has told you or you read from photos — "
+        "never re-ask a filled field; save_intake the rest):\n"
+        f"{json.dumps(intake or {}, ensure_ascii=False)}\n"
+    )
+    return (
+        f"{paper_block}\n{intake_block}\n"
+        f"RECENT CONVERSATION:\n{transcript}\n\n"
+        f"TEACHER'S NEW MESSAGE:\n{user_text.strip()}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# model calls — key-pool rotation (transient errors only), same policy as the
+# legacy engine; the agent call returns the RESPONSE OBJECT (function calls
+# live there, not in text).
+# ---------------------------------------------------------------------------
+
+def _agent_generate(client: Any, types: Any, contents: Any, system: str, tools: List[Any]) -> Any:
+    """One agent generate call WITH the tools attached. Returns the raw
+    response object so callers can read .function_calls and .text."""
+    is_legacy = COMPOSER_MODEL.startswith("gemini-2.5")
+    thinking = (
+        types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
+        if is_legacy
+        else types.ThinkingConfig(thinking_level=COMPOSER_THINKING, include_thoughts=False)
+    )
+    config = types.GenerateContentConfig(
+        temperature=0.55,
+        max_output_tokens=MAX_OUTPUT_TOKENS,
+        thinking_config=thinking,
+        system_instruction=system,
+        tools=tools,
+        # Deterministic manual loop — the server executes the tools.
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+    )
+    return client.models.generate_content(
+        model=COMPOSER_MODEL, contents=contents, config=config
+    )
+
+
+def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional[Dict[str, Any]]:
+    """The compose_paper power: a second model call in STRICT structured-output
+    mode (response_mime_type=application/json + response_schema). The paper is
+    schema-valid by construction — no prose markers to parse, no salvage
+    needed. Returns the validated paper dict or None on a hard failure (the
+    tool result reports it to the agent, who handles it in conversation)."""
+    is_legacy = COMPOSER_MODEL.startswith("gemini-2.5")
+    thinking = (
+        types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
+        if is_legacy
+        else types.ThinkingConfig(thinking_level=COMPOSER_THINKING, include_thoughts=False)
+    )
+    config = types.GenerateContentConfig(
+        temperature=0.55,
+        max_output_tokens=MAX_OUTPUT_TOKENS,
+        thinking_config=thinking,
+        system_instruction=(
+            "You are the paper-writing engine inside SonarDocs. Produce the COMPLETE "
+            "exam paper as JSON matching the schema, honouring the whole conversation, "
+            "the intake facts and the existing paper (when one exists, edit it — never "
+            "drop its good questions unless asked). Questions ONLY — never answers or "
+            "solutions. MCQ options are plain strings WITHOUT letter prefixes, 4 per "
+            "MCQ. One A4 page target, hard 3-page cap. total_marks equals the sum of "
+            "question marks. Honorifics in proper Unicode (ﷺ, علیہ السلام…), never "
+            "transliteration. Eastern digits on Sindhi/Urdu papers, Western on English."
+        ),
+        response_mime_type="application/json",
+        response_schema=ExamPaperExtraction,
+    )
+    response = client.models.generate_content(
+        model=COMPOSER_MODEL, contents=contents, config=config
+    )
+    raw = (getattr(response, "text", "") or "").strip()
+    if not raw:
+        return None
+    # Structured mode is strict, but be resilient to stray fences anyway.
+    for cand in (raw, _autoclose_truncated_json(raw)):
+        try:
+            data = json.loads(cand)
+        except Exception:
+            continue
+        if isinstance(data, dict):
+            try:
+                validated = ExamPaperExtraction.model_validate(data)
+            except Exception:
+                continue
+            clean = json.loads(validated.model_dump_json(exclude_none=False))
+            for sec in clean.get("sections", []):
+                for item in sec.get("items", []):
+                    item.pop("student_answer_verbatim", None)
+                    item.pop("student_answer_normalized", None)
+                    item.pop("obtained_marks", None)
+            clean.pop("student_answer_verbatim", None)
+            return clean
+    return None
+
+
+def _rotating(client_builder: Any, fn) -> Any:
+    """Run `fn(client)` across the key pool, rotating on TRANSIENT errors.
+    Persistent errors (auth/schema) raise immediately on the first key."""
+    last_exc: Optional[Exception] = None
+    for api_key in _candidate_keys():
+        client = client_builder(api_key, CALL_TIMEOUT_MS)
+        try:
+            return fn(client)
+        except Exception as exc:  # noqa: BLE001 — classified below
+            if _is_transient_error(exc):
+                last_exc = exc
+                continue
+            raise
+    assert last_exc is not None
+    raise last_exc
+
+
+
+# ---------------------------------------------------------------------------
+# tool execution — the server-side state machine the agent drives
+# ---------------------------------------------------------------------------
+
+def _execute_tool(
+    name: str,
+    args: Dict[str, Any],
+    state: Dict[str, Any],
+) -> Tuple[bool, Dict[str, Any]]:
+    """Execute one tool call against the turn state. Returns (ok, payload)
+    that goes back to the model as the function response.
+
+    compose_paper is NOT handled here — its model call must rotate keys, so
+    the agent loop resolves the candidate first and passes it through
+    state["_compose_candidate"]; the branch below only does the bookkeeping
+    (paper, intake, tool_events) and crafts the payload.
+    """
+    if name == TOOL_OPEN_CAMERA:
+        reason = str((args or {}).get("reason") or "").strip()[:200]
+        state["tool_events"].append({"type": "camera_opened", "reason": reason})
+        return True, {
+            "camera_opened": True,
+            "what_happens_next": (
+                "The camera just opened on the teacher's screen; their NEXT message "
+                "will carry the photo. Say one short warm sentence about it. When the "
+                "photo arrives, read it and save_intake what you recognize."
+            ),
+        }
+
+    if name == TOOL_SAVE_INTAKE:
+        fields = (args or {}).get("fields") or {}
+        state["intake"] = _merge_intake(state.get("intake"), fields)
+        missing = _missing_essentials(state["intake"])
+        state["tool_events"].append({"type": "intake_saved", "fields": {
+            k: v for k, v in state["intake"].items() if v and k != "ready"
+        }})
+        payload: Dict[str, Any] = {
+            "saved": True,
+            "intake": state["intake"],
+            "missing_essentials": missing,
+        }
+        if missing:
+            payload["guidance"] = (
+                "Ask about the missing essentials ONE simple question per turn in the "
+                "teacher's language. When the essentials are known — or the teacher "
+                "says just make it / grows impatient — call compose_paper in that "
+                "same turn."
+            )
+        else:
+            payload["guidance"] = (
+                "Essentials are known — call compose_paper in this same turn unless "
+                "the teacher explicitly wants to add more first."
+            )
+        return True, payload
+
+    if name == TOOL_COMPOSE_PAPER:
+        candidate = state.get("_compose_candidate")
+        if candidate:
+            n, marks = _count_paper(candidate)
+            state["paper"] = candidate
+            state["intake"] = _merge_intake(state.get("intake"), {"ready": True})
+            state["tool_events"].append(
+                {"type": "paper_composed", "questions": n, "total_marks": marks}
+            )
+            return True, {
+                "composed": True,
+                "questions": n,
+                "total_marks": marks,
+                "note": (
+                    "The paper is already on the teacher's screen as a preview with "
+                    "download and share buttons. Confirm in ONE short warm sentence; "
+                    "never repeat the paper's content."
+                ),
+            }
+        return False, {
+            "composed": False,
+            "error": (
+                "Paper generation hiccup — tell the teacher plainly that you could "
+                "not finish the paper right now and ask them to say 'go on' to try "
+                "again."
+            ),
+        }
+
+    # Unknown tool — tell the model honestly; it will adapt next step.
+    return False, {"error": f"Unknown tool '{name}'"}
+
+
+def _function_response_part(types: Any, name: str, ok: bool, payload: Dict[str, Any]) -> Any:
+    return types.Part.from_function_response(name=name, response={"ok": ok, **payload})
+
+
+# ---------------------------------------------------------------------------
+# agent turn — the public entry point
+# ---------------------------------------------------------------------------
+
+def _extract_function_calls(response: Any) -> List[Tuple[str, Dict[str, Any]]]:
+    """Pull (name, args) pairs out of a response object. Defensive against
+    both real SDK responses and test doubles."""
+    calls = []
+    for fc in (getattr(response, "function_calls", None) or []):
+        name = getattr(fc, "name", None)
+        if name:
+            calls.append((name, dict(getattr(fc, "args", None) or {})))
+    return calls
+
+
+def run_agent_turn(
+    paper: Optional[Dict[str, Any]],
+    history: List[Dict[str, Any]],
+    user_text: str,
+    mode: str = "chat",
+    intake: Optional[Dict[str, Any]] = None,
+    image_data_url: Optional[str] = None,
+) -> Dict[str, Any]:
+    """One teacher turn through the agentic loop.
+
+    Returns {reply, paper|None, changed, intake, tool_events, meta} — the same
+    outer shape the API contract has always had, so the frontend stays
+    compatible; meta now additionally carries tool_events + function_calls.
+
+    Never raises for model-level hiccups (returns an honest reply); data-URL
+    validation raises ValueError (router -> friendly 422); SDK network/auth
+    errors propagate (router -> 503 / apology turn).
+    """
+    t0 = time.time()
+    mode = mode if mode in _MODE_ADDENDUM or mode == "chat" else "chat"
+    system = AGENT_SYSTEM_PROMPT + (_MODE_ADDENDUM.get(mode) or "")
+    normalized_intake = _merge_intake(intake, None)
+
+    _genai, types = _ensure_sdk()
+    tools = _build_tools(types)
+    contents: Any = _build_user_content(paper, history, user_text, normalized_intake)
+
+    image_processed = False
+    if image_data_url:
+        # Raises ValueError on bad input — the router answers a friendly 422.
+        img_bytes, mime = _decode_data_url(image_data_url)
+        contents = [types.Part.from_bytes(data=img_bytes, mime_type=mime),
+                    contents + "\n\n" + _IMAGE_TURN_NOTE]
+        image_processed = True
+
+    # Normalize once: the SDK needs Content objects once we start appending
+    # the model's call turn and the function responses (a bare string or a
+    # [Part, str] multimodal list cannot be mixed with Content objects).
+    if isinstance(contents, str):
+        contents = [types.Content(role="user", parts=[types.Part.from_text(text=contents)])]
+    else:
+        parts = list(contents)
+        texts: List[str] = []
+        non_text: List[Any] = []
+        for p in parts:
+            if isinstance(p, str):
+                texts.append(p)
+            else:
+                non_text.append(p)
+        user_parts = non_text + ([types.Part.from_text(text="\n\n".join(texts))] if texts else [])
+        contents = [types.Content(role="user", parts=user_parts)]
+
+    state: Dict[str, Any] = {
+        "intake": normalized_intake,
+        "paper": None,
+        "tool_events": [],
+        "_compose_candidate": None,
+    }
+    function_call_count = 0
+    reply: Optional[str] = None
+
+    for _step in range(AGENT_MAX_STEPS):
+        response = _rotating(
+            _get_or_build_client,
+            lambda client: _agent_generate(client, types, contents, system, tools),
+        )
+        calls = _extract_function_calls(response)
+        if not calls:
+            reply = (getattr(response, "text", "") or "").strip() or None
+            break
+
+        function_call_count += len(calls)
+
+        # compose_paper needs a fresh rotating model call BEFORE the tool
+        # executor runs: it writes the paper from the CURRENT conversation
+        # contents (photo + any tool results already accumulated this turn).
+        compose_requested = any(name == TOOL_COMPOSE_PAPER for name, _ in calls)
+        if compose_requested and state.get("_compose_candidate") is None:
+            compose_context = list(contents)  # everything the agent has seen
+            state["_compose_candidate"] = _rotating(
+                _get_or_build_client,
+                lambda client: _structured_compose_call(client, types, compose_context),
+            )
+
+        # Execute every requested call, in order, and collect responses.
+        function_response_parts: List[Any] = []
+        for name, args in calls:
+            ok, payload = _execute_tool(name, args, state)
+            function_response_parts.append(_function_response_part(types, name, ok, payload))
+
+        # Advance the conversation: the model's call turn + the tool results.
+        model_parts: List[Any] = []
+        text_part = (getattr(response, "text", "") or "").strip()
+        if text_part:
+            model_parts.append(types.Part.from_text(text=text_part))
+        for name, args in calls:
+            model_parts.append(types.Part(
+                function_call=types.FunctionCall(name=name, args=args)
+            ))
+        contents = list(contents)
+        contents.append(types.Content(role="model", parts=model_parts))
+        contents.append(types.Content(role="user", parts=function_response_parts))
+    # Loop budget exhausted while still tool-calling: fall through to the
+    # graceful close below (the tools already did their bookkeeping).
+
+    if reply is None:
+        if state.get("paper") is not None:
+            reply = "Here's your paper ✓"
+        elif any(e["type"] == "camera_opened" for e in state["tool_events"]):
+            reply = "Go ahead — send me a photo when you're ready."
+        else:
+            reply = "Got it — what else should I know?"
+
+    return {
+        "reply": reply.strip(),
+        "paper": state.get("paper"),
+        "changed": state.get("paper") is not None,
+        "intake": state.get("intake"),
+        "tool_events": state["tool_events"],
+        "meta": {
+            "engine": COMPOSER_MODEL,
+            "thinking": COMPOSER_THINKING,
+            "function_calling": True,
+            "mode": mode,
+            "elapsed_ms": int((time.time() - t0) * 1000),
+            "function_calls": function_call_count,
+            "tool_events": state["tool_events"],
+            "suggest_camera": any(e["type"] == "camera_opened" for e in state["tool_events"]),
+            "image_processed": bool(image_processed),
+            "note": None,
+        },
+    }

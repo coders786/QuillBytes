@@ -1,14 +1,15 @@
 """Conversational exam composer API — POST /api/compose.
 
 One chat session = one paper being composed. Sessions live in the
-per-instance SQLite (same lifetime as batches). The engine is
-gemini-3.5-flash-lite (medium thinking, code execution disabled) —
-see app/services/compose_engine.py.
+per-instance SQLite (same lifetime as batches). The engine is the AGENT
+(compose_agent.py): gemini-3.5-flash-lite with NATIVE function calling —
+the model itself opens the camera (open_camera), records what it learns
+from words or photos (save_intake) and triggers composition
+(compose_paper -> strict structured-output call). All modes route through
+the same agent; mode only shapes the opening behaviour.
 
-Engine v2: "chat" is the default mode (free conversation that escalates
-into the short intake once the teacher wants a paper); teachers can send
-photos (data URLs, multimodal turns), sessions can be listed / renamed,
-and the current paper can be exported as PDF.
+Teachers can send photos (data URLs, multimodal turns), sessions can be
+listed / renamed / deleted, and the current paper can be exported as PDF.
 """
 from fastapi import APIRouter, Depends, HTTPException, Header, status
 from fastapi.responses import FileResponse
@@ -33,8 +34,8 @@ from app.services.compose_engine import (
     GREETING,
     INTERVIEW_GREETING,
     MAX_STORED_MESSAGES,
-    run_compose_turn,
 )
+from app.services.compose_agent import run_agent_turn
 from app.services.pdf_generator import generate_sindhi_pdf
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
@@ -199,13 +200,13 @@ def create_compose_session(
     draft immediately when `first_message` is present (one round trip for the
     teacher's very first action).
 
-    mode="chat" (default) is the unified conversation: free chat that
-    escalates into a short intake once the teacher wants a paper (or sends
-    a photo of one). "instant" composes on the very first message;
-    "interview" starts the conversational interrogation instead: the
-    greeting is the first question and the engine asks one question per
-    turn until the intake checklist is ready (or the teacher cuts it
-    short) — then it composes.
+    Every mode runs the SAME agentic engine (native function calling);
+    mode only shapes the opening behaviour:
+    - "chat" (default): free conversation — the agent opens the camera,
+      interrogates, and composes purely at its own discretion.
+    - "instant": the agent composes on the very first message.
+    - "interview": one-question-per-turn interrogation until the
+      essentials are known, then compose.
     """
     mode = _resolve_mode(dto.mode)
     s = ComposeSession(institution_id=institution_id, messages=[], mode=mode)
@@ -223,7 +224,7 @@ def create_compose_session(
         _append(db, s, "teacher", first)
         s.language = _sniff_language(first)
         try:
-            result = run_compose_turn(None, [], first, mode=mode)
+            result = run_agent_turn(None, [], first, mode=mode)
         except Exception as exc:
             db.delete(s)
             db.commit()
@@ -312,7 +313,7 @@ def send_compose_message(
         s.language = _sniff_language(text)
     mode = _resolve_mode(s.mode)
     try:
-        result = run_compose_turn(
+        result = run_agent_turn(
             s.paper_json,
             prior,
             text or "",

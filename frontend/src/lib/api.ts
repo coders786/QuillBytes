@@ -654,18 +654,34 @@ export async function downloadBatchHtml(batchId: string): Promise<void> {
 
 // ---------------------------------------------------------------------------
 // Conversational Exam Composer ("Chat Composer") — POST /api/compose.
-// gemini-3.5-flash-lite (medium thinking, code execution disabled) edits the
-// paper while the teacher chats. Sessions live on the serving instance.
+// The AGENTIC engine (compose_agent.py): gemini-3.5-flash-lite with native
+// function calling — the model itself opens the camera, records what it
+// learns, and composes. Sessions live on the serving instance.
 // ---------------------------------------------------------------------------
 
 /** Extra structured data the composer can attach to a chat message. */
 export interface ComposeMessageMeta {
   /** Photo the teacher sent (downscaled JPEG data URL), rendered inline. */
   image_data_url?: string;
-  /** Assistant hint: invite the teacher to send a photo (camera chip). */
+  /** Assistant hint: invite the teacher to send a photo (camera chip).
+   *  Set by the agent's open_camera tool call. */
   suggest_camera?: boolean;
   /** The engine failed to process this turn — the UI offers a retry. */
   engine_error?: boolean;
+  /** Agentic engine (native function calling): the model itself opened the
+   *  camera, saved intake facts, and/or composed the paper this turn. */
+  function_calling?: boolean;
+  /** How many tool calls the agent made this turn. */
+  function_calls?: number;
+  /** Server-side tool events in order: camera_opened / intake_saved /
+   *  paper_composed — the UI may surface them as subtle progress hints. */
+  tool_events?: Array<{
+    type: "camera_opened" | "intake_saved" | "paper_composed";
+    reason?: string;
+    fields?: Record<string, string>;
+    questions?: number;
+    total_marks?: number;
+  }>;
   /** Forward-compatible: the engine may attach other fields. */
   [key: string]: unknown;
 }
@@ -687,10 +703,12 @@ export interface ComposeIntake {
   question_style: string | null;
   question_count: string | null;
   topics: string | null;
+  /** Agentic engine: the model may capture the school (from words or the photo). */
+  school_name?: string | null;
   ready: boolean;
 }
 
-export type ComposeMode = "instant" | "interview";
+export type ComposeMode = "instant" | "interview" | "chat";
 
 export interface ComposeSessionState {
   id: string;
