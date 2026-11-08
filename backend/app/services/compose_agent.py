@@ -712,10 +712,13 @@ def run_agent_turn(
     # open nothing on the teacher's screen. When the reply clearly invites a
     # photo and no tool event fired, infer the camera_opened event (reason is
     # honest about the inference) so the camera chip never misses.
-    # Scope: ONLY sessions without a paper yet (a post-paper chat mentioning
-    # photos is conversation, not a capture request — bug found in live E2E).
+    # Scope: ONLY when no paper will exist after this turn — the session has
+    # no paper AND nothing was composed this turn. A fresh preview is the
+    # news; a post-paper photo mention is conversation, not a capture request
+    # (both cases caught in live E2E).
     if (
-        paper is None  # the SESSION's current paper, not this turn's compose
+        paper is None  # the SESSION's current paper, not just this turn
+        and state.get("paper") is None
         and not any(e["type"] == "camera_opened" for e in state["tool_events"])
         and reply
     ):
