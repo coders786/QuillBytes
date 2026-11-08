@@ -754,23 +754,58 @@ async function composeJson<T>(res: Response): Promise<T> {
     } catch {
       /* keep default */
     }
-    throw new Error(detail);
+    const err = new Error(detail) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return res.json() as Promise<T>;
+}
+
+/** Client-held session state sent back when the serving instance rotated
+ *  (send -> 404 "not found on this server instance"): the backend rebuilds
+ *  the conversation, paper and intake from this payload and runs the pending
+ *  turn in the SAME request — the rotation stays invisible to the teacher. */
+export interface ComposeRestorePayload {
+  history: Array<{
+    role: "teacher" | "assistant";
+    text: string;
+    meta?: ComposeMessageMeta | null;
+  }>;
+  paper?: ExamPaperExtraction | null;
+  intake?: ComposeIntake | null;
+  language?: string | null;
+  title?: string | null;
+}
+
+/** True when an API error is the honest "instance rotated" 404 — the active
+ *  chat can rebuild itself from client state (see createComposeSession). */
+export function isSessionGoneError(e: unknown): boolean {
+  if (e && typeof e === "object" && (e as { status?: number }).status === 404) return true;
+  const msg = e instanceof Error ? e.message.toLowerCase() : "";
+  return msg.includes("not found on this server instance");
 }
 
 /** Create a session; pass the first teacher message to compose immediately
  *  (instant mode), or mode="interview" to start the conversational
  *  interrogation — the engine asks one question per turn and composes once
- *  the intake checklist is ready. */
+ *  the intake checklist is ready.
+ *  A photo-first start passes imageDataUrl here so create + first turn are
+ *  ONE request (rotation-proof); restore rebuilds a rotated session. */
 export async function createComposeSession(
   firstMessage?: string,
-  mode?: ComposeMode
+  mode?: ComposeMode,
+  imageDataUrl?: string,
+  restore?: ComposeRestorePayload
 ): Promise<ComposeSessionState> {
   const res = await queuedFetch(`${API_BASE}/compose`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ first_message: firstMessage || null, mode: mode || "instant" }),
+    body: JSON.stringify({
+      first_message: firstMessage || null,
+      mode: mode || "instant",
+      ...(imageDataUrl ? { image_data_url: imageDataUrl } : {}),
+      ...(restore ? { restore } : {}),
+    }),
   });
   return composeJson<ComposeSessionState>(res);
 }

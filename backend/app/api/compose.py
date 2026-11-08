@@ -11,7 +11,7 @@ the same agent; mode only shapes the opening behaviour.
 Teachers can send photos (data URLs, multimodal turns), sessions can be
 listed / renamed / deleted, and the current paper can be exported as PDF.
 """
-from fastapi import APIRouter, Depends, HTTPException, Header, status
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from typing import Any, Dict, List, Optional
@@ -28,6 +28,7 @@ from app.schemas.compose import (
     ComposeSessionRename,
     ComposeSessionSummary,
 )
+from app.services.compose_engine import MAX_STORED_MESSAGES as _MAX_STORED  # restore seed cap
 from app.schemas.extraction import ExamPaperExtraction
 from app.services.compose_engine import (
     CHAT_GREETING,
@@ -200,6 +201,17 @@ def create_compose_session(
     draft immediately when `first_message` is present (one round trip for the
     teacher's very first action).
 
+    Serverless rotation hardening (found live: the old photo-first flow was
+    TWO requests — create, then a follow-up message POST with the photo —
+    and the second request routinely landed on a fresh instance whose
+    /tmp database had never seen the session -> 404 "Your message didn't
+    go through"):
+    - `image_data_url` rides WITH the create call: a photo-first start is
+      ONE request, create + agent turn — no second round trip to lose.
+    - `restore` rebuilds a rotated session (the client 404'd on send) from
+      the transcript it already holds, then runs the pending turn in this
+      same request — the rotation stays invisible to the teacher.
+
     Every mode runs the SAME agentic engine (native function calling);
     mode only shapes the opening behaviour:
     - "chat" (default): free conversation — the agent opens the camera,
@@ -212,23 +224,86 @@ def create_compose_session(
     s = ComposeSession(institution_id=institution_id, messages=[], mode=mode)
     if dto.title:
         s.title = dto.title[:255]
+    restoring = bool(dto.restore)
+    if restoring:
+        r = dto.restore
+        # Rebuild the conversation verbatim (greeting included), capped to
+        # the same window the DB enforces for live sessions.
+        seeded = [m.model_dump() for m in (r.history or [])]
+        if seeded:
+            s.messages = seeded[-_MAX_STORED:]
+        if r.paper is not None:
+            s.paper_json = r.paper
+        if r.intake is not None:
+            s.intake_json = r.intake
+        if r.language in ("sindhi", "urdu", "english"):
+            s.language = r.language
+        if r.title:
+            s.title = r.title[:255]
     db.add(s)
     # FIX-1: nothing is durable until the engine succeeds. flush() gives the
     # row an identity inside the open transaction (no commit yet) so the
     # failure path below can delete it again — no orphan "New paper" rows.
     db.flush()
-    _append(db, s, "assistant", _greeting_for(mode))
+    if not restoring or not (dto.restore.history or []):
+        _append(db, s, "assistant", _greeting_for(mode))
+    if restoring:
+        # The rebuilt session is durable NOW — a failing pending turn must
+        # never lose the restored conversation (it would 404 again on the
+        # next attempt). Turn failures below answer the FIX-2 apology way.
+        db.commit()
+        db.refresh(s)
 
-    if dto.first_message and dto.first_message.strip():
-        first = dto.first_message.strip()[:4000]
-        _append(db, s, "teacher", first)
-        s.language = _sniff_language(first)
+    first = (dto.first_message or "").strip()[:4000]
+    has_photo = bool(dto.image_data_url)
+    if first or has_photo:
+        meta = {"image_data_url": dto.image_data_url} if has_photo else None
+        _append(db, s, "teacher", first, meta)
+        if not s.language and first:
+            s.language = _sniff_language(first)
+        prior = list(s.messages or [])[:-1]  # history BEFORE this teacher turn
         try:
-            result = run_agent_turn(None, [], first, mode=mode, db=db, institution_id=institution_id)
+            result = run_agent_turn(
+                s.paper_json,
+                prior,
+                first,
+                mode=mode,
+                intake=s.intake_json,
+                image_data_url=dto.image_data_url,
+                db=db,
+                institution_id=institution_id,
+            )
+        except ValueError:
+            # Engine-side data-URL validation failure — friendly 422. A fresh
+            # session is deleted (FIX-1: no orphan); a RESTORED session
+            # survives — it was committed above and the teacher may simply
+            # retry the photo on the same chat.
+            if not restoring:
+                db.delete(s)
+                db.commit()
+            raise HTTPException(
+                status_code=422,
+                detail="That photo couldn't be read — try sending it again.",
+            )
         except Exception as exc:
-            db.delete(s)
+            if not restoring:
+                # FIX-1: no orphan "New paper" rows on a failed first turn.
+                db.delete(s)
+                db.commit()
+                raise _engine_503(exc)
+            # FIX-2 (restore variant): the rebuilt conversation is durable —
+            # store an honest apology, keep the paper untouched, return 200
+            # so the teacher can simply resend on the SAME session.
+            _append(
+                db,
+                s,
+                "assistant",
+                "I hit a snag on my side — please send that again in a moment.",
+                meta={"engine_error": True},
+            )
             db.commit()
-            raise _engine_503(exc)
+            db.refresh(s)
+            return _to_out(s)
         _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
         if result.get("changed") and result.get("paper"):
             s.paper_json = result["paper"]
@@ -270,17 +345,21 @@ def list_compose_sessions(
 
 
 @router.get("/ping/engine")
-def compose_engine_ping(db: Session = Depends(get_db)):
+def compose_engine_ping(
+    db: Session = Depends(get_db),
+    heavy: bool = Query(
+        default=False,
+        description="false (default): minimal chat-model wire; true: the full teacher-turn wire (prompt + tools)",
+    ),
+):
     """Diagnostics: ONE minimal generate on the chat model through the same
     rotating key pool the agent uses. Reports exactly what the wire does —
     ok / error class / elapsed — so a live outage is distinguishable from a
     code hang. No user data involved."""
     import time as _t
-    from fastapi import Query
     from app.services.compose_agent import (
         _rotating, _get_or_build_client, AGENT_PING, AGENT_PING_HEAVY,
     )
-    heavy = bool(Query(default=False))
     fn = AGENT_PING_HEAVY if heavy else AGENT_PING
     t0 = _t.time()
     try:

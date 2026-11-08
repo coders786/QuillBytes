@@ -17,3 +17,4 @@ frontend/tsconfig.tsbuildinfo
 backend/storage/uploads/
 backend/storage/pdfs/
 backend/test_run.db
+backend/sonardocs.db

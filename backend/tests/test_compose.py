@@ -1117,6 +1117,242 @@ def test_api_legacy_instant_and_interview_modes_kept(client, fake_agent):
 
 
 # ---------------------------------------------------------------------------
+# serverless rotation hardening — photo-in-create + session restore
+# (found live: the two-request photo-first flow 404'd when the follow-up
+# message POST landed on a fresh instance whose /tmp DB never saw the session)
+# ---------------------------------------------------------------------------
+
+def test_api_create_with_photo_is_one_request(client, fake_agent):
+    """Photo-first start rides WITH the create call — ONE request. The agent's
+    first generate sees the decoded image part; the teacher message keeps the
+    data URL in meta; the assistant meta reports image_processed."""
+    img_bytes = b"\x89PNG\r\n\x1a\n fake-paper-photo"
+    url = _png_data_url(img_bytes)
+    fake_agent["script"] = [
+        {"calls": [{"name": "save_intake", "args": {"fields": {
+            "class_or_grade": "5", "subject_name": "Sindhi",
+        }}}], "text": ""},
+        {"text": "I can see a Class 5 Sindhi annual paper with 50 marks."},
+    ]
+    res = client.post(
+        "/api/compose",
+        json={"first_message": "Rebuild this old paper clean.", "image_data_url": url, "mode": "chat"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    # the agent's FIRST generate call saw [image Part, text with the photo note]
+    parts = fake_agent["agent_contents"][0][0].parts
+    assert parts[0].inline_data.data == img_bytes
+    assert parts[0].inline_data.mime_type == "image/png"
+    assert "sent a photo" in parts[1].text
+    # the teacher turn (text + photo) is the FIRST teacher message
+    teacher = [m for m in body["messages"] if m["role"] == "teacher"][0]
+    assert teacher["text"] == "Rebuild this old paper clean."
+    assert teacher["meta"]["image_data_url"] == url
+    assert body["messages"][-1]["meta"]["image_processed"] is True
+
+
+def test_api_create_bad_photo_422_and_no_orphan(client, fake_agent):
+    """A bad data URL on create -> friendly 422 and NO orphan session (the
+    fresh path keeps FIX-1 semantics)."""
+    n_before = len(client.get("/api/compose", headers={"x-institution-id": "inst-compose"}).json()["sessions"])
+    res = client.post(
+        "/api/compose",
+        json={"first_message": "hello", "image_data_url": "https://example.com/paper.png"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 422
+    assert res.json()["detail"] == "That photo couldn't be read — try sending it again."
+    n_after = len(client.get("/api/compose", headers={"x-institution-id": "inst-compose"}).json()["sessions"])
+    assert n_after == n_before
+
+
+def _restore_payload():
+    """A client-held transcript to rebuild: greeting + one teacher turn +
+    one assistant turn, a composed paper, intake and language/title."""
+    return {
+        "history": [
+            {"role": "assistant", "text": "Hello! I'm your paper companion."},
+            {"role": "teacher", "text": "Make a Class 5 Sindhi paper: 20 MCQs."},
+            {"role": "assistant", "text": "Great — I can start from that."},
+        ],
+        "paper": json.loads(json.dumps(GOOD_PAPER)),
+        "intake": {"class_or_grade": "5", "subject_name": "Sindhi", "ready": False},
+        "language": "sindhi",
+        "title": "ساليانو امتحان ۲۰۲۶",
+    }
+
+
+def test_api_restore_rebuilds_and_runs_pending_turn(client, fake_agent):
+    """Restore rebuilds the rotated session from the client transcript and
+    runs the pending turn in the SAME request: history preserved, paper
+    replaced by the agent's fresh composition, language/title kept."""
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Made it harder — 25 questions now."},
+    ]
+    payload = _restore_payload()
+    res = client.post(
+        "/api/compose",
+        json={
+            "first_message": "Make the questions harder and add 5 more MCQs.",
+            "mode": "chat",
+            "restore": payload,
+        },
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    # NO new greeting — the rebuilt history IS the conversation
+    texts = [m["text"] for m in body["messages"]]
+    assert "Hello! I'm your paper companion." in texts
+    assert "Make a Class 5 Sindhi paper: 20 MCQs." in texts
+    assert "Make the questions harder and add 5 more MCQs." in texts
+    # the pending turn ran: the agent SAW the restored transcript + paper
+    seen = _content_text(fake_agent["agent_contents"][0])
+    assert "Make a Class 5 Sindhi paper: 20 MCQs." in seen  # seeded history
+    assert "Make the questions harder" in seen  # the pending teacher turn
+    assert "ساليانو امتحان ۲۰۲۶" in seen  # the restored paper block
+    # state restored
+    assert body["language"] == "sindhi"
+    assert body["title"] == "ساليانو امتحان ۲۰۲۶"
+    assert body["paper"] is not None
+    assert body["intake"]["subject_name"] == "Sindhi"
+
+
+def test_api_restore_photo_turn_single_request(client, fake_agent):
+    """Restore + a photo as the pending turn: image processed, history kept —
+    the whole rebuild is ONE request."""
+    img_bytes = b"\x89PNG\r\n\x1a\n restored-photo"
+    fake_agent["script"] = [
+        {"calls": [{"name": "save_intake", "args": {"fields": {"total_marks": "50"}}}], "text": ""},
+        {"text": "Got the photo — noted 50 marks."},
+    ]
+    res = client.post(
+        "/api/compose",
+        json={"image_data_url": _png_data_url(img_bytes), "mode": "chat", "restore": _restore_payload()},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    parts = fake_agent["agent_contents"][0][0].parts
+    assert parts[0].inline_data.data == img_bytes
+    texts = [m["text"] for m in body["messages"]]
+    assert "Hello! I'm your paper companion." in texts  # history intact
+    assert body["messages"][-1]["meta"]["image_processed"] is True
+    assert body["intake"]["total_marks"] == "50"
+
+
+def test_api_restore_engine_failure_keeps_session_with_apology(client, fake_agent):
+    """FIX-2 for restores: a failing pending turn must NOT lose the rebuilt
+    conversation — honest apology (201: the session itself WAS created), and
+    the session stays usable."""
+    fake_agent["fail_generate"] = True
+    res = client.post(
+        "/api/compose",
+        json={"first_message": "now add science", "mode": "chat", "restore": _restore_payload()},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["messages"][-1]["text"] == "I hit a snag on my side — please send that again in a moment."
+    assert body["messages"][-1]["meta"]["engine_error"] is True
+    assert body["paper"] is not None  # restored paper untouched
+    # the session is durable: a follow-up turn runs on the SAME id
+    fake_agent["fail_generate"] = False
+    fake_agent["script"] = [{"text": "Ready when you are."}]
+    sid = body["id"]
+    res2 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "try again"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res2.status_code == 200, res2.text
+    assert res2.json()["messages"][-1]["text"] == "Ready when you are."
+
+
+def test_api_restore_without_history_keeps_greeting(client, fake_agent):
+    """restore={} (no history) behaves like a fresh session: the greeting is
+    appended, no agent call without a pending turn."""
+    res = client.post(
+        "/api/compose",
+        json={"mode": "chat", "restore": {"history": []}},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["messages"][0]["role"] == "assistant"
+    assert body["messages"][0]["text"] == CHAT_GREETING
+    assert fake_agent["agent_systems"] == []
+
+
+def test_api_restore_history_is_capped(client, fake_agent):
+    """The restore payload window is enforced at the schema — an over-long
+    history is rejected outright (no unbounded bodies)."""
+    payload = _restore_payload()
+    payload["history"] = [
+        {"role": "teacher", "text": f"turn {i}"} if i % 2 == 0
+        else {"role": "assistant", "text": f"reply {i}"}
+        for i in range(200)
+    ]
+    res = client.post(
+        "/api/compose",
+        json={"mode": "chat", "restore": payload},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 422  # schema guard: too_long
+    # exactly at the cap is fine
+    payload2 = _restore_payload()
+    payload2["history"] = [
+        {"role": "teacher", "text": f"turn {i}"} if i % 2 == 0
+        else {"role": "assistant", "text": f"reply {i}"}
+        for i in range(60)
+    ]
+    res2 = client.post(
+        "/api/compose",
+        json={"mode": "chat", "restore": payload2},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res2.status_code == 201, res2.text
+    assert len(res2.json()["messages"]) == 60
+
+
+def test_ping_heavy_flag_is_honored(client, monkeypatch):
+    """?heavy= (default false) probes the MINIMAL chat wire; ?heavy=1 probes
+    the full teacher-turn wire. (Found by inspection: bool(Query(...)) was
+    always True, so every ping ran the expensive wire.)"""
+    from app.services import compose_agent as ca
+
+    seen = {"fn": []}
+
+    def _fake_rotating(builder, fn):
+        seen["fn"].append(fn.__name__)
+        return "pong"
+
+    def _fake_light(client):
+        return "pong"
+
+    def _fake_heavy(client):
+        return "pong"
+
+    monkeypatch.setattr(ca, "_rotating", _fake_rotating)
+    monkeypatch.setattr(ca, "AGENT_PING", _fake_light)
+    monkeypatch.setattr(ca, "AGENT_PING_HEAVY", _fake_heavy)
+
+    r1 = client.get("/api/compose/ping/engine")
+    assert r1.status_code == 200
+    body1 = r1.json()
+    assert body1["ok"] is True and body1["heavy"] is False
+
+    r2 = client.get("/api/compose/ping/engine?heavy=1")
+    assert r2.status_code == 200
+    body2 = r2.json()
+    assert body2["ok"] is True and body2["heavy"] is True
+    assert seen["fn"] == ["_fake_light", "_fake_heavy"]
+
+
+# ---------------------------------------------------------------------------
 # paper-language sniffing — the paper's content decides the print language
 # ---------------------------------------------------------------------------
 

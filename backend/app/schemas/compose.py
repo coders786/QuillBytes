@@ -2,6 +2,11 @@ from pydantic import BaseModel, Field, model_validator
 from typing import Any, Dict, List, Optional
 from datetime import datetime
 
+# Hard cap on how many prior turns a restore payload may carry — the client
+# sends a bounded window (the engine reads only the last MAX_HISTORY_TURNS
+# anyway); this guards the endpoint from unbounded bodies.
+MAX_RESTORE_HISTORY = 60
+
 
 class ChatMessage(BaseModel):
     role: str = Field(description="teacher | assistant")
@@ -14,10 +19,46 @@ class ChatMessage(BaseModel):
     )
 
 
+class ComposeSessionRestore(BaseModel):
+    """Client-held session state, sent back when per-instance storage rotated
+    (the old session 404s on this instance). The server rebuilds the session
+    from this payload, then runs the pending turn in the SAME request — the
+    rotation becomes invisible to the teacher. History rides back as text +
+    meta; the engine reads only text turns, so image payloads are optional
+    (the client keeps them only for recent turns to bound the payload)."""
+
+    history: List[ChatMessage] = Field(
+        default_factory=list,
+        description="Prior conversation turns (greeting included) in order",
+        max_length=MAX_RESTORE_HISTORY,
+    )
+    paper: Optional[Dict[str, Any]] = Field(
+        default=None, description="The session's current paper, if one exists"
+    )
+    intake: Optional[Dict[str, Any]] = Field(
+        default=None, description="The intake checklist captured so far"
+    )
+    language: Optional[str] = Field(
+        default=None, description="Session language hint (sindhi | urdu | english)"
+    )
+    title: Optional[str] = Field(default=None, description="Session title")
+
+
 class ComposeSessionCreate(BaseModel):
     first_message: Optional[str] = Field(
         default=None,
         description="Optional first teacher message — when present the engine composes immediately and the session returns with the first draft",
+    )
+    image_data_url: Optional[str] = Field(
+        default=None,
+        max_length=9_000_000,
+        description="Optional photo riding WITH the first message — a photo-first start is "
+        "ONE request (create + agent turn), which is rotation-proof on serverless",
+    )
+    restore: Optional[ComposeSessionRestore] = Field(
+        default=None,
+        description="Rebuild a rotated session (404 'not found on this server instance') from "
+        "the client-held transcript, then run the pending first_message/photo turn",
     )
     title: Optional[str] = None
     mode: Optional[str] = Field(

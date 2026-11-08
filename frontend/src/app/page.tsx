@@ -22,6 +22,7 @@ import {
   fetchComposeSession,
   fetchHealth,
   forgetSession,
+  isSessionGoneError,
   listComposeSessions,
   listLocalSessions,
   mergeSessionLists,
@@ -31,6 +32,7 @@ import {
   sessionSummaryOf,
   sniffPaperLanguage,
   type BackendHealth,
+  type ComposeRestorePayload,
   type ComposeSessionState,
   type ComposeSessionSummary,
 } from "@/lib/api";
@@ -69,6 +71,31 @@ function metaStamp(meta: Record<string, unknown> | null | undefined): string | n
   if (!engine) return null;
   const label = engine.includes("flash-lite") ? "Gemini 3.5 Flash-Lite" : engine;
   return `${label} · ${(ms / 1000).toFixed(1)}s`;
+}
+
+/** The restore payload for a rotated session (send -> 404): the transcript
+ *  the client already holds, rebuilt server-side in ONE request. Images ride
+ *  only on the last few turns (payload bound) — the engine reads text turns
+ *  only; older photo turns keep their chips but drop the bulky data URL. */
+function restorePayloadOf(s: ComposeSessionState): ComposeRestorePayload {
+  const msgs = s.messages || [];
+  const keepImagesFrom = Math.max(0, msgs.length - 6);
+  return {
+    history: msgs.map((m, i) => ({
+      role: m.role,
+      text: m.text,
+      meta:
+        i >= keepImagesFrom
+          ? m.meta ?? null
+          : m.meta
+          ? { ...m.meta, image_data_url: undefined }
+          : null,
+    })),
+    paper: s.paper ?? null,
+    intake: s.intake ?? null,
+    language: s.language,
+    title: s.title,
+  };
 }
 
 export default function ChatPage() {
@@ -167,14 +194,30 @@ export default function ChatPage() {
       try {
         let next: ComposeSessionState;
         if (session) {
-          next = await sendComposeMessage(session.id, text, imageDataUrl);
-        } else {
-          // One round trip: the first message creates the session AND runs
-          // the agent. A photo-first start delivers the photo as its own turn.
-          next = await createComposeSession(text || undefined, "chat");
-          if (imageDataUrl) {
-            next = await sendComposeMessage(next.id, "", imageDataUrl);
+          try {
+            next = await sendComposeMessage(session.id, text, imageDataUrl);
+          } catch (e) {
+            if (!isSessionGoneError(e)) throw e;
+            // The serving instance rotated mid-chat (per-instance storage).
+            // The client holds the whole transcript — rebuild the session on
+            // the new instance and run the pending turn in the SAME request.
+            // The teacher sees nothing but their reply.
+            next = await createComposeSession(
+              text || undefined,
+              session.mode || "chat",
+              imageDataUrl,
+              restorePayloadOf(session)
+            );
+            rememberSession(sessionSummaryOf(next));
+            setUrlSession(next.id);
+            void refreshSessions();
           }
+        } else {
+          // One round trip: the first message (text AND photo together)
+          // creates the session AND runs the agent — a photo-first start is
+          // ONE request, so a fresh chat can never be split across two
+          // serverless instances.
+          next = await createComposeSession(text || undefined, "chat", imageDataUrl);
           rememberSession(sessionSummaryOf(next));
           setUrlSession(next.id);
           void refreshSessions();
