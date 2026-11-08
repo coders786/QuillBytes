@@ -54,3 +54,32 @@ also. now make it happen in real."
 - frontend: tsc --noEmit exit 0.
 - Production E2E with the real model runs after deploy (sandbox keys are
   region-blocked).
+
+## Production E2E with the REAL model (post-deploy, 2026-11-08)
+
+| # | Scenario | Result |
+|---|----------|--------|
+| 1 | "I have last year paper photo" as the FIRST prompt | camera chip fires (model asked in prose → safety net; fn_calls 0) |
+| 2 | "class 5 maths monthly, 20 MCQs, 50 marks, 1 hour" | save_intake + compose_paper → 20 questions, intake ready, 10.4 s |
+| 3 | "make it 15 questions instead, add 5 descriptive" | re-composed: sections [15, 5] exactly as asked |
+| 4 | PDF export | HTTP 200, %PDF, 34 KB |
+| 5 | Photo turn (synthetic exam image) | model READ the photo: Class 6 / Science / ST. PATRICK SCHOOL / 40 marks → composed |
+| 6 | Free chat on a paper-less session | no tools, plain answer (chip only when the prose genuinely invites a photo) |
+| 7 | Full flow: free chat → compose → post-paper free chat | chip correct in all three states |
+
+## Bugs found IN PRODUCTION during the real-model E2E (and fixed)
+1. structured compose call: `response_schema=ExamPaperExtraction` → SDK emits
+   `additionalProperties` → Gemini Developer API rejects the whole request
+   ("only supported in Enterprise Agent Platform mode"). Fix: JSON mime mode +
+   shape pinned in the instruction + server-side validate/salvage + retry.
+2. `Function call is missing a thought_signature` — reconstructing the model's
+   function-call parts for history loses the thinking-model signature; the API
+   rejects the follow-up turn. Fix: reuse the response's ORIGINAL candidate
+   parts verbatim (reconstruction is fallback-only for test doubles).
+3. lite model asked for a photo in prose without calling open_camera. Fix:
+   MUST-call prompt rule + server-side camera inference safety net
+   (reason: inferred-from-reply), scoped to turns that end with NO paper.
+4. safety net over-fired on free-chat turns after a paper existed. Fix: scope
+   = session paper None AND nothing composed this turn (both caught live).
+
+Backend: 201 tests passing. Frontend: tsc clean. Deployed: sonar-docs.vercel.app.
