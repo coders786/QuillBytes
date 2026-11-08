@@ -55,10 +55,12 @@ from app.services.gemini_provider import (
 
 COMPOSER_MODEL = "gemini-3.5-flash-lite"  # the CHAT loop — cheap, fast, tool-driven
 COMPOSER_THINKING = "medium"  # user mandate: medium thinking
-# The paper itself is composed by the APPROPRIATE model: the stronger
-# production Flash engine (registry-verified, deployed GEMINI_MODEL), while
-# the conversation keeps running on the lite chat model above.
-PAPER_MODEL = "gemini-3.7-flash"
+# The paper itself is composed by the APPROPRIATE model: gemini-3.5-flash
+# — a full step up from the lite CHAT loop (better Sindhi + structure), yet
+# fast and steady enough that a complete paper JSON always lands inside the
+# serverless window. Found live: 3.7-flash + long JSON swung 100s -> 280s+
+# and 504'd the function cap; 3.5-flash is the engine the deadline holds.
+PAPER_MODEL = "gemini-3.5-flash"
 CALL_TIMEOUT_MS = 150_000
 MAX_OUTPUT_TOKENS = 24_000
 MAX_HISTORY_TURNS = 12  # transcript turns sent back to the model

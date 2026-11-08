@@ -715,7 +715,7 @@ def test_paper_engine_is_the_appropriate_model(monkeypatch):
     from app.services.compose_engine import COMPOSER_MODEL, PAPER_MODEL
 
     assert COMPOSER_MODEL == "gemini-3.5-flash-lite"  # the CHAT model
-    assert PAPER_MODEL == "gemini-3.7-flash"          # the APPROPRIATE model
+    assert PAPER_MODEL == "gemini-3.5-flash"          # the APPROPRIATE paper engine
     assert PAPER_MODEL != COMPOSER_MODEL
 
     # the structured compose call actually targets PAPER_MODEL on the wire
