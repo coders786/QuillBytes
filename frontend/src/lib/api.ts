@@ -266,6 +266,11 @@ export interface BackendHealth {
   fallback_enabled?: boolean;
   available_models?: ModelOption[];
   available_thinking_levels?: string[];
+  /** The GEMINI_MODEL value as deployed (before any routing fallback). */
+  requested_model?: string;
+  /** Honest routing warning: set when the deployed GEMINI_MODEL is not a
+   *  known engine and traffic silently reroutes to a registry fallback. */
+  model_config_warning?: string;
 }
 
 /**
@@ -303,6 +308,11 @@ export async function fetchHealth(): Promise<BackendHealth> {
       available_thinking_levels: Array.isArray(data.available_thinking_levels)
         ? data.available_thinking_levels
         : undefined,
+      requested_model: typeof data.requested_model === "string" ? data.requested_model : undefined,
+      model_config_warning:
+        typeof data.model_config_warning === "string" && data.model_config_warning
+          ? data.model_config_warning
+          : undefined,
     };
   } catch {
     return unreachable;

@@ -37,6 +37,7 @@ import os
 import random
 import re
 import threading
+import logging
 import time
 import uuid
 from typing import Any, Callable, Dict, List, Optional, Tuple
@@ -46,6 +47,8 @@ from pydantic import BaseModel, ValidationError
 from app.config import settings
 from app.schemas.extraction import ExamPaperExtraction
 from app.services import ocr_stream, sandbox_exec
+
+logger = logging.getLogger(__name__)
 
 
 class GeminiAuthError(Exception):
@@ -1494,11 +1497,18 @@ class GeminiDocumentProvider:
         requested_model = (model_override or "").strip().lower()
         # Deployment default must itself be a whitelisted model — a stale env
         # value (e.g. a retired model id) falls back to the registry default.
-        default_model = (
-            settings.GEMINI_MODEL
-            if settings.GEMINI_MODEL in self.ALLOWED_MODELS
-            else next(iter(self.MODEL_REGISTRY))
-        )
+        # AI-routing honesty: the silent reroute is LOGGED so a stale or
+        # mistyped GEMINI_MODEL env value can't hide (health reports it too).
+        if settings.GEMINI_MODEL in self.ALLOWED_MODELS:
+            default_model = settings.GEMINI_MODEL
+        else:
+            default_model = next(iter(self.MODEL_REGISTRY))
+            logger.warning(
+                "GEMINI_MODEL '%s' is not a known engine — model routing fell "
+                "back to '%s'. Fix the deployment env.",
+                settings.GEMINI_MODEL,
+                default_model,
+            )
         self.model_id = requested_model if requested_model in self.ALLOWED_MODELS else default_model
         requested_thinking = (thinking_override or "").strip().lower()
         self.thinking_level = requested_thinking if requested_thinking in self.ALLOWED_THINKING_LEVELS else settings.GEMINI_THINKING_LEVEL

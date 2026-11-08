@@ -65,10 +65,18 @@ def health_check():
     """HONEST engine health: reports whether a Gemini key is actually
     configured and which engine will really run — the UI labels never claim
     Gemini when the fallback is what will execute. Also publishes the
-    whitelists the UI may offer for per-run model / thinking selection."""
+    whitelists the UI may offer for per-run model / thinking selection.
+
+    AI-routing honesty: when the deployed GEMINI_MODEL is NOT a known
+    registry engine, traffic silently reroutes to the registry default.
+    That reroute is reported loudly here (model_config_warning) so a stale
+    or mistyped env value can never hide behind a healthy-looking engine.
+    """
+    requested_model = settings.GEMINI_MODEL
+    configured_known = requested_model in GeminiDocumentProvider.ALLOWED_MODELS
     resolved_default = (
-        settings.GEMINI_MODEL
-        if settings.GEMINI_MODEL in GeminiDocumentProvider.ALLOWED_MODELS
+        requested_model
+        if configured_known
         else next(iter(GeminiDocumentProvider.MODEL_REGISTRY))
     )
     gemini_configured = bool(settings.GEMINI_API_KEY and len(settings.GEMINI_API_KEY) > 20)
@@ -78,12 +86,22 @@ def health_check():
         active_engine = "glm-5v-turbo (local fallback — GEMINI_API_KEY not configured)"
     else:
         active_engine = "none (fallback disabled)"
+    model_config_warning = (
+        None
+        if configured_known
+        else (
+            f"GEMINI_MODEL '{requested_model}' is not a known engine — model routing "
+            f"fell back to '{resolved_default}'. Fix the deployment env to stop the silent reroute."
+        )
+    )
     return {
         "status": "healthy",
         "service": "SonarDocs Backend",
         "gemini_configured": gemini_configured,
         "active_engine": active_engine,
         "gemini_model": resolved_default,
+        "requested_model": requested_model,
+        "model_config_warning": model_config_warning,
         "thinking_level": settings.GEMINI_THINKING_LEVEL,
         "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
         "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
