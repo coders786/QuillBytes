@@ -1,438 +1,648 @@
 "use client";
 
-import { useState, useEffect } from "react";
-import Link from "next/link";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Upload,
-  Layers,
-  FileCheck,
-  AlertCircle,
-  Clock,
-  CheckCircle2,
   FileText,
-  Database,
-  ArrowRight,
-  ArrowLeft,
-  Sparkles,
+  Loader2,
+  Menu,
+  Plus,
   RefreshCw,
-  X,
-  FileCode,
-  FileSpreadsheet,
+  ShieldAlert,
+  Sparkles,
 } from "lucide-react";
-import { fetchBatches, createBatch, fetchHealth, downloadBatchPdf } from "@/lib/api";
-import type { BackendHealth } from "@/lib/api";
-import { Batch } from "@/lib/types";
+import CameraOverlay from "@/components/camera/CameraOverlay";
+import Composer from "@/components/chat/Composer";
+import PaperSheet from "@/components/chat/PaperSheet";
+import SessionSidebar from "@/components/chat/SessionSidebar";
+import ToolEventChips from "@/components/chat/ToolEventChips";
+import { useDictation } from "@/hooks/useDictation";
+import {
+  createComposeSession,
+  deleteComposeSession,
+  fetchComposeSession,
+  fetchHealth,
+  forgetSession,
+  listComposeSessions,
+  listLocalSessions,
+  mergeSessionLists,
+  rememberSession,
+  renameComposeSession,
+  sendComposeMessage,
+  sessionSummaryOf,
+  sniffPaperLanguage,
+  type BackendHealth,
+  type ComposeSessionState,
+  type ComposeSessionSummary,
+} from "@/lib/api";
+import type { ExamPaperExtraction } from "@/lib/types";
+import { fileToJpegDataUrl } from "@/lib/imageDownscale";
+import { downloadComposePdf, shareComposePdf } from "@/lib/delivery";
 
-export default function DashboardPage() {
-  const [batches, setBatches] = useState<Batch[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [uploading, setUploading] = useState(false);
-  const [title, setTitle] = useState("");
-  const [templateType, setTemplateType] = useState("exam_paper");
-  const [language, setLanguage] = useState("sindhi");
-  const [subject, setSubject] = useState("general");
-  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
-  const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [systemHealth, setSystemHealth] = useState<BackendHealth | null>(null);
+/**
+ * SonarDocs — THE CHAT IS THE APP.
+ *
+ * One surface. No dashboard, no hero, no forms, no mode pickers. The whole
+ * UI is a conversation and the whole UX is chatting the paper into
+ * existence: the agent (gemini-3.5-flash-lite, native function calling)
+ * holds EVERY tool as a skill — it asks for photos (the camera opens by
+ * itself), interrogates the teacher, records what it learns, composes the
+ * paper with the appropriate engine, checks it, remembers corrections,
+ * and delivers the PDF / share sheet — all through plain talk. The paper
+ * itself is an artifact that slides over the chat when opened.
+ *
+ * Whole UX: muted monochrome. Black on zinc, nothing that shouts; red is
+ * reserved for errors/recording. History in the left rail (drawer on
+ * mobile): one chat = one paper.
+ */
 
-  useEffect(() => {
-    loadData();
+const STARTERS: { label: string; text: string }[] = [
+  { label: "Class 5 Sindhi paper — 20 MCQs", text: "Make a Class 5 Sindhi paper: 20 MCQs, 50 marks total, annual exam." },
+  { label: "Class 8 Science MCQ paper", text: "Make a Class 8 Science MCQ paper: 20 questions, total 40 marks, annual exam." },
+  { label: "Class 6 Maths — 15 short questions", text: "Make a Class 6 Maths paper: 15 short questions, 60 marks total." },
+  { label: "Rebuild my old paper", text: "I have last year's paper — let me send you a photo of it and you rebuild it clean." },
+];
+
+function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
+  if (!meta || typeof meta !== "object") return null;
+  const engine = typeof meta.engine === "string" ? meta.engine : "";
+  const ms = typeof meta.elapsed_ms === "number" ? meta.elapsed_ms : 0;
+  if (!engine) return null;
+  const label = engine.includes("flash-lite") ? "Gemini 3.5 Flash-Lite" : engine;
+  return `${label} · ${(ms / 1000).toFixed(1)}s`;
+}
+
+export default function ChatPage() {
+  const [session, setSession] = useState<ComposeSessionState | null>(null);
+  const [sessions, setSessions] = useState<ComposeSessionSummary[]>([]);
+  const [sessionsLoading, setSessionsLoading] = useState(true);
+  const [input, setInput] = useState("");
+  const [sending, setSending] = useState(false);
+  const [optimistic, setOptimistic] = useState<string | null>(null);
+  const [optimisticImage, setOptimisticImage] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [failedSend, setFailedSend] = useState<{ text: string; imageDataUrl?: string } | null>(null);
+  const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [paperOpen, setPaperOpen] = useState(false);
+  const [pages, setPages] = useState(1);
+  const [health, setHealth] = useState<BackendHealth | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  const scrollBottom = useCallback(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
   }, []);
 
-  async function loadData() {
-    setLoading(true);
-    setErrorMsg(null);
+  useEffect(() => {
+    scrollBottom();
+  }, [session, optimistic, optimisticImage, sending, scrollBottom]);
+
+  // ---- Sessions list -------------------------------------------------------
+
+  const refreshSessions = useCallback(async () => {
     try {
-      const [bList, health] = await Promise.all([
-        fetchBatches().catch(() => []),
-        fetchHealth(),
-      ]);
-      setBatches(bList);
-      setSystemHealth(health);
-      if (health.status === "unreachable") {
-        setErrorMsg("Failed to connect to backend service. Ensure FastAPI is running on port 8000.");
+      const server = await listComposeSessions();
+      setSessions(mergeSessionLists(server, listLocalSessions()));
+    } catch {
+      setSessions(listLocalSessions()); // offline / instance rotated — registry keeps chats reachable
+    } finally {
+      setSessionsLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshSessions();
+    fetchHealth()
+      .then(setHealth)
+      .catch(() => setHealth(null));
+  }, [refreshSessions]);
+
+  // ---- URL sync (?s=<id>) — deep-linkable chats ----------------------------
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const sid = params.get("s");
+    if (!sid || session) return;
+    fetchComposeSession(sid)
+      .then((s) => {
+        setSession(s);
+        rememberSession(sessionSummaryOf(s));
+        void refreshSessions();
+      })
+      .catch(() => {
+        forgetSession(sid);
+        void refreshSessions();
+      });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const setUrlSession = useCallback((id: string | null) => {
+    const url = id ? `/?s=${encodeURIComponent(id)}` : "/";
+    window.history.replaceState(null, "", url);
+  }, []);
+
+  // ---- Voice ---------------------------------------------------------------
+
+  const dictation = useDictation(
+    useCallback((text: string) => {
+      setInput((v) => (v ? `${v} ${text}`.trim() : text));
+    }, [])
+  );
+
+  // ---- Send ----------------------------------------------------------------
+
+  const send = useCallback(
+    async (raw: string, imageDataUrl?: string) => {
+      const text = raw.trim();
+      if (sending) return;
+      if (!text && !imageDataUrl) return;
+      setError(null);
+      setFailedSend(null);
+      setInput("");
+      if (dictation.listening) dictation.stop();
+      setSending(true);
+      setOptimistic(text || null);
+      setOptimisticImage(imageDataUrl ?? null);
+      try {
+        let next: ComposeSessionState;
+        if (session) {
+          next = await sendComposeMessage(session.id, text, imageDataUrl);
+        } else {
+          // One round trip: the first message creates the session AND runs
+          // the agent. A photo-first start delivers the photo as its own turn.
+          next = await createComposeSession(text || undefined, "chat");
+          if (imageDataUrl) {
+            next = await sendComposeMessage(next.id, "", imageDataUrl);
+          }
+          rememberSession(sessionSummaryOf(next));
+          setUrlSession(next.id);
+          void refreshSessions();
+        }
+        setSession(next);
+      } catch (e) {
+        setFailedSend({ text, imageDataUrl });
+        setError(e instanceof Error ? e.message : "Something went wrong — please try again.");
+      } finally {
+        setSending(false);
+        setOptimistic(null);
+        setOptimisticImage(null);
       }
-    } catch (e: unknown) {
-      setErrorMsg("Failed to connect to backend service. Ensure FastAPI is running on port 8000.");
-    } finally {
-      setLoading(false);
+    },
+    [session, sending, dictation, setUrlSession, refreshSessions]
+  );
+
+  // ---- Session actions -----------------------------------------------------
+
+  const newPaper = useCallback(() => {
+    setSession(null);
+    setPaperOpen(false);
+    setInput("");
+    setError(null);
+    setFailedSend(null);
+    setPages(1);
+    setSidebarOpen(false);
+    setUrlSession(null);
+  }, [setUrlSession]);
+
+  const selectSession = useCallback(
+    async (id: string) => {
+      setSidebarOpen(false);
+      if (session?.id === id) return;
+      setError(null);
+      setFailedSend(null);
+      setPaperOpen(false);
+      try {
+        const s = await fetchComposeSession(id);
+        setSession(s);
+        rememberSession(sessionSummaryOf(s));
+        setUrlSession(id);
+      } catch {
+        forgetSession(id);
+        void refreshSessions();
+        setError("That chat is gone — its storage rotated. Start a new paper.");
+      }
+    },
+    [session?.id, setUrlSession, refreshSessions]
+  );
+
+  const renameSession = useCallback(
+    async (id: string, title: string) => {
+      try {
+        const s = await renameComposeSession(id, title);
+        rememberSession(sessionSummaryOf(s));
+        if (session?.id === id) setSession((prev) => (prev && prev.id === id ? s : prev));
+        void refreshSessions();
+      } catch {
+        void refreshSessions();
+      }
+    },
+    [session?.id, refreshSessions]
+  );
+
+  const deleteSession = useCallback(
+    async (id: string) => {
+      deleteComposeSession(id).catch(() => undefined);
+      forgetSession(id);
+      if (session?.id === id) {
+        setSession(null);
+        setUrlSession(null);
+      }
+      void refreshSessions();
+    },
+    [session?.id, setUrlSession, refreshSessions]
+  );
+
+  // ---- Photos --------------------------------------------------------------
+
+  const handleGalleryPick = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const f = e.target.files?.[0];
+      e.target.value = "";
+      if (!f) return;
+      try {
+        const dataUrl = await fileToJpegDataUrl(f);
+        void send(input, dataUrl);
+      } catch {
+        setError("Couldn't read that image — try another photo.");
+      }
+    },
+    [send, input]
+  );
+
+  const handleCameraCapture = useCallback(
+    (dataUrl: string) => {
+      setCameraOpen(false);
+      void send(input, dataUrl);
+    },
+    [send, input]
+  );
+
+  // ---- Derived view state ----------------------------------------------------
+
+  const messages = session?.messages ?? [];
+  const paper: ExamPaperExtraction | null = session?.paper ?? null;
+  const lang = useMemo(
+    () => (paper ? sniffPaperLanguage(paper) : session?.language || "sindhi"),
+    [paper, session?.language]
+  );
+
+  const lastMessage = messages.length ? messages[messages.length - 1] : null;
+
+  /** The engine flagged its own last reply as failed → offer a retry that
+   *  resends the teacher's last payload (words AND photo). */
+  const engineError =
+    !!lastMessage && lastMessage.role === "assistant" && lastMessage.meta?.engine_error === true;
+
+  const retryPayload = useMemo<{ text: string; imageDataUrl?: string } | null>(() => {
+    if (failedSend) return failedSend;
+    if (!engineError) return null;
+    for (let i = messages.length - 2; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role === "teacher") {
+        return {
+          text: m.text,
+          imageDataUrl:
+            typeof m.meta?.image_data_url === "string" ? m.meta.image_data_url : undefined,
+        };
+      }
     }
-  }
+    return null;
+  }, [failedSend, engineError, messages]);
 
-  function handleFileSelection(e: React.ChangeEvent<HTMLInputElement>) {
-    if (e.target.files) {
-      const filesArray = Array.from(e.target.files);
-      setSelectedFiles((prev) => [...prev, ...filesArray]);
-    }
-  }
+  /** The agent invited a photo → the camera button inverts. */
+  const suggestCamera =
+    !sending &&
+    !engineError &&
+    !!lastMessage &&
+    lastMessage.role === "assistant" &&
+    lastMessage.meta?.suggest_camera === true;
 
-  function removeFile(index: number) {
-    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
-  }
+  const sessionGone = !!error && error.toLowerCase().includes("not found on this server instance");
+  const empty = messages.length === 0 && !sending && !optimistic;
 
-  async function handleBatchUpload(e: React.FormEvent) {
-    e.preventDefault();
-    if (!title.trim()) {
-      setErrorMsg("Please enter a batch title");
-      return;
-    }
-    if (selectedFiles.length === 0) {
-      setErrorMsg("Please select at least one document photo");
-      return;
-    }
+  const engineDot =
+    !health || health.status === "unreachable"
+      ? "bg-zinc-300"
+      : health.gemini_configured
+      ? "bg-zinc-900"
+      : "bg-amber-500";
 
-    setUploading(true);
-    setErrorMsg(null);
+  // ---- Render ---------------------------------------------------------------
 
-    const formData = new FormData();
-    formData.append("title", title);
-    formData.append("template_type", templateType);
-    formData.append("language", language);
-    formData.append("subject", subject);
-    selectedFiles.forEach((file) => {
-      formData.append("files", file);
-    });
-
-    try {
-      const newBatch = await createBatch(formData);
-      setTitle("");
-      setSelectedFiles([]);
-      await loadData();
-      // Redirect or highlight
-    } catch (err: unknown) {
-      setErrorMsg(err instanceof Error ? err.message : "Failed to upload batch");
-    } finally {
-      setUploading(false);
-    }
-  }
-
-  function getStatusBadge(status: string) {
-    switch (status) {
-      case "pdf_generated":
-        return <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-emerald-100 text-emerald-800 flex items-center gap-1"><CheckCircle2 className="w-3.5 h-3.5" /> PDF Ready</span>;
-      case "approved":
-        return <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-blue-100 text-blue-800 flex items-center gap-1"><FileCheck className="w-3.5 h-3.5" /> Approved</span>;
-      case "needs_review":
-        return <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-amber-100 text-amber-800 flex items-center gap-1"><AlertCircle className="w-3.5 h-3.5" /> Needs Review</span>;
-      case "extracting":
-        return <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-indigo-100 text-indigo-800 flex items-center gap-1"><RefreshCw className="w-3.5 h-3.5 animate-spin" /> Extracting AI</span>;
-      case "preprocessed":
-        return <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-slate-100 text-slate-800 flex items-center gap-1"><Layers className="w-3.5 h-3.5" /> Preprocessed</span>;
-      default:
-        return <span className="px-2.5 py-1 text-xs font-semibold rounded-full bg-slate-100 text-slate-700">{status}</span>;
-    }
-  }
+  const sidebarBody = (
+    <SessionSidebar
+      sessions={sessions}
+      activeId={session?.id ?? null}
+      loading={sessionsLoading}
+      onNew={newPaper}
+      onSelect={(id) => void selectSession(id)}
+      onRename={(id, t) => void renameSession(id, t)}
+      onDelete={(id) => void deleteSession(id)}
+    />
+  );
 
   return (
-    <div className="space-y-8">
-      {/* Top Banner / System Notice */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4 p-4 rounded-xl bg-gradient-to-r from-emerald-900 to-slate-900 text-white shadow-md">
-        <div>
-          <h1 className="text-xl font-bold flex items-center gap-2">
-            Sindhi Educational Document Processing System
-          </h1>
-          <p className="text-sm text-emerald-200 mt-1">
-            Handwritten Sindhi Document Automation SaaS &bull; Correct it once, store verified correction.
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-1.5 text-xs bg-black/40 px-3 py-1.5 rounded-lg border border-white/10 max-w-[340px]">
-            <span
-              className={`w-2 h-2 rounded-full flex-shrink-0 ${
-                !systemHealth || systemHealth.status === "unreachable"
-                  ? "bg-stone-400"
-                  : systemHealth.gemini_configured
-                    ? "bg-emerald-400"
-                    : "bg-amber-400"
-              }`}
-            />
-            <span className="truncate" title={systemHealth ? systemHealth.active_engine : "engine status unknown"}>
-              Engine: {systemHealth ? systemHealth.active_engine : "status unknown"}
-            </span>
-          </div>
+    <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-hidden">
+      {/* Desktop rail */}
+      <aside className="hidden lg:block w-72 shrink-0 border-r border-zinc-200 bg-white">
+        {sidebarBody}
+      </aside>
+
+      {/* Mobile drawer */}
+      {sidebarOpen && (
+        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-label="Chat history">
           <button
-            onClick={loadData}
-            className="p-1.5 text-slate-300 hover:text-white rounded-lg hover:bg-white/10 transition"
-            title="Refresh Batches"
+            className="absolute inset-0 bg-black/30"
+            onClick={() => setSidebarOpen(false)}
+            aria-label="Close chat history"
+          />
+          <div className="absolute left-0 top-0 bottom-0 w-72 shadow-2xl animate-slide-in-left">
+            {sidebarBody}
+          </div>
+        </div>
+      )}
+
+      {/* The conversation column */}
+      <div className="flex-1 flex flex-col min-w-0">
+        <header className="h-12 shrink-0 flex items-center gap-2 px-2 sm:px-4 bg-white border-b border-zinc-200">
+          <button
+            onClick={() => setSidebarOpen(true)}
+            className="lg:hidden w-10 h-10 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            title="Chat history"
+            aria-label="Open chat history"
           >
-            <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
+            <Menu className="w-5 h-5" />
           </button>
-        </div>
-      </div>
 
-      {errorMsg && (
-        <div className="p-4 rounded-lg bg-red-50 border border-red-200 text-red-800 flex items-center gap-2 text-sm">
-          <AlertCircle className="w-4 h-4 flex-shrink-0" />
-          <span>{errorMsg}</span>
-        </div>
-      )}
-
-      {/* Honest engine fallback notice — never claim Gemini when it will not run */}
-      {systemHealth &&
-        systemHealth.status !== "unreachable" &&
-        !systemHealth.gemini_configured && (
-          <div className="p-4 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-2 text-sm">
-            <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-            <div>
-              <span className="font-bold">Gemini key not configured</span> — running the
-              local VLM fallback. Paste your key into{" "}
-              <code className="font-mono bg-amber-100 px-1 rounded">backend/.env</code>{" "}
-              (<code className="font-mono bg-amber-100 px-1 rounded">GEMINI_API_KEY=...</code>) and
-              restart the backend to run{" "}
-              {systemHealth.gemini_model !== "unknown"
-                ? systemHealth.gemini_model
-                : "gemini-3.7-flash"}
-              .
+          <div className="flex items-center gap-2 min-w-0">
+            <div className="w-7 h-7 rounded-lg bg-zinc-900 flex items-center justify-center text-white shrink-0">
+              <FileText className="w-4 h-4" />
+            </div>
+            <div className="min-w-0">
+              <h1 className="font-bold text-[15px] leading-tight text-zinc-900 truncate">
+                SonarDocs
+              </h1>
+              <p className="hidden sm:flex items-center gap-1.5 text-[11px] text-zinc-400 leading-tight">
+                <span className={`w-1.5 h-1.5 rounded-full ${engineDot}`} title="Engine status" />
+                {session?.title ? session.title : "chat your paper into existence"}
+              </p>
             </div>
           </div>
-        )}
 
-      {/* AI-routing honesty: the deployed GEMINI_MODEL was NOT a known engine —
-          traffic is being rerouted to a registry fallback. Say so, loudly. */}
-      {systemHealth && systemHealth.model_config_warning && (
-        <div className="p-4 rounded-lg bg-amber-50 border border-amber-300 text-amber-900 flex items-start gap-2 text-sm">
-          <AlertCircle className="w-4 h-4 flex-shrink-0 mt-0.5" />
-          <div>
-            <span className="font-bold">Model routing warning.</span>{" "}
-            {systemHealth.model_config_warning}
-          </div>
-        </div>
-      )}
+          <div className="flex-1" />
 
-      {/* Main Grid: Upload Dropzone + Recent Batches */}
-      <Link
-        href="/compose"
-        className="mb-8 flex items-center justify-between gap-4 bg-gradient-to-l from-emerald-600 to-emerald-500 hover:from-emerald-700 hover:to-emerald-600 text-white px-5 sm:px-7 py-4 rounded-xl shadow-md transition group"
-      >
-        <span className="flex items-center gap-3">
-          <Sparkles className="w-6 h-6 flex-shrink-0" />
-          <span>
-            <span className="block text-sm sm:text-base font-bold">Chat Composer — chat your paper into existence</span>
-            <span className="block text-xs text-emerald-50 mt-0.5">
-              No scanner needed: tell the AI what paper you need (class, subject, questions) and edit it by simply chatting. MCQs, 1-page layout, print-ready.
-            </span>
-          </span>
-        </span>
-        <ArrowLeft className="w-5 h-5 flex-shrink-0 group-hover:-translate-x-1 transition-transform rtl:rotate-180" />
-      </Link>
+          {paper && (
+            <button
+              onClick={() => setPaperOpen(true)}
+              className="h-9 px-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold flex items-center gap-1.5 transition"
+              title="Open the current paper"
+            >
+              <FileText className="w-3.5 h-3.5" />
+              Paper
+            </button>
+          )}
+          <button
+            onClick={newPaper}
+            className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
+            title="Start a new paper"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">New</span>
+          </button>
+        </header>
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-8">
-        {/* Upload Column */}
-        <div className="lg:col-span-1 bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-5">
-          <div className="border-b border-slate-100 pb-3">
-            <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-              <Upload className="w-4 h-4 text-emerald-600" />
-              Upload New Document Batch
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Select photographs of exam papers, marksheets, or registers.
-            </p>
-          </div>
-
-          <form onSubmit={handleBatchUpload} className="space-y-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Batch Title
-              </label>
-              <input
-                type="text"
-                placeholder="e.g. BISE Sukkur Exam Paper 2026 - Class 10"
-                value={title}
-                onChange={(e) => setTitle(e.target.value)}
-                required
-                className="w-full text-sm px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              />
+        {/* Transcript */}
+        <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
+          {empty ? (
+            <div className="min-h-full flex flex-col items-center justify-center px-4 py-10">
+              <div className="w-12 h-12 rounded-2xl bg-zinc-900 flex items-center justify-center text-white mb-4">
+                <Sparkles className="w-6 h-6" />
+              </div>
+              <h2 className="text-xl sm:text-2xl font-bold text-zinc-900 text-center">
+                Chat your paper into existence.
+              </h2>
+              <p className="mt-2 text-sm text-zinc-500 text-center max-w-md leading-relaxed">
+                Just talk — the AI asks for a photo when it needs one, questions you on the
+                essentials, builds and checks the paper, and hands you the PDF. Nothing else
+                to learn.
+              </p>
+              <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
+                {STARTERS.map((s) => (
+                  <button
+                    key={s.label}
+                    onClick={() => void send(s.text)}
+                    className="h-11 px-3 rounded-xl border border-zinc-200 bg-white hover:border-zinc-400 hover:bg-zinc-50 text-left text-[13px] font-medium text-zinc-600 hover:text-zinc-900 transition truncate"
+                  >
+                    {s.label}
+                  </button>
+                ))}
+              </div>
             </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Document Template Structure
-              </label>
-              <select
-                value={templateType}
-                onChange={(e) => setTemplateType(e.target.value)}
-                className="w-full text-sm px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
-              >
-                <option value="exam_paper">Natural Layout Exam Paper (Sections, Q&A, Marks)</option>
-                <option value="marksheet">Tabular Marksheet / Gazette</option>
-                <option value="attendance">Class Attendance Register</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Paper Language
-              </label>
-              <select
-                value={language}
-                onChange={(e) => setLanguage(e.target.value)}
-                className="w-full text-sm px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
-              >
-                <option value="sindhi">Sindhi (RTL, Keheh/Do-cashmi protocol)</option>
-                <option value="urdu">Urdu (RTL, Nastaliq protocol)</option>
-                <option value="english">English (LTR, cursive/print protocol)</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Subject Mode
-              </label>
-              <select
-                value={subject}
-                onChange={(e) => setSubject(e.target.value)}
-                className="w-full text-sm px-3 py-2 rounded-lg border border-slate-200 focus:outline-none focus:ring-2 focus:ring-emerald-500 bg-white"
-              >
-                <option value="general">General (no special handling)</option>
-                <option value="mathematics">Mathematics (equation &amp; working-handling protocol)</option>
-              </select>
-            </div>
-
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">
-                Document Photographs (JPEG, PNG, WebP)
-              </label>
-              <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-lg p-6 cursor-pointer hover:border-emerald-500 hover:bg-emerald-50/30 transition">
-                <Upload className="w-8 h-8 text-slate-400 mb-2" />
-                <span className="text-xs font-medium text-slate-700">Click or drag photos here</span>
-                <span className="text-[11px] text-slate-400 mt-1">Multi-page batches supported</span>
-                <input
-                  type="file"
-                  multiple
-                  accept="image/jpeg,image/png,image/webp"
-                  onChange={handleFileSelection}
-                  className="hidden"
-                />
-              </label>
-            </div>
-
-            {/* Selected files preview */}
-            {selectedFiles.length > 0 && (
-              <div className="space-y-2 max-h-48 overflow-y-auto pr-1">
-                <span className="text-xs font-semibold text-slate-600">
-                  Selected Pages ({selectedFiles.length}):
-                </span>
-                {selectedFiles.map((f, i) => (
+          ) : (
+            <div className="max-w-2xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+              {messages.map((m, i) => {
+                const img = typeof m.meta?.image_data_url === "string" ? m.meta.image_data_url : null;
+                const composedEvent = (m.meta?.tool_events || []).find(
+                  (e) => e.type === "paper_composed"
+                );
+                const stamp = m.role === "assistant" ? metaStamp(m.meta) : null;
+                const isLast = i === messages.length - 1;
+                return (
                   <div
                     key={i}
-                    className="flex items-center justify-between text-xs bg-slate-50 p-2 rounded border border-slate-200"
+                    className={`flex flex-col animate-fade-up ${
+                      m.role === "teacher" ? "items-end" : "items-start"
+                    }`}
                   >
-                    <span className="truncate max-w-[200px] text-slate-700 font-medium">
-                      {f.name}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => removeFile(i)}
-                      className="text-slate-400 hover:text-red-600 p-0.5"
-                    >
-                      <X className="w-3.5 h-3.5" />
-                    </button>
+                    {m.text && (
+                      <div
+                        className={
+                          m.role === "teacher"
+                            ? "max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+                            : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+                        }
+                      >
+                        {m.text}
+                      </div>
+                    )}
+
+                    {img && (
+                      // Teacher photo turn — inline thumbnail.
+                      <img
+                        src={img}
+                        alt="Photo you sent"
+                        className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+                        onClick={() => window.open(img, "_blank", "noopener")}
+                      />
+                    )}
+
+                    {m.role === "assistant" && (
+                      <div className="px-1">
+                        <ToolEventChips
+                          meta={m.meta ?? {}}
+                          busy={sending}
+                          onDownloadPdf={() => {
+                            if (!session) return;
+                            downloadComposePdf(session.id, session.title || "paper").catch(() =>
+                              setError("The PDF didn't come through — try again in a moment.")
+                            );
+                          }}
+                          onShare={() => {
+                            if (!session) return;
+                            shareComposePdf(session.id, session.title || "paper").catch(() =>
+                              setError("Sharing didn't go through — try again in a moment.")
+                            );
+                          }}
+                        />
+                      </div>
+                    )}
+
+                    {/* The paper card — the artifact the agent just created,
+                        surfaced inside the conversation. */}
+                    {composedEvent && paper && (
+                      <button
+                        onClick={() => setPaperOpen(true)}
+                        className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm group"
+                      >
+                        <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+                          <FileText className="w-5 h-5" />
+                        </span>
+                        <span className="min-w-0">
+                          <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
+                            {paper.header?.exam_title || paper.header?.subject_name || session?.title || "Your paper"}
+                          </span>
+                          <span className="block text-[11px] text-zinc-500 font-medium">
+                            {typeof composedEvent.questions === "number"
+                              ? `${composedEvent.questions} questions · tap to open`
+                              : "Tap to open the paper"}
+                          </span>
+                        </span>
+                      </button>
+                    )}
+
+                    {stamp && isLast && (
+                      <span className="px-1 mt-0.5 text-[10px] text-zinc-400 font-medium">{stamp}</span>
+                    )}
                   </div>
-                ))}
+                );
+              })}
+
+              {/* Optimistic teacher bubble while the engine thinks */}
+              {(optimistic || optimisticImage) && (
+                <div className="flex flex-col items-end animate-fade-up">
+                  {optimistic && (
+                    <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed shadow-sm">
+                      {optimistic}
+                    </div>
+                  )}
+                  {optimisticImage && (
+                    <img
+                      src={optimisticImage}
+                      alt="Photo you are sending"
+                      className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm"
+                    />
+                  )}
+                  <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
+                    <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin" />
+                    working…
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+        </main>
+
+        {/* Composer dock */}
+        <footer className="shrink-0 bg-zinc-100 px-3 sm:px-4 pb-3 pt-1.5">
+          <div className="max-w-2xl mx-auto space-y-1.5">
+            {suggestCamera && (
+              <button
+                onClick={() => setCameraOpen(true)}
+                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+              >
+                📸 Open the camera — the AI asked for a photo
+              </button>
+            )}
+
+            {retryPayload && (
+              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span className="flex-1 min-w-0 truncate">
+                  {engineError
+                    ? "The engine hiccuped on that one."
+                    : "Your message didn't go through."}
+                </span>
+                <button
+                  onClick={() => void send(retryPayload.text, retryPayload.imageDataUrl)}
+                  disabled={sending}
+                  className="shrink-0 h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
+                >
+                  <RefreshCw className="w-3 h-3" />
+                  Retry
+                </button>
               </div>
             )}
 
-            <button
-              type="submit"
-              disabled={uploading || selectedFiles.length === 0}
-              className="w-full py-2.5 px-4 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white font-medium text-sm flex items-center justify-center gap-2 transition shadow-sm"
-            >
-              {uploading ? (
-                <>
-                  <RefreshCw className="w-4 h-4 animate-spin" />
-                  Preprocessing Images...
-                </>
-              ) : (
-                <>
-                  <Upload className="w-4 h-4" />
-                  Create Batch ({selectedFiles.length} pages)
-                </>
-              )}
-            </button>
-          </form>
-        </div>
+            {sessionGone && (
+              <button
+                onClick={newPaper}
+                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+              >
+                <Plus className="w-4 h-4" />
+                Start a new paper
+              </button>
+            )}
 
-        {/* Batches Table Column */}
-        <div className="lg:col-span-2 bg-white p-6 rounded-xl border border-slate-200 shadow-sm space-y-4">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-            <div>
-              <h2 className="text-base font-bold text-slate-900 flex items-center gap-2">
-                <Layers className="w-4 h-4 text-slate-600" />
-                Active Document Batches
-              </h2>
-              <p className="text-xs text-slate-500 mt-0.5">
-                Review, correct, and generate PDFs for your institution.
+            {dictation.listening && (
+              <p className="px-2 text-xs text-zinc-500 flex items-center gap-1.5">
+                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+                {dictation.interim || "Listening…"}
               </p>
-            </div>
-            <span className="text-xs text-slate-400 font-medium">
-              {batches.length} batches total
-            </span>
+            )}
+            {dictation.lastError && (
+              <p className="px-2 text-xs text-red-600">{dictation.lastError}</p>
+            )}
+
+            <Composer
+              value={input}
+              onChange={setInput}
+              onSend={() => void send(input)}
+              sending={sending}
+              suggestCamera={suggestCamera}
+              onOpenCamera={() => setCameraOpen(true)}
+              onAttach={(e) => void handleGalleryPick(e)}
+              dictation={dictation}
+            />
+
+            <p className="text-center text-[10px] text-zinc-400">
+              The AI holds every tool — photos, checking, school memory, PDF, sharing — just ask.
+            </p>
           </div>
-
-          {loading ? (
-            <div className="py-12 text-center text-slate-400 text-sm flex items-center justify-center gap-2">
-              <RefreshCw className="w-4 h-4 animate-spin" />
-              Loading institutional records...
-            </div>
-          ) : batches.length === 0 ? (
-            <div className="py-12 text-center text-slate-400 text-sm space-y-2">
-              <Layers className="w-8 h-8 mx-auto text-slate-300" />
-              <p>No document batches uploaded yet.</p>
-              <p className="text-xs text-slate-500">
-                Upload photographs on the left to begin preprocessing and extraction.
-              </p>
-            </div>
-          ) : (
-            <div className="divide-y divide-slate-100 overflow-x-auto">
-              {batches.map((batch) => (
-                <div
-                  key={batch.id}
-                  className="py-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3 hover:bg-slate-50/60 p-2 rounded-lg transition"
-                >
-                  <div className="space-y-1">
-                    <div className="flex items-center gap-2">
-                      <span className="font-semibold text-sm text-slate-900">
-                        {batch.title}
-                      </span>
-                      {getStatusBadge(batch.status)}
-                    </div>
-                    <div className="flex items-center gap-3 text-xs text-slate-500">
-                      <span>{batch.total_pages} Pages</span>
-                      <span>&bull;</span>
-                      <span>{new Date(batch.created_at).toLocaleDateString()}</span>
-                      <span>&bull;</span>
-                      <span className="font-mono text-[11px] text-slate-400">
-                        ID: {batch.id.slice(0, 8)}
-                      </span>
-                    </div>
-                  </div>
-
-                  <div className="flex items-center gap-2">
-                    <Link
-                      href={`/batches/${batch.id}/review`}
-                      className="px-3 py-1.5 rounded-lg text-xs font-semibold bg-emerald-50 text-emerald-700 hover:bg-emerald-100 flex items-center gap-1 transition"
-                    >
-                      Workspace Review
-                      <ArrowRight className="w-3.5 h-3.5" />
-                    </Link>
-
-                    {batch.status === "pdf_generated" && (
-                      <button
-                        onClick={() => downloadBatchPdf(batch.id).catch(() => undefined)}
-                        className="px-2.5 py-1.5 rounded-lg text-xs font-medium bg-slate-100 hover:bg-slate-200 text-slate-700 flex items-center gap-1 transition"
-                        title="Download PDF"
-                      >
-                        <FileText className="w-3.5 h-3.5 text-red-600" />
-                        PDF
-                      </button>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+        </footer>
       </div>
+
+      {/* Overlays */}
+      <CameraOverlay
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onCapture={handleCameraCapture}
+      />
+      {paperOpen && session && paper && (
+        <PaperSheet
+          session={session}
+          composing={false}
+          pages={pages}
+          onPagesChange={setPages}
+          onClose={() => setPaperOpen(false)}
+        />
+      )}
+      {sending && !optimistic && !optimisticImage && (
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/85 text-white text-xs font-medium shadow-lg animate-pop-in">
+          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+          thinking…
+        </div>
+      )}
     </div>
   );
 }

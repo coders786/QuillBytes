@@ -53,8 +53,12 @@ from app.services.gemini_provider import (
     _trim_to_last_complete_json,
 )
 
-COMPOSER_MODEL = "gemini-3.5-flash-lite"
+COMPOSER_MODEL = "gemini-3.5-flash-lite"  # the CHAT loop — cheap, fast, tool-driven
 COMPOSER_THINKING = "medium"  # user mandate: medium thinking
+# The paper itself is composed by the APPROPRIATE model: the stronger
+# production Flash engine (registry-verified, deployed GEMINI_MODEL), while
+# the conversation keeps running on the lite chat model above.
+PAPER_MODEL = "gemini-3.7-flash"
 CALL_TIMEOUT_MS = 150_000
 MAX_OUTPUT_TOKENS = 24_000
 MAX_HISTORY_TURNS = 12  # transcript turns sent back to the model

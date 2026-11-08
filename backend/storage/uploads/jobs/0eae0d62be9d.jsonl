@@ -1,7 +1,0 @@
-{"seq": 1, "ts": 1793706722.872, "type": "status", "stage": "queued", "message": "Job 0eae0d62be9d accepted for batch 'completed rerun batch'"}
-{"seq": 2, "ts": 1793706722.872, "type": "status", "stage": "queued", "message": "Run OCR again: fresh re-run — every page re-extracted, current results replaced"}
-{"seq": 3, "ts": 1793706722.874, "type": "status", "stage": "engine", "message": "Runtime warmup complete in 0s — SDK + 0 API-key client(s) + 0 image payload(s) pre-built at request CPU"}
-{"seq": 4, "ts": 1793706722.881, "type": "status", "stage": "queued", "message": "Fresh re-run: every page will be re-extracted and the current results REPLACED (Run OCR again)"}
-{"seq": 5, "ts": 1793706722.881, "type": "status", "stage": "queued", "message": "Batch 'completed rerun batch' — 1 page(s) queued"}
-{"seq": 6, "ts": 1793706722.881, "type": "status", "stage": "page", "page_no": 1, "total_pages": 1, "filename": "page_01.jpg", "message": "Page 1/1: page_01.jpg"}
-{"seq": 7, "ts": 1793706722.884, "type": "status", "stage": "done", "result": {"elapsed_seconds": 0, "pages": 1}, "message": "Extraction complete — 1 page(s) saved"}

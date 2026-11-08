@@ -1,8 +1,0 @@
-{"seq": 1, "ts": 1793706724.017, "type": "status", "stage": "queued", "message": "Job 30bb04409373 accepted for batch 'conflict batch'"}
-{"seq": 2, "ts": 1793706724.017, "type": "status", "stage": "queued", "message": "Retry requested — resuming from saved progress"}
-{"seq": 3, "ts": 1793706724.018, "type": "status", "stage": "engine", "message": "Runtime warmup complete in 0s — SDK + 0 API-key client(s) + 0 image payload(s) pre-built at request CPU"}
-{"seq": 4, "ts": 1793706724.026, "type": "status", "stage": "queued", "message": "Batch 'conflict batch' — 1 page(s) queued"}
-{"seq": 5, "ts": 1793706724.027, "type": "status", "stage": "page", "page_no": 1, "total_pages": 1, "filename": "page_01.jpg", "message": "Page 1/1: page_01.jpg"}
-{"seq": 6, "ts": 1793706724.027, "type": "status", "stage": "prompt", "message": "Master prompt loaded (24168 chars) + task instructions (prefer-tools-never-excessive directive: ON)"}
-{"seq": 7, "ts": 1793706724.027, "type": "status", "stage": "engine", "message": "GEMINI_API_KEY not configured — running the local agentic VLM fallback"}
-{"seq": 8, "ts": 1793706724.03, "type": "status", "stage": "error", "message": "GEMINI_API_KEY is not configured and fallback is disabled."}

@@ -1,0 +1,99 @@
+"use client";
+
+import { Download, Share2 } from "lucide-react";
+import type { ComposeMessageMeta } from "@/lib/api";
+
+const FIELD_LABELS: Record<string, string> = {
+  class_or_grade: "class",
+  subject_name: "subject",
+  exam_type: "exam type",
+  total_marks: "marks",
+  duration: "time",
+  question_style: "style",
+  question_count: "count",
+  topics: "topics",
+  school_name: "school",
+};
+
+/**
+ * ToolEventChips — what the agent DID this turn, as tiny muted chips under
+ * the assistant's reply. Delivery events (pdf_ready / share_requested)
+ * render as one-tap ACTION buttons wired to the chat's download / share
+ * pipeline. Monochrome throughout — muted zinc, no accent noise.
+ */
+export default function ToolEventChips({
+  meta,
+  onDownloadPdf,
+  onShare,
+  busy,
+}: {
+  meta: ComposeMessageMeta;
+  onDownloadPdf?: () => void;
+  onShare?: () => void;
+  busy?: boolean;
+}) {
+  const events = Array.isArray(meta.tool_events) ? meta.tool_events : [];
+  if (events.length === 0) return null;
+
+  const hasPdf = events.some((e) => e.type === "pdf_ready");
+  const hasShare = events.some((e) => e.type === "share_requested");
+
+  return (
+    <div className="flex flex-wrap gap-1 mt-1.5" aria-label="What the AI did this turn">
+      {events.map((ev, i) => {
+        if (ev.type === "pdf_ready" || ev.type === "share_requested") return null; // rendered below
+        let chip: string | null = null;
+        if (ev.type === "camera_opened") chip = "📸 Photo requested";
+        else if (ev.type === "intake_saved") {
+          const keys = Object.keys(ev.fields || {})
+            .map((k) => FIELD_LABELS[k] || k)
+            .join(", ");
+          chip = `✓ Noted${keys ? `: ${keys}` : ""}`;
+        } else if (ev.type === "paper_composed") {
+          chip = `✓ Paper composed${typeof ev.questions === "number" ? ` — ${ev.questions} questions` : ""}`;
+        } else if (ev.type === "paper_checked") {
+          chip =
+            typeof ev.issues === "number" && ev.issues > 0
+              ? `🔍 Checked — ${ev.issues} issue${ev.issues === 1 ? "" : "s"} found`
+              : "🔍 Checked — all clear";
+        } else if (ev.type === "memory_lookup") {
+          chip =
+            typeof ev.count === "number" && ev.count > 0
+              ? `🧠 School rules: ${ev.count}`
+              : null; // empty lookups are not worth a chip
+        } else if (ev.type === "memory_saved") {
+          chip = `🧠 Remembered${ev.title ? `: ${ev.title}` : ""}`;
+        }
+        if (!chip) return null;
+        return (
+          <span
+            key={i}
+            className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500"
+          >
+            {chip}
+          </span>
+        );
+      })}
+      {hasPdf && (
+        <button
+          onClick={onDownloadPdf}
+          disabled={busy}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
+        >
+          <Download className="w-3 h-3" />
+          {busy ? "Preparing…" : "Download PDF"}
+        </button>
+      )}
+      {hasShare && (
+        <button
+          onClick={onShare}
+          disabled={busy}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
+        >
+          <Share2 className="w-3 h-3" />
+          Share
+        </button>
+      )}
+    </div>
+  );
+}

@@ -684,13 +684,26 @@ export interface ComposeMessageMeta {
   /** How many tool calls the agent made this turn. */
   function_calls?: number;
   /** Server-side tool events in order: camera_opened / intake_saved /
-   *  paper_composed — the UI may surface them as subtle progress hints. */
+   *  paper_composed / pdf_ready / share_requested / paper_checked /
+   *  memory_lookup / memory_saved — every skill surfaces here; delivery
+   *  events render one-tap download / share actions. */
   tool_events?: Array<{
-    type: "camera_opened" | "intake_saved" | "paper_composed";
+    type:
+      | "camera_opened"
+      | "intake_saved"
+      | "paper_composed"
+      | "pdf_ready"
+      | "share_requested"
+      | "paper_checked"
+      | "memory_lookup"
+      | "memory_saved";
     reason?: string;
     fields?: Record<string, string>;
     questions?: number;
     total_marks?: number;
+    issues?: number;
+    count?: number;
+    title?: string;
   }>;
   /** Forward-compatible: the engine may attach other fields. */
   [key: string]: unknown;

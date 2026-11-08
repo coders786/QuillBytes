@@ -417,7 +417,7 @@ export default function CameraOverlay({
             <div className="flex min-w-0 flex-1 justify-center">
               <div className="flex max-w-full items-center gap-2 rounded-full bg-black/60 px-4 py-1.5 text-sm text-white">
                 {allPass && !notice && (
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-emerald-500" aria-hidden="true" />
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-zinc-800" aria-hidden="true" />
                 )}
                 <span className="truncate">{gateMessage}</span>
               </div>
@@ -435,7 +435,7 @@ export default function CameraOverlay({
                   className="flex items-center gap-1.5 rounded-full bg-black/60 px-3 py-1 text-xs text-white"
                 >
                   <span
-                    className={`h-2 w-2 rounded-full ${checks[key] ? "bg-emerald-500" : "bg-white/30"}`}
+                    className={`h-2 w-2 rounded-full ${checks[key] ? "bg-zinc-800" : "bg-white/30"}`}
                     aria-hidden="true"
                   />
                   {LABELS[key]}

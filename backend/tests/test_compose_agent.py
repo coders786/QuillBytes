@@ -82,12 +82,19 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_three_functions():
+def test_tools_declare_exactly_eight_functions():
+    """Wave 3: the agent holds EVERY tool — capture, bookkeeping,
+    composition, delivery (export/share), quality (check), and the school's
+    memory (lookup / remember)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
     names = {d.name for d in decls}
-    assert names == {"open_camera", "save_intake", "compose_paper"}
+    assert names == {
+        "open_camera", "save_intake", "compose_paper",
+        "export_pdf", "share_paper", "check_paper",
+        "lookup_memory", "remember_correction",
+    }
     # save_intake's schema carries every intake field (school_name included)
     fields_schema = None
     for d in decls:
@@ -95,6 +102,10 @@ def test_tools_declare_exactly_three_functions():
             fields_schema = d.parameters.properties["fields"]
     assert set(fields_schema.properties.keys()) == set(ca.INTAKE_FIELDS)
     assert "school_name" in ca.INTAKE_FIELDS
+    # remember_correction requires the pattern + accepted value
+    for d in decls:
+        if d.name == "remember_correction":
+            assert set(d.parameters.required) == {"key_pattern", "canonical_value"}
 
 
 def test_essentials_roster_matches_the_interrogation_contract():
@@ -364,7 +375,7 @@ class _FakeModels:
         self.calls = []
 
     def generate_content(self, model=None, contents=None, config=None):
-        self.calls.append({"contents": contents, "config": config})
+        self.calls.append({"model": model, "contents": contents, "config": config})
         if len(self._responses) > 1:
             return self._responses.pop(0)
         return self._responses[0]
@@ -513,3 +524,194 @@ def test_agent_safety_net_silent_when_session_has_paper(monkeypatch):
     assert result["paper"] is None  # no new compose this turn
     assert result["meta"]["suggest_camera"] is False
     assert result["tool_events"] == []
+
+
+# ---------------------------------------------------------------------------
+# wave 3 — every tool: delivery, quality, and the school's memory
+# ---------------------------------------------------------------------------
+
+def test_execute_export_pdf_without_paper_reports_error_upward():
+    """No paper anywhere (this turn + session) -> honest tool error back to
+    the MODEL, no pdf_ready event invented."""
+    state = {"paper": None, "session_paper": None, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_EXPORT_PDF, {}, state)
+    assert ok is False
+    assert "no paper" in payload["error"].lower()
+    assert state["tool_events"] == []
+
+
+def test_execute_share_paper_without_paper_reports_error_upward():
+    state = {"paper": None, "session_paper": None, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_SHARE_PAPER, {}, state)
+    assert ok is False
+    assert "no paper" in payload["error"].lower()
+    assert state["tool_events"] == []
+
+
+def test_execute_export_pdf_with_session_paper_emits_event():
+    """The paper composed in an EARLIER turn (session_paper) is deliverable
+    even on a turn that composes nothing."""
+    state = {"paper": None, "session_paper": GOOD_PAPER, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_EXPORT_PDF, {}, state)
+    assert ok is True
+    assert payload["pdf_ready"] is True
+    assert state["tool_events"] == [{"type": "pdf_ready"}]
+
+
+def test_execute_share_paper_with_fresh_paper_emits_event():
+    state = {"paper": GOOD_PAPER, "session_paper": None, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_SHARE_PAPER, {}, state)
+    assert ok is True
+    assert payload["share_requested"] is True
+    assert state["tool_events"] == [{"type": "share_requested"}]
+
+
+def test_execute_check_paper_without_paper_errors_upward():
+    state = {"paper": None, "session_paper": None, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_CHECK_PAPER, {}, state)
+    assert ok is False
+    assert "no paper" in payload["error"].lower()
+    assert state["tool_events"] == []
+
+
+def test_execute_check_paper_runs_validators_and_surfaces_event():
+    """A real paper is checked through the deterministic validator; the
+    result (issue_count) is honest either way and the event is recorded."""
+    state = {"paper": None, "session_paper": GOOD_PAPER, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_CHECK_PAPER, {}, state)
+    assert ok is True
+    assert payload["checked"] is True
+    assert isinstance(payload["issue_count"], int)
+    assert state["tool_events"] == [{"type": "paper_checked", "issues": payload["issue_count"]}]
+
+
+def test_execute_memory_skills_without_db_report_honestly():
+    """No db/institution plumbing -> the memory skills do NOT pretend; the
+    model is told memory is unavailable (it explains that to the teacher)."""
+    for tool in (ca.TOOL_LOOKUP_MEMORY, ca.TOOL_REMEMBER_CORRECTION):
+        state = {"paper": None, "session_paper": None, "tool_events": [], "_db": None, "_institution_id": None}
+        ok, payload = ca._execute_tool(tool, {"query": "x"}, state)
+        assert ok is False
+        assert "memory" in payload["error"].lower()
+        assert state["tool_events"] == []
+
+
+def test_execute_lookup_memory_returns_school_rules(monkeypatch):
+    from app.services.memory_engine import InstitutionalMemoryService
+
+    rows = [type("R", (), {
+        "title": "School name spelling", "category": "handwriting_confusion",
+        "key_pattern": "ڪورڊي", "canonical_value": "ڪردھي",
+        "context_guidance": "accepted reading is ڪردھي",
+    })()]
+    captured = {}
+
+    def _fake_list(db, institution_id, category=None, search=None, is_active=None):
+        captured["institution"] = institution_id
+        captured["search"] = search
+        return rows
+
+    monkeypatch.setattr(InstitutionalMemoryService, "list_memories", staticmethod(_fake_list))
+    state = {"tool_events": [], "_db": object(), "_institution_id": "inst-1"}
+    ok, payload = ca._execute_tool(ca.TOOL_LOOKUP_MEMORY, {"query": "ڪورڊي"}, state)
+    assert ok is True
+    assert payload["entries"][0]["accepted_value"] == "ڪردھي"
+    assert captured["institution"] == "inst-1"
+    assert captured["search"] == "ڪورڊي"
+    assert state["tool_events"] == [{"type": "memory_lookup", "count": 1}]
+
+
+def test_execute_remember_correction_persists_and_reports(monkeypatch):
+    from app.schemas.memory import MemoryEntryCreate
+    from app.services.memory_engine import InstitutionalMemoryService
+
+    saved = {}
+
+    def _fake_create(db, institution_id, data):
+        assert isinstance(data, MemoryEntryCreate)
+        assert data.verified_by == "chat-agent"
+        saved["institution"] = institution_id
+        saved["key"] = data.key_pattern
+        saved["value"] = data.canonical_value
+        return type("E", (), {"title": data.title})()
+
+    monkeypatch.setattr(InstitutionalMemoryService, "create_memory", staticmethod(_fake_create))
+    state = {"tool_events": [], "_db": object(), "_institution_id": "inst-9"}
+    ok, payload = ca._execute_tool(
+        ca.TOOL_REMEMBER_CORRECTION,
+        {"title": "School name spelling", "key_pattern": "ڪورڊي", "canonical_value": "ڪردھي"},
+        state,
+    )
+    assert ok is True
+    assert payload["saved"] is True
+    assert saved == {"institution": "inst-9", "key": "ڪورڊي", "value": "ڪردھي"}
+    assert state["tool_events"] == [{"type": "memory_saved", "title": "School name spelling"}]
+
+
+def test_execute_remember_correction_requires_both_fields():
+    state = {"tool_events": [], "_db": object(), "_institution_id": "inst-9"}
+    ok, payload = ca._execute_tool(ca.TOOL_REMEMBER_CORRECTION, {"key_pattern": "x"}, state)
+    assert ok is False
+    assert "both" in payload["error"].lower() or "accepted" in payload["error"].lower()
+
+
+def test_agent_loop_compose_then_check_in_one_turn(monkeypatch):
+    """'Make it and check it' -> compose_paper then check_paper in the same
+    agentic turn; paper_checked rides back to the model AND the UI."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": "compose_paper"}, {"name": "check_paper"}], "text": ""},
+        {"text": "Your paper is ready and it passes the checks."},
+    ])
+    result = ca.run_agent_turn(None, [], "Make a class 5 paper and check it")
+    assert result["changed"] is True
+    types_ = {e["type"] for e in result["tool_events"]}
+    assert {"paper_composed", "paper_checked"} <= types_
+    assert result["meta"]["suggest_camera"] is False
+
+
+def test_agent_loop_export_pdf_after_compose_in_one_turn(monkeypatch):
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": "compose_paper"}, {"name": "export_pdf"}], "text": ""},
+        {"text": "Done — your paper is ready, and the PDF is on your screen."},
+    ])
+    result = ca.run_agent_turn(None, [], "Make a class 5 paper and give me the PDF")
+    assert result["changed"] is True
+    types_ = {e["type"] for e in result["tool_events"]}
+    assert {"paper_composed", "pdf_ready"} <= types_
+    assert result["meta"]["suggest_camera"] is False
+
+
+def test_agent_loop_share_request_on_existing_paper(monkeypatch):
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": "share_paper"}], "text": ""},
+        {"text": "Sharing it now — pick WhatsApp or email on your screen."},
+    ])
+    result = ca.run_agent_turn(GOOD_PAPER, [], "Share this on WhatsApp please")
+    assert result["paper"] is None  # no recompose
+    assert result["tool_events"] == [{"type": "share_requested"}]
+    assert result["meta"]["suggest_camera"] is False
+
+
+def test_paper_engine_is_the_appropriate_model(monkeypatch):
+    """USER MANDATE: chat loop stays on the lite model; the paper itself is
+    written by the stronger production engine (PAPER_MODEL)."""
+    from app.services.compose_engine import COMPOSER_MODEL, PAPER_MODEL
+
+    assert COMPOSER_MODEL == "gemini-3.5-flash-lite"  # the CHAT model
+    assert PAPER_MODEL == "gemini-3.7-flash"          # the APPROPRIATE model
+    assert PAPER_MODEL != COMPOSER_MODEL
+
+    # the structured compose call actually targets PAPER_MODEL on the wire
+    fake = _FakeClient([_Resp(json.dumps(GOOD_PAPER))])
+    monkeypatch.setattr(ca, "_rotating", lambda builder, fn: fn(fake))
+    result = ca._structured_compose_call(fake, ca._ensure_sdk()[1], "make a paper")
+    assert result is not None
+    assert fake.models.calls[0]["model"] == PAPER_MODEL
+
+
+def test_agent_system_prompt_carries_every_skill_mandate():
+    prompt = ca.AGENT_SYSTEM_PROMPT
+    for tool in (ca.TOOL_EXPORT_PDF, ca.TOOL_SHARE_PAPER, ca.TOOL_CHECK_PAPER,
+                 ca.TOOL_LOOKUP_MEMORY, ca.TOOL_REMEMBER_CORRECTION):
+        assert tool in prompt
+    assert "compose first, then export" in prompt

@@ -21,11 +21,25 @@ TOOLS (server-executed):
   genuinely model-driven.
 - compose_paper()       — the model triggers composition when the essentials
   are known (or the teacher is impatient). The server runs a SECOND model
-  call pinned to JSON output (response_mime_type=application/json) with the
-  paper shape spelled out in its instruction, validated server-side against
-  ExamPaperExtraction with the shared salvage helpers. The result rides
-  back to the agent as a tool result, and the agent confirms to the teacher
-  warmly.
+  call — on the APPROPRIATE model for paper writing (PAPER_MODEL, the
+  stronger production engine; the chat loop itself stays on the lite model)
+  pinned to JSON output (response_mime_type=application/json), validated
+  server-side against ExamPaperExtraction with the shared salvage helpers.
+  The result rides back to the agent as a tool result, and the agent
+  confirms to the teacher warmly.
+- export_pdf()          — the teacher asks for the file ("give me the PDF").
+  Confirms a paper exists and emits pdf_ready; the UI renders a one-tap
+  download button wired to /api/compose/{id}/pdf.
+- share_paper()         — the teacher asks to share ("WhatsApp"). Emits
+  share_requested; the UI opens the system share sheet with the PDF.
+- check_paper()         — runs the deterministic domain validators (marks
+  arithmetic, header completeness, dates, ambiguity) on the current paper
+  and reports the issues back into the conversation.
+- lookup_memory(query?) — reads the institution's verified correction rules
+  ("correct it once, store verified correction") so names and spellings the
+  school already fixed are honoured in every new paper.
+- remember_correction(...) — saves a teacher's correction as a verified
+  institutional memory entry from inside the chat.
 
 AGENT LOOP (max AGENT_MAX_STEPS generate calls per turn):
     contents = transcript + new message (+ photo part)
@@ -44,6 +58,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.compose_engine import (
     COMPOSER_MODEL,
+    PAPER_MODEL,
     COMPOSER_THINKING,
     CALL_TIMEOUT_MS,
     MAX_HISTORY_TURNS,
@@ -87,6 +102,11 @@ ESSENTIAL_FIELDS = (
 TOOL_OPEN_CAMERA = "open_camera"
 TOOL_SAVE_INTAKE = "save_intake"
 TOOL_COMPOSE_PAPER = "compose_paper"
+TOOL_EXPORT_PDF = "export_pdf"
+TOOL_SHARE_PAPER = "share_paper"
+TOOL_CHECK_PAPER = "check_paper"
+TOOL_LOOKUP_MEMORY = "lookup_memory"
+TOOL_REMEMBER_CORRECTION = "remember_correction"
 
 # ---------------------------------------------------------------------------
 # System instruction — the agent's one job: talk like a senior colleague and
@@ -138,6 +158,22 @@ YOUR TOOLS — and when to use them:
           paper. Never say "done" without calling it.
    After compose_paper succeeds, confirm in ONE short warm sentence — the preview
    with download/share is already on their screen; never repeat the paper's content.
+4. {TOOL_EXPORT_PDF}: the teacher asks for the file — "give me the PDF", "download",
+   "print file". Call it the moment they ask; the download button appears on their
+   screen. Only after a paper exists — compose first, then export.
+5. {TOOL_SHARE_PAPER}: the teacher wants to send the paper to someone — "share on
+   WhatsApp", "send to the headmaster". Call it; the share sheet opens with the PDF
+   attached. Only after a paper exists.
+6. {TOOL_CHECK_PAPER}: run the paper through the quality checks — when the teacher
+   asks "is it correct/ready", before a big delivery if you are unsure, or after any
+   complaint ("marks don't add up"). Report every issue plainly and fix by
+   composing again.
+7. {TOOL_LOOKUP_MEMORY}: the school's own verified corrections (spellings, names,
+   handwriting confusions). Check it when writing the school name or recurring
+   words; the stored rules override your guesses.
+8. {TOOL_REMEMBER_CORRECTION}: the teacher corrects you — "it's written ڪردھي not ڪورڊي",
+   "our school is called X, remember that" — call it ONCE with the pattern and the
+   accepted value, so every future paper is right. Confirm warmly in one sentence.
 
 INTERROGATION (only while essentials are missing): one simple question per turn,
 in the teacher's language, in this order: class → subject → exam type → marks and
@@ -261,6 +297,85 @@ def _build_tools(types: Any) -> List[Any]:
                 ),
                 parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
             ),
+            types.FunctionDeclaration(
+                name=TOOL_EXPORT_PDF,
+                description=(
+                    "Give the teacher the printable PDF file of the current paper. "
+                    "Call it whenever they ask for the file, a download, or the "
+                    "printable version. Requires that a paper already exists — "
+                    "compose it first if it does not."
+                ),
+                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_SHARE_PAPER,
+                description=(
+                    "Open the share sheet with the paper's PDF attached so the "
+                    "teacher can send it on WhatsApp, email, etc. Call it whenever "
+                    "they ask to share or send the paper to someone. Requires that "
+                    "a paper already exists."
+                ),
+                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_CHECK_PAPER,
+                description=(
+                    "Run the paper through the institution's quality checks (marks "
+                    "arithmetic, header completeness, dates, ambiguity flags) and "
+                    "report every issue back to you. Use it when the teacher asks "
+                    "whether the paper is correct or ready, or complains something "
+                    "is off."
+                ),
+                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_LOOKUP_MEMORY,
+                description=(
+                    "Search the school's verified correction memory (names, "
+                    "spellings, handwriting confusions the school fixed before). "
+                    "Stored rules override your guesses — check before writing the "
+                    "school name or recurring words."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "query": types.Schema(
+                            type=t.STRING,
+                            description="What to look for — a school name, subject, "
+                            "word or letter pattern. Empty lists everything.",
+                        ),
+                    },
+                    required=[],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_REMEMBER_CORRECTION,
+                description=(
+                    "Save a correction the teacher gave you as a permanent "
+                    "institutional rule — a spelling, a name, a phrasing. Call it "
+                    "once per correction; every future paper will honour it."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "title": types.Schema(
+                            type=t.STRING,
+                            description="Short descriptive label, e.g. "
+                            "'School name spelling — ڪردھي'.",
+                        ),
+                        "key_pattern": types.Schema(
+                            type=t.STRING,
+                            description="The wrong/common pattern to watch for (the "
+                            "thing you would otherwise misread or miswrite).",
+                        ),
+                        "canonical_value": types.Schema(
+                            type=t.STRING,
+                            description="The accepted verified value the teacher confirmed.",
+                        ),
+                    },
+                    required=["key_pattern", "canonical_value"],
+                ),
+            ),
         ]),
     ]
 
@@ -361,7 +476,7 @@ def _build_user_content(
 def _agent_generate(client: Any, types: Any, contents: Any, system: str, tools: List[Any]) -> Any:
     """One agent generate call WITH the tools attached. Returns the raw
     response object so callers can read .function_calls and .text."""
-    is_legacy = COMPOSER_MODEL.startswith("gemini-2.5")
+    is_legacy = PAPER_MODEL.startswith("gemini-2.5")
     thinking = (
         types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
         if is_legacy
@@ -377,7 +492,7 @@ def _agent_generate(client: Any, types: Any, contents: Any, system: str, tools: 
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
     return client.models.generate_content(
-        model=COMPOSER_MODEL, contents=contents, config=config
+        model=PAPER_MODEL, contents=contents, config=config
     )
 
 
@@ -398,7 +513,7 @@ def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional
     result reports it to the agent, who handles it in conversation). One
     corrective retry runs when the first output is not valid paper JSON.
     """
-    is_legacy = COMPOSER_MODEL.startswith("gemini-2.5")
+    is_legacy = PAPER_MODEL.startswith("gemini-2.5")
     thinking = (
         types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
         if is_legacy
@@ -430,7 +545,7 @@ def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional
     )
 
     response = client.models.generate_content(
-        model=COMPOSER_MODEL, contents=contents, config=config
+        model=PAPER_MODEL, contents=contents, config=config
     )
     raw = (getattr(response, "text", "") or "").strip()
     paper = _parse_paper_blob(raw) if raw else None
@@ -448,7 +563,7 @@ def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional
     ]
     try:
         response2 = client.models.generate_content(
-            model=COMPOSER_MODEL, contents=retry_contents, config=config
+            model=PAPER_MODEL, contents=retry_contents, config=config
         )
     except Exception:
         return None
@@ -557,6 +672,160 @@ def _execute_tool(
             ),
         }
 
+    if name in (TOOL_EXPORT_PDF, TOOL_SHARE_PAPER):
+        # Delivery tools: a paper must exist — the one composed THIS turn or
+        # the session's existing paper (state["session_paper"]). The PDF
+        # itself is rendered on demand by /api/compose/{id}/pdf, so the tool
+        # only validates and signals the UI (pdf_ready / share_requested).
+        has_paper = state.get("paper") is not None or state.get("session_paper") is not None
+        if not has_paper:
+            return False, {
+                "ready": False,
+                "error": (
+                    "There is no paper yet — nothing to deliver. Call compose_paper "
+                    "first (or ask the teacher for the essentials), then try again."
+                ),
+            }
+        event_type = "pdf_ready" if name == TOOL_EXPORT_PDF else "share_requested"
+        state["tool_events"].append({"type": event_type})
+        return True, {
+            "ready": True,
+            event_type: True,
+            "note": (
+                "The teacher's screen now shows the download button / share sheet "
+                "for the paper's PDF. Confirm in one short warm sentence."
+            ),
+        }
+
+    if name == TOOL_CHECK_PAPER:
+        paper_now = state.get("paper") or state.get("session_paper")
+        if paper_now is None:
+            return False, {
+                "checked": False,
+                "error": "There is no paper yet — compose it first, then check it.",
+            }
+        try:
+            from app.schemas.extraction import ExamPaperExtraction
+            from app.services.validator import validate_exam_paper
+
+            extraction = ExamPaperExtraction.model_validate(paper_now)
+            issues = validate_exam_paper(extraction)
+            compact = [
+                {"severity": i.severity, "field": i.field_path, "message": i.message}
+                for i in issues[:10]
+            ]
+            state["tool_events"].append({"type": "paper_checked", "issues": len(issues)})
+            if issues:
+                return True, {
+                    "checked": True,
+                    "issue_count": len(issues),
+                    "issues": compact,
+                    "note": (
+                        "Report every issue plainly in the teacher's language and fix "
+                        "the paper by calling compose_paper again (the checks run on "
+                        "the result automatically next time)."
+                    ),
+                }
+            return True, {
+                "checked": True,
+                "issue_count": 0,
+                "note": "The paper passes every check — say so in one short sentence.",
+            }
+        except Exception as exc:  # noqa: BLE001 — reported to the model, never raised
+            return False, {"checked": False, "error": f"Check failed: {exc.__class__.__name__}"}
+
+    if name == TOOL_LOOKUP_MEMORY:
+        db = state.get("_db")
+        institution_id = state.get("_institution_id")
+        if db is None or not institution_id:
+            return False, {
+                "error": (
+                    "Institutional memory is not connected to this chat. Tell the "
+                    "teacher plainly that the school memory is unavailable right now."
+                )
+            }
+        try:
+            from app.services.memory_engine import InstitutionalMemoryService
+
+            query = str((args or {}).get("query") or "").strip()[:120]
+            rows = InstitutionalMemoryService.list_memories(
+                db, institution_id, search=query or None, is_active=True
+            )
+            entries = [
+                {
+                    "title": r.title,
+                    "category": r.category,
+                    "key_pattern": r.key_pattern,
+                    "accepted_value": r.canonical_value,
+                    "guidance": r.context_guidance,
+                }
+                for r in rows[:20]
+            ]
+            state["tool_events"].append({"type": "memory_lookup", "count": len(entries)})
+            return True, {
+                "entries": entries,
+                "note": (
+                    "These are the school's verified rules — honour them when writing "
+                    "or rebuilding the paper."
+                    if entries
+                    else "The school has no stored rules for that yet."
+                ),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return False, {"error": f"Memory lookup failed: {exc.__class__.__name__}"}
+
+    if name == TOOL_REMEMBER_CORRECTION:
+        db = state.get("_db")
+        institution_id = state.get("_institution_id")
+        if db is None or not institution_id:
+            return False, {
+                "error": (
+                    "Institutional memory is not connected to this chat. Tell the "
+                    "teacher plainly that the school memory is unavailable right now."
+                )
+            }
+        key_pattern = str((args or {}).get("key_pattern") or "").strip()[:255]
+        canonical = str((args or {}).get("canonical_value") or "").strip()[:255]
+        title = str((args or {}).get("title") or "").strip()[:255]
+        if not key_pattern or not canonical:
+            return False, {
+                "error": (
+                    "A correction needs BOTH the pattern to watch for and the "
+                    "accepted value. Ask the teacher for the exact accepted spelling "
+                    "if it is missing."
+                )
+            }
+        try:
+            from app.schemas.memory import MemoryEntryCreate
+            from app.services.memory_engine import InstitutionalMemoryService
+
+            data = MemoryEntryCreate(
+                category="handwriting_confusion",
+                title=title or f"Verified correction: {canonical}",
+                key_pattern=key_pattern,
+                canonical_value=canonical,
+                context_guidance=(
+                    f"When the pattern '{key_pattern}' appears (written or spoken), the "
+                    f"accepted reading is '{canonical}' — confirmed by the teacher in chat."
+                ),
+                verified_by="chat-agent",
+            )
+            entry = InstitutionalMemoryService.create_memory(db, institution_id, data)
+            state["tool_events"].append({
+                "type": "memory_saved",
+                "title": entry.title,
+            })
+            return True, {
+                "saved": True,
+                "title": entry.title,
+                "note": (
+                    "The correction is stored permanently. Confirm warmly in one "
+                    "short sentence — every future paper honours it."
+                ),
+            }
+        except Exception as exc:  # noqa: BLE001
+            return False, {"error": f"Could not save the correction: {exc.__class__.__name__}"}
+
     # Unknown tool — tell the model honestly; it will adapt next step.
     return False, {"error": f"Unknown tool '{name}'"}
 
@@ -587,8 +856,14 @@ def run_agent_turn(
     mode: str = "chat",
     intake: Optional[Dict[str, Any]] = None,
     image_data_url: Optional[str] = None,
+    db: Any = None,
+    institution_id: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One teacher turn through the agentic loop.
+
+    `db` + `institution_id` connect the memory skills (lookup_memory /
+    remember_correction) to the institution's verified rules; when absent
+    those skills report honestly that memory is unavailable.
 
     Returns {reply, paper|None, changed, intake, tool_events, meta} — the same
     outer shape the API contract has always had, so the frontend stays
@@ -635,6 +910,12 @@ def run_agent_turn(
     state: Dict[str, Any] = {
         "intake": normalized_intake,
         "paper": None,
+        # The session's existing paper (from an earlier turn) — delivery and
+        # check skills accept it even when this turn composes nothing.
+        "session_paper": paper,
+        # Memory-skill plumbing (None = memory unavailable, reported honestly).
+        "_db": db,
+        "_institution_id": institution_id,
         "tool_events": [],
         "_compose_candidate": None,
     }
@@ -736,6 +1017,7 @@ def run_agent_turn(
         "tool_events": state["tool_events"],
         "meta": {
             "engine": COMPOSER_MODEL,
+            "paper_engine": PAPER_MODEL,
             "thinking": COMPOSER_THINKING,
             "function_calling": True,
             "mode": mode,

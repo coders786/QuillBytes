@@ -1,2 +1,0 @@
-{"seq": 1, "ts": 1793706792.151, "type": "status", "stage": "queued", "message": "warm"}
-{"seq": 2, "ts": 1793706792.154, "type": "status", "stage": "cancelling", "message": "Cancellation requested — the run stops AFTER the current engine call finishes; no further requests will be sent"}

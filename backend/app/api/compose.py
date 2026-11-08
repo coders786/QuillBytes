@@ -224,7 +224,7 @@ def create_compose_session(
         _append(db, s, "teacher", first)
         s.language = _sniff_language(first)
         try:
-            result = run_agent_turn(None, [], first, mode=mode)
+            result = run_agent_turn(None, [], first, mode=mode, db=db, institution_id=institution_id)
         except Exception as exc:
             db.delete(s)
             db.commit()
@@ -320,6 +320,8 @@ def send_compose_message(
             mode=mode,
             intake=s.intake_json,
             image_data_url=dto.image_data_url,
+            db=db,
+            institution_id=institution_id,
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is

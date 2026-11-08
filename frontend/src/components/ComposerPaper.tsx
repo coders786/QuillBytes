@@ -290,7 +290,7 @@ export default function ComposerPaper({
             className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white hover:bg-slate-50 text-[11px] font-semibold text-slate-600"
             title="Download the standalone HTML paper"
           >
-            <FileDown className="h-3.5 w-3.5 text-emerald-600" />
+            <FileDown className="h-3.5 w-3.5 text-zinc-700" />
             Download HTML
           </button>
         </div>
