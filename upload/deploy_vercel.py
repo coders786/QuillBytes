@@ -164,14 +164,22 @@ def unlink_git():
 if __name__ == '__main__':
     action = sys.argv[1] if len(sys.argv) > 1 else 'all'
 
-    keys = open('/home/z/my-project/upload/gemini_keys.env').read().strip().split('=', 1)[1]
-    gemini_key = [p.strip() for p in keys.replace(';', ',').split(',') if p.strip()][0]
+    raw = open('/home/z/my-project/upload/gemini_keys.env').read().strip().split('=', 1)[1]
+    all_keys = [p.strip() for p in raw.replace(';', ',').split(',') if p.strip()]
+    # PROVEN ORDER (do not 'improve' it): the first entry of the file is
+    # the credential production has run on for months — it stays first and
+    # primary. The rest follow as the rotation pool (the agent survives a
+    # Gemini-side 504 storm by rotating; see _is_transient_error).
+    ordered = all_keys
+    gemini_key = ordered[0]
+    gemini_pool = ','.join(ordered)
 
     if action in ('all', 'env'):
         set_env({
             'BACKEND_ORIGIN': '/api/index',
             'NEXT_PUBLIC_API_URL': '/api',
             'GEMINI_API_KEY': gemini_key,
+            'GEMINI_API_KEYS': gemini_pool,
             'DATABASE_URL': 'sqlite:////tmp/sonardocs.db',
             'STORAGE_DIR': '/tmp/sonardocs/storage/uploads',
             'GENERATED_PDF_DIR': '/tmp/sonardocs/storage/pdfs',
