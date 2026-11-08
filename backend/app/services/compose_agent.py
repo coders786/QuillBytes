@@ -516,15 +516,19 @@ def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional
     corrective retry runs when the first output is not valid paper JSON.
     """
     is_legacy = PAPER_MODEL.startswith("gemini-2.5")
-    thinking = (
-        types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
+    # The JSON shape is fully prescribed in the instruction — deep thinking
+    # adds latency, not correctness, and a full paper must fit inside the
+    # model's internal deadline (found live: medium thinking + 24k cap on
+    # 3.7-flash blew straight past it; the whole turn hung).
+    compose_thinking = (
+        types.ThinkingConfig(thinking_budget=1024, include_thoughts=False)
         if is_legacy
-        else types.ThinkingConfig(thinking_level=COMPOSER_THINKING, include_thoughts=False)
+        else types.ThinkingConfig(thinking_level="low", include_thoughts=False)
     )
     config = types.GenerateContentConfig(
         temperature=0.55,
         max_output_tokens=MAX_OUTPUT_TOKENS,
-        thinking_config=thinking,
+        thinking_config=compose_thinking,
         system_instruction=(
             "You are the paper-writing engine inside SonarDocs. Output ONLY the JSON "
             "of the complete exam paper — no commentary, no code fences — exactly in "
