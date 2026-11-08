@@ -715,3 +715,13 @@ def test_agent_system_prompt_carries_every_skill_mandate():
                  ca.TOOL_LOOKUP_MEMORY, ca.TOOL_REMEMBER_CORRECTION):
         assert tool in prompt
     assert "compose first, then export" in prompt
+
+
+def test_deadline_exceeded_is_transient():
+    """Found live in production: Gemini 504 DEADLINE_EXCEEDED storms must
+    rotate the key pool, not kill the turn on the first 504."""
+    class _E(Exception):
+        code = 504
+
+    assert ca._is_transient_error(_E("504 DEADLINE_EXCEEDED. {'error': {'code': 504}}"))
+    assert ca._is_transient_error(Exception("Deadline expired before operation could complete."))

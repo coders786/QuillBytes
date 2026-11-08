@@ -507,7 +507,14 @@ def _with_retry_note(contents: Any, note: str) -> Any:
 # (503 UNAVAILABLE / 429 RESOURCE_EXHAUSTED / 5xx). Persistent errors
 # (400 FAILED_PRECONDITION, auth, schema) are NOT retried on other keys.
 
-_TRANSIENT_MARKERS = ("unavailable", "resource_exhausted", "overloaded", "high demand", "rate limit", "quota")
+_TRANSIENT_MARKERS = (
+    "unavailable", "resource_exhausted", "overloaded", "high demand", "rate limit", "quota",
+    # Gemini-side deadline storms (504 DEADLINE_EXCEEDED) are transient by
+    # definition — found live in production when the model service slowed
+    # down; without these markers the key pool never rotated and the turn
+    # died on the first 504.
+    "deadline", "504",
+)
 
 
 def _candidate_keys() -> List[str]:
@@ -522,7 +529,7 @@ def _candidate_keys() -> List[str]:
 
 def _is_transient_error(exc: Exception) -> bool:
     code = getattr(exc, "code", None)
-    if isinstance(code, int) and code in (429, 500, 502, 503):
+    if isinstance(code, int) and code in (429, 500, 502, 503, 504):
         return True
     msg = str(exc).lower()
     return any(m in msg for m in _TRANSIENT_MARKERS)
