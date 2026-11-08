@@ -1,0 +1,888 @@
+     1→"use client";
+     2→
+     3→import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+     4→import Link from "next/link";
+     5→import {
+     6→  Camera,
+     7→  Check,
+     8→  Circle,
+     9→  Download,
+    10→  Loader2,
+    11→  MessageCircle,
+    12→  MessageSquare,
+    13→  Mic,
+    14→  Paperclip,
+    15→  Printer,
+    16→  RefreshCw,
+    17→  RotateCcw,
+    18→  Send,
+    19→  Sparkles,
+    20→  FileText,
+    21→} from "lucide-react";
+    22→import ComposerPaper from "@/components/ComposerPaper";
+    23→import CameraOverlay from "@/components/camera/CameraOverlay";
+    24→import { useDictation } from "@/hooks/useDictation";
+    25→import {
+    26→  createComposeSession,
+    27→  deleteComposeSession,
+    28→  fetchComposePdf,
+    29→  sendComposeMessage,
+    30→  sniffPaperLanguage,
+    31→  type ComposeIntake,
+    32→  type ComposeMessageMeta,
+    33→  type ComposeSessionState,
+    34→} from "@/lib/api";
+    35→import type { ExamPaperExtraction } from "@/lib/types";
+    36→
+    37→/**
+    38→ * Chat Composer — conversational exam paper designer for teachers.
+    39→ *
+    40→ * UX (the classic SonarDocs split: paper left, chat right; tabs on mobile):
+    41→ *  - TWO WAYS TO START:
+    42→ *      ⚡ Instant (default) — single-tap starter chips; the engine composes
+    43→ *         immediately and states its assumptions.
+    44→ *      🗣 Interview — conversational interrogation: the agent asks one
+    45→ *         question per turn (class → subject → exam type → marks/time →
+    46→ *         style/count → school) and composes once the essentials are known.
+    47→ *         The intake checklist card shows live progress so the teacher
+    48→ *         always sees how many questions remain.
+    49→ *  - AGENTIC POWERS (wave 2): the model decides everything by conversation —
+    50→ *     it can ask for a photo from the very first prompt (the camera chip
+    51→ *     opens the AR capture overlay), read a photo with its own vision, save
+    52→ *     intake facts, and compose/refine the paper. Tool activity is surfaced
+    53→ *     as tiny chips under the assistant's bubble.
+    54→ *  - Voice dictation (Web Speech API) in the composer input; gallery attach
+    55→ *     for paper photos; engine failures keep the teacher's words and offer
+    56→ *     a one-tap retry.
+    57→ *  - The BOT mirrors the teacher's language (ChatGPT behaviour) and
+    58→ *    defaults to English; the printed paper artifact keeps the exam's own
+    59→ *    language (Sindhi/Urdu papers render RTL with Eastern digits).
+    60→ *  - The page badge is the money-saver: it shows the live print-page count
+    61→ *    (target 1 page, hard cap 3) so the teacher sees the cost as they compose.
+    62→ *  - Desktop: paper left (the artifact), chat right — the same split the
+    63→ *    review page already trains. Mobile: tab switch.
+    64→ */
+    65→
+    66→const STARTERS: { label: string; text: string }[] = [
+    67→  {
+    68→    label: "Class 5 Sindhi paper — 20 MCQs",
+    69→    text: "Make a Class 5 Sindhi paper: 20 MCQs, 50 marks total, annual exam.",
+    70→  },
+    71→  {
+    72→    label: "Class 8 Science MCQ paper",
+    73→    text: "Make a Class 8 Science MCQ paper: 20 questions, total 40 marks, annual exam.",
+    74→  },
+    75→  {
+    76→    label: "Class 6 Maths — 15 short questions",
+    77→    text: "Make a Class 6 Maths paper: 15 short questions, 60 marks total.",
+    78→  },
+    79→  {
+    80→    label: "Paper starting with Durood & Salam",
+    81→    text: "Make a Sindhi paper that opens with Durood and Salam — include two questions about the Prophet Muhammad ﷺ.",
+    82→  },
+    83→];
+    84→
+    85→/** The interrogation checklist, in engine question order. A step lights up
+    86→ *  when the agent has recorded it — mirrors the backend INTAKE_FIELDS
+    87→ *  contract (agentic engine included school_name). */
+    88→const INTAKE_STEPS: { key: keyof ComposeIntake; label: string }[] = [
+    89→  { key: "class_or_grade", label: "Class" },
+    90→  { key: "subject_name", label: "Subject" },
+    91→  { key: "exam_type", label: "Exam type" },
+    92→  { key: "total_marks", label: "Marks + time" },
+    93→  { key: "question_style", label: "Question style" },
+    94→  { key: "question_count", label: "Question count" },
+    95→  { key: "school_name", label: "School" },
+    96→];
+    97→
+    98→const FIELD_LABELS: Record<string, string> = {
+    99→  class_or_grade: "class",
+   100→  subject_name: "subject",
+   101→  exam_type: "exam type",
+   102→  total_marks: "marks",
+   103→  duration: "time",
+   104→  question_style: "style",
+   105→  question_count: "count",
+   106→  topics: "topics",
+   107→  school_name: "school",
+   108→};
+   109→
+   110→/** What the agent DID this turn — tiny chips under the assistant bubble. */
+   111→function ToolEventChips({ meta }: { meta: ComposeMessageMeta }) {
+   112→  const events = Array.isArray(meta.tool_events) ? meta.tool_events : [];
+   113→  if (events.length === 0) return null;
+   114→  return (
+   115→    <div className="flex flex-wrap gap-1 mt-1.5" aria-label="What the AI did this turn">
+   116→      {events.map((ev, i) => {
+   117→        let chip: string | null = null;
+   118→        if (ev.type === "camera_opened") chip = "📸 Photo requested";
+   119→        else if (ev.type === "intake_saved") {
+   120→          const keys = Object.keys(ev.fields || {})
+   121→            .map((k) => FIELD_LABELS[k] || k)
+   122→            .join(", ");
+   123→          chip = `✓ Noted${keys ? `: ${keys}` : ""}`;
+   124→        } else if (ev.type === "paper_composed") {
+   125→          chip = `✓ Paper composed${typeof ev.questions === "number" ? ` — ${ev.questions} questions` : ""}`;
+   126→        }
+   127→        if (!chip) return null;
+   128→        return (
+   129→          <span
+   130→            key={i}
+   131→            className="inline-flex items-center px-2 py-0.5 rounded-full text-[10px] font-semibold bg-slate-100 border border-slate-200 text-slate-500"
+   132→          >
+   133→            {chip}
+   134→          </span>
+   135→        );
+   136→      })}
+   137→    </div>
+   138→  );
+   139→}
+   140→
+   141→function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
+   142→  if (!meta || typeof meta !== "object") return null;
+   143→  const engine = typeof meta.engine === "string" ? meta.engine : "";
+   144→  const ms = typeof meta.elapsed_ms === "number" ? meta.elapsed_ms : 0;
+   145→  if (!engine) return null;
+   146→  const label = engine.includes("flash-lite") ? "Gemini 3.5 Flash-Lite" : engine;
+   147→  return `${label} · ${(ms / 1000).toFixed(1)}s`;
+   148→}
+   149→
+   150→/** Downscale a picked image file to a JPEG data URL, long edge ≤1600px —
+   151→ *  the same pipeline the AR camera overlay uses for shutter captures. */
+   152→async function fileToJpegDataUrl(file: File): Promise<string> {
+   153→  const MAX_EDGE = 1600;
+   154→  const QUALITY = 0.85;
+   155→  let source: CanvasImageSource;
+   156→  let width: number;
+   157→  let height: number;
+   158→  let bitmap: ImageBitmap | null = null;
+   159→  let url: string | null = null;
+   160→  try {
+   161→    if (typeof createImageBitmap === "function") {
+   162→      bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+   163→      source = bitmap;
+   164→      width = bitmap.width;
+   165→      height = bitmap.height;
+   166→    } else {
+   167→      url = URL.createObjectURL(file);
+   168→      const image = await new Promise<HTMLImageElement>((resolve, reject) => {
+   169→        const el = new Image();
+   170→        el.onload = () => resolve(el);
+   171→        el.onerror = () => reject(new Error("could not decode image"));
+   172→        el.src = url as string;
+   173→      });
+   174→      source = image;
+   175→      width = image.naturalWidth;
+   176→      height = image.naturalHeight;
+   177→    }
+   178→    const scale = Math.min(1, MAX_EDGE / Math.max(width, height));
+   179→    const w = Math.max(1, Math.round(width * scale));
+   180→    const h = Math.max(1, Math.round(height * scale));
+   181→    const canvas = document.createElement("canvas");
+   182→    canvas.width = w;
+   183→    canvas.height = h;
+   184→    const ctx = canvas.getContext("2d");
+   185→    if (!ctx) throw new Error("canvas unavailable");
+   186→    ctx.drawImage(source, 0, 0, w, h);
+   187→    return canvas.toDataURL("image/jpeg", QUALITY);
+   188→  } finally {
+   189→    if (bitmap) bitmap.close();
+   190→    if (url) URL.revokeObjectURL(url);
+   191→  }
+   192→}
+   193→
+   194→function safeFileName(title: string): string {
+   195→  const cleaned = title
+   196→    .replace(/[\\/:*?"<>|]+/g, " ")
+   197→    .replace(/\s+/g, " ")
+   198→    .trim();
+   199→  return cleaned || "paper";
+   200→}
+   201→
+   202→export default function ComposePage() {
+   203→  const [session, setSession] = useState<ComposeSessionState | null>(null);
+   204→  const [input, setInput] = useState("");
+   205→  const [sending, setSending] = useState(false);
+   206→  const [optimistic, setOptimistic] = useState<string | null>(null);
+   207→  const [optimisticImage, setOptimisticImage] = useState<string | null>(null);
+   208→  const [error, setError] = useState<string | null>(null);
+   209→  const [failedSend, setFailedSend] = useState<{ text: string; imageDataUrl?: string } | null>(null);
+   210→  const [pages, setPages] = useState(1);
+   211→  const [mobileTab, setMobileTab] = useState<"chat" | "paper">("chat");
+   212→  const [newMode, setNewMode] = useState<"instant" | "interview">("instant");
+   213→  const [cameraOpen, setCameraOpen] = useState(false);
+   214→  const [pdfBusy, setPdfBusy] = useState(false);
+   215→  const [pdfFailed, setPdfFailed] = useState(false);
+   216→  const scrollRef = useRef<HTMLDivElement | null>(null);
+   217→  const galleryRef = useRef<HTMLInputElement | null>(null);
+   218→
+   219→  const scrollBottom = useCallback(() => {
+   220→    const el = scrollRef.current;
+   221→    if (el) el.scrollTop = el.scrollHeight;
+   222→  }, []);
+   223→
+   224→  useEffect(() => {
+   225→    scrollBottom();
+   226→  }, [session, optimistic, optimisticImage, sending, scrollBottom]);
+   227→
+   228→  const sessionGone = !!error && error.toLowerCase().includes("not found on this server instance");
+   229→
+   230→  // Voice: final transcripts append to whatever is already typed; interim
+   231→  // words show as a live muted line above the composer while listening.
+   232→  const dictation = useDictation(
+   233→    useCallback((text: string) => {
+   234→      setInput((v) => (v ? `${v} ${text}`.trim() : text));
+   235→    }, [])
+   236→  );
+   237→
+   238→  const send = useCallback(
+   239→    async (raw: string, imageDataUrl?: string) => {
+   240→      const text = raw.trim();
+   241→      if (sending) return;
+   242→      if (!text && !imageDataUrl) return;
+   243→      setError(null);
+   244→      setFailedSend(null);
+   245→      setInput("");
+   246→      if (dictation.listening) dictation.stop();
+   247→      setSending(true);
+   248→      setOptimistic(text || null);
+   249→      setOptimisticImage(imageDataUrl ?? null);
+   250→      setMobileTab("chat");
+   251→      try {
+   252→        let next: ComposeSessionState;
+   253→        if (session) {
+   254→          next = await sendComposeMessage(session.id, text, imageDataUrl);
+   255→        } else {
+   256→          // A photo sent before any session exists must never be dropped —
+   257→          // create the session first, then deliver the photo as its own turn.
+   258→          next = await createComposeSession(text || undefined, newMode);
+   259→          if (imageDataUrl) {
+   260→            next = await sendComposeMessage(next.id, "", imageDataUrl);
+   261→          }
+   262→        }
+   263→        setSession(next);
+   264→      } catch (e) {
+   265→        setFailedSend({ text, imageDataUrl });
+   266→        setError(e instanceof Error ? e.message : "Something went wrong — please try again.");
+   267→      } finally {
+   268→        setSending(false);
+   269→        setOptimistic(null);
+   270→        setOptimisticImage(null);
+   271→      }
+   272→    },
+   273→    // dictation methods are stable; session/sending/newMode are the real deps
+   274→    [session, sending, newMode, dictation]
+   275→  );
+   276→
+   277→  /** Interview mode: create the session with mode="interview" — the agent's
+   278→   *  greeting IS the first question, so no first message is needed. */
+   279→  const startInterview = useCallback(async () => {
+   280→    if (sending) return;
+   281→    setError(null);
+   282→    setFailedSend(null);
+   283→    setSending(true);
+   284→    setMobileTab("chat");
+   285→    try {
+   286→      const next = await createComposeSession(undefined, "interview");
+   287→      setSession(next);
+   288→    } catch (e) {
+   289→      setError(e instanceof Error ? e.message : "Something went wrong — please try again.");
+   290→    } finally {
+   291→      setSending(false);
+   292→    }
+   293→  }, [sending]);
+   294→
+   295→  async function startOver() {
+   296→    const id = session?.id;
+   297→    setSession(null);
+   298→    setError(null);
+   299→    setFailedSend(null);
+   300→    setPages(1);
+   301→    setMobileTab("chat");
+   302→    setNewMode("instant");
+   303→    if (id) deleteComposeSession(id).catch(() => undefined);
+   304→  }
+   305→
+   306→  // ---- Derived view state --------------------------------------------------
+   307→
+   308→  const messages = session?.messages ?? [];
+   309→  const paper: ExamPaperExtraction | null = session?.paper ?? null;
+   310→  const lang = useMemo(
+   311→    () => (paper ? sniffPaperLanguage(paper) : session?.language || "sindhi"),
+   312→    [paper, session?.language]
+   313→  );
+   314→  const intake = session?.intake ?? null;
+   315→  // The brief is being built while no paper exists yet — composing ends it.
+   316→  const interviewing = !!intake && !paper;
+   317→  const answered = intake
+   318→    ? INTAKE_STEPS.filter((s) => {
+   319→        const v = intake[s.key];
+   320→        return typeof v === "string" && v.trim().length > 0;
+   321→      }).length
+   322→    : 0;
+   323→
+   324→  const lastMessage = messages.length ? messages[messages.length - 1] : null;
+   325→
+   326→  /** The engine flagged its own last reply as failed → offer a retry that
+   327→   *  resends the teacher's last payload (words AND photo). */
+   328→  const engineError =
+   329→    !!lastMessage && lastMessage.role === "assistant" && lastMessage.meta?.engine_error === true;
+   330→
+   331→  const retryPayload = useMemo<{ text: string; imageDataUrl?: string } | null>(() => {
+   332→    if (failedSend) return failedSend;
+   333→    if (!engineError) return null;
+   334→    for (let i = messages.length - 2; i >= 0; i--) {
+   335→      const m = messages[i];
+   336→      if (m.role === "teacher") {
+   337→        return {
+   338→          text: m.text,
+   339→          imageDataUrl:
+   340→            typeof m.meta?.image_data_url === "string" ? m.meta.image_data_url : undefined,
+   341→        };
+   342→      }
+   343→    }
+   344→    return null;
+   345→  }, [failedSend, engineError, messages]);
+   346→
+   347→  /** The agent invited a photo → camera chip above the composer. */
+   348→  const suggestCamera =
+   349→    !sending &&
+   350→    !engineError &&
+   351→    !!lastMessage &&
+   352→    lastMessage.role === "assistant" &&
+   353→    lastMessage.meta?.suggest_camera === true;
+   354→
+   355→  const badge =
+   356→    pages <= 1
+   357→      ? { cls: "bg-emerald-100 text-emerald-800 border-emerald-200", text: "1 page ✓" }
+   358→      : pages <= 3
+   359→      ? { cls: "bg-amber-100 text-amber-800 border-amber-200", text: `≈ ${pages} pages` }
+   360→      : { cls: "bg-red-100 text-red-700 border-red-200", text: `≈ ${pages} pages — too long!` };
+   361→
+   362→  // ---- Paper actions ---------------------------------------------------------
+   363→
+   364→  function printPaper() {
+   365→    window.print();
+   366→  }
+   367→
+   368→  const downloadPdf = useCallback(async () => {
+   369→    if (!session || pdfBusy) return;
+   370→    setPdfBusy(true);
+   371→    setPdfFailed(false);
+   372→    try {
+   373→      const blob = await fetchComposePdf(session.id);
+   374→      const url = URL.createObjectURL(blob);
+   375→      const a = document.createElement("a");
+   376→      a.href = url;
+   377→      a.download = `${safeFileName(session.title || "paper")}.pdf`;
+   378→      document.body.appendChild(a);
+   379→      a.click();
+   380→      a.remove();
+   381→      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+   382→    } catch {
+   383→      setPdfFailed(true);
+   384→    } finally {
+   385→      setPdfBusy(false);
+   386→    }
+   387→  }, [session, pdfBusy]);
+   388→
+   389→  const shareWhatsApp = useCallback(async () => {
+   390→    if (!session || pdfBusy) return;
+   391→    setPdfBusy(true);
+   392→    setPdfFailed(false);
+   393→    try {
+   394→      const blob = await fetchComposePdf(session.id);
+   395→      const title = session.title || "paper";
+   396→      const file = new File([blob], `${safeFileName(title)}.pdf`, { type: "application/pdf" });
+   397→      if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+   398→        try {
+   399→          await navigator.share({ files: [file], title });
+   400→          return; // shared through the system sheet — done
+   401→        } catch (err) {
+   402→          if (err instanceof DOMException && err.name === "AbortError") return; // cancelled
+   403→          // other failures — fall through to WhatsApp + download
+   404→        }
+   405→      }
+   406→      window.open(
+   407→        `https://wa.me/?text=${encodeURIComponent(`Here's my paper: ${title}`)}`,
+   408→        "_blank",
+   409→        "noopener,noreferrer"
+   410→      );
+   411→      const url = URL.createObjectURL(blob);
+   412→      const a = document.createElement("a");
+   413→      a.href = url;
+   414→      a.download = `${safeFileName(title)}.pdf`;
+   415→      document.body.appendChild(a);
+   416→      a.click();
+   417→      a.remove();
+   418→      window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
+   419→    } catch {
+   420→      setPdfFailed(true);
+   421→    } finally {
+   422→      setPdfBusy(false);
+   423→    }
+   424→  }, [session, pdfBusy]);
+   425→
+   426→  // ---- Photo inputs ----------------------------------------------------------
+   427→
+   428→  const handleGalleryPick = useCallback(
+   429→    async (e: React.ChangeEvent<HTMLInputElement>) => {
+   430→      const f = e.target.files?.[0];
+   431→      e.target.value = "";
+   432→      if (!f) return;
+   433→      try {
+   434→        const dataUrl = await fileToJpegDataUrl(f);
+   435→        void send(input, dataUrl);
+   436→      } catch {
+   437→        setError("Couldn't read that image — try another photo.");
+   438→      }
+   439→    },
+   440→    [send, input]
+   441→  );
+   442→
+   443→  const handleCameraCapture = useCallback(
+   444→    (dataUrl: string) => {
+   445→      setCameraOpen(false);
+   446→      void send(input, dataUrl);
+   447→    },
+   448→    [send, input]
+   449→  );
+   450→
+   451→  // ---- Panes -----------------------------------------------------------------
+   452→
+   453→  const voiceLine =
+   454→    dictation.listening || dictation.lastError
+   455→      ? dictation.listening
+   456→        ? dictation.interim || "Listening…"
+   457→        : dictation.lastError
+   458→      : null;
+   459→
+   460→  const chatPane = (
+   461→    <div className="flex flex-col h-full min-h-0">
+   462→      <div className="px-3 py-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between rounded-t-xl">
+   463→        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+   464→          <MessageSquare className="w-3.5 h-3.5 text-emerald-600" />
+   465→          Chat Composer
+   466→        </span>
+   467→        <button
+   468→          onClick={startOver}
+   469→          className="text-[11px] font-semibold text-slate-500 hover:text-slate-800 flex items-center gap-1 px-2 py-1 rounded hover:bg-slate-200 transition"
+   470→          title="Start a brand-new paper"
+   471→        >
+   472→          <RefreshCw className="w-3 h-3" /> New paper
+   473→        </button>
+   474→      </div>
+   475→
+   476→      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-3 space-y-3 min-h-0 sd-chat-scroll">
+   477→        {!session && !optimistic && (
+   478→          <div className="space-y-3">
+   479→            <div className="bg-white border border-slate-200 rounded-xl p-3.5 shadow-sm">
+   480→              <p className="text-sm font-semibold text-slate-800 flex items-center gap-2">
+   481→                <Sparkles className="w-4 h-4 text-emerald-600" />
+   482→                Chat your paper into existence
+   483→              </p>
+   484→              <p className="text-xs text-slate-500 mt-1.5 leading-relaxed">
+   485→                Two ways to start: <b>Instant</b> — tap a suggestion below and the paper composes
+   486→                right away; or <b>Interview</b> — I ask a few quick questions first, then compose
+   487→                it exactly how you want. You can also just send a photo of an old paper and I&apos;ll
+   488→                take it from there.
+   489→                <br />
+   490→                <span className="text-slate-400">(Type in English, Sindhi or Urdu — I reply in the language you use.)</span>
+   491→              </p>
+   492→            </div>
+   493→            {/* Mode picker */}
+   494→            <div className="grid grid-cols-2 gap-2" role="tablist" aria-label="Composer start mode">
+   495→              <button
+   496→                role="tab"
+   497→                aria-selected={newMode === "instant"}
+   498→                onClick={() => setNewMode("instant")}
+   499→                className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+   500→                  newMode === "instant"
+   501→                    ? "bg-emerald-600 border-emerald-600 text-white shadow-sm"
+   502→                    : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
+   503→                }`}
+   504→              >
+   505→                ⚡ Instant
+   506→              </button>
+   507→              <button
+   508→                role="tab"
+   509→                aria-selected={newMode === "interview"}
+   510→                onClick={() => setNewMode("interview")}
+   511→                className={`px-3 py-2.5 rounded-xl border text-xs font-bold transition flex items-center justify-center gap-1.5 ${
+   512→                  newMode === "interview"
+   513→                    ? "bg-emerald-600 border-emerald-600 text-white shadow-sm"
+   514→                    : "bg-white border-slate-200 text-slate-600 hover:border-slate-300"
+   515→                }`}
+   516→              >
+   517→                🗣 Interview
+   518→              </button>
+   519→            </div>
+   520→            {newMode === "instant" ? (
+   521→              <div className="grid grid-cols-1 gap-2">
+   522→                {STARTERS.map((s) => (
+   523→                  <button
+   524→                    key={s.label}
+   525→                    onClick={() => send(s.text)}
+   526→                    disabled={sending}
+   527→                    dir="auto"
+   528→                    className="text-left px-3.5 py-3 rounded-xl border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 hover:border-emerald-300 text-sm font-semibold text-emerald-900 transition disabled:opacity-50"
+   529→                  >
+   530→                    {s.label}
+   531→                  </button>
+   532→                ))}
+   533→              </div>
+   534→            ) : (
+   535→              <div className="bg-white border border-slate-200 rounded-xl p-4 shadow-sm space-y-3">
+   536→                <p className="text-sm font-semibold text-slate-800 flex items-center gap-2">
+   537→                  🗣 Ask me first, then compose
+   538→                </p>
+   539→                <p className="text-xs text-slate-500 leading-relaxed">
+   540→                  I&apos;ll ask one question at a time — class, subject, exam type, marks &amp; time,
+   541→                  question style, school. Everything you tell me is remembered; once the essentials
+   542→                  are in, the paper composes immediately. In a hurry? Just say &quot;just make it&quot;.
+   543→                  <br />
+   544→                  <span className="text-slate-400">
+   545→                    (Type in English, Sindhi or Urdu — I reply in the language you use.)
+   546→                  </span>
+   547→                </p>
+   548→                <button
+   549→                  onClick={startInterview}
+   550→                  disabled={sending}
+   551→                  className="w-full px-4 py-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 text-white text-sm font-bold shadow-sm transition flex items-center justify-center gap-2"
+   552→                >
+   553→                  {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <MessageSquare className="w-4 h-4" />}
+   554→                  Start the interview
+   555→                </button>
+   556→              </div>
+   557→            )}
+   558→          </div>
+   559→        )}
+   560→
+   561→        {interviewing && (
+   562→          <div className="bg-white border border-emerald-200 rounded-xl p-3 shadow-sm" aria-label="Interview progress">
+   563→            <div className="flex items-center justify-between gap-2 mb-2">
+   564→              <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-700">
+   565→                🗣 Building your brief
+   566→              </span>
+   567→              <span className="text-[10px] font-mono text-slate-500" dir="auto">
+   568→                {answered}/{INTAKE_STEPS.length}
+   569→              </span>
+   570→            </div>
+   571→            <div className="flex flex-wrap gap-1.5" dir="auto">
+   572→              {INTAKE_STEPS.map((s) => {
+   573→                const v = intake ? intake[s.key] : null;
+   574→                const done = typeof v === "string" && v.trim().length > 0;
+   575→                return (
+   576→                  <span
+   577→                    key={s.key}
+   578→                    title={done ? `${s.label}: ${v}` : `${s.label}: not answered yet`}
+   579→                    className={`inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-semibold border transition ${
+   580→                      done
+   581→                        ? "bg-emerald-50 border-emerald-300 text-emerald-800"
+   582→                        : "bg-slate-50 border-slate-200 text-slate-400"
+   583→                    }`}
+   584→                  >
+   585→                    {done ? <Check className="w-3 h-3" /> : <Circle className="w-3 h-3" />}
+   586→                    {s.label}
+   587→                  </span>
+   588→                );
+   589→              })}
+   590→            </div>
+   591→          </div>
+   592→        )}
+   593→
+   594→        {messages.map((m, i) => {
+   595→          const isTeacher = m.role === "teacher";
+   596→          const stamp = !isTeacher ? metaStamp(m.meta) : null;
+   597→          const photo = typeof m.meta?.image_data_url === "string" ? m.meta.image_data_url : null;
+   598→          return (
+   599→            <div key={i} className={`flex ${isTeacher ? "justify-end" : "justify-start"}`}>
+   600→              <div className={`max-w-[88%] ${isTeacher ? "flex flex-col items-end gap-1" : ""}`}>
+   601→                {photo && (
+   602→                  // eslint-disable-next-line @next/next/no-img-element
+   603→                  <img
+   604→                    src={photo}
+   605→                    alt={isTeacher ? "Paper photo you sent" : "Paper photo"}
+   606→                    className="rounded-xl border border-slate-200 max-w-[220px] w-full h-auto shadow-sm"
+   607→                  />
+   608→                )}
+   609→                {m.text && (
+   610→                  <div
+   611→                    dir="auto"
+   612→                    className={`px-3.5 py-2.5 rounded-2xl text-sm leading-relaxed whitespace-pre-wrap shadow-sm ${
+   613→                      isTeacher
+   614→                        ? "bg-emerald-600 text-white rounded-br-md"
+   615→                        : "bg-white border border-slate-200 text-slate-800 rounded-bl-md"
+   616→                    }`}
+   617→                  >
+   618→                    {m.text}
+   619→                    {stamp && (
+   620→                      <span className="block mt-1 text-[10px] text-slate-400 font-mono">{stamp}</span>
+   621→                    )}
+   622→                  </div>
+   623→                )}
+   624→                {!isTeacher && m.meta && <ToolEventChips meta={m.meta} />}
+   625→              </div>
+   626→            </div>
+   627→          );
+   628→        })}
+   629→
+   630→        {(optimistic || optimisticImage) && (
+   631→          <div className="flex justify-end">
+   632→            <div className="flex flex-col items-end gap-1 max-w-[88%]">
+   633→              {optimisticImage && (
+   634→                // eslint-disable-next-line @next/next/no-img-element
+   635→                <img
+   636→                  src={optimisticImage}
+   637→                  alt="Photo being sent"
+   638→                  className="rounded-xl border border-slate-200 max-w-[220px] w-full h-auto opacity-80"
+   639→                />
+   640→              )}
+   641→              {optimistic && (
+   642→                <div
+   643→                  dir="auto"
+   644→                  className="px-3.5 py-2.5 rounded-2xl rounded-br-md text-sm bg-emerald-600/90 text-white shadow-sm whitespace-pre-wrap"
+   645→                >
+   646→                  {optimistic}
+   647→                </div>
+   648→              )}
+   649→            </div>
+   650→          </div>
+   651→        )}
+   652→
+   653→        {sending && (
+   654→          <div className="flex justify-start">
+   655→            <div className="px-3.5 py-2.5 rounded-2xl rounded-bl-md bg-white border border-slate-200 text-sm text-slate-500 shadow-sm flex items-center gap-2">
+   656→              <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-600" />
+   657→              {interviewing ? "Thinking of the next question…" : "Composing your paper…"}
+   658→            </div>
+   659→          </div>
+   660→        )}
+   661→
+   662→        {error && (
+   663→          <div className="rounded-xl border border-red-200 bg-red-50 px-3.5 py-2.5 text-xs text-red-800 space-y-2">
+   664→            <p>{error}</p>
+   665→            <div className="flex flex-wrap items-center gap-2">
+   666→              {retryPayload && (
+   667→                <button
+   668→                  onClick={() => void send(retryPayload.text, retryPayload.imageDataUrl)}
+   669→                  className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-xs font-semibold"
+   670→                >
+   671→                  <RotateCcw className="w-3 h-3" /> Try again
+   672→                </button>
+   673→              )}
+   674→              {sessionGone && (
+   675→                <button
+   676→                  onClick={startOver}
+   677→                  className="px-3 py-1.5 rounded-lg bg-white border border-red-300 hover:bg-red-100 text-red-800 text-xs font-semibold"
+   678→                >
+   679→                  Start a new paper
+   680→                </button>
+   681→              )}
+   682→            </div>
+   683→          </div>
+   684→        )}
+   685→      </div>
+   686→
+   687→      {/* Camera chip — the agent asked for a photo (open_camera tool) */}
+   688→      {suggestCamera && !error && (
+   689→        <div className="px-2.5 pt-2">
+   690→          <button
+   691→            onClick={() => setCameraOpen(true)}
+   692→            className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-full border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-sm font-semibold text-emerald-800 transition animate-fade-up"
+   693→          >
+   694→            <Camera className="w-4 h-4" /> Open camera
+   695→          </button>
+   696→        </div>
+   697→      )}
+   698→
+   699→      <form
+   700→        onSubmit={(e) => {
+   701→          e.preventDefault();
+   702→          send(input);
+   703→        }}
+   704→        className="p-2.5 border-t border-slate-100 bg-white rounded-b-xl"
+   705→      >
+   706→        {voiceLine && (
+   707→          <p aria-live="polite" className="px-1 pb-1.5 text-xs text-slate-500 truncate animate-fade-up" dir="auto">
+   708→            {voiceLine}
+   709→          </p>
+   710→        )}
+   711→        <div className="flex items-end gap-2">
+   712→          <textarea
+   713→            value={input}
+   714→            onChange={(e) => setInput(e.target.value)}
+   715→            onKeyDown={(e) => {
+   716→              if (e.key === "Enter" && !e.shiftKey) {
+   717→                e.preventDefault();
+   718→                send(input);
+   719→              }
+   720→            }}
+   721→            rows={2}
+   722→            dir="auto"
+   723→            placeholder="e.g. Class 5 Sindhi paper with 20 MCQs…"
+   724→            className="flex-1 resize-none px-3.5 py-2.5 rounded-xl border border-slate-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-100 text-sm outline-none disabled:opacity-60"
+   725→            aria-label="Message the paper composer"
+   726→          />
+   727→          {dictation.supported && (
+   728→            <button
+   729→              type="button"
+   730→              onClick={dictation.toggle}
+   731→              aria-pressed={dictation.listening}
+   732→              title={dictation.listening ? "Stop voice input" : "Voice input"}
+   733→              aria-label={dictation.listening ? "Stop voice input" : "Start voice input"}
+   734→              className={`w-11 h-11 flex-shrink-0 rounded-xl flex items-center justify-center transition ${
+   735→                dictation.listening
+   736→                  ? "bg-emerald-600 text-white animate-pulse shadow-sm"
+   737→                  : "bg-slate-100 hover:bg-slate-200 text-slate-500"
+   738→              }`}
+   739→            >
+   740→              <Mic className="w-4 h-4" />
+   741→            </button>
+   742→          )}
+   743→          <button
+   744→            type="button"
+   745→            onClick={() => galleryRef.current?.click()}
+   746→            title="Attach a paper photo"
+   747→            aria-label="Attach a paper photo"
+   748→            className="w-11 h-11 flex-shrink-0 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-500 flex items-center justify-center transition"
+   749→          >
+   750→            <Paperclip className="w-4 h-4" />
+   751→          </button>
+   752→          <input
+   753→            ref={galleryRef}
+   754→            type="file"
+   755→            accept="image/jpeg,image/png,image/webp"
+   756→            onChange={handleGalleryPick}
+   757→            className="hidden"
+   758→            aria-hidden="true"
+   759→          />
+   760→          <button
+   761→            type="submit"
+   762→            disabled={sending || !input.trim()}
+   763→            className="w-11 h-11 flex-shrink-0 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white flex items-center justify-center shadow-sm transition"
+   764→            aria-label="Send message"
+   765→          >
+   766→            {sending ? <Loader2 className="w-4 h-4 animate-spin" /> : <Send className="w-4 h-4" />}
+   767→          </button>
+   768→        </div>
+   769→        <p className="mt-1.5 text-[10px] text-slate-400 flex items-center gap-1">
+   770→          <Paperclip className="w-3 h-3" />
+   771→          English, Sindhi or Urdu — I reply in the language you use · photos welcome anytime
+   772→        </p>
+   773→      </form>
+   774→    </div>
+   775→  );
+   776→
+   777→  const paperPane = (
+   778→    <div className="flex flex-col h-full min-h-0">
+   779→      <div className="px-3 py-2 border-b border-slate-100 bg-slate-50 flex items-center justify-between gap-2 rounded-t-xl flex-wrap">
+   780→        <span className="text-[11px] font-bold uppercase tracking-wider text-slate-600 flex items-center gap-1.5">
+   781→          <FileText className="w-3.5 h-3.5 text-emerald-600" />
+   782→          Live Paper
+   783→        </span>
+   784→        <div className="flex items-center gap-2 flex-wrap">
+   785→          <span className={`px-2 py-0.5 rounded-full text-[10px] font-bold border ${badge.cls}`} title="Estimated printed pages — target 1, cap 3">
+   786→            {badge.text}
+   787→          </span>
+   788→          <button
+   789→            onClick={printPaper}
+   790→            disabled={!paper}
+   791→            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 disabled:opacity-40 text-white text-[11px] font-semibold"
+   792→            title="Print / Save the paper as A4 PDF"
+   793→          >
+   794→            <Printer className="h-3.5 w-3.5" /> Print
+   795→          </button>
+   796→          <button
+   797→            onClick={() => void downloadPdf()}
+   798→            disabled={!paper || pdfBusy}
+   799→            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 disabled:opacity-40 text-white text-[11px] font-semibold"
+   800→            title="Download the paper as a PDF file"
+   801→          >
+   802→            {pdfBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Download className="h-3.5 w-3.5" />}
+   803→            Download
+   804→          </button>
+   805→          <button
+   806→            onClick={() => void shareWhatsApp()}
+   807→            disabled={!paper || pdfBusy}
+   808→            className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 disabled:opacity-40 text-slate-700 text-[11px] font-semibold"
+   809→            title="Share the paper to WhatsApp (or the share sheet on mobile)"
+   810→          >
+   811→            <MessageCircle className="h-3.5 w-3.5" /> WhatsApp
+   812→          </button>
+   813→        </div>
+   814→      </div>
+   815→      {pdfFailed && (
+   816→        <div className="px-3 py-1.5 bg-red-50 border-b border-red-100 text-[11px] text-red-700">
+   817→          Couldn&apos;t prepare the file — try again.
+   818→        </div>
+   819→      )}
+   820→      <div className="flex-1 overflow-y-auto bg-slate-100 p-3 min-h-0">
+   821→        <ComposerPaper paper={paper} language={lang} onPagesChange={setPages} composing={sending && !paper} />
+   822→      </div>
+   823→    </div>
+   824→  );
+   825→
+   826→  return (
+   827→    <div className="space-y-4">
+   828→      <div className="flex items-center justify-between gap-3 flex-wrap">
+   829→        <div>
+   830→          <h1 className="text-xl font-bold text-slate-900 flex items-center gap-2">
+   831→            <Sparkles className="w-5 h-5 text-emerald-600" />
+   832→            Chat Composer — chat your paper into existence
+   833→          </h1>
+   834→          <p className="text-xs text-slate-500 mt-0.5">
+   835→            Two ways: <b>Instant</b> — say the class, subject and questions and the paper composes
+   836→            right away; or <b>Interview</b> — I ask one question at a time first. Then just keep
+   837→            chatting: &quot;shorten question 3&quot;, &quot;add 5 MCQs&quot;, &quot;here&apos;s a photo of last year&apos;s paper&quot;.
+   838→          </p>
+   839→        </div>
+   840→        <Link
+   841→          href="/"
+   842→          className="text-xs font-semibold text-slate-500 hover:text-slate-800 px-3 py-2 rounded-lg hover:bg-slate-100"
+   843→        >
+   844→          ← Scan a paper instead
+   845→        </Link>
+   846→      </div>
+   847→
+   848→      {/* Mobile tabs */}
+   849→      <div className="lg:hidden grid grid-cols-2 gap-1 p-1 bg-slate-200 rounded-xl">
+   850→        {(["chat", "paper"] as const).map((t) => (
+   851→          <button
+   852→            key={t}
+   853→            onClick={() => setMobileTab(t)}
+   854→            className={`py-2 rounded-lg text-xs font-bold transition ${
+   855→              mobileTab === t ? "bg-white text-emerald-700 shadow-sm" : "text-slate-500"
+   856→            }`}
+   857→          >
+   858→            {t === "chat" ? "Chat" : "Paper"}
+   859→          </button>
+   860→        ))}
+   861→      </div>
+   862→
+   863→      <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 h-[calc(100dvh-16rem)] min-h-[520px]">
+   864→        <div
+   865→          className={`lg:col-span-3 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden min-h-0 ${
+   866→            mobileTab === "paper" ? "flex" : "hidden"
+   867→          } lg:flex flex-col`}
+   868→        >
+   869→          {paperPane}
+   870→        </div>
+   871→        <div
+   872→          className={`lg:col-span-2 bg-white rounded-xl border border-slate-200 shadow-sm overflow-hidden min-h-0 ${
+   873→            mobileTab === "chat" ? "flex" : "hidden"
+   874→          } lg:flex flex-col`}
+   875→        >
+   876→          {chatPane}
+   877→        </div>
+   878→      </div>
+   879→
+   880→      {/* AR capture overlay — mounted only while open so every open starts
+   881→          from a clean stream + guidance state (no stale frames on reopen). */}
+   882→      {cameraOpen && (
+   883→        <CameraOverlay open onClose={() => setCameraOpen(false)} onCapture={handleCameraCapture} />
+   884→      )}
+   885→    </div>
+   886→  );
+   887→}
+   888→
