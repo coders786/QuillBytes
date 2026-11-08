@@ -136,6 +136,7 @@ def _engine_503(exc: Exception) -> HTTPException:
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail=(
             "The composer engine is temporarily unavailable — please try again in a moment. "
+            "(Engine is waqt maujood nahin — thori dair mein dobara koshish karein.) "
             f"[{exc.__class__.__name__}: {hint}]"
         ),
     )
@@ -298,7 +299,8 @@ def create_compose_session(
                 db,
                 s,
                 "assistant",
-                "I hit a snag on my side — please send that again in a moment.",
+                "I hit a snag on my side — please send that again in a moment. "
+                "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
                 meta={"engine_error": True},
             )
             db.commit()
@@ -444,7 +446,8 @@ def send_compose_message(
             db,
             s,
             "assistant",
-            "I hit a snag on my side — please send that again in a moment.",
+            "I hit a snag on my side — please send that again in a moment. "
+            "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
             meta={"engine_error": True},
         )
         _auto_title(s, text)

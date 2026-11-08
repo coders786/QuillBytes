@@ -1313,7 +1313,10 @@ def test_api_restore_engine_failure_keeps_session_with_apology(client, fake_agen
     )
     assert res.status_code == 201, res.text
     body = res.json()
-    assert body["messages"][-1]["text"] == "I hit a snag on my side — please send that again in a moment."
+    assert body["messages"][-1]["text"] == (
+        "I hit a snag on my side — please send that again in a moment. "
+        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)"
+    )
     assert body["messages"][-1]["meta"]["engine_error"] is True
     assert body["paper"] is not None  # restored paper untouched
     # the session is durable: a follow-up turn runs on the SAME id

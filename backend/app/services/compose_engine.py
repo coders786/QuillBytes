@@ -96,24 +96,25 @@ INTAKE_FIELDS = (
 GREETING = (
     "Hi! I'm your paper companion. Tell me about the paper you need — for example: "
     "\"Class 5 Sindhi, 20 MCQs, 50 marks total\". I'll compose it right away, and then we "
-    "simply keep chatting to refine it. (Type in English, Sindhi or Urdu — I reply in the "
-    "language you use.)"
+    "simply keep chatting to refine it. (Type in English, Roman Urdu, Sindhi or Urdu — "
+    "I reply in the language you use.)"
 )
 
 # Interview mode: the greeting IS the first interrogation question — no
 # model call is spent on it. Static, bilingual, asks for class first and
 # tells the teacher they can dump everything at once.
 INTERVIEW_GREETING = (
-    "Hi! I'm your paper companion. I'll ask a few quick questions so the paper comes out "
-    "exactly right — first one: which class is the paper for? (If you already know everything, "
+    "Hi! I'm your paper companion. Main kuch chhote sawal poochun ga taake paper bilkul "
+    "theek bane — first one: which class is the paper for? (If you already know everything, "
     "just type it all at once — e.g. \"Class 5, Sindhi, annual exam, 20 MCQs, 50 marks\" — "
     "and I'll compose immediately.)"
 )
 
-# Chat mode (engine v2 default): plain, ChatGPT-like opener. English-only,
-# zero mode/engine words — it must read like any familiar chat assistant.
+# Chat mode (engine v2 default): plain, ChatGPT-like opener. Bilingual
+# Roman Urdu + English (user mandate), zero mode/engine words — it must
+# read like any familiar chat assistant.
 CHAT_GREETING = (
-    "Hi! What are we making today? Tell me about the paper you need, send a photo "
+    "Hi! Kya banaein aaj? Tell me about the paper you need, send a photo "
     "of one, or just ask me anything."
 )
 

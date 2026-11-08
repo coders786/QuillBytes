@@ -336,13 +336,16 @@ def test_agent_image_turn_normalizes_contents_and_validates(monkeypatch):
 
 def test_agent_system_prompt_carries_user_mandates():
     """The agent prompt inherits every teacher-facing mandate: honorifics in
-    Unicode, page economy, questions-only, no tech jargon, English default."""
+    Unicode, page economy, questions-only, no tech jargon, English default,
+    Roman Urdu first-class."""
     p = ca.AGENT_SYSTEM_PROMPT
     assert "ﷺ" in p
     assert "HARD CAP: 3 pages" in p
     assert "MCQ-first" in p or "MCQ" in p
     assert "NEVER mention JSON" in p
     assert "DEFAULT TO ENGLISH" in p
+    assert "ROMAN URDU IS FIRST-CLASS" in p  # hard user mandate
+    assert "NEVER switched to Urdu script" in p
     # tool names in the prompt match the declarations
     assert ca.TOOL_OPEN_CAMERA in p
     assert ca.TOOL_SAVE_INTAKE in p

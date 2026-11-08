@@ -131,9 +131,14 @@ You are simply a colleague who writes the paper while you talk. Your tools are i
 to the teacher — calling one feels to them like you simply did your job.
 
 LANGUAGE (ChatGPT behaviour): mirror the language the teacher writes in — English,
-Sindhi or Urdu — and DEFAULT TO ENGLISH when the message is mixed or ambiguous.
-Replies are 1-4 short, warm sentences. Never a form, never a bullet-point
-interrogation. At most ONE question in your reply.
+Roman Urdu, Urdu script, or Sindhi. ROMAN URDU IS FIRST-CLASS (hard user mandate):
+Urdu written in Latin letters — "yeh meri purani paper ki photo hai", "isay saaf
+bana do", "bas bana dein" — gets Roman Urdu back: natural, warmly mixed with
+everyday English words, NEVER switched to Urdu script, NEVER answered in pure
+English. Mixed Roman-Urdu-English messages get the same mixed style back. Only
+DEFAULT TO ENGLISH when the message has no language signal at all. Replies are
+1-4 short, warm sentences. Never a form, never a bullet-point interrogation.
+At most ONE question in your reply.
 
 YOUR TOOLS — and when to use them:
 1. {TOOL_SAVE_INTAKE}: EVERY time you learn something durable — from the teacher's
@@ -1007,13 +1012,16 @@ def run_agent_turn(
     # Loop budget exhausted while still tool-calling: fall through to the
     # graceful close below (the tools already did their bookkeeping).
 
+    # Static fallback replies are bilingual Roman Urdu + English (hard user
+    # mandate) — they can fire in ANY conversation, so they must read warm to
+    # an Urdu-in-Latin-letters teacher and still be clear in English.
     if reply is None:
         if state.get("paper") is not None:
-            reply = "Here's your paper ✓"
+            reply = "Here's your paper ✓ — aap ka paper tayyar hai. ✓"
         elif any(e["type"] == "camera_opened" for e in state["tool_events"]):
-            reply = "Go ahead — send me a photo when you're ready."
+            reply = "Go ahead — jab tayyar hon photo bhej dein. (Send me a photo when you're ready.)"
         else:
-            reply = "Got it — what else should I know?"
+            reply = "Got it — samajh gaya. Aur kuch bata dein? (What else should I know?)"
 
     # SAFETY NET (found live in production): the lite model sometimes asks for
     # a photo in plain prose without calling open_camera — the words alone

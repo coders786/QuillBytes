@@ -800,13 +800,40 @@ export function isSessionGoneError(e: unknown): boolean {
  *  the intake checklist is ready.
  *  A photo-first start passes imageDataUrl here so create + first turn are
  *  ONE request (rotation-proof); restore rebuilds a rotated session. */
+/** Hard client-side cap on the long agent calls. The serverless function
+ *  budget is 300s (vercel.json maxDuration) — abort a tick before it so a
+ *  hung connection NEVER leaves the teacher staring at "working…" forever.
+ *  Stays inside the FIFO queue; the signal rides the init through it.
+ *  The error message is bilingual Roman Urdu + English (user mandate). */
+const AGENT_TURN_TIMEOUT_MS = 300_000;
+
+async function agentTurnFetch(url: string, init: RequestInit): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), AGENT_TURN_TIMEOUT_MS);
+  try {
+    return await queuedFetch(url, { ...init, signal: ctrl.signal });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") throw agentTurnError();
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function agentTurnError(): Error {
+  return new Error(
+    "The engine took too long on that one — please send it again. " +
+      "(Engine ko waqt zyada laga — meharbani kar ke dobara bhej dein.)"
+  );
+}
+
 export async function createComposeSession(
   firstMessage?: string,
   mode?: ComposeMode,
   imageDataUrl?: string,
   restore?: ComposeRestorePayload
 ): Promise<ComposeSessionState> {
-  const res = await queuedFetch(`${API_BASE}/compose`, {
+  const res = await agentTurnFetch(`${API_BASE}/compose`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({
@@ -957,7 +984,7 @@ export async function sendComposeMessage(
   text: string,
   imageDataUrl?: string
 ): Promise<ComposeSessionState> {
-  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}/messages`, {
+  const res = await agentTurnFetch(`${API_BASE}/compose/${sessionId}/messages`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
     // A photo-only turn (empty composer) must send text: null — the literal

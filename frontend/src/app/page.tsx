@@ -113,6 +113,7 @@ export default function ChatPage() {
   const [paperOpen, setPaperOpen] = useState(false);
   const [pages, setPages] = useState(1);
   const [health, setHealth] = useState<BackendHealth | null>(null);
+  const [elapsed, setElapsed] = useState(0);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -124,6 +125,33 @@ export default function ChatPage() {
   useEffect(() => {
     scrollBottom();
   }, [session, optimistic, optimisticImage, sending, scrollBottom]);
+
+  // Live working status (user mandate): honest elapsed seconds + phase
+  // phrases in Roman Urdu + English. A photo turn reads, understands, then
+  // composes — the teacher sees exactly where the engine is instead of a
+  // silent "working…" that could sit there for minutes.
+  useEffect(() => {
+    if (!sending) {
+      setElapsed(0);
+      return;
+    }
+    const t = setInterval(() => setElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [sending]);
+
+  const workingPhrase = useCallback(
+    (photo: boolean) => {
+      if (photo) {
+        if (elapsed < 8) return "Reading your photo · aap ki photo parh rahe hain…";
+        if (elapsed < 25) return "Understanding the paper · paper samajh raha hoon…";
+        return "Composing your paper · paper tayyar ho raha hai…";
+      }
+      if (elapsed < 8) return "Thinking · soch raha hoon…";
+      if (elapsed < 25) return "Gathering the details · details jama kar raha hoon…";
+      return "Composing your paper · paper tayyar ho raha hai…";
+    },
+    [elapsed]
+  );
 
   // ---- Sessions list -------------------------------------------------------
 
@@ -587,8 +615,11 @@ export default function ChatPage() {
                     />
                   )}
                   <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
-                    <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin" />
-                    working…
+                    <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
+                    <span className="min-w-0 truncate">
+                      {workingPhrase(Boolean(optimisticImage))}
+                      {elapsed > 0 ? ` · ${elapsed}s` : ""}
+                    </span>
                   </div>
                 </div>
               )}
@@ -681,9 +712,12 @@ export default function ChatPage() {
         />
       )}
       {sending && !optimistic && !optimisticImage && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/85 text-white text-xs font-medium shadow-lg animate-pop-in">
-          <Loader2 className="w-3.5 h-3.5 animate-spin" />
-          thinking…
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/85 text-white text-xs font-medium shadow-lg animate-pop-in max-w-[92vw]">
+          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+          <span className="min-w-0 truncate">
+            {workingPhrase(false)}
+            {elapsed > 0 ? ` · ${elapsed}s` : ""}
+          </span>
         </div>
       )}
     </div>
