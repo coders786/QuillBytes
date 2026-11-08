@@ -832,6 +832,13 @@ def _execute_tool(
     return False, {"error": f"Unknown tool '{name}'"}
 
 
+def AGENT_PING(client: Any) -> str:
+    """Minimal chat-model generate for the /api/compose/ping/engine probe —
+    the smallest honest wire test of the exact path the agent runs."""
+    _genai, types = _ensure_sdk()
+    return _agent_generate(client, types, "Reply with exactly: ok", "You are a ping probe.", [])
+
+
 def _function_response_part(types: Any, name: str, ok: bool, payload: Dict[str, Any]) -> Any:
     return types.Part.from_function_response(name=name, response={"ok": ok, **payload})
 

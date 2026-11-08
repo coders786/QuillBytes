@@ -269,6 +269,27 @@ def list_compose_sessions(
     }
 
 
+@router.get("/ping/engine")
+def compose_engine_ping(db: Session = Depends(get_db)):
+    """Diagnostics: ONE minimal generate on the chat model through the same
+    rotating key pool the agent uses. Reports exactly what the wire does —
+    ok / error class / elapsed — so a live outage is distinguishable from a
+    code hang. No user data involved."""
+    import time as _t
+    from app.services.compose_agent import _rotating, _get_or_build_client, AGENT_PING as _ping
+    t0 = _t.time()
+    try:
+        text = _rotating(_get_or_build_client, lambda client: _ping(client))
+        return {"ok": True, "elapsed_ms": int((_t.time() - t0) * 1000), "reply": (text or "")[:80]}
+    except Exception as exc:  # noqa: BLE001 — this endpoint exists to report it
+        return {
+            "ok": False,
+            "elapsed_ms": int((_t.time() - t0) * 1000),
+            "error_class": exc.__class__.__name__,
+            "error": " ".join(str(exc).split())[:300],
+        }
+
+
 @router.get("/{session_id}", response_model=ComposeSessionOut)
 def get_compose_session(
     session_id: str,
