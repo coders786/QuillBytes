@@ -74,9 +74,12 @@ class ComposeSessionCreate(BaseModel):
 class ComposeMessageIn(BaseModel):
     text: Optional[str] = Field(
         default=None,
-        min_length=1,
         max_length=4000,
-        description="Teacher's message (optional when a photo is sent)",
+        description="Teacher's message (optional when a photo is sent). NO min_length "
+        "here on purpose: a field-level min_length=1 fired BEFORE the model validator "
+        "below and rejected photo-only turns (text \"\" + photo -> raw 422 "
+        "'String should have at least 1 character' — the exact 'upload an image threw "
+        "an error' bug found live). The model validator is the single gate.",
     )
     image_data_url: Optional[str] = Field(
         default=None,

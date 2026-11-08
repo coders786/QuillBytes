@@ -750,7 +750,16 @@ async function composeJson<T>(res: Response): Promise<T> {
     let detail = "Composer request failed";
     try {
       const body = await res.json();
-      if (body?.detail) detail = String(body.detail);
+      if (typeof body?.detail === "string") {
+        detail = body.detail;
+      } else if (Array.isArray(body?.detail)) {
+        // FastAPI validation dump (array of pydantic errors) — surface the
+        // first human-readable message instead of "[object Object]".
+        const first = body.detail[0]?.msg;
+        detail = first ? `The request was rejected: ${first}` : detail;
+      } else if (body?.detail) {
+        detail = String(body.detail);
+      }
     } catch {
       /* keep default */
     }
@@ -951,8 +960,14 @@ export async function sendComposeMessage(
   const res = await queuedFetch(`${API_BASE}/compose/${sessionId}/messages`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
+    // A photo-only turn (empty composer) must send text: null — the literal
+    // empty string hit the backend's field-level min_length and 422'd with a
+    // raw pydantic dump ("String should have at least 1 character"), the
+    // exact "upload an image threw an error" bug. Photo rides -> text nulls.
     body: JSON.stringify(
-      imageDataUrl ? { text, image_data_url: imageDataUrl } : { text }
+      imageDataUrl
+        ? { text: text || null, image_data_url: imageDataUrl }
+        : { text }
     ),
   });
   return composeJson<ComposeSessionState>(res);

@@ -1078,6 +1078,63 @@ def test_api_empty_message_rejected(client, monkeypatch):
     assert "Send a message or a photo" in r2.text
 
 
+def test_api_photo_only_turn_accepted(client, fake_agent):
+    """REGRESSION (found live in production, the 'upload an image threw an
+    error' bug): a PHOTO-ONLY turn — the teacher picks from the gallery or
+    taps the camera shutter without typing anything — used to 422 with a raw
+    pydantic dump ("String should have at least 1 character") because the
+    field-level min_length=1 on `text` fired BEFORE the _text_or_photo model
+    validator could allow it. The frontend sends text "" (or null) with the
+    photo; the endpoint must accept BOTH and run the agent on the photo.
+    """
+    fake_agent["script"] = [{"text": "Got the photo — give me a moment to read it."}]
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    photo = _png_data_url(b"fake-photo-bytes")
+
+    # text as the frontend sends it today: the empty string rides with the photo
+    r1 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "", "image_data_url": photo},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert r1.status_code == 200, r1.text
+    body1 = r1.json()
+    last = body1["messages"][-1]
+    assert last["role"] == "assistant"
+    assert last["text"] == "Got the photo — give me a moment to read it."
+    teacher = [m for m in body1["messages"] if m["role"] == "teacher"][-1]
+    assert (teacher.get("meta") or {}).get("image_data_url") == photo
+
+    # text as explicit null (the belt-and-braces wire shape)
+    r2 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": None, "image_data_url": photo},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert r2.status_code == 200, r2.text
+
+    # whitespace-only text + photo is still a photo turn (agent runs)
+    r3 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "   ", "image_data_url": photo},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert r3.status_code == 200, r3.text
+
+    # ...and the no-photo guard is untouched: empty string alone -> 422
+    r4 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": ""},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert r4.status_code == 422
+    assert "Send a message or a photo" in r4.text
+
+
 def test_api_legacy_instant_and_interview_modes_kept(client, fake_agent):
     """Legacy modes keep their stored behaviour: "instant" greets with the
     original GREETING and composes without tracking; "interview" keeps the
