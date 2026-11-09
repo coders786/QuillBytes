@@ -70,6 +70,7 @@ Every tool call is surfaced to the UI as a tool event in the assistant
 message meta (tool_events), and legacy-friendly flags (suggest_camera) stay
 so the existing camera chip keeps working unchanged.
 """
+import copy
 import json
 import os
 import re
@@ -1764,17 +1765,24 @@ def _execute_tool(
             for k, v in (args or {}).items()
             if k in artifact_layout.LAYOUT_FIELDS
         }
+        # DEEP-COPY BEFORE MUTATING (found live in production): SQLAlchemy
+        # skips the UPDATE when the assigned JSON equals the committed value —
+        # and mutating the session's loaded dict in place makes them the SAME
+        # object, so the layout silently vanished on reload. The worker
+        # mutates a copy; the stored dict stays pristine (clean committed
+        # state), so the promoted result genuinely differs and persists.
+        working = copy.deepcopy(current)
         try:
-            new_layout, changed = artifact_layout.apply_layout(current, requested)
+            new_layout, changed = artifact_layout.apply_layout(working, requested)
         except artifact_layout.LayoutSkillError as exc:
             return False, {"applied": False, "error": str(exc)}
-        # Promote a session artifact to THIS turn's result so the router
+        # Promote the MUTATED COPY to THIS turn's result so the router
         # persists it (the turn endpoints save state["paper"] / ["document"]).
         if is_doc and state.get("document") is None:
-            state["document"] = current
+            state["document"] = working
             state["paper"] = None
         elif not is_doc and state.get("paper") is None:
-            state["paper"] = current
+            state["paper"] = working
             state["document"] = None
         state["tool_events"].append({
             "type": "layout_changed",
@@ -2146,12 +2154,16 @@ def run_agent_turn(
         if inferred:
             target, _is_doc_target = _current_artifact(state)
             try:
-                artifact_layout.apply_layout(target, inferred)
+                # Same deep-copy discipline as the worker branch above — the
+                # session's stored dict must never be mutated in place, or
+                # SQLAlchemy silently skips the UPDATE.
+                working = copy.deepcopy(target)
+                artifact_layout.apply_layout(working, inferred)
                 if _is_doc_target and state.get("document") is None:
-                    state["document"] = target
+                    state["document"] = working
                     state["paper"] = None
                 elif not _is_doc_target and state.get("paper") is None:
-                    state["paper"] = target
+                    state["paper"] = working
                     state["document"] = None
                 state["tool_events"].append({
                     "type": "layout_changed",

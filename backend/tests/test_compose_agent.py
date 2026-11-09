@@ -1367,7 +1367,11 @@ def test_execute_set_layout_applies_real_change_and_promotes_session_artifact():
     assert "relaxed" in payload["summary"] or "line spacing" in payload["summary"]
     # the artifact REALLY carries the layout now — persistence + renderers
     assert state["paper"]["layout"]["line_spacing"] == "relaxed"
-    assert state["paper"] is session_paper  # promoted in place, not copied
+    # SQLALCHEMY DISCIPLINE (found live): the promoted result is a MUTATED
+    # COPY — the session's stored dict stays pristine, so the committed state
+    # differs from the new value and the UPDATE actually fires.
+    assert state["paper"] is not session_paper
+    assert "layout" not in session_paper
     assert state["tool_events"] == [{
         "type": "layout_changed",
         "changed": {"columns": "two", "line_spacing": "relaxed",
@@ -1381,8 +1385,9 @@ def test_execute_set_layout_on_document_targets_the_document():
              "session_document": doc, "tool_events": []}
     ok, payload = ca._execute_tool(ca.TOOL_SET_LAYOUT, {"text_size": "large"}, state)
     assert ok is True
-    assert state["document"] is doc
+    assert state["document"] is not doc  # mutated copy, stored doc pristine
     assert state["document"]["layout"]["text_size"] == "large"
+    assert "layout" not in doc
     assert state["paper"] is None
     assert state["tool_events"][0]["type"] == "layout_changed"
 
