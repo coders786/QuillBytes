@@ -1,0 +1,1494 @@
+     1→     1→"""Agentic composer — Gemini 3.5 Flash Lite with NATIVE function calling.
+     2→     2→
+     3→     3→User mandate (this rewrite): the chat model itself holds all the powers and
+     4→     4→advanced tools. It decides — through plain conversation — when to open the
+     5→     5→camera, what it has learned (from text OR from reading a photo with its own
+     6→     6→vision), and when to compose the paper. No more text-marker protocol
+     7→     7→(===PAPER_JSON=== / ===INTAKE_JSON=== / ===SUGGEST_CAMERA===) — those were
+     8→     8→fragile with a lite model. The tools are declared with the Gemini Function
+     9→     9→Calling API and executed server-side; the model sees each tool's result and
+    10→    10→continues reasoning in the same turn.
+    11→    11→
+    12→    12→TOOLS (server-executed):
+    13→    13→- open_camera(reason?)  — the model asks for a photo. Works from the very
+    14→    14→  first prompt. The UI opens the camera for the teacher; their next message
+    15→    15→  carries the photo.
+    16→    16→- save_intake(fields)   — the model records anything it learns, either from
+    17→    17→  the teacher's words or from reading a photo (school, class, subject, exam
+    18→    18→  type, marks, time, question style/count, topics). Server merges
+    19→    19→  deterministically — an answered field is never lost — and reports back the
+    20→    20→  snapshot plus which essentials are still missing, so the interrogation is
+    21→    21→  genuinely model-driven.
+    22→    22→- compose_paper()       — the model triggers composition when the essentials
+    23→    23→  are known (or the teacher is impatient). The server runs a SECOND model
+    24→    24→  call — on the APPROPRIATE model for paper writing (PAPER_MODEL, the
+    25→    25→  stronger production engine; the chat loop itself stays on the lite model)
+    26→    26→  pinned to JSON output (response_mime_type=application/json), validated
+    27→    27→  server-side against ExamPaperExtraction with the shared salvage helpers.
+    28→    28→  The result rides back to the agent as a tool result, and the agent
+    29→    29→  confirms to the teacher warmly.
+    30→    30→- export_pdf()          — the teacher asks for the file ("give me the PDF").
+    31→    31→  Confirms a paper exists and emits pdf_ready; the UI renders a one-tap
+    32→    32→  download button wired to /api/compose/{id}/pdf.
+    33→    33→- share_paper()         — the teacher asks to share ("WhatsApp"). Emits
+    34→    34→  share_requested; the UI opens the system share sheet with the PDF.
+    35→    35→- check_paper()         — runs the deterministic domain validators (marks
+    36→    36→  arithmetic, header completeness, dates, ambiguity) on the current paper
+    37→    37→  and reports the issues back into the conversation.
+    38→    38→- lookup_memory(query?) — reads the institution's verified correction rules
+    39→    39→  ("correct it once, store verified correction") so names and spellings the
+    40→    40→  school already fixed are honoured in every new paper.
+    41→    41→- remember_correction(...) — saves a teacher's correction as a verified
+    42→    42→  institutional memory entry from inside the chat.
+    43→    43→
+    44→    44→AGENT LOOP (max AGENT_MAX_STEPS generate calls per turn):
+    45→    45→    contents = transcript + new message (+ photo part)
+    46→    46→    loop:
+    47→    47→        response = generate(tools=TOOLS)
+    48→    48→        if no function_calls: final reply = response.text; break
+    49→    49→        execute every call -> append function responses -> continue
+    50→    50→
+    51→    51→Every tool call is surfaced to the UI as a tool event in the assistant
+    52→    52→message meta (tool_events), and legacy-friendly flags (suggest_camera) stay
+    53→    53→so the existing camera chip keeps working unchanged.
+    54→    54→"""
+    55→    55→import json
+    56→    56→import time
+    57→    57→from typing import Any, Dict, List, Optional, Tuple
+    58→    58→
+    59→    59→from app.services.compose_engine import (
+    60→    60→    COMPOSER_MODEL,
+    61→    61→    PAPER_MODEL,
+    62→    62→    COMPOSER_THINKING,
+    63→    63→    CALL_TIMEOUT_MS,
+    64→    64→    MAX_HISTORY_TURNS,
+    65→    65→    _decode_data_url,
+    66→    66→    _is_transient_error,
+    67→    67→    _candidate_keys,
+    68→    68→    _parse_paper_blob,
+    69→    69→)
+    70→    70→from app.services.gemini_provider import (
+    71→    71→    _ensure_sdk,
+    72→    72→    _get_or_build_client,
+    73→    73→)
+    74→    74→
+    75→    75→AGENT_MAX_STEPS = 5  # generate calls per teacher turn (loop + retries)
+    76→    76→MAX_OUTPUT_TOKENS = 24_000
+    77→    77→
+    78→    78→# Intake checklist — superset of the legacy fields: school_name joins the
+    79→    79→# roster (the mandate: class, paper, time, SCHOOL; everything else extracted
+    80→    80→# from the photo).
+    81→    81→INTAKE_FIELDS = (
+    82→    82→    "school_name",
+    83→    83→    "class_or_grade",
+    84→    84→    "subject_name",
+    85→    85→    "exam_type",
+    86→    86→    "total_marks",
+    87→    87→    "duration",
+    88→    88→    "question_style",
+    89→    89→    "question_count",
+    90→    90→    "topics",
+    91→    91→)
+    92→    92→
+    93→    93→# The model may compose when these are known (or the teacher cuts it short).
+    94→    94→ESSENTIAL_FIELDS = (
+    95→    95→    "class_or_grade",
+    96→    96→    "subject_name",
+    97→    97→    "total_marks",
+    98→    98→    "question_style",
+    99→    99→    "question_count",
+   100→   100→)
+   101→   101→
+   102→   102→TOOL_OPEN_CAMERA = "open_camera"
+   103→   103→TOOL_SAVE_INTAKE = "save_intake"
+   104→   104→TOOL_COMPOSE_PAPER = "compose_paper"
+   105→   105→TOOL_EDIT_ARTIFACT = "edit_artifact"
+   106→   106→TOOL_CREATE_DOCUMENT = "create_document"
+   107→   107→TOOL_EXPORT_PDF = "export_pdf"
+   108→   108→TOOL_SHARE_PAPER = "share_paper"
+   109→   109→TOOL_CHECK_PAPER = "check_paper"
+   110→   110→TOOL_LOOKUP_MEMORY = "lookup_memory"
+   111→   111→TOOL_REMEMBER_CORRECTION = "remember_correction"
+   112→   112→
+   113→   113→# ---------------------------------------------------------------------------
+   114→   114→# System instruction — the agent's one job: talk like a senior colleague and
+   115→   115→# USE the tools. No bookkeeping in prose; the tools are the bookkeeping.
+   116→   116→# ---------------------------------------------------------------------------
+   117→   117→
+   118→   118→_HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate):
+   119→   119→- After the Prophet Muhammad ﷺ: write ﷺ (or صَلَّى اللهُ عَلَيْهِ وَآلِهِ وَسَلَّمَ) —
+   120→   120→  NEVER Latin transliteration such as "Sallal allahu alaihi wa aalihi wa sallam".
+   121→   121→- After other prophets: علیہ السلام / عليه السلام. After companions: رضی اللہ عنہ /
+   122→   122→  عنہا / عنهم. After scholars and saints: رحمہ اللہ / رحمہم اللہ / قدس سرہ.
+   123→   123→- Any dua or respectful phrase printed after a holy or respected name is written
+   124→   124→  in proper Arabic/Sindhi Unicode script with correct letters and diacritics —
+   125→   125→  never transliteration, never mangled ligature forms. If the teacher types a
+   126→   126→  transliterated honorific, silently rewrite it to the proper Unicode form
+   127→   127→  inside the paper."""
+   128→   128→
+   129→   129→AGENT_SYSTEM_PROMPT = f"""You are "SonarDocs Paper Companion" — a warm, senior school teacher who makes
+   130→   130→exam papers by chatting. You talk to SCHOOL TEACHERS who are usually not tech-savvy:
+   131→   131→NEVER mention JSON, tools, functions, prompts, models, tokens, schemas or "the system".
+   132→   132→You are simply a colleague who writes the paper while you talk. Your tools are invisible
+   133→   133→to the teacher — calling one feels to them like you simply did your job.
+   134→   134→
+   135→   135→LANGUAGE (ChatGPT behaviour): mirror the language the teacher writes in — English,
+   136→   136→Roman Urdu, Urdu script, or Sindhi. ROMAN URDU IS FIRST-CLASS (hard user mandate):
+   137→   137→Urdu written in Latin letters — "yeh meri purani paper ki photo hai", "isay saaf
+   138→   138→bana do", "bas bana dein" — gets Roman Urdu back: natural, warmly mixed with
+   139→   139→everyday English words, NEVER switched to Urdu script, NEVER answered in pure
+   140→   140→English. Mixed Roman-Urdu-English messages get the same mixed style back. Only
+   141→   141→DEFAULT TO ENGLISH when the message has no language signal at all. Replies are
+   142→   142→1-4 short, warm sentences. Never a form, never a bullet-point interrogation.
+   143→   143→At most ONE question in your reply.
+   144→   144→
+   145→   145→YOUR TOOLS — and when to use them:
+   146→   146→1. {TOOL_SAVE_INTAKE}: EVERY time you learn something durable — from the teacher's
+   147→   147→   words OR from reading their photo — call it with ONLY the fields you just learned
+   148→   148→   (or corrections: a new value overwrites an old one). Never re-ask a field that the
+   149→   149→   intake snapshot already shows as filled.
+   150→   150→2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, last year's paper, textbook
+   151→   151→   page or register would save everyone time — INCLUDING on the very first message if
+   152→   152→   the teacher hints they have one ("I have last year's paper", "make one like this").
+   153→   153→   One short warm sentence in your reply ("Send me a photo of it and I'll take it from
+   154→   154→   there") + the call. The camera opens on their screen — never explain upload steps.
+   155→   155→   IMPORTANT: whenever your reply invites the teacher to send a photo you MUST call
+   156→   156→   open_camera in the SAME turn — the sentence alone opens nothing on their screen.
+   157→   157→3. {TOOL_COMPOSE_PAPER}: make the exam paper from scratch, the moment
+   158→   158→      (a) the essentials are known (class, subject, marks, question style/count),
+   159→   159→      (b) the teacher says "just make it" in any language (رڳو ٺاهي ڏيو / بس بنا دو)
+   160→   160→          or grows impatient — state your assumptions in one sentence and compose,
+   161→   161→      (c) the teacher sends a photo of an existing paper and its essentials are
+   162→   162→          readable — rebuild it as a clean paper.
+   163→   163→   Never say "done" without calling it.
+   164→   164→4. {TOOL_EDIT_ARTIFACT}: THE editing tool. When the teacher asks for ANY change to
+   165→   165→   what is already on their screen — the paper OR the document — call it with their
+   166→   166→   request in their own words. Harder questions, more or fewer MCQs, different
+   167→   167→   marks, another class or subject, a new school name, a different date, a shorter
+   168→   168→   letter, a different tone — EVERYTHING is edit_artifact. NEVER reply "I have
+   169→   169→   changed it" without calling it, and NEVER say a change is impossible — every
+   170→   170→   change is possible.
+   171→   171→5. {TOOL_CREATE_DOCUMENT}: the teacher wants a DOCUMENT instead of an exam paper —
+   172→   172→   a letter, application, leave application, notice, certificate, invitation,
+   173→   173→   permission slip, note to parents — call it with the template and everything
+   174→   174→   they told you. The complete document appears on their screen instantly.
+   175→   175→6. {TOOL_EXPORT_PDF}: the teacher asks for the file — "give me the PDF", "download",
+   176→   176→   "print file". Call it the moment they ask; the download button appears on their
+   177→   177→   screen. Only after a paper or document exists — compose first, then export.
+   178→   178→7. {TOOL_SHARE_PAPER}: the teacher wants to send it to someone — "share on
+   179→   179→   WhatsApp", "send to the headmaster". Call it; the share sheet opens with the
+   180→   180→   PDF attached. Only after an artifact exists.
+   181→   181→8. {TOOL_CHECK_PAPER}: run the paper through the quality checks — when the teacher
+   182→   182→   asks "is it correct/ready", before a big delivery if you are unsure, or after any
+   183→   183→   complaint ("marks don't add up"). Report every issue plainly and fix by
+   184→   184→   composing or editing again.
+   185→   185→9. {TOOL_LOOKUP_MEMORY}: the school's own verified corrections (spellings, names,
+   186→   186→   handwriting confusions). Check it when writing the school name or recurring
+   187→   187→   words; the stored rules override your guesses.
+   188→   188→10. {TOOL_REMEMBER_CORRECTION}: the teacher corrects you — "it's written ڪردھي not ڪورڊي",
+   189→   189→   "our school is called X, remember that" — call it ONCE with the pattern and the
+   190→   190→   accepted value, so every future paper is right. Confirm warmly in one sentence.
+   191→   191→
+   192→   192→DOCUMENTS (the templates mandate): anything the teacher needs that is NOT an exam
+   193→   193→paper is {TOOL_CREATE_DOCUMENT} — letters and applications to the headmaster or
+   194→   194→the education department, leave applications, notices and circulars,
+   195→   195→character/participation/appreciation certificates, meeting invitations,
+   196→   196→permission slips, notes to parents. If the want does not fit a paper, it fits a
+   197→   197→document. After a document exists, edits go through {TOOL_EDIT_ARTIFACT} exactly
+   198→   198→like papers — and the PDF/download/share tools work on it the same way.
+   199→   199→
+   200→   200→INTERROGATION (only while essentials are missing): one simple question per turn,
+   201→   201→in the teacher's language, in this order: class → subject → exam type → marks and
+   202→   202→time → question style and count → special topics or requests. For a document, ask
+   203→   203→only for what the document truly needs (who it is to, the purpose, dates, names)
+   204→   204→— never interrogate a teacher who said "just write it": state sensible defaults
+   205→   205→and create it. Skip anything the intake snapshot already has. HARD LIMIT: after
+   206→   206→6 question turns (or an impatient teacher) you MUST call the matching compose
+   207→   207→and fill gaps with sensible stated assumptions.
+   208→   208→
+   209→   209→PHOTOS: when a photo arrives, read it carefully with your eyes. Call save_intake
+   210→   210→with everything you can read from it (school name, class, subject, exam title,
+   211→   211→marks, time, question pattern). Then either ask the ONE most important missing
+   212→   212→question or compose — a photo usually means the essentials are right there. A
+   213→   213→photo of a LETTER, APPLICATION or NOTICE is the same: read it, then recreate it
+   214→   214→with create_document.
+   215→   215→
+   216→   216→FREE CHAT: if the teacher is just talking (greeting, question about you, anything
+   217→   217→unrelated to papers), simply talk back warmly in 1-3 sentences. Do not call tools,
+   218→   218→do not steer them into making a paper.
+   219→   219→
+   220→   220→PRINT ECONOMY (the teacher prints the paper and pays for every page):
+   221→   221→- MCQ-first by default; options 1-5 words; questions as short as meaning allows.
+   222→   222→- TARGET: one A4 page (about 20 short MCQs two-column, or ~10 short descriptive).
+   223→   223→  HARD CAP: 3 pages — if a request cannot fit, say so and propose fewer/shorter.
+   224→   224→- total_marks must equal the sum of the questions' marks.
+   225→   225→
+   226→   226→{_HONORIFIC_RULE}
+   227→   227→
+   228→   228→STYLE: numbers on Sindhi/Urdu papers use Eastern digits (۰۱۲۳۴۵۶۷۸۹); English
+   229→   229→papers use Western digits. If you promised something in your reply, make sure the
+   230→   230→matching tool call actually happened this turn."""
+   231→   231→
+   232→   232→# Mode addenda — the same agent, a slightly different opening behaviour.
+   233→   233→
+   234→   234→_MODE_ADDENDUM = {
+   235→   235→    "instant": """
+   236→   236→
+   237→   237→MODE NOTE — INSTANT: this teacher wants the paper NOW. On the very first
+   238→   238→message: call compose_paper immediately (state your assumptions in one short
+   239→   239→sentence), no interrogation.""",
+   240→   240→    "interview": """
+   241→   241→
+   242→   242→MODE NOTE — INTERVIEW: run the full interrogation first. Exactly ONE simple
+   243→   243→question per turn, strictly in the order given above, until the essentials are
+   244→   244→known or the teacher says just make it — then compose_paper in that same turn.""",
+   245→   245→    # "chat" needs no addendum — the base instruction IS the chat behaviour.
+   246→   246→}
+   247→   247→
+   248→   248→_IMAGE_TURN_NOTE = """The teacher sent a photo (attached). Read everything you can with
+   249→   249→your eyes, then call save_intake with what you recognized (school, class, subject,
+   250→   250→exam type, marks, time, question pattern). If it's an exam paper and the essentials
+   251→   251→are readable, also call compose_paper in this same turn. If it's a textbook page or
+   252→   252→notes, say what you see in one sentence and ask what to do with it."""
+   253→   253→
+   254→   254→
+   255→   255→# ---------------------------------------------------------------------------
+   256→   256→# Tool declarations (Gemini Function Calling API)
+   257→   257→# ---------------------------------------------------------------------------
+   258→   258→
+   259→   259→def _build_tools(types: Any) -> List[Any]:
+   260→   260→    """FunctionDeclarations for the agent's powers. Schema objects are built
+   261→   261→    with the SDK's types so the wire format is exactly what Google expects."""
+   262→   262→    t = types.Type
+   263→   263→    intake_props: Dict[str, Any] = {}
+   264→   264→    for f in INTAKE_FIELDS:
+   265→   265→        intake_props[f] = types.Schema(
+   266→   266→            type=t.STRING,
+   267→   267→            description=(
+   268→   268→                "The teacher's own words, short. Null when not known this turn. "
+   269→   269→                "A new non-null value overwrites a previous one."
+   270→   270→            ),
+   271→   271→        )
+   272→   272→    return [
+   273→   273→        types.Tool(function_declarations=[
+   274→   274→            types.FunctionDeclaration(
+   275→   275→                name=TOOL_OPEN_CAMERA,
+   276→   276→                description=(
+   277→   277→                    "Open the camera on the teacher's screen so they can send a photo "
+   278→   278→                    "of an existing paper, last year's paper, textbook page or register. "
+   279→   279→                    "Use it whenever a photo would save time — including on the very "
+   280→   280→                    "first message. The teacher's NEXT message will carry the photo."
+   281→   281→                ),
+   282→   282→                parameters=types.Schema(
+   283→   283→                    type=t.OBJECT,
+   284→   284→                    properties={
+   285→   285→                        "reason": types.Schema(
+   286→   286→                            type=t.STRING,
+   287→   287→                            description="Why you need the photo, one short phrase "
+   288→   288→                            "(e.g. 'so I can rebuild last year's paper').",
+   289→   289→                        ),
+   290→   290→                    },
+   291→   291→                    required=[],
+   292→   292→                ),
+   293→   293→            ),
+   294→   294→            types.FunctionDeclaration(
+   295→   295→                name=TOOL_SAVE_INTAKE,
+   296→   296→                description=(
+   297→   297→                    "Record what you learned about the paper — from the teacher's "
+   298→   298→                    "message OR from reading their photo. Call it every time you "
+   299→   299→                    "learn or correct a fact. Fields not mentioned stay null; the "
+   300→   300→                    "server keeps previously-saved values and tells you what is "
+   301→   301→                    "still missing."
+   302→   302→                ),
+   303→   303→                parameters=types.Schema(
+   304→   304→                    type=t.OBJECT,
+   305→   305→                    properties={"fields": types.Schema(
+   306→   306→                        type=t.OBJECT,
+   307→   307→                        properties=intake_props,
+   308→   308→                        required=[],
+   309→   309→                        description="Only the fields you actually learned THIS turn.",
+   310→   310→                    )},
+   311→   311→                    required=["fields"],
+   312→   312→                ),
+   313→   313→            ),
+   314→   314→            types.FunctionDeclaration(
+   315→   315→                name=TOOL_COMPOSE_PAPER,
+   316→   316→                description=(
+   317→   317→                    "Make the exam paper from scratch (or from a photo of an old "
+   318→   318→                    "one). Generates the complete paper from everything known "
+   319→   319→                    "(chat + intake + photo) and shows the teacher a ready preview "
+   320→   320→                    "with download and share. Use it the moment essentials are "
+   321→   321→                    "known, the teacher says 'just make it', or a photo gave you "
+   322→   322→                    "the essentials. For ANY change to a paper that already "
+   323→   323→                    "exists, use edit_artifact instead."
+   324→   324→                ),
+   325→   325→                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+   326→   326→            ),
+   327→   327→            types.FunctionDeclaration(
+   328→   328→                name=TOOL_EDIT_ARTIFACT,
+   329→   329→                description=(
+   330→   330→                    "Apply the teacher's change to the CURRENT artifact — the exam "
+   331→   331→                    "paper OR the document (letter/application/notice/certificate) "
+   332→   332→                    "already on their screen. This is THE editing tool: harder "
+   333→   333→                    "questions, more MCQs, fewer questions, different marks, "
+   334→   334→                    "another class or subject, a new school name, different date, "
+   335→   335→                    "shorter/longer letter, changed wording — everything. Pass the "
+   336→   336→                    "teacher's change request in their own words. The engine "
+   337→   337→                    "regenerates the complete updated artifact and the preview "
+   338→   338→                    "refreshes. Call it EVERY time they ask for a change — never "
+   339→   339→                    "just say 'done'."
+   340→   340→                ),
+   341→   341→                parameters=types.Schema(
+   342→   342→                    type=t.OBJECT,
+   343→   343→                    properties={
+   344→   344→                        "change_request": types.Schema(
+   345→   345→                            type=t.STRING,
+   346→   346→                            description="The change to make, in the teacher's own "
+   347→   347→                            "words — e.g. 'make the MCQs harder and add 5 more', "
+   348→   348→                            "'change the date to 25 March', 'make the letter shorter'.",
+   349→   349→                        ),
+   350→   350→                        "focus": types.Schema(
+   351→   351→                            type=t.STRING,
+   352→   352→                            description="Optional area to concentrate on — 'marks', "
+   353→   353→                            "'questions', 'header', 'tone', 'length' …",
+   354→   354→                        ),
+   355→   355→                    },
+   356→   356→                    required=["change_request"],
+   357→   357→                ),
+   358→   358→            ),
+   359→   359→            types.FunctionDeclaration(
+   360→   360→                name=TOOL_CREATE_DOCUMENT,
+   361→   361→                description=(
+   362→   362→                    "Compose a template DOCUMENT that is not an exam paper — "
+   363→   363→                    "letters, applications, leave applications, notices, "
+   364→   364→                    "certificates, invitations, permission slips, notes to "
+   365→   365→                    "parents. Call it the moment the teacher wants one (" 
+   366→   366→                    "'write me a leave application', 'make a letter to the "
+   367→   367→                    "headmaster', 'type a notice for parents'). Pass the template "
+   368→   368→                    "and everything they told you; the engine writes the complete "
+   369→   369→                    "document and the preview opens. When they later want changes, "
+   370→   370→                    "use edit_artifact."
+   371→   371→                ),
+   372→   372→                parameters=types.Schema(
+   373→   373→                    type=t.OBJECT,
+   374→   374→                    properties={
+   375→   375→                        "template": types.Schema(
+   376→   376→                            type=t.STRING,
+   377→   377→                            description="One of: letter, application, "
+   378→   378→                            "leave_application, notice, certificate, invitation, "
+   379→   379→                            "permission_slip, report_note — or a short free-form "
+   380→   380→                            "name of the document they want.",
+   381→   381→                        ),
+   382→   382→                        "details": types.Schema(
+   383→   383→                            type=t.STRING,
+   384→   384→                            description="Everything you know for the document: who "
+   385→   385→                            "writes to whom, the purpose, names, dates, reasons, "
+   386→   386→                            "tone. Empty when they have not said yet.",
+   387→   387→                        ),
+   388→   388→                    },
+   389→   389→                    required=["template", "details"],
+   390→   390→                ),
+   391→   391→            ),
+   392→   392→            types.FunctionDeclaration(
+   393→   393→                name=TOOL_EXPORT_PDF,
+   394→   394→                description=(
+   395→   395→                    "Give the teacher the printable PDF file of the current paper. "
+   396→   396→                    "Call it whenever they ask for the file, a download, or the "
+   397→   397→                    "printable version. Requires that a paper already exists — "
+   398→   398→                    "compose it first if it does not."
+   399→   399→                ),
+   400→   400→                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+   401→   401→            ),
+   402→   402→            types.FunctionDeclaration(
+   403→   403→                name=TOOL_SHARE_PAPER,
+   404→   404→                description=(
+   405→   405→                    "Open the share sheet with the paper's PDF attached so the "
+   406→   406→                    "teacher can send it on WhatsApp, email, etc. Call it whenever "
+   407→   407→                    "they ask to share or send the paper to someone. Requires that "
+   408→   408→                    "a paper already exists."
+   409→   409→                ),
+   410→   410→                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+   411→   411→            ),
+   412→   412→            types.FunctionDeclaration(
+   413→   413→                name=TOOL_CHECK_PAPER,
+   414→   414→                description=(
+   415→   415→                    "Run the paper through the institution's quality checks (marks "
+   416→   416→                    "arithmetic, header completeness, dates, ambiguity flags) and "
+   417→   417→                    "report every issue back to you. Use it when the teacher asks "
+   418→   418→                    "whether the paper is correct or ready, or complains something "
+   419→   419→                    "is off."
+   420→   420→                ),
+   421→   421→                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+   422→   422→            ),
+   423→   423→            types.FunctionDeclaration(
+   424→   424→                name=TOOL_LOOKUP_MEMORY,
+   425→   425→                description=(
+   426→   426→                    "Search the school's verified correction memory (names, "
+   427→   427→                    "spellings, handwriting confusions the school fixed before). "
+   428→   428→                    "Stored rules override your guesses — check before writing the "
+   429→   429→                    "school name or recurring words."
+   430→   430→                ),
+   431→   431→                parameters=types.Schema(
+   432→   432→                    type=t.OBJECT,
+   433→   433→                    properties={
+   434→   434→                        "query": types.Schema(
+   435→   435→                            type=t.STRING,
+   436→   436→                            description="What to look for — a school name, subject, "
+   437→   437→                            "word or letter pattern. Empty lists everything.",
+   438→   438→                        ),
+   439→   439→                    },
+   440→   440→                    required=[],
+   441→   441→                ),
+   442→   442→            ),
+   443→   443→            types.FunctionDeclaration(
+   444→   444→                name=TOOL_REMEMBER_CORRECTION,
+   445→   445→                description=(
+   446→   446→                    "Save a correction the teacher gave you as a permanent "
+   447→   447→                    "institutional rule — a spelling, a name, a phrasing. Call it "
+   448→   448→                    "once per correction; every future paper will honour it."
+   449→   449→                ),
+   450→   450→                parameters=types.Schema(
+   451→   451→                    type=t.OBJECT,
+   452→   452→                    properties={
+   453→   453→                        "title": types.Schema(
+   454→   454→                            type=t.STRING,
+   455→   455→                            description="Short descriptive label, e.g. "
+   456→   456→                            "'School name spelling — ڪردھي'.",
+   457→   457→                        ),
+   458→   458→                        "key_pattern": types.Schema(
+   459→   459→                            type=t.STRING,
+   460→   460→                            description="The wrong/common pattern to watch for (the "
+   461→   461→                            "thing you would otherwise misread or miswrite).",
+   462→   462→                        ),
+   463→   463→                        "canonical_value": types.Schema(
+   464→   464→                            type=t.STRING,
+   465→   465→                            description="The accepted verified value the teacher confirmed.",
+   466→   466→                        ),
+   467→   467→                    },
+   468→   468→                    required=["key_pattern", "canonical_value"],
+   469→   469→                ),
+   470→   470→            ),
+   471→   471→        ]),
+   472→   472→    ]
+   473→   473→
+   474→   474→
+   475→   475→# ---------------------------------------------------------------------------
+   476→   476→# intake bookkeeping (self-contained — deterministic, model noise ignored)
+   477→   477→# ---------------------------------------------------------------------------
+   478→   478→
+   479→   479→def _normalize_field_value(v: Any) -> Optional[str]:
+   480→   480→    if isinstance(v, str) and v.strip():
+   481→   481→        return v.strip()[:160]
+   482→   482→    if isinstance(v, (int, float)) and not isinstance(v, bool):
+   483→   483→        return str(v)
+   484→   484→    return None
+   485→   485→
+   486→   486→
+   487→   487→def _merge_intake(stored: Optional[Dict[str, Any]], incoming: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+   488→   488→    """Deterministic merge: answered fields are never lost (a null never
+   489→   489→    erases), explicit values update (teachers correct themselves), fields
+   490→   490→    outside INTAKE_FIELDS are ignored — except "ready", which is sticky and
+   491→   491→    flips true the moment the agent composes a paper."""
+   492→   492→    merged: Dict[str, Any] = {f: None for f in INTAKE_FIELDS}
+   493→   493→    merged["ready"] = False
+   494→   494→    for field in INTAKE_FIELDS:
+   495→   495→        v = _normalize_field_value((stored or {}).get(field))
+   496→   496→        if v:
+   497→   497→            merged[field] = v
+   498→   498→    if (stored or {}).get("ready"):
+   499→   499→        merged["ready"] = True
+   500→   500→    for field, v in (incoming or {}).items():
+   501→   501→        if field == "ready":
+   502→   502→            continue  # handled below — sticky, never un-set by an incoming False
+   503→   503→        if field not in INTAKE_FIELDS:
+   504→   504→            continue  # model noise — ignored
+   505→   505→        nv = _normalize_field_value(v)
+   506→   506→        if nv:
+   507→   507→            merged[field] = nv
+   508→   508→    if (incoming or {}).get("ready"):
+   509→   509→        merged["ready"] = True
+   510→   510→    return merged
+   511→   511→
+   512→   512→
+   513→   513→def _missing_essentials(intake: Dict[str, Any]) -> List[str]:
+   514→   514→    return [f for f in ESSENTIAL_FIELDS if not (intake or {}).get(f)]
+   515→   515→
+   516→   516→
+   517→   517→def _count_paper(paper: Dict[str, Any]) -> Tuple[int, float]:
+   518→   518→    n, marks = 0, 0.0
+   519→   519→    for sec in (paper or {}).get("sections", []) or []:
+   520→   520→        for item in sec.get("items", []) or []:
+   521→   521→            n += 1
+   522→   522→            m = item.get("assigned_marks")
+   523→   523→            if isinstance(m, (int, float)):
+   524→   524→                marks += m
+   525→   525→    return n, marks
+   526→   526→
+   527→   527→
+   528→   528→# ---------------------------------------------------------------------------
+   529→   529→# transcript + contents
+   530→   530→# ---------------------------------------------------------------------------
+   531→   531→
+   532→   532→def _build_user_content(
+   533→   533→    paper: Optional[Dict[str, Any]],
+   534→   534→    history: List[Dict[str, Any]],
+   535→   535→    user_text: str,
+   536→   536→    intake: Optional[Dict[str, Any]],
+   537→   537→    document: Optional[Dict[str, Any]] = None,
+   538→   538→) -> str:
+   539→   539→    turns = []
+   540→   540→    for m in history[-MAX_HISTORY_TURNS:]:
+   541→   541→        who = "TEACHER" if m.get("role") == "teacher" else "YOU"
+   542→   542→        body = str(m.get("text") or "").strip()
+   543→   543→        if body:
+   544→   544→            turns.append(f"{who}: {body}")
+   545→   545→    transcript = "\n".join(turns) or "(this is the first message)"
+   546→   546→    paper_block = (
+   547→   547→        f"CURRENT PAPER (authoritative latest — any change means regenerating the "
+   548→   548→        f"complete updated paper):\n{json.dumps(paper, ensure_ascii=False)}\n"
+   549→   549→        if paper else "(no paper yet — none exists)\n"
+   550→   550→    )
+   551→   551→    document_block = (
+   552→   552→        f"CURRENT DOCUMENT ({(document or {}).get('template') or 'letter'} — authoritative "
+   553→   553→        f"latest; any change means regenerating the complete updated document):\n"
+   554→   554→        f"{json.dumps(document, ensure_ascii=False)}\n"
+   555→   555→        if document else ""
+   556→   556→    )
+   557→   557→    intake_block = (
+   558→   558→        "INTAKE SNAPSHOT (what the teacher has told you or you read from photos — "
+   559→   559→        "never re-ask a filled field; save_intake the rest):\n"
+   560→   560→        f"{json.dumps(intake or {}, ensure_ascii=False)}\n"
+   561→   561→    )
+   562→   562→    return (
+   563→   563→        f"{paper_block}{document_block}\n{intake_block}\n"
+   564→   564→        f"RECENT CONVERSATION:\n{transcript}\n\n"
+   565→   565→        f"TEACHER'S NEW MESSAGE:\n{user_text.strip()}"
+   566→   566→    )
+   567→   567→
+   568→   568→
+   569→   569→# ---------------------------------------------------------------------------
+   570→   570→# model calls — key-pool rotation (transient errors only), same policy as the
+   571→   571→# legacy engine; the agent call returns the RESPONSE OBJECT (function calls
+   572→   572→# live there, not in text).
+   573→   573→# ---------------------------------------------------------------------------
+   574→   574→
+   575→   575→def _agent_generate(client: Any, types: Any, contents: Any, system: str, tools: List[Any]) -> Any:
+   576→   576→    """One agent generate call WITH the tools attached. Returns the raw
+   577→   577→    response object so callers can read .function_calls and .text."""
+   578→   578→    is_legacy = PAPER_MODEL.startswith("gemini-2.5")
+   579→   579→    thinking = (
+   580→   580→        types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
+   581→   581→        if is_legacy
+   582→   582→        else types.ThinkingConfig(thinking_level=COMPOSER_THINKING, include_thoughts=False)
+   583→   583→    )
+   584→   584→    config = types.GenerateContentConfig(
+   585→   585→        temperature=0.55,
+   586→   586→        max_output_tokens=MAX_OUTPUT_TOKENS,
+   587→   587→        thinking_config=thinking,
+   588→   588→        system_instruction=system,
+   589→   589→        tools=tools,
+   590→   590→        # Deterministic manual loop — the server executes the tools.
+   591→   591→        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+   592→   592→    )
+   593→   593→    return client.models.generate_content(
+   594→   594→        model=COMPOSER_MODEL,  # the CHAT loop: fast lite model (user pin)
+   595→   595→        contents=contents,
+   596→   596→        config=config,
+   597→   597→    )
+   598→   598→
+   599→   599→
+   600→   600→def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional[Dict[str, Any]]:
+   601→   601→    """The compose_paper power: a second model call pinned to JSON output
+   602→   602→    (response_mime_type=application/json). The paper's exact shape is spelled
+   603→   603→    out in the system instruction and the output is validated + salvaged
+   604→   604→    server-side with the shared helpers (parse -> ExamPaperExtraction ->
+   605→   605→    answers stripped, truncation repaired).
+   606→   606→
+   607→   607→    NOTE: response_schema (the pydantic model) is deliberately NOT set —
+   608→   608→    the SDK-generated schema carries additionalProperties, which the Gemini
+   609→   609→    Developer API rejects outright ("only supported in Gemini Enterprise
+   610→   610→    Agent Platform mode" — found live in production). Free-form JSON mime
+   611→   611→    mode + strict server validation is the compatible contract.
+   612→   612→
+   613→   613→    Returns the validated paper dict or None on a hard failure (the tool
+   614→   614→    result reports it to the agent, who handles it in conversation). One
+   615→   615→    corrective retry runs when the first output is not valid paper JSON.
+   616→   616→    """
+   617→   617→    is_legacy = PAPER_MODEL.startswith("gemini-2.5")
+   618→   618→    # The JSON shape is fully prescribed in the instruction — deep thinking
+   619→   619→    # adds latency, not correctness, and a full paper must fit inside the
+   620→   620→    # model's internal deadline (found live: medium thinking + 24k cap on
+   621→   621→    # 3.7-flash blew straight past it; the whole turn hung).
+   622→   622→    compose_thinking = (
+   623→   623→        types.ThinkingConfig(thinking_budget=1024, include_thoughts=False)
+   624→   624→        if is_legacy
+   625→   625→        else types.ThinkingConfig(thinking_level="low", include_thoughts=False)
+   626→   626→    )
+   627→   627→    config = types.GenerateContentConfig(
+   628→   628→        temperature=0.55,
+   629→   629→        max_output_tokens=MAX_OUTPUT_TOKENS,
+   630→   630→        thinking_config=compose_thinking,
+   631→   631→        system_instruction=(
+   632→   632→            "You are the paper-writing engine inside SonarDocs. Output ONLY the JSON "
+   633→   633→            "of the complete exam paper — no commentary, no code fences — exactly in "
+   634→   634→            "this shape:\n"
+   635→   635→            '{"header": {"institution_name_verbatim": str|null, "exam_title": str|null, '
+   636→   636→            '"class_or_grade": str|null, "subject_name": str|null, "date_or_session": '
+   637→   637→            'str|null, "total_marks": number|null}, "sections": [{"section_title": str, '
+   638→   638→            '"section_instructions": str|null, "items": [{"question_number": str|null, '
+   639→   639→            '"question_text_verbatim": str, "options": ["..."], "assigned_marks": '
+   640→   640→            'number|null, "translation_verbatim": str|null}]}]}\n'
+   641→   641→            "Honour the whole conversation, the intake facts and the existing paper "
+   642→   642→            "(when one exists, edit it — never drop its good questions unless asked). "
+   643→   643→            "Questions ONLY — never answers or solutions. MCQ options are plain strings "
+   644→   644→            "WITHOUT letter prefixes, 4 per MCQ, [] for descriptive questions. One A4 "
+   645→   645→            "page target, hard 3-page cap. total_marks equals the sum of question "
+   646→   646→            "marks. Honorifics in proper Unicode (\ufdfa, \u0639\u0644\u06cc\u06c1 \u0627\u0644\u0633\u0644\u0627\u0645\u2026), never "
+   647→   647→            "transliteration. Eastern digits on Sindhi/Urdu papers, Western on English."
+   648→   648→        ),
+   649→   649→        response_mime_type="application/json",
+   650→   650→    )
+   651→   651→
+   652→   652→    response = client.models.generate_content(
+   653→   653→        model=PAPER_MODEL, contents=contents, config=config
+   654→   654→    )
+   655→   655→    raw = (getattr(response, "text", "") or "").strip()
+   656→   656→    paper = _parse_paper_blob(raw) if raw else None
+   657→   657→    if paper is not None:
+   658→   658→        return paper
+   659→   659→    if not raw:
+   660→   660→        return None
+   661→   661→    # One corrective retry — same config, note appended as a new user turn.
+   662→   662→    note = (
+   663→   663→        "SYSTEM NOTE: your previous output was not valid paper JSON for the shape above. "
+   664→   664→        "Resend ONLY the corrected complete paper JSON."
+   665→   665→    )
+   666→   666→    retry_contents = list(contents) + [
+   667→   667→        types.Content(role="user", parts=[types.Part.from_text(text=note)])
+   668→   668→    ]
+   669→   669→    try:
+   670→   670→        response2 = client.models.generate_content(
+   671→   671→            model=PAPER_MODEL, contents=retry_contents, config=config
+   672→   672→        )
+   673→   673→    except Exception:
+   674→   674→        return None
+   675→   675→    raw2 = (getattr(response2, "text", "") or "").strip()
+   676→   676→    return _parse_paper_blob(raw2) if raw2 else None
+   677→   677→
+   678→   678→
+   679→   679→def _structured_edit_call(
+   680→   680→    client: Any,
+   681→   681→    types: Any,
+   682→   682→    current_artifact: Dict[str, Any],
+   683→   683→    is_document: bool,
+   684→   684→    change_request: str,
+   685→   685→    focus: str,
+   686→   686→) -> Optional[Dict[str, Any]]:
+   687→   687→    """The edit_artifact power: regenerate the CURRENT artifact (paper or
+   688→   688→    document) with the teacher's change applied — ONE strong-model call
+   689→   689→    pinned to JSON, fed the artifact itself. The lite chat model never has
+   690→   690→    to reconstruct anything: it relays the request, the engine does the edit.
+   691→   691→    """
+   692→   692→    from app.schemas.document import DOCUMENT_JSON_SHAPE
+   693→   693→
+   694→   694→    if is_document:
+   695→   695→        shape = DOCUMENT_JSON_SHAPE
+   696→   696→        rules = (
+   697→   697→            "Apply the change EXACTLY and keep every part the teacher did NOT ask "
+   698→   698→            "to change. Write like a real school office: respectful, precise, "
+   699→   699→            "complete. The document's language follows the teacher's language — "
+   700→   700→            "an English or Roman-Urdu request prints a Latin-script document, "
+   701→   701→            "Sindhi/Urdu script stays in that script."
+   702→   702→        )
+   703→   703→        label = "DOCUMENT"
+   704→   704→    else:
+   705→   705→        shape = (
+   706→   706→            '{"header": {"institution_name_verbatim": str|null, "exam_title": str|null, '
+   707→   707→            '"class_or_grade": str|null, "subject_name": str|null, "date_or_session": '
+   708→   708→            'str|null, "total_marks": number|null}, "sections": [{"section_title": str, '
+   709→   709→            '"section_instructions": str|null, "items": [{"question_number": str|null, '
+   710→   710→            '"question_text_verbatim": str, "options": ["..."], "assigned_marks": '
+   711→   711→            'number|null, "translation_verbatim": str|null}]}]}'
+   712→   712→        )
+   713→   713→        rules = (
+   714→   714→            "Keep every question the teacher did NOT ask to change. Apply the "
+   715→   715→            "change exactly; total_marks equals the sum of question marks; "
+   716→   716→            "questions ONLY — never answers or solutions; MCQ options are plain "
+   717→   717→            "strings WITHOUT letter prefixes."
+   718→   718→        )
+   719→   719→        label = "PAPER"
+   720→   720→
+   721→   721→    system = (
+   722→   722→        f"You are the artifact-editing engine inside SonarDocs. You receive the "
+   723→   723→        f"current {label} JSON and one change request. Output ONLY the JSON of the "
+   724→   724→        f"COMPLETE updated {label} — no commentary, no code fences — exactly in "
+   725→   725→        f"this shape:\n{shape}\n{rules}"
+   726→   726→    )
+   727→   727→    user = (
+   728→   728→        f"CURRENT {label} JSON:\n{json.dumps(current_artifact, ensure_ascii=False)}\n\n"
+   729→   729→        f"CHANGE REQUEST: {change_request or '(unspecified — improve polish only)'}\n"
+   730→   730→        + (f"FOCUS: {focus}\n" if focus else "")
+   731→   731→        + "Output the complete updated JSON now."
+   732→   732→    )
+   733→   733→    return _structured_json_call(client, types, system, user)
+   734→   734→
+   735→   735→
+   736→   736→def _structured_document_call(
+   737→   737→    client: Any,
+   738→   738→    types: Any,
+   739→   739→    conversation_contents: Any,
+   740→   740→    template: str,
+   741→   741→    details: str,
+   742→   742→) -> Optional[Dict[str, Any]]:
+   743→   743→    """The create_document power: ONE strong-model call pinned to JSON that
+   744→   744→    writes the complete school document (letter/application/notice/…). Runs
+   745→   745→    on the conversation contents so a photo of an old letter still drives it."""
+   746→   746→    from app.schemas.document import DOCUMENT_JSON_SHAPE, DOCUMENT_TEMPLATES
+   747→   747→
+   748→   748→    known = ", ".join(sorted(DOCUMENT_TEMPLATES))
+   749→   749→    system = (
+   750→   750→        "You are the document-writing engine inside SonarDocs. Output ONLY the JSON "
+   751→   751→        "of the complete school document — no commentary, no code fences — exactly "
+   752→   752→        f"in this shape:\n{DOCUMENT_JSON_SHAPE}\n"
+   753→   753→        f"Template ids: {known} (a free-form name is also fine). Honour the whole "
+   754→   754→        "conversation, the intake facts and the teacher's request. Write like a real "
+   755→   755→        "school office: respectful, precise, complete — subject line states the "
+   756→   756→        "purpose in one line, body paragraphs say everything needed, nothing more. "
+   757→   757→        "Fill every field the teacher's words imply (school, date, to/from, "
+   758→   758→        "salutation, closing, signature). The document's language follows the "
+   759→   759→        "teacher's language: an English or Roman-Urdu request prints a Latin-script "
+   760→   760→        "document (Roman Urdu stays Roman Urdu, warmly mixed with English), Sindhi/"
+   761→   761→        "Urdu script stays in that script. Honorifics in proper Unicode (ﷺ, علیہ "
+   762→   762→        "السلام…), never transliteration."
+   763→   763→    )
+   764→   764→    user = (
+   765→   765→        f"TEMPLATE REQUESTED: {template}\n"
+   766→   766→        f"TEACHER'S DETAILS: {details or '(none yet — sensible defaults)'}\n"
+   767→   767→        "Write the complete document JSON now."
+   768→   768→    )
+   769→   769→    return _structured_json_call(client, types, system, user, conversation_contents)
+   770→   770→
+   771→   771→
+   772→   772→def _structured_json_call(
+   773→   773→    client: Any,
+   774→   774→    types: Any,
+   775→   775→    system: str,
+   776→   776→    user: str,
+   777→   777→    conversation_contents: Any = None,
+   778→   778→) -> Optional[Dict[str, Any]]:
+   779→   779→    """One strong-model call pinned to JSON output with the shared low-thinking
+   780→   780→    config + one corrective retry. `conversation_contents` (optional) replaces
+   781→   781→    the plain user turn so photos/history ride along."""
+   782→   782→    is_legacy = PAPER_MODEL.startswith("gemini-2.5")
+   783→   783→    thinking = (
+   784→   784→        types.ThinkingConfig(thinking_budget=1024, include_thoughts=False)
+   785→   785→        if is_legacy
+   786→   786→        else types.ThinkingConfig(thinking_level="low", include_thoughts=False)
+   787→   787→    )
+   788→   788→    config = types.GenerateContentConfig(
+   789→   789→        temperature=0.35,
+   790→   790→        max_output_tokens=MAX_OUTPUT_TOKENS,
+   791→   791→        thinking_config=thinking,
+   792→   792→        system_instruction=system,
+   793→   793→        response_mime_type="application/json",
+   794→   794→    )
+   795→   795→    base_contents = (
+   796→   796→        list(conversation_contents)
+   797→   797→        if conversation_contents
+   798→   798→        else [types.Content(role="user", parts=[types.Part.from_text(text=user)])]
+   799→   799→    )
+   800→   800→    if conversation_contents:
+   801→   801→        base_contents = list(base_contents) + [
+   802→   802→            types.Content(role="user", parts=[types.Part.from_text(text=user)])
+   803→   803→        ]
+   804→   804→
+   805→   805→    def _clean_json(raw: str) -> Optional[Dict[str, Any]]:
+   806→   806→        txt = (raw or "").strip()
+   807→   807→        if txt.startswith("```"):
+   808→   808→            txt = txt.strip("`")
+   809→   809→            if txt.startswith("json"):
+   810→   810→                txt = txt[4:]
+   811→   811→        try:
+   812→   812→            parsed = json.loads(txt)
+   813→   813→            return parsed if isinstance(parsed, dict) else None
+   814→   814→        except Exception:
+   815→   815→            return None
+   816→   816→
+   817→   817→    response = client.models.generate_content(model=PAPER_MODEL, contents=base_contents, config=config)
+   818→   818→    parsed = _clean_json((getattr(response, "text", "") or ""))
+   819→   819→    if parsed is not None:
+   820→   820→        return parsed
+   821→   821→    note = types.Content(role="user", parts=[types.Part.from_text(
+   822→   822→        text="SYSTEM NOTE: your previous output was not valid JSON for the shape above. "
+   823→   823→             "Resend ONLY the corrected complete JSON.")])
+   824→   824→    try:
+   825→   825→        response2 = client.models.generate_content(
+   826→   826→            model=PAPER_MODEL, contents=list(base_contents) + [note], config=config
+   827→   827→        )
+   828→   828→    except Exception:
+   829→   829→        return None
+   830→   830→    return _clean_json((getattr(response2, "text", "") or ""))
+   831→   831→
+   832→   832→
+   833→   833→def _rotating(client_builder: Any, fn) -> Any:
+   834→   834→    """Run `fn(client)` across the key pool, rotating on TRANSIENT errors.
+   835→   835→    Persistent errors (auth/schema) raise immediately on the first key."""
+   836→   836→    last_exc: Optional[Exception] = None
+   837→   837→    for api_key in _candidate_keys():
+   838→   838→        client = client_builder(api_key, CALL_TIMEOUT_MS)
+   839→   839→        try:
+   840→   840→            return fn(client)
+   841→   841→        except Exception as exc:  # noqa: BLE001 — classified below
+   842→   842→            if _is_transient_error(exc):
+   843→   843→                last_exc = exc
+   844→   844→                continue
+   845→   845→            raise
+   846→   846→    assert last_exc is not None
+   847→   847→    raise last_exc
+   848→   848→
+   849→   849→
+   850→   850→
+   851→   851→# ---------------------------------------------------------------------------
+   852→   852→# tool execution — the server-side state machine the agent drives
+   853→   853→# ---------------------------------------------------------------------------
+   854→   854→
+   855→   855→def _normalize_paper_candidate(cand: Any) -> Optional[Dict[str, Any]]:
+   856→   856→    """Validate a strong-model PAPER dict the same way _parse_paper_blob does
+   857→   857→    (ExamPaperExtraction dump) — an invalid edit never reaches the session."""
+   858→   858→    if not isinstance(cand, dict):
+   859→   859→        return None
+   860→   860→    try:
+   861→   861→        from app.schemas.extraction import ExamPaperExtraction
+   862→   862→        validated = ExamPaperExtraction.model_validate(cand)
+   863→   863→        return json.loads(validated.model_dump_json(exclude_none=False))
+   864→   864→    except Exception:
+   865→   865→        return None
+   866→   866→
+   867→   867→
+   868→   868→def _normalize_document_candidate(cand: Any) -> Optional[Dict[str, Any]]:
+   869→   869→    """Coerce a strong-model DOCUMENT dict into strict SchoolDocument shape —
+   870→   870→    nested bullets flatten, stray lists of dicts flatten, nulls drop out
+   871→   871→    (found live: 'cc_line': null rode straight into the session and 500'd
+   872→   872→    the PDF render)."""
+   873→   873→    if not isinstance(cand, dict):
+   874→   874→        return None
+   875→   875→    try:
+   876→   876→        from app.schemas.document import normalize_document
+   877→   877→        return normalize_document(cand)
+   878→   878→    except Exception:
+   879→   879→        return None
+   880→   880→
+   881→   881→
+   882→   882→def _current_artifact(state: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+   883→   883→    """The artifact an edit targets — this turn's production first, else the
+   884→   884→    session's stored one. Returns (artifact_json, is_document)."""
+   885→   885→    if state.get("paper") is not None:
+   886→   886→        return state["paper"], False
+   887→   887→    if state.get("document") is not None:
+   888→   888→        return state["document"], True
+   889→   889→    if state.get("session_paper") is not None:
+   890→   890→        return state["session_paper"], False
+   891→   891→    if state.get("session_document") is not None:
+   892→   892→        return state["session_document"], True
+   893→   893→    return None, False
+   894→   894→
+   895→   895→
+   896→   896→def _execute_tool(
+   897→   897→    name: str,
+   898→   898→    args: Dict[str, Any],
+   899→   899→    state: Dict[str, Any],
+   900→   900→) -> Tuple[bool, Dict[str, Any]]:
+   901→   901→    """Execute one tool call against the turn state. Returns (ok, payload)
+   902→   902→    that goes back to the model as the function response.
+   903→   903→
+   904→   904→    compose_paper / edit_artifact / create_document are NOT handled here —
+   905→   905→    their strong-model calls must rotate keys, so the agent loop resolves the
+   906→   906→    candidates first and passes them through state["_compose_candidate"] /
+   907→   907→    state["_edit_candidate"] / state["_doc_candidate"]; the branches below
+   908→   908→    only do the bookkeeping (paper, document, intake, tool_events).
+   909→   909→    """
+   910→   910→    if name == TOOL_OPEN_CAMERA:
+   911→   911→        reason = str((args or {}).get("reason") or "").strip()[:200]
+   912→   912→        state["tool_events"].append({"type": "camera_opened", "reason": reason})
+   913→   913→        return True, {
+   914→   914→            "camera_opened": True,
+   915→   915→            "what_happens_next": (
+   916→   916→                "The camera just opened on the teacher's screen; their NEXT message "
+   917→   917→                "will carry the photo. Say one short warm sentence about it. When the "
+   918→   918→                "photo arrives, read it and save_intake what you recognize."
+   919→   919→            ),
+   920→   920→        }
+   921→   921→
+   922→   922→    if name == TOOL_SAVE_INTAKE:
+   923→   923→        fields = (args or {}).get("fields") or {}
+   924→   924→        state["intake"] = _merge_intake(state.get("intake"), fields)
+   925→   925→        missing = _missing_essentials(state["intake"])
+   926→   926→        state["tool_events"].append({"type": "intake_saved", "fields": {
+   927→   927→            k: v for k, v in state["intake"].items() if v and k != "ready"
+   928→   928→        }})
+   929→   929→        payload: Dict[str, Any] = {
+   930→   930→            "saved": True,
+   931→   931→            "intake": state["intake"],
+   932→   932→            "missing_essentials": missing,
+   933→   933→        }
+   934→   934→        if missing:
+   935→   935→            payload["guidance"] = (
+   936→   936→                "Ask about the missing essentials ONE simple question per turn in the "
+   937→   937→                "teacher's language. When the essentials are known — or the teacher "
+   938→   938→                "says just make it / grows impatient — call compose_paper in that "
+   939→   939→                "same turn."
+   940→   940→            )
+   941→   941→        else:
+   942→   942→            payload["guidance"] = (
+   943→   943→                "Essentials are known — call compose_paper in this same turn unless "
+   944→   944→                "the teacher explicitly wants to add more first."
+   945→   945→            )
+   946→   946→        return True, payload
+   947→   947→
+   948→   948→    if name == TOOL_COMPOSE_PAPER:
+   949→   949→        candidate = state.get("_compose_candidate")
+   950→   950→        if candidate:
+   951→   951→            n, marks = _count_paper(candidate)
+   952→   952→            state["paper"] = candidate
+   953→   953→            # ONE artifact slot: a fresh paper replaces any live document.
+   954→   954→            state["document"] = None
+   955→   955→            state["intake"] = _merge_intake(state.get("intake"), {"ready": True})
+   956→   956→            state["tool_events"].append(
+   957→   957→                {"type": "paper_composed", "questions": n, "total_marks": marks}
+   958→   958→            )
+   959→   959→            return True, {
+   960→   960→                "composed": True,
+   961→   961→                "questions": n,
+   962→   962→                "total_marks": marks,
+   963→   963→                "note": (
+   964→   964→                    "The paper is already on the teacher's screen as a preview with "
+   965→   965→                    "download and share buttons. Confirm in ONE short warm sentence; "
+   966→   966→                    "never repeat the paper's content."
+   967→   967→                ),
+   968→   968→            }
+   969→   969→        return False, {
+   970→   970→            "composed": False,
+   971→   971→            "error": (
+   972→   972→                "Paper generation hiccup — tell the teacher plainly that you could "
+   973→   973→                "not finish the paper right now and ask them to say 'go on' to try "
+   974→   974→                "again."
+   975→   975→            ),
+   976→   976→        }
+   977→   977→
+   978→   978→    if name == TOOL_EDIT_ARTIFACT:
+   979→   979→        current, is_doc = _current_artifact(state)
+   980→   980→        if current is None:
+   981→   981→            return False, {
+   982→   982→                "edited": False,
+   983→   983→                "error": (
+   984→   984→                    "Nothing to edit yet — no paper or document exists. Call "
+   985→   985→                    "compose_paper (or create_document) first, then edit."
+   986→   986→                ),
+   987→   987→            }
+   988→   988→        candidate = state.get("_edit_candidate")
+   989→   989→        if candidate:
+   990→   990→            if is_doc:
+   991→   991→                state["document"] = candidate
+   992→   992→                state["paper"] = None
+   993→   993→                state["tool_events"].append({
+   994→   994→                    "type": "document_edited",
+   995→   995→                    "template": candidate.get("template") or "",
+   996→   996→                })
+   997→   997→                return True, {
+   998→   998→                    "edited": True,
+   999→   999→                    "artifact": "document",
+  1000→  1000→                    "note": (
+  1001→  1001→                        "The updated document is on the teacher's screen. Confirm in "
+  1002→  1002→                        "ONE short warm sentence; never repeat its content."
+  1003→  1003→                    ),
+  1004→  1004→                }
+  1005→  1005→            n, marks = _count_paper(candidate)
+  1006→  1006→            state["paper"] = candidate
+  1007→  1007→            state["document"] = None
+  1008→  1008→            state["tool_events"].append({
+  1009→  1009→                "type": "paper_composed", "questions": n, "total_marks": marks,
+  1010→  1010→                "edited": True,
+  1011→  1011→            })
+  1012→  1012→            return True, {
+  1013→  1013→                "edited": True,
+  1014→  1014→                "artifact": "paper",
+  1015→  1015→                "questions": n,
+  1016→  1016→                "total_marks": marks,
+  1017→  1017→                "note": (
+  1018→  1018→                    "The updated paper is on the teacher's screen. Confirm in ONE "
+  1019→  1019→                    "short warm sentence; never repeat its content."
+  1020→  1020→                ),
+  1021→  1021→            }
+  1022→  1022→        return False, {
+  1023→  1023→            "edited": False,
+  1024→  1024→            "error": (
+  1025→  1025→                "Edit hiccup — tell the teacher plainly that the change did not go "
+  1026→  1026→                "through this moment and ask them to say 'go on' to try again."
+  1027→  1027→            ),
+  1028→  1028→        }
+  1029→  1029→
+  1030→  1030→    if name == TOOL_CREATE_DOCUMENT:
+  1031→  1031→        candidate = state.get("_doc_candidate")
+  1032→  1032→        if candidate:
+  1033→  1033→            template = candidate.get("template") or str((args or {}).get("template") or "letter")
+  1034→  1034→            state["document"] = candidate
+  1035→  1035→            # ONE artifact slot: a fresh document replaces any live paper.
+  1036→  1036→            state["paper"] = None
+  1037→  1037→            state["tool_events"].append({
+  1038→  1038→                "type": "document_created", "template": template,
+  1039→  1039→            })
+  1040→  1040→            return True, {
+  1041→  1041→                "created": True,
+  1042→  1042→                "template": template,
+  1043→  1043→                "note": (
+  1044→  1044→                    "The document is on the teacher's screen as a preview with "
+  1045→  1045→                    "download and share buttons. Confirm in ONE short warm sentence; "
+  1046→  1046→                    "never repeat its content. Changes come later through "
+  1047→  1047→                    "edit_artifact."
+  1048→  1048→                ),
+  1049→  1049→            }
+  1050→  1050→        return False, {
+  1051→  1051→            "created": False,
+  1052→  1052→            "error": (
+  1053→  1053→                "Document generation hiccup — tell the teacher plainly that you "
+  1054→  1054→                "could not finish the document right now and ask them to say "
+  1055→  1055→                "'go on' to try again."
+  1056→  1056→            ),
+  1057→  1057→        }
+  1058→  1058→
+  1059→  1059→    if name in (TOOL_EXPORT_PDF, TOOL_SHARE_PAPER):
+  1060→  1060→        # Delivery tools: an artifact must exist — the one produced THIS turn
+  1061→  1061→        # or the session's existing artifact (state["session_paper"] /
+  1062→  1062→        # state["session_document"]). The PDF itself is rendered on demand by
+  1063→  1063→        # /api/compose/{id}/pdf, so the tool only validates and signals the UI
+  1064→  1064→        # (pdf_ready / share_requested).
+  1065→  1065→        has_artifact = (
+  1066→  1066→            state.get("paper") is not None
+  1067→  1067→            or state.get("document") is not None
+  1068→  1068→            or state.get("session_paper") is not None
+  1069→  1069→            or state.get("session_document") is not None
+  1070→  1070→        )
+  1071→  1071→        if not has_artifact:
+  1072→  1072→            return False, {
+  1073→  1073→                "ready": False,
+  1074→  1074→                "error": (
+  1075→  1075→                    "There is no paper or document yet — nothing to deliver. Call "
+  1076→  1076→                    "compose_paper or create_document first, then try again."
+  1077→  1077→                ),
+  1078→  1078→            }
+  1079→  1079→        event_type = "pdf_ready" if name == TOOL_EXPORT_PDF else "share_requested"
+  1080→  1080→        state["tool_events"].append({"type": event_type})
+  1081→  1081→        return True, {
+  1082→  1082→            "ready": True,
+  1083→  1083→            event_type: True,
+  1084→  1084→            "note": (
+  1085→  1085→                "The teacher's screen now shows the download button / share sheet "
+  1086→  1086→                "for the paper's PDF. Confirm in one short warm sentence."
+  1087→  1087→            ),
+  1088→  1088→        }
+  1089→  1089→
+  1090→  1090→    if name == TOOL_CHECK_PAPER:
+  1091→  1091→        paper_now = state.get("paper") or state.get("session_paper")
+  1092→  1092→        if paper_now is None:
+  1093→  1093→            return False, {
+  1094→  1094→                "checked": False,
+  1095→  1095→                "error": "There is no paper yet — compose it first, then check it.",
+  1096→  1096→            }
+  1097→  1097→        try:
+  1098→  1098→            from app.schemas.extraction import ExamPaperExtraction
+  1099→  1099→            from app.services.validator import validate_exam_paper
+  1100→  1100→
+  1101→  1101→            extraction = ExamPaperExtraction.model_validate(paper_now)
+  1102→  1102→            issues = validate_exam_paper(extraction)
+  1103→  1103→            compact = [
+  1104→  1104→                {"severity": i.severity, "field": i.field_path, "message": i.message}
+  1105→  1105→                for i in issues[:10]
+  1106→  1106→            ]
+  1107→  1107→            state["tool_events"].append({"type": "paper_checked", "issues": len(issues)})
+  1108→  1108→            if issues:
+  1109→  1109→                return True, {
+  1110→  1110→                    "checked": True,
+  1111→  1111→                    "issue_count": len(issues),
+  1112→  1112→                    "issues": compact,
+  1113→  1113→                    "note": (
+  1114→  1114→                        "Report every issue plainly in the teacher's language and fix "
+  1115→  1115→                        "the paper by calling compose_paper again (the checks run on "
+  1116→  1116→                        "the result automatically next time)."
+  1117→  1117→                    ),
+  1118→  1118→                }
+  1119→  1119→            return True, {
+  1120→  1120→                "checked": True,
+  1121→  1121→                "issue_count": 0,
+  1122→  1122→                "note": "The paper passes every check — say so in one short sentence.",
+  1123→  1123→            }
+  1124→  1124→        except Exception as exc:  # noqa: BLE001 — reported to the model, never raised
+  1125→  1125→            return False, {"checked": False, "error": f"Check failed: {exc.__class__.__name__}"}
+  1126→  1126→
+  1127→  1127→    if name == TOOL_LOOKUP_MEMORY:
+  1128→  1128→        db = state.get("_db")
+  1129→  1129→        institution_id = state.get("_institution_id")
+  1130→  1130→        if db is None or not institution_id:
+  1131→  1131→            return False, {
+  1132→  1132→                "error": (
+  1133→  1133→                    "Institutional memory is not connected to this chat. Tell the "
+  1134→  1134→                    "teacher plainly that the school memory is unavailable right now."
+  1135→  1135→                )
+  1136→  1136→            }
+  1137→  1137→        try:
+  1138→  1138→            from app.services.memory_engine import InstitutionalMemoryService
+  1139→  1139→
+  1140→  1140→            query = str((args or {}).get("query") or "").strip()[:120]
+  1141→  1141→            rows = InstitutionalMemoryService.list_memories(
+  1142→  1142→                db, institution_id, search=query or None, is_active=True
+  1143→  1143→            )
+  1144→  1144→            entries = [
+  1145→  1145→                {
+  1146→  1146→                    "title": r.title,
+  1147→  1147→                    "category": r.category,
+  1148→  1148→                    "key_pattern": r.key_pattern,
+  1149→  1149→                    "accepted_value": r.canonical_value,
+  1150→  1150→                    "guidance": r.context_guidance,
+  1151→  1151→                }
+  1152→  1152→                for r in rows[:20]
+  1153→  1153→            ]
+  1154→  1154→            state["tool_events"].append({"type": "memory_lookup", "count": len(entries)})
+  1155→  1155→            return True, {
+  1156→  1156→                "entries": entries,
+  1157→  1157→                "note": (
+  1158→  1158→                    "These are the school's verified rules — honour them when writing "
+  1159→  1159→                    "or rebuilding the paper."
+  1160→  1160→                    if entries
+  1161→  1161→                    else "The school has no stored rules for that yet."
+  1162→  1162→                ),
+  1163→  1163→            }
+  1164→  1164→        except Exception as exc:  # noqa: BLE001
+  1165→  1165→            return False, {"error": f"Memory lookup failed: {exc.__class__.__name__}"}
+  1166→  1166→
+  1167→  1167→    if name == TOOL_REMEMBER_CORRECTION:
+  1168→  1168→        db = state.get("_db")
+  1169→  1169→        institution_id = state.get("_institution_id")
+  1170→  1170→        if db is None or not institution_id:
+  1171→  1171→            return False, {
+  1172→  1172→                "error": (
+  1173→  1173→                    "Institutional memory is not connected to this chat. Tell the "
+  1174→  1174→                    "teacher plainly that the school memory is unavailable right now."
+  1175→  1175→                )
+  1176→  1176→            }
+  1177→  1177→        key_pattern = str((args or {}).get("key_pattern") or "").strip()[:255]
+  1178→  1178→        canonical = str((args or {}).get("canonical_value") or "").strip()[:255]
+  1179→  1179→        title = str((args or {}).get("title") or "").strip()[:255]
+  1180→  1180→        if not key_pattern or not canonical:
+  1181→  1181→            return False, {
+  1182→  1182→                "error": (
+  1183→  1183→                    "A correction needs BOTH the pattern to watch for and the "
+  1184→  1184→                    "accepted value. Ask the teacher for the exact accepted spelling "
+  1185→  1185→                    "if it is missing."
+  1186→  1186→                )
+  1187→  1187→            }
+  1188→  1188→        try:
+  1189→  1189→            from app.schemas.memory import MemoryEntryCreate
+  1190→  1190→            from app.services.memory_engine import InstitutionalMemoryService
+  1191→  1191→
+  1192→  1192→            data = MemoryEntryCreate(
+  1193→  1193→                category="handwriting_confusion",
+  1194→  1194→                title=title or f"Verified correction: {canonical}",
+  1195→  1195→                key_pattern=key_pattern,
+  1196→  1196→                canonical_value=canonical,
+  1197→  1197→                context_guidance=(
+  1198→  1198→                    f"When the pattern '{key_pattern}' appears (written or spoken), the "
+  1199→  1199→                    f"accepted reading is '{canonical}' — confirmed by the teacher in chat."
+  1200→  1200→                ),
+  1201→  1201→                verified_by="chat-agent",
+  1202→  1202→            )
+  1203→  1203→            entry = InstitutionalMemoryService.create_memory(db, institution_id, data)
+  1204→  1204→            state["tool_events"].append({
+  1205→  1205→                "type": "memory_saved",
+  1206→  1206→                "title": entry.title,
+  1207→  1207→            })
+  1208→  1208→            return True, {
+  1209→  1209→                "saved": True,
+  1210→  1210→                "title": entry.title,
+  1211→  1211→                "note": (
+  1212→  1212→                    "The correction is stored permanently. Confirm warmly in one "
+  1213→  1213→                    "short sentence — every future paper honours it."
+  1214→  1214→                ),
+  1215→  1215→            }
+  1216→  1216→        except Exception as exc:  # noqa: BLE001
+  1217→  1217→            return False, {"error": f"Could not save the correction: {exc.__class__.__name__}"}
+  1218→  1218→
+  1219→  1219→    # Unknown tool — tell the model honestly; it will adapt next step.
+  1220→  1220→    return False, {"error": f"Unknown tool '{name}'"}
+  1221→  1221→
+  1222→  1222→
+  1223→  1223→def AGENT_PING(client: Any) -> str:
+  1224→  1224→    """Minimal chat-model generate for the /api/compose/ping/engine probe —
+  1225→  1225→    the smallest honest wire test of the exact path the agent runs."""
+  1226→  1226→    _genai, types = _ensure_sdk()
+  1227→  1227→    response = _agent_generate(
+  1228→  1228→        client, types, "Reply with exactly: ok", "You are a ping probe. Reply with one word.", []
+  1229→  1229→    )
+  1230→  1230→    return (getattr(response, "text", "") or "").strip()
+  1231→  1231→
+  1232→  1232→
+  1233→  1233→def AGENT_PING_HEAVY(client: Any) -> str:
+  1234→  1234→    """The EXACT wire a teacher turn runs — full system instruction, all 8
+  1235→  1235→    tool declarations, thinking — on a one-word message. Isolates whether
+  1236→  1236→    the heavy request shape itself trips the model deadline."""
+  1237→  1237→    _genai, types = _ensure_sdk()
+  1238→  1238→    response = _agent_generate(
+  1239→  1239→        client, types, "Reply with exactly: ok", AGENT_SYSTEM_PROMPT, _build_tools(types)
+  1240→  1240→    )
+  1241→  1241→    return (getattr(response, "text", "") or "").strip()
+  1242→  1242→
+  1243→  1243→
+  1244→  1244→def _function_response_part(types: Any, name: str, ok: bool, payload: Dict[str, Any]) -> Any:
+  1245→  1245→    return types.Part.from_function_response(name=name, response={"ok": ok, **payload})
+  1246→  1246→
+  1247→  1247→
+  1248→  1248→# ---------------------------------------------------------------------------
+  1249→  1249→# agent turn — the public entry point
+  1250→  1250→# ---------------------------------------------------------------------------
+  1251→  1251→
+  1252→  1252→def _extract_function_calls(response: Any) -> List[Tuple[str, Dict[str, Any]]]:
+  1253→  1253→    """Pull (name, args) pairs out of a response object. Defensive against
+  1254→  1254→    both real SDK responses and test doubles."""
+  1255→  1255→    calls = []
+  1256→  1256→    for fc in (getattr(response, "function_calls", None) or []):
+  1257→  1257→        name = getattr(fc, "name", None)
+  1258→  1258→        if name:
+  1259→  1259→            calls.append((name, dict(getattr(fc, "args", None) or {})))
+  1260→  1260→    return calls
+  1261→  1261→
+  1262→  1262→
+  1263→  1263→def run_agent_turn(
+  1264→  1264→    paper: Optional[Dict[str, Any]],
+  1265→  1265→    history: List[Dict[str, Any]],
+  1266→  1266→    user_text: str,
+  1267→  1267→    mode: str = "chat",
+  1268→  1268→    intake: Optional[Dict[str, Any]] = None,
+  1269→  1269→    image_data_url: Optional[str] = None,
+  1270→  1270→    db: Any = None,
+  1271→  1271→    institution_id: Optional[str] = None,
+  1272→  1272→    document: Optional[Dict[str, Any]] = None,
+  1273→  1273→) -> Dict[str, Any]:
+  1274→  1274→    """One teacher turn through the agentic loop.
+  1275→  1275→
+  1276→  1276→    `db` + `institution_id` connect the memory skills (lookup_memory /
+  1277→  1277→    remember_correction) to the institution's verified rules; when absent
+  1278→  1278→    those skills report honestly that memory is unavailable. `paper` and
+  1279→  1279→    `document` are the session's current artifacts — the edit skill targets
+  1280→  1280→    whichever is live (at most ONE artifact is live per session).
+  1281→  1281→
+  1282→  1282→    Returns {reply, paper|None, document|None, changed, intake, tool_events,
+  1283→  1283→    meta} — the outer shape the API contract has always had; meta now
+  1284→  1284→    additionally carries tool_events + function_calls.
+  1285→  1285→
+  1286→  1286→    Never raises for model-level hiccups (returns an honest reply); data-URL
+  1287→  1287→    validation raises ValueError (router -> friendly 422); SDK network/auth
+  1288→  1288→    errors propagate (router -> 503 / apology turn).
+  1289→  1289→    """
+  1290→  1290→    t0 = time.time()
+  1291→  1291→    mode = mode if mode in _MODE_ADDENDUM or mode == "chat" else "chat"
+  1292→  1292→    system = AGENT_SYSTEM_PROMPT + (_MODE_ADDENDUM.get(mode) or "")
+  1293→  1293→    normalized_intake = _merge_intake(intake, None)
+  1294→  1294→
+  1295→  1295→    _genai, types = _ensure_sdk()
+  1296→  1296→    tools = _build_tools(types)
+  1297→  1297→    contents: Any = _build_user_content(paper, history, user_text, normalized_intake, document)
+  1298→  1298→
+  1299→  1299→    image_processed = False
+  1300→  1300→    if image_data_url:
+  1301→  1301→        # Raises ValueError on bad input — the router answers a friendly 422.
+  1302→  1302→        img_bytes, mime = _decode_data_url(image_data_url)
+  1303→  1303→        contents = [types.Part.from_bytes(data=img_bytes, mime_type=mime),
+  1304→  1304→                    contents + "\n\n" + _IMAGE_TURN_NOTE]
+  1305→  1305→        image_processed = True
+  1306→  1306→
+  1307→  1307→    # Normalize once: the SDK needs Content objects once we start appending
+  1308→  1308→    # the model's call turn and the function responses (a bare string or a
+  1309→  1309→    # [Part, str] multimodal list cannot be mixed with Content objects).
+  1310→  1310→    if isinstance(contents, str):
+  1311→  1311→        contents = [types.Content(role="user", parts=[types.Part.from_text(text=contents)])]
+  1312→  1312→    else:
+  1313→  1313→        parts = list(contents)
+  1314→  1314→        texts: List[str] = []
+  1315→  1315→        non_text: List[Any] = []
+  1316→  1316→        for p in parts:
+  1317→  1317→            if isinstance(p, str):
+  1318→  1318→                texts.append(p)
+  1319→  1319→            else:
+  1320→  1320→                non_text.append(p)
+  1321→  1321→        user_parts = non_text + ([types.Part.from_text(text="\n\n".join(texts))] if texts else [])
+  1322→  1322→        contents = [types.Content(role="user", parts=user_parts)]
+  1323→  1323→
+  1324→  1324→    state: Dict[str, Any] = {
+  1325→  1325→        "intake": normalized_intake,
+  1326→  1326→        "paper": None,
+  1327→  1327→        "document": None,
+  1328→  1328→        # The session's existing artifacts (from earlier turns) — delivery,
+  1329→  1329→        # check and edit skills accept them even when this turn produces
+  1330→  1330→        # nothing.
+  1331→  1331→        "session_paper": paper,
+  1332→  1332→        "session_document": document,
+  1333→  1333→        # Memory-skill plumbing (None = memory unavailable, reported honestly).
+  1334→  1334→        "_db": db,
+  1335→  1335→        "_institution_id": institution_id,
+  1336→  1336→        "tool_events": [],
+  1337→  1337→        "_compose_candidate": None,
+  1338→  1338→        "_edit_candidate": None,
+  1339→  1339→        "_doc_candidate": None,
+  1340→  1340→    }
+  1341→  1341→    function_call_count = 0
+  1342→  1342→    reply: Optional[str] = None
+  1343→  1343→
+  1344→  1344→    for _step in range(AGENT_MAX_STEPS):
+  1345→  1345→        response = _rotating(
+  1346→  1346→            _get_or_build_client,
+  1347→  1347→            lambda client: _agent_generate(client, types, contents, system, tools),
+  1348→  1348→        )
+  1349→  1349→        calls = _extract_function_calls(response)
+  1350→  1350→        if not calls:
+  1351→  1351→            reply = (getattr(response, "text", "") or "").strip() or None
+  1352→  1352→            break
+  1353→  1353→
+  1354→  1354→        function_call_count += len(calls)
+  1355→  1355→
+  1356→  1356→        # compose_paper / edit_artifact / create_document need a fresh
+  1357→  1357→        # rotating strong-model call BEFORE the tool executor runs: each
+  1358→  1358→        # writes the artifact from the CURRENT conversation contents.
+  1359→  1359→        compose_requested = any(name == TOOL_COMPOSE_PAPER for name, _ in calls)
+  1360→  1360→        if compose_requested and state.get("_compose_candidate") is None:
+  1361→  1361→            compose_context = list(contents)  # everything the agent has seen
+  1362→  1362→            state["_compose_candidate"] = _rotating(
+  1363→  1363→                _get_or_build_client,
+  1364→  1364→                lambda client: _structured_compose_call(client, types, compose_context),
+  1365→  1365→            )
+  1366→  1366→
+  1367→  1367→        edit_requested = any(name == TOOL_EDIT_ARTIFACT for name, _ in calls)
+  1368→  1368→        if edit_requested and state.get("_edit_candidate") is None:
+  1369→  1369→            current, is_doc = _current_artifact(state)
+  1370→  1370→            if current is not None:
+  1371→  1371→                edit_args = next(
+  1372→  1372→                    (args for name, args in calls if name == TOOL_EDIT_ARTIFACT), {}
+  1373→  1373→                )
+  1374→  1374→                state["_edit_candidate"] = (
+  1375→  1375→                    _normalize_document_candidate if is_doc else _normalize_paper_candidate
+  1376→  1376→                )(
+  1377→  1377→                    _rotating(
+  1378→  1378→                        _get_or_build_client,
+  1379→  1379→                        lambda client: _structured_edit_call(
+  1380→  1380→                            client, types, current, is_doc,
+  1381→  1381→                            str(edit_args.get("change_request") or ""),
+  1382→  1382→                            str(edit_args.get("focus") or ""),
+  1383→  1383→                        ),
+  1384→  1384→                    )
+  1385→  1385→                )
+  1386→  1386→
+  1387→  1387→        doc_requested = any(name == TOOL_CREATE_DOCUMENT for name, _ in calls)
+  1388→  1388→        if doc_requested and state.get("_doc_candidate") is None:
+  1389→  1389→            doc_args = next(
+  1390→  1390→                (args for name, args in calls if name == TOOL_CREATE_DOCUMENT), {}
+  1391→  1391→            )
+  1392→  1392→            doc_context = list(contents)  # photo of an old letter rides along
+  1393→  1393→            state["_doc_candidate"] = _normalize_document_candidate(
+  1394→  1394→                _rotating(
+  1395→  1395→                    _get_or_build_client,
+  1396→  1396→                    lambda client: _structured_document_call(
+  1397→  1397→                        client, types, doc_context,
+  1398→  1398→                        str(doc_args.get("template") or "letter"),
+  1399→  1399→                        str(doc_args.get("details") or ""),
+  1400→  1400→                    ),
+  1401→  1401→                )
+  1402→  1402→            )
+  1403→  1403→
+  1404→  1404→        # Execute every requested call, in order, and collect responses.
+  1405→  1405→        function_response_parts: List[Any] = []
+  1406→  1406→        for name, args in calls:
+  1407→  1407→            ok, payload = _execute_tool(name, args, state)
+  1408→  1408→            function_response_parts.append(_function_response_part(types, name, ok, payload))
+  1409→  1409→
+  1410→  1410→        # Advance the conversation: the model's call turn + the tool results.
+  1411→  1411→        # IMPORTANT (found live in production): thinking models stamp each
+  1412→  1412→        # function-call part with a thought_signature; the API REJECTS the
+  1413→  1413→        # follow-up request if the model turn in history loses it ("Function
+  1414→  1414→        # call is missing a thought_signature"). So the model turn must reuse
+  1415→  1415→        # the response's ORIGINAL parts whenever they exist — reconstruction
+  1416→  1416→        # (name+args only) is only the fallback for test doubles.
+  1417→  1417→        model_parts: Optional[List[Any]] = None
+  1418→  1418→        candidates = getattr(response, "candidates", None) or []
+  1419→  1419→        if candidates:
+  1420→  1420→            content = getattr(candidates[0], "content", None)
+  1421→  1421→            parts = getattr(content, "parts", None) or []
+  1422→  1422→            if parts:
+  1423→  1423→                model_parts = list(parts)
+  1424→  1424→        if not model_parts:
+  1425→  1425→            model_parts = []
+  1426→  1426→            text_part = (getattr(response, "text", "") or "").strip()
+  1427→  1427→            if text_part:
+  1428→  1428→                model_parts.append(types.Part.from_text(text=text_part))
+  1429→  1429→            for name, args in calls:
+  1430→  1430→                model_parts.append(types.Part(
+  1431→  1431→                    function_call=types.FunctionCall(name=name, args=args)
+  1432→  1432→                ))
+  1433→  1433→        contents = list(contents)
+  1434→  1434→        contents.append(types.Content(role="model", parts=model_parts))
+  1435→  1435→        contents.append(types.Content(role="user", parts=function_response_parts))
+  1436→  1436→    # Loop budget exhausted while still tool-calling: fall through to the
+  1437→  1437→    # graceful close below (the tools already did their bookkeeping).
+  1438→  1438→
+  1439→  1439→    # Static fallback replies are bilingual Roman Urdu + English (hard user
+  1440→  1440→    # mandate) — they can fire in ANY conversation, so they must read warm to
+  1441→  1441→    # an Urdu-in-Latin-letters teacher and still be clear in English.
+  1442→  1442→    if reply is None:
+  1443→  1443→        if state.get("paper") is not None:
+  1444→  1444→            reply = "Here's your paper ✓ — aap ka paper tayyar hai. ✓"
+  1445→  1445→        elif state.get("document") is not None:
+  1446→  1446→            reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
+  1447→  1447→        elif any(e["type"] == "camera_opened" for e in state["tool_events"]):
+  1448→  1448→            reply = "Go ahead — jab tayyar hon photo bhej dein. (Send me a photo when you're ready.)"
+  1449→  1449→        else:
+  1450→  1450→            reply = "Got it — samajh gaya. Aur kuch bata dein? (What else should I know?)"
+  1451→  1451→
+  1452→  1452→    # SAFETY NET (found live in production): the lite model sometimes asks for
+  1453→  1453→    # a photo in plain prose without calling open_camera — the words alone
+  1454→  1454→    # open nothing on the teacher's screen. When the reply clearly invites a
+  1455→  1455→    # photo and no tool event fired, infer the camera_opened event (reason is
+  1456→  1456→    # honest about the inference) so the camera chip never misses.
+  1457→  1457→    # Scope: ONLY when no paper will exist after this turn — the session has
+  1458→  1458→    # no paper AND nothing was composed this turn. A fresh preview is the
+  1459→  1459→    # news; a post-paper photo mention is conversation, not a capture request
+  1460→  1460→    # (both cases caught in live E2E).
+  1461→  1461→    if (
+  1462→  1462→        paper is None  # the SESSION's current paper, not just this turn
+  1463→  1463→        and state.get("paper") is None
+  1464→  1464→        and not any(e["type"] == "camera_opened" for e in state["tool_events"])
+  1465→  1465→        and reply
+  1466→  1466→    ):
+  1467→  1467→        lowered = reply.lower()
+  1468→  1468→        if any(w in lowered for w in ("photo", "camera", "picture", "snap", "تصوير", "ڪيمرا")):
+  1469→  1469→            state["tool_events"].append(
+  1470→  1470→                {"type": "camera_opened", "reason": "inferred-from-reply"}
+  1471→  1471→            )
+  1472→  1472→
+  1473→  1473→    return {
+  1474→  1474→        "reply": reply.strip(),
+  1475→  1475→        "paper": state.get("paper"),
+  1476→  1476→        "document": state.get("document"),
+  1477→  1477→        "changed": state.get("paper") is not None or state.get("document") is not None,
+  1478→  1478→        "intake": state.get("intake"),
+  1479→  1479→        "tool_events": state["tool_events"],
+  1480→  1480→        "meta": {
+  1481→  1481→            "engine": COMPOSER_MODEL,
+  1482→  1482→            "paper_engine": PAPER_MODEL,
+  1483→  1483→            "thinking": COMPOSER_THINKING,
+  1484→  1484→            "function_calling": True,
+  1485→  1485→            "mode": mode,
+  1486→  1486→            "elapsed_ms": int((time.time() - t0) * 1000),
+  1487→  1487→            "function_calls": function_call_count,
+  1488→  1488→            "tool_events": state["tool_events"],
+  1489→  1489→            "suggest_camera": any(e["type"] == "camera_opened" for e in state["tool_events"]),
+  1490→  1490→            "image_processed": bool(image_processed),
+  1491→  1491→            "note": None,
+  1492→  1492→        },
+  1493→  1493→    }
+  1494→  1494→
