@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { FileDown, Loader2 } from "lucide-react";
 import type { ExamPaperExtraction, ExamItem } from "@/lib/types";
+import type { PaperLayout } from "@/lib/api";
 
 /**
  * ComposerPaper — LIVE compact preview of the chat-composed paper.
@@ -94,6 +95,33 @@ const SHEET_CSS = `
 /** Approximate printable A4 body height in px (@96dpi): 297mm minus the
  *  12mm+14mm vertical padding ≈ 271mm ≈ 1024px. Same budget the prompt uses. */
 const A4_BODY_PX = 1024;
+
+/** LAYOUT (the set_layout skill) — the preview honours the same four knobs
+ *  the server-side PDF does, so what the teacher sees IS what prints. */
+const LAYOUT_STYLE: Record<
+  string,
+  { fontSize: string; lineHeight: number; padding: string }
+> = {
+  //          fontSize (base 11pt)  lineHeight  padding (T R B)
+  "small":   { fontSize: "10pt",    lineHeight: 1.5,  padding: "12mm 11mm 14mm" },
+  "normal":  { fontSize: "11pt",    lineHeight: 1.5,  padding: "12mm 11mm 14mm" },
+  "large":   { fontSize: "12.5pt",  lineHeight: 1.5,  padding: "12mm 11mm 14mm" },
+  "compact": { fontSize: "",        lineHeight: 1.28, padding: "" },
+  "relaxed": { fontSize: "",        lineHeight: 1.85, padding: "" },
+  "narrow":  { fontSize: "",        lineHeight: 0,    padding: "7mm 7mm 9mm" },
+  "wide":    { fontSize: "",        lineHeight: 0,    padding: "17mm 16mm 19mm" },
+};
+
+function layoutSheetStyle(layout?: PaperLayout | null): React.CSSProperties {
+  const size = LAYOUT_STYLE[layout?.text_size || "normal"];
+  const gap = LAYOUT_STYLE[layout?.line_spacing || "normal"];
+  const margin = LAYOUT_STYLE[layout?.margins || "normal"];
+  return {
+    ...(size.fontSize ? { fontSize: size.fontSize } : {}),
+    ...(gap.lineHeight ? { lineHeight: gap.lineHeight } : {}),
+    ...(margin.padding ? { padding: margin.padding } : {}),
+  };
+}
 
 function renderQuestion(
   item: ExamItem,
@@ -195,6 +223,7 @@ export default function ComposerPaper({
   }, [paper]);
 
   const header = paper?.header;
+  const layout = paper?.layout || undefined;
   const school =
     (header?.institution_name_verbatim || "").trim() || (isRtl ? "امتحاني پرچو" : "Examination Paper");
   const examBits = [
@@ -247,7 +276,7 @@ export default function ComposerPaper({
             )}
           </div>
         ) : (
-          <article className="composer-sheet" ref={sheetRef}>
+          <article className="composer-sheet" ref={sheetRef} style={layoutSheetStyle(layout)}>
             <div className="composer-head">
               <div className="composer-bismillah">{bismillah}</div>
               <h1 className="composer-school">{school}</h1>
@@ -267,7 +296,10 @@ export default function ComposerPaper({
                 .filter(Boolean) as { node: React.ReactNode; isMcq: boolean }[];
               if (!sec.section_title && !sec.section_instructions && rendered.length === 0) return null;
               const mcqCount = rendered.filter((r) => r.isMcq).length;
-              const useCols = mcqCount >= 4;
+              // columns knob (set_layout): "one" forces full width, "two"
+              // forces the two-column flow, "auto" keeps the MCQ heuristic.
+              const cols = (layout?.columns || "auto");
+              const useCols = cols === "two" ? true : cols === "one" ? false : mcqCount >= 4;
               return (
                 <section key={si}>
                   {sec.section_title && <h2 className="composer-sec-title">{sec.section_title}</h2>}

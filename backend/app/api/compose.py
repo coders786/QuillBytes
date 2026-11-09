@@ -576,6 +576,10 @@ def compose_session_pdf(
             document,
             path,
             language=_paper_language(s.document_json, s.language or "english"),
+            # The set_layout worker's knobs ride inside the artifact JSON —
+            # validation strips them (schema has no layout), so pass them
+            # through from the stored raw dict.
+            layout=(s.document_json or {}).get("layout"),
         )
         return FileResponse(path, media_type="application/pdf", filename=f"{slug}.pdf")
     if s.paper_json is None:
@@ -587,6 +591,7 @@ def compose_session_pdf(
         # Content decides the print language; the session hint is only the
         # fallback (see _paper_language).
         language=_paper_language(s.paper_json, s.language or "sindhi"),
+        layout=(s.paper_json or {}).get("layout"),
     )
     # NOTE: NamedTemporaryFile(delete=False) + FileResponse — Starlette's
     # FileResponse does NOT unlink the file after sending it. That is

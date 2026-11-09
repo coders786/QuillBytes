@@ -685,8 +685,9 @@ export interface ComposeMessageMeta {
   function_calls?: number;
   /** Server-side tool events in order: camera_opened / intake_saved /
    *  paper_composed / pdf_ready / share_requested / paper_checked /
-   *  memory_lookup / memory_saved / file_ready — every skill surfaces here;
-   *  delivery events render one-tap download / share actions. */
+   *  memory_lookup / memory_saved / file_ready / layout_changed — every
+   *  skill surfaces here; delivery events render one-tap download / share
+   *  actions. */
   tool_events?: Array<{
     type:
       | "camera_opened"
@@ -699,7 +700,8 @@ export interface ComposeMessageMeta {
       | "paper_checked"
       | "memory_lookup"
       | "memory_saved"
-      | "file_ready";
+      | "file_ready"
+      | "layout_changed";
     reason?: string;
     fields?: Record<string, string>;
     questions?: number;
@@ -714,6 +716,10 @@ export interface ComposeMessageMeta {
     filename?: string;
     pages?: number;
     kind?: "merged" | "extracted" | "split" | "watermarked";
+    /** layout_changed — the knobs that actually moved (the worker's diff). */
+    changed?: Record<string, string>;
+    /** layout_changed — true when the honesty net applied it on the model's behalf. */
+    inferred?: boolean;
   }>;
   /** Forward-compatible: the engine may attach other fields. */
   [key: string]: unknown;
@@ -746,6 +752,16 @@ export type ComposeMode = "instant" | "interview" | "chat";
 /** A template school document (letter/application/notice/certificate…) the
  *  chat composes instead of an exam paper. Flat, printable fields — mirrors
  *  backend app/schemas/document.py SchoolDocument. */
+/** The set_layout worker's knobs — they ride INSIDE the artifact JSON and
+ *  drive BOTH renderers (this preview + the server-side PDF). Values mirror
+ *  backend/app/services/artifact_layout.py. */
+export interface PaperLayout {
+  columns?: "auto" | "one" | "two";
+  line_spacing?: "compact" | "normal" | "relaxed";
+  text_size?: "small" | "normal" | "large";
+  margins?: "narrow" | "normal" | "wide";
+}
+
 export interface SchoolDocument {
   template: string;
   title: string;
@@ -762,6 +778,8 @@ export interface SchoolDocument {
   signature_role: string;
   cc_line: string;
   language: string;
+  /** The live layout (set_layout skill) — rendered by DocumentPaper and the PDF. */
+  layout?: PaperLayout | null;
 }
 
 export interface ComposeSessionState {

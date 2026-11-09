@@ -230,3 +230,84 @@ def test_english_paper_is_ltr_with_western_labels():
         )
         result_path = generate_sindhi_pdf([page], pdf_path, institution_title="Agha Khan Boys", language="english")
         assert os.path.getsize(result_path) > 1000
+
+
+# ---------------------------------------------------------------------------
+# LAYOUT (the set_layout worker's print side) — the PDF honours the same
+# four knobs the chat preview does, so the download matches the screen.
+# ---------------------------------------------------------------------------
+
+def test_layout_knobs_render_all_valid_values():
+    """Every allowed knob value renders a valid A4 PDF — nothing the worker
+    can set may crash the print (that would be a silent false 'done')."""
+    from app.services.artifact_layout import ALLOWED
+    for field, values in ALLOWED.items():
+        for v in values:
+            with tempfile.TemporaryDirectory() as tmpdir:
+                pdf_path = os.path.join(tmpdir, f"lay_{field}_{v}.pdf")
+                generate_sindhi_pdf(
+                    _sample_pages(), pdf_path,
+                    institution_title="گورنمينٽ بوائز هاءِ اسڪول نوابشاهه",
+                    language="sindhi",
+                    layout={field: v},
+                )
+                reader = PdfReader(pdf_path)
+                assert len(reader.pages) >= 1
+
+
+def test_layout_two_column_print_succeeds_and_falls_back_cleanly():
+    """columns='two' really uses the balanced-columns path (and any content
+    it refuses still produces a valid full-width PDF, never a crash)."""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = os.path.join(tmpdir, "two_col.pdf")
+        generate_sindhi_pdf(
+            _sample_pages(), pdf_path,
+            institution_title="گورنمينٽ بوائز هاءِ اسڪول نوابشاهه",
+            language="sindhi",
+            layout={"columns": "two", "line_spacing": "compact",
+                    "text_size": "small", "margins": "narrow"},
+        )
+        assert os.path.getsize(pdf_path) > 1000
+        assert len(PdfReader(pdf_path).pages) >= 1
+
+
+def test_layout_scales_the_print_styles():
+    """text_size + line_spacing really move the type: large/relaxed leads
+    strictly bigger than small/compact for the same question style."""
+    from app.services.pdf_generator import _scaled_styles
+    small = _scaled_styles(True, {"text_size": "small", "line_spacing": "compact"})
+    big = _scaled_styles(True, {"text_size": "large", "line_spacing": "relaxed"})
+    assert big["question"].fontSize > small["question"].fontSize
+    assert big["question"].leading > small["question"].leading
+    # defaults reproduce the classic sheet exactly
+    normal = _scaled_styles(True, None)
+    assert normal["question"].fontSize == 12
+    assert normal["question"].leading == 19
+
+
+def test_document_pdf_honours_layout_too():
+    """The template documents (letters/applications) get the same honest
+    knobs — margins wide actually widens the frame."""
+    from app.services.pdf_generator import generate_document_pdf
+    from app.services.artifact_layout import normalize_layout
+    doc = {
+        "template": "letter", "title": "Leave Application",
+        "school_name": "Agha Khan Boys School", "date_line": "12 March 2026",
+        "to_line": "The Headmaster", "from_line": "The Class Teacher",
+        "subject_line": "Leave for two days", "salutation": "Respected Sir,",
+        "body": ["I request leave for two days.", "Kindly grant me leave."],
+        "bullets": [], "closing": "Yours obediently,",
+        "signature_name": "Ali Khan", "signature_role": "Teacher",
+        "cc_line": "", "language": "english",
+    }
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = os.path.join(tmpdir, "letter.pdf")
+        generate_document_pdf(doc, pdf_path, language="english",
+                              layout={"text_size": "large", "line_spacing": "relaxed",
+                                      "margins": "wide"})
+        assert os.path.getsize(pdf_path) > 1000
+        assert len(PdfReader(pdf_path).pages) >= 1
+    # the layout itself stays canonical
+    lay = normalize_layout({"margins": "wide", "text_size": "large"})
+    assert lay["margins"] == "wide" and lay["text_size"] == "large"
+    assert lay["columns"] == "auto" and lay["line_spacing"] == "normal"

@@ -100,6 +100,10 @@ export interface ExamPaperExtraction {
   uncertainties?: UncertaintyItem[];
   /** AI audit-round self-correction summary (the model finding its own mistakes). */
   audit_round?: AuditRoundSummary | null;
+  /** The set_layout worker's knobs (columns / line_spacing / text_size /
+   *  margins) — they ride inside the artifact JSON and drive BOTH the
+   *  preview and the server-side PDF. */
+  layout?: import("./api").PaperLayout | null;
 }
 
 /** A word/phrase the model was NOT fully sure about. The app draws `bbox`

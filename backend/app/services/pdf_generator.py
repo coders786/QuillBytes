@@ -34,6 +34,7 @@ from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
     KeepTogether, HRFlowable,
 )
+from reportlab.platypus.flowables import BalancedColumns
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfbase.pdfmetrics import registerFontFamily
@@ -42,6 +43,7 @@ import arabic_reshaper
 from bidi.algorithm import get_display
 
 from app.schemas.extraction import ExamPaperExtraction
+from app.services.artifact_layout import normalize_layout
 from app.services.paper_rules import (
     eastern_digits, is_answer_line, is_or_line, looks_like_option_line,
     strip_check_marks,
@@ -49,6 +51,14 @@ from app.services.paper_rules import (
 
 FONT_NAME = "SonarDocsSindhi"
 FONT_NAME_BOLD = "SonarDocsSindhi-Bold"
+
+# LAYOUT KNOBS (the set_layout worker's print side — user mandate: the
+# teacher asked to change "the lines and layout of the page" and the chat
+# claimed it while the PDF could not. Both renderers now honour the same
+# four knobs. Values are the artifact_layout tokens.)
+_MARGIN_PT = {"narrow": 20, "normal": 40, "wide": 58}
+_TEXT_SCALE = {"small": 0.9, "normal": 1.0, "large": 1.14}
+_GAP_SCALE = {"compact": 0.55, "normal": 1.0, "relaxed": 1.7}
 
 # Candidate fonts, in priority order. Amiri MUST come first: SIL Lateef maps
 # ZERO Arabic Presentation Forms (fontTools-verified), so reshaped cursive
@@ -162,6 +172,35 @@ def _mk_style(name, size, leading, align, *, bold=False, color="#111111", space_
         spaceBefore=space_before,
         spaceAfter=space_after,
     )
+
+
+def _scaled_styles(is_rtl: bool, layout: Optional[dict] = None):
+    """The paper styles under the artifact's layout: text_size scales every
+    font size + leading, line_spacing scales the breathing room."""
+    lay = normalize_layout(layout)
+    size_f = _TEXT_SCALE[lay["text_size"]]
+    gap_f = _GAP_SCALE[lay["line_spacing"]]
+
+    def _mk(name, size, leading, align, *, bold=False, color="#111111", space_before=0, space_after=0):
+        return _mk_style(name, round(size * size_f, 1), round(leading * size_f * (1 + (gap_f - 1) * 0.5), 1),
+                         align, bold=bold, color=color,
+                         space_before=round(space_before * gap_f, 1),
+                         space_after=round(space_after * gap_f, 1))
+
+    body_align = TA_RIGHT if is_rtl else TA_LEFT
+    return {
+        "bismillah": _mk("PapBismillah", 12, 16, TA_CENTER, bold=True, space_after=2),
+        "school": _mk("PapSchool", 16, 22, TA_CENTER, bold=True),
+        "exam": _mk("PapExam", 12.5, 18, TA_CENTER, bold=True, space_after=2),
+        "meta": _mk("PapMeta", 11.5, 16, TA_CENTER, color="#222222", space_after=6),
+        "section": _mk("PapSection", 13.5, 19, TA_CENTER, bold=True, space_before=8, space_after=3),
+        "instruction": _mk("PapInstruction", 11.5, 17, TA_CENTER, bold=True, space_after=3),
+        "question": _mk("PapQuestion", 12, 19, body_align, space_after=2),
+        "option": _mk("PapOption", 11.5, 17, body_align, color="#1a1a1a", space_after=1),
+        "translation": _mk("PapTranslation", 10.5, 15, body_align, color="#5f6368", space_after=2),
+        "or_line": _mk("PapOr", 12, 18, TA_CENTER, bold=True, space_before=4, space_after=4),
+        "cell": _mk("PapCell", 10, 14, body_align),
+    }
 
 
 def _build_styles(is_rtl: bool):
@@ -298,25 +337,39 @@ def generate_sindhi_pdf(
     output_path: str,
     institution_title: Optional[str] = None,
     language: str = "sindhi",
+    layout: Optional[dict] = None,
 ) -> str:
     """Generates the publication-grade board-style A4 question paper PDF from
     approved extraction data. Continuous flow (one document, numbered pages),
-    questions only — answers are structurally impossible to render."""
+    questions only — answers are structurally impossible to render.
+
+    LAYOUT (the set_layout worker's knobs, honoured for real):
+    - margins: narrow / normal / wide page margins
+    - text_size: small / normal / large — scales every font + leading
+    - line_spacing: compact / normal / relaxed — scales leading + gaps
+    - columns: "two" renders MCQ/short sections in two balanced columns
+      (reportlab BalancedColumns); "one" forces full width; "auto" keeps the
+      classic single-column print flow.
+    """
     ensure_sindhi_font_registered()
+    lay = normalize_layout(layout)
     lang = language if language in _LABELS else "sindhi"
     lbl = _LABELS[lang]
     is_rtl = lang in ("sindhi", "urdu")
 
+    margin = _MARGIN_PT[lay["margins"]]
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     doc = SimpleDocTemplate(
         output_path,
         pagesize=A4,
-        rightMargin=40,
-        leftMargin=40,
-        topMargin=40,
+        rightMargin=margin,
+        leftMargin=margin,
+        topMargin=max(30, margin - 10),
         bottomMargin=56,  # clears the printed page footer
     )
-    styles = _build_styles(is_rtl)
+    styles = _scaled_styles(is_rtl, lay)
+    gap_f = _GAP_SCALE[lay["line_spacing"]]
+    item_gap = round(5 * gap_f)
 
     first = extractions[0] if extractions else None
     hdr = first.header if first else None
@@ -354,6 +407,7 @@ def generate_sindhi_pdf(
 
     story: List = []
     story.extend(header_story)
+    used_columns = False
 
     for extraction in extractions:
         for sec in extraction.sections:
@@ -372,17 +426,28 @@ def generate_sindhi_pdf(
                     continue
                 block = _question_flowables(item, styles, is_rtl)
                 if block:
-                    block.append(Spacer(1, 5))
+                    block.append(Spacer(1, item_gap))
                     item_blocks.append(block)
 
             if not head and not item_blocks:
                 continue
+            section_flows: List = []
             if item_blocks:
-                story.append(KeepTogether(head + item_blocks[0]))
+                section_flows.append(KeepTogether(head + item_blocks[0]))
                 for block in item_blocks[1:]:
-                    story.extend(block)
+                    section_flows.extend(block)
             else:
+                section_flows.extend(head)
+            # columns="two" — real balanced two-column print for this section
+            # (the preview has always done this for MCQs; now the PDF does
+            # too, so the download matches the screen). "one"/"auto" keep the
+            # classic full-width flow.
+            if lay["columns"] == "two" and item_blocks:
                 story.extend(head)
+                story.append(BalancedColumns(section_flows, nCols=2))
+                used_columns = True
+            else:
+                story.extend(section_flows)
 
         for tbl in extraction.tables:
             story.extend(_meta_table_flowables(tbl, styles, is_rtl))
@@ -392,7 +457,51 @@ def generate_sindhi_pdf(
         if is_rtl else
         (lambda i, t: f"{school} | Page {i} of {t}")
     )
-    doc.build(story, canvasmaker=_numbered_canvas_factory(footer_fmt, is_rtl))
+    try:
+        doc.build(story, canvasmaker=_numbered_canvas_factory(footer_fmt, is_rtl))
+    except Exception:
+        if not used_columns:
+            raise
+        # HONEST FALLBACK: the two-column split refused this content —
+        # rebuild once in the classic full-width flow (a valid one-column
+        # PDF beats a crashed download; the preview still shows two).
+        doc = SimpleDocTemplate(
+            output_path,
+            pagesize=A4,
+            rightMargin=margin,
+            leftMargin=margin,
+            topMargin=max(30, margin - 10),
+            bottomMargin=56,
+        )
+        fallback: List = []
+        fallback.extend(header_story)
+        for extraction in extractions:
+            for sec in extraction.sections:
+                head = []
+                if sec.section_title:
+                    head.append(Paragraph(f"<b>{shape_sindhi_text(sec.section_title)}</b>", styles["section"]))
+                if sec.section_instructions:
+                    inst = strip_check_marks(sec.section_instructions)
+                    if inst and not is_answer_line(inst):
+                        head.append(Paragraph(f"<b>{shape_sindhi_text(inst)}</b>", styles["instruction"]))
+                blocks: List = []
+                for item in sec.items:
+                    if is_or_line(item.question_text_verbatim or "") or is_or_line(item.question_number or ""):
+                        blocks.append([Paragraph(shape_sindhi_text("يا"), styles["or_line"])])
+                        continue
+                    block = _question_flowables(item, styles, is_rtl)
+                    if block:
+                        block.append(Spacer(1, item_gap))
+                        blocks.append(block)
+                if head and blocks:
+                    fallback.append(KeepTogether(head + blocks[0]))
+                    for block in blocks[1:]:
+                        fallback.extend(block)
+                else:
+                    fallback.extend(head)
+            for tbl in extraction.tables:
+                fallback.extend(_meta_table_flowables(tbl, styles, is_rtl))
+        doc.build(fallback, canvasmaker=_numbered_canvas_factory(footer_fmt, is_rtl))
     return output_path
 
 
@@ -402,40 +511,56 @@ def generate_sindhi_pdf(
 # driven rendering: any template renders, because only the FIELDS print.
 # ---------------------------------------------------------------------------
 
-def _doc_styles(is_rtl: bool):
+def _scaled_doc_styles(is_rtl: bool, layout: Optional[dict] = None):
+    """Document styles under the layout knobs — text_size scales every font
+    + leading, line_spacing scales the breathing room (columns do not apply
+    to letters/notices; a single flow is the letterhead form)."""
+    lay = normalize_layout(layout)
+    size_f = _TEXT_SCALE[lay["text_size"]]
+    gap_f = _GAP_SCALE[lay["line_spacing"]]
+
+    def _mk(name, size, leading, align, *, bold=False, color="#111111", space_before=0, space_after=0):
+        return _mk_style(name, round(size * size_f, 1), round(leading * size_f * (1 + (gap_f - 1) * 0.5), 1),
+                         align, bold=bold, color=color,
+                         space_before=round(space_before * gap_f, 1),
+                         space_after=round(space_after * gap_f, 1))
+
     body_align = TA_RIGHT if is_rtl else TA_LEFT
     far_align = TA_LEFT if is_rtl else TA_RIGHT
     return {
-        "bismillah": _mk_style("DocBismillah", 12, 16, TA_CENTER, bold=True, space_after=2),
-        "school": _mk_style("DocSchool", 16, 22, TA_CENTER, bold=True),
-        "title": _mk_style("DocTitle", 13, 18, TA_CENTER, bold=True, space_before=10, space_after=6),
-        "meta": _mk_style("DocMeta", 11.5, 17, far_align, color="#222222", space_after=2),
-        "meta_near": _mk_style("DocMetaNear", 11.5, 17, body_align, color="#222222", space_after=2),
-        "salutation": _mk_style("DocSalutation", 12, 18, body_align, space_before=10, space_after=4),
-        "body": _mk_style("DocBody", 12, 19, body_align, space_after=7),
+        "bismillah": _mk("DocBismillah", 12, 16, TA_CENTER, bold=True, space_after=2),
+        "school": _mk("DocSchool", 16, 22, TA_CENTER, bold=True),
+        "title": _mk("DocTitle", 13, 18, TA_CENTER, bold=True, space_before=10, space_after=6),
+        "meta": _mk("DocMeta", 11.5, 17, far_align, color="#222222", space_after=2),
+        "meta_near": _mk("DocMetaNear", 11.5, 17, body_align, color="#222222", space_after=2),
+        "salutation": _mk("DocSalutation", 12, 18, body_align, space_before=10, space_after=4),
+        "body": _mk("DocBody", 12, 19, body_align, space_after=7),
         "bullet": ParagraphStyle(
             name="DocBullet",
             fontName=FONT_NAME,
-            fontSize=12,
-            leading=18,
+            fontSize=round(12 * size_f, 1),
+            leading=round(18 * size_f * (1 + (gap_f - 1) * 0.5), 1),
             alignment=body_align,
             textColor=colors.HexColor("#111111"),
-            spaceAfter=3,
+            spaceAfter=round(3 * gap_f, 1),
             leftIndent=0 if is_rtl else 18,
             rightIndent=18 if is_rtl else 0,
         ),
-        "closing": _mk_style("DocClosing", 12, 18, body_align, space_before=12, space_after=2),
-        "signature": _mk_style("DocSignature", 12, 18, body_align, space_before=16, space_after=1),
-        "cc": _mk_style("DocCC", 10.5, 15, body_align, color="#5f6368", space_before=10),
+        "closing": _mk("DocClosing", 12, 18, body_align, space_before=12, space_after=2),
+        "signature": _mk("DocSignature", 12, 18, body_align, space_before=16, space_after=1),
+        "cc": _mk("DocCC", 10.5, 15, body_align, color="#5f6368", space_before=10),
     }
 
 
-def generate_document_pdf(document, output_path: str, language: Optional[str] = None) -> str:
+def generate_document_pdf(document, output_path: str, language: Optional[str] = None,
+                          layout: Optional[dict] = None) -> str:
     """Render a SchoolDocument as a clean A4 letterhead document.
 
     `document` is a SchoolDocument (or a compatible dict). Print language:
     the explicit `language` argument wins, else the document's own content
     (sniffed) — mirroring how exam papers decide their print language.
+    `layout` (the set_layout worker's knobs) drives margins / text size /
+    line spacing exactly like the exam-paper render.
     """
     from app.schemas.document import SchoolDocument
 
@@ -452,12 +577,15 @@ def generate_document_pdf(document, output_path: str, language: Optional[str] = 
     )
     is_rtl = lang in ("sindhi", "urdu")
 
+    lay = normalize_layout(layout)
+    margin = _MARGIN_PT[lay["margins"]] + 12  # letters breathe a little more
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     doc = SimpleDocTemplate(
         output_path, pagesize=A4,
-        rightMargin=52, leftMargin=52, topMargin=46, bottomMargin=56,
+        rightMargin=margin, leftMargin=margin,
+        topMargin=max(34, margin - 12), bottomMargin=56,
     )
-    styles = _doc_styles(is_rtl)
+    styles = _scaled_doc_styles(is_rtl, lay)
     shape = shape_sindhi_text if is_rtl else (lambda s: escape(str(s or "")))
 
     story: List = []

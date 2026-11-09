@@ -46,6 +46,12 @@ TOOLS (server-executed):
   splits every page into its own file) — deterministic pypdf surgery.
 - watermark_pdf(...)    — stamps a light diagonal watermark (school name,
   DRAFT…) on every page of an attached PDF or of the current artifact.
+- set_layout(...)       — THE ORCHESTRATOR-WORKER LAYOUT SKILL (user mandate:
+  "the lite model claimed it changed the lines and layout but nothing moved").
+  Deterministic Python that really mutates the artifact's `layout` dict
+  (columns / line_spacing / text_size / margins), returns a from → to diff,
+  and the orchestrator reports THAT. Content regeneration (edit_artifact)
+  can never move a margin — this worker is the only honest path for looks.
 
 INTERROGATION GATE (user mandate: "if someone says make me a paper so
 interrogate them"): compose_paper is BLOCKED server-side while the intake
@@ -87,6 +93,7 @@ from app.services.gemini_provider import (
     _get_or_build_client,
 )
 from app.services import pdf_tools
+from app.services import artifact_layout
 
 AGENT_MAX_STEPS = 5  # generate calls per teacher turn (loop + retries)
 MAX_OUTPUT_TOKENS = 24_000
@@ -128,6 +135,7 @@ TOOL_REMEMBER_CORRECTION = "remember_correction"
 TOOL_MERGE_PDFS = "merge_pdfs"
 TOOL_EXTRACT_PAGES = "extract_pdf_pages"
 TOOL_WATERMARK_PDF = "watermark_pdf"
+TOOL_SET_LAYOUT = "set_layout"
 
 # The interrogation gate's escape hatch: compose_paper(assumptions_ok=true)
 # means "the teacher said just make it / is impatient" — the model's one
@@ -225,6 +233,30 @@ YOUR TOOLS — and when to use them:
    "DRAFT" — across every page of an attached PDF, or of the current paper /
    document on their screen when nothing is attached. "Is par school ka naam
    laga dein", "watermark it".
+14. {TOOL_SET_LAYOUT}: change how the page LOOKS — the lines and the layout.
+   Line spacing ("lines ka faasla barha dein", "double spacing"), one or two
+   columns, bigger or smaller text, narrow or wide margins. Each change is a
+   TASK you delegate: pass ONLY the knobs the teacher asked for; the worker
+   applies them for real and reports back exactly what moved — report THAT,
+   nothing more. If they say "isay pehlay jaisa kar do", set the knobs back
+   (columns=auto, line_spacing=normal, text_size=normal, margins=normal).
+
+THE ORCHESTRATOR RULE — WORKERS DO THE WORK, RESULTS ARE THE TRUTH (hard
+user mandate — found live: the model claimed a layout change that never
+happened):
+- You are the ORCHESTRATOR. Your words alone can NEVER touch the paper or
+  the document — every change is a TASK delegated to a worker tool, and the
+  worker's RESULT is the only proof anything happened.
+- LOOKS (lines, spacing, columns, font size, margins, layout) are
+  {TOOL_SET_LAYOUT} tasks — NEVER {TOOL_EDIT_ARTIFACT} (regeneration rewrites
+  CONTENT; it cannot move a margin), and never a bare promise.
+- CONTENT (questions, wording, marks, names, dates, tone) are
+  {TOOL_EDIT_ARTIFACT} tasks.
+- Before you say "done / changed / ho gaya", CHECK: did a tool result in this
+  turn actually confirm it? If the result says blocked, failed or "nothing to
+  change", say exactly that in the teacher's language and take the next step
+  the result suggests. NEVER describe a change you have no result for — a
+  false "done" is the one unforgivable answer.
 
 PDF FILES arrive through the attach (paperclip) button; photos arrive through
 the camera. If the teacher asks for a PDF action but attached no files this
@@ -587,6 +619,55 @@ def _build_tools(types: Any) -> List[Any]:
                     required=[],
                 ),
             ),
+            types.FunctionDeclaration(
+                name=TOOL_SET_LAYOUT,
+                description=(
+                    "Change how the current paper/document LOOKS — the lines and "
+                    "the layout. Real knobs, applied for real: line spacing, one "
+                    "or two columns, text size, page margins. This is a worker "
+                    "task: pass ONLY the knobs the teacher asked for (leave the "
+                    "rest null); the result reports exactly what changed — report "
+                    "only that. NEVER use edit_artifact for looks; NEVER promise a "
+                    "look change without this call. Needs a paper or document to "
+                    "already exist."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "line_spacing": types.Schema(
+                            type=t.STRING,
+                            enum=list(artifact_layout.ALLOWED["line_spacing"]),
+                            description="Space between the lines: compact, normal "
+                            "or relaxed ('double spacing' = relaxed).",
+                        ),
+                        "columns": types.Schema(
+                            type=t.STRING,
+                            enum=list(artifact_layout.ALLOWED["columns"]),
+                            description="Question flow: one full-width column, "
+                            "two columns (short/MCQ questions side by side), or "
+                            "auto (the engine's own choice).",
+                        ),
+                        "text_size": types.Schema(
+                            type=t.STRING,
+                            enum=list(artifact_layout.ALLOWED["text_size"]),
+                            description="Print size: small, normal or large "
+                            "('font bara kar do' = large).",
+                        ),
+                        "margins": types.Schema(
+                            type=t.STRING,
+                            enum=list(artifact_layout.ALLOWED["margins"]),
+                            description="Page margins: narrow, normal or wide.",
+                        ),
+                        "target": types.Schema(
+                            type=t.STRING,
+                            enum=["paper", "document"],
+                            description="Which artifact to format — omit and the "
+                            "one currently on the teacher's screen is used.",
+                        ),
+                    },
+                    required=[],
+                ),
+            ),
         ]),
     ]
 
@@ -739,12 +820,17 @@ def _build_user_content(
     paper_block = (
         f"CURRENT PAPER (authoritative latest — any change means regenerating the "
         f"complete updated paper):\n{json.dumps(paper, ensure_ascii=False)}\n"
+        f"CURRENT PAPER LAYOUT (what the page looks like NOW — look changes are "
+        f"{TOOL_SET_LAYOUT} tasks on these knobs):\n"
+        f"{json.dumps(artifact_layout.preview_hints((paper or {}).get('layout')), ensure_ascii=False)}\n"
         if paper else "(no paper yet — none exists)\n"
     )
     document_block = (
         f"CURRENT DOCUMENT ({(document or {}).get('template') or 'letter'} — authoritative "
         f"latest; any change means regenerating the complete updated document):\n"
         f"{json.dumps(document, ensure_ascii=False)}\n"
+        f"CURRENT DOCUMENT LAYOUT:\n"
+        f"{json.dumps(artifact_layout.preview_hints((document or {}).get('layout')), ensure_ascii=False)}\n"
         if document else ""
     )
     intake_block = (
@@ -1149,6 +1235,7 @@ def _render_artifact_pdf(state: Dict[str, Any], artifact: Dict[str, Any], is_doc
                 SchoolDocument.model_validate(artifact),
                 path,
                 language=_artifact_language(artifact),
+                layout=artifact.get("layout"),
             )
         else:
             from app.schemas.extraction import ExamPaperExtraction
@@ -1158,6 +1245,7 @@ def _render_artifact_pdf(state: Dict[str, Any], artifact: Dict[str, Any], is_doc
                 [ExamPaperExtraction.model_validate(artifact)],
                 path,
                 language=_artifact_language(artifact),
+                layout=artifact.get("layout"),
             )
         with open(path, "rb") as f:
             return f.read()
@@ -1643,6 +1731,67 @@ def _execute_tool(
             ),
         }
 
+    if name == TOOL_SET_LAYOUT:
+        # THE ORCHESTRATOR-WORKER LAYOUT SKILL (user mandate: "the lite model
+        # claimed it changed the lines and layout but nothing moved"). Pure
+        # deterministic Python — no model call — so the result the orchestrator
+        # reports IS the truth. The knobs ride INSIDE the artifact JSON, so the
+        # change persists with the session and reaches preview + PDF.
+        target = str((args or {}).get("target") or "").strip().lower()
+        current, is_doc = _current_artifact(state)
+        if current is None:
+            return False, {
+                "applied": False,
+                "error": (
+                    "There is no paper or document yet — nothing to format. "
+                    "Compose one first (compose_paper / create_document), then "
+                    "set the layout."
+                ),
+            }
+        # An explicit target that does not match the live artifact is honest
+        # friction, not a guess: the model re-targets next step.
+        if target in ("paper", "document") and target != ("document" if is_doc else "paper"):
+            return False, {
+                "applied": False,
+                "error": (
+                    f"The artifact on screen is a {('document' if is_doc else 'paper')}, "
+                    f"not a {target}. Call set_layout again with the right target "
+                    "(or omit it)."
+                ),
+            }
+        requested = {
+            k: v
+            for k, v in (args or {}).items()
+            if k in artifact_layout.LAYOUT_FIELDS
+        }
+        try:
+            new_layout, changed = artifact_layout.apply_layout(current, requested)
+        except artifact_layout.LayoutSkillError as exc:
+            return False, {"applied": False, "error": str(exc)}
+        # Promote a session artifact to THIS turn's result so the router
+        # persists it (the turn endpoints save state["paper"] / ["document"]).
+        if is_doc and state.get("document") is None:
+            state["document"] = current
+            state["paper"] = None
+        elif not is_doc and state.get("paper") is None:
+            state["paper"] = current
+            state["document"] = None
+        state["tool_events"].append({
+            "type": "layout_changed",
+            "changed": {f: d["to"] for f, d in changed.items()},
+        })
+        return True, {
+            "applied": True,
+            "changed": changed,
+            "layout": new_layout,
+            "summary": artifact_layout.describe_changed(changed),
+            "note": (
+                "The layout change is REAL and already on the teacher's screen "
+                "(preview re-rendered). Confirm in ONE short warm sentence using "
+                "the summary — never claim more than the summary says."
+            ),
+        }
+
     # Unknown tool — tell the model honestly; it will adapt next step.
     return False, {"error": f"Unknown tool '{name}'"}
 
@@ -1658,7 +1807,7 @@ def AGENT_PING(client: Any) -> str:
 
 
 def AGENT_PING_HEAVY(client: Any) -> str:
-    """The EXACT wire a teacher turn runs — full system instruction, all 13
+    """The EXACT wire a teacher turn runs — full system instruction, all 14
     tool declarations, thinking — on a one-word message. Isolates whether
     the heavy request shape itself trips the model deadline."""
     _genai, types = _ensure_sdk()
@@ -1829,7 +1978,7 @@ def run_agent_turn(
                 edit_args = next(
                     (args for name, args in calls if name == TOOL_EDIT_ARTIFACT), {}
                 )
-                state["_edit_candidate"] = (
+                candidate = (
                     _normalize_document_candidate if is_doc else _normalize_paper_candidate
                 )(
                     _rotating(
@@ -1841,6 +1990,16 @@ def run_agent_turn(
                         ),
                     )
                 )
+                # LAYOUT SURVIVES CONTENT (found live: an edit_artifact pass
+                # wiped the layout the set_layout worker had applied — the
+                # strong model regenerates the CONTENT schema, which has no
+                # layout keys, and validation stripped them). The teacher's
+                # look choices ride back onto the regenerated artifact.
+                if candidate is not None and isinstance(current.get("layout"), dict):
+                    candidate["layout"] = artifact_layout.normalize_layout(
+                        current["layout"]
+                    )
+                state["_edit_candidate"] = candidate
 
         doc_requested = any(name == TOOL_CREATE_DOCUMENT for name, _ in calls)
         if doc_requested and state.get("_doc_candidate") is None:
@@ -1929,6 +2088,78 @@ def run_agent_turn(
                 })
         except Exception:  # noqa: BLE001 — the model's reply stands; ask again works
             pass
+
+    # SAFETY NET (found live in production, twice): the lite model SAID it
+    # changed "the lines and layout" while function_calls was 0 (or the call
+    # never produced an event) — words alone move no margin. When an artifact
+    # exists, nothing actually changed this turn, the teacher's message
+    # plainly asks for a LOOK change, and the reply plainly claims success,
+    # run the inferred worker task so the claim on their screen becomes TRUE.
+    # Conservative by design: only unambiguous phrases map to a knob.
+    _LOOK_RE = re.compile(
+        r"\b(layout|format|line|lines|spacing|spaced|space|column|columns|margin"
+        r"|margins|font|faasla|bara|bada|chota|chhota|khali|لائين|لائن|فونٽ|ترتيب|خالي)\b",
+        re.IGNORECASE,
+    )
+    _CLAIM_RE = re.compile(
+        r"\b(changed|change kar|done|updated|applied|adjusted|set |ho gaya|hogaya"
+        r"|badal|tabdeel|kar diya|kar dia|bana diya|update kar)\b",
+        re.IGNORECASE,
+    )
+
+    def _infer_look_tasks(text: str) -> Dict[str, str]:
+        low = (text or "").lower()
+        out: Dict[str, str] = {}
+        if re.search(r"\b(two|2|double|dwi|do)[\s-]*columns?\b", low):
+            out["columns"] = "two"
+        elif re.search(r"\b(one|1|single|ek)[\s-]*columns?\b", low):
+            out["columns"] = "one"
+        if re.search(r"\b(double|wide|relaxed|zyada|barha)[\s-]*(spac|line|faasla)", low) \
+                or re.search(r"\b(spac|faasla|line)[a-z]*\s*(barha|zyada|wide|double)\b", low):
+            out["line_spacing"] = "relaxed"
+        elif re.search(r"\b(single|compact|tight|kam)[\s-]*(spac|line|faasla)", low) \
+                or re.search(r"\b(spac|faasla)[a-z]*\s*(kam|tight|compact)\b", low):
+            out["line_spacing"] = "compact"
+        if re.search(r"\b(big|bigger|large|large)\s*(font|text|size)|font\s*(bara|bada|barha)|text\s*(bara|bada)|bara\s*(font|text|kar)\b", low) \
+                or re.search(r"\b(bara|bada)\b.*(font|text|size)\b", low):
+            out["text_size"] = "large"
+        elif re.search(r"\b(small|smaller|tiny)\s*(font|text|size)|font\s*(chota|chhota|kam)|text\s*(chota|chhota)|chhota\s*(font|text|kar)\b", low) \
+                or re.search(r"\b(chota|chhota)\b.*(font|text|size)\b", low):
+            out["text_size"] = "small"
+        if re.search(r"\bnarrow\s*margins?\b|\bmargins?\s*(kam|narrow|tight)\b", low):
+            out["margins"] = "narrow"
+        elif re.search(r"\b(wide|bara|bada|zyada)\s*margins?\b|\bmargins?\s*(wide|bara|bada|zyada)\b", low):
+            out["margins"] = "wide"
+        return out
+
+    if (
+        _current_artifact(state)[0] is not None
+        and state.get("paper") is None
+        and state.get("document") is None
+        and not any(e["type"] == "layout_changed" for e in state["tool_events"])
+        and user_text
+        and _LOOK_RE.search(user_text)
+        and reply
+        and _CLAIM_RE.search(reply)
+    ):
+        inferred = _infer_look_tasks(user_text)
+        if inferred:
+            target, _is_doc_target = _current_artifact(state)
+            try:
+                artifact_layout.apply_layout(target, inferred)
+                if _is_doc_target and state.get("document") is None:
+                    state["document"] = target
+                    state["paper"] = None
+                elif not _is_doc_target and state.get("paper") is None:
+                    state["paper"] = target
+                    state["document"] = None
+                state["tool_events"].append({
+                    "type": "layout_changed",
+                    "changed": inferred,
+                    "inferred": True,
+                })
+            except Exception:  # noqa: BLE001 — the model's reply stands; ask again works
+                pass
 
     # SAFETY NET (found live in production): the lite model sometimes asks for
     # a photo in plain prose without calling open_camera — the words alone

@@ -1,6 +1,6 @@
 "use client";
 
-import type { SchoolDocument } from "@/lib/api";
+import type { PaperLayout, SchoolDocument } from "@/lib/api";
 
 /** RTL sniffing — mirrors the backend's print-language rule: Sindhi letters
  *  or the Arabic block render right-to-left; Latin script stays LTR. */
@@ -20,6 +20,33 @@ function isRtl(doc: SchoolDocument): boolean {
   return doc.language === "sindhi" || doc.language === "urdu";
 }
 
+/** LAYOUT (the set_layout skill) — the preview honours the same knobs the
+ *  server-side document PDF does: text size, line spacing, margins. */
+const DOC_LAYOUT: Record<
+  string,
+  { text: string; pad: string; leading: string; gap: string }
+> = {
+  "small":   { text: "text-[13.5px]", pad: "",                     leading: "leading-normal",   gap: "space-y-3" },
+  "normal":  { text: "text-[15px]",   pad: "",                     leading: "leading-relaxed",  gap: "space-y-4" },
+  "large":   { text: "text-[17px]",   pad: "",                     leading: "leading-relaxed",  gap: "space-y-5" },
+  "compact": { text: "",              pad: "",                     leading: "leading-snug",     gap: "space-y-3" },
+  "relaxed": { text: "",              pad: "",                     leading: "leading-loose",    gap: "space-y-6" },
+  "narrow":  { text: "",              pad: "px-5 sm:px-8 py-7",   leading: "",                 gap: "" },
+  "wide":    { text: "",              pad: "px-10 sm:px-20 py-14", leading: "",                 gap: "" },
+};
+
+function docLayoutClasses(layout?: PaperLayout | null) {
+  const size = DOC_LAYOUT[layout?.text_size || "normal"];
+  const gap = DOC_LAYOUT[layout?.line_spacing || "normal"];
+  const margin = DOC_LAYOUT[layout?.margins || "normal"];
+  return {
+    text: size.text,
+    pad: margin.pad || "px-7 sm:px-14 py-10 sm:py-14",
+    leading: gap.leading || "leading-relaxed",
+    bodyGap: gap.gap || "space-y-4",
+  };
+}
+
 /**
  * DocumentPaper — the print view of a template school document (letter,
  * application, notice, certificate…). An A4-proportioned white sheet with
@@ -30,9 +57,10 @@ function isRtl(doc: SchoolDocument): boolean {
 export default function DocumentPaper({ doc }: { doc: SchoolDocument }) {
   const rtl = isRtl(doc);
   const lines = (s: string) => (s || "").trim().length > 0;
+  const lc = docLayoutClasses(doc.layout);
 
   return (
-    <div dir={rtl ? "rtl" : "ltr"} className="bg-white text-zinc-900 shadow-sm border border-zinc-200 rounded-sm px-7 sm:px-14 py-10 sm:py-14 text-[15px] leading-relaxed">
+    <div dir={rtl ? "rtl" : "ltr"} className={`bg-white text-zinc-900 shadow-sm border border-zinc-200 rounded-sm ${lc.pad} ${lc.text} ${lc.leading}`}>
       {lines(doc.school_name) && (
         <div className="text-center">
           <h2 className="text-xl font-bold">{doc.school_name}</h2>
@@ -58,7 +86,7 @@ export default function DocumentPaper({ doc }: { doc: SchoolDocument }) {
 
       {lines(doc.salutation) && <p className="mt-6 font-medium">{doc.salutation}</p>}
 
-      <div className={`mt-4 space-y-4 ${rtl ? "text-right" : "text-left"}`}>
+      <div className={`mt-4 ${lc.bodyGap} ${rtl ? "text-right" : "text-left"}`}>
         {(doc.body || []).map((p, i) => (
           <p key={i}>{p}</p>
         ))}

@@ -108,12 +108,14 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_thirteen_functions():
-    """Wave 4 + the pdf-manipulation wave: the agent holds EVERY tool —
-    capture, bookkeeping, composition, editing (edit_artifact), template
-    documents (create_document), delivery (export/share), quality (check),
-    the school's memory (lookup / remember), and the PDF skills (merge /
-    extract / watermark)."""
+def test_tools_declare_exactly_fourteen_functions():
+    """Wave 4 + the pdf-manipulation wave + the ORCHESTRATOR wave: the agent
+    holds EVERY tool — capture, bookkeeping, composition, editing
+    (edit_artifact), template documents (create_document), delivery
+    (export/share), quality (check), the school's memory (lookup / remember),
+    the PDF skills (merge / extract / watermark), and the layout worker
+    (set_layout) — the honest path for looks (lines / spacing / columns /
+    size / margins)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
@@ -124,6 +126,7 @@ def test_tools_declare_exactly_thirteen_functions():
         "export_pdf", "share_paper", "check_paper",
         "lookup_memory", "remember_correction",
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
+        "set_layout",
     }
     # edit_artifact requires the change request; create_document requires
     # template + details
@@ -143,6 +146,32 @@ def test_tools_declare_exactly_thirteen_functions():
     for d in decls:
         if d.name == "remember_correction":
             assert set(d.parameters.required) == {"key_pattern", "canonical_value"}
+    # set_layout carries the four layout knobs with enum-pinned values —
+    # the worker rejects anything else, so the wire should too
+    for d in decls:
+        if d.name == "set_layout":
+            props = d.parameters.properties
+            assert set(props.keys()) == {"line_spacing", "columns", "text_size", "margins", "target"}
+            assert set(props["line_spacing"].enum) == {"compact", "normal", "relaxed"}
+            assert set(props["columns"].enum) == {"auto", "one", "two"}
+            assert set(props["text_size"].enum) == {"small", "normal", "large"}
+            assert set(props["margins"].enum) == {"narrow", "normal", "wide"}
+            assert set(d.parameters.required) == set()
+
+
+def test_orchestrator_prompt_pins_workers_and_truth():
+    """The user mandate (found live: the lite model claimed a layout change
+    that never happened): the system prompt pins the orchestrator-worker
+    discipline — looks are set_layout tasks, content is edit_artifact, and a
+    reply may only state what a tool result confirmed."""
+    prompt = ca.AGENT_SYSTEM_PROMPT
+    assert "ORCHESTRATOR RULE" in prompt
+    assert ca.TOOL_SET_LAYOUT in prompt
+    assert "WORKERS DO THE WORK" in prompt
+    assert "unforgivable" in prompt.lower()
+    # routing: looks -> set_layout, never edit_artifact
+    assert "NEVER" in prompt and ca.TOOL_EDIT_ARTIFACT in prompt
+    assert "set_layout tasks" in prompt.lower() or "set_layout" in prompt
 
 
 def test_essentials_roster_matches_the_interrogation_contract():
@@ -1310,3 +1339,167 @@ def test_agent_loop_merge_safety_net_stays_quiet_without_intent(monkeypatch):
     ]
     result = ca.run_agent_turn(None, [], "yeh meri files hain, dekh lo", files=state_files)
     assert not any(e["type"] == "file_ready" for e in result["tool_events"])
+
+
+# ---------------------------------------------------------------------------
+# set_layout — THE ORCHESTRATOR-WORKER LAYOUT SKILL (user mandate: "the lite
+# model claimed it changed the lines and layout but nothing moved"). The
+# worker mutates the artifact for real; the orchestrator reports the diff.
+# ---------------------------------------------------------------------------
+
+def test_execute_set_layout_applies_real_change_and_promotes_session_artifact():
+    """A real knob moves, the diff says from -> to, the event is recorded and
+    the session artifact is PROMOTED to the turn result so the router
+    persists it (that promotion is what makes the claim true on reload)."""
+    session_paper = json.loads(json.dumps(GOOD_PAPER))
+    state = {"paper": None, "session_paper": session_paper, "document": None,
+             "session_document": None, "tool_events": []}
+    ok, payload = ca._execute_tool(
+        ca.TOOL_SET_LAYOUT,
+        {"line_spacing": "relaxed", "columns": "two", "text_size": "large", "margins": "wide"},
+        state,
+    )
+    assert ok is True
+    assert payload["applied"] is True
+    assert payload["changed"]["line_spacing"] == {"from": "normal", "to": "relaxed"}
+    assert payload["changed"]["columns"] == {"from": "auto", "to": "two"}
+    assert payload["layout"]["text_size"] == "large"
+    assert "relaxed" in payload["summary"] or "line spacing" in payload["summary"]
+    # the artifact REALLY carries the layout now — persistence + renderers
+    assert state["paper"]["layout"]["line_spacing"] == "relaxed"
+    assert state["paper"] is session_paper  # promoted in place, not copied
+    assert state["tool_events"] == [{
+        "type": "layout_changed",
+        "changed": {"columns": "two", "line_spacing": "relaxed",
+                    "text_size": "large", "margins": "wide"},
+    }]
+
+
+def test_execute_set_layout_on_document_targets_the_document():
+    doc = {"template": "letter", "title": "Leave Application"}
+    state = {"paper": None, "session_paper": None, "document": None,
+             "session_document": doc, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_SET_LAYOUT, {"text_size": "large"}, state)
+    assert ok is True
+    assert state["document"] is doc
+    assert state["document"]["layout"]["text_size"] == "large"
+    assert state["paper"] is None
+    assert state["tool_events"][0]["type"] == "layout_changed"
+
+
+def test_execute_set_layout_without_artifact_reports_honestly():
+    state = {"paper": None, "session_paper": None, "document": None,
+             "session_document": None, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_SET_LAYOUT, {"columns": "two"}, state)
+    assert ok is False
+    assert "compose" in payload["error"].lower()
+    assert state["tool_events"] == []
+
+
+def test_execute_set_layout_rejects_unknown_value_with_the_valid_ones():
+    state = {"paper": json.loads(json.dumps(GOOD_PAPER)), "session_paper": None,
+             "document": None, "session_document": None, "tool_events": []}
+    ok, payload = ca._execute_tool(
+        ca.TOOL_SET_LAYOUT, {"line_spacing": "double-plus-good"}, state)
+    assert ok is False
+    assert "compact, normal, relaxed" in payload["error"]
+    assert "layout" not in state["paper"]  # nothing half-applied
+
+
+def test_execute_set_layout_no_change_reports_already_there():
+    paper = json.loads(json.dumps(GOOD_PAPER))
+    paper["layout"] = {"columns": "two"}
+    state = {"paper": paper, "session_paper": None, "document": None,
+             "session_document": None, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_SET_LAYOUT, {"columns": "2"}, state)
+    assert ok is False
+    assert "already" in payload["error"].lower()
+    assert state["tool_events"] == []
+
+
+def test_execute_set_layout_wrong_target_is_honest_friction():
+    """The live artifact is a document; the model asked to format a paper —
+    the worker refuses instead of silently mutating the wrong thing."""
+    state = {"paper": None, "session_paper": None, "document": {"template": "notice"},
+             "session_document": {"template": "notice"}, "tool_events": []}
+    ok, payload = ca._execute_tool(
+        ca.TOOL_SET_LAYOUT, {"target": "paper", "text_size": "large"}, state)
+    assert ok is False
+    assert "document" in payload["error"]
+    assert state["tool_events"] == []
+
+
+def test_agent_edit_artifact_preserves_the_layout(monkeypatch):
+    """LAYOUT SURVIVES CONTENT: a strong-model edit regenerates the artifact
+    WITHOUT layout keys (the content schema has none) — the loop must ride
+    the teacher's look choices back onto the regenerated paper."""
+    layouted = json.loads(json.dumps(GOOD_PAPER))
+    layouted["layout"] = {"line_spacing": "relaxed", "columns": "two"}
+    _patch_agent(monkeypatch, [{"calls": [{"name": "edit_artifact",
+                                           "args": {"change_request": "add 2 more MCQs"}}]},
+                               {"text": "Done — 2 more MCQs added."}],
+                 edit_result=json.loads(json.dumps(GOOD_PAPER)))
+    result = ca.run_agent_turn(layouted, [], "add 2 more MCQs")
+    assert result["changed"] is True
+    assert result["paper"]["layout"]["line_spacing"] == "relaxed"
+    assert result["paper"]["layout"]["columns"] == "two"
+
+
+def test_agent_layout_safety_net_makes_the_claim_true(monkeypatch):
+    """THE LIVE PRODUCTION BUG, pinned: the lite model SAID it changed the
+    lines/layout with zero tool calls. The deterministic net runs the
+    inferred worker task so the claim on the teacher's screen becomes TRUE —
+    the reply stands, the state actually moves."""
+    _patch_agent(monkeypatch, [
+        {"text": "Ho gaya — layout change kar diya ✓"},
+    ])
+    session_paper = json.loads(json.dumps(GOOD_PAPER))
+    result = ca.run_agent_turn(
+        session_paper, [], "lines ka faasla barha kar do aur do columns kar dein",
+    )
+    events = [e for e in result["tool_events"] if e["type"] == "layout_changed"]
+    assert len(events) == 1
+    assert events[0]["changed"]["line_spacing"] == "relaxed"
+    assert events[0]["changed"]["columns"] == "two"
+    assert events[0].get("inferred") is True
+    # persisted: the turn result carries the updated artifact
+    assert result["changed"] is True
+    assert result["paper"]["layout"]["line_spacing"] == "relaxed"
+
+
+def test_agent_layout_safety_net_silent_on_plain_chat(monkeypatch):
+    """A 'change' claim about CONTENT (no look words in the teacher's
+    message) never fires the net — the model is asked to use its tools."""
+    _patch_agent(monkeypatch, [{"text": "Done — change kar diya."}])
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "school ka naam change kar do",
+    )
+    assert not any(e["type"] == "layout_changed" for e in result["tool_events"])
+    assert result["changed"] is False
+
+
+def test_agent_layout_safety_net_silent_when_tools_already_spoke(monkeypatch):
+    """A real set_layout task ran this turn — the net must not double-fire."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": "set_layout", "args": {"line_spacing": "relaxed"}}]},
+        {"text": "Ho gaya — line spacing barha di."},
+    ])
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "lines ka faasla barha kar do",
+    )
+    events = [e for e in result["tool_events"] if e["type"] == "layout_changed"]
+    assert len(events) == 1
+    assert events[0].get("inferred") is None  # the WORKER did it, not the net
+
+
+def test_agent_context_block_surfaces_the_live_layout(monkeypatch):
+    """The orchestrator must SEE the current layout (never guess it) — the
+    user content carries the normalized knobs next to the artifact."""
+    recorded = _patch_agent(monkeypatch, [{"text": "ok"}])
+    layouted = json.loads(json.dumps(GOOD_PAPER))
+    layouted["layout"] = {"line_spacing": "relaxed"}
+    ca.run_agent_turn(layouted, [], "aur spacing barha do")
+    contents = recorded["agent_contents"][0]
+    text = contents[0].parts[0].text if hasattr(contents[0], "parts") else str(contents[0])
+    assert "CURRENT PAPER LAYOUT" in text
+    assert '"line_spacing": "relaxed"' in text
