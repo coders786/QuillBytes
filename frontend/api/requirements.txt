@@ -16,6 +16,10 @@ pillow>=10.4.0
 reportlab>=4.2.0
 arabic-reshaper>=3.0.0
 python-bidi>=0.6.0
+# the pdf-manipulation skills (merge / extract / watermark) import pypdf at
+# startup via app.services.pdf_tools — missing here 500'd EVERY /api route
+# in production (found live: the whole function crashed at import).
+pypdf>=4.3.0
 httpx>=0.27.0
 python-dotenv>=1.0.1
 
