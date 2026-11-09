@@ -2,7 +2,7 @@
  * Delivery pipeline for the composed paper — download / share / print,
  * shared by the chat's tool-event buttons and the PaperSheet action bar.
  */
-import { fetchComposePdf } from "@/lib/api";
+import { fetchComposePdf, fetchComposeFile } from "@/lib/api";
 import { safeFileName } from "@/lib/imageDownscale";
 
 async function pdfBlob(sessionId: string): Promise<Blob> {
@@ -67,4 +67,18 @@ export async function printComposePdf(sessionId: string): Promise<void> {
     a.remove();
   }
   window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
+}
+
+/** Download a PDF the agent's pdf-manipulation skills produced (merged /
+ *  extracted / split / watermarked) — the file_ready chip's one-tap action. */
+export async function downloadComposeFile(fileId: string, filename?: string): Promise<void> {
+  const blob = await fetchComposeFile(fileId);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename ? safeFileName(filename.replace(/\.pdf$/i, "")) + ".pdf" : "file.pdf";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }

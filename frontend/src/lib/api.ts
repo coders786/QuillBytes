@@ -685,8 +685,8 @@ export interface ComposeMessageMeta {
   function_calls?: number;
   /** Server-side tool events in order: camera_opened / intake_saved /
    *  paper_composed / pdf_ready / share_requested / paper_checked /
-   *  memory_lookup / memory_saved — every skill surfaces here; delivery
-   *  events render one-tap download / share actions. */
+   *  memory_lookup / memory_saved / file_ready — every skill surfaces here;
+   *  delivery events render one-tap download / share actions. */
   tool_events?: Array<{
     type:
       | "camera_opened"
@@ -698,7 +698,8 @@ export interface ComposeMessageMeta {
       | "share_requested"
       | "paper_checked"
       | "memory_lookup"
-      | "memory_saved";
+      | "memory_saved"
+      | "file_ready";
     reason?: string;
     fields?: Record<string, string>;
     questions?: number;
@@ -708,6 +709,11 @@ export interface ComposeMessageMeta {
     title?: string;
     template?: string;
     edited?: boolean;
+    /** file_ready — a PDF the agent's manipulation skills produced. */
+    file_id?: string;
+    filename?: string;
+    pages?: number;
+    kind?: "merged" | "extracted" | "split" | "watermarked";
   }>;
   /** Forward-compatible: the engine may attach other fields. */
   [key: string]: unknown;
@@ -796,6 +802,14 @@ async function composeJson<T>(res: Response): Promise<T> {
   return res.json() as Promise<T>;
 }
 
+/** One PDF file attached to a chat turn — the pdf-manipulation skills'
+ *  (merge / extract / watermark) input. Max 4 files, ~2.5MB decoded each
+ *  (serverless body-limit reality, mirrored from the backend schema). */
+export interface ComposeFilePayload {
+  name: string;
+  data_url: string;
+}
+
 /** Client-held session state sent back when the serving instance rotated
  *  (send -> 404 "not found on this server instance"): the backend rebuilds
  *  the conversation, paper and intake from this payload and runs the pending
@@ -858,7 +872,8 @@ export async function createComposeSession(
   firstMessage?: string,
   mode?: ComposeMode,
   imageDataUrl?: string,
-  restore?: ComposeRestorePayload
+  restore?: ComposeRestorePayload,
+  files?: ComposeFilePayload[]
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(`${API_BASE}/compose`, {
     method: "POST",
@@ -868,6 +883,7 @@ export async function createComposeSession(
       mode: mode || "instant",
       ...(imageDataUrl ? { image_data_url: imageDataUrl } : {}),
       ...(restore ? { restore } : {}),
+      ...(files && files.length ? { files } : {}),
     }),
   });
   return composeJson<ComposeSessionState>(res);
@@ -1004,12 +1020,13 @@ export async function renameComposeSession(
 }
 
 /** Send a teacher turn. Optionally attach a photo as a downscaled JPEG
- *  data URL (camera capture path) — text may be empty when only a photo is
- *  sent. */
+ *  data URL (camera capture path) and/or PDF files (the pdf-manipulation
+ *  skills' input) — text may be empty when only attachments are sent. */
 export async function sendComposeMessage(
   sessionId: string,
   text: string,
-  imageDataUrl?: string
+  imageDataUrl?: string,
+  files?: ComposeFilePayload[]
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(`${API_BASE}/compose/${sessionId}/messages`, {
     method: "POST",
@@ -1017,10 +1034,14 @@ export async function sendComposeMessage(
     // A photo-only turn (empty composer) must send text: null — the literal
     // empty string hit the backend's field-level min_length and 422'd with a
     // raw pydantic dump ("String should have at least 1 character"), the
-    // exact "upload an image threw an error" bug. Photo rides -> text nulls.
+    // exact "upload an image threw an error" bug. Attachments ride -> text nulls.
     body: JSON.stringify(
-      imageDataUrl
-        ? { text: text || null, image_data_url: imageDataUrl }
+      imageDataUrl || (files && files.length)
+        ? {
+            text: text || null,
+            ...(imageDataUrl ? { image_data_url: imageDataUrl } : {}),
+            ...(files && files.length ? { files } : {}),
+          }
         : { text }
     ),
   });
@@ -1033,6 +1054,20 @@ export async function fetchComposePdf(sessionId: string): Promise<Blob> {
     headers: getHeaders(),
   });
   if (!res.ok) throw new Error("The paper file is not ready yet");
+  return res.blob();
+}
+
+/** Download a PDF the agent's pdf-manipulation skills produced (merged /
+ *  extracted / split / watermarked) as a blob. */
+export async function fetchComposeFile(fileId: string): Promise<Blob> {
+  const res = await queuedFetch(`${API_BASE}/compose/files/${fileId}`, {
+    headers: getHeaders(),
+  });
+  if (!res.ok) {
+    throw new Error(
+      "That file isn't available right now — produce it again in the chat."
+    );
+  }
   return res.blob();
 }
 

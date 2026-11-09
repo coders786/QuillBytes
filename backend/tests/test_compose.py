@@ -345,7 +345,16 @@ def test_run_compose_turn_retries_bad_json_then_gives_up(monkeypatch):
 # 3. API flow
 # ---------------------------------------------------------------------------
 
-COMPOSE_STEP = [{"name": "compose_paper", "args": {}}]
+COMPOSE_STEP = [
+    # The interrogation gate (user mandate) blocks a blind compose — every
+    # scripted compose in these API tests saves the full essentials first,
+    # exactly like the real agent does once the teacher's details are known.
+    {"name": "save_intake", "args": {"fields": {
+        "class_or_grade": "5", "subject_name": "سنڌي", "total_marks": "50",
+        "question_style": "MCQs", "question_count": "20",
+    }}},
+    {"name": "compose_paper", "args": {}},
+]
 
 
 def test_api_create_with_first_message_composes(client, fake_agent):
@@ -367,7 +376,7 @@ def test_api_create_with_first_message_composes(client, fake_agent):
     assert "تيار" in body["messages"][-1]["text"]
     meta = body["messages"][-1]["meta"]
     assert meta["function_calling"] is True
-    assert meta["function_calls"] == 1
+    assert meta["function_calls"] == 2
     assert any(e["type"] == "paper_composed" for e in meta["tool_events"])
 
 
@@ -1209,14 +1218,14 @@ def test_api_empty_message_rejected(client, monkeypatch):
         headers={"x-institution-id": "inst-compose"},
     )
     assert r1.status_code == 422
-    assert "Send a message or a photo" in r1.text
+    assert "Send a message, a photo, or attach a PDF" in r1.text
     r2 = client.post(
         f"/api/compose/{sid}/messages",
         json={},  # neither text nor photo
         headers={"x-institution-id": "inst-compose"},
     )
     assert r2.status_code == 422
-    assert "Send a message or a photo" in r2.text
+    assert "Send a message, a photo, or attach a PDF" in r2.text
 
 
 def test_api_photo_only_turn_accepted(client, fake_agent):
@@ -1273,7 +1282,7 @@ def test_api_photo_only_turn_accepted(client, fake_agent):
         headers={"x-institution-id": "inst-compose"},
     )
     assert r4.status_code == 422
-    assert "Send a message or a photo" in r4.text
+    assert "Send a message, a photo, or attach a PDF" in r4.text
 
 
 def test_api_legacy_instant_and_interview_modes_kept(client, fake_agent):
@@ -1416,7 +1425,10 @@ def test_api_restore_rebuilds_and_runs_pending_turn(client, fake_agent):
     assert body["language"] == "sindhi"
     assert body["title"] == "ساليانو امتحان ۲۰۲۶"
     assert body["paper"] is not None
-    assert body["intake"]["subject_name"] == "Sindhi"
+    # the restored intake survived the turn (the scripted essentials merged
+    # over it deterministically — answered fields are never lost)
+    assert body["intake"]["class_or_grade"] == "5"
+    assert body["intake"]["ready"] is True
 
 
 def test_api_restore_photo_turn_single_request(client, fake_agent):
@@ -1642,3 +1654,216 @@ def test_system_prompt_carries_camera_signal_in_every_state():
     assert "PHOTOS (any time" in SYSTEM_PROMPT
     # the addendum keeps its own (contextual) copy for the intake phase
     assert SUGGEST_CAMERA in _CHAT_ADDENDUM
+
+
+# ---------------------------------------------------------------------------
+# 7. the interrogation gate (user mandate: "if someone say make a or compose
+#    me a paper so interrogate them") + the pdf-manipulation skills
+# ---------------------------------------------------------------------------
+
+def _tiny_pdf(pages: int) -> bytes:
+    """A real multi-page PDF (reportlab) for the file-skill API tests."""
+    import io
+
+    from reportlab.pdfgen import canvas as pdfcanvas
+
+    buf = io.BytesIO()
+    c = pdfcanvas.Canvas(buf)
+    for i in range(pages):
+        c.drawString(100, 700, f"Test page {i + 1}")
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def _pdf_data_url(payload: bytes) -> str:
+    import base64
+
+    return "data:application/pdf;base64," + base64.b64encode(payload).decode()
+
+
+def test_api_interrogation_gate_blocks_blind_compose(client, fake_agent):
+    """The user mandate at the API: 'make a paper' with NO essentials, NO
+    photo -> the gate blocks compose_paper server-side; the strong model is
+    NEVER called; the model's question reaches the teacher; no paper exists."""
+    fake_agent["script"] = [
+        {"calls": [{"name": "compose_paper", "args": {}}], "text": ""},
+        {"text": "Kis class ke liye hai, aur kitne marks? (Which class and how many marks?)"},
+    ]
+    res = client.post(
+        "/api/compose",
+        json={"first_message": "make me a paper", "mode": "chat"},
+        headers={"x-institution-id": "inst-gate"},
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["paper"] is None
+    assert fake_agent["compose_calls"] == 0  # the strong model was never burned
+    assert "Kis class" in body["messages"][-1]["text"]
+    # the blocked tool result reached the model as a function response
+    second = fake_agent["agent_contents"][1]
+    fn_parts = [p for p in second[2].parts if getattr(p, "function_response", None)]
+    assert fn_parts, "the gate verdict must ride back as a function response"
+    resp = fn_parts[0].function_response.response
+    assert resp["ok"] is False
+    assert resp["blocked_by_interrogation"] is True
+    assert "total_marks" in resp["missing_essentials"]
+
+
+def test_api_interrogation_gate_releases_on_assumptions_ok(client, fake_agent):
+    """The escape hatch: compose_paper(assumptions_ok=true) — the impatient
+    teacher path — composes in the same turn."""
+    fake_agent["script"] = [
+        {"calls": [{"name": "compose_paper", "args": {"assumptions_ok": True}}], "text": ""},
+        {"text": "Here it is ✓"},
+    ]
+    body = client.post(
+        "/api/compose",
+        json={"first_message": "bas bana do — just make it", "mode": "chat"},
+        headers={"x-institution-id": "inst-gate"},
+    ).json()
+    assert body["paper"] is not None
+    assert fake_agent["compose_calls"] == 1
+
+
+def test_api_pdf_files_ride_through_merge_and_download(client, fake_agent):
+    """The pdf-manipulation skills end-to-end at the API: two real PDFs ride
+    WITH the message, the agent's merge_pdfs produces one downloadable file
+    (file_ready event -> GET /compose/files/{id}), and the produced bytes
+    are the merged pages."""
+    fake_agent["script"] = [
+        {"calls": [{"name": "merge_pdfs"}], "text": ""},
+        {"text": "Merged ✓ — dono files aik ho gayin."},
+    ]
+    res = client.post(
+        "/api/compose",
+        json={
+            "first_message": "merge these two papers into one file",
+            "files": [
+                {"name": "paper-a.pdf", "data_url": _pdf_data_url(_tiny_pdf(2))},
+                {"name": "paper-b.pdf", "data_url": _pdf_data_url(_tiny_pdf(3))},
+            ],
+        },
+        headers={"x-institution-id": "inst-files"},
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    # the teacher turn is auditable (names only — bytes never ride the log)
+    teacher = [m for m in body["messages"] if m["role"] == "teacher"][0]
+    assert teacher["meta"]["file_names"] == ["paper-a.pdf", "paper-b.pdf"]
+    # the file_ready event carries the download id
+    last_meta = body["messages"][-1]["meta"]
+    ready = [e for e in last_meta["tool_events"] if e["type"] == "file_ready"]
+    assert len(ready) == 1
+    assert ready[0]["filename"] == "merged.pdf"
+    assert ready[0]["pages"] == 5
+    assert ready[0]["kind"] == "merged"
+    file_id = ready[0]["file_id"]
+    # the produced file downloads as real PDF bytes
+    dl = client.get(f"/api/compose/files/{file_id}", headers={"x-institution-id": "inst-files"})
+    assert dl.status_code == 200, dl.text
+    assert dl.headers["content-type"].startswith("application/pdf")
+    assert dl.content[:4] == b"%PDF"
+    from pypdf import PdfReader
+    import io as _io
+
+    assert len(PdfReader(_io.BytesIO(dl.content)).pages) == 5
+    assert 'filename="merged.pdf"' in dl.headers.get("content-disposition", "")
+    # institution scoping: another institution cannot download it
+    other = client.get(f"/api/compose/files/{file_id}", headers={"x-institution-id": "inst-other"})
+    assert other.status_code == 404
+    # unknown file id -> the honest rotation 404
+    missing = client.get("/api/compose/files/nope", headers={"x-institution-id": "inst-files"})
+    assert missing.status_code == 404
+
+
+def test_api_extract_pages_split_and_watermark(client, fake_agent):
+    """extract_pdf_pages with a range -> one extracted file; watermark_pdf
+    with no attachment stamps the CURRENT artifact instead."""
+    sid = client.post("/api/compose", json={}, headers={"x-institution-id": "inst-files"}).json()["id"]
+    # seed a paper so the artifact-watermark path has something to stamp
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
+    client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "make it"},
+        headers={"x-institution-id": "inst-files"},
+    )
+    # extract page 2 of an attached 3-page PDF
+    fake_agent["script"] = [
+        {"calls": [{"name": "extract_pdf_pages",
+                    "args": {"file": "test.pdf", "pages": "2"}}], "text": ""},
+        {"text": "Page 2 nikal di ✓"},
+    ]
+    body = client.post(
+        f"/api/compose/{sid}/messages",
+        json={
+            "text": "extract page 2",
+            "files": [{"name": "test.pdf", "data_url": _pdf_data_url(_tiny_pdf(3))}],
+        },
+        headers={"x-institution-id": "inst-files"},
+    ).json()
+    ready = [e for e in body["messages"][-1]["meta"]["tool_events"] if e["type"] == "file_ready"]
+    assert len(ready) == 1
+    assert ready[0]["pages"] == 1
+    assert ready[0]["kind"] == "extracted"
+    assert "test-pages-2.pdf" in ready[0]["filename"]
+    dl = client.get(f"/api/compose/files/{ready[0]['file_id']}", headers={"x-institution-id": "inst-files"})
+    assert dl.status_code == 200
+    from pypdf import PdfReader
+    import io as _io
+
+    assert len(PdfReader(_io.BytesIO(dl.content)).pages) == 1
+
+    # watermark the CURRENT artifact (no file attached) — the session's paper
+    fake_agent["script"] = [
+        {"calls": [{"name": "watermark_pdf", "args": {"text": "Govt High School"}}], "text": ""},
+        {"text": "Watermark laga diya ✓"},
+    ]
+    body2 = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "is par school ka naam laga dein"},
+        headers={"x-institution-id": "inst-files"},
+    ).json()
+    ready2 = [e for e in body2["messages"][-1]["meta"]["tool_events"] if e["type"] == "file_ready"]
+    assert len(ready2) == 1
+    assert ready2[0]["kind"] == "watermarked"
+    assert ready2[0]["filename"] == "watermarked-paper.pdf"
+    dl2 = client.get(f"/api/compose/files/{ready2[0]['file_id']}", headers={"x-institution-id": "inst-files"})
+    assert dl2.status_code == 200
+    assert dl2.content[:4] == b"%PDF"
+    assert len(PdfReader(_io.BytesIO(dl2.content)).pages) >= 1
+
+
+def test_api_bad_pdf_attachment_422(client, fake_agent):
+    """A corrupt PDF attachment -> the pdf skill's teacher-facing message as
+    a friendly 422; nothing is persisted."""
+    sid = client.post("/api/compose", json={}, headers={"x-institution-id": "inst-files"}).json()["id"]
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={
+            "text": "merge this",
+            "files": [{"name": "broken.pdf", "data_url": _pdf_data_url(b"not a pdf at all")}],
+        },
+        headers={"x-institution-id": "inst-files"},
+    )
+    assert res.status_code == 422
+    assert "not a readable PDF" in res.json()["detail"]
+
+
+def test_api_pdf_only_turn_accepted(client, fake_agent):
+    """A PDF-only turn (empty composer) is valid exactly like a photo-only
+    turn — the single model validator gate covers files too."""
+    fake_agent["script"] = [{"text": "Files mil gayin — kya karna hai?"}]
+    sid = client.post("/api/compose", json={}, headers={"x-institution-id": "inst-files"}).json()["id"]
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": None, "files": [{"name": "a.pdf", "data_url": _pdf_data_url(_tiny_pdf(1))}]},
+        headers={"x-institution-id": "inst-files"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    teacher = [m for m in body["messages"] if m["role"] == "teacher"][0]
+    assert teacher["meta"]["file_names"] == ["a.pdf"]

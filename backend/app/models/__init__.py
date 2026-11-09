@@ -4,7 +4,7 @@ from app.models.batch import Batch, DocumentPage
 from app.models.extraction import ExtractionResult, FieldCorrectionAudit
 from app.models.memory import InstitutionalMemoryEntry
 from app.models.google import GoogleCredential
-from app.models.compose import ComposeSession
+from app.models.compose import ComposeSession, ComposeFile
 
 __all__ = [
     "Base",
@@ -17,4 +17,5 @@ __all__ = [
     "InstitutionalMemoryEntry",
     "GoogleCredential",
     "ComposeSession",
+    "ComposeFile",
 ]

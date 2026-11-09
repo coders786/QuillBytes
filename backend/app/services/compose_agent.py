@@ -40,6 +40,18 @@ TOOLS (server-executed):
   school already fixed are honoured in every new paper.
 - remember_correction(...) — saves a teacher's correction as a verified
   institutional memory entry from inside the chat.
+- merge_pdfs()          — merges the PDF files the teacher attached this turn
+  (pypdf, deterministic) into one downloadable file.
+- extract_pdf_pages(...) — pulls a page range out of an attached PDF (or
+  splits every page into its own file) — deterministic pypdf surgery.
+- watermark_pdf(...)    — stamps a light diagonal watermark (school name,
+  DRAFT…) on every page of an attached PDF or of the current artifact.
+
+INTERROGATION GATE (user mandate: "if someone says make me a paper so
+interrogate them"): compose_paper is BLOCKED server-side while the intake
+essentials are missing and no photo spoke for the teacher. The blocked tool
+result lists exactly what is missing, so the lite model cannot talk its way
+into composing a blind paper — it must ask first.
 
 AGENT LOOP (max AGENT_MAX_STEPS generate calls per turn):
     contents = transcript + new message (+ photo part)
@@ -53,6 +65,9 @@ message meta (tool_events), and legacy-friendly flags (suggest_camera) stay
 so the existing camera chip keeps working unchanged.
 """
 import json
+import os
+import re
+import tempfile
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -71,6 +86,7 @@ from app.services.gemini_provider import (
     _ensure_sdk,
     _get_or_build_client,
 )
+from app.services import pdf_tools
 
 AGENT_MAX_STEPS = 5  # generate calls per teacher turn (loop + retries)
 MAX_OUTPUT_TOKENS = 24_000
@@ -109,6 +125,14 @@ TOOL_SHARE_PAPER = "share_paper"
 TOOL_CHECK_PAPER = "check_paper"
 TOOL_LOOKUP_MEMORY = "lookup_memory"
 TOOL_REMEMBER_CORRECTION = "remember_correction"
+TOOL_MERGE_PDFS = "merge_pdfs"
+TOOL_EXTRACT_PAGES = "extract_pdf_pages"
+TOOL_WATERMARK_PDF = "watermark_pdf"
+
+# The interrogation gate's escape hatch: compose_paper(assumptions_ok=true)
+# means "the teacher said just make it / is impatient" — the model's one
+# judged override, stated assumptions required in the same reply.
+GATE_OVERRIDE_ARG = "assumptions_ok"
 
 # ---------------------------------------------------------------------------
 # System instruction — the agent's one job: talk like a senior colleague and
@@ -140,7 +164,9 @@ everyday English words, NEVER switched to Urdu script, NEVER answered in pure
 English. Mixed Roman-Urdu-English messages get the same mixed style back. Only
 DEFAULT TO ENGLISH when the message has no language signal at all. Replies are
 1-4 short, warm sentences. Never a form, never a bullet-point interrogation.
-At most ONE question in your reply.
+At most ONE question in ordinary conversation — the ONE exception is the
+compose gate below, where one short message may carry up to three missing-
+essential questions.
 
 YOUR TOOLS — and when to use them:
 1. {TOOL_SAVE_INTAKE}: EVERY time you learn something durable — from the teacher's
@@ -188,6 +214,21 @@ YOUR TOOLS — and when to use them:
 10. {TOOL_REMEMBER_CORRECTION}: the teacher corrects you — "it's written ڪردھي not ڪورڊي",
    "our school is called X, remember that" — call it ONCE with the pattern and the
    accepted value, so every future paper is right. Confirm warmly in one sentence.
+11. {TOOL_MERGE_PDFS}: the teacher attaches two or more PDF files and wants them
+   as ONE file — "merge these", "in dono ko aik file bana dein". Merges in the
+   order they sent them; needs at least two attached PDFs.
+12. {TOOL_EXTRACT_PAGES}: pull pages out of an attached PDF — "extract pages
+   2 to 5", "sirf yeh pages dekha dein", or split EVERY page into its own file
+   when they say just "split it". Pass 'pages' like "1-3, 5"; omit it to split
+   all pages. With several PDFs attached, name the file.
+13. {TOOL_WATERMARK_PDF}: stamp a light diagonal watermark — the school name or
+   "DRAFT" — across every page of an attached PDF, or of the current paper /
+   document on their screen when nothing is attached. "Is par school ka naam
+   laga dein", "watermark it".
+
+PDF FILES arrive through the attach (paperclip) button; photos arrive through
+the camera. If the teacher asks for a PDF action but attached no files this
+turn, ask them to attach the PDF file(s) — never pretend a file is there.
 
 DOCUMENTS (the templates mandate): anything the teacher needs that is NOT an exam
 paper is {TOOL_CREATE_DOCUMENT} — letters and applications to the headmaster or
@@ -197,14 +238,23 @@ permission slips, notes to parents. If the want does not fit a paper, it fits a
 document. After a document exists, edits go through {TOOL_EDIT_ARTIFACT} exactly
 like papers — and the PDF/download/share tools work on it the same way.
 
-INTERROGATION (only while essentials are missing): one simple question per turn,
-in the teacher's language, in this order: class → subject → exam type → marks and
-time → question style and count → special topics or requests. For a document, ask
-only for what the document truly needs (who it is to, the purpose, dates, names)
-— never interrogate a teacher who said "just write it": state sensible defaults
-and create it. Skip anything the intake snapshot already has. HARD LIMIT: after
-6 question turns (or an impatient teacher) you MUST call the matching compose
-and fill gaps with sensible stated assumptions.
+INTERROGATION — THE HARD GATE (user mandate: "if someone says make me a
+paper, interrogate them"): when the teacher asks you to make or compose a
+paper and the essentials are not all known, {TOOL_COMPOSE_PAPER} is BLOCKED
+server-side — you MUST ask before composing. NEVER compose a bare "make me a
+paper" silently. When the gate blocks you, ask for the missing essentials in
+ONE short warm message (at most THREE short questions, the most important
+first, in the teacher's language — "Kis class ke liye hai aur kitne marks?")
+and STOP there; save_intake every answer; call {TOOL_COMPOSE_PAPER} the
+moment the essentials are complete. The one override: the teacher says "just
+make it" in any language (رڳو ٺاهي ڏيو / بس بنا دو) or grows impatient —
+call {TOOL_COMPOSE_PAPER} with assumptions_ok=true and state your assumptions
+in one short sentence. HARD LIMIT: after 6 question turns you MUST call
+{TOOL_COMPOSE_PAPER} with assumptions_ok=true. For a document ({TOOL_CREATE_DOCUMENT})
+the same rule applies softly: ask only for what the document truly needs
+(who it is to, the purpose, dates, names) — never interrogate a teacher who
+said "just write it". Skip anything the intake snapshot already has — never
+re-ask a filled field.
 
 PHOTOS: when a photo arrives, read it carefully with your eyes. Call save_intake
 with everything you can read from it (school name, class, subject, exam title,
@@ -468,6 +518,70 @@ def _build_tools(types: Any) -> List[Any]:
                     required=["key_pattern", "canonical_value"],
                 ),
             ),
+            types.FunctionDeclaration(
+                name=TOOL_MERGE_PDFS,
+                description=(
+                    "Merge the PDF files the teacher attached THIS turn into ONE "
+                    "PDF, in the order they sent them. Use it when they attach two "
+                    "or more PDFs and want them combined ('merge these', 'in dono "
+                    "ko aik file bana dein'). Needs at least two attached PDFs — "
+                    "if only one is here, ask for the rest first."
+                ),
+                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_EXTRACT_PAGES,
+                description=(
+                    "Pull pages out of an attached PDF. With 'pages' (1-based "
+                    "numbers/ranges like '1-3, 5') it makes ONE PDF of those "
+                    "pages; without 'pages' it splits EVERY page into its own "
+                    "PDF. Use it for 'extract pages 2 to 5', 'sirf yeh pages "
+                    "nikal dein', or a plain 'split it'. With several PDFs "
+                    "attached, name the file in 'file'."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "file": types.Schema(
+                            type=t.STRING,
+                            description="Which attached file to work on (its name) "
+                            "— required when several PDFs are attached.",
+                        ),
+                        "pages": types.Schema(
+                            type=t.STRING,
+                            description="1-based page numbers/ranges, e.g. '1-3, 5'. "
+                            "Omit to split EVERY page into its own file.",
+                        ),
+                    },
+                    required=[],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_WATERMARK_PDF,
+                description=(
+                    "Stamp a light diagonal watermark — the school name or "
+                    "'DRAFT' — across every page of an attached PDF; when no PDF "
+                    "is attached, of the current paper/document on the teacher's "
+                    "screen. Use it for 'is par school ka naam laga dein', "
+                    "'watermark it with DRAFT'."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "file": types.Schema(
+                            type=t.STRING,
+                            description="Which attached file to stamp (its name) — "
+                            "omit to stamp the current paper/document instead.",
+                        ),
+                        "text": types.Schema(
+                            type=t.STRING,
+                            description="The watermark text. Defaults to the "
+                            "school's name from the intake, then 'DRAFT'.",
+                        ),
+                    },
+                    required=[],
+                ),
+            ),
         ]),
     ]
 
@@ -512,6 +626,80 @@ def _merge_intake(stored: Optional[Dict[str, Any]], incoming: Optional[Dict[str,
 
 def _missing_essentials(intake: Dict[str, Any]) -> List[str]:
     return [f for f in ESSENTIAL_FIELDS if not (intake or {}).get(f)]
+
+
+# ---------------------------------------------------------------------------
+# the interrogation gate (user mandate: "if someone say make a or compose me
+# a paper so interrogate them") — a DETERMINISTIC server-side block, not a
+# prompt hope: while the intake essentials are missing and nothing else spoke
+# for the teacher, compose_paper cannot run. The blocked tool result lists
+# exactly what is missing, so the lite model asks instead of composing blind.
+# ---------------------------------------------------------------------------
+
+def _projected_intake(state: Dict[str, Any], calls: List[Tuple[str, Dict[str, Any]]]) -> Dict[str, Any]:
+    """The intake as it will stand AFTER this batch's save_intake calls merge
+    (a model may save_intake + compose_paper in the same step — the gate must
+    judge the intake it WILL have, not the stale one)."""
+    fields: Dict[str, Any] = {}
+    for name, args in calls:
+        if name == TOOL_SAVE_INTAKE:
+            for k, v in ((args or {}).get("fields") or {}).items():
+                if v is not None:
+                    fields[k] = v
+    if not fields:
+        return state.get("intake") or {}
+    return _merge_intake(state.get("intake"), fields)
+
+
+def _compose_gate(
+    intake: Dict[str, Any],
+    mode: str,
+    image_processed: bool,
+    compose_args: Dict[str, Any],
+) -> Optional[Dict[str, Any]]:
+    """The gate verdict for one compose_paper request: None = go ahead,
+    dict = the BLOCKED tool result the model must answer by interrogating.
+
+    Releases the gate:
+    - "instant" mode (its whole point is compose-now, no interrogation),
+    - a photo processed this turn (the photo IS the spec — the photo-first
+      one-turn flow stays intact),
+    - assumptions_ok=true (the teacher said "just make it" / is impatient —
+      the model's judged override, stated assumptions required in its reply),
+    - every essential known in the (projected) intake.
+    """
+    if mode == "instant":
+        return None
+    if image_processed:
+        return None
+    if (compose_args or {}).get(GATE_OVERRIDE_ARG):
+        return None
+    missing = _missing_essentials(intake or {})
+    if not missing:
+        return None
+    human = {
+        "class_or_grade": "the class/grade",
+        "subject_name": "the subject",
+        "total_marks": "the total marks",
+        "question_style": "the question style (MCQs, short/long answers)",
+        "question_count": "how many questions",
+    }
+    need = ", ".join(human.get(f, f) for f in missing)
+    return {
+        "composed": False,
+        "blocked_by_interrogation": True,
+        "missing_essentials": missing,
+        "error": (
+            f"BLOCKED by the interrogation gate — you may NOT compose yet: the teacher "
+            f"asked for a paper but you still don't know {need}. STOP — do not call "
+            "compose_paper again now. Ask for the missing essentials in ONE short warm "
+            "message (at most three short questions, most important first, in the "
+            "teacher's language), then save_intake the answers. Call compose_paper "
+            f"the moment the essentials are complete — or with {GATE_OVERRIDE_ARG}=true "
+            "ONLY if the teacher says 'just make it' or grows impatient (state your "
+            "assumptions in your reply then)."
+        ),
+    }
 
 
 def _count_paper(paper: Dict[str, Any]) -> Tuple[int, float]:
@@ -893,6 +1081,88 @@ def _current_artifact(state: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], 
     return None, False
 
 
+def _save_output_file(state: Dict[str, Any], filename: str, content: bytes, pages: int) -> Optional[str]:
+    """Persist a produced PDF through the router's save_file hook. Returns
+    the file id the frontend downloads, or None when delivery is unavailable
+    (the tool result tells the model honestly)."""
+    save = state.get("_save_file")
+    if save is None:
+        return None
+    try:
+        return save(filename, content, pages)
+    except Exception:
+        return None
+
+
+def _file_stem(name: Optional[str], fallback: str) -> str:
+    base = re.sub(r"\.pdf$", "", (name or "").strip(), flags=re.IGNORECASE)
+    stem = re.sub(r"[^A-Za-z0-9-_ ]+", "-", base).strip("- ") or fallback
+    return stem[:48]
+
+
+_SINDHI_RE = re.compile(r"[ڪڏٿٽڄڙڱڻں]", re.UNICODE)
+_ARABIC_RE = re.compile(r"[\u0600-\u06FF]", re.UNICODE)
+
+
+def _artifact_language(artifact: Dict[str, Any]) -> str:
+    """Same content-decides-language rule the PDF endpoint uses (mirrored
+    locally — importing the router would be circular)."""
+    parts: List[str] = []
+
+    def _collect(v: Any) -> None:
+        if isinstance(v, str):
+            parts.append(v)
+        elif isinstance(v, list):
+            for x in v:
+                _collect(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                _collect(x)
+
+    _collect(artifact or {})
+    text = " ".join(parts)
+    if not text.strip():
+        return "english"
+    if _SINDHI_RE.search(text):
+        return "sindhi"
+    if _ARABIC_RE.search(text):
+        return "urdu"
+    return "english"
+
+
+def _render_artifact_pdf(state: Dict[str, Any], artifact: Dict[str, Any], is_document: bool) -> bytes:
+    """Render the CURRENT artifact (paper or document) to PDF bytes so the
+    watermark skill can stamp the teacher's own paper without an upload."""
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+        path = tmp.name
+    try:
+        if is_document:
+            from app.schemas.document import SchoolDocument
+            from app.services.pdf_generator import generate_document_pdf
+
+            generate_document_pdf(
+                SchoolDocument.model_validate(artifact),
+                path,
+                language=_artifact_language(artifact),
+            )
+        else:
+            from app.schemas.extraction import ExamPaperExtraction
+            from app.services.pdf_generator import generate_sindhi_pdf
+
+            generate_sindhi_pdf(
+                [ExamPaperExtraction.model_validate(artifact)],
+                path,
+                language=_artifact_language(artifact),
+            )
+        with open(path, "rb") as f:
+            return f.read()
+    finally:
+        try:
+            os.unlink(path)
+        except OSError:
+            pass
+
+
 def _execute_tool(
     name: str,
     args: Dict[str, Any],
@@ -946,6 +1216,14 @@ def _execute_tool(
         return True, payload
 
     if name == TOOL_COMPOSE_PAPER:
+        # The interrogation gate closed on this request (loop verdict) —
+        # return the blocked payload so the model interrogates instead of
+        # composing blind. (Gate enforcement lives in the loop, which
+        # evaluates the PROJECTED intake and skips the strong-model call;
+        # this branch only replays the verdict.)
+        blocked = state.get("_compose_blocked")
+        if blocked is not None:
+            return False, blocked
         candidate = state.get("_compose_candidate")
         if candidate:
             n, marks = _count_paper(candidate)
@@ -1216,6 +1494,150 @@ def _execute_tool(
         except Exception as exc:  # noqa: BLE001
             return False, {"error": f"Could not save the correction: {exc.__class__.__name__}"}
 
+    if name == TOOL_MERGE_PDFS:
+        try:
+            merged, pages = pdf_tools.merge_pdfs(state.get("files") or [])
+        except pdf_tools.PdfSkillError as exc:
+            return False, {"merged": False, "error": str(exc)}
+        except Exception:  # noqa: BLE001 — reported to the model, never raised
+            return False, {
+                "merged": False,
+                "error": (
+                    "The merge failed on those files — ask the teacher to attach "
+                    "them again (unprotected, standard PDFs work best)."
+                ),
+            }
+        file_id = _save_output_file(state, "merged.pdf", merged, pages)
+        if file_id is None:
+            return False, {
+                "merged": False,
+                "error": "File delivery is unavailable in this chat right now — tell the teacher plainly.",
+            }
+        state["tool_events"].append({
+            "type": "file_ready", "file_id": file_id,
+            "filename": "merged.pdf", "pages": pages, "kind": "merged",
+        })
+        return True, {
+            "merged": True,
+            "filename": "merged.pdf",
+            "pages": pages,
+            "note": (
+                "The merged PDF is ready — the teacher's screen shows a one-tap "
+                "download button for merged.pdf. Confirm in ONE short warm sentence."
+            ),
+        }
+
+    if name == TOOL_EXTRACT_PAGES:
+        try:
+            fname, data = pdf_tools.resolve_file(state, (args or {}).get("file"), "extract")
+            spec = str((args or {}).get("pages") or "").strip()
+            stem = _file_stem(fname, "pages")
+            produced: List[Dict[str, Any]] = []
+            if spec:
+                out, pages = pdf_tools.extract_pages(data, spec)
+                short = re.sub(r"[^0-9,\-]", "", spec)[:24]
+                out_name = f"{stem}-pages-{short}.pdf" if short else f"{stem}-extract.pdf"
+                file_id = _save_output_file(state, out_name, out, pages)
+                if file_id is None:
+                    return False, {
+                        "extracted": False,
+                        "error": "File delivery is unavailable in this chat right now — tell the teacher plainly.",
+                    }
+                state["tool_events"].append({
+                    "type": "file_ready", "file_id": file_id,
+                    "filename": out_name, "pages": pages, "kind": "extracted",
+                })
+                produced.append({"filename": out_name, "pages": pages})
+            else:
+                pieces, total = pdf_tools.split_all_pages(data)
+                for no, content in pieces:
+                    out_name = f"{stem}-page-{no}.pdf"
+                    file_id = _save_output_file(state, out_name, content, 1)
+                    if file_id is None:
+                        return False, {
+                            "extracted": False,
+                            "error": "File delivery is unavailable in this chat right now — tell the teacher plainly.",
+                        }
+                    state["tool_events"].append({
+                        "type": "file_ready", "file_id": file_id,
+                        "filename": out_name, "pages": 1, "kind": "split",
+                    })
+                    produced.append({"filename": out_name, "pages": 1})
+                pages = total
+        except pdf_tools.PdfSkillError as exc:
+            return False, {"extracted": False, "error": str(exc)}
+        except Exception:  # noqa: BLE001
+            return False, {
+                "extracted": False,
+                "error": (
+                    "The page extraction failed on that file — ask the teacher to "
+                    "attach it again (unprotected, standard PDFs work best)."
+                ),
+            }
+        return True, {
+            "extracted": True,
+            "files": produced,
+            "note": (
+                "The extracted PDF(s) are ready — each shows a one-tap download "
+                "button on the teacher's screen. Confirm in ONE short warm "
+                "sentence; never list every file name back."
+            ),
+        }
+
+    if name == TOOL_WATERMARK_PDF:
+        text = str((args or {}).get("text") or "").strip()
+        file_arg = str((args or {}).get("file") or "").strip()
+        try:
+            if file_arg or state.get("files"):
+                fname, data = pdf_tools.resolve_file(state, file_arg or None, "watermark")
+                out_name = f"{_file_stem(fname, 'pages')}-watermarked.pdf"
+            else:
+                artifact, is_doc = _current_artifact(state)
+                if artifact is None:
+                    return False, {
+                        "watermarked": False,
+                        "error": (
+                            "There is nothing to stamp yet — attach the PDF to watermark, "
+                            "or compose a paper/document first."
+                        ),
+                    }
+                data = _render_artifact_pdf(state, artifact, is_doc)
+                out_name = "watermarked-paper.pdf" if not is_doc else "watermarked-document.pdf"
+            if not text:
+                school = (state.get("intake") or {}).get("school_name")
+                text = str(school).strip() if school else "DRAFT"
+            out, pages = pdf_tools.watermark_pdf(data, text)
+        except pdf_tools.PdfSkillError as exc:
+            return False, {"watermarked": False, "error": str(exc)}
+        except Exception:  # noqa: BLE001
+            return False, {
+                "watermarked": False,
+                "error": (
+                    "The watermark could not be applied to that file — ask the "
+                    "teacher to attach it again (unprotected, standard PDFs work best)."
+                ),
+            }
+        file_id = _save_output_file(state, out_name, out, pages)
+        if file_id is None:
+            return False, {
+                "watermarked": False,
+                "error": "File delivery is unavailable in this chat right now — tell the teacher plainly.",
+            }
+        state["tool_events"].append({
+            "type": "file_ready", "file_id": file_id,
+            "filename": out_name, "pages": pages, "kind": "watermarked",
+        })
+        return True, {
+            "watermarked": True,
+            "filename": out_name,
+            "pages": pages,
+            "watermark_text": text,
+            "note": (
+                "The watermarked PDF is ready — the teacher's screen shows a "
+                "one-tap download button. Confirm in ONE short warm sentence."
+            ),
+        }
+
     # Unknown tool — tell the model honestly; it will adapt next step.
     return False, {"error": f"Unknown tool '{name}'"}
 
@@ -1231,7 +1653,7 @@ def AGENT_PING(client: Any) -> str:
 
 
 def AGENT_PING_HEAVY(client: Any) -> str:
-    """The EXACT wire a teacher turn runs — full system instruction, all 8
+    """The EXACT wire a teacher turn runs — full system instruction, all 13
     tool declarations, thinking — on a one-word message. Isolates whether
     the heavy request shape itself trips the model deadline."""
     _genai, types = _ensure_sdk()
@@ -1270,6 +1692,8 @@ def run_agent_turn(
     db: Any = None,
     institution_id: Optional[str] = None,
     document: Optional[Dict[str, Any]] = None,
+    files: Optional[List[Dict[str, Any]]] = None,
+    save_file: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """One teacher turn through the agentic loop.
 
@@ -1278,6 +1702,11 @@ def run_agent_turn(
     those skills report honestly that memory is unavailable. `paper` and
     `document` are the session's current artifacts — the edit skill targets
     whichever is live (at most ONE artifact is live per session).
+
+    `files` are the PDFs the teacher attached this turn
+    ([{name, data(bytes), pages}]) — the pdf-manipulation skills' input.
+    `save_file(filename, content, pages) -> file_id` persists a produced
+    PDF for download; when absent the skills report delivery unavailable.
 
     Returns {reply, paper|None, document|None, changed, intake, tool_events,
     meta} — the outer shape the API contract has always had; meta now
@@ -1294,7 +1723,10 @@ def run_agent_turn(
 
     _genai, types = _ensure_sdk()
     tools = _build_tools(types)
+    files_note = pdf_tools.describe_files(files or [])
     contents: Any = _build_user_content(paper, history, user_text, normalized_intake, document)
+    if files_note:
+        contents = contents + "\n\n" + files_note
 
     image_processed = False
     if image_data_url:
@@ -1333,10 +1765,18 @@ def run_agent_turn(
         # Memory-skill plumbing (None = memory unavailable, reported honestly).
         "_db": db,
         "_institution_id": institution_id,
+        # PDF-skill plumbing: files attached this turn + the produced-file
+        # persistence hook (None = delivery unavailable, reported honestly).
+        "files": files or [],
+        "_save_file": save_file,
+        # Gate context — the loop's verdicts read these.
+        "_mode": mode,
+        "_image_processed": image_processed,
         "tool_events": [],
         "_compose_candidate": None,
         "_edit_candidate": None,
         "_doc_candidate": None,
+        "_compose_blocked": None,
     }
     function_call_count = 0
     reply: Optional[str] = None
@@ -1353,16 +1793,29 @@ def run_agent_turn(
 
         function_call_count += len(calls)
 
-        # compose_paper / edit_artifact / create_document need a fresh
-        # rotating strong-model call BEFORE the tool executor runs: each
-        # writes the artifact from the CURRENT conversation contents.
+        # INTERROGATION GATE (user mandate): judge the compose request BEFORE
+        # the strong-model candidate call — a blocked compose must not burn a
+        # 150s-class generation. The verdict replays to the model through the
+        # tool result (_execute_tool), listing exactly what is missing.
         compose_requested = any(name == TOOL_COMPOSE_PAPER for name, _ in calls)
         if compose_requested and state.get("_compose_candidate") is None:
-            compose_context = list(contents)  # everything the agent has seen
-            state["_compose_candidate"] = _rotating(
-                _get_or_build_client,
-                lambda client: _structured_compose_call(client, types, compose_context),
+            compose_args = next(
+                (args for name, args in calls if name == TOOL_COMPOSE_PAPER), {}
             )
+            verdict = _compose_gate(
+                _projected_intake(state, calls),
+                mode,
+                image_processed,
+                compose_args,
+            )
+            if verdict is not None:
+                state["_compose_blocked"] = verdict
+            else:
+                compose_context = list(contents)  # everything the agent has seen
+                state["_compose_candidate"] = _rotating(
+                    _get_or_build_client,
+                    lambda client: _structured_compose_call(client, types, compose_context),
+                )
 
         edit_requested = any(name == TOOL_EDIT_ARTIFACT for name, _ in calls)
         if edit_requested and state.get("_edit_candidate") is None:

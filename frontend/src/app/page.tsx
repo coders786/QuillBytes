@@ -32,13 +32,14 @@ import {
   sessionSummaryOf,
   sniffPaperLanguage,
   type BackendHealth,
+  type ComposeFilePayload,
   type ComposeRestorePayload,
   type ComposeSessionState,
   type ComposeSessionSummary,
 } from "@/lib/api";
 import type { ExamPaperExtraction } from "@/lib/types";
 import { fileToJpegDataUrl } from "@/lib/imageDownscale";
-import { downloadComposePdf, shareComposePdf } from "@/lib/delivery";
+import { downloadComposeFile, downloadComposePdf, shareComposePdf } from "@/lib/delivery";
 
 /**
  * SonarDocs — THE CHAT IS THE APP.
@@ -63,8 +64,13 @@ const STARTERS: { label: string; text: string }[] = [
   { label: "Rebuild my old paper", text: "I have last year's paper — let me send you a photo of it and you rebuild it clean." },
   { label: "Write my leave application", text: "Write my leave application for three days — I'll tell you the reason." },
   { label: "Letter to the headmaster", text: "Write a formal letter to the headmaster — I'll tell you the topic." },
-  { label: "Notice / certificate", text: "Make a notice for parents about the parent-teacher meeting." },
+  { label: "Merge my PDF files", text: "I have PDF files to merge into one — let me attach them." },
 ];
+
+/** Client-side caps for PDF attachments (mirrors the backend schema — the
+ *  serverless request body is ~4.5MB, so ~2.5MB decoded per file, 4 files). */
+const MAX_PDF_FILES = 4;
+const MAX_PDF_BYTES = 2_500_000;
 
 function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
   if (!meta || typeof meta !== "object") return null;
@@ -109,8 +115,14 @@ export default function ChatPage() {
   const [sending, setSending] = useState(false);
   const [optimistic, setOptimistic] = useState<string | null>(null);
   const [optimisticImage, setOptimisticImage] = useState<string | null>(null);
+  const [optimisticFiles, setOptimisticFiles] = useState<string[] | null>(null);
+  const [pendingPdfs, setPendingPdfs] = useState<ComposeFilePayload[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [failedSend, setFailedSend] = useState<{ text: string; imageDataUrl?: string } | null>(null);
+  const [failedSend, setFailedSend] = useState<{
+    text: string;
+    imageDataUrl?: string;
+    files?: ComposeFilePayload[];
+  } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
@@ -211,22 +223,25 @@ export default function ChatPage() {
   // ---- Send ----------------------------------------------------------------
 
   const send = useCallback(
-    async (raw: string, imageDataUrl?: string) => {
+    async (raw: string, imageDataUrl?: string, files?: ComposeFilePayload[]) => {
       const text = raw.trim();
+      const turnFiles = files && files.length ? files.slice(0, MAX_PDF_FILES) : undefined;
       if (sending) return;
-      if (!text && !imageDataUrl) return;
+      if (!text && !imageDataUrl && !turnFiles) return;
       setError(null);
       setFailedSend(null);
       setInput("");
+      setPendingPdfs([]);
       if (dictation.listening) dictation.stop();
       setSending(true);
       setOptimistic(text || null);
       setOptimisticImage(imageDataUrl ?? null);
+      setOptimisticFiles(turnFiles ? turnFiles.map((f) => f.name) : null);
       try {
         let next: ComposeSessionState;
         if (session) {
           try {
-            next = await sendComposeMessage(session.id, text, imageDataUrl);
+            next = await sendComposeMessage(session.id, text, imageDataUrl, turnFiles);
           } catch (e) {
             if (!isSessionGoneError(e)) throw e;
             // The serving instance rotated mid-chat (per-instance storage).
@@ -237,30 +252,32 @@ export default function ChatPage() {
               text || undefined,
               session.mode || "chat",
               imageDataUrl,
-              restorePayloadOf(session)
+              restorePayloadOf(session),
+              turnFiles
             );
             rememberSession(sessionSummaryOf(next));
             setUrlSession(next.id);
             void refreshSessions();
           }
         } else {
-          // One round trip: the first message (text AND photo together)
-          // creates the session AND runs the agent — a photo-first start is
+          // One round trip: the first message (text AND attachments together)
+          // creates the session AND runs the agent — a photo/PDF-first start is
           // ONE request, so a fresh chat can never be split across two
           // serverless instances.
-          next = await createComposeSession(text || undefined, "chat", imageDataUrl);
+          next = await createComposeSession(text || undefined, "chat", imageDataUrl, undefined, turnFiles);
           rememberSession(sessionSummaryOf(next));
           setUrlSession(next.id);
           void refreshSessions();
         }
         setSession(next);
       } catch (e) {
-        setFailedSend({ text, imageDataUrl });
+        setFailedSend({ text, imageDataUrl, files: turnFiles });
         setError(e instanceof Error ? e.message : "Something went wrong — please try again.");
       } finally {
         setSending(false);
         setOptimistic(null);
         setOptimisticImage(null);
+        setOptimisticFiles(null);
       }
     },
     [session, sending, dictation, setUrlSession, refreshSessions]
@@ -327,13 +344,49 @@ export default function ChatPage() {
     [session?.id, setUrlSession, refreshSessions]
   );
 
-  // ---- Photos --------------------------------------------------------------
+  // ---- Photos & PDF attachments -------------------------------------------
 
   const handleGalleryPick = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const f = e.target.files?.[0];
+      const picked = Array.from(e.target.files || []);
       e.target.value = "";
-      if (!f) return;
+      if (!picked.length) return;
+      // PDFs accumulate as pending attachments (the pdf-manipulation skills'
+      // input — up to 4 per message); they ride the NEXT send. Images keep
+      // the existing one-tap photo flow.
+      const pdfs = picked.filter((f) => f.type === "application/pdf");
+      if (pdfs.length) {
+        const room = MAX_PDF_FILES - pendingPdfs.length;
+        if (room <= 0) {
+          setError(`Up to ${MAX_PDF_FILES} PDFs per message — send these in the next message.`);
+          return;
+        }
+        const accepted: ComposeFilePayload[] = [];
+        for (const f of pdfs.slice(0, room)) {
+          if (f.size > MAX_PDF_BYTES) {
+            setError(`"${f.name}" is too large — the limit is 2.5MB per PDF.`);
+            continue;
+          }
+          try {
+            const dataUrl = await new Promise<string>((resolve, reject) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ""));
+              reader.onerror = () => reject(new Error("read failed"));
+              reader.readAsDataURL(f);
+            });
+            if (!dataUrl.startsWith("data:application/pdf;base64,")) {
+              setError(`"${f.name}" isn't a readable PDF — try another file.`);
+              continue;
+            }
+            accepted.push({ name: f.name, data_url: dataUrl });
+          } catch {
+            setError(`Couldn't read "${f.name}" — try again.`);
+          }
+        }
+        if (accepted.length) setPendingPdfs((prev) => [...prev, ...accepted].slice(0, MAX_PDF_FILES));
+        return;
+      }
+      const f = picked[0];
       try {
         const dataUrl = await fileToJpegDataUrl(f);
         void send(input, dataUrl);
@@ -341,7 +394,7 @@ export default function ChatPage() {
         setError("Couldn't read that image — try another photo.");
       }
     },
-    [send, input]
+    [send, input, pendingPdfs.length]
   );
 
   const handleCameraCapture = useCallback(
@@ -370,7 +423,11 @@ export default function ChatPage() {
   const engineError =
     !!lastMessage && lastMessage.role === "assistant" && lastMessage.meta?.engine_error === true;
 
-  const retryPayload = useMemo<{ text: string; imageDataUrl?: string } | null>(() => {
+  const retryPayload = useMemo<{
+    text: string;
+    imageDataUrl?: string;
+    files?: ComposeFilePayload[];
+  } | null>(() => {
     if (failedSend) return failedSend;
     if (!engineError) return null;
     for (let i = messages.length - 2; i >= 0; i--) {
@@ -405,6 +462,12 @@ export default function ChatPage() {
       : "bg-amber-500";
 
   // ---- Render ---------------------------------------------------------------
+
+  const handleDownloadFile = useCallback((fileId: string, filename?: string) => {
+    downloadComposeFile(fileId, filename).catch(() =>
+      setError("The file didn't come through — produce it again in the chat.")
+    );
+  }, []);
 
   const sidebarBody = (
     <SessionSidebar
@@ -553,6 +616,23 @@ export default function ChatPage() {
                       />
                     )}
 
+                    {m.role === "teacher" &&
+                      Array.isArray(m.meta?.file_names) &&
+                      (m.meta?.file_names as string[]).length > 0 && (
+                        // Teacher PDF attachments — muted chips under the bubble.
+                        <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+                          {(m.meta?.file_names as string[]).map((n, fi) => (
+                            <span
+                              key={fi}
+                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+                            >
+                              <FileText className="w-3 h-3 shrink-0" />
+                              <span className="truncate">{n}</span>
+                            </span>
+                          ))}
+                        </div>
+                      )}
+
                     {m.role === "assistant" && (
                       <div className="px-1">
                         <ToolEventChips
@@ -570,6 +650,7 @@ export default function ChatPage() {
                               setError("Sharing didn't go through — try again in a moment.")
                             );
                           }}
+                          onDownloadFile={handleDownloadFile}
                         />
                       </div>
                     )}
@@ -605,11 +686,24 @@ export default function ChatPage() {
               })}
 
               {/* Optimistic teacher bubble while the engine thinks */}
-              {(optimistic || optimisticImage) && (
+              {(optimistic || optimisticImage || optimisticFiles) && (
                 <div className="flex flex-col items-end animate-fade-up">
                   {optimistic && (
                     <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed shadow-sm">
                       {optimistic}
+                    </div>
+                  )}
+                  {optimisticFiles && optimisticFiles.length > 0 && (
+                    <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+                      {optimisticFiles.map((n, fi) => (
+                        <span
+                          key={fi}
+                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+                        >
+                          <FileText className="w-3 h-3 shrink-0" />
+                          <span className="truncate">{n}</span>
+                        </span>
+                      ))}
                     </div>
                   )}
                   {optimisticImage && (
@@ -635,6 +729,31 @@ export default function ChatPage() {
         {/* Composer dock */}
         <footer className="shrink-0 bg-zinc-100 px-3 sm:px-4 pb-3 pt-1.5">
           <div className="max-w-2xl mx-auto space-y-1.5">
+            {pendingPdfs.length > 0 && (
+              // Pending PDF attachments — remove before sending.
+              <div className="flex flex-wrap gap-1.5 px-1">
+                {pendingPdfs.map((f, fi) => (
+                  <span
+                    key={`${f.name}-${fi}`}
+                    className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-full bg-white border border-zinc-300 text-[11px] font-semibold text-zinc-600 max-w-[240px]"
+                  >
+                    <FileText className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+                    <span className="truncate">{f.name}</span>
+                    <button
+                      onClick={() =>
+                        setPendingPdfs((prev) => prev.filter((_, pi) => pi !== fi))
+                      }
+                      disabled={sending}
+                      className="w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                      title={`Remove ${f.name}`}
+                      aria-label={`Remove ${f.name}`}
+                    >
+                      ×
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
             {suggestCamera && (
               <button
                 onClick={() => setCameraOpen(true)}
@@ -653,7 +772,9 @@ export default function ChatPage() {
                     : "Your message didn't go through."}
                 </span>
                 <button
-                  onClick={() => void send(retryPayload.text, retryPayload.imageDataUrl)}
+                  onClick={() =>
+                    void send(retryPayload.text, retryPayload.imageDataUrl, retryPayload.files)
+                  }
                   disabled={sending}
                   className="shrink-0 h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
                 >
@@ -686,16 +807,18 @@ export default function ChatPage() {
             <Composer
               value={input}
               onChange={setInput}
-              onSend={() => void send(input)}
+              onSend={() => void send(input, undefined, pendingPdfs)}
               sending={sending}
               suggestCamera={suggestCamera}
               onOpenCamera={() => setCameraOpen(true)}
               onAttach={(e) => void handleGalleryPick(e)}
               dictation={dictation}
+              hasAttachments={pendingPdfs.length > 0}
             />
 
             <p className="text-center text-[10px] text-zinc-400">
-              The AI holds every tool — photos, checking, school memory, PDF, sharing — just ask.
+              The AI holds every tool — photos, PDFs (merge · split · watermark), papers,
+              letters, checking, sharing — just ask.
             </p>
           </div>
         </footer>
@@ -716,7 +839,7 @@ export default function ChatPage() {
           onClose={() => setPaperOpen(false)}
         />
       )}
-      {sending && !optimistic && !optimisticImage && (
+      {sending && !optimistic && !optimisticImage && !optimisticFiles && (
         <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/85 text-white text-xs font-medium shadow-lg animate-pop-in max-w-[92vw]">
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
           <span className="min-w-0 truncate">

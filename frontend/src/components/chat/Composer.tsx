@@ -5,11 +5,12 @@ import { Camera, ImagePlus, Mic, Send, Square } from "lucide-react";
 import type { UseDictation } from "@/hooks/useDictation";
 
 /**
- * Composer — the ONE input of the app. Text, camera, gallery, voice.
+ * Composer — the ONE input of the app. Text, camera, gallery, PDFs, voice.
  * Enter sends; Shift+Enter breaks a line. Every control is a ≥44px touch
  * target. The camera button is always available (the teacher can send a
  * photo unprompted) and inverts to solid black when the agent asks for
- * one. Muted monochrome throughout.
+ * one. The attach button takes photos AND PDFs (the pdf-manipulation
+ * skills' input). Muted monochrome throughout.
  */
 export default function Composer({
   value,
@@ -21,6 +22,7 @@ export default function Composer({
   onAttach,
   dictation,
   disabled,
+  hasAttachments,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -31,17 +33,20 @@ export default function Composer({
   onAttach: (e: React.ChangeEvent<HTMLInputElement>) => void;
   dictation: UseDictation;
   disabled?: boolean;
+  /** Pending PDF attachments — an attachment alone is sendable. */
+  hasAttachments?: boolean;
 }) {
   const galleryRef = useRef<HTMLInputElement | null>(null);
-  const canSend = !disabled && !sending && value.trim().length > 0;
+  const canSend = !disabled && !sending && (value.trim().length > 0 || !!hasAttachments);
 
   return (
     <div className="flex items-end gap-1.5">
-      {/* Gallery attach */}
+      {/* Gallery / PDF attach */}
       <input
         ref={galleryRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept="image/jpeg,image/png,image/webp,application/pdf"
+        multiple
         onChange={onAttach}
         className="hidden"
         aria-hidden="true"
@@ -51,8 +56,8 @@ export default function Composer({
         onClick={() => galleryRef.current?.click()}
         disabled={sending || disabled}
         className="w-11 h-11 shrink-0 rounded-xl flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
-        title="Attach a photo from your device"
-        aria-label="Attach a photo from your device"
+        title="Attach a photo or PDF files"
+        aria-label="Attach a photo or PDF files"
       >
         <ImagePlus className="w-5 h-5" />
       </button>

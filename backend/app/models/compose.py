@@ -1,4 +1,4 @@
-from sqlalchemy import Column, String, DateTime, JSON
+from sqlalchemy import Column, String, DateTime, Integer, JSON, Text
 from datetime import datetime, timezone
 import uuid
 from app.database import Base
@@ -50,3 +50,24 @@ class ComposeSession(Base):
     intake_json = Column(JSON, nullable=True)
     created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
     updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+
+
+class ComposeFile(Base):
+    """One PDF produced by the agent's manipulation skills (merge / extract /
+    watermark) inside a compose chat.
+
+    Per-instance storage, same lifetime as ComposeSession: the bytes live in
+    the instance SQLite (base64 text) and die with the same restart/redeploy
+    the sessions do — the chat's honest rotation story covers these too.
+    Kept separate from the session row so a multi-megabyte produced file
+    never rides inside the session JSON payload.
+    """
+    __tablename__ = "compose_files"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    institution_id = Column(String(36), nullable=False, index=True)
+    session_id = Column(String(36), nullable=False, index=True)
+    filename = Column(String(255), default="file.pdf")
+    pages = Column(Integer, default=0)
+    content_b64 = Column(Text, nullable=False)
+    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))

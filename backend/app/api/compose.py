@@ -19,7 +19,7 @@ import re
 import tempfile
 
 from app.database import get_db
-from app.models.compose import ComposeSession
+from app.models.compose import ComposeSession, ComposeFile
 from app.schemas.compose import (
     ChatMessage,
     ComposeMessageIn,
@@ -38,6 +38,7 @@ from app.services.compose_engine import (
 )
 from app.services.compose_agent import run_agent_turn
 from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
+from app.services import pdf_tools
 from app.schemas.document import SchoolDocument
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
@@ -73,6 +74,45 @@ def _sniff_language(text: str) -> str:
     if _ARABIC_CHARS.search(text or ""):
         return "urdu"
     return "english"
+
+
+def _decode_files(files: Optional[List[Any]]) -> List[Dict[str, Any]]:
+    """Validate + decode the turn's attached PDFs into the shape the agent's
+    pdf-manipulation skills consume: [{name, data(bytes), pages}]. Raises
+    ValueError (router -> friendly 422) on anything unreadable — the pdf
+    skill messages are already teacher-facing."""
+    out: List[Dict[str, Any]] = []
+    for i, f in enumerate(files or [], 1):
+        name = (getattr(f, "name", None) or f"file-{i}.pdf").strip()[:160]
+        data_url = getattr(f, "data_url", None) or ""
+        try:
+            data, pages = pdf_tools.decode_pdf_data_url(data_url, name)
+        except pdf_tools.PdfSkillError as exc:
+            raise ValueError(str(exc))
+        out.append({"name": name, "data": data, "pages": pages})
+    return out
+
+
+def _save_file_factory(db: Session, session: ComposeSession, institution_id: str):
+    """The agent's produced-PDF persistence hook: one merged/extracted/
+    watermarked file -> a ComposeFile row -> its download id. Files live in
+    the same per-instance SQLite as the session itself."""
+
+    def _save(filename: str, content: bytes, pages: int) -> str:
+        import base64 as _b64
+
+        row = ComposeFile(
+            institution_id=institution_id,
+            session_id=session.id,
+            filename=(filename or "file.pdf")[:255],
+            pages=int(pages or 0),
+            content_b64=_b64.b64encode(content).decode("ascii"),
+        )
+        db.add(row)
+        db.flush()
+        return row.id
+
+    return _save
 
 
 def _paper_language(paper: Dict[str, Any], fallback: str) -> str:
@@ -261,9 +301,21 @@ def create_compose_session(
 
     first = (dto.first_message or "").strip()[:4000]
     has_photo = bool(dto.image_data_url)
-    if first or has_photo:
-        meta = {"image_data_url": dto.image_data_url} if has_photo else None
-        _append(db, s, "teacher", first, meta)
+    try:
+        turn_files = _decode_files(dto.files)
+    except ValueError as exc:
+        # FIX-1: no orphan session on a failed first turn.
+        db.delete(s)
+        db.commit()
+        raise HTTPException(status_code=422, detail=str(exc))
+    has_files = bool(turn_files)
+    if first or has_photo or has_files:
+        meta: Dict[str, Any] = {}
+        if has_photo:
+            meta["image_data_url"] = dto.image_data_url
+        if has_files:
+            meta["file_names"] = [f["name"] for f in turn_files]
+        _append(db, s, "teacher", first, meta or None)
         if not s.language and first:
             s.language = _sniff_language(first)
         prior = list(s.messages or [])[:-1]  # history BEFORE this teacher turn
@@ -278,6 +330,8 @@ def create_compose_session(
                 db=db,
                 institution_id=institution_id,
                 document=s.document_json,
+                files=turn_files,
+                save_file=_save_file_factory(db, s, institution_id),
             )
         except ValueError:
             # Engine-side data-URL validation failure — friendly 422. A fresh
@@ -427,10 +481,20 @@ def send_compose_message(
     s = _get_session(db, institution_id, session_id)
     text = (dto.text or "").strip()[:4000]
     prior = list(s.messages or [])
-    if dto.image_data_url:
-        # Photo turn: keep the teacher's text ("" when absent) and stamp the
-        # data URL on the teacher message so photo turns are auditable.
-        _append(db, s, "teacher", text, meta={"image_data_url": dto.image_data_url})
+    try:
+        turn_files = _decode_files(dto.files)
+    except ValueError as exc:
+        # PDF attachment failed validation — nothing is persisted.
+        raise HTTPException(status_code=422, detail=str(exc))
+    if dto.image_data_url or turn_files:
+        # Photo/PDF turn: keep the teacher's text ("" when absent) and stamp
+        # the attachments on the teacher message so turns are auditable.
+        meta: Dict[str, Any] = {}
+        if dto.image_data_url:
+            meta["image_data_url"] = dto.image_data_url
+        if turn_files:
+            meta["file_names"] = [f["name"] for f in turn_files]
+        _append(db, s, "teacher", text, meta)
     else:
         _append(db, s, "teacher", text)
     if not s.language and text:
@@ -447,6 +511,8 @@ def send_compose_message(
             db=db,
             institution_id=institution_id,
             document=s.document_json,
+            files=turn_files,
+            save_file=_save_file_factory(db, s, institution_id),
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is
@@ -528,6 +594,42 @@ def compose_session_pdf(
     # OS reaps; delete=False is what lets the file survive until the
     # response has been fully streamed.
     return FileResponse(path, media_type="application/pdf", filename=f"{slug}.pdf")
+
+
+@router.get("/files/{file_id}")
+def download_compose_file(
+    file_id: str,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+) -> FileResponse:
+    """Download a PDF the agent's manipulation skills produced (merged /
+    extracted / watermarked) — institution-scoped, per-instance lifetime
+    (the same honest rotation story as the sessions themselves)."""
+    row = (
+        db.query(ComposeFile)
+        .filter(ComposeFile.id == file_id, ComposeFile.institution_id == institution_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "That file isn't available on this server instance — a restart or "
+                "redeploy rotates per-instance storage. Please produce it again in "
+                "the chat."
+            ),
+        )
+    import base64 as _b64
+
+    data = _b64.b64decode(row.content_b64 or "")
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+        path = tmp.name
+        tmp.write(data)
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=row.filename or "file.pdf",
+    )
 
 
 @router.delete("/{session_id}")

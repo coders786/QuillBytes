@@ -25,11 +25,14 @@ export default function ToolEventChips({
   meta,
   onDownloadPdf,
   onShare,
+  onDownloadFile,
   busy,
 }: {
   meta: ComposeMessageMeta;
   onDownloadPdf?: () => void;
   onShare?: () => void;
+  /** One-tap download for a produced file (merge / extract / watermark). */
+  onDownloadFile?: (fileId: string, filename?: string) => void;
   busy?: boolean;
 }) {
   const events = Array.isArray(meta.tool_events) ? meta.tool_events : [];
@@ -78,6 +81,32 @@ export default function ToolEventChips({
           </span>
         );
       })}
+      {events
+        .filter((e) => e.type === "file_ready" && e.file_id)
+        .map((ev, i) => {
+          const label =
+            ev.kind === "merged"
+              ? "Merged PDF"
+              : ev.kind === "split"
+                ? "Split PDF"
+                : ev.kind === "extracted"
+                  ? "Extracted pages"
+                  : ev.kind === "watermarked"
+                    ? "Watermarked PDF"
+                    : "PDF ready";
+          return (
+            <button
+              key={`f${i}`}
+              onClick={() => ev.file_id && onDownloadFile?.(ev.file_id, ev.filename)}
+              disabled={busy}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
+              title={ev.filename ? `Download ${ev.filename}` : "Download"}
+            >
+              <Download className="w-3 h-3" />
+              {busy ? "Preparing…" : `Download ${label}`}
+            </button>
+          );
+        })}
       {hasPdf && (
         <button
           onClick={onDownloadPdf}

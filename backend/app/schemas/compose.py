@@ -7,6 +7,32 @@ from datetime import datetime
 # anyway); this guards the endpoint from unbounded bodies.
 MAX_RESTORE_HISTORY = 60
 
+# PDF attachments per message (the pdf-manipulation skills: merge / extract /
+# watermark). The per-file cap keeps the request inside the serverless body
+# limit (~4.5MB): 3.4M base64 chars ≈ 2.5MB decoded. Enforced as a FIELD
+# constraint on purpose — it is protective (rejects monster bodies before
+# decode) and can never invalidate a valid minimal request the way the old
+# text min_length=1 did (the photo-only 422 bug).
+MAX_FILES_PER_MESSAGE = 4
+MAX_FILE_DATA_URL_CHARS = 3_500_000
+
+
+class ComposeFileIn(BaseModel):
+    """One PDF file attached to a chat turn — a data URL plus an optional
+    display name. PDFs only: photos ride `image_data_url` (the camera path),
+    documents ride this (the paperclip path the pdf skills consume)."""
+
+    name: Optional[str] = Field(
+        default=None,
+        max_length=160,
+        description="Display file name, e.g. 'class-5-papers.pdf'. Defaults to file-N.pdf",
+    )
+    data_url: str = Field(
+        ...,
+        max_length=MAX_FILE_DATA_URL_CHARS,
+        description="The PDF as a data:application/pdf;base64,... URL (max ~2.5MB decoded)",
+    )
+
 
 class ChatMessage(BaseModel):
     role: str = Field(description="teacher | assistant")
@@ -64,6 +90,11 @@ class ComposeSessionCreate(BaseModel):
         description="Rebuild a rotated session (404 'not found on this server instance') from "
         "the client-held transcript, then run the pending first_message/photo turn",
     )
+    files: Optional[List[ComposeFileIn]] = Field(
+        default=None,
+        max_length=MAX_FILES_PER_MESSAGE,
+        description="PDF files attached to the FIRST message (the pdf-manipulation skills' input)",
+    )
     title: Optional[str] = None
     mode: Optional[str] = Field(
         default=None,
@@ -90,13 +121,23 @@ class ComposeMessageIn(BaseModel):
         max_length=9_000_000,
         description="Optional photo as a data:image/...;base64,... URL (PNG/JPEG/WebP, max 6MB decoded)",
     )
+    files: Optional[List[ComposeFileIn]] = Field(
+        default=None,
+        max_length=MAX_FILES_PER_MESSAGE,
+        description="PDF files attached this turn (merge / extract / watermark skills' input) — "
+        "max 4 files, ~2.5MB decoded each (serverless body-limit reality)",
+    )
 
     @model_validator(mode="after")
     def _text_or_photo(self) -> "ComposeMessageIn":
         has_text = bool(self.text and self.text.strip())
         has_photo = bool(self.image_data_url and self.image_data_url.strip())
-        if not has_text and not has_photo:
-            raise ValueError("Send a message or a photo")
+        # A PDF-only turn (files attached, empty composer) is valid exactly
+        # like a photo-only turn — the single gate below is the ONLY gate
+        # (field-level constraints here would resurrect the photo-only 422).
+        has_files = bool(self.files and [f for f in self.files if (f.data_url or "").strip()])
+        if not has_text and not has_photo and not has_files:
+            raise ValueError("Send a message, a photo, or attach a PDF")
         return self
 
 

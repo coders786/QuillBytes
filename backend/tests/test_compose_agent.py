@@ -108,11 +108,12 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_ten_functions():
-    """Wave 4: the agent holds EVERY tool — capture, bookkeeping,
-    composition, editing (edit_artifact), template documents
-    (create_document), delivery (export/share), quality (check), and the
-    school's memory (lookup / remember)."""
+def test_tools_declare_exactly_thirteen_functions():
+    """Wave 4 + the pdf-manipulation wave: the agent holds EVERY tool —
+    capture, bookkeeping, composition, editing (edit_artifact), template
+    documents (create_document), delivery (export/share), quality (check),
+    the school's memory (lookup / remember), and the PDF skills (merge /
+    extract / watermark)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
@@ -122,6 +123,7 @@ def test_tools_declare_exactly_ten_functions():
         "edit_artifact", "create_document",
         "export_pdf", "share_paper", "check_paper",
         "lookup_memory", "remember_correction",
+        "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
     }
     # edit_artifact requires the change request; create_document requires
     # template + details
@@ -504,7 +506,9 @@ def test_agent_edit_paper_invalid_candidate_is_honest(monkeypatch):
 
 def test_agent_loop_save_then_compose_in_one_turn(monkeypatch):
     """Photo-to-paper in ONE turn: the agent reads the photo, saves intake,
-    composes — two tool calls, then the final confirmation."""
+    composes — two tool calls, then the final confirmation. The photo ALSO
+    opens the interrogation gate (the photo IS the spec — the one-turn
+    photo-first flow stays intact)."""
     rec = _patch_agent(monkeypatch, [
         {"calls": [
             {"name": "save_intake", "args": {"fields": {
@@ -514,7 +518,8 @@ def test_agent_loop_save_then_compose_in_one_turn(monkeypatch):
         ], "text": ""},
         {"text": "Here's your paper — rebuilt from the photo ✓"},
     ])
-    result = ca.run_agent_turn(None, [], "Class 5 Sindhi paper")
+    img = b"\x89PNG\r\n\x1a\n fake"
+    result = ca.run_agent_turn(None, [], "Class 5 Sindhi paper", image_data_url=_png_data_url(img))
     assert result["changed"] is True
     assert result["paper"]["header"]["subject_name"] == "سنڌي لازمي"
     assert result["intake"]["ready"] is True
@@ -527,7 +532,7 @@ def test_agent_loop_failed_compose_never_lies(monkeypatch):
     """compose_paper fails server-side -> the model is TOLD via the tool
     result; no paper, no ready flip, and the fallback reply stays honest."""
     _patch_agent(monkeypatch, [
-        {"calls": [{"name": "compose_paper"}], "text": ""},
+        {"calls": [{"name": "compose_paper", "args": {"assumptions_ok": True}}], "text": ""},
         {"text": "I couldn't finish the paper just now — say 'go on' and I'll try again."},
     ], compose_result=None)
     result = ca.run_agent_turn(None, [], "make it now")
@@ -729,7 +734,7 @@ def test_agent_safety_net_silent_when_paper_composed(monkeypatch):
     """A composed-paper turn mentioning photos must NOT flip the camera chip
     (the preview is the news, not the camera)."""
     _patch_agent(monkeypatch, [
-        {"calls": [{"name": "compose_paper"}], "text": ""},
+        {"calls": [{"name": "compose_paper", "args": {"assumptions_ok": True}}], "text": ""},
         {"text": "Here's your paper — send a photo anytime to refine it."},
     ])
     result = ca.run_agent_turn(None, [], "make it")
@@ -927,7 +932,10 @@ def test_agent_loop_compose_then_check_in_one_turn(monkeypatch):
     """'Make it and check it' -> compose_paper then check_paper in the same
     agentic turn; paper_checked rides back to the model AND the UI."""
     _patch_agent(monkeypatch, [
-        {"calls": [{"name": "compose_paper"}, {"name": "check_paper"}], "text": ""},
+        {"calls": [
+            {"name": "compose_paper", "args": {"assumptions_ok": True}},
+            {"name": "check_paper"},
+        ], "text": ""},
         {"text": "Your paper is ready and it passes the checks."},
     ])
     result = ca.run_agent_turn(None, [], "Make a class 5 paper and check it")
@@ -939,7 +947,10 @@ def test_agent_loop_compose_then_check_in_one_turn(monkeypatch):
 
 def test_agent_loop_export_pdf_after_compose_in_one_turn(monkeypatch):
     _patch_agent(monkeypatch, [
-        {"calls": [{"name": "compose_paper"}, {"name": "export_pdf"}], "text": ""},
+        {"calls": [
+            {"name": "compose_paper", "args": {"assumptions_ok": True}},
+            {"name": "export_pdf"},
+        ], "text": ""},
         {"text": "Done — your paper is ready, and the PDF is on your screen."},
     ])
     result = ca.run_agent_turn(None, [], "Make a class 5 paper and give me the PDF")
@@ -1010,3 +1021,255 @@ def test_deadline_exceeded_is_transient():
 
     assert ca._is_transient_error(_E("504 DEADLINE_EXCEEDED. {'error': {'code': 504}}"))
     assert ca._is_transient_error(Exception("Deadline expired before operation could complete."))
+
+
+# ---------------------------------------------------------------------------
+# the interrogation gate (user mandate) — unit + loop pins
+# ---------------------------------------------------------------------------
+
+def _full_intake() -> dict:
+    return ca._merge_intake({
+        "class_or_grade": "5", "subject_name": "Sindhi", "total_marks": "50",
+        "question_style": "MCQs", "question_count": "20",
+    }, None)
+
+
+def test_compose_gate_blocks_blind_compose():
+    """A bare 'make me a paper' with nothing known -> BLOCKED with the exact
+    missing list; the gate is the deterministic spine of the interrogation
+    mandate, not a prompt hope."""
+    verdict = ca._compose_gate(ca._merge_intake(None, None), "chat", False, {})
+    assert verdict is not None
+    assert verdict["blocked_by_interrogation"] is True
+    assert set(verdict["missing_essentials"]) == set(ca.ESSENTIAL_FIELDS)
+    assert "BLOCKED" in verdict["error"]
+
+
+def test_compose_gate_releases_on_essentials_photo_override_and_instant():
+    essentials = _full_intake()
+    assert ca._compose_gate(essentials, "chat", False, {}) is None
+    # a photo IS the spec — the photo-first one-turn flow stays intact
+    assert ca._compose_gate(ca._merge_intake(None, None), "chat", True, {}) is None
+    # the impatient teacher: the model's judged override
+    assert ca._compose_gate(ca._merge_intake(None, None), "chat", False, {"assumptions_ok": True}) is None
+    # instant mode's whole point is compose-now
+    assert ca._compose_gate(ca._merge_intake(None, None), "instant", False, {}) is None
+    # partial essentials still block
+    partial = ca._merge_intake({"class_or_grade": "5", "subject_name": "Sindhi"}, None)
+    verdict = ca._compose_gate(partial, "chat", False, {})
+    assert verdict is not None
+    assert "total_marks" in verdict["missing_essentials"]
+
+
+def test_agent_loop_gate_blocks_and_the_model_asks(monkeypatch):
+    """The mandate in the loop: blind compose -> strong model NEVER called
+    (no 150s-class burn), blocked verdict rides back as a function response,
+    and the model's NEXT turn is the interrogation."""
+    rec = _patch_agent(monkeypatch, [
+        {"calls": [{"name": "compose_paper"}], "text": ""},
+        {"text": "Kis class ke liye hai? (Which class is it for?)"},
+    ])
+    result = ca.run_agent_turn(None, [], "make me a paper")
+    assert result["paper"] is None
+    assert result["changed"] is False
+    assert rec["compose_calls"] == 0  # the strong-model call never ran
+    assert "Kis class" in result["reply"]
+    # the function response carried the gate verdict
+    second = rec["agent_contents"][1]
+    fn_parts = [p for p in second[2].parts if getattr(p, "function_response", None)]
+    assert fn_parts[0].function_response.response["blocked_by_interrogation"] is True
+
+
+def test_agent_loop_gate_reopens_after_answers_complete(monkeypatch):
+    """Turn 1 blocked; the teacher answers; turn 2's projected intake (this
+    batch's save_intake + the stored intake) is complete -> compose runs."""
+    rec = _patch_agent(monkeypatch, [
+        {"calls": [
+            {"name": "save_intake", "args": {"fields": {
+                "class_or_grade": "5", "subject_name": "Sindhi",
+                "total_marks": "50", "question_style": "MCQs", "question_count": "20",
+            }}},
+            {"name": "compose_paper"},
+        ], "text": ""},
+        {"text": "Here's your paper ✓"},
+    ])
+    stored = ca._merge_intake({"school_name": "Public School"}, None)
+    result = ca.run_agent_turn(None, [], "50 marks, 20 MCQs", intake=stored)
+    assert result["changed"] is True
+    assert rec["compose_calls"] == 1  # the projected intake opened the gate
+
+
+# ---------------------------------------------------------------------------
+# the pdf-manipulation skills (merge / extract / watermark) — tool executors
+# ---------------------------------------------------------------------------
+
+import io as _io
+
+from reportlab.pdfgen import canvas as _pdfcanvas
+
+
+def _tiny_pdf(pages: int) -> bytes:
+    buf = _io.BytesIO()
+    c = _pdfcanvas.Canvas(buf)
+    for i in range(pages):
+        c.drawString(100, 700, f"Page {i + 1}")
+        c.showPage()
+    c.save()
+    return buf.getvalue()
+
+
+def _file_state(files, saved=None):
+    """State for the pdf skill executors: attached files + a fake
+    produced-file persistence hook that records what was saved."""
+    produced = saved if saved is not None else []
+    state = {
+        "files": files,
+        "tool_events": [],
+        "_save_file": lambda filename, content, pages: produced.append(
+            {"filename": filename, "content": content, "pages": pages}
+        ) or f"file-{len(produced)}",
+    }
+    return state, produced
+
+
+def test_execute_merge_pdfs_produces_one_downloadable_file():
+    from pypdf import PdfReader
+
+    state, produced = _file_state([
+        {"name": "a.pdf", "data": _tiny_pdf(2), "pages": 2},
+        {"name": "b.pdf", "data": _tiny_pdf(3), "pages": 3},
+    ])
+    ok, payload = ca._execute_tool(ca.TOOL_MERGE_PDFS, {}, state)
+    assert ok is True
+    assert payload["pages"] == 5
+    assert payload["filename"] == "merged.pdf"
+    assert len(produced) == 1
+    assert produced[0]["content"][:4] == b"%PDF"
+    assert len(PdfReader(_io.BytesIO(produced[0]["content"])).pages) == 5
+    event = state["tool_events"][0]
+    assert event["type"] == "file_ready"
+    assert event["kind"] == "merged"
+    assert event["file_id"] == "file-1"
+
+
+def test_execute_merge_pdfs_needs_two_files():
+    state, produced = _file_state([{"name": "a.pdf", "data": _tiny_pdf(1), "pages": 1}])
+    ok, payload = ca._execute_tool(ca.TOOL_MERGE_PDFS, {}, state)
+    assert ok is False
+    assert "TWO" in payload["error"]
+    state2, _ = _file_state([])
+    ok2, payload2 = ca._execute_tool(ca.TOOL_MERGE_PDFS, {}, state2)
+    assert ok2 is False
+    assert "attach" in payload2["error"].lower()
+
+
+def test_execute_extract_pages_range_and_split():
+    from pypdf import PdfReader
+
+    # a range -> one extracted file
+    state, produced = _file_state([{"name": "exam.pdf", "data": _tiny_pdf(4), "pages": 4}])
+    ok, payload = ca._execute_tool(
+        ca.TOOL_EXTRACT_PAGES, {"file": "exam.pdf", "pages": "1-2, 4"}, state
+    )
+    assert ok is True
+    assert payload["files"][0]["pages"] == 3
+    assert len(PdfReader(_io.BytesIO(produced[0]["content"])).pages) == 3
+    assert state["tool_events"][0]["kind"] == "extracted"
+
+    # no pages spec -> split EVERY page
+    state2, produced2 = _file_state([{"name": "exam.pdf", "data": _tiny_pdf(3), "pages": 3}])
+    ok2, payload2 = ca._execute_tool(ca.TOOL_EXTRACT_PAGES, {"file": "exam.pdf"}, state2)
+    assert ok2 is True
+    assert len(payload2["files"]) == 3
+    assert all(e["kind"] == "split" for e in state2["tool_events"])
+    assert [p["filename"] for p in produced2] == [
+        "exam-page-1.pdf", "exam-page-2.pdf", "exam-page-3.pdf",
+    ]
+
+    # several files attached and no name -> the model is told to pick one
+    state3, _ = _file_state([
+        {"name": "a.pdf", "data": _tiny_pdf(1), "pages": 1},
+        {"name": "b.pdf", "data": _tiny_pdf(1), "pages": 1},
+    ])
+    ok3, payload3 = ca._execute_tool(ca.TOOL_EXTRACT_PAGES, {}, state3)
+    assert ok3 is False
+    assert "WHICH file" in payload3["error"]
+
+
+def test_execute_watermark_stamps_attached_pdf_and_defaults():
+    from pypdf import PdfReader
+
+    state, produced = _file_state([{"name": "exam.pdf", "data": _tiny_pdf(2), "pages": 2}])
+    state["intake"] = ca._merge_intake({"school_name": "Govt High School"}, None)
+    ok, payload = ca._execute_tool(ca.TOOL_WATERMARK_PDF, {}, state)  # no text -> school name
+    assert ok is True
+    assert payload["watermark_text"] == "Govt High School"
+    assert payload["pages"] == 2
+    assert produced[0]["filename"] == "exam-watermarked.pdf"
+    assert state["tool_events"][0]["kind"] == "watermarked"
+
+    # no school known -> DRAFT
+    state2, produced2 = _file_state([{"name": "x.pdf", "data": _tiny_pdf(1), "pages": 1}])
+    ok2, payload2 = ca._execute_tool(ca.TOOL_WATERMARK_PDF, {}, state2)
+    assert ok2 is True
+    assert payload2["watermark_text"] == "DRAFT"
+
+
+def test_execute_watermark_current_artifact_when_nothing_attached():
+    """No upload + a live session paper -> the skill renders the paper's PDF
+    and stamps THAT (the teacher's own paper gets the school stamp)."""
+    from pypdf import PdfReader
+
+    state, produced = _file_state([])
+    state["session_paper"] = json.loads(json.dumps(GOOD_PAPER))
+    state["intake"] = _full_intake()
+    ok, payload = ca._execute_tool(ca.TOOL_WATERMARK_PDF, {}, state)
+    assert ok is True
+    assert payload["filename"] == "watermarked-paper.pdf"
+    assert produced[0]["content"][:4] == b"%PDF"
+    assert len(PdfReader(_io.BytesIO(produced[0]["content"])).pages) >= 1
+
+
+def test_execute_watermark_with_nothing_reports_honestly():
+    state, produced = _file_state([])
+    ok, payload = ca._execute_tool(ca.TOOL_WATERMARK_PDF, {}, state)
+    assert ok is False
+    assert "nothing to stamp" in payload["error"].lower()
+    assert produced == []
+
+
+def test_pdf_tools_parse_page_ranges():
+    parse = ca.pdf_tools.parse_page_ranges
+    assert parse("1-3, 5", 5) == [0, 1, 2, 4]
+    assert parse("5-2", 5) == [1, 2, 3, 4]  # reversed range normalised
+    assert parse("2", 5) == [1]
+    import pytest
+    with pytest.raises(ca.pdf_tools.PdfSkillError):
+        parse("nothing", 5)
+    with pytest.raises(ca.pdf_tools.PdfSkillError):
+        parse("0, 99", 5)  # nothing in range -> honest error, not an empty file
+
+
+def test_pdf_tools_decode_rejects_garbage_and_oversize():
+    decode = ca.pdf_tools.decode_pdf_data_url
+    data, pages = decode("data:application/pdf;base64," + __import__("base64").b64encode(_tiny_pdf(2)).decode(), "t.pdf")
+    assert pages == 2
+    import pytest
+    with pytest.raises(ca.pdf_tools.PdfSkillError):
+        decode("data:image/png;base64,AAAA", "x.pdf")
+    with pytest.raises(ca.pdf_tools.PdfSkillError):
+        decode("data:application/pdf;base64," + __import__("base64").b64encode(b"junk").decode(), "x.pdf")
+    big = b"%PDF-" + b"0" * (ca.pdf_tools.MAX_PDF_BYTES + 10)
+    with pytest.raises(ca.pdf_tools.PdfSkillError):
+        decode("data:application/pdf;base64," + __import__("base64").b64encode(big).decode(), "big.pdf")
+
+
+def test_pdf_tools_split_cap_asks_for_ranges():
+    import pytest
+
+    with pytest.raises(ca.pdf_tools.PdfSkillError) as exc:
+        ca.pdf_tools.split_all_pages(_tiny_pdf(31))
+    assert "page ranges" in str(exc.value)
+    pieces, total = ca.pdf_tools.split_all_pages(_tiny_pdf(3))
+    assert total == 3
+    assert [p[0] for p in pieces] == [1, 2, 3]
