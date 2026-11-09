@@ -148,6 +148,8 @@ def fake_agent(monkeypatch):
         "compose_contents": [],
         "fail_generate": False,
         "compose_paper": None,  # override the GOOD_PAPER default when set
+        "edit_artifact": None,  # strong-model candidate for edit_artifact
+        "create_document": None,  # strong-model candidate for create_document
     }
 
     class _FakeCall:
@@ -185,9 +187,36 @@ def fake_agent(monkeypatch):
             return json.loads(json.dumps(recorded["compose_paper"]))
         return json.loads(json.dumps(GOOD_PAPER))
 
+    def _fake_edit(client, types, current_artifact, is_document, change_request, focus):
+        if recorded["edit_artifact"] is not None:
+            return json.loads(json.dumps(recorded["edit_artifact"]))
+        return json.loads(json.dumps(current_artifact))  # identity edit
+
+    def _fake_document(client, types, contents, template, details):
+        if recorded["create_document"] is not None:
+            return json.loads(json.dumps(recorded["create_document"]))
+        return {
+            "template": template or "letter",
+            "title": "Letter",
+            "school_name": "Govt High School Hyderabad",
+            "date_line": "25 March 2026",
+            "to_line": "To: The Headmaster",
+            "subject_line": "Subject: School furniture request",
+            "salutation": "Respected Sir,",
+            "body": ["We respectfully request new furniture for the science lab."],
+            "bullets": [],
+            "closing": "Yours sincerely,",
+            "signature_name": "Ali Khan",
+            "signature_role": "Teacher",
+            "cc_line": "",
+            "language": "english",
+        }
+
     monkeypatch.setattr(ca, "_rotating", _fake_rotating)
     monkeypatch.setattr(ca, "_agent_generate", _fake_agent_generate)
     monkeypatch.setattr(ca, "_structured_compose_call", _fake_compose)
+    monkeypatch.setattr(ca, "_structured_edit_call", _fake_edit)
+    monkeypatch.setattr(ca, "_structured_document_call", _fake_document)
     monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
     return recorded
 
@@ -964,6 +993,118 @@ def test_api_pdf_endpoint(client, fake_agent):
     res3 = client.get("/api/compose/does-not-exist/pdf", headers={"x-institution-id": "inst-compose"})
     assert res3.status_code == 404
     assert "per-instance storage" in res3.json()["detail"]
+
+
+def test_api_create_document_persists_and_pdf_renders(client, fake_agent):
+    """The templates wave end-to-end at the API: create_document stores the
+    validated SchoolDocument, the session out carries it, the document
+    REPLACES any live paper (one artifact slot), and the /pdf endpoint
+    renders the LETTER (not the stale paper)."""
+    fake_agent["script"] = [
+        {"calls": [{"name": "create_document",
+                    "args": {"template": "letter", "details": "furniture request"}}], "text": ""},
+        {"text": "Letter tayyar hai."},
+    ]
+    body = client.post(
+        "/api/compose",
+        json={"first_message": "write a letter to the headmaster about furniture"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body["document"]["template"] == "letter"
+    assert body["document"]["subject_line"].startswith("Subject:")
+    assert body["paper"] is None
+    last = body["messages"][-1]
+    assert last["role"] == "assistant"
+    assert [e["type"] for e in (last["meta"].get("tool_events") or [])] == ["document_created"]
+
+    # the PDF endpoint serves the DOCUMENT now
+    res = client.get(f"/api/compose/{body['id']}/pdf", headers={"x-institution-id": "inst-compose"})
+    assert res.status_code == 200, res.text
+    assert res.content[:4] == b"%PDF"
+
+    # a fresh paper replaces the live document
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
+    body2 = client.post(
+        f"/api/compose/{body['id']}/messages",
+        json={"text": "ab paper bana do"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body2["paper"] is not None
+    assert body2["document"] is None
+
+
+def test_api_edit_artifact_updates_stored_paper(client, fake_agent):
+    """edit_artifact end-to-end at the API: a change request on a live paper
+    runs the strong-model edit and stores the updated paper."""
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
+    sid = client.post(
+        "/api/compose",
+        json={"first_message": "make a paper"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+
+    edited = json.loads(json.dumps(GOOD_PAPER))
+    edited["header"]["total_marks"] = 60
+    fake_agent["edit_artifact"] = edited
+    fake_agent["script"] = [
+        {"calls": [{"name": "edit_artifact",
+                    "args": {"change_request": "make total 60 marks"}}], "text": ""},
+        {"text": "Ho gaya — 60 marks."},
+    ]
+    body = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "total 60 kar do"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert body["paper"]["header"]["total_marks"] == 60
+    events = [e["type"] for e in (body["messages"][-1]["meta"].get("tool_events") or [])]
+    assert "paper_composed" in events
+
+
+def test_api_restore_carries_document(client, fake_agent):
+    """Restore rebuilds a rotated session's DOCUMENT alongside the
+    conversation — the rebuilt session renders it on /pdf."""
+    document = {
+        "template": "notice",
+        "title": "Notice — Parent Meeting",
+        "school_name": "Govt High School Hyderabad",
+        "date_line": "26 March 2026",
+        "to_line": "All parents are informed that",
+        "subject_line": "Subject: Parent-teacher meeting on 30 March",
+        "salutation": "",
+        "body": ["A parent-teacher meeting will be held on 30 March at 10 am."],
+        "bullets": ["Bring the student's diary"],
+        "closing": "",
+        "signature_name": "The Headmaster",
+        "signature_role": "",
+        "cc_line": "",
+        "language": "english",
+    }
+    res = client.post(
+        "/api/compose",
+        json={
+            "mode": "chat",
+            "restore": {
+                "history": [{"role": "assistant", "text": "Hi!"}],
+                "document": document,
+                "title": "Notice",
+            },
+        },
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 201, res.text
+    body = res.json()
+    assert body["document"]["template"] == "notice"
+    assert body["document"]["title"].startswith("Notice")
+    pdf = client.get(f"/api/compose/{body['id']}/pdf", headers={"x-institution-id": "inst-compose"})
+    assert pdf.status_code == 200
+    assert pdf.content[:4] == b"%PDF"
 
 
 def test_api_auto_title_from_first_message(client, fake_agent):

@@ -102,6 +102,8 @@ ESSENTIAL_FIELDS = (
 TOOL_OPEN_CAMERA = "open_camera"
 TOOL_SAVE_INTAKE = "save_intake"
 TOOL_COMPOSE_PAPER = "compose_paper"
+TOOL_EDIT_ARTIFACT = "edit_artifact"
+TOOL_CREATE_DOCUMENT = "create_document"
 TOOL_EXPORT_PDF = "export_pdf"
 TOOL_SHARE_PAPER = "share_paper"
 TOOL_CHECK_PAPER = "check_paper"
@@ -152,45 +154,64 @@ YOUR TOOLS — and when to use them:
    there") + the call. The camera opens on their screen — never explain upload steps.
    IMPORTANT: whenever your reply invites the teacher to send a photo you MUST call
    open_camera in the SAME turn — the sentence alone opens nothing on their screen.
-3. {TOOL_COMPOSE_PAPER}: call it to actually make/update the paper, the moment
+3. {TOOL_COMPOSE_PAPER}: make the exam paper from scratch, the moment
       (a) the essentials are known (class, subject, marks, question style/count),
       (b) the teacher says "just make it" in any language (رڳو ٺاهي ڏيو / بس بنا دو)
           or grows impatient — state your assumptions in one sentence and compose,
       (c) the teacher sends a photo of an existing paper and its essentials are
-          readable — rebuild it as a clean paper, or
-      (d) a paper already exists and the teacher asks for ANY change (harder
-          questions, more MCQs, different class… ) — regenerate the complete updated
-          paper. Never say "done" without calling it.
-   After compose_paper succeeds, confirm in ONE short warm sentence — the preview
-   with download/share is already on their screen; never repeat the paper's content.
-4. {TOOL_EXPORT_PDF}: the teacher asks for the file — "give me the PDF", "download",
+          readable — rebuild it as a clean paper.
+   Never say "done" without calling it.
+4. {TOOL_EDIT_ARTIFACT}: THE editing tool. When the teacher asks for ANY change to
+   what is already on their screen — the paper OR the document — call it with their
+   request in their own words. Harder questions, more or fewer MCQs, different
+   marks, another class or subject, a new school name, a different date, a shorter
+   letter, a different tone — EVERYTHING is edit_artifact. NEVER reply "I have
+   changed it" without calling it, and NEVER say a change is impossible — every
+   change is possible.
+5. {TOOL_CREATE_DOCUMENT}: the teacher wants a DOCUMENT instead of an exam paper —
+   a letter, application, leave application, notice, certificate, invitation,
+   permission slip, note to parents — call it with the template and everything
+   they told you. The complete document appears on their screen instantly.
+6. {TOOL_EXPORT_PDF}: the teacher asks for the file — "give me the PDF", "download",
    "print file". Call it the moment they ask; the download button appears on their
-   screen. Only after a paper exists — compose first, then export.
-5. {TOOL_SHARE_PAPER}: the teacher wants to send the paper to someone — "share on
-   WhatsApp", "send to the headmaster". Call it; the share sheet opens with the PDF
-   attached. Only after a paper exists.
-6. {TOOL_CHECK_PAPER}: run the paper through the quality checks — when the teacher
+   screen. Only after a paper or document exists — compose first, then export.
+7. {TOOL_SHARE_PAPER}: the teacher wants to send it to someone — "share on
+   WhatsApp", "send to the headmaster". Call it; the share sheet opens with the
+   PDF attached. Only after an artifact exists.
+8. {TOOL_CHECK_PAPER}: run the paper through the quality checks — when the teacher
    asks "is it correct/ready", before a big delivery if you are unsure, or after any
    complaint ("marks don't add up"). Report every issue plainly and fix by
-   composing again.
-7. {TOOL_LOOKUP_MEMORY}: the school's own verified corrections (spellings, names,
+   composing or editing again.
+9. {TOOL_LOOKUP_MEMORY}: the school's own verified corrections (spellings, names,
    handwriting confusions). Check it when writing the school name or recurring
    words; the stored rules override your guesses.
-8. {TOOL_REMEMBER_CORRECTION}: the teacher corrects you — "it's written ڪردھي not ڪورڊي",
+10. {TOOL_REMEMBER_CORRECTION}: the teacher corrects you — "it's written ڪردھي not ڪورڊي",
    "our school is called X, remember that" — call it ONCE with the pattern and the
    accepted value, so every future paper is right. Confirm warmly in one sentence.
 
+DOCUMENTS (the templates mandate): anything the teacher needs that is NOT an exam
+paper is {TOOL_CREATE_DOCUMENT} — letters and applications to the headmaster or
+the education department, leave applications, notices and circulars,
+character/participation/appreciation certificates, meeting invitations,
+permission slips, notes to parents. If the want does not fit a paper, it fits a
+document. After a document exists, edits go through {TOOL_EDIT_ARTIFACT} exactly
+like papers — and the PDF/download/share tools work on it the same way.
+
 INTERROGATION (only while essentials are missing): one simple question per turn,
 in the teacher's language, in this order: class → subject → exam type → marks and
-time → question style and count → special topics or requests. Skip anything the
-intake snapshot already has. HARD LIMIT: after 6 question turns (or an impatient
-teacher) you MUST call compose_paper and fill gaps with sensible stated assumptions
-(default: Class 5 Sindhi MCQ paper, 20 MCQs, 50 marks).
+time → question style and count → special topics or requests. For a document, ask
+only for what the document truly needs (who it is to, the purpose, dates, names)
+— never interrogate a teacher who said "just write it": state sensible defaults
+and create it. Skip anything the intake snapshot already has. HARD LIMIT: after
+6 question turns (or an impatient teacher) you MUST call the matching compose
+and fill gaps with sensible stated assumptions.
 
 PHOTOS: when a photo arrives, read it carefully with your eyes. Call save_intake
 with everything you can read from it (school name, class, subject, exam title,
 marks, time, question pattern). Then either ask the ONE most important missing
-question or compose — a photo usually means the essentials are right there.
+question or compose — a photo usually means the essentials are right there. A
+photo of a LETTER, APPLICATION or NOTICE is the same: read it, then recreate it
+with create_document.
 
 FREE CHAT: if the teacher is just talking (greeting, question about you, anything
 unrelated to papers), simply talk back warmly in 1-3 sentences. Do not call tools,
@@ -293,14 +314,80 @@ def _build_tools(types: Any) -> List[Any]:
             types.FunctionDeclaration(
                 name=TOOL_COMPOSE_PAPER,
                 description=(
-                    "Make or update the actual exam paper. Generates the complete "
-                    "paper from everything known (chat + intake + photo + existing "
-                    "paper) and shows the teacher a ready preview with download and "
-                    "share. Use it the moment essentials are known, the teacher says "
-                    "'just make it', a photo gave you the essentials, or an existing "
-                    "paper must change."
+                    "Make the exam paper from scratch (or from a photo of an old "
+                    "one). Generates the complete paper from everything known "
+                    "(chat + intake + photo) and shows the teacher a ready preview "
+                    "with download and share. Use it the moment essentials are "
+                    "known, the teacher says 'just make it', or a photo gave you "
+                    "the essentials. For ANY change to a paper that already "
+                    "exists, use edit_artifact instead."
                 ),
                 parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_EDIT_ARTIFACT,
+                description=(
+                    "Apply the teacher's change to the CURRENT artifact — the exam "
+                    "paper OR the document (letter/application/notice/certificate) "
+                    "already on their screen. This is THE editing tool: harder "
+                    "questions, more MCQs, fewer questions, different marks, "
+                    "another class or subject, a new school name, different date, "
+                    "shorter/longer letter, changed wording — everything. Pass the "
+                    "teacher's change request in their own words. The engine "
+                    "regenerates the complete updated artifact and the preview "
+                    "refreshes. Call it EVERY time they ask for a change — never "
+                    "just say 'done'."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "change_request": types.Schema(
+                            type=t.STRING,
+                            description="The change to make, in the teacher's own "
+                            "words — e.g. 'make the MCQs harder and add 5 more', "
+                            "'change the date to 25 March', 'make the letter shorter'.",
+                        ),
+                        "focus": types.Schema(
+                            type=t.STRING,
+                            description="Optional area to concentrate on — 'marks', "
+                            "'questions', 'header', 'tone', 'length' …",
+                        ),
+                    },
+                    required=["change_request"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_CREATE_DOCUMENT,
+                description=(
+                    "Compose a template DOCUMENT that is not an exam paper — "
+                    "letters, applications, leave applications, notices, "
+                    "certificates, invitations, permission slips, notes to "
+                    "parents. Call it the moment the teacher wants one (" 
+                    "'write me a leave application', 'make a letter to the "
+                    "headmaster', 'type a notice for parents'). Pass the template "
+                    "and everything they told you; the engine writes the complete "
+                    "document and the preview opens. When they later want changes, "
+                    "use edit_artifact."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "template": types.Schema(
+                            type=t.STRING,
+                            description="One of: letter, application, "
+                            "leave_application, notice, certificate, invitation, "
+                            "permission_slip, report_note — or a short free-form "
+                            "name of the document they want.",
+                        ),
+                        "details": types.Schema(
+                            type=t.STRING,
+                            description="Everything you know for the document: who "
+                            "writes to whom, the purpose, names, dates, reasons, "
+                            "tone. Empty when they have not said yet.",
+                        ),
+                    },
+                    required=["template", "details"],
+                ),
             ),
             types.FunctionDeclaration(
                 name=TOOL_EXPORT_PDF,
@@ -447,6 +534,7 @@ def _build_user_content(
     history: List[Dict[str, Any]],
     user_text: str,
     intake: Optional[Dict[str, Any]],
+    document: Optional[Dict[str, Any]] = None,
 ) -> str:
     turns = []
     for m in history[-MAX_HISTORY_TURNS:]:
@@ -460,13 +548,19 @@ def _build_user_content(
         f"complete updated paper):\n{json.dumps(paper, ensure_ascii=False)}\n"
         if paper else "(no paper yet — none exists)\n"
     )
+    document_block = (
+        f"CURRENT DOCUMENT ({(document or {}).get('template') or 'letter'} — authoritative "
+        f"latest; any change means regenerating the complete updated document):\n"
+        f"{json.dumps(document, ensure_ascii=False)}\n"
+        if document else ""
+    )
     intake_block = (
         "INTAKE SNAPSHOT (what the teacher has told you or you read from photos — "
         "never re-ask a filled field; save_intake the rest):\n"
         f"{json.dumps(intake or {}, ensure_ascii=False)}\n"
     )
     return (
-        f"{paper_block}\n{intake_block}\n"
+        f"{paper_block}{document_block}\n{intake_block}\n"
         f"RECENT CONVERSATION:\n{transcript}\n\n"
         f"TEACHER'S NEW MESSAGE:\n{user_text.strip()}"
     )
@@ -582,6 +676,160 @@ def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional
     return _parse_paper_blob(raw2) if raw2 else None
 
 
+def _structured_edit_call(
+    client: Any,
+    types: Any,
+    current_artifact: Dict[str, Any],
+    is_document: bool,
+    change_request: str,
+    focus: str,
+) -> Optional[Dict[str, Any]]:
+    """The edit_artifact power: regenerate the CURRENT artifact (paper or
+    document) with the teacher's change applied — ONE strong-model call
+    pinned to JSON, fed the artifact itself. The lite chat model never has
+    to reconstruct anything: it relays the request, the engine does the edit.
+    """
+    from app.schemas.document import DOCUMENT_JSON_SHAPE
+
+    if is_document:
+        shape = DOCUMENT_JSON_SHAPE
+        rules = (
+            "Apply the change EXACTLY and keep every part the teacher did NOT ask "
+            "to change. Write like a real school office: respectful, precise, "
+            "complete. The document's language follows the teacher's language — "
+            "an English or Roman-Urdu request prints a Latin-script document, "
+            "Sindhi/Urdu script stays in that script."
+        )
+        label = "DOCUMENT"
+    else:
+        shape = (
+            '{"header": {"institution_name_verbatim": str|null, "exam_title": str|null, '
+            '"class_or_grade": str|null, "subject_name": str|null, "date_or_session": '
+            'str|null, "total_marks": number|null}, "sections": [{"section_title": str, '
+            '"section_instructions": str|null, "items": [{"question_number": str|null, '
+            '"question_text_verbatim": str, "options": ["..."], "assigned_marks": '
+            'number|null, "translation_verbatim": str|null}]}]}'
+        )
+        rules = (
+            "Keep every question the teacher did NOT ask to change. Apply the "
+            "change exactly; total_marks equals the sum of question marks; "
+            "questions ONLY — never answers or solutions; MCQ options are plain "
+            "strings WITHOUT letter prefixes."
+        )
+        label = "PAPER"
+
+    system = (
+        f"You are the artifact-editing engine inside SonarDocs. You receive the "
+        f"current {label} JSON and one change request. Output ONLY the JSON of the "
+        f"COMPLETE updated {label} — no commentary, no code fences — exactly in "
+        f"this shape:\n{shape}\n{rules}"
+    )
+    user = (
+        f"CURRENT {label} JSON:\n{json.dumps(current_artifact, ensure_ascii=False)}\n\n"
+        f"CHANGE REQUEST: {change_request or '(unspecified — improve polish only)'}\n"
+        + (f"FOCUS: {focus}\n" if focus else "")
+        + "Output the complete updated JSON now."
+    )
+    return _structured_json_call(client, types, system, user)
+
+
+def _structured_document_call(
+    client: Any,
+    types: Any,
+    conversation_contents: Any,
+    template: str,
+    details: str,
+) -> Optional[Dict[str, Any]]:
+    """The create_document power: ONE strong-model call pinned to JSON that
+    writes the complete school document (letter/application/notice/…). Runs
+    on the conversation contents so a photo of an old letter still drives it."""
+    from app.schemas.document import DOCUMENT_JSON_SHAPE, DOCUMENT_TEMPLATES
+
+    known = ", ".join(sorted(DOCUMENT_TEMPLATES))
+    system = (
+        "You are the document-writing engine inside SonarDocs. Output ONLY the JSON "
+        "of the complete school document — no commentary, no code fences — exactly "
+        f"in this shape:\n{DOCUMENT_JSON_SHAPE}\n"
+        f"Template ids: {known} (a free-form name is also fine). Honour the whole "
+        "conversation, the intake facts and the teacher's request. Write like a real "
+        "school office: respectful, precise, complete — subject line states the "
+        "purpose in one line, body paragraphs say everything needed, nothing more. "
+        "Fill every field the teacher's words imply (school, date, to/from, "
+        "salutation, closing, signature). The document's language follows the "
+        "teacher's language: an English or Roman-Urdu request prints a Latin-script "
+        "document (Roman Urdu stays Roman Urdu, warmly mixed with English), Sindhi/"
+        "Urdu script stays in that script. Honorifics in proper Unicode (ﷺ, علیہ "
+        "السلام…), never transliteration."
+    )
+    user = (
+        f"TEMPLATE REQUESTED: {template}\n"
+        f"TEACHER'S DETAILS: {details or '(none yet — sensible defaults)'}\n"
+        "Write the complete document JSON now."
+    )
+    return _structured_json_call(client, types, system, user, conversation_contents)
+
+
+def _structured_json_call(
+    client: Any,
+    types: Any,
+    system: str,
+    user: str,
+    conversation_contents: Any = None,
+) -> Optional[Dict[str, Any]]:
+    """One strong-model call pinned to JSON output with the shared low-thinking
+    config + one corrective retry. `conversation_contents` (optional) replaces
+    the plain user turn so photos/history ride along."""
+    is_legacy = PAPER_MODEL.startswith("gemini-2.5")
+    thinking = (
+        types.ThinkingConfig(thinking_budget=1024, include_thoughts=False)
+        if is_legacy
+        else types.ThinkingConfig(thinking_level="low", include_thoughts=False)
+    )
+    config = types.GenerateContentConfig(
+        temperature=0.35,
+        max_output_tokens=MAX_OUTPUT_TOKENS,
+        thinking_config=thinking,
+        system_instruction=system,
+        response_mime_type="application/json",
+    )
+    base_contents = (
+        list(conversation_contents)
+        if conversation_contents
+        else [types.Content(role="user", parts=[types.Part.from_text(text=user)])]
+    )
+    if conversation_contents:
+        base_contents = list(base_contents) + [
+            types.Content(role="user", parts=[types.Part.from_text(text=user)])
+        ]
+
+    def _clean_json(raw: str) -> Optional[Dict[str, Any]]:
+        txt = (raw or "").strip()
+        if txt.startswith("```"):
+            txt = txt.strip("`")
+            if txt.startswith("json"):
+                txt = txt[4:]
+        try:
+            parsed = json.loads(txt)
+            return parsed if isinstance(parsed, dict) else None
+        except Exception:
+            return None
+
+    response = client.models.generate_content(model=PAPER_MODEL, contents=base_contents, config=config)
+    parsed = _clean_json((getattr(response, "text", "") or ""))
+    if parsed is not None:
+        return parsed
+    note = types.Content(role="user", parts=[types.Part.from_text(
+        text="SYSTEM NOTE: your previous output was not valid JSON for the shape above. "
+             "Resend ONLY the corrected complete JSON.")])
+    try:
+        response2 = client.models.generate_content(
+            model=PAPER_MODEL, contents=list(base_contents) + [note], config=config
+        )
+    except Exception:
+        return None
+    return _clean_json((getattr(response2, "text", "") or ""))
+
+
 def _rotating(client_builder: Any, fn) -> Any:
     """Run `fn(client)` across the key pool, rotating on TRANSIENT errors.
     Persistent errors (auth/schema) raise immediately on the first key."""
@@ -604,6 +852,20 @@ def _rotating(client_builder: Any, fn) -> Any:
 # tool execution — the server-side state machine the agent drives
 # ---------------------------------------------------------------------------
 
+def _current_artifact(state: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
+    """The artifact an edit targets — this turn's production first, else the
+    session's stored one. Returns (artifact_json, is_document)."""
+    if state.get("paper") is not None:
+        return state["paper"], False
+    if state.get("document") is not None:
+        return state["document"], True
+    if state.get("session_paper") is not None:
+        return state["session_paper"], False
+    if state.get("session_document") is not None:
+        return state["session_document"], True
+    return None, False
+
+
 def _execute_tool(
     name: str,
     args: Dict[str, Any],
@@ -612,10 +874,11 @@ def _execute_tool(
     """Execute one tool call against the turn state. Returns (ok, payload)
     that goes back to the model as the function response.
 
-    compose_paper is NOT handled here — its model call must rotate keys, so
-    the agent loop resolves the candidate first and passes it through
-    state["_compose_candidate"]; the branch below only does the bookkeeping
-    (paper, intake, tool_events) and crafts the payload.
+    compose_paper / edit_artifact / create_document are NOT handled here —
+    their strong-model calls must rotate keys, so the agent loop resolves the
+    candidates first and passes them through state["_compose_candidate"] /
+    state["_edit_candidate"] / state["_doc_candidate"]; the branches below
+    only do the bookkeeping (paper, document, intake, tool_events).
     """
     if name == TOOL_OPEN_CAMERA:
         reason = str((args or {}).get("reason") or "").strip()[:200]
@@ -660,6 +923,8 @@ def _execute_tool(
         if candidate:
             n, marks = _count_paper(candidate)
             state["paper"] = candidate
+            # ONE artifact slot: a fresh paper replaces any live document.
+            state["document"] = None
             state["intake"] = _merge_intake(state.get("intake"), {"ready": True})
             state["tool_events"].append(
                 {"type": "paper_composed", "questions": n, "total_marks": marks}
@@ -683,18 +948,105 @@ def _execute_tool(
             ),
         }
 
+    if name == TOOL_EDIT_ARTIFACT:
+        current, is_doc = _current_artifact(state)
+        if current is None:
+            return False, {
+                "edited": False,
+                "error": (
+                    "Nothing to edit yet — no paper or document exists. Call "
+                    "compose_paper (or create_document) first, then edit."
+                ),
+            }
+        candidate = state.get("_edit_candidate")
+        if candidate:
+            if is_doc:
+                state["document"] = candidate
+                state["paper"] = None
+                state["tool_events"].append({
+                    "type": "document_edited",
+                    "template": candidate.get("template") or "",
+                })
+                return True, {
+                    "edited": True,
+                    "artifact": "document",
+                    "note": (
+                        "The updated document is on the teacher's screen. Confirm in "
+                        "ONE short warm sentence; never repeat its content."
+                    ),
+                }
+            n, marks = _count_paper(candidate)
+            state["paper"] = candidate
+            state["document"] = None
+            state["tool_events"].append({
+                "type": "paper_composed", "questions": n, "total_marks": marks,
+                "edited": True,
+            })
+            return True, {
+                "edited": True,
+                "artifact": "paper",
+                "questions": n,
+                "total_marks": marks,
+                "note": (
+                    "The updated paper is on the teacher's screen. Confirm in ONE "
+                    "short warm sentence; never repeat its content."
+                ),
+            }
+        return False, {
+            "edited": False,
+            "error": (
+                "Edit hiccup — tell the teacher plainly that the change did not go "
+                "through this moment and ask them to say 'go on' to try again."
+            ),
+        }
+
+    if name == TOOL_CREATE_DOCUMENT:
+        candidate = state.get("_doc_candidate")
+        if candidate:
+            template = candidate.get("template") or str((args or {}).get("template") or "letter")
+            state["document"] = candidate
+            # ONE artifact slot: a fresh document replaces any live paper.
+            state["paper"] = None
+            state["tool_events"].append({
+                "type": "document_created", "template": template,
+            })
+            return True, {
+                "created": True,
+                "template": template,
+                "note": (
+                    "The document is on the teacher's screen as a preview with "
+                    "download and share buttons. Confirm in ONE short warm sentence; "
+                    "never repeat its content. Changes come later through "
+                    "edit_artifact."
+                ),
+            }
+        return False, {
+            "created": False,
+            "error": (
+                "Document generation hiccup — tell the teacher plainly that you "
+                "could not finish the document right now and ask them to say "
+                "'go on' to try again."
+            ),
+        }
+
     if name in (TOOL_EXPORT_PDF, TOOL_SHARE_PAPER):
-        # Delivery tools: a paper must exist — the one composed THIS turn or
-        # the session's existing paper (state["session_paper"]). The PDF
-        # itself is rendered on demand by /api/compose/{id}/pdf, so the tool
-        # only validates and signals the UI (pdf_ready / share_requested).
-        has_paper = state.get("paper") is not None or state.get("session_paper") is not None
-        if not has_paper:
+        # Delivery tools: an artifact must exist — the one produced THIS turn
+        # or the session's existing artifact (state["session_paper"] /
+        # state["session_document"]). The PDF itself is rendered on demand by
+        # /api/compose/{id}/pdf, so the tool only validates and signals the UI
+        # (pdf_ready / share_requested).
+        has_artifact = (
+            state.get("paper") is not None
+            or state.get("document") is not None
+            or state.get("session_paper") is not None
+            or state.get("session_document") is not None
+        )
+        if not has_artifact:
             return False, {
                 "ready": False,
                 "error": (
-                    "There is no paper yet — nothing to deliver. Call compose_paper "
-                    "first (or ask the teacher for the essentials), then try again."
+                    "There is no paper or document yet — nothing to deliver. Call "
+                    "compose_paper or create_document first, then try again."
                 ),
             }
         event_type = "pdf_ready" if name == TOOL_EXPORT_PDF else "share_requested"
@@ -890,16 +1242,19 @@ def run_agent_turn(
     image_data_url: Optional[str] = None,
     db: Any = None,
     institution_id: Optional[str] = None,
+    document: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """One teacher turn through the agentic loop.
 
     `db` + `institution_id` connect the memory skills (lookup_memory /
     remember_correction) to the institution's verified rules; when absent
-    those skills report honestly that memory is unavailable.
+    those skills report honestly that memory is unavailable. `paper` and
+    `document` are the session's current artifacts — the edit skill targets
+    whichever is live (at most ONE artifact is live per session).
 
-    Returns {reply, paper|None, changed, intake, tool_events, meta} — the same
-    outer shape the API contract has always had, so the frontend stays
-    compatible; meta now additionally carries tool_events + function_calls.
+    Returns {reply, paper|None, document|None, changed, intake, tool_events,
+    meta} — the outer shape the API contract has always had; meta now
+    additionally carries tool_events + function_calls.
 
     Never raises for model-level hiccups (returns an honest reply); data-URL
     validation raises ValueError (router -> friendly 422); SDK network/auth
@@ -912,7 +1267,7 @@ def run_agent_turn(
 
     _genai, types = _ensure_sdk()
     tools = _build_tools(types)
-    contents: Any = _build_user_content(paper, history, user_text, normalized_intake)
+    contents: Any = _build_user_content(paper, history, user_text, normalized_intake, document)
 
     image_processed = False
     if image_data_url:
@@ -942,14 +1297,19 @@ def run_agent_turn(
     state: Dict[str, Any] = {
         "intake": normalized_intake,
         "paper": None,
-        # The session's existing paper (from an earlier turn) — delivery and
-        # check skills accept it even when this turn composes nothing.
+        "document": None,
+        # The session's existing artifacts (from earlier turns) — delivery,
+        # check and edit skills accept them even when this turn produces
+        # nothing.
         "session_paper": paper,
+        "session_document": document,
         # Memory-skill plumbing (None = memory unavailable, reported honestly).
         "_db": db,
         "_institution_id": institution_id,
         "tool_events": [],
         "_compose_candidate": None,
+        "_edit_candidate": None,
+        "_doc_candidate": None,
     }
     function_call_count = 0
     reply: Optional[str] = None
@@ -966,15 +1326,46 @@ def run_agent_turn(
 
         function_call_count += len(calls)
 
-        # compose_paper needs a fresh rotating model call BEFORE the tool
-        # executor runs: it writes the paper from the CURRENT conversation
-        # contents (photo + any tool results already accumulated this turn).
+        # compose_paper / edit_artifact / create_document need a fresh
+        # rotating strong-model call BEFORE the tool executor runs: each
+        # writes the artifact from the CURRENT conversation contents.
         compose_requested = any(name == TOOL_COMPOSE_PAPER for name, _ in calls)
         if compose_requested and state.get("_compose_candidate") is None:
             compose_context = list(contents)  # everything the agent has seen
             state["_compose_candidate"] = _rotating(
                 _get_or_build_client,
                 lambda client: _structured_compose_call(client, types, compose_context),
+            )
+
+        edit_requested = any(name == TOOL_EDIT_ARTIFACT for name, _ in calls)
+        if edit_requested and state.get("_edit_candidate") is None:
+            current, is_doc = _current_artifact(state)
+            if current is not None:
+                edit_args = next(
+                    (args for name, args in calls if name == TOOL_EDIT_ARTIFACT), {}
+                )
+                state["_edit_candidate"] = _rotating(
+                    _get_or_build_client,
+                    lambda client: _structured_edit_call(
+                        client, types, current, is_doc,
+                        str(edit_args.get("change_request") or ""),
+                        str(edit_args.get("focus") or ""),
+                    ),
+                )
+
+        doc_requested = any(name == TOOL_CREATE_DOCUMENT for name, _ in calls)
+        if doc_requested and state.get("_doc_candidate") is None:
+            doc_args = next(
+                (args for name, args in calls if name == TOOL_CREATE_DOCUMENT), {}
+            )
+            doc_context = list(contents)  # photo of an old letter rides along
+            state["_doc_candidate"] = _rotating(
+                _get_or_build_client,
+                lambda client: _structured_document_call(
+                    client, types, doc_context,
+                    str(doc_args.get("template") or "letter"),
+                    str(doc_args.get("details") or ""),
+                ),
             )
 
         # Execute every requested call, in order, and collect responses.
@@ -1018,6 +1409,8 @@ def run_agent_turn(
     if reply is None:
         if state.get("paper") is not None:
             reply = "Here's your paper ✓ — aap ka paper tayyar hai. ✓"
+        elif state.get("document") is not None:
+            reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
         elif any(e["type"] == "camera_opened" for e in state["tool_events"]):
             reply = "Go ahead — jab tayyar hon photo bhej dein. (Send me a photo when you're ready.)"
         else:
@@ -1047,7 +1440,8 @@ def run_agent_turn(
     return {
         "reply": reply.strip(),
         "paper": state.get("paper"),
-        "changed": state.get("paper") is not None,
+        "document": state.get("document"),
+        "changed": state.get("paper") is not None or state.get("document") is not None,
         "intake": state.get("intake"),
         "tool_events": state["tool_events"],
         "meta": {

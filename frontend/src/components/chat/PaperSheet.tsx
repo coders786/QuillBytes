@@ -3,14 +3,17 @@
 import { useState } from "react";
 import { Download, Loader2, Printer, Share2, X } from "lucide-react";
 import ComposerPaper from "@/components/ComposerPaper";
+import DocumentPaper from "@/components/DocumentPaper";
 import { sniffPaperLanguage } from "@/lib/api";
 import type { ComposeSessionState } from "@/lib/api";
 import { downloadComposePdf, printComposePdf, shareComposePdf } from "@/lib/delivery";
 
 /**
- * PaperSheet — the artifact view. The chat stays the home; the paper
- * slides over it full-screen when opened (inline card / header pill),
- * with Download / Print / Share right in the bar. Muted monochrome.
+ * PaperSheet — the artifact view. The chat stays the home; the artifact
+ * slides over it full-screen when opened (inline card / header pill), with
+ * Download / Print / Share right in the bar. Renders the board-style exam
+ * paper OR the template document (letter/application/notice…) — whichever
+ * the session currently holds. Muted monochrome.
  */
 export default function PaperSheet({
   session,
@@ -28,8 +31,12 @@ export default function PaperSheet({
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
 
+  const doc = session.document || null;
   const lang = session.paper ? sniffPaperLanguage(session.paper) : session.language || "sindhi";
-  const title = session.title || "paper";
+  const title = session.title || (doc ? "document" : "paper");
+  // Documents render as a single A4 sheet — the badge says so regardless of
+  // any page count a previous paper left in state.
+  const effectivePages = doc ? 1 : pages;
 
   async function run(fn: () => Promise<void>) {
     if (busy) return;
@@ -45,9 +52,9 @@ export default function PaperSheet({
   }
 
   const badge =
-    pages <= 1
+    effectivePages <= 1
       ? "bg-zinc-100 text-zinc-700 border-zinc-200"
-      : pages <= 3
+      : effectivePages <= 3
       ? "bg-amber-50 text-amber-800 border-amber-200"
       : "bg-red-50 text-red-700 border-red-200";
 
@@ -56,7 +63,7 @@ export default function PaperSheet({
       <header className="h-12 shrink-0 flex items-center gap-2 px-3 sm:px-4 border-b border-zinc-200 bg-white">
         <h2 className="flex-1 min-w-0 truncate font-bold text-sm text-zinc-900">{title}</h2>
         <span className={`hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${badge}`}>
-          {pages <= 1 ? "1 page ✓" : `≈ ${pages} pages`}
+          {effectivePages <= 1 ? "1 page ✓" : `≈ ${effectivePages} pages`}
         </span>
         <button
           onClick={() => void run(() => downloadComposePdf(session.id, title))}
@@ -95,12 +102,16 @@ export default function PaperSheet({
 
       <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll bg-zinc-100 px-2 sm:px-6 py-4 sm:py-6">
         <div className="max-w-3xl mx-auto">
-          <ComposerPaper
-            paper={session.paper}
-            language={lang}
-            composing={composing}
-            onPagesChange={onPagesChange}
-          />
+          {doc ? (
+            <DocumentPaper doc={doc} />
+          ) : (
+            <ComposerPaper
+              paper={session.paper}
+              language={lang}
+              composing={composing}
+              onPagesChange={onPagesChange}
+            />
+          )}
         </div>
       </div>
 

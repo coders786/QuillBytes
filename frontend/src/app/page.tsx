@@ -60,8 +60,10 @@ import { downloadComposePdf, shareComposePdf } from "@/lib/delivery";
 const STARTERS: { label: string; text: string }[] = [
   { label: "Class 5 Sindhi paper — 20 MCQs", text: "Make a Class 5 Sindhi paper: 20 MCQs, 50 marks total, annual exam." },
   { label: "Class 8 Science MCQ paper", text: "Make a Class 8 Science MCQ paper: 20 questions, total 40 marks, annual exam." },
-  { label: "Class 6 Maths — 15 short questions", text: "Make a Class 6 Maths paper: 15 short questions, 60 marks total." },
   { label: "Rebuild my old paper", text: "I have last year's paper — let me send you a photo of it and you rebuild it clean." },
+  { label: "Write my leave application", text: "Write my leave application for three days — I'll tell you the reason." },
+  { label: "Letter to the headmaster", text: "Write a formal letter to the headmaster — I'll tell you the topic." },
+  { label: "Notice / certificate", text: "Make a notice for parents about the parent-teacher meeting." },
 ];
 
 function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
@@ -92,6 +94,7 @@ function restorePayloadOf(s: ComposeSessionState): ComposeRestorePayload {
           : null,
     })),
     paper: s.paper ?? null,
+    document: s.document ?? null,
     intake: s.intake ?? null,
     language: s.language,
     title: s.title,
@@ -353,6 +356,8 @@ export default function ChatPage() {
 
   const messages = session?.messages ?? [];
   const paper: ExamPaperExtraction | null = session?.paper ?? null;
+  const document = session?.document ?? null;
+  const hasArtifact = !!(paper || document);
   const lang = useMemo(
     () => (paper ? sniffPaperLanguage(paper) : session?.language || "sindhi"),
     [paper, session?.language]
@@ -463,14 +468,14 @@ export default function ChatPage() {
 
           <div className="flex-1" />
 
-          {paper && (
+          {hasArtifact && (
             <button
               onClick={() => setPaperOpen(true)}
               className="h-9 px-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold flex items-center gap-1.5 transition"
-              title="Open the current paper"
+              title={document ? "Open the current document" : "Open the current paper"}
             >
               <FileText className="w-3.5 h-3.5" />
-              Paper
+              {document ? "Document" : "Paper"}
             </button>
           )}
           <button
@@ -702,7 +707,7 @@ export default function ChatPage() {
         onClose={() => setCameraOpen(false)}
         onCapture={handleCameraCapture}
       />
-      {paperOpen && session && paper && (
+      {paperOpen && session && hasArtifact && (
         <PaperSheet
           session={session}
           composing={false}

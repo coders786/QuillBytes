@@ -37,7 +37,8 @@ from app.services.compose_engine import (
     MAX_STORED_MESSAGES,
 )
 from app.services.compose_agent import run_agent_turn
-from app.services.pdf_generator import generate_sindhi_pdf
+from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
+from app.schemas.document import SchoolDocument
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
 
@@ -119,6 +120,7 @@ def _to_out(s: ComposeSession) -> ComposeSessionOut:
         language=s.language or "sindhi",
         mode=_resolve_mode(s.mode),
         paper=s.paper_json,
+        document=s.document_json,
         intake=s.intake_json,
         messages=[ChatMessage.model_validate(m) for m in (s.messages or [])],
         created_at=s.created_at,
@@ -235,6 +237,8 @@ def create_compose_session(
             s.messages = seeded[-_MAX_STORED:]
         if r.paper is not None:
             s.paper_json = r.paper
+        if r.document is not None:
+            s.document_json = r.document
         if r.intake is not None:
             s.intake_json = r.intake
         if r.language in ("sindhi", "urdu", "english"):
@@ -273,6 +277,7 @@ def create_compose_session(
                 image_data_url=dto.image_data_url,
                 db=db,
                 institution_id=institution_id,
+                document=s.document_json,
             )
         except ValueError:
             # Engine-side data-URL validation failure — friendly 422. A fresh
@@ -310,6 +315,17 @@ def create_compose_session(
         if result.get("changed") and result.get("paper"):
             s.paper_json = result["paper"]
             _title_from_paper(s, result["paper"])
+        if result.get("changed") and result.get("document"):
+            s.document_json = result["document"]
+            # ONE artifact slot: a document replaces any live paper.
+            s.paper_json = None
+            if not s.title or s.title == "New paper":
+                hdr = (result["document"] or {}).get("title") or (result["document"] or {}).get("template")
+                if hdr:
+                    s.title = str(hdr)[:255]
+        elif result.get("changed") and result.get("paper"):
+            # A fresh paper replaces any live document.
+            s.document_json = None
         if result.get("intake"):
             s.intake_json = result["intake"]
         _auto_title(s, first)
@@ -337,7 +353,7 @@ def list_compose_sessions(
                 id=s.id,
                 title=s.title or "New paper",
                 mode=_resolve_mode(s.mode),
-                has_paper=s.paper_json is not None,
+                has_paper=s.paper_json is not None or s.document_json is not None,
                 created_at=s.created_at,
                 updated_at=s.updated_at,
             )
@@ -430,6 +446,7 @@ def send_compose_message(
             image_data_url=dto.image_data_url,
             db=db,
             institution_id=institution_id,
+            document=s.document_json,
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is
@@ -458,6 +475,13 @@ def send_compose_message(
     if result.get("changed") and result.get("paper"):
         s.paper_json = result["paper"]
         _title_from_paper(s, result["paper"])
+    if result.get("changed") and result.get("document"):
+        s.document_json = result["document"]
+        # ONE artifact slot: a document replaces any live paper.
+        s.paper_json = None
+    elif result.get("changed") and result.get("paper"):
+        # A fresh paper replaces any live document.
+        s.document_json = None
     if result.get("intake"):
         s.intake_json = result["intake"]
     _auto_title(s, text)
@@ -472,14 +496,25 @@ def compose_session_pdf(
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
 ) -> FileResponse:
-    """Render the session's current paper to a board-style A4 PDF."""
+    """Render the session's current artifact to a printable A4 PDF — the
+    board-style question paper, or the template document (letter/application/
+    notice/certificate…) when one is live."""
     s = _get_session(db, institution_id, session_id)
-    if s.paper_json is None:
-        raise HTTPException(status_code=404, detail="No paper yet — compose one first.")
-    extraction = ExamPaperExtraction.model_validate(s.paper_json)
     slug = re.sub(r"[^a-zA-Z0-9]+", "-", (s.title or "paper"))[:40].strip("-").lower() or "paper"
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
         path = tmp.name
+    if s.document_json is not None:
+        # The document is the live artifact (documents replace papers).
+        document = SchoolDocument.model_validate(s.document_json)
+        generate_document_pdf(
+            document,
+            path,
+            language=_paper_language(s.document_json, s.language or "english"),
+        )
+        return FileResponse(path, media_type="application/pdf", filename=f"{slug}.pdf")
+    if s.paper_json is None:
+        raise HTTPException(status_code=404, detail="No paper yet — compose one first.")
+    extraction = ExamPaperExtraction.model_validate(s.paper_json)
     generate_sindhi_pdf(
         [extraction],
         path,

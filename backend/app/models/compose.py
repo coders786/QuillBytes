@@ -35,6 +35,11 @@ class ComposeSession(Base):
     # Latest validated paper (ExamPaperExtraction-shaped dict) or None until
     # the model composes the first draft.
     paper_json = Column(JSON, nullable=True)
+    # Latest validated school document (SchoolDocument-shaped dict — letter /
+    # application / notice / certificate …) when the chat composes a template
+    # document instead of an exam paper. At most ONE artifact is live per
+    # session: asking for a letter after a paper replaces the artifact kind.
+    document_json = Column(JSON, nullable=True)
     # Chat/interview tracking (engine v2: chat too): the structured intake
     # checklist captured so far —
     # {"class_or_grade": str|null, "subject_name": str|null, "exam_type":

@@ -394,3 +394,114 @@ def generate_sindhi_pdf(
     )
     doc.build(story, canvasmaker=_numbered_canvas_factory(footer_fmt, is_rtl))
     return output_path
+
+
+# ---------------------------------------------------------------------------
+# School documents (letters, applications, notices, certificates…) — the
+# template-based artifacts the chat composes alongside exam papers. Field-
+# driven rendering: any template renders, because only the FIELDS print.
+# ---------------------------------------------------------------------------
+
+def _doc_styles(is_rtl: bool):
+    body_align = TA_RIGHT if is_rtl else TA_LEFT
+    far_align = TA_LEFT if is_rtl else TA_RIGHT
+    return {
+        "bismillah": _mk_style("DocBismillah", 12, 16, TA_CENTER, bold=True, space_after=2),
+        "school": _mk_style("DocSchool", 16, 22, TA_CENTER, bold=True),
+        "title": _mk_style("DocTitle", 13, 18, TA_CENTER, bold=True, space_before=10, space_after=6),
+        "meta": _mk_style("DocMeta", 11.5, 17, far_align, color="#222222", space_after=2),
+        "meta_near": _mk_style("DocMetaNear", 11.5, 17, body_align, color="#222222", space_after=2),
+        "salutation": _mk_style("DocSalutation", 12, 18, body_align, space_before=10, space_after=4),
+        "body": _mk_style("DocBody", 12, 19, body_align, space_after=7),
+        "bullet": ParagraphStyle(
+            name="DocBullet",
+            fontName=FONT_NAME,
+            fontSize=12,
+            leading=18,
+            alignment=body_align,
+            textColor=colors.HexColor("#111111"),
+            spaceAfter=3,
+            leftIndent=0 if is_rtl else 18,
+            rightIndent=18 if is_rtl else 0,
+        ),
+        "closing": _mk_style("DocClosing", 12, 18, body_align, space_before=12, space_after=2),
+        "signature": _mk_style("DocSignature", 12, 18, body_align, space_before=16, space_after=1),
+        "cc": _mk_style("DocCC", 10.5, 15, body_align, color="#5f6368", space_before=10),
+    }
+
+
+def generate_document_pdf(document, output_path: str, language: Optional[str] = None) -> str:
+    """Render a SchoolDocument as a clean A4 letterhead document.
+
+    `document` is a SchoolDocument (or a compatible dict). Print language:
+    the explicit `language` argument wins, else the document's own content
+    (sniffed) — mirroring how exam papers decide their print language.
+    """
+    from app.schemas.document import SchoolDocument
+
+    if not isinstance(document, SchoolDocument):
+        document = SchoolDocument.model_validate(document)
+    ensure_sindhi_font_registered()
+
+    # Content decides: sniff the actual text, fall back to the stored hint.
+    sniff = " ".join([document.title, document.subject_line, *document.body, *document.bullets])
+    lang = language if language in ("sindhi", "urdu", "english") else (
+        "sindhi" if re.search(r"[ڪڏٿٽڄڙڱڻ]", sniff) else
+        "urdu" if re.search(r"[\u0600-\u06FF]", sniff) else
+        document.language if document.language in ("sindhi", "urdu", "english") else "english"
+    )
+    is_rtl = lang in ("sindhi", "urdu")
+
+    os.makedirs(os.path.dirname(output_path), exist_ok=True)
+    doc = SimpleDocTemplate(
+        output_path, pagesize=A4,
+        rightMargin=52, leftMargin=52, topMargin=46, bottomMargin=56,
+    )
+    styles = _doc_styles(is_rtl)
+    shape = shape_sindhi_text if is_rtl else (lambda s: escape(str(s or "")))
+
+    story: List = []
+    if is_rtl:
+        story.append(Paragraph("<b>۷۸۶</b>", styles["bismillah"]))
+    school = (document.school_name or "").strip()
+    if school:
+        story.append(Paragraph(f"<b>{shape(school)}</b>", styles["school"]))
+        story.append(HRFlowable(width="100%", thickness=1.4, color=colors.HexColor("#111111"),
+                                spaceBefore=4, spaceAfter=8))
+    if (document.title or "").strip():
+        story.append(Paragraph(f"<b>{shape(document.title.strip())}</b>", styles["title"]))
+
+    # Date + recipient block: date sits on the far side of the reading
+    # direction (right for LTR letters, left for RTL), recipient lines follow.
+    if (document.date_line or "").strip():
+        story.append(Paragraph(shape(document.date_line.strip()), styles["meta"]))
+    for line in (document.to_line, document.from_line):
+        if (line or "").strip():
+            story.append(Paragraph(shape(line.strip()), styles["meta_near"]))
+    if (document.subject_line or "").strip():
+        story.append(Paragraph(f"<b>{shape(document.subject_line.strip())}</b>", styles["meta_near"]))
+
+    if (document.salutation or "").strip():
+        story.append(Paragraph(shape(document.salutation.strip()), styles["salutation"]))
+    for para in document.body:
+        if para.strip():
+            story.append(Paragraph(shape(para.strip()), styles["body"]))
+    for item in document.bullets:
+        if item.strip():
+            story.append(Paragraph("• " + shape(item.strip()), styles["bullet"]))
+
+    if (document.closing or "").strip():
+        story.append(Paragraph(shape(document.closing.strip()), styles["closing"]))
+    if (document.signature_name or "").strip():
+        story.append(Paragraph(shape(document.signature_name.strip()), styles["signature"]))
+    if (document.signature_role or "").strip():
+        story.append(Paragraph(shape(document.signature_role.strip()), styles["signature"]))
+    if (document.cc_line or "").strip():
+        story.append(Paragraph(shape("CC: " + document.cc_line.strip()), styles["cc"]))
+
+    footer_fmt = (
+        (lambda i, t: f"{school} | {eastern_digits(i)} | صفحو") if is_rtl else
+        (lambda i, t: f"{school} | Page {i} of {t}" if t > 1 else "")
+    )
+    doc.build(story, canvasmaker=_numbered_canvas_factory(footer_fmt, is_rtl))
+    return output_path

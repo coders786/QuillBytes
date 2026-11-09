@@ -39,12 +39,17 @@ class _FakeResponse:
         self.text = text
 
 
-def _patch_agent(monkeypatch, steps, compose_result="paper"):
+def _patch_agent(monkeypatch, steps, compose_result="paper", edit_result=None, document_result=None):
     """Patch the agent's model boundary: `steps` is a list of
     {"calls": [...], "text": ...} responses consumed in order (the last one
     repeats when exhausted). compose_result: "paper" -> GOOD_PAPER,
-    None -> failed compose, or a dict."""
-    recorded = {"compose_calls": 0, "agent_calls": 0, "agent_contents": []}
+    None -> failed compose, or a dict. edit_result / document_result: the
+    strong-model candidates for edit_artifact / create_document."""
+    recorded = {
+        "compose_calls": 0, "edit_calls": 0, "document_calls": 0,
+        "edit_requests": [], "document_requests": [],
+        "agent_calls": 0, "agent_contents": [],
+    }
     queue = list(steps)
 
     def _fake_rotating(builder, fn):
@@ -67,9 +72,30 @@ def _patch_agent(monkeypatch, steps, compose_result="paper"):
             return None
         return json.loads(json.dumps(compose_result))
 
+    def _fake_edit(client, types, current_artifact, is_document, change_request, focus):
+        recorded["edit_calls"] += 1
+        recorded["edit_requests"].append({
+            "artifact": json.loads(json.dumps(current_artifact)),
+            "is_document": is_document,
+            "change_request": change_request,
+            "focus": focus,
+        })
+        if edit_result is None:
+            return None
+        return json.loads(json.dumps(edit_result))
+
+    def _fake_document(client, types, contents, template, details):
+        recorded["document_calls"] += 1
+        recorded["document_requests"].append({"template": template, "details": details})
+        if document_result is None:
+            return None
+        return json.loads(json.dumps(document_result))
+
     monkeypatch.setattr(ca, "_rotating", _fake_rotating)
     monkeypatch.setattr(ca, "_agent_generate", _fake_agent_generate)
     monkeypatch.setattr(ca, "_structured_compose_call", _fake_compose)
+    monkeypatch.setattr(ca, "_structured_edit_call", _fake_edit)
+    monkeypatch.setattr(ca, "_structured_document_call", _fake_document)
     monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
     return recorded
 
@@ -82,19 +108,28 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_eight_functions():
-    """Wave 3: the agent holds EVERY tool — capture, bookkeeping,
-    composition, delivery (export/share), quality (check), and the school's
-    memory (lookup / remember)."""
+def test_tools_declare_exactly_ten_functions():
+    """Wave 4: the agent holds EVERY tool — capture, bookkeeping,
+    composition, editing (edit_artifact), template documents
+    (create_document), delivery (export/share), quality (check), and the
+    school's memory (lookup / remember)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
     names = {d.name for d in decls}
     assert names == {
         "open_camera", "save_intake", "compose_paper",
+        "edit_artifact", "create_document",
         "export_pdf", "share_paper", "check_paper",
         "lookup_memory", "remember_correction",
     }
+    # edit_artifact requires the change request; create_document requires
+    # template + details
+    for d in decls:
+        if d.name == "edit_artifact":
+            assert set(d.parameters.required) == {"change_request"}
+        if d.name == "create_document":
+            assert set(d.parameters.required) == {"template", "details"}
     # save_intake's schema carries every intake field (school_name included)
     fields_schema = None
     for d in decls:
@@ -235,6 +270,164 @@ def test_agent_loop_camera_on_first_prompt(monkeypatch):
     assert result["meta"]["function_calls"] == 1
     assert result["paper"] is None
     assert "photo" in result["reply"].lower()
+
+
+# ---------------------------------------------------------------------------
+# wave 4 — edit_artifact + create_document (the "edit as hell" + templates wave)
+# ---------------------------------------------------------------------------
+
+GOOD_DOCUMENT = {
+    "template": "leave_application",
+    "title": "Leave Application",
+    "school_name": "Govt High School Hyderabad",
+    "date_line": "25 March 2026",
+    "to_line": "To: The Headmaster, Govt High School Hyderabad",
+    "subject_line": "Subject: Application for three days' leave",
+    "salutation": "Respected Sir,",
+    "body": [
+        "I respectfully wish to state that I am suffering from fever.",
+        "Kindly grant me leave for three days. I shall be grateful.",
+    ],
+    "bullets": [],
+    "closing": "Yours obediently,",
+    "signature_name": "Ali Khan",
+    "signature_role": "Teacher, Science Department",
+    "cc_line": "",
+    "language": "english",
+}
+
+
+def test_agent_edit_paper_applies_change_via_strong_model(monkeypatch):
+    """edit_artifact on a live paper: the strong-model call receives the
+    CURRENT paper + the teacher's own words, the updated paper replaces the
+    old one, and the paper_composed event carries edited=True."""
+    current = json.loads(json.dumps(GOOD_PAPER))
+    edited = json.loads(json.dumps(GOOD_PAPER))
+    edited["header"]["total_marks"] = 60
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "make total 60 marks"}}], "text": ""},
+            {"text": "Ho gaya — total marks ab 60 hain."},
+        ],
+        edit_result=edited,
+    )
+    result = ca.run_agent_turn(current, [], "total marks 60 kar dein", document=None)
+    assert result["changed"] is True
+    assert result["paper"]["header"]["total_marks"] == 60
+    assert result["document"] is None
+    assert rec["edit_calls"] == 1
+    req = rec["edit_requests"][0]
+    assert req["change_request"] == "make total 60 marks"
+    assert req["is_document"] is False
+    assert req["artifact"]["header"] == current["header"]
+    (event,) = [e for e in result["tool_events"] if e["type"] == "paper_composed"]
+    assert event.get("edited") is True
+
+
+def test_agent_edit_document_targets_the_document(monkeypatch):
+    """edit_artifact on a live DOCUMENT: the strong-model call is flagged
+    is_document=True, the updated document replaces the old one, and the
+    paper slot stays empty."""
+    edited = json.loads(json.dumps(GOOD_DOCUMENT))
+    edited["body"][1] = "Kindly grant me leave for FIVE days. I shall be grateful."
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "make it five days"}}], "text": ""},
+            {"text": "Ho gaya — ab paanch din."},
+        ],
+        edit_result=edited,
+    )
+    result = ca.run_agent_turn(None, [], "paanch din kar do",
+                               document=json.loads(json.dumps(GOOD_DOCUMENT)))
+    assert result["changed"] is True
+    assert result["document"]["body"][1].startswith("Kindly grant me leave for FIVE")
+    assert result["paper"] is None
+    assert rec["edit_requests"][0]["is_document"] is True
+    (event,) = [e for e in result["tool_events"] if e["type"] == "document_edited"]
+    assert event["template"] == "leave_application"
+
+
+def test_agent_edit_without_any_artifact_reports_honestly(monkeypatch):
+    """edit_artifact with nothing on screen: the tool reports honestly and no
+    edit call is spent."""
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "make it longer"}}], "text": ""},
+            {"text": "Pehle koi paper ya document banayein — phir edit karte hain."},
+        ],
+    )
+    result = ca.run_agent_turn(None, [], "make it longer")
+    assert result["changed"] is False
+    assert rec["edit_calls"] == 0  # the loop never spent the strong-model call
+
+
+def test_agent_create_document_flow(monkeypatch):
+    """create_document: the strong-model call receives template + details, the
+    validated document lands in result['document'], and the document_created
+    event carries the template."""
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_CREATE_DOCUMENT,
+                        "args": {"template": "leave_application",
+                                 "details": "3 din ki chhutti, fever hai"}}], "text": ""},
+            {"text": "Aap ki leave application tayyar hai."},
+        ],
+        document_result=GOOD_DOCUMENT,
+    )
+    result = ca.run_agent_turn(None, [], "meri 3 din ki chhutti ki application likho")
+    assert result["changed"] is True
+    assert result["document"]["template"] == "leave_application"
+    assert result["document"]["subject_line"].startswith("Subject:")
+    assert result["paper"] is None
+    assert rec["document_calls"] == 1
+    assert rec["document_requests"][0]["template"] == "leave_application"
+    (event,) = [e for e in result["tool_events"] if e["type"] == "document_created"]
+    assert event["template"] == "leave_application"
+
+
+def test_agent_create_document_failure_is_honest(monkeypatch):
+    """A failed document call reports the hiccup — no phantom event, no
+    document invented."""
+    _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_CREATE_DOCUMENT,
+                        "args": {"template": "notice", "details": "parents meeting"}}], "text": ""},
+            {"text": "Document abhi nahi ban saka."},
+        ],
+        document_result=None,
+    )
+    result = ca.run_agent_turn(None, [], "notice bana dein")
+    assert result["changed"] is False
+    assert result["document"] is None
+    assert result["tool_events"] == []
+
+
+def test_agent_one_artifact_slot_document_replaces_paper(monkeypatch):
+    """ONE artifact slot: creating a document after a paper replaces it —
+    state clears the paper so the PDF endpoint never serves a stale one."""
+    _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_CREATE_DOCUMENT,
+                        "args": {"template": "letter", "details": "to the DEO"}}], "text": ""},
+            {"text": "Letter tayyar hai."},
+        ],
+        document_result=GOOD_DOCUMENT,
+    )
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "ab aik letter likho"
+    )
+    assert result["document"] is not None
+    assert result["paper"] is None
+    assert result["changed"] is True
 
 
 def test_agent_loop_save_then_compose_in_one_turn(monkeypatch):

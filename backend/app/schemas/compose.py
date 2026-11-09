@@ -35,6 +35,10 @@ class ComposeSessionRestore(BaseModel):
     paper: Optional[Dict[str, Any]] = Field(
         default=None, description="The session's current paper, if one exists"
     )
+    document: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="The session's current template document (letter/application/…), if one exists",
+    )
     intake: Optional[Dict[str, Any]] = Field(
         default=None, description="The intake checklist captured so far"
     )
@@ -102,6 +106,11 @@ class ComposeSessionOut(BaseModel):
     language: str
     mode: str = "chat"  # chat | instant | interview
     paper: Optional[Dict[str, Any]] = None
+    document: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="The session's current template document (SchoolDocument) when the "
+        "chat composes a letter/application/notice instead of an exam paper",
+    )
     intake: Optional[Dict[str, Any]] = Field(
         default=None,
         description="Chat/interview tracking: the intake checklist captured so far (class, subject, "

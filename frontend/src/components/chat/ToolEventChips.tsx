@@ -51,6 +51,10 @@ export default function ToolEventChips({
           chip = `✓ Noted${keys ? `: ${keys}` : ""}`;
         } else if (ev.type === "paper_composed") {
           chip = `✓ Paper composed${typeof ev.questions === "number" ? ` — ${ev.questions} questions` : ""}`;
+        } else if (ev.type === "document_created") {
+          chip = `✓ Document composed${ev.template ? ` — ${ev.template.replace(/_/g, " ")}` : ""}`;
+        } else if (ev.type === "document_edited") {
+          chip = `✓ Document updated${ev.template ? ` — ${ev.template.replace(/_/g, " ")}` : ""}`;
         } else if (ev.type === "paper_checked") {
           chip =
             typeof ev.issues === "number" && ev.issues > 0

@@ -692,6 +692,8 @@ export interface ComposeMessageMeta {
       | "camera_opened"
       | "intake_saved"
       | "paper_composed"
+      | "document_created"
+      | "document_edited"
       | "pdf_ready"
       | "share_requested"
       | "paper_checked"
@@ -704,6 +706,8 @@ export interface ComposeMessageMeta {
     issues?: number;
     count?: number;
     title?: string;
+    template?: string;
+    edited?: boolean;
   }>;
   /** Forward-compatible: the engine may attach other fields. */
   [key: string]: unknown;
@@ -733,12 +737,34 @@ export interface ComposeIntake {
 
 export type ComposeMode = "instant" | "interview" | "chat";
 
+/** A template school document (letter/application/notice/certificate…) the
+ *  chat composes instead of an exam paper. Flat, printable fields — mirrors
+ *  backend app/schemas/document.py SchoolDocument. */
+export interface SchoolDocument {
+  template: string;
+  title: string;
+  school_name: string;
+  date_line: string;
+  to_line: string;
+  from_line: string;
+  subject_line: string;
+  salutation: string;
+  body: string[];
+  bullets: string[];
+  closing: string;
+  signature_name: string;
+  signature_role: string;
+  cc_line: string;
+  language: string;
+}
+
 export interface ComposeSessionState {
   id: string;
   title: string;
   language: string;
   mode?: ComposeMode; // instant (default) | interview
   paper: ExamPaperExtraction | null;
+  document?: SchoolDocument | null; // template document when the chat writes a letter/application/…
   intake?: ComposeIntake | null; // interview mode only
   messages: ComposeChatMessage[];
   created_at?: string;
@@ -781,6 +807,7 @@ export interface ComposeRestorePayload {
     meta?: ComposeMessageMeta | null;
   }>;
   paper?: ExamPaperExtraction | null;
+  document?: SchoolDocument | null;
   intake?: ComposeIntake | null;
   language?: string | null;
   title?: string | null;
