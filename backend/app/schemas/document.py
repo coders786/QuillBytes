@@ -7,9 +7,9 @@ of lines, so the strong model fills it reliably and the PDF renderer maps it
 one-to-one onto the page. Any template the chat invents still renders: the
 renderer only knows the FIELDS, not the template name.
 """
-from typing import List, Literal, Optional
+from typing import List, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # The template catalog the agent offers. The template name only shapes WHICH
 # fields the model emphasizes in conversation — rendering is field-driven.
@@ -59,6 +59,27 @@ class SchoolDocument(BaseModel):
         default="english",
         description="Document language hint — the content decides the print language",
     )
+
+    @model_validator(mode="before")
+    @classmethod
+    def _none_to_empty(cls, data: object) -> object:
+        """The strong model emits explicit nulls for untouched fields
+        (found live: 'cc_line': null 500'd the PDF render — a None is NOT a
+        missing key, so the str defaults never applied). Every null coerces
+        to its empty default here, and legacy stored rows render again."""
+        if isinstance(data, dict):
+            for k in (
+                "template", "title", "school_name", "date_line", "to_line",
+                "from_line", "subject_line", "salutation", "closing",
+                "signature_name", "signature_role", "cc_line", "language",
+            ):
+                if data.get(k) is None:
+                    data[k] = ""
+            if data.get("body") is None:
+                data["body"] = []
+            if data.get("bullets") is None:
+                data["bullets"] = []
+        return data
 
     @property
     def is_rtl(self) -> bool:

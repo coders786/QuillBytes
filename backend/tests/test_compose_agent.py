@@ -430,6 +430,78 @@ def test_agent_one_artifact_slot_document_replaces_paper(monkeypatch):
     assert result["changed"] is True
 
 
+def test_document_schema_tolerates_explicit_nulls():
+    """REGRESSION (found live in production): the strong model emits explicit
+    nulls for untouched fields — 'cc_line': null rode through the edit path
+    into the session and 500'd the PDF render (a None is NOT a missing key,
+    so the str defaults never applied). Every null now coerces to its empty
+    default, and normalize_document flattens nested bullets."""
+    from app.schemas.document import SchoolDocument, normalize_document
+
+    doc = SchoolDocument.model_validate({
+        "template": "letter", "title": "Letter",
+        "school_name": None, "date_line": None, "to_line": None,
+        "from_line": None, "subject_line": None, "salutation": None,
+        "body": ["One real paragraph."], "bullets": None,
+        "closing": None, "signature_name": None, "signature_role": None,
+        "cc_line": None, "language": None,
+    })
+    assert doc.cc_line == ""
+    assert doc.bullets == []
+    assert doc.body == ["One real paragraph."]
+    # the SCHEMA keeps null -> "" (normalize_document maps invalid -> english;
+    # the renderer sniffs the content anyway, so "" renders as English)
+    assert doc.language == ""
+
+    norm = normalize_document({
+        "template": "notice", "body": ["Paragraph."],
+        "bullets": [{"text": "nested"}, None, "plain"], "cc_line": None,
+    })
+    assert norm["bullets"] == ["nested", "plain"]
+    assert norm["cc_line"] == ""
+
+
+def test_agent_edit_document_nulls_normalized(monkeypatch):
+    """The edit path normalizes the strong-model document candidate — explicit
+    nulls from the model never reach the session (they used to 500 the PDF
+    render straight from production)."""
+    edited = json.loads(json.dumps(GOOD_DOCUMENT))
+    edited["cc_line"] = None
+    edited["bullets"] = None
+    _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "make it five days"}}], "text": ""},
+            {"text": "Ho gaya."},
+        ],
+        edit_result=edited,
+    )
+    result = ca.run_agent_turn(None, [], "paanch din kar do",
+                               document=json.loads(json.dumps(GOOD_DOCUMENT)))
+    assert result["document"]["cc_line"] == ""
+    assert result["document"]["bullets"] == []
+
+
+def test_agent_edit_paper_invalid_candidate_is_honest(monkeypatch):
+    """A non-dict paper edit never reaches the session — the guard returns
+    None, the tool reports the hiccup and no phantom paper_composed event
+    fires."""
+    _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "x"}}], "text": ""},
+            {"text": "Edit nahi ho saka."},
+        ],
+        edit_result=["not", "a", "dict"],
+    )
+    result = ca.run_agent_turn(json.loads(json.dumps(GOOD_PAPER)), [], "x")
+    assert result["paper"] is None
+    assert result["changed"] is False
+    assert result["tool_events"] == []
+
+
 def test_agent_loop_save_then_compose_in_one_turn(monkeypatch):
     """Photo-to-paper in ONE turn: the agent reads the photo, saves intake,
     composes — two tool calls, then the final confirmation."""

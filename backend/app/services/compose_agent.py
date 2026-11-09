@@ -852,6 +852,33 @@ def _rotating(client_builder: Any, fn) -> Any:
 # tool execution — the server-side state machine the agent drives
 # ---------------------------------------------------------------------------
 
+def _normalize_paper_candidate(cand: Any) -> Optional[Dict[str, Any]]:
+    """Validate a strong-model PAPER dict the same way _parse_paper_blob does
+    (ExamPaperExtraction dump) — an invalid edit never reaches the session."""
+    if not isinstance(cand, dict):
+        return None
+    try:
+        from app.schemas.extraction import ExamPaperExtraction
+        validated = ExamPaperExtraction.model_validate(cand)
+        return json.loads(validated.model_dump_json(exclude_none=False))
+    except Exception:
+        return None
+
+
+def _normalize_document_candidate(cand: Any) -> Optional[Dict[str, Any]]:
+    """Coerce a strong-model DOCUMENT dict into strict SchoolDocument shape —
+    nested bullets flatten, stray lists of dicts flatten, nulls drop out
+    (found live: 'cc_line': null rode straight into the session and 500'd
+    the PDF render)."""
+    if not isinstance(cand, dict):
+        return None
+    try:
+        from app.schemas.document import normalize_document
+        return normalize_document(cand)
+    except Exception:
+        return None
+
+
 def _current_artifact(state: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], bool]:
     """The artifact an edit targets — this turn's production first, else the
     session's stored one. Returns (artifact_json, is_document)."""
@@ -1344,13 +1371,17 @@ def run_agent_turn(
                 edit_args = next(
                     (args for name, args in calls if name == TOOL_EDIT_ARTIFACT), {}
                 )
-                state["_edit_candidate"] = _rotating(
-                    _get_or_build_client,
-                    lambda client: _structured_edit_call(
-                        client, types, current, is_doc,
-                        str(edit_args.get("change_request") or ""),
-                        str(edit_args.get("focus") or ""),
-                    ),
+                state["_edit_candidate"] = (
+                    _normalize_document_candidate if is_doc else _normalize_paper_candidate
+                )(
+                    _rotating(
+                        _get_or_build_client,
+                        lambda client: _structured_edit_call(
+                            client, types, current, is_doc,
+                            str(edit_args.get("change_request") or ""),
+                            str(edit_args.get("focus") or ""),
+                        ),
+                    )
                 )
 
         doc_requested = any(name == TOOL_CREATE_DOCUMENT for name, _ in calls)
@@ -1359,13 +1390,15 @@ def run_agent_turn(
                 (args for name, args in calls if name == TOOL_CREATE_DOCUMENT), {}
             )
             doc_context = list(contents)  # photo of an old letter rides along
-            state["_doc_candidate"] = _rotating(
-                _get_or_build_client,
-                lambda client: _structured_document_call(
-                    client, types, doc_context,
-                    str(doc_args.get("template") or "letter"),
-                    str(doc_args.get("details") or ""),
-                ),
+            state["_doc_candidate"] = _normalize_document_candidate(
+                _rotating(
+                    _get_or_build_client,
+                    lambda client: _structured_document_call(
+                        client, types, doc_context,
+                        str(doc_args.get("template") or "letter"),
+                        str(doc_args.get("details") or ""),
+                    ),
+                )
             )
 
         # Execute every requested call, in order, and collect responses.
