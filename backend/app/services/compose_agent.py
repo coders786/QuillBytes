@@ -229,6 +229,11 @@ YOUR TOOLS — and when to use them:
 PDF FILES arrive through the attach (paperclip) button; photos arrive through
 the camera. If the teacher asks for a PDF action but attached no files this
 turn, ask them to attach the PDF file(s) — never pretend a file is there.
+When files ARE attached and the teacher asks for a PDF action on them, call
+the matching tool IN THIS TURN — your words alone do nothing (no tool call =
+no file, no download button; the tool call IS the action). A tool result
+saying the file is ready means the download button is already on their
+screen — confirm in one short sentence, never repeat the file's contents.
 
 DOCUMENTS (the templates mandate): anything the teacher needs that is NOT an exam
 paper is {TOOL_CREATE_DOCUMENT} — letters and applications to the headmaster or
@@ -1901,6 +1906,29 @@ def run_agent_turn(
             reply = "Go ahead — jab tayyar hon photo bhej dein. (Send me a photo when you're ready.)"
         else:
             reply = "Got it — samajh gaya. Aur kuch bata dein? (What else should I know?)"
+
+    # SAFETY NET (found live in production): the lite model said "mila kar aik
+    # PDF bana diya" with function_calls: 0 — words alone open no download
+    # button. When PDF files are attached and the teacher's message plainly
+    # asks for a merge, run the (zero-arg, unambiguous) skill deterministically
+    # so the claim on their screen becomes TRUE. Scoped tightly: files ≥ 2,
+    # a merge keyword, and no pdf-skill event already fired this turn.
+    if (
+        len(files or []) >= 2
+        and not any(e["type"] == "file_ready" for e in state["tool_events"])
+        and user_text
+        and any(w in user_text.lower() for w in ("merge", "combine", "mila", "jor"))
+    ):
+        try:
+            merged, pages = pdf_tools.merge_pdfs(state["files"])
+            net_id = _save_output_file(state, "merged.pdf", merged, pages)
+            if net_id:
+                state["tool_events"].append({
+                    "type": "file_ready", "file_id": net_id,
+                    "filename": "merged.pdf", "pages": pages, "kind": "merged",
+                })
+        except Exception:  # noqa: BLE001 — the model's reply stands; ask again works
+            pass
 
     # SAFETY NET (found live in production): the lite model sometimes asks for
     # a photo in plain prose without calling open_camera — the words alone

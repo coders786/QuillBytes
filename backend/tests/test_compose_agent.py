@@ -1273,3 +1273,40 @@ def test_pdf_tools_split_cap_asks_for_ranges():
     pieces, total = ca.pdf_tools.split_all_pages(_tiny_pdf(3))
     assert total == 3
     assert [p[0] for p in pieces] == [1, 2, 3]
+
+
+def test_agent_loop_merge_safety_net_when_model_talks_only(monkeypatch):
+    """FOUND LIVE: the lite model said 'mila kar aik PDF bana diya' with
+    function_calls: 0 — words alone produce nothing. When files are attached
+    and the message plainly asks for a merge, the net runs the skill
+    deterministically so the claim becomes TRUE."""
+    _patch_agent(monkeypatch, [
+        {"text": "Ho gaya — dono files mila kar aik bana di!"},
+    ])
+    state_files = [
+        {"name": "a.pdf", "data": _tiny_pdf(2), "pages": 2},
+        {"name": "b.pdf", "data": _tiny_pdf(3), "pages": 3},
+    ]
+    produced = []
+    result = ca.run_agent_turn(
+        None, [], "in dono ko mila do",
+        files=state_files,
+        save_file=lambda fn, content, pages: produced.append(fn) or f"file-{len(produced)}",
+    )
+    ready = [e for e in result["tool_events"] if e["type"] == "file_ready"]
+    assert len(ready) == 1
+    assert ready[0]["filename"] == "merged.pdf"
+    assert ready[0]["pages"] == 5
+    assert ready[0]["kind"] == "merged"
+    assert produced == ["merged.pdf"]
+
+
+def test_agent_loop_merge_safety_net_stays_quiet_without_intent(monkeypatch):
+    """Files attached but the message is ordinary chat -> no net, no event."""
+    _patch_agent(monkeypatch, [{"text": "Got it!"}])
+    state_files = [
+        {"name": "a.pdf", "data": _tiny_pdf(1), "pages": 1},
+        {"name": "b.pdf", "data": _tiny_pdf(1), "pages": 1},
+    ]
+    result = ca.run_agent_turn(None, [], "yeh meri files hain, dekh lo", files=state_files)
+    assert not any(e["type"] == "file_ready" for e in result["tool_events"])

@@ -94,8 +94,10 @@ def count_pages(data: bytes) -> int:
 
 
 def describe_files(files: List[Dict[str, Any]]) -> str:
-    """The one-line FILES block that rides into the agent's context so the
-    lite model can reason over the attachments by name and page count."""
+    """The FILES block that rides into the agent's context so the lite model
+    can reason over the attachments by name and page count — and KNOWS that
+    only the tool call produces anything (found live: the lite model said
+    'watermark lag jata hai' with function_calls: 0 — words alone do nothing)."""
     if not files:
         return ""
     parts = []
@@ -103,9 +105,13 @@ def describe_files(files: List[Dict[str, Any]]) -> str:
         nm = f.get("name") or f"file-{i}.pdf"
         parts.append(f"{nm} ({f.get('pages', '?')} pages)")
     return (
-        "PDF FILES ATTACHED THIS TURN: " + ", ".join(parts) + ". "
-        "The PDF tools (merge_pdfs / extract_pdf_pages / watermark_pdf) operate "
-        "on these files by name."
+        "PDF FILES ATTACHED THIS TURN: " + ", ".join(parts) + ".\n"
+        "The PDF tools (merge_pdfs / extract_pdf_pages / watermark_pdf) operate on "
+        "these files by name. CRITICAL: if the teacher asks for ANY action on these "
+        "files — merging, splitting, extracting pages, watermarking — you MUST call "
+        "the matching tool in THIS turn. Your words alone do NOTHING: without the "
+        "tool call nothing is produced and no download button appears — the tool "
+        "call IS the action. Never say a PDF action is done without its tool call."
     )
 
 
