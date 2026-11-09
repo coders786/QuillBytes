@@ -14,6 +14,11 @@ dependencies = [
     "reportlab>=4.2.0",
     "arabic-reshaper>=3.0.0",
     "python-bidi>=0.6.0",
+    # the pdf-manipulation skills (merge / extract / watermark) import pypdf
+    # at startup via app.services.pdf_tools — must stay in sync with
+    # api/requirements.txt (missing here 500'd every /api route in production:
+    # Vercel builds this function from the uv lock, not requirements.txt).
+    "pypdf>=4.3.0",
     "httpx>=0.27.0",
     "python-dotenv>=1.0.1",
     # on-device AI super-resolution (FSRCNN x2) — see backend/models/README.md
