@@ -13,14 +13,21 @@ MAX_RESTORE_HISTORY = 60
 # constraint on purpose — it is protective (rejects monster bodies before
 # decode) and can never invalidate a valid minimal request the way the old
 # text min_length=1 did (the photo-only 422 bug).
-MAX_FILES_PER_MESSAGE = 4
+MAX_FILES_PER_MESSAGE = 6
 MAX_FILE_DATA_URL_CHARS = 3_500_000
+
+# Photos per message — the attach tray takes MANY images (user mandate: "add
+# as many images or docs they wants"). Downscaled client-side to ≤1600px
+# JPEG (~300-500KB each); the 1.5M-char cap per image is generous headroom
+# over that, and the list cap keeps the turn inside the serverless body.
+MAX_IMAGES_PER_MESSAGE = 6
+MAX_IMAGE_DATA_URL_CHARS = 1_500_000
 
 
 class ComposeFileIn(BaseModel):
-    """One PDF file attached to a chat turn — a data URL plus an optional
-    display name. PDFs only: photos ride `image_data_url` (the camera path),
-    documents ride this (the paperclip path the pdf skills consume)."""
+    """One file attached to a chat turn — a data URL plus an optional
+    display name. PDFs ride `files` (the pdf-manipulation skills consume
+    them), photos ride `images` (the attach-tray path — several per turn)."""
 
     name: Optional[str] = Field(
         default=None,
@@ -95,6 +102,12 @@ class ComposeSessionCreate(BaseModel):
         max_length=MAX_FILES_PER_MESSAGE,
         description="PDF files attached to the FIRST message (the pdf-manipulation skills' input)",
     )
+    images: Optional[List[ComposeFileIn]] = Field(
+        default=None,
+        max_length=MAX_IMAGES_PER_MESSAGE,
+        description="Photos attached to the FIRST message (data:image/... URLs) — "
+        "several per turn (the attach tray; the camera path keeps image_data_url)",
+    )
     title: Optional[str] = None
     mode: Optional[str] = Field(
         default=None,
@@ -125,7 +138,14 @@ class ComposeMessageIn(BaseModel):
         default=None,
         max_length=MAX_FILES_PER_MESSAGE,
         description="PDF files attached this turn (merge / extract / watermark skills' input) — "
-        "max 4 files, ~2.5MB decoded each (serverless body-limit reality)",
+        "max 6 files, ~2.5MB decoded each (serverless body-limit reality)",
+    )
+    images: Optional[List[ComposeFileIn]] = Field(
+        default=None,
+        max_length=MAX_IMAGES_PER_MESSAGE,
+        description="Photos attached this turn as data:image/...;base64,... URLs — "
+        "several per turn (the attach tray: 'add as many images as you want'). "
+        "image_data_url stays for the single-camera path; both ride the turn.",
     )
 
     @model_validator(mode="after")
@@ -136,8 +156,9 @@ class ComposeMessageIn(BaseModel):
         # like a photo-only turn — the single gate below is the ONLY gate
         # (field-level constraints here would resurrect the photo-only 422).
         has_files = bool(self.files and [f for f in self.files if (f.data_url or "").strip()])
-        if not has_text and not has_photo and not has_files:
-            raise ValueError("Send a message, a photo, or attach a PDF")
+        has_images = bool(self.images and [f for f in self.images if (f.data_url or "").strip()])
+        if not has_text and not has_photo and not has_files and not has_images:
+            raise ValueError("Send a message, a photo, or attach a file")
         return self
 
 

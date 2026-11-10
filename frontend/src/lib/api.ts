@@ -671,8 +671,12 @@ export async function downloadBatchHtml(batchId: string): Promise<void> {
 
 /** Extra structured data the composer can attach to a chat message. */
 export interface ComposeMessageMeta {
-  /** Photo the teacher sent (downscaled JPEG data URL), rendered inline. */
+  /** Photo the teacher sent (downscaled JPEG data URL), rendered inline.
+   *  Multi-photo turns also carry `images` — the full list in order. */
   image_data_url?: string;
+  /** ALL photos of a multi-photo turn (attach tray) — image_data_url
+   *  duplicates the first for the older render paths. */
+  images?: string[];
   /** Assistant hint: invite the teacher to send a photo (camera chip).
    *  Set by the agent's open_camera tool call. */
   suggest_camera?: boolean;
@@ -685,9 +689,10 @@ export interface ComposeMessageMeta {
   function_calls?: number;
   /** Server-side tool events in order: camera_opened / intake_saved /
    *  paper_composed / pdf_ready / share_requested / paper_checked /
-   *  memory_lookup / memory_saved / file_ready / layout_changed — every
-   *  skill surfaces here; delivery events render one-tap download / share
-   *  actions. */
+   *  memory_lookup / memory_saved / file_ready / layout_changed /
+   *  asked_details — every skill surfaces here; delivery events render
+   *  one-tap download / share actions, asked_details renders the
+   *  interactive question panel. */
   tool_events?: Array<{
     type:
       | "camera_opened"
@@ -701,7 +706,8 @@ export interface ComposeMessageMeta {
       | "memory_lookup"
       | "memory_saved"
       | "file_ready"
-      | "layout_changed";
+      | "layout_changed"
+      | "asked_details";
     reason?: string;
     fields?: Record<string, string>;
     questions?: number;
@@ -720,6 +726,8 @@ export interface ComposeMessageMeta {
     changed?: Record<string, string>;
     /** layout_changed — true when the honesty net applied it on the model's behalf. */
     inferred?: boolean;
+    /** asked_details — the interrogation panel the teacher answers inline. */
+    panel?: PanelData;
   }>;
   /** Forward-compatible: the engine may attach other fields. */
   [key: string]: unknown;
@@ -825,11 +833,26 @@ async function composeJson<T>(res: Response): Promise<T> {
 }
 
 /** One PDF file attached to a chat turn — the pdf-manipulation skills'
- *  (merge / extract / watermark) input. Max 4 files, ~2.5MB decoded each
+ *  (merge / extract / watermark) input. Max 6 files, ~2.5MB decoded each
  *  (serverless body-limit reality, mirrored from the backend schema). */
 export interface ComposeFilePayload {
   name: string;
   data_url: string;
+}
+
+/** One question card of the ask_details interrogation panel — the agent's
+ *  ask_details tool call, sanitized server-side. Answers ride back to the
+ *  engine as a normal "Label: answer" message (the model save_intakes them). */
+export interface PanelQuestion {
+  id: string;
+  label: string;
+  type: "choice" | "multi" | "text";
+  options: string[];
+}
+
+export interface PanelData {
+  intro?: string;
+  questions: PanelQuestion[];
 }
 
 /** Client-held session state sent back when the serving instance rotated
@@ -895,7 +918,8 @@ export async function createComposeSession(
   mode?: ComposeMode,
   imageDataUrl?: string,
   restore?: ComposeRestorePayload,
-  files?: ComposeFilePayload[]
+  files?: ComposeFilePayload[],
+  images?: string[]
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(`${API_BASE}/compose`, {
     method: "POST",
@@ -904,6 +928,7 @@ export async function createComposeSession(
       first_message: firstMessage || null,
       mode: mode || "instant",
       ...(imageDataUrl ? { image_data_url: imageDataUrl } : {}),
+      ...(images && images.length ? { images: images.map((u) => ({ data_url: u })) } : {}),
       ...(restore ? { restore } : {}),
       ...(files && files.length ? { files } : {}),
     }),
@@ -1041,15 +1066,19 @@ export async function renameComposeSession(
   return composeJson<ComposeSessionState>(res);
 }
 
-/** Send a teacher turn. Optionally attach a photo as a downscaled JPEG
- *  data URL (camera capture path) and/or PDF files (the pdf-manipulation
- *  skills' input) — text may be empty when only attachments are sent. */
+/** Send a teacher turn. Attach ANY number of photos (downscaled JPEG data
+ *  URLs — camera captures AND picked images ride the same list) and/or PDF
+ *  files (the pdf-manipulation skills' input) — text may be empty when only
+ *  attachments are sent. The first photo also rides image_data_url (the
+ *  camera path's single-image contract). */
 export async function sendComposeMessage(
   sessionId: string,
   text: string,
-  imageDataUrl?: string,
+  images?: string[],
   files?: ComposeFilePayload[]
 ): Promise<ComposeSessionState> {
+  const hasImages = !!images && images.length > 0;
+  const hasFiles = !!files && files.length > 0;
   const res = await agentTurnFetch(`${API_BASE}/compose/${sessionId}/messages`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
@@ -1058,11 +1087,14 @@ export async function sendComposeMessage(
     // raw pydantic dump ("String should have at least 1 character"), the
     // exact "upload an image threw an error" bug. Attachments ride -> text nulls.
     body: JSON.stringify(
-      imageDataUrl || (files && files.length)
+      hasImages || hasFiles
         ? {
             text: text || null,
-            ...(imageDataUrl ? { image_data_url: imageDataUrl } : {}),
-            ...(files && files.length ? { files } : {}),
+            ...(hasImages ? { image_data_url: images![0] } : {}),
+            ...(hasImages && images!.length > 1
+              ? { images: images!.slice(1).map((u) => ({ data_url: u })) }
+              : {}),
+            ...(hasFiles ? { files } : {}),
           }
         : { text }
     ),

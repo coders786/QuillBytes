@@ -108,14 +108,14 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_fourteen_functions():
-    """Wave 4 + the pdf-manipulation wave + the ORCHESTRATOR wave: the agent
-    holds EVERY tool — capture, bookkeeping, composition, editing
-    (edit_artifact), template documents (create_document), delivery
-    (export/share), quality (check), the school's memory (lookup / remember),
-    the PDF skills (merge / extract / watermark), and the layout worker
-    (set_layout) — the honest path for looks (lines / spacing / columns /
-    size / margins)."""
+def test_tools_declare_exactly_fifteen_functions():
+    """Wave 4 + the pdf-manipulation wave + the ORCHESTRATOR wave + the
+    INTERROGATION-PANEL wave: the agent holds EVERY tool — capture,
+    bookkeeping, composition, editing (edit_artifact), template documents
+    (create_document), delivery (export/share), quality (check), the
+    school's memory (lookup / remember), the PDF skills (merge / extract /
+    watermark), the layout worker (set_layout) — and the ask_details
+    panel (the interrogation pops as interactive cards, not prose)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
@@ -126,8 +126,17 @@ def test_tools_declare_exactly_fourteen_functions():
         "export_pdf", "share_paper", "check_paper",
         "lookup_memory", "remember_correction",
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
-        "set_layout",
+        "set_layout", "ask_details",
     }
+    # ask_details: questions required; every card carries id+label and a
+    # bounded type enum — the panel's wire contract.
+    for d in decls:
+        if d.name == "ask_details":
+            assert set(d.parameters.required) == {"questions"}
+            card = d.parameters.properties["questions"].items
+            assert set(card.properties.keys()) == {"id", "label", "type", "options"}
+            assert set(card.properties["type"].enum) == {"choice", "multi", "text"}
+            assert set(card.required) == {"id", "label"}
     # edit_artifact requires the change request; create_document requires
     # template + details
     for d in decls:
@@ -1640,3 +1649,117 @@ def test_agent_safety_net_never_reapplies_an_applied_knob(monkeypatch):
     events = [e for e in result["tool_events"] if e["type"] == "layout_changed"]
     assert len(events) == 1  # the worker did it all; nothing left to infer
     assert events[0].get("inferred") is None
+
+
+# ---------------------------------------------------------------------------
+# the ask_details interrogation panel (user mandate: "add an interrogation
+# panel, it pops as a msg from AI to select or enter options or things")
+# ---------------------------------------------------------------------------
+
+def test_ask_details_panel_sanitizer_bounds_and_degrades():
+    """The deterministic shaper: caps (6 questions / 6 options), strips
+    noise (no id, wrong types), degrades choice-with-no-options to text,
+    and never raises on model garbage."""
+    panel = ca._sanitize_question_panel({
+        "intro": "x" * 500,
+        "questions": [
+            {"id": "class_or_grade", "label": "Kis class ke liye?", "type": "choice",
+             "options": ["Class 5", "Class 6", "Class 7", "Class 8", "Class 9",
+                         "Class 10", "Class 11"]},
+            {"id": "", "label": "no id — dropped"},
+            "not a dict",
+            {"id": "total_marks", "label": "Total marks", "type": "choice", "options": []},
+            {"id": "subject_name", "label": "Subject", "type": "weird"},
+        ],
+    })
+    assert len(panel["questions"]) == 3  # empty-id + non-dict dropped
+    q0, q1, q2 = panel["questions"]
+    assert q0["options"] == ["Class 5", "Class 6", "Class 7", "Class 8", "Class 9", "Class 10"]
+    assert panel["intro"] == "x" * 200  # intro bounded
+    # a choice with < 2 real options degrades to text — unanswerable cards
+    # never reach the teacher's screen
+    assert q1 == {"id": "total_marks", "label": "Total marks", "type": "text", "options": []}
+    # an unknown type falls back to text
+    assert q2["type"] == "text"
+
+    # > 6 questions: capped
+    many = ca._sanitize_question_panel({
+        "questions": [{"id": f"q{i}", "label": f"Q{i}"} for i in range(10)]
+    })
+    assert len(many["questions"]) == 6
+
+    # nothing usable -> empty panel (the dispatch reports honestly)
+    empty = ca._sanitize_question_panel({"questions": ["junk", {"label": "no id"}]})
+    assert empty["questions"] == []
+
+
+def test_ask_details_tool_emits_panel_event_and_honest_payload():
+    """The dispatch: a valid ask_details call appends the asked_details
+    tool event carrying the sanitized panel; the model is told the cards
+    popped up and to stop repeating the questions in prose."""
+    state: dict = {"tool_events": [], "intake": {}}
+    ok, payload = ca._execute_tool(
+        ca.TOOL_ASK_DETAILS,
+        {"intro": "Bas yeh batadein", "questions": [
+            {"id": "class_or_grade", "label": "Class?", "type": "choice",
+             "options": ["Class 5", "Class 6"]},
+        ]},
+        state,
+    )
+    assert ok is True
+    assert payload["asked"] is True
+    assert payload["questions"] == 1
+    (ev,) = state["tool_events"]
+    assert ev["type"] == "asked_details"
+    assert ev["panel"]["questions"][0]["id"] == "class_or_grade"
+
+
+def test_ask_details_empty_panel_reports_failure_without_event():
+    state: dict = {"tool_events": [], "intake": {}}
+    ok, payload = ca._execute_tool(ca.TOOL_ASK_DETAILS, {"questions": []}, state)
+    assert ok is False
+    assert "rebuild" in payload["error"].lower()
+    assert state["tool_events"] == []
+
+
+def test_agent_loop_ask_details_panel_flows_to_meta(monkeypatch):
+    """End to end through the loop: ask_details fires, the panel rides the
+    tool_events/meta, and the graceful fallback speaks the panel line."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_ASK_DETAILS, "args": {"questions": [
+            {"id": "class_or_grade", "label": "Class?", "type": "choice",
+             "options": ["Class 5", "Class 6"]},
+        ]}}]},
+        # loop budget continues; a no-op final step with text
+        {"text": "Bas yeh cards bhar dein — main paper bana dunga."},
+    ])
+    result = ca.run_agent_turn(None, [], "make me a paper")
+    panels = [e for e in result["tool_events"] if e["type"] == "asked_details"]
+    assert len(panels) == 1
+    assert panels[0]["panel"]["questions"][0]["label"] == "Class?"
+    assert result["meta"]["tool_events"] == result["tool_events"]
+    assert "suggest_camera" in result["meta"]
+
+
+def test_agent_multi_image_turn_decodes_every_photo(monkeypatch):
+    """'add as many images as they want': several photos ride ONE turn —
+    each becomes its own decoded part and image_processed reports True."""
+    img = b"\x89PNG\r\n\x1a\n fake"
+    rec = _patch_agent(monkeypatch, [
+        {"text": "I can see both pages — 20 MCQs each."},
+    ])
+    result = ca.run_agent_turn(
+        None, [], "dono pages parh lein",
+        images=[
+            _png_data_url(b"\x89PNG\r\n\x1a\n fake-page-1"),
+            _png_data_url(b"\x89PNG\r\n\x1a\n fake-page-2"),
+        ],
+    )
+    assert result["meta"]["image_processed"] is True
+    # the single normalized user Content carries BOTH image parts + the note
+    (contents,) = rec["agent_contents"]
+    parts = contents[0].parts
+    assert len(parts) == 3
+    assert parts[0].inline_data.mime_type == "image/png"
+    assert parts[0].inline_data.data == b"\x89PNG\r\n\x1a\n fake-page-1"
+    assert parts[1].inline_data.data == b"\x89PNG\r\n\x1a\n fake-page-2"

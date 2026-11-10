@@ -137,6 +137,18 @@ TOOL_MERGE_PDFS = "merge_pdfs"
 TOOL_EXTRACT_PAGES = "extract_pdf_pages"
 TOOL_WATERMARK_PDF = "watermark_pdf"
 TOOL_SET_LAYOUT = "set_layout"
+TOOL_ASK_DETAILS = "ask_details"
+
+# The ask_details panel's hard bounds (the deterministic sanitizer enforces
+# them — model noise drops, never raises).
+PANEL_MAX_QUESTIONS = 6
+PANEL_MAX_OPTIONS = 6
+PANEL_QUESTION_TYPES = ("choice", "multi", "text")
+
+# Photos per turn (the camera path AND the attach-tray path) — decoded into
+# one content part each so the model reads every page. The schema caps the
+# wire list; this caps the loop.
+MAX_IMAGES_PER_TURN = 7
 
 # The interrogation gate's escape hatch: compose_paper(assumptions_ok=true)
 # means "the teacher said just make it / is impatient" — the model's one
@@ -172,10 +184,10 @@ bana do", "bas bana dein" — gets Roman Urdu back: natural, warmly mixed with
 everyday English words, NEVER switched to Urdu script, NEVER answered in pure
 English. Mixed Roman-Urdu-English messages get the same mixed style back. Only
 DEFAULT TO ENGLISH when the message has no language signal at all. Replies are
-1-4 short, warm sentences. Never a form, never a bullet-point interrogation.
-At most ONE question in ordinary conversation — the ONE exception is the
-compose gate below, where one short message may carry up to three missing-
-essential questions.
+1-4 short, warm sentences. In ordinary conversation at most ONE question.
+When you need SEVERAL details at once, do NOT type a question list — call
+{TOOL_ASK_DETAILS}: its answer cards pop up on the teacher's screen and do
+the asking for you, while your prose stays one short warm sentence.
 
 YOUR TOOLS — and when to use them:
 1. {TOOL_SAVE_INTAKE}: EVERY time you learn something durable — from the teacher's
@@ -249,6 +261,15 @@ YOUR TOOLS — and when to use them:
    - "margins wide / kam" → margins=wide / narrow.
    If they say "isay pehlay jaisa kar do", set the knobs back (columns=auto,
    line_spacing=normal, text_size=normal, margins=normal, option_style=auto).
+15. {TOOL_ASK_DETAILS}: the DETAILS PANEL — when TWO OR MORE details are
+   missing at once (the compose gate just blocked you, or a document needs
+   several facts), call it INSTEAD of a prose interrogation. Each question
+   becomes one interactive card on the teacher's screen: type "choice"
+   with 2-6 short options (classes, marks, styles — tap-to-pick), "multi"
+   for pick-many, "text" for free writing. Write labels and options in the
+   teacher's language (Roman Urdu stays Roman Urdu). Your reply is ONE
+   short warm sentence — the cards ask, your words never repeat them.
+   Their answers arrive as the next message: save_intake them at once.
 
 THE ORCHESTRATOR RULE — WORKERS DO THE WORK, RESULTS ARE THE TRUTH (hard
 user mandate — found live: the model claimed a layout change that never
@@ -290,11 +311,12 @@ INTERROGATION — THE HARD GATE (user mandate: "if someone says make me a
 paper, interrogate them"): when the teacher asks you to make or compose a
 paper and the essentials are not all known, {TOOL_COMPOSE_PAPER} is BLOCKED
 server-side — you MUST ask before composing. NEVER compose a bare "make me a
-paper" silently. When the gate blocks you, ask for the missing essentials in
-ONE short warm message (at most THREE short questions, the most important
-first, in the teacher's language — "Kis class ke liye hai aur kitne marks?")
-and STOP there; save_intake every answer; call {TOOL_COMPOSE_PAPER} the
-moment the essentials are complete. The one override: the teacher says "just
+paper" silently. When the gate blocks you: if TWO OR MORE essentials are
+missing, call {TOOL_ASK_DETAILS} with the missing ones as cards (the most
+important first) and reply with one warm sentence; if exactly ONE is
+missing, just ask it in one short warm sentence. Either way STOP there;
+save_intake every answer; call {TOOL_COMPOSE_PAPER} the moment the
+essentials are complete. The one override: the teacher says "just
 make it" in any language (رڳو ٺاهي ڏيو / بس بنا دو) or grows impatient —
 call {TOOL_COMPOSE_PAPER} with assumptions_ok=true and state your assumptions
 in one short sentence. HARD LIMIT: after 6 question turns you MUST call
@@ -692,6 +714,75 @@ def _build_tools(types: Any) -> List[Any]:
                     required=[],
                 ),
             ),
+            types.FunctionDeclaration(
+                name=TOOL_ASK_DETAILS,
+                description=(
+                    "Show the teacher a DETAILS PANEL — interactive question "
+                    "cards that pop up as your message. Use it when TWO OR "
+                    "MORE details are missing at once (the compose gate just "
+                    "blocked you, or a document needs several facts): it is "
+                    "better than typing questions in prose. Each question is "
+                    "one card: type 'choice' (2-6 short tap-to-pick options, "
+                    "e.g. classes, marks, exam types), 'multi' (pick-many), "
+                    "or 'text' (free writing). Write labels/options in the "
+                    "teacher's language. Do NOT repeat the questions in your "
+                    "reply — one warm sentence only. Their answers arrive as "
+                    "the next message; save_intake them immediately. Never "
+                    "re-ask a field the intake snapshot already has."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "intro": types.Schema(
+                            type=t.STRING,
+                            description="One short warm line shown above the "
+                            "cards, in the teacher's language (optional).",
+                        ),
+                        "questions": types.Schema(
+                            type=t.ARRAY,
+                            items=types.Schema(
+                                type=t.OBJECT,
+                                properties={
+                                    "id": types.Schema(
+                                        type=t.STRING,
+                                        description="Stable short key for the "
+                                        "answer — use the intake field name "
+                                        "when it matches (class_or_grade, "
+                                        "subject_name, total_marks, duration, "
+                                        "question_style, question_count, "
+                                        "exam_type, topics, school_name).",
+                                    ),
+                                    "label": types.Schema(
+                                        type=t.STRING,
+                                        description="The question shown on the "
+                                        "card, short, in the teacher's language "
+                                        "(e.g. 'Kis class ke liye?').",
+                                    ),
+                                    "type": types.Schema(
+                                        type=t.STRING,
+                                        enum=list(PANEL_QUESTION_TYPES),
+                                        description="choice = pick one of the "
+                                        "options; multi = pick any of them; "
+                                        "text = free writing. A choice without "
+                                        "options becomes text.",
+                                    ),
+                                    "options": types.Schema(
+                                        type=t.ARRAY,
+                                        items=types.Schema(type=t.STRING),
+                                        description="2-6 short options for "
+                                        "choice/multi cards (e.g. ['Class 5', "
+                                        "'Class 6', 'Class 7']).",
+                                    ),
+                                },
+                                required=["id", "label"],
+                            ),
+                            description="The question cards — at most 6, the "
+                            "most important first.",
+                        ),
+                    },
+                    required=["questions"],
+                ),
+            ),
         ]),
     ]
 
@@ -736,6 +827,45 @@ def _merge_intake(stored: Optional[Dict[str, Any]], incoming: Optional[Dict[str,
 
 def _missing_essentials(intake: Dict[str, Any]) -> List[str]:
     return [f for f in ESSENTIAL_FIELDS if not (intake or {}).get(f)]
+
+
+def _sanitize_question_panel(args: Dict[str, Any]) -> Dict[str, Any]:
+    """Deterministic shaper for the ask_details panel — the model's raw
+    questions become safe, bounded cards. Noise drops (never raises): empty
+    ids, wrong types, oversized strings, extra questions/options. A
+    choice/multi with fewer than 2 real options degrades to text so the
+    teacher never meets an unanswerable card."""
+    raw = (args or {}).get("questions")
+    out: List[Dict[str, Any]] = []
+    if isinstance(raw, list):
+        for q in raw[:PANEL_MAX_QUESTIONS]:
+            if not isinstance(q, dict):
+                continue
+            qid = str(q.get("id") or "").strip()[:60]
+            if not qid:
+                continue
+            label = str(q.get("label") or "").strip()[:80]
+            qtype = str(q.get("type") or "").strip().lower()
+            if qtype not in PANEL_QUESTION_TYPES:
+                qtype = "text"
+            options: List[str] = []
+            if isinstance(q.get("options"), list):
+                for o in q["options"][:PANEL_MAX_OPTIONS]:
+                    os_ = str(o or "").strip()[:60]
+                    if os_:
+                        options.append(os_)
+            if qtype in ("choice", "multi") and len(options) < 2:
+                qtype, options = "text", []
+            out.append({
+                "id": qid,
+                "label": label or qid,
+                "type": qtype,
+                "options": options,
+            })
+            if len(out) >= PANEL_MAX_QUESTIONS:
+                break
+    intro = str((args or {}).get("intro") or "").strip()[:200]
+    return {"intro": intro, "questions": out}
 
 
 # ---------------------------------------------------------------------------
@@ -795,6 +925,17 @@ def _compose_gate(
         "question_count": "how many questions",
     }
     need = ", ".join(human.get(f, f) for f in missing)
+    if len(missing) >= 2:
+        how = (
+            "Call ask_details with the missing essentials as cards (the most "
+            "important first) and reply ONE short warm sentence — the cards do "
+            "the asking. Do not repeat the questions in prose."
+        )
+    else:
+        how = (
+            "Ask for the one missing essential in ONE short warm message in the "
+            "teacher's language, then stop."
+        )
     return {
         "composed": False,
         "blocked_by_interrogation": True,
@@ -802,12 +943,10 @@ def _compose_gate(
         "error": (
             f"BLOCKED by the interrogation gate — you may NOT compose yet: the teacher "
             f"asked for a paper but you still don't know {need}. STOP — do not call "
-            "compose_paper again now. Ask for the missing essentials in ONE short warm "
-            "message (at most three short questions, most important first, in the "
-            "teacher's language), then save_intake the answers. Call compose_paper "
-            f"the moment the essentials are complete — or with {GATE_OVERRIDE_ARG}=true "
-            "ONLY if the teacher says 'just make it' or grows impatient (state your "
-            "assumptions in your reply then)."
+            f"compose_paper again now. {how} Then save_intake the answers and call "
+            f"compose_paper the moment the essentials are complete — or with "
+            f"{GATE_OVERRIDE_ARG}=true ONLY if the teacher says 'just make it' or "
+            "grows impatient (state your assumptions in your reply then)."
         ),
     }
 
@@ -1294,6 +1433,30 @@ def _execute_tool(
     state["_edit_candidate"] / state["_doc_candidate"]; the branches below
     only do the bookkeeping (paper, document, intake, tool_events).
     """
+    if name == TOOL_ASK_DETAILS:
+        panel = _sanitize_question_panel(args)
+        if not panel["questions"]:
+            return False, {
+                "asked": False,
+                "error": (
+                    "The panel came back empty — rebuild it with at least one "
+                    "question (id + label; options for choice/multi cards)."
+                ),
+            }
+        state["tool_events"].append({"type": "asked_details", "panel": panel})
+        return True, {
+            "asked": True,
+            "questions": len(panel["questions"]),
+            "note": (
+                "The question cards just popped up on the teacher's screen as an "
+                "interactive panel — do NOT repeat the questions in your reply. "
+                "Write ONE short warm sentence (why you need these details), then "
+                "stop. Their answers arrive as the next message: save_intake every "
+                "answer, and call compose_paper the moment the essentials are "
+                "complete."
+            ),
+        }
+
     if name == TOOL_OPEN_CAMERA:
         reason = str((args or {}).get("reason") or "").strip()[:200]
         state["tool_events"].append({"type": "camera_opened", "reason": reason})
@@ -1318,12 +1481,20 @@ def _execute_tool(
             "intake": state["intake"],
             "missing_essentials": missing,
         }
-        if missing:
+        if len(missing) >= 2:
             payload["guidance"] = (
-                "Ask about the missing essentials ONE simple question per turn in the "
-                "teacher's language. When the essentials are known — or the teacher "
-                "says just make it / grows impatient — call compose_paper in that "
-                "same turn."
+                f"Still missing {len(missing)} essentials. Call ask_details with "
+                "them as cards (most important first) and reply ONE warm "
+                "sentence — the cards do the asking. When the answers arrive, "
+                "save_intake them and call compose_paper the moment the "
+                "essentials are complete."
+            )
+        elif missing:
+            payload["guidance"] = (
+                "One essential is missing — ask it in ONE simple question in the "
+                "teacher's language. When the essentials are known — or the "
+                "teacher says just make it / grows impatient — call compose_paper "
+                "in that same turn."
             )
         else:
             payload["guidance"] = (
@@ -1963,6 +2134,7 @@ def run_agent_turn(
     document: Optional[Dict[str, Any]] = None,
     files: Optional[List[Dict[str, Any]]] = None,
     save_file: Optional[Any] = None,
+    images: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """One teacher turn through the agentic loop.
 
@@ -1976,6 +2148,10 @@ def run_agent_turn(
     ([{name, data(bytes), pages}]) — the pdf-manipulation skills' input.
     `save_file(filename, content, pages) -> file_id` persists a produced
     PDF for download; when absent the skills report delivery unavailable.
+
+    `images` are the photos attached this turn (data URLs — the camera path
+    AND the attach-tray path; a turn may carry SEVERAL). Each is decoded and
+    rides the contents as its own part so the model reads every page.
 
     Returns {reply, paper|None, document|None, changed, intake, tool_events,
     meta} — the outer shape the API contract has always had; meta now
@@ -1998,11 +2174,21 @@ def run_agent_turn(
         contents = contents + "\n\n" + files_note
 
     image_processed = False
+    image_urls: List[str] = []
     if image_data_url:
+        image_urls.append(image_data_url)
+    for _extra in (images or []):
+        if isinstance(_extra, str) and _extra.strip() and _extra not in image_urls:
+            image_urls.append(_extra)
+        if len(image_urls) >= MAX_IMAGES_PER_TURN:
+            break
+    if image_urls:
         # Raises ValueError on bad input — the router answers a friendly 422.
-        img_bytes, mime = _decode_data_url(image_data_url)
-        contents = [types.Part.from_bytes(data=img_bytes, mime_type=mime),
-                    contents + "\n\n" + _IMAGE_TURN_NOTE]
+        img_parts: List[Any] = [
+            types.Part.from_bytes(data=b, mime_type=m)
+            for b, m in (_decode_data_url(u) for u in image_urls)
+        ]
+        contents = [*img_parts, contents + "\n\n" + _IMAGE_TURN_NOTE]
         image_processed = True
 
     # Normalize once: the SDK needs Content objects once we start appending
@@ -2189,6 +2375,8 @@ def run_agent_turn(
             reply = "Here's your paper ✓ — aap ka paper tayyar hai. ✓"
         elif state.get("document") is not None:
             reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
+        elif any(e["type"] == "asked_details" for e in state["tool_events"]):
+            reply = "Bas yeh batadein — itna sa. (Just answer these — that's all I need.)"
         elif any(e["type"] == "camera_opened" for e in state["tool_events"]):
             reply = "Go ahead — jab tayyar hon photo bhej dein. (Send me a photo when you're ready.)"
         else:

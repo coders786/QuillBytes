@@ -1218,14 +1218,14 @@ def test_api_empty_message_rejected(client, monkeypatch):
         headers={"x-institution-id": "inst-compose"},
     )
     assert r1.status_code == 422
-    assert "Send a message, a photo, or attach a PDF" in r1.text
+    assert "Send a message, a photo, or attach a file" in r1.text
     r2 = client.post(
         f"/api/compose/{sid}/messages",
         json={},  # neither text nor photo
         headers={"x-institution-id": "inst-compose"},
     )
     assert r2.status_code == 422
-    assert "Send a message, a photo, or attach a PDF" in r2.text
+    assert "Send a message, a photo, or attach a file" in r2.text
 
 
 def test_api_photo_only_turn_accepted(client, fake_agent):
@@ -1282,7 +1282,7 @@ def test_api_photo_only_turn_accepted(client, fake_agent):
         headers={"x-institution-id": "inst-compose"},
     )
     assert r4.status_code == 422
-    assert "Send a message, a photo, or attach a PDF" in r4.text
+    assert "Send a message, a photo, or attach a file" in r4.text
 
 
 def test_api_legacy_instant_and_interview_modes_kept(client, fake_agent):
@@ -1867,3 +1867,81 @@ def test_api_pdf_only_turn_accepted(client, fake_agent):
     body = res.json()
     teacher = [m for m in body["messages"] if m["role"] == "teacher"][0]
     assert teacher["meta"]["file_names"] == ["a.pdf"]
+
+
+# ---------------------------------------------------------------------------
+# multi-image turns + the images[] wire field (user mandate: "add as many
+# images or docs they wants")
+# ---------------------------------------------------------------------------
+
+def test_api_multi_image_turn_stamps_all_photos(client, fake_agent):
+    """A turn carrying the camera photo AND tray images: the teacher message
+    stores the full list (meta.images, first duplicated under
+    image_data_url) and the agent sees ONE decoded part per photo."""
+    fake_agent["script"] = [{"text": "I can see all three pages."}]
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    urls = [
+        _png_data_url(b"\x89PNG\r\n\x1a\n fake-1"),
+        _png_data_url(b"\x89PNG\r\n\x1a\n fake-2"),
+        _png_data_url(b"\x89PNG\r\n\x1a\n fake-3"),
+    ]
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "teen pages", "image_data_url": urls[0],
+              "images": [{"data_url": u} for u in urls[1:]]},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    teacher = [m for m in body["messages"] if m["role"] == "teacher"][-1]
+    assert teacher["meta"]["image_data_url"] == urls[0]
+    assert teacher["meta"]["images"] == urls
+    # every photo rides the agent contents as its own part: 3 images + text
+    first_call_contents = fake_agent["agent_contents"][0]
+    parts = first_call_contents[0].parts
+    assert len(parts) == 4
+    assert [p.inline_data.data for p in parts[:3]] == [
+        b"\x89PNG\r\n\x1a\n fake-1", b"\x89PNG\r\n\x1a\n fake-2", b"\x89PNG\r\n\x1a\n fake-3",
+    ]
+    assert body["messages"][-1]["meta"]["image_processed"] is True
+
+
+def test_api_images_only_turn_accepted(client, fake_agent):
+    """The gate accepts an images-only turn exactly like the photo-only
+    fix — attachments ride, text goes out null, nothing 422s."""
+    fake_agent["script"] = [{"text": "Got the photos."}]
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"images": [{"data_url": _png_data_url(b"\x89PNG\r\n\x1a\n fake")}]},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    teacher = [m for m in body["messages"] if m["role"] == "teacher"][-1]
+    assert teacher["text"] == ""
+    assert teacher["meta"]["image_data_url"].startswith("data:image/png;base64,")
+
+
+def test_api_rejects_more_than_six_images(client):
+    """The schema caps the tray at 6 images per message — a 7-image body is
+    rejected before decode (the protective field constraint)."""
+    sid = client.post(
+        "/api/compose",
+        json={},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"images": [{"data_url": _png_data_url(b"\x89PNG\r\n\x1a\n fake")} for _ in range(7)]},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 422

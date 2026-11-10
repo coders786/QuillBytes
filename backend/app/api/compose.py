@@ -93,6 +93,21 @@ def _decode_files(files: Optional[List[Any]]) -> List[Dict[str, Any]]:
     return out
 
 
+def _collect_images(dto: Any) -> List[str]:
+    """The turn's photos in order: the single-camera path first, then the
+    attach tray — deduped, non-empty. Decoding/strict validation happens in
+    the engine (_decode_data_url), which raises ValueError -> friendly 422."""
+    urls: List[str] = []
+    first = (getattr(dto, "image_data_url", None) or "").strip()
+    if first:
+        urls.append(first)
+    for f in (getattr(dto, "images", None) or []):
+        u = (getattr(f, "data_url", None) or "").strip()
+        if u and u not in urls:
+            urls.append(u)
+    return urls
+
+
 def _save_file_factory(db: Session, session: ComposeSession, institution_id: str):
     """The agent's produced-PDF persistence hook: one merged/extracted/
     watermarked file -> a ComposeFile row -> its download id. Files live in
@@ -300,7 +315,8 @@ def create_compose_session(
         db.refresh(s)
 
     first = (dto.first_message or "").strip()[:4000]
-    has_photo = bool(dto.image_data_url)
+    turn_images = _collect_images(dto)
+    has_photo = bool(turn_images)
     try:
         turn_files = _decode_files(dto.files)
     except ValueError as exc:
@@ -312,7 +328,12 @@ def create_compose_session(
     if first or has_photo or has_files:
         meta: Dict[str, Any] = {}
         if has_photo:
-            meta["image_data_url"] = dto.image_data_url
+            # Every photo of the turn rides the transcript (the first also
+            # under image_data_url — the older renderers/restore paths read
+            # that key); multi-photo turns render the full grid.
+            meta["image_data_url"] = turn_images[0]
+            if len(turn_images) > 1:
+                meta["images"] = turn_images
         if has_files:
             meta["file_names"] = [f["name"] for f in turn_files]
         _append(db, s, "teacher", first, meta or None)
@@ -326,12 +347,12 @@ def create_compose_session(
                 first,
                 mode=mode,
                 intake=s.intake_json,
-                image_data_url=dto.image_data_url,
                 db=db,
                 institution_id=institution_id,
                 document=s.document_json,
                 files=turn_files,
                 save_file=_save_file_factory(db, s, institution_id),
+                images=turn_images,
             )
         except ValueError:
             # Engine-side data-URL validation failure — friendly 422. A fresh
@@ -481,17 +502,20 @@ def send_compose_message(
     s = _get_session(db, institution_id, session_id)
     text = (dto.text or "").strip()[:4000]
     prior = list(s.messages or [])
+    turn_images = _collect_images(dto)
     try:
         turn_files = _decode_files(dto.files)
     except ValueError as exc:
         # PDF attachment failed validation — nothing is persisted.
         raise HTTPException(status_code=422, detail=str(exc))
-    if dto.image_data_url or turn_files:
+    if turn_images or turn_files:
         # Photo/PDF turn: keep the teacher's text ("" when absent) and stamp
         # the attachments on the teacher message so turns are auditable.
         meta: Dict[str, Any] = {}
-        if dto.image_data_url:
-            meta["image_data_url"] = dto.image_data_url
+        if turn_images:
+            meta["image_data_url"] = turn_images[0]
+            if len(turn_images) > 1:
+                meta["images"] = turn_images
         if turn_files:
             meta["file_names"] = [f["name"] for f in turn_files]
         _append(db, s, "teacher", text, meta)
@@ -507,12 +531,12 @@ def send_compose_message(
             text or "",
             mode=mode,
             intake=s.intake_json,
-            image_data_url=dto.image_data_url,
             db=db,
             institution_id=institution_id,
             document=s.document_json,
             files=turn_files,
             save_file=_save_file_factory(db, s, institution_id),
+            images=turn_images,
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is
