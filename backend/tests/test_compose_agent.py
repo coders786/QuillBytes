@@ -55,8 +55,9 @@ def _patch_agent(monkeypatch, steps, compose_result="paper", edit_result=None, d
     def _fake_rotating(builder, fn):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None):
         recorded["agent_calls"] += 1
+        recorded.setdefault("agent_models", []).append(model)
         recorded["agent_contents"].append(contents)
         step = queue.pop(0) if queue else (steps[-1] if steps else {"text": ""})
         return _FakeResponse(
@@ -108,14 +109,15 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_fifteen_functions():
+def test_tools_declare_exactly_sixteen_functions():
     """Wave 4 + the pdf-manipulation wave + the ORCHESTRATOR wave + the
-    INTERROGATION-PANEL wave: the agent holds EVERY tool — capture,
-    bookkeeping, composition, editing (edit_artifact), template documents
-    (create_document), delivery (export/share), quality (check), the
-    school's memory (lookup / remember), the PDF skills (merge / extract /
-    watermark), the layout worker (set_layout) — and the ask_details
-    panel (the interrogation pops as interactive cards, not prose)."""
+    INTERROGATION-PANEL wave + the MODEL-SELECT/BATCH wave: the agent holds
+    EVERY tool — capture, bookkeeping, composition, editing (edit_artifact),
+    template documents (create_document), delivery (export/share), quality
+    (check), the school's memory (lookup / remember), the PDF skills (merge
+    / extract / watermark), the layout worker (set_layout), the ask_details
+    panel (the interrogation pops as interactive cards, not prose) and the
+    BATCH reader (the multi-page pipeline as a chat skill, not a UI)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
@@ -126,7 +128,7 @@ def test_tools_declare_exactly_fifteen_functions():
         "export_pdf", "share_paper", "check_paper",
         "lookup_memory", "remember_correction",
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
-        "set_layout", "ask_details",
+        "set_layout", "ask_details", "run_batch_ocr",
     }
     # ask_details: questions required; every card carries id+label and a
     # bounded type enum — the panel's wire contract.
@@ -170,6 +172,52 @@ def test_tools_declare_exactly_fifteen_functions():
             assert set(props["text_size"].enum) == {"small", "normal", "large"}
             assert set(props["margins"].enum) == {"narrow", "normal", "wide"}
             assert set(d.parameters.required) == set()
+
+
+def test_model_select_registry_pins_the_teacher_facing_choices():
+    """The model-select feature (user mandate): the registry holds exactly
+    the three chat brains, the default is the pinned lite orchestrator, and
+    an unknown pick falls back silently instead of 422-ing a teacher."""
+    assert set(ca.CHAT_MODEL_REGISTRY.keys()) == {
+        "gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-3.7-flash",
+    }
+    assert ca.DEFAULT_CHAT_MODEL == ca.COMPOSER_MODEL == "gemini-3.5-flash-lite"
+    assert ca.resolve_chat_model("gemini-3.7-flash") == "gemini-3.7-flash"
+    assert ca.resolve_chat_model("gpt-9") == ca.DEFAULT_CHAT_MODEL
+    assert ca.resolve_chat_model(None) == ca.DEFAULT_CHAT_MODEL
+
+
+def test_batch_skill_is_tool_not_ui():
+    """The user mandate: "preserve the batch thing as tool not as a UI" —
+    the multi-page reading pipeline lives INSIDE the agent as run_batch_ocr
+    (with a goal arg), the prompt pins when to use it, and the tool result
+    is the only truth. No new frontend surface is implied here; the skill
+    fires through plain conversation."""
+    assert ca.TOOL_RUN_BATCH == "run_batch_ocr"
+    assert ca.MAX_BATCH_PAGES == ca.MAX_IMAGES_PER_TURN
+    prompt = ca.AGENT_SYSTEM_PROMPT
+    assert ca.TOOL_RUN_BATCH in prompt
+    assert "BATCH READING" in prompt
+    # Without photos the skill refuses honestly (never pretends to read).
+    state = {"tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_RUN_BATCH, {}, state)
+    assert ok is False and "attach" in (payload.get("error") or "").lower()
+    assert state["tool_events"] == []
+
+
+def test_progress_events_never_break_the_turn_and_summaries_stay_short():
+    """The live skill rail's backend contract: a broken/absent sink must
+    never kill a turn, summaries are short human strings, and failures
+    surface a truncated honest reason."""
+    def _boom(_ev):
+        raise RuntimeError("sink down")
+    ca._emit_progress(_boom, {"type": "status", "phase": "thinking"})  # must not raise
+    ca._emit_progress(None, {"type": "status", "phase": "thinking"})  # sync path
+    assert ca._skill_summary({"questions": 12, "total_marks": 50}) == "12 questions · 50 marks"
+    assert ca._skill_summary({"pages": 5}) == "5 pages"
+    assert ca._skill_summary(None) is None
+    long = ca._skill_failure_detail({"error": "x" * 500})
+    assert long is not None and len(long) <= 120
 
 
 def test_orchestrator_prompt_pins_workers_and_truth():
@@ -809,7 +857,7 @@ def test_agent_loop_preserves_thought_signatures(monkeypatch):
     def _fake_rotating(builder, fn):
         return fn(object())
 
-    def _fake_generate(client, t, contents, system, tools):
+    def _fake_generate(client, t, contents, system, tools, model=None):
         recorded["contents"].append(contents)
         if len(recorded["contents"]) == 1:
             return response

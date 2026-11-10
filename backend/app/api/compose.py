@@ -12,11 +12,14 @@ Teachers can send photos (data URLs, multimodal turns), sessions can be
 listed / renamed / deleted, and the current paper can be exported as PDF.
 """
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from sqlalchemy.orm import Session
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
+import json
+import queue
 import re
 import tempfile
+import threading
 
 from app.database import get_db
 from app.models.compose import ComposeSession, ComposeFile
@@ -353,6 +356,7 @@ def create_compose_session(
                 files=turn_files,
                 save_file=_save_file_factory(db, s, institution_id),
                 images=turn_images,
+                chat_model=dto.model,
             )
         except ValueError:
             # Engine-side data-URL validation failure — friendly 422. A fresh
@@ -492,22 +496,34 @@ def rename_compose_session(
     return _to_out(s)
 
 
-@router.post("/{session_id}/messages", response_model=ComposeSessionOut)
-def send_compose_message(
-    session_id: str,
-    dto: ComposeMessageIn,
-    db: Session = Depends(get_db),
-    institution_id: str = Depends(get_current_institution_id),
-):
-    s = _get_session(db, institution_id, session_id)
-    text = (dto.text or "").strip()[:4000]
+def _apology_turn(db: Session, s: ComposeSession, teacher_text: str) -> None:
+    """FIX-2: an engine hiccup must never lose the teacher's message — store
+    an honest apology, keep the stored artifacts untouched, commit. Shared
+    by the sync and streaming endpoints."""
+    _append(
+        db,
+        s,
+        "assistant",
+        "I hit a snag on my side — please send that again in a moment. "
+        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
+        meta={"engine_error": True},
+    )
+    _auto_title(s, teacher_text)
+    db.commit()
+    db.refresh(s)
+
+
+def _stage_teacher_turn(
+    db: Session,
+    s: ComposeSession,
+    text: str,
+    turn_images: List[str],
+    turn_files: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Append the teacher message (+ attachment meta), sniff the language
+    once, and return the prior history for the agent. Shared by the sync and
+    streaming endpoints."""
     prior = list(s.messages or [])
-    turn_images = _collect_images(dto)
-    try:
-        turn_files = _decode_files(dto.files)
-    except ValueError as exc:
-        # PDF attachment failed validation — nothing is persisted.
-        raise HTTPException(status_code=422, detail=str(exc))
     if turn_images or turn_files:
         # Photo/PDF turn: keep the teacher's text ("" when absent) and stamp
         # the attachments on the teacher message so turns are auditable.
@@ -523,6 +539,52 @@ def send_compose_message(
         _append(db, s, "teacher", text)
     if not s.language and text:
         s.language = _sniff_language(text)
+    return prior
+
+
+def _persist_turn_result(
+    db: Session, s: ComposeSession, result: Dict[str, Any], teacher_text: str
+) -> None:
+    """Persist one successful agent turn (reply + artifacts + intake +
+    title) and commit — shared by the sync and streaming endpoints."""
+    _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
+    if result.get("changed") and result.get("paper"):
+        s.paper_json = result["paper"]
+        _title_from_paper(s, result["paper"])
+    if result.get("changed") and result.get("document"):
+        s.document_json = result["document"]
+        # ONE artifact slot: a document replaces any live paper.
+        s.paper_json = None
+        if not s.title or s.title == "New paper":
+            hdr = (result["document"] or {}).get("title") or (result["document"] or {}).get("template")
+            if hdr:
+                s.title = str(hdr)[:255]
+    elif result.get("changed") and result.get("paper"):
+        # A fresh paper replaces any live document.
+        s.document_json = None
+    if result.get("intake"):
+        s.intake_json = result["intake"]
+    _auto_title(s, teacher_text)
+    db.commit()
+    db.refresh(s)
+
+
+@router.post("/{session_id}/messages", response_model=ComposeSessionOut)
+def send_compose_message(
+    session_id: str,
+    dto: ComposeMessageIn,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    s = _get_session(db, institution_id, session_id)
+    text = (dto.text or "").strip()[:4000]
+    turn_images = _collect_images(dto)
+    try:
+        turn_files = _decode_files(dto.files)
+    except ValueError as exc:
+        # PDF attachment failed validation — nothing is persisted.
+        raise HTTPException(status_code=422, detail=str(exc))
+    prior = _stage_teacher_turn(db, s, text, turn_images, turn_files)
     mode = _resolve_mode(s.mode)
     try:
         result = run_agent_turn(
@@ -537,6 +599,7 @@ def send_compose_message(
             files=turn_files,
             save_file=_save_file_factory(db, s, institution_id),
             images=turn_images,
+            chat_model=dto.model,
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is
@@ -545,39 +608,122 @@ def send_compose_message(
             status_code=422,
             detail="That photo couldn't be read — try sending it again.",
         )
-    except Exception as exc:
+    except Exception:
         # FIX-2: an engine hiccup must never lose the teacher's message —
         # store an honest apology, keep the stored paper untouched, and
         # return the session 200 so the teacher can simply resend.
-        _append(
-            db,
-            s,
-            "assistant",
-            "I hit a snag on my side — please send that again in a moment. "
-            "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
-            meta={"engine_error": True},
-        )
-        _auto_title(s, text)
-        db.commit()
-        db.refresh(s)
+        _apology_turn(db, s, text)
         return _to_out(s)
-    _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
-    if result.get("changed") and result.get("paper"):
-        s.paper_json = result["paper"]
-        _title_from_paper(s, result["paper"])
-    if result.get("changed") and result.get("document"):
-        s.document_json = result["document"]
-        # ONE artifact slot: a document replaces any live paper.
-        s.paper_json = None
-    elif result.get("changed") and result.get("paper"):
-        # A fresh paper replaces any live document.
-        s.document_json = None
-    if result.get("intake"):
-        s.intake_json = result["intake"]
-    _auto_title(s, text)
-    db.commit()
-    db.refresh(s)
+    _persist_turn_result(db, s, result, text)
     return _to_out(s)
+
+
+@router.post("/{session_id}/messages/stream")
+def send_compose_message_stream(
+    session_id: str,
+    dto: ComposeMessageIn,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    """THE LIVE SKILL STREAM (user mandate: "show what skills being used and
+    their progress and current status"). Same turn as POST /messages, but
+    the response is an NDJSON stream of live events:
+
+        {"type":"status","phase":"thinking"|"working"}
+        {"type":"skill","skill":"compose_paper","status":"running"}
+        {"type":"skill","skill":"compose_paper","status":"done",
+         "summary":"12 questions · 50 marks","ms":18400}
+        {"type":"skill","skill":"compose_paper","status":"blocked",
+         "detail":"needs the class, the total marks"}
+        {"type":"final","session":{...full ComposeSessionOut...}}
+        {"type":"error","status_code":503,"detail":"..."}
+
+    The turn runs in a worker thread so its progress events reach the wire
+    while the strong engine thinks. Validation (404/422) happens BEFORE the
+    stream starts, so those stay real HTTP statuses for the client's
+    fallback path. The sync endpoint above stays untouched as the fallback.
+    """
+    s = _get_session(db, institution_id, session_id)
+    text = (dto.text or "").strip()[:4000]
+    turn_images = _collect_images(dto)
+    try:
+        turn_files = _decode_files(dto.files)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    events: queue.Queue = queue.Queue()
+
+    def _progress(ev: Dict[str, Any]) -> None:
+        events.put(dict(ev))
+
+    def _worker() -> None:
+        try:
+            prior = _stage_teacher_turn(db, s, text, turn_images, turn_files)
+            mode = _resolve_mode(s.mode)
+            try:
+                result = run_agent_turn(
+                    s.paper_json,
+                    prior,
+                    text or "",
+                    mode=mode,
+                    intake=s.intake_json,
+                    db=db,
+                    institution_id=institution_id,
+                    document=s.document_json,
+                    files=turn_files,
+                    save_file=_save_file_factory(db, s, institution_id),
+                    images=turn_images,
+                    progress=_progress,
+                    chat_model=dto.model,
+                )
+            except ValueError:
+                events.put({
+                    "type": "error", "status_code": 422,
+                    "detail": "That photo couldn't be read — try sending it again.",
+                })
+                return
+            except Exception as exc:  # noqa: BLE001 — FIX-2 apology + honest error event
+                _apology_turn(db, s, text)
+                hint = " ".join(str(exc).split())[:160]
+                events.put({
+                    "type": "error", "status_code": 503,
+                    "detail": (
+                        "I hit a snag on my side — please send that again in a moment. "
+                        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)"
+                        + (f" [{exc.__class__.__name__}: {hint}]" if hint else "")
+                    ),
+                })
+                return
+            _persist_turn_result(db, s, result, text)
+            out = _to_out(s)
+            events.put({
+                "type": "final",
+                "session": json.loads(ComposeSessionOut.model_dump_json(out)),
+            })
+        except Exception as exc:  # noqa: BLE001 — the stream must ALWAYS end with a verdict
+            events.put({
+                "type": "error", "status_code": 503,
+                "detail": f"[{exc.__class__.__name__}] unexpected stream failure",
+            })
+        finally:
+            events.put(None)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    def _gen():
+        while True:
+            ev = events.get()
+            if ev is None:
+                return
+            yield json.dumps(ev, ensure_ascii=False) + "\n"
+            if isinstance(ev, dict) and ev.get("type") in ("final", "error"):
+                return
+
+    return StreamingResponse(
+        _gen(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.get("/{session_id}/pdf")

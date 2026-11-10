@@ -165,11 +165,12 @@ def fake_agent(monkeypatch):
     def _fake_rotating(builder, fn):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None):
         if recorded["fail_generate"]:
             raise RuntimeError("agent exploded")
         recorded["agent_systems"].append(system)
         recorded["agent_contents"].append(contents)
+        recorded.setdefault("agent_models", []).append(model)
         step = (
             recorded["script"].pop(0)
             if recorded["script"]

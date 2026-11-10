@@ -109,6 +109,12 @@ class ComposeSessionCreate(BaseModel):
         "several per turn (the attach tray; the camera path keeps image_data_url)",
     )
     title: Optional[str] = None
+    model: Optional[str] = Field(
+        default=None,
+        description="The teacher's model-select pick for the chat ORCHESTRATOR "
+        "(compose_agent.CHAT_MODEL_REGISTRY). Unknown/absent -> the pinned "
+        "default. Worker calls always run on the production paper engine.",
+    )
     mode: Optional[str] = Field(
         default=None,
         description='"chat" (default) — free conversation that escalates into a short intake '
@@ -146,6 +152,12 @@ class ComposeMessageIn(BaseModel):
         description="Photos attached this turn as data:image/...;base64,... URLs — "
         "several per turn (the attach tray: 'add as many images as you want'). "
         "image_data_url stays for the single-camera path; both ride the turn.",
+    )
+    model: Optional[str] = Field(
+        default=None,
+        description="The teacher's model-select pick for the chat ORCHESTRATOR "
+        "(compose_agent.CHAT_MODEL_REGISTRY). Unknown/absent -> the pinned "
+        "default. Worker calls always run on the production paper engine.",
     )
 
     @model_validator(mode="after")

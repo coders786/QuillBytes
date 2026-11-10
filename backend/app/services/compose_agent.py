@@ -76,7 +76,7 @@ import os
 import re
 import tempfile
 import time
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.services.compose_engine import (
     COMPOSER_MODEL,
@@ -138,6 +138,7 @@ TOOL_EXTRACT_PAGES = "extract_pdf_pages"
 TOOL_WATERMARK_PDF = "watermark_pdf"
 TOOL_SET_LAYOUT = "set_layout"
 TOOL_ASK_DETAILS = "ask_details"
+TOOL_RUN_BATCH = "run_batch_ocr"
 
 # The ask_details panel's hard bounds (the deterministic sanitizer enforces
 # them — model noise drops, never raises).
@@ -149,6 +150,74 @@ PANEL_QUESTION_TYPES = ("choice", "multi", "text")
 # one content part each so the model reads every page. The schema caps the
 # wire list; this caps the loop.
 MAX_IMAGES_PER_TURN = 7
+
+# The BATCH skill runs one worker read per page, sequentially — the same
+# per-turn image ceiling applies, so a full batch stays inside the deadline.
+MAX_BATCH_PAGES = MAX_IMAGES_PER_TURN
+
+# ---------------------------------------------------------------------------
+# CHAT MODEL REGISTRY — the model-select feature (user mandate: "add a model
+# select feature here"). The teacher picks the ORCHESTRATOR's brain in the
+# UI; the choice rides every turn (`model` field) and is validated here — an
+# unknown id silently falls back to the pinned default instead of 422-ing a
+# teacher mid-chat. The WORKER calls (compose / edit / document / batch page
+# reads) stay on PAPER_MODEL regardless — the strong engine is not a
+# teacher-facing choice.
+CHAT_MODEL_REGISTRY: Dict[str, str] = {
+    "gemini-3.5-flash-lite": "Flash-Lite — fast & steady (default)",
+    "gemini-3.5-flash": "Flash — balanced",
+    "gemini-3.7-flash": "Flash 3.7 — strongest",
+}
+DEFAULT_CHAT_MODEL = COMPOSER_MODEL
+
+
+def resolve_chat_model(raw: Optional[str]) -> str:
+    """Validate the teacher's model pick; unknown/absent -> the default."""
+    return raw if raw in CHAT_MODEL_REGISTRY else DEFAULT_CHAT_MODEL
+
+
+def _emit_progress(progress: Any, event: Dict[str, Any]) -> None:
+    """Fire one live progress event at the stream sink — NEVER lets a broken
+    consumer break the turn (the sync path passes progress=None)."""
+    if not callable(progress):
+        return
+    try:
+        progress(event)
+    except Exception:  # noqa: BLE001 — progress must never kill a turn
+        pass
+
+
+def _skill_summary(payload: Any) -> Optional[str]:
+    """A short human summary of a succeeded tool result for the skill rail
+    (defensive — model-driven payloads vary; anything missing -> None)."""
+    if not isinstance(payload, dict):
+        return None
+    if payload.get("questions") is not None:
+        out = f"{payload['questions']} questions"
+        if payload.get("total_marks") is not None:
+            out += f" · {payload['total_marks']} marks"
+        return out
+    if isinstance(payload.get("changed"), dict) and payload["changed"]:
+        vals = [
+            (d.get("to") if isinstance(d, dict) else str(d))
+            for d in payload["changed"].values()
+        ]
+        return ", ".join(str(v) for v in vals if v)[:80]
+    if payload.get("pages") is not None:
+        return f"{payload['pages']} pages"
+    if payload.get("count") is not None:
+        return f"{payload['count']} rules"
+    return None
+
+
+def _skill_failure_detail(payload: Any) -> Optional[str]:
+    """A short honest reason for a failed/blocked skill (truncated)."""
+    if not isinstance(payload, dict):
+        return None
+    err = payload.get("error") or payload.get("detail")
+    if not isinstance(err, str):
+        return None
+    return " ".join(err.split())[:120]
 
 # The interrogation gate's escape hatch: compose_paper(assumptions_ok=true)
 # means "the teacher said just make it / is impatient" — the model's one
@@ -270,6 +339,14 @@ YOUR TOOLS — and when to use them:
    teacher's language (Roman Urdu stays Roman Urdu). Your reply is ONE
    short warm sentence — the cards ask, your words never repeat them.
    Their answers arrive as the next message: save_intake them at once.
+16. {TOOL_RUN_BATCH}: BATCH READING — when SEVERAL photos arrive at once and
+   the teacher wants them read, digitized, transcribed or typed out ("yeh
+   sab pages parh kar type kar do", "extract these pages", "mera register
+   parh kar batao"), call it instead of squinting page by page. The worker
+   reads EVERY attached photo in order — one careful read per page — and
+   hands you the full transcript; then save_intake what is useful or
+   compose. NOT for a single photo (read that with your own eyes) and NOT
+   for PDF files (the pdf skills handle those).
 
 THE ORCHESTRATOR RULE — WORKERS DO THE WORK, RESULTS ARE THE TRUTH (hard
 user mandate — found live: the model claimed a layout change that never
@@ -783,6 +860,31 @@ def _build_tools(types: Any) -> List[Any]:
                     required=["questions"],
                 ),
             ),
+            types.FunctionDeclaration(
+                name=TOOL_RUN_BATCH,
+                description=(
+                    "BATCH READ every photo attached this turn — one careful "
+                    "worker read per page, in order, merged into a full "
+                    "transcript. Use it when the teacher sends several pages "
+                    "and wants them read, transcribed, digitized or typed "
+                    "out (handwritten registers, old papers, notes). Not for "
+                    "a single photo (read that yourself) and not for PDF "
+                    "files (the pdf skills handle those)."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "goal": types.Schema(
+                            type=t.STRING,
+                            description="What to pull out of the pages, one "
+                            "short phrase ('transcribe everything', 'read "
+                            "the questions and marks'). Default: full "
+                            "verbatim transcription.",
+                        ),
+                    },
+                    required=[],
+                ),
+            ),
         ]),
     ]
 
@@ -1014,9 +1116,18 @@ def _build_user_content(
 # live there, not in text).
 # ---------------------------------------------------------------------------
 
-def _agent_generate(client: Any, types: Any, contents: Any, system: str, tools: List[Any]) -> Any:
+def _agent_generate(
+    client: Any,
+    types: Any,
+    contents: Any,
+    system: str,
+    tools: List[Any],
+    model: str = COMPOSER_MODEL,
+) -> Any:
     """One agent generate call WITH the tools attached. Returns the raw
-    response object so callers can read .function_calls and .text."""
+    response object so callers can read .function_calls and .text.
+    `model` is the teacher's selected ORCHESTRATOR brain (model-select
+    feature); the pinned default keeps the lite chat loop."""
     is_legacy = PAPER_MODEL.startswith("gemini-2.5")
     thinking = (
         types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
@@ -1033,7 +1144,7 @@ def _agent_generate(client: Any, types: Any, contents: Any, system: str, tools: 
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
     return client.models.generate_content(
-        model=COMPOSER_MODEL,  # the CHAT loop: fast lite model (user pin)
+        model=model,  # the CHAT loop — the teacher's pick (default: lite)
         contents=contents,
         config=config,
     )
@@ -1417,6 +1528,37 @@ def _render_artifact_pdf(state: Dict[str, Any], artifact: Dict[str, Any], is_doc
             os.unlink(path)
         except OSError:
             pass
+
+
+def _batch_read_page(client: Any, types: Any, blob: bytes, mime: str, goal: str) -> str:
+    """One worker read of one page — the BATCH skill's per-page call. Plain
+    verbatim transcription (no JSON contract to break); the orchestrator
+    does the structuring from the merged transcript."""
+    config = types.GenerateContentConfig(
+        temperature=0.1,
+        max_output_tokens=4_096,
+        thinking_config=types.ThinkingConfig(
+            thinking_level="low", include_thoughts=False
+        ),
+        system_instruction=(
+            "You are the page-reading worker inside SonarDocs. Read the page "
+            "image and transcribe its content verbatim — headings, questions, "
+            "options, marks, names, dates, every line, in the page's own "
+            "language and script. Preserve the reading order. If a word is "
+            "unclear, transcribe your best reading without commentary. Output "
+            "ONLY the transcription — no preamble, no notes."
+            + (f"\nFocus: {goal}" if goal else "")
+        ),
+    )
+    response = client.models.generate_content(
+        model=PAPER_MODEL,
+        contents=[types.Content(role="user", parts=[
+            types.Part.from_bytes(data=blob, mime_type=mime),
+            types.Part.from_text(text="Transcribe this page completely."),
+        ])],
+        config=config,
+    )
+    return (getattr(response, "text", "") or "").strip()
 
 
 def _execute_tool(
@@ -1994,6 +2136,72 @@ def _execute_tool(
             ),
         }
 
+    if name == TOOL_RUN_BATCH:
+        # THE BATCH SKILL (user mandate: "preserve the batch thing as tool
+        # not as a UI") — the multi-page reading pipeline as a chat power.
+        # One careful worker read per attached photo, in order, with LIVE
+        # per-page progress; the merged transcript rides back as the tool
+        # result so the orchestrator can save_intake / compose from it. No
+        # new UI surface — the skill lives entirely inside the conversation.
+        images = state.get("_images") or []
+        if not images:
+            return False, {
+                "read": False,
+                "error": (
+                    "No photos arrived this turn — ask the teacher to attach "
+                    "the pages (paperclip or camera), then call run_batch_ocr "
+                    "again."
+                ),
+            }
+        progress = state.get("_progress")
+        goal = str((args or {}).get("goal") or "").strip()[:200]
+        pages_out: List[Dict[str, Any]] = []
+        for idx, url in enumerate(images[:MAX_BATCH_PAGES], 1):
+            if callable(progress):
+                _emit_progress(progress, {
+                    "type": "skill", "skill": TOOL_RUN_BATCH,
+                    "status": "running",
+                    "detail": f"page {idx} of {min(len(images), MAX_BATCH_PAGES)}",
+                })
+            try:
+                blob, mime = _decode_data_url(url)
+                text = _rotating(
+                    _get_or_build_client,
+                    lambda client: _batch_read_page(client, types, blob, mime, goal),  # noqa: B023 — loop-local use
+                )
+                pages_out.append({"page": idx, "text": (text or "").strip()[:4_000]})
+            except Exception:  # noqa: BLE001 — one bad page never kills the batch
+                pages_out.append({"page": idx, "text": None})
+        readable = [p for p in pages_out if p.get("text")]
+        if not readable:
+            return False, {
+                "read": False,
+                "error": (
+                    "None of the pages could be read — ask the teacher to "
+                    "send them again, sharper and well-lit, one or two at a "
+                    "time."
+                ),
+            }
+        state["tool_events"].append({
+            "type": "batch_read", "pages": len(images), "read": len(readable),
+        })
+        transcript = "\n\n".join(
+            f"--- page {p['page']} ---\n{p['text']}" for p in readable
+        )
+        return True, {
+            "read": True,
+            "pages": len(images),
+            "readable": len(readable),
+            "unreadable_pages": [p["page"] for p in pages_out if not p.get("text")],
+            "transcript": transcript[:16_000],
+            "note": (
+                "The full batch transcript is above. save_intake everything "
+                "useful for the task at hand; if the essentials for a paper "
+                "are now known, compose in this same turn. Tell the teacher "
+                "honestly which pages (if any) could not be read."
+            ),
+        }
+
     # Unknown tool — tell the model honestly; it will adapt next step.
     return False, {"error": f"Unknown tool '{name}'"}
 
@@ -2135,6 +2343,8 @@ def run_agent_turn(
     files: Optional[List[Dict[str, Any]]] = None,
     save_file: Optional[Any] = None,
     images: Optional[List[str]] = None,
+    progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+    chat_model: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One teacher turn through the agentic loop.
 
@@ -2153,9 +2363,16 @@ def run_agent_turn(
     AND the attach-tray path; a turn may carry SEVERAL). Each is decoded and
     rides the contents as its own part so the model reads every page.
 
+    `progress` is the LIVE skill sink (the streaming endpoint's queue): the
+    turn reports which skill it is using and its status as it works —
+    {type: status|skill, skill, status: running|done|failed|blocked,
+    detail, summary, ms}. The sync path passes None and pays nothing.
+    `chat_model` is the teacher's model-select pick for the ORCHESTRATOR
+    (validated against CHAT_MODEL_REGISTRY; workers stay on PAPER_MODEL).
+
     Returns {reply, paper|None, document|None, changed, intake, tool_events,
     meta} — the outer shape the API contract has always had; meta now
-    additionally carries tool_events + function_calls.
+    additionally carries tool_events + function_calls + chat_model.
 
     Never raises for model-level hiccups (returns an honest reply); data-URL
     validation raises ValueError (router -> friendly 422); SDK network/auth
@@ -2163,6 +2380,8 @@ def run_agent_turn(
     """
     t0 = time.time()
     mode = mode if mode in _MODE_ADDENDUM or mode == "chat" else "chat"
+    chat_model_used = resolve_chat_model(chat_model)
+    _emit_progress(progress, {"type": "status", "phase": "thinking"})
     system = AGENT_SYSTEM_PROMPT + (_MODE_ADDENDUM.get(mode) or "")
     normalized_intake = _merge_intake(intake, None)
 
@@ -2224,6 +2443,10 @@ def run_agent_turn(
         # persistence hook (None = delivery unavailable, reported honestly).
         "files": files or [],
         "_save_file": save_file,
+        # LIVE skill progress sink (streaming endpoint) + the raw image list
+        # the BATCH skill reads page by page.
+        "_progress": progress,
+        "_images": image_urls,
         # Gate context — the loop's verdicts read these.
         "_mode": mode,
         "_image_processed": image_processed,
@@ -2239,7 +2462,9 @@ def run_agent_turn(
     for _step in range(AGENT_MAX_STEPS):
         response = _rotating(
             _get_or_build_client,
-            lambda client: _agent_generate(client, types, contents, system, tools),
+            lambda client: _agent_generate(
+                client, types, contents, system, tools, model=chat_model_used
+            ),
         )
         calls = _extract_function_calls(response)
         if not calls:
@@ -2247,6 +2472,15 @@ def run_agent_turn(
             break
 
         function_call_count += len(calls)
+
+        # LIVE skill progress: every delegated task shows up on the teacher's
+        # screen the moment the orchestrator hands it to a worker.
+        _emit_progress(progress, {"type": "status", "phase": "working"})
+        for _call_name, _call_args in calls:
+            _emit_progress(
+                progress,
+                {"type": "skill", "skill": _call_name, "status": "running"},
+            )
 
         # INTERROGATION GATE (user mandate): judge the compose request BEFORE
         # the strong-model candidate call — a blocked compose must not burn a
@@ -2335,7 +2569,26 @@ def run_agent_turn(
         # Execute every requested call, in order, and collect responses.
         function_response_parts: List[Any] = []
         for name, args in calls:
+            _tool_t0 = time.time()
             ok, payload = _execute_tool(name, args, state)
+            if ok:
+                _emit_progress(progress, {
+                    "type": "skill", "skill": name, "status": "done",
+                    "summary": _skill_summary(payload),
+                    "ms": int((time.time() - _tool_t0) * 1000),
+                })
+            else:
+                _emit_progress(progress, {
+                    "type": "skill", "skill": name,
+                    "status": (
+                        "blocked"
+                        if isinstance(payload, dict)
+                        and payload.get("blocked_by_interrogation")
+                        else "failed"
+                    ),
+                    "detail": _skill_failure_detail(payload),
+                    "ms": int((time.time() - _tool_t0) * 1000),
+                })
             function_response_parts.append(_function_response_part(types, name, ok, payload))
 
         # Advance the conversation: the model's call turn + the tool results.
@@ -2490,7 +2743,8 @@ def run_agent_turn(
         "intake": state.get("intake"),
         "tool_events": state["tool_events"],
         "meta": {
-            "engine": COMPOSER_MODEL,
+            "engine": chat_model_used,
+            "chat_model": chat_model_used,
             "paper_engine": PAPER_MODEL,
             "thinking": COMPOSER_THINKING,
             "function_calling": True,

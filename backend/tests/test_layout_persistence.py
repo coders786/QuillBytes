@@ -53,7 +53,7 @@ def test_layout_persists_through_the_router(api, monkeypatch):
     def _fake_rotating(builder, fn):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None):
         step = steps.pop(0) if steps else {"text": "ok"}
         return _FakeResponse(
             calls=[_FakeCallLike(c["name"], c.get("args")) for c in step.get("calls", [])],

@@ -54,6 +54,12 @@ export default function ToolEventChips({
           chip = `✓ Noted${keys ? `: ${keys}` : ""}`;
         } else if (ev.type === "paper_composed") {
           chip = `✓ Paper composed${typeof ev.questions === "number" ? ` — ${ev.questions} questions` : ""}`;
+        } else if (ev.type === "batch_read") {
+          // The BATCH skill's honest result — pages attached vs pages that
+          // actually read (the orchestrator reports unreadable ones).
+          const pages = typeof ev.pages === "number" ? ev.pages : 0;
+          const read = typeof ev.read === "number" ? ev.read : pages;
+          chip = `✓ Batch read — ${pages} page${pages === 1 ? "" : "s"}${read < pages ? ` (${read} readable)` : ""}`;
         } else if (ev.type === "document_created") {
           chip = `✓ Document composed${ev.template ? ` — ${ev.template.replace(/_/g, " ")}` : ""}`;
         } else if (ev.type === "document_edited") {

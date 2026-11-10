@@ -707,7 +707,8 @@ export interface ComposeMessageMeta {
       | "memory_saved"
       | "file_ready"
       | "layout_changed"
-      | "asked_details";
+      | "asked_details"
+      | "batch_read";
     reason?: string;
     fields?: Record<string, string>;
     questions?: number;
@@ -728,6 +729,8 @@ export interface ComposeMessageMeta {
     inferred?: boolean;
     /** asked_details — the interrogation panel the teacher answers inline. */
     panel?: PanelData;
+    /** batch_read — pages that actually read (out of `pages` attached). */
+    read?: number;
   }>;
   /** Forward-compatible: the engine may attach other fields. */
   [key: string]: unknown;
@@ -840,6 +843,80 @@ export interface ComposeFilePayload {
   data_url: string;
 }
 
+// ---------------------------------------------------------------------------
+// Model select (user mandate: "add a model select feature here") — the
+// teacher picks the chat ORCHESTRATOR's brain; the choice persists on the
+// device and rides EVERY turn (`model` field). Mirrors the backend's
+// compose_agent.CHAT_MODEL_REGISTRY (unknown ids fall back server-side).
+// ---------------------------------------------------------------------------
+
+export interface ChatModelOption {
+  id: string;
+  label: string;
+  desc: string;
+}
+
+export const CHAT_MODELS: ChatModelOption[] = [
+  { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "fast & steady (default)" },
+  { id: "gemini-3.5-flash", label: "Flash", desc: "balanced" },
+  { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "strongest" },
+];
+
+export const DEFAULT_CHAT_MODEL = CHAT_MODELS[0].id;
+
+const CHAT_MODEL_KEY = "sd_chat_model";
+
+/** The device's selected chat model (SSR-safe). */
+export function getChatModel(): string {
+  if (typeof window === "undefined") return DEFAULT_CHAT_MODEL;
+  try {
+    const v = window.localStorage.getItem(CHAT_MODEL_KEY);
+    return CHAT_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_CHAT_MODEL;
+  } catch {
+    return DEFAULT_CHAT_MODEL;
+  }
+}
+
+export function setChatModel(id: string): void {
+  try {
+    if (CHAT_MODELS.some((m) => m.id === id)) window.localStorage.setItem(CHAT_MODEL_KEY, id);
+  } catch {
+    /* best-effort — storage may be full or partitioned */
+  }
+}
+
+export function chatModelLabel(id: string): string {
+  return CHAT_MODELS.find((m) => m.id === id)?.label ?? id;
+}
+
+/** The wire body of one teacher turn — shared by the sync and streaming
+ *  send paths. A photo-only turn (empty composer) must send text: null —
+ *  the literal empty string hit the backend's field-level min_length and
+ *  422'd with a raw pydantic dump (the exact "upload an image threw an
+ *  error" bug). Attachments ride -> text nulls. The first photo also rides
+ *  image_data_url (the single-camera contract). */
+export function composeTurnBody(
+  text: string,
+  images?: string[],
+  files?: ComposeFilePayload[],
+  model?: string
+): Record<string, unknown> {
+  const hasImages = !!images && images.length > 0;
+  const hasFiles = !!files && files.length > 0;
+  const base: Record<string, unknown> =
+    hasImages || hasFiles
+      ? {
+          text: text || null,
+          ...(hasImages ? { image_data_url: images![0] } : {}),
+          ...(hasImages && images!.length > 1
+            ? { images: images!.slice(1).map((u) => ({ data_url: u })) }
+            : {}),
+          ...(hasFiles ? { files } : {}),
+        }
+      : { text };
+  return model ? { ...base, model } : base;
+}
+
 /** One question card of the ask_details interrogation panel — the agent's
  *  ask_details tool call, sanitized server-side. Answers ride back to the
  *  engine as a normal "Label: answer" message (the model save_intakes them). */
@@ -919,7 +996,8 @@ export async function createComposeSession(
   imageDataUrl?: string,
   restore?: ComposeRestorePayload,
   files?: ComposeFilePayload[],
-  images?: string[]
+  images?: string[],
+  model?: string
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(`${API_BASE}/compose`, {
     method: "POST",
@@ -931,6 +1009,7 @@ export async function createComposeSession(
       ...(images && images.length ? { images: images.map((u) => ({ data_url: u })) } : {}),
       ...(restore ? { restore } : {}),
       ...(files && files.length ? { files } : {}),
+      ...(model ? { model } : {}),
     }),
   });
   return composeJson<ComposeSessionState>(res);
@@ -1069,37 +1148,136 @@ export async function renameComposeSession(
 /** Send a teacher turn. Attach ANY number of photos (downscaled JPEG data
  *  URLs — camera captures AND picked images ride the same list) and/or PDF
  *  files (the pdf-manipulation skills' input) — text may be empty when only
- *  attachments are sent. The first photo also rides image_data_url (the
- *  camera path's single-image contract). */
+ *  attachments are sent. `model` is the model-select pick (rides the turn;
+ *  validated server-side). */
 export async function sendComposeMessage(
   sessionId: string,
   text: string,
   images?: string[],
-  files?: ComposeFilePayload[]
+  files?: ComposeFilePayload[],
+  model?: string
 ): Promise<ComposeSessionState> {
-  const hasImages = !!images && images.length > 0;
-  const hasFiles = !!files && files.length > 0;
   const res = await agentTurnFetch(`${API_BASE}/compose/${sessionId}/messages`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
-    // A photo-only turn (empty composer) must send text: null — the literal
-    // empty string hit the backend's field-level min_length and 422'd with a
-    // raw pydantic dump ("String should have at least 1 character"), the
-    // exact "upload an image threw an error" bug. Attachments ride -> text nulls.
-    body: JSON.stringify(
-      hasImages || hasFiles
-        ? {
-            text: text || null,
-            ...(hasImages ? { image_data_url: images![0] } : {}),
-            ...(hasImages && images!.length > 1
-              ? { images: images!.slice(1).map((u) => ({ data_url: u })) }
-              : {}),
-            ...(hasFiles ? { files } : {}),
-          }
-        : { text }
-    ),
+    body: JSON.stringify(composeTurnBody(text, images, files, model)),
   });
   return composeJson<ComposeSessionState>(res);
+}
+
+// ---------------------------------------------------------------------------
+// LIVE SKILL STREAM (user mandate: "show what skills being used and their
+// progress and current status") — NDJSON events from
+// POST /compose/{id}/messages/stream while the turn runs.
+// ---------------------------------------------------------------------------
+
+/** One live event of the streaming turn. type=status carries the coarse
+ *  phase (thinking|working); type=skill carries one skill's live status
+ *  (running with detail — e.g. "page 2 of 5" — then done with summary, or
+ *  failed/blocked with an honest reason); type=final carries the full
+ *  session; type=error carries a bilingual failure (engine=true means the
+ *  turn already ran server-side — never silently re-send it). */
+export interface SkillEvent {
+  type: "status" | "skill" | "final" | "error";
+  phase?: string;
+  skill?: string;
+  status?: "running" | "done" | "failed" | "blocked";
+  detail?: string;
+  summary?: string;
+  ms?: number;
+  session?: ComposeSessionState;
+  /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
+  status_code?: number;
+}
+
+/** An error from the streaming path. `status` set = the server answered
+ *  with a real HTTP status (404 → the instance rotated; the caller's
+ *  restore path handles it). `engine=true` = the turn already ran (or its
+ *  apology was persisted) server-side — re-sending would duplicate it. */
+export class StreamTurnError extends Error {
+  status?: number;
+  engine: boolean;
+  constructor(message: string, opts?: { status?: number; engine?: boolean }) {
+    super(message);
+    this.status = opts?.status;
+    this.engine = opts?.engine ?? false;
+  }
+}
+
+/** Stream one teacher turn with LIVE skill events. Not on the FIFO queue —
+ *  the stream IS the long call, and blocking the queue behind it would
+ *  freeze every other request for the whole turn. */
+export async function streamComposeTurn(
+  sessionId: string,
+  body: Record<string, unknown>,
+  onEvent: (ev: SkillEvent) => void
+): Promise<ComposeSessionState> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), AGENT_TURN_TIMEOUT_MS);
+  let started = false;
+  try {
+    const res = await fetch(`${API_BASE}/compose/${sessionId}/messages/stream`, {
+      method: "POST",
+      headers: getHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(body),
+      signal: ctrl.signal,
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({ detail: "The live turn failed" }));
+      throw new StreamTurnError(err.detail || "The live turn failed", { status: res.status });
+    }
+    started = true;
+    const reader = res.body?.getReader();
+    if (!reader) {
+      throw new StreamTurnError("Streaming is not supported in this browser");
+    }
+    const decoder = new TextDecoder();
+    let buf = "";
+    let finalSession: ComposeSessionState | null = null;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += decoder.decode(value, { stream: true });
+      let idx: number;
+      while ((idx = buf.indexOf("\n")) >= 0) {
+        const line = buf.slice(0, idx).trim();
+        buf = buf.slice(idx + 1);
+        if (!line) continue;
+        let ev: SkillEvent;
+        try {
+          ev = JSON.parse(line) as SkillEvent;
+        } catch {
+          continue; // a torn line — the next chunk re-syncs on the newline
+        }
+        if (ev.type === "final" && ev.session) finalSession = ev.session;
+        onEvent(ev);
+        if (ev.type === "error") {
+          throw new StreamTurnError(ev.detail || "The turn failed", {
+            status: ev.status_code ?? 503,
+            engine: true,
+          });
+        }
+      }
+    }
+    if (!finalSession) {
+      throw new StreamTurnError("The turn ended without a result", {
+        engine: true,
+        status: 503,
+      });
+    }
+    return finalSession;
+  } catch (e) {
+    if (e instanceof StreamTurnError) throw e;
+    if (e instanceof DOMException && e.name === "AbortError") throw agentTurnError();
+    // A network death AFTER the stream started means the turn may already
+    // have run server-side — mark it so the caller never silently re-sends.
+    throw new StreamTurnError(
+      e instanceof Error ? e.message : "The live turn failed",
+      { engine: started }
+    );
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /** Download the session's rendered paper as a PDF blob. */

@@ -16,14 +16,19 @@ import CopyButton from "@/components/chat/CopyButton";
 import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
 import SessionSidebar from "@/components/chat/SessionSidebar";
+import SkillRail, { type SkillRow } from "@/components/chat/SkillRail";
 import ToolEventChips from "@/components/chat/ToolEventChips";
 import { useDictation } from "@/hooks/useDictation";
 import {
+  CHAT_MODELS,
+  DEFAULT_CHAT_MODEL,
+  composeTurnBody,
   createComposeSession,
   deleteComposeSession,
   fetchComposeSession,
   fetchHealth,
   forgetSession,
+  getChatModel,
   isSessionGoneError,
   listComposeSessions,
   listLocalSessions,
@@ -32,13 +37,17 @@ import {
   renameComposeSession,
   sendComposeMessage,
   sessionSummaryOf,
+  setChatModel,
   sniffPaperLanguage,
+  streamComposeTurn,
+  StreamTurnError,
   type BackendHealth,
   type ComposeFilePayload,
   type ComposeRestorePayload,
   type ComposeSessionState,
   type ComposeSessionSummary,
   type PanelData,
+  type SkillEvent,
 } from "@/lib/api";
 import type { ExamPaperExtraction } from "@/lib/types";
 import { fileToJpegDataUrl } from "@/lib/imageDownscale";
@@ -95,7 +104,14 @@ function metaStamp(meta: Record<string, unknown> | null | undefined): string | n
   const engine = typeof meta.engine === "string" ? meta.engine : "";
   const ms = typeof meta.elapsed_ms === "number" ? meta.elapsed_ms : 0;
   if (!engine) return null;
-  const label = engine.includes("flash-lite") ? "Gemini 3.5 Flash-Lite" : engine;
+  // The model-select feature: the stamp shows the brain that RAN the turn.
+  const label = engine.includes("3.7")
+    ? "Gemini 3.7 Flash"
+    : engine.includes("flash-lite")
+    ? "Gemini 3.5 Flash-Lite"
+    : engine.includes("3.5")
+    ? "Gemini 3.5 Flash"
+    : engine;
   return `${label} · ${(ms / 1000).toFixed(1)}s`;
 }
 
@@ -146,6 +162,17 @@ export default function ChatPage() {
   const [pages, setPages] = useState(1);
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [elapsed, setElapsed] = useState(0);
+  // Model select (user mandate): the chat ORCHESTRATOR's brain, persisted
+  // on the device, riding every turn.
+  const [chatModel, setChatModelState] = useState<string>(DEFAULT_CHAT_MODEL);
+  // The LIVE skill rail (user mandate: show what skills are being used,
+  // their progress and current status) — fed by the streaming turn.
+  const [skillRows, setSkillRows] = useState<SkillRow[]>([]);
+  const [skillPhase, setSkillPhase] = useState<string | null>(null);
+
+  useEffect(() => {
+    setChatModelState(getChatModel());
+  }, []);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -239,6 +266,59 @@ export default function ChatPage() {
 
   // ---- Send ----------------------------------------------------------------
 
+  /** Fold one live SkillEvent into the rail. Running rows update in place
+   *  (the BATCH skill's per-page detail), done/failed/blocked closes the
+   *  matching open row; an error carrying a session applies it (the
+   *  apology turn is already persisted server-side). */
+  const applySkillEvent = useCallback((ev: SkillEvent) => {
+    if (ev.type === "status") {
+      setSkillPhase(ev.phase || null);
+      return;
+    }
+    if (ev.type === "final") return;
+    if (ev.type === "error") {
+      if (ev.session) setSession(ev.session);
+      return;
+    }
+    setSkillRows((prev) => {
+      const rows = [...prev];
+      if (ev.status === "running") {
+        const openIdx = rows.findIndex(
+          (r) => r.skill === ev.skill && r.status === "running"
+        );
+        if (openIdx >= 0) {
+          // Same skill still working (e.g. batch reading page 3 of 5).
+          rows[openIdx] = { ...rows[openIdx], detail: ev.detail };
+        } else {
+          rows.push({
+            key: `${ev.skill}-${rows.length}-${Date.now()}`,
+            skill: ev.skill || "skill",
+            status: "running",
+            detail: ev.detail,
+          });
+        }
+      } else {
+        let closeIdx = -1;
+        for (let i = rows.length - 1; i >= 0; i--) {
+          if (rows[i].skill === ev.skill && rows[i].status === "running") {
+            closeIdx = i;
+            break;
+          }
+        }
+        if (closeIdx >= 0) {
+          rows[closeIdx] = {
+            ...rows[closeIdx],
+            status: ev.status || "done",
+            detail: ev.detail,
+            summary: ev.summary,
+            ms: ev.ms,
+          };
+        }
+      }
+      return rows.slice(-10);
+    });
+  }, []);
+
   const send = useCallback(
     async (raw: string, files?: PendingAttachment[]) => {
       const text = raw.trim();
@@ -259,49 +339,97 @@ export default function ChatPage() {
       setOptimistic(text || null);
       setOptimisticImage(images[0] ?? null);
       setOptimisticFiles(turnFiles ? turnFiles.map((f) => f.name) : null);
+      setSkillRows([]);
+      setSkillPhase("thinking");
+      const body = composeTurnBody(
+        text,
+        images.length ? images : undefined,
+        pdfs.length ? pdfs : undefined,
+        chatModel
+      );
       try {
-        let next: ComposeSessionState;
+        let next: ComposeSessionState | null = null;
         if (session) {
           try {
-            next = await sendComposeMessage(
-              session.id,
-              text,
-              images.length ? images : undefined,
-              pdfs.length ? pdfs : undefined
-            );
+            // LIVE first (user mandate: skills, progress, status on screen).
+            next = await streamComposeTurn(session.id, body, applySkillEvent);
           } catch (e) {
-            if (!isSessionGoneError(e)) throw e;
-            // The serving instance rotated mid-chat (per-instance storage).
-            // The client holds the whole transcript — rebuild the session on
-            // the new instance and run the pending turn in the SAME request.
-            // The teacher sees nothing but their reply.
-            next = await createComposeSession(
-              text || undefined,
-              session.mode || "chat",
-              images[0],
-              restorePayloadOf(session),
-              pdfs.length ? pdfs : undefined,
-              images.length > 1 ? images.slice(1) : undefined
-            );
-            rememberSession(sessionSummaryOf(next));
-            setUrlSession(next.id);
-            void refreshSessions();
+            if (isSessionGoneError(e)) {
+              // The serving instance rotated mid-chat (per-instance storage).
+              // The client holds the whole transcript — rebuild the session on
+              // the new instance and run the pending turn in the SAME request.
+              next = await createComposeSession(
+                text || undefined,
+                session.mode || "chat",
+                images[0],
+                restorePayloadOf(session),
+                pdfs.length ? pdfs : undefined,
+                images.length > 1 ? images.slice(1) : undefined,
+                chatModel
+              );
+              rememberSession(sessionSummaryOf(next));
+              setUrlSession(next.id);
+              void refreshSessions();
+            } else if (e instanceof StreamTurnError) {
+              // The server SAW this turn (real status or mid-stream death) —
+              // never silently re-send it.
+              throw e;
+            } else {
+              // Stream path unavailable (older instance / pre-response
+              // network death) — the proven sync path takes over.
+              next = await sendComposeMessage(
+                session.id,
+                text,
+                images.length ? images : undefined,
+                pdfs.length ? pdfs : undefined,
+                chatModel
+              );
+            }
           }
         } else {
-          // One round trip: the first message (text AND attachments together)
-          // creates the session AND runs the agent — a photo/PDF-first start is
-          // ONE request, so a fresh chat can never be split across two
-          // serverless instances.
-          next = await createComposeSession(
-            text || undefined,
-            "chat",
-            images[0],
+          // Greeting-only create (fast, no engine call), then the first
+          // turn streams on it — the skills show up from the very first
+          // message. A failure falls back to the proven paths below.
+          const fresh = await createComposeSession(
             undefined,
-            pdfs.length ? pdfs : undefined,
-            images.length > 1 ? images.slice(1) : undefined
+            "chat",
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            chatModel
           );
-          rememberSession(sessionSummaryOf(next));
-          setUrlSession(next.id);
+          rememberSession(sessionSummaryOf(fresh));
+          setUrlSession(fresh.id);
+          try {
+            next = await streamComposeTurn(fresh.id, body, applySkillEvent);
+          } catch (e) {
+            if (isSessionGoneError(e)) {
+              // The fresh instance rotated before the turn landed —
+              // rebuild + run in ONE request (the restore path).
+              next = await createComposeSession(
+                text || undefined,
+                "chat",
+                images[0],
+                restorePayloadOf(fresh),
+                pdfs.length ? pdfs : undefined,
+                images.length > 1 ? images.slice(1) : undefined,
+                chatModel
+              );
+              rememberSession(sessionSummaryOf(next));
+              setUrlSession(next.id);
+            } else if (e instanceof StreamTurnError) {
+              throw e;
+            } else {
+              next = await sendComposeMessage(
+                fresh.id,
+                text,
+                images.length ? images : undefined,
+                pdfs.length ? pdfs : undefined,
+                chatModel
+              );
+            }
+          }
           void refreshSessions();
         }
         setSession(next);
@@ -313,9 +441,11 @@ export default function ChatPage() {
         setOptimistic(null);
         setOptimisticImage(null);
         setOptimisticFiles(null);
+        setSkillRows([]);
+        setSkillPhase(null);
       }
     },
-    [session, sending, dictation, setUrlSession, refreshSessions]
+    [session, sending, dictation, chatModel, applySkillEvent, setUrlSession, refreshSessions]
   );
 
   // ---- Session actions -----------------------------------------------------
@@ -328,6 +458,8 @@ export default function ChatPage() {
     setFailedSend(null);
     setPages(1);
     setSidebarOpen(false);
+    setSkillRows([]);
+    setSkillPhase(null);
     setUrlSession(null);
   }, [setUrlSession]);
 
@@ -824,7 +956,9 @@ export default function ChatPage() {
                 );
               })}
 
-              {/* Optimistic teacher bubble while the engine thinks */}
+              {/* Optimistic teacher bubble while the engine thinks — the
+                  LIVE skill rail (user mandate) rides under it when the
+                  stream reports skills; the plain phrase is the fallback. */}
               {(optimistic || optimisticImage || optimisticFiles) && (
                 <div className="flex flex-col items-end animate-fade-up">
                   {optimistic && (
@@ -852,13 +986,19 @@ export default function ChatPage() {
                       className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm"
                     />
                   )}
-                  <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
-                    <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
-                    <span className="min-w-0 truncate">
-                      {workingPhrase(Boolean(optimisticImage))}
-                      {elapsed > 0 ? ` · ${elapsed}s` : ""}
-                    </span>
-                  </div>
+                  {skillRows.length > 0 || skillPhase ? (
+                    <div className="w-full flex justify-start">
+                      <SkillRail rows={skillRows} phase={skillPhase} elapsed={elapsed} />
+                    </div>
+                  ) : (
+                    <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
+                      <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
+                      <span className="min-w-0 truncate">
+                        {workingPhrase(Boolean(optimisticImage))}
+                        {elapsed > 0 ? ` · ${elapsed}s` : ""}
+                      </span>
+                    </div>
+                  )}
                 </div>
               )}
             </div>
@@ -868,6 +1008,38 @@ export default function ChatPage() {
         {/* Composer dock */}
         <footer className="shrink-0 bg-zinc-100 px-3 sm:px-4 pb-3 pt-1.5">
           <div className="max-w-2xl mx-auto space-y-1.5">
+            {/* Model select (user mandate: "add a model select feature here")
+                — the ORCHESTRATOR's brain, persisted on the device; the rail
+                above shows what the chosen brain does with its skills. */}
+            <div className="flex items-center justify-between gap-2 px-1">
+              <label className="inline-flex items-center gap-1.5">
+                <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                  Model
+                </span>
+                <select
+                  value={chatModel}
+                  onChange={(e) => {
+                    setChatModelState(e.target.value);
+                    setChatModel(e.target.value);
+                  }}
+                  disabled={sending}
+                  className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+                  aria-label="Chat model — the brain the AI thinks with"
+                  title="The brain the chat AI thinks with (workers always run on the production paper engine)"
+                >
+                  {CHAT_MODELS.map((m) => (
+                    <option key={m.id} value={m.id}>
+                      {m.label} — {m.desc}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <p className="hidden sm:block text-[10px] text-zinc-400 truncate text-right">
+                {chatModel === DEFAULT_CHAT_MODEL
+                  ? "Flash-Lite orchestrates · the paper engine writes"
+                  : "this chat runs on the stronger brain"}
+              </p>
+            </div>
             {pendingFiles.length > 0 && (
               // The attachment tray — photos AND PDFs wait here; NOTHING is
               // sent until the teacher presses Send (user mandate).
