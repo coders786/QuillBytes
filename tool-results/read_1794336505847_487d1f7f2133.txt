@@ -1,0 +1,1012 @@
+     1→"use client";
+     2→
+     3→import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+     4→import {
+     5→  FileText,
+     6→  Loader2,
+     7→  Menu,
+     8→  Plus,
+     9→  RefreshCw,
+    10→  ShieldAlert,
+    11→  Sparkles,
+    12→} from "lucide-react";
+    13→import CameraOverlay from "@/components/camera/CameraOverlay";
+    14→import Composer from "@/components/chat/Composer";
+    15→import CopyButton from "@/components/chat/CopyButton";
+    16→import PaperSheet from "@/components/chat/PaperSheet";
+    17→import QuestionPanel from "@/components/chat/QuestionPanel";
+    18→import SessionSidebar from "@/components/chat/SessionSidebar";
+    19→import ToolEventChips from "@/components/chat/ToolEventChips";
+    20→import { useDictation } from "@/hooks/useDictation";
+    21→import {
+    22→  createComposeSession,
+    23→  deleteComposeSession,
+    24→  fetchComposeSession,
+    25→  fetchHealth,
+    26→  forgetSession,
+    27→  isSessionGoneError,
+    28→  listComposeSessions,
+    29→  listLocalSessions,
+    30→  mergeSessionLists,
+    31→  rememberSession,
+    32→  renameComposeSession,
+    33→  sendComposeMessage,
+    34→  sessionSummaryOf,
+    35→  sniffPaperLanguage,
+    36→  type BackendHealth,
+    37→  type ComposeFilePayload,
+    38→  type ComposeRestorePayload,
+    39→  type ComposeSessionState,
+    40→  type ComposeSessionSummary,
+    41→  type PanelData,
+    42→} from "@/lib/api";
+    43→import type { ExamPaperExtraction } from "@/lib/types";
+    44→import { fileToJpegDataUrl } from "@/lib/imageDownscale";
+    45→import { downloadComposeFile, downloadComposePdf, shareComposePdf } from "@/lib/delivery";
+    46→
+    47→/**
+    48→ * SonarDocs — THE CHAT IS THE APP.
+    49→ *
+    50→ * One surface. No dashboard, no hero, no forms, no mode pickers. The whole
+    51→ * UI is a conversation and the whole UX is chatting the paper into
+    52→ * existence: the agent (gemini-3.5-flash-lite, native function calling)
+    53→ * holds EVERY tool as a skill — it asks for photos (the camera opens by
+    54→ * itself), interrogates the teacher, records what it learns, composes the
+    55→ * paper with the appropriate engine, checks it, remembers corrections,
+    56→ * and delivers the PDF / share sheet — all through plain talk. The paper
+    57→ * itself is an artifact that slides over the chat when opened.
+    58→ *
+    59→ * Whole UX: muted monochrome. Black on zinc, nothing that shouts; red is
+    60→ * reserved for errors/recording. History in the left rail (drawer on
+    61→ * mobile): one chat = one paper.
+    62→ */
+    63→
+    64→const STARTERS: { label: string; text: string }[] = [
+    65→  { label: "Class 5 Sindhi paper — 20 MCQs", text: "Make a Class 5 Sindhi paper: 20 MCQs, 50 marks total, annual exam." },
+    66→  { label: "Class 8 Science MCQ paper", text: "Make a Class 8 Science MCQ paper: 20 questions, total 40 marks, annual exam." },
+    67→  { label: "Rebuild my old paper", text: "I have last year's paper — let me send you a photo of it and you rebuild it clean." },
+    68→  { label: "Write my leave application", text: "Write my leave application for three days — I'll tell you the reason." },
+    69→  { label: "Letter to the headmaster", text: "Write a formal letter to the headmaster — I'll tell you the topic." },
+    70→  { label: "Merge my PDF files", text: "I have PDF files to merge into one — let me attach them." },
+    71→];
+    72→
+    73→/** Client-side caps for attachments (mirror the backend schema). The
+    74→ *  serverless request body is the real wall (~4.5MB), so per-file caps stay
+    75→ *  and a TOTAL payload guard catches "as many as they want" honestly — the
+    76→ *  teacher is told to send the rest in the next message, nothing silently
+    77→ *  drops. */
+    78→const MAX_PDF_FILES = 6;
+    79→const MAX_IMAGE_FILES = 6;
+    80→const MAX_ATTACHMENTS = 8;
+    81→const MAX_PDF_BYTES = 2_500_000;
+    82→const MAX_PAYLOAD_CHARS = 9_000_000;
+    83→
+    84→/** One attachment waiting in the tray above the composer — a photo (the
+    85→ *  camera path AND picked images ride the same tray) or a PDF. NOTHING
+    86→ *  auto-sends: the tray only empties when the teacher presses Send. */
+    87→interface PendingAttachment {
+    88→  kind: "image" | "pdf";
+    89→  name: string;
+    90→  data_url: string;
+    91→}
+    92→
+    93→function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
+    94→  if (!meta || typeof meta !== "object") return null;
+    95→  const engine = typeof meta.engine === "string" ? meta.engine : "";
+    96→  const ms = typeof meta.elapsed_ms === "number" ? meta.elapsed_ms : 0;
+    97→  if (!engine) return null;
+    98→  const label = engine.includes("flash-lite") ? "Gemini 3.5 Flash-Lite" : engine;
+    99→  return `${label} · ${(ms / 1000).toFixed(1)}s`;
+   100→}
+   101→
+   102→/** The restore payload for a rotated session (send -> 404): the transcript
+   103→ *  the client already holds, rebuilt server-side in ONE request. Images ride
+   104→ *  only on the last few turns (payload bound) — the engine reads text turns
+   105→ *  only; older photo turns keep their chips but drop the bulky data URL. */
+   106→function restorePayloadOf(s: ComposeSessionState): ComposeRestorePayload {
+   107→  const msgs = s.messages || [];
+   108→  const keepImagesFrom = Math.max(0, msgs.length - 6);
+   109→  return {
+   110→    history: msgs.map((m, i) => ({
+   111→      role: m.role,
+   112→      text: m.text,
+   113→      meta:
+   114→        i >= keepImagesFrom
+   115→          ? m.meta ?? null
+   116→          : m.meta
+   117→          ? { ...m.meta, image_data_url: undefined, images: undefined }
+   118→          : null,
+   119→    })),
+   120→    paper: s.paper ?? null,
+   121→    document: s.document ?? null,
+   122→    intake: s.intake ?? null,
+   123→    language: s.language,
+   124→    title: s.title,
+   125→  };
+   126→}
+   127→
+   128→export default function ChatPage() {
+   129→  const [session, setSession] = useState<ComposeSessionState | null>(null);
+   130→  const [sessions, setSessions] = useState<ComposeSessionSummary[]>([]);
+   131→  const [sessionsLoading, setSessionsLoading] = useState(true);
+   132→  const [input, setInput] = useState("");
+   133→  const [sending, setSending] = useState(false);
+   134→  const [optimistic, setOptimistic] = useState<string | null>(null);
+   135→  const [optimisticImage, setOptimisticImage] = useState<string | null>(null);
+   136→  const [optimisticFiles, setOptimisticFiles] = useState<string[] | null>(null);
+   137→  const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
+   138→  const [error, setError] = useState<string | null>(null);
+   139→  const [failedSend, setFailedSend] = useState<{
+   140→    text: string;
+   141→    files?: PendingAttachment[];
+   142→  } | null>(null);
+   143→  const [sidebarOpen, setSidebarOpen] = useState(false);
+   144→  const [cameraOpen, setCameraOpen] = useState(false);
+   145→  const [paperOpen, setPaperOpen] = useState(false);
+   146→  const [pages, setPages] = useState(1);
+   147→  const [health, setHealth] = useState<BackendHealth | null>(null);
+   148→  const [elapsed, setElapsed] = useState(0);
+   149→
+   150→  const scrollRef = useRef<HTMLDivElement | null>(null);
+   151→
+   152→  const scrollBottom = useCallback(() => {
+   153→    const el = scrollRef.current;
+   154→    if (el) el.scrollTop = el.scrollHeight;
+   155→  }, []);
+   156→
+   157→  useEffect(() => {
+   158→    scrollBottom();
+   159→  }, [session, optimistic, optimisticImage, sending, scrollBottom]);
+   160→
+   161→  // Live working status (user mandate): honest elapsed seconds + phase
+   162→  // phrases in Roman Urdu + English. A photo turn reads, understands, then
+   163→  // composes — the teacher sees exactly where the engine is instead of a
+   164→  // silent "working…" that could sit there for minutes.
+   165→  useEffect(() => {
+   166→    if (!sending) {
+   167→      setElapsed(0);
+   168→      return;
+   169→    }
+   170→    const t = setInterval(() => setElapsed((s) => s + 1), 1000);
+   171→    return () => clearInterval(t);
+   172→  }, [sending]);
+   173→
+   174→  const workingPhrase = useCallback(
+   175→    (photo: boolean) => {
+   176→      if (photo) {
+   177→        if (elapsed < 8) return "Reading your photo · aap ki photo parh rahe hain…";
+   178→        if (elapsed < 25) return "Understanding the paper · paper samajh raha hoon…";
+   179→        return "Composing your paper · paper tayyar ho raha hai…";
+   180→      }
+   181→      if (elapsed < 8) return "Thinking · soch raha hoon…";
+   182→      if (elapsed < 25) return "Gathering the details · details jama kar raha hoon…";
+   183→      return "Composing your paper · paper tayyar ho raha hai…";
+   184→    },
+   185→    [elapsed]
+   186→  );
+   187→
+   188→  // ---- Sessions list -------------------------------------------------------
+   189→
+   190→  const refreshSessions = useCallback(async () => {
+   191→    try {
+   192→      const server = await listComposeSessions();
+   193→      setSessions(mergeSessionLists(server, listLocalSessions()));
+   194→    } catch {
+   195→      setSessions(listLocalSessions()); // offline / instance rotated — registry keeps chats reachable
+   196→    } finally {
+   197→      setSessionsLoading(false);
+   198→    }
+   199→  }, []);
+   200→
+   201→  useEffect(() => {
+   202→    void refreshSessions();
+   203→    fetchHealth()
+   204→      .then(setHealth)
+   205→      .catch(() => setHealth(null));
+   206→  }, [refreshSessions]);
+   207→
+   208→  // ---- URL sync (?s=<id>) — deep-linkable chats ----------------------------
+   209→
+   210→  useEffect(() => {
+   211→    const params = new URLSearchParams(window.location.search);
+   212→    const sid = params.get("s");
+   213→    if (!sid || session) return;
+   214→    fetchComposeSession(sid)
+   215→      .then((s) => {
+   216→        setSession(s);
+   217→        rememberSession(sessionSummaryOf(s));
+   218→        void refreshSessions();
+   219→      })
+   220→      .catch(() => {
+   221→        forgetSession(sid);
+   222→        void refreshSessions();
+   223→      });
+   224→    // eslint-disable-next-line react-hooks/exhaustive-deps
+   225→  }, []);
+   226→
+   227→  const setUrlSession = useCallback((id: string | null) => {
+   228→    const url = id ? `/?s=${encodeURIComponent(id)}` : "/";
+   229→    window.history.replaceState(null, "", url);
+   230→  }, []);
+   231→
+   232→  // ---- Voice ---------------------------------------------------------------
+   233→
+   234→  const dictation = useDictation(
+   235→    useCallback((text: string) => {
+   236→      setInput((v) => (v ? `${v} ${text}`.trim() : text));
+   237→    }, [])
+   238→  );
+   239→
+   240→  // ---- Send ----------------------------------------------------------------
+   241→
+   242→  const send = useCallback(
+   243→    async (raw: string, files?: PendingAttachment[]) => {
+   244→      const text = raw.trim();
+   245→      const turnFiles = files && files.length ? files.slice(0, MAX_ATTACHMENTS) : undefined;
+   246→      // Split the tray: photos ride the images list, PDFs ride files.
+   247→      const images = (turnFiles || []).filter((f) => f.kind === "image").map((f) => f.data_url);
+   248→      const pdfs: ComposeFilePayload[] = (turnFiles || [])
+   249→        .filter((f) => f.kind === "pdf")
+   250→        .map((f) => ({ name: f.name, data_url: f.data_url }));
+   251→      if (sending) return;
+   252→      if (!text && !images.length && !pdfs.length) return;
+   253→      setError(null);
+   254→      setFailedSend(null);
+   255→      setInput("");
+   256→      setPendingFiles([]);
+   257→      if (dictation.listening) dictation.stop();
+   258→      setSending(true);
+   259→      setOptimistic(text || null);
+   260→      setOptimisticImage(images[0] ?? null);
+   261→      setOptimisticFiles(turnFiles ? turnFiles.map((f) => f.name) : null);
+   262→      try {
+   263→        let next: ComposeSessionState;
+   264→        if (session) {
+   265→          try {
+   266→            next = await sendComposeMessage(
+   267→              session.id,
+   268→              text,
+   269→              images.length ? images : undefined,
+   270→              pdfs.length ? pdfs : undefined
+   271→            );
+   272→          } catch (e) {
+   273→            if (!isSessionGoneError(e)) throw e;
+   274→            // The serving instance rotated mid-chat (per-instance storage).
+   275→            // The client holds the whole transcript — rebuild the session on
+   276→            // the new instance and run the pending turn in the SAME request.
+   277→            // The teacher sees nothing but their reply.
+   278→            next = await createComposeSession(
+   279→              text || undefined,
+   280→              session.mode || "chat",
+   281→              images[0],
+   282→              restorePayloadOf(session),
+   283→              pdfs.length ? pdfs : undefined,
+   284→              images.length > 1 ? images.slice(1) : undefined
+   285→            );
+   286→            rememberSession(sessionSummaryOf(next));
+   287→            setUrlSession(next.id);
+   288→            void refreshSessions();
+   289→          }
+   290→        } else {
+   291→          // One round trip: the first message (text AND attachments together)
+   292→          // creates the session AND runs the agent — a photo/PDF-first start is
+   293→          // ONE request, so a fresh chat can never be split across two
+   294→          // serverless instances.
+   295→          next = await createComposeSession(
+   296→            text || undefined,
+   297→            "chat",
+   298→            images[0],
+   299→            undefined,
+   300→            pdfs.length ? pdfs : undefined,
+   301→            images.length > 1 ? images.slice(1) : undefined
+   302→          );
+   303→          rememberSession(sessionSummaryOf(next));
+   304→          setUrlSession(next.id);
+   305→          void refreshSessions();
+   306→        }
+   307→        setSession(next);
+   308→      } catch (e) {
+   309→        setFailedSend({ text, files: turnFiles });
+   310→        setError(e instanceof Error ? e.message : "Something went wrong — please try again.");
+   311→      } finally {
+   312→        setSending(false);
+   313→        setOptimistic(null);
+   314→        setOptimisticImage(null);
+   315→        setOptimisticFiles(null);
+   316→      }
+   317→    },
+   318→    [session, sending, dictation, setUrlSession, refreshSessions]
+   319→  );
+   320→
+   321→  // ---- Session actions -----------------------------------------------------
+   322→
+   323→  const newPaper = useCallback(() => {
+   324→    setSession(null);
+   325→    setPaperOpen(false);
+   326→    setInput("");
+   327→    setError(null);
+   328→    setFailedSend(null);
+   329→    setPages(1);
+   330→    setSidebarOpen(false);
+   331→    setUrlSession(null);
+   332→  }, [setUrlSession]);
+   333→
+   334→  const selectSession = useCallback(
+   335→    async (id: string) => {
+   336→      setSidebarOpen(false);
+   337→      if (session?.id === id) return;
+   338→      setError(null);
+   339→      setFailedSend(null);
+   340→      setPaperOpen(false);
+   341→      try {
+   342→        const s = await fetchComposeSession(id);
+   343→        setSession(s);
+   344→        rememberSession(sessionSummaryOf(s));
+   345→        setUrlSession(id);
+   346→      } catch {
+   347→        forgetSession(id);
+   348→        void refreshSessions();
+   349→        setError("That chat is gone — its storage rotated. Start a new paper.");
+   350→      }
+   351→    },
+   352→    [session?.id, setUrlSession, refreshSessions]
+   353→  );
+   354→
+   355→  const renameSession = useCallback(
+   356→    async (id: string, title: string) => {
+   357→      try {
+   358→        const s = await renameComposeSession(id, title);
+   359→        rememberSession(sessionSummaryOf(s));
+   360→        if (session?.id === id) setSession((prev) => (prev && prev.id === id ? s : prev));
+   361→        void refreshSessions();
+   362→      } catch {
+   363→        void refreshSessions();
+   364→      }
+   365→    },
+   366→    [session?.id, refreshSessions]
+   367→  );
+   368→
+   369→  const deleteSession = useCallback(
+   370→    async (id: string) => {
+   371→      deleteComposeSession(id).catch(() => undefined);
+   372→      forgetSession(id);
+   373→      if (session?.id === id) {
+   374→        setSession(null);
+   375→        setUrlSession(null);
+   376→      }
+   377→      void refreshSessions();
+   378→    },
+   379→    [session?.id, setUrlSession, refreshSessions]
+   380→  );
+   381→
+   382→  // ---- Attachments: photos & PDFs, NOTHING auto-sends ---------------------
+   383→
+   384→  const readAsDataUrl = (f: File): Promise<string> =>
+   385→    new Promise((resolve, reject) => {
+   386→      const reader = new FileReader();
+   387→      reader.onload = () => resolve(String(reader.result || ""));
+   388→      reader.onerror = () => reject(new Error("read failed"));
+   389→      reader.readAsDataURL(f);
+   390→    });
+   391→
+   392→  /** Accept every picked photo/PDF into the tray (user mandate: "add as
+   393→   *  many images or docs they wants… wait for user to send"). NOTHING is
+   394→   *  transmitted here — the tray empties only on Send. */
+   395→  const handleGalleryPick = useCallback(
+   396→    async (e: React.ChangeEvent<HTMLInputElement>) => {
+   397→      const picked = Array.from(e.target.files || []);
+   398→      e.target.value = "";
+   399→      if (!picked.length) return;
+   400→      const room = MAX_ATTACHMENTS - pendingFiles.length;
+   401→      if (room <= 0) {
+   402→        setError(
+   403→          `Up to ${MAX_ATTACHMENTS} attachments per message — send these in the next one. ` +
+   404→            `(Aik message mein ${MAX_ATTACHMENTS} tak — baqi aglay message mein bhejein.)`
+   405→        );
+   406→        return;
+   407→      }
+   408→      let pdfCount = pendingFiles.filter((f) => f.kind === "pdf").length;
+   409→      const accepted: PendingAttachment[] = [];
+   410→      for (const f of picked.slice(0, room)) {
+   411→        const isPdf = f.type === "application/pdf";
+   412→        const isImage = f.type.startsWith("image/");
+   413→        if (!isPdf && !isImage) {
+   414→          setError(`"${f.name}" — photos and PDF files only. (Sirf photos aur PDF files.)`);
+   415→          continue;
+   416→        }
+   417→        if (isPdf) {
+   418→          if (pdfCount >= MAX_PDF_FILES) {
+   419→            setError(`Up to ${MAX_PDF_FILES} PDFs per message — send the rest in the next one.`);
+   420→            continue;
+   421→          }
+   422→          if (f.size > MAX_PDF_BYTES) {
+   423→            setError(`"${f.name}" is too large — the limit is 2.5MB per PDF.`);
+   424→            continue;
+   425→          }
+   426→          try {
+   427→            const dataUrl = await readAsDataUrl(f);
+   428→            if (!dataUrl.startsWith("data:application/pdf;base64,")) {
+   429→              setError(`"${f.name}" isn't a readable PDF — try another file.`);
+   430→              continue;
+   431→            }
+   432→            accepted.push({ kind: "pdf", name: f.name, data_url: dataUrl });
+   433→            pdfCount += 1;
+   434→          } catch {
+   435→            setError(`Couldn't read "${f.name}" — try again.`);
+   436→          }
+   437→        } else {
+   438→          if (pendingFiles.filter((x) => x.kind === "image").length + accepted.filter((x) => x.kind === "image").length >= MAX_IMAGE_FILES) {
+   439→            setError(`Up to ${MAX_IMAGE_FILES} photos per message — send the rest in the next one.`);
+   440→            continue;
+   441→          }
+   442→          try {
+   443→            const dataUrl = await fileToJpegDataUrl(f);
+   444→            accepted.push({ kind: "image", name: f.name || "photo.jpg", data_url: dataUrl });
+   445→          } catch {
+   446→            setError(`Couldn't read "${f.name}" — try another photo.`);
+   447→          }
+   448→        }
+   449→      }
+   450→      if (!accepted.length) return;
+   451→      const next = [...pendingFiles, ...accepted].slice(0, MAX_ATTACHMENTS);
+   452→      const totalChars = next.reduce((n, a) => n + a.data_url.length, 0);
+   453→      if (totalChars > MAX_PAYLOAD_CHARS) {
+   454→        setError(
+   455→          "That's too much for one message — send some of it in the next one. " +
+   456→            "(Yeh aik message ke liye bohat hai — kuch aglay message mein bhejein.)"
+   457→        );
+   458→        return;
+   459→      }
+   460→      setPendingFiles(next);
+   461→      setError(null);
+   462→    },
+   463→    [pendingFiles]
+   464→  );
+   465→
+   466→  /** A camera capture lands in the same tray — it does NOT fire by itself
+   467→   *  (user mandate: wait for the teacher to press Send). */
+   468→  const handleCameraCapture = useCallback(
+   469→    (dataUrl: string) => {
+   470→      setCameraOpen(false);
+   471→      if (pendingFiles.length >= MAX_ATTACHMENTS) {
+   472→        setError(
+   473→          "The tray is full — send these first, then add the photo. " +
+   474→            "(Pehlay yeh bhej dein, phir photo add karein.)"
+   475→        );
+   476→        return;
+   477→      }
+   478→      const next: PendingAttachment[] = [
+   479→        ...pendingFiles,
+   480→        { kind: "image", name: `photo-${pendingFiles.length + 1}.jpg`, data_url: dataUrl },
+   481→      ];
+   482→      if (next.reduce((n, a) => n + a.data_url.length, 0) > MAX_PAYLOAD_CHARS) {
+   483→        setError(
+   484→          "This photo is too much together with the others — send these first, then the photo. " +
+   485→            "(Pehlay yeh bhej dein, phir photo bhejein.)"
+   486→        );
+   487→        return;
+   488→      }
+   489→      setPendingFiles(next);
+   490→      setError(null);
+   491→    },
+   492→    [pendingFiles]
+   493→  );
+   494→
+   495→  // ---- Derived view state ----------------------------------------------------
+   496→
+   497→  const messages = session?.messages ?? [];
+   498→  const paper: ExamPaperExtraction | null = session?.paper ?? null;
+   499→  const document = session?.document ?? null;
+   500→  const hasArtifact = !!(paper || document);
+   501→  const lang = useMemo(
+   502→    () => (paper ? sniffPaperLanguage(paper) : session?.language || "sindhi"),
+   503→    [paper, session?.language]
+   504→  );
+   505→
+   506→  const lastMessage = messages.length ? messages[messages.length - 1] : null;
+   507→
+   508→  /** The engine flagged its own last reply as failed → offer a retry that
+   509→   *  resends the teacher's last payload (words AND photo). */
+   510→  const engineError =
+   511→    !!lastMessage && lastMessage.role === "assistant" && lastMessage.meta?.engine_error === true;
+   512→
+   513→  const retryPayload = useMemo<{
+   514→    text: string;
+   515→    files?: PendingAttachment[];
+   516→  } | null>(() => {
+   517→    if (failedSend) return failedSend;
+   518→    if (!engineError) return null;
+   519→    for (let i = messages.length - 2; i >= 0; i--) {
+   520→      const m = messages[i];
+   521→      if (m.role === "teacher") {
+   522→        // Rebuild the photo attachments from the stored meta (the single
+   523→        // camera path + the multi-photo tray list). PDFs only ride the
+   524→        // original send's payload — the retry restores words + photos.
+   525→        const urls: string[] = [];
+   526→        if (typeof m.meta?.image_data_url === "string" && m.meta.image_data_url)
+   527→          urls.push(m.meta.image_data_url);
+   528→        if (Array.isArray(m.meta?.images))
+   529→          for (const u of m.meta.images as string[])
+   530→            if (typeof u === "string" && u && !urls.includes(u)) urls.push(u);
+   531→        return {
+   532→          text: m.text,
+   533→          files: urls.map((data_url, fi) => ({
+   534→            kind: "image" as const,
+   535→            name: `photo-${fi + 1}.jpg`,
+   536→            data_url,
+   537→          })),
+   538→        };
+   539→      }
+   540→    }
+   541→    return null;
+   542→  }, [failedSend, engineError, messages]);
+   543→
+   544→  /** The agent invited a photo → the camera button inverts. */
+   545→  const suggestCamera =
+   546→    !sending &&
+   547→    !engineError &&
+   548→    !!lastMessage &&
+   549→    lastMessage.role === "assistant" &&
+   550→    lastMessage.meta?.suggest_camera === true;
+   551→
+   552→  const sessionGone = !!error && error.toLowerCase().includes("not found on this server instance");
+   553→  const empty = messages.length === 0 && !sending && !optimistic;
+   554→
+   555→  const engineDot =
+   556→    !health || health.status === "unreachable"
+   557→      ? "bg-zinc-300"
+   558→      : health.gemini_configured
+   559→      ? "bg-zinc-900"
+   560→      : "bg-amber-500";
+   561→
+   562→  // ---- Render ---------------------------------------------------------------
+   563→
+   564→  const handleDownloadFile = useCallback((fileId: string, filename?: string) => {
+   565→    downloadComposeFile(fileId, filename).catch(() =>
+   566→      setError("The file didn't come through — produce it again in the chat.")
+   567→    );
+   568→  }, []);
+   569→
+   570→  const sidebarBody = (
+   571→    <SessionSidebar
+   572→      sessions={sessions}
+   573→      activeId={session?.id ?? null}
+   574→      loading={sessionsLoading}
+   575→      onNew={newPaper}
+   576→      onSelect={(id) => void selectSession(id)}
+   577→      onRename={(id, t) => void renameSession(id, t)}
+   578→      onDelete={(id) => void deleteSession(id)}
+   579→    />
+   580→  );
+   581→
+   582→  return (
+   583→    <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-hidden">
+   584→      {/* Desktop rail */}
+   585→      <aside className="hidden lg:block w-72 shrink-0 border-r border-zinc-200 bg-white">
+   586→        {sidebarBody}
+   587→      </aside>
+   588→
+   589→      {/* Mobile drawer */}
+   590→      {sidebarOpen && (
+   591→        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-label="Chat history">
+   592→          <button
+   593→            className="absolute inset-0 bg-black/30"
+   594→            onClick={() => setSidebarOpen(false)}
+   595→            aria-label="Close chat history"
+   596→          />
+   597→          <div className="absolute left-0 top-0 bottom-0 w-72 shadow-2xl animate-slide-in-left">
+   598→            {sidebarBody}
+   599→          </div>
+   600→        </div>
+   601→      )}
+   602→
+   603→      {/* The conversation column */}
+   604→      <div className="flex-1 flex flex-col min-w-0">
+   605→        <header className="h-12 shrink-0 flex items-center gap-2 px-2 sm:px-4 bg-white border-b border-zinc-200">
+   606→          <button
+   607→            onClick={() => setSidebarOpen(true)}
+   608→            className="lg:hidden w-10 h-10 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+   609→            title="Chat history"
+   610→            aria-label="Open chat history"
+   611→          >
+   612→            <Menu className="w-5 h-5" />
+   613→          </button>
+   614→
+   615→          <div className="flex items-center gap-2 min-w-0">
+   616→            <div className="w-7 h-7 rounded-lg bg-zinc-900 flex items-center justify-center text-white shrink-0">
+   617→              <FileText className="w-4 h-4" />
+   618→            </div>
+   619→            <div className="min-w-0">
+   620→              <h1 className="font-bold text-[15px] leading-tight text-zinc-900 truncate">
+   621→                SonarDocs
+   622→              </h1>
+   623→              <p className="hidden sm:flex items-center gap-1.5 text-[11px] text-zinc-400 leading-tight">
+   624→                <span className={`w-1.5 h-1.5 rounded-full ${engineDot}`} title="Engine status" />
+   625→                {session?.title ? session.title : "chat your paper into existence"}
+   626→              </p>
+   627→            </div>
+   628→          </div>
+   629→
+   630→          <div className="flex-1" />
+   631→
+   632→          {hasArtifact && (
+   633→            <button
+   634→              onClick={() => setPaperOpen(true)}
+   635→              className="h-9 px-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold flex items-center gap-1.5 transition"
+   636→              title={document ? "Open the current document" : "Open the current paper"}
+   637→            >
+   638→              <FileText className="w-3.5 h-3.5" />
+   639→              {document ? "Document" : "Paper"}
+   640→            </button>
+   641→          )}
+   642→          <button
+   643→            onClick={newPaper}
+   644→            className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
+   645→            title="Start a new paper"
+   646→          >
+   647→            <Plus className="w-3.5 h-3.5" />
+   648→            <span className="hidden sm:inline">New</span>
+   649→          </button>
+   650→        </header>
+   651→
+   652→        {/* Transcript */}
+   653→        <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
+   654→          {empty ? (
+   655→            <div className="min-h-full flex flex-col items-center justify-center px-4 py-10">
+   656→              <div className="w-12 h-12 rounded-2xl bg-zinc-900 flex items-center justify-center text-white mb-4">
+   657→                <Sparkles className="w-6 h-6" />
+   658→              </div>
+   659→              <h2 className="text-xl sm:text-2xl font-bold text-zinc-900 text-center">
+   660→                Chat your paper into existence.
+   661→              </h2>
+   662→              <p className="mt-2 text-sm text-zinc-500 text-center max-w-md leading-relaxed">
+   663→                Just talk — the AI asks for a photo when it needs one, questions you on the
+   664→                essentials, builds and checks the paper, and hands you the PDF. Nothing else
+   665→                to learn.
+   666→              </p>
+   667→              <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
+   668→                {STARTERS.map((s) => (
+   669→                  <button
+   670→                    key={s.label}
+   671→                    // NO auto-send (user mandate): a picked starter lands in
+   672→                    // the composer as editable text — Send stays the
+   673→                    // teacher's decision.
+   674→                    onClick={() => setInput(s.text)}
+   675→                    className="h-11 px-3 rounded-xl border border-zinc-200 bg-white hover:border-zinc-400 hover:bg-zinc-50 text-left text-[13px] font-medium text-zinc-600 hover:text-zinc-900 transition truncate"
+   676→                  >
+   677→                    {s.label}
+   678→                  </button>
+   679→                ))}
+   680→              </div>
+   681→            </div>
+   682→          ) : (
+   683→            <div className="max-w-2xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+   684→              {messages.map((m, i) => {
+   685→                const img = typeof m.meta?.image_data_url === "string" ? m.meta.image_data_url : null;
+   686→                const imgs: string[] = Array.isArray(m.meta?.images)
+   687→                  ? (m.meta?.images as string[]).filter((u) => typeof u === "string" && u)
+   688→                  : img
+   689→                  ? [img]
+   690→                  : [];
+   691→                const composedEvent = (m.meta?.tool_events || []).find(
+   692→                  (e) => e.type === "paper_composed"
+   693→                );
+   694→                const panels: PanelData[] = (m.meta?.tool_events || [])
+   695→                  .filter((e) => e.type === "asked_details" && e.panel?.questions?.length)
+   696→                  .map((e) => e.panel as PanelData);
+   697→                const stamp = m.role === "assistant" ? metaStamp(m.meta) : null;
+   698→                const isLast = i === messages.length - 1;
+   699→                return (
+   700→                  <div
+   701→                    key={i}
+   702→                    className={`flex flex-col animate-fade-up ${
+   703→                      m.role === "teacher" ? "items-end" : "items-start"
+   704→                    }`}
+   705→                  >
+   706→                    {m.text && (
+   707→                      <div
+   708→                        className={
+   709→                          m.role === "teacher"
+   710→                            ? "max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+   711→                            : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+   712→                        }
+   713→                      >
+   714→                        {m.text}
+   715→                      </div>
+   716→                    )}
+   717→
+   718→                    {/* Copy (prompt/reply) — user mandate: a copy button on
+   719→                        every message; works on teacher and assistant turns. */}
+   720→                    {m.text && <CopyButton text={m.text} className="mt-1 px-1" />}
+   721→
+   722→                    {imgs.length > 0 && (
+   723→                      // Teacher photo turn — one thumbnail, or a grid when
+   724→                      // several photos rode the same message.
+   725→                      <div
+   726→                        className={`mt-1.5 flex flex-wrap gap-1.5 ${
+   727→                          imgs.length === 1 ? "" : "max-w-[85%]"
+   728→                        }`}
+   729→                      >
+   730→                        {imgs.map((u, ui) => (
+   731→                          <img
+   732→                            key={ui}
+   733→                            src={u}
+   734→                            alt={`Photo you sent (${ui + 1})`}
+   735→                            className={
+   736→                              imgs.length === 1
+   737→                                ? "max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+   738→                                : "w-24 h-24 object-cover rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+   739→                            }
+   740→                            onClick={() => window.open(u, "_blank", "noopener")}
+   741→                          />
+   742→                        ))}
+   743→                      </div>
+   744→                    )}
+   745→
+   746→                    {m.role === "teacher" &&
+   747→                      Array.isArray(m.meta?.file_names) &&
+   748→                      (m.meta?.file_names as string[]).length > 0 && (
+   749→                        // Teacher PDF attachments — muted chips under the bubble.
+   750→                        <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+   751→                          {(m.meta?.file_names as string[]).map((n, fi) => (
+   752→                            <span
+   753→                              key={fi}
+   754→                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+   755→                            >
+   756→                              <FileText className="w-3 h-3 shrink-0" />
+   757→                              <span className="truncate">{n}</span>
+   758→                            </span>
+   759→                          ))}
+   760→                        </div>
+   761→                      )}
+   762→
+   763→                    {m.role === "assistant" && (
+   764→                      <div className="px-1">
+   765→                        <ToolEventChips
+   766→                          meta={m.meta ?? {}}
+   767→                          busy={sending}
+   768→                          onDownloadPdf={() => {
+   769→                            if (!session) return;
+   770→                            downloadComposePdf(session.id, session.title || "paper").catch(() =>
+   771→                              setError("The PDF didn't come through — try again in a moment.")
+   772→                            );
+   773→                          }}
+   774→                          onShare={() => {
+   775→                            if (!session) return;
+   776→                            shareComposePdf(session.id, session.title || "paper").catch(() =>
+   777→                              setError("Sharing didn't go through — try again in a moment.")
+   778→                            );
+   779→                          }}
+   780→                          onDownloadFile={handleDownloadFile}
+   781→                        />
+   782→                      </div>
+   783→                    )}
+   784→
+   785→                    {/* The interrogation panel — pops up as part of the AI's
+   786→                        message; cards fill locally, nothing auto-sends. */}
+   787→                    {m.role === "assistant" &&
+   788→                      panels.map((p, pi) => (
+   789→                        <QuestionPanel
+   790→                          key={`panel-${pi}`}
+   791→                          panel={p}
+   792→                          busy={sending}
+   793→                          onSubmit={(txt) => void send(txt)}
+   794→                        />
+   795→                      ))}
+   796→
+   797→                    {/* The paper card — the artifact the agent just created,
+   798→                        surfaced inside the conversation. */}
+   799→                    {composedEvent && paper && (
+   800→                      <button
+   801→                        onClick={() => setPaperOpen(true)}
+   802→                        className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm group"
+   803→                      >
+   804→                        <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+   805→                          <FileText className="w-5 h-5" />
+   806→                        </span>
+   807→                        <span className="min-w-0">
+   808→                          <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
+   809→                            {paper.header?.exam_title || paper.header?.subject_name || session?.title || "Your paper"}
+   810→                          </span>
+   811→                          <span className="block text-[11px] text-zinc-500 font-medium">
+   812→                            {typeof composedEvent.questions === "number"
+   813→                              ? `${composedEvent.questions} questions · tap to open`
+   814→                              : "Tap to open the paper"}
+   815→                          </span>
+   816→                        </span>
+   817→                      </button>
+   818→                    )}
+   819→
+   820→                    {stamp && isLast && (
+   821→                      <span className="px-1 mt-0.5 text-[10px] text-zinc-400 font-medium">{stamp}</span>
+   822→                    )}
+   823→                  </div>
+   824→                );
+   825→              })}
+   826→
+   827→              {/* Optimistic teacher bubble while the engine thinks */}
+   828→              {(optimistic || optimisticImage || optimisticFiles) && (
+   829→                <div className="flex flex-col items-end animate-fade-up">
+   830→                  {optimistic && (
+   831→                    <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed shadow-sm">
+   832→                      {optimistic}
+   833→                    </div>
+   834→                  )}
+   835→                  {optimisticFiles && optimisticFiles.length > 0 && (
+   836→                    <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+   837→                      {optimisticFiles.map((n, fi) => (
+   838→                        <span
+   839→                          key={fi}
+   840→                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+   841→                        >
+   842→                          <FileText className="w-3 h-3 shrink-0" />
+   843→                          <span className="truncate">{n}</span>
+   844→                        </span>
+   845→                      ))}
+   846→                    </div>
+   847→                  )}
+   848→                  {optimisticImage && (
+   849→                    <img
+   850→                      src={optimisticImage}
+   851→                      alt="Photo you are sending"
+   852→                      className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm"
+   853→                    />
+   854→                  )}
+   855→                  <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
+   856→                    <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
+   857→                    <span className="min-w-0 truncate">
+   858→                      {workingPhrase(Boolean(optimisticImage))}
+   859→                      {elapsed > 0 ? ` · ${elapsed}s` : ""}
+   860→                    </span>
+   861→                  </div>
+   862→                </div>
+   863→              )}
+   864→            </div>
+   865→          )}
+   866→        </main>
+   867→
+   868→        {/* Composer dock */}
+   869→        <footer className="shrink-0 bg-zinc-100 px-3 sm:px-4 pb-3 pt-1.5">
+   870→          <div className="max-w-2xl mx-auto space-y-1.5">
+   871→            {pendingFiles.length > 0 && (
+   872→              // The attachment tray — photos AND PDFs wait here; NOTHING is
+   873→              // sent until the teacher presses Send (user mandate).
+   874→              <div className="flex flex-wrap gap-1.5 px-1">
+   875→                {pendingFiles.map((f, fi) =>
+   876→                  f.kind === "image" ? (
+   877→                    <span
+   878→                      key={`${f.name}-${fi}`}
+   879→                      className="relative inline-block rounded-xl border border-zinc-300 bg-white overflow-hidden shadow-sm"
+   880→                    >
+   881→                      <img
+   882→                        src={f.data_url}
+   883→                        alt={`Attachment: ${f.name}`}
+   884→                        className="w-14 h-14 object-cover"
+   885→                      />
+   886→                      <button
+   887→                        onClick={() => setPendingFiles((prev) => prev.filter((_, pi) => pi !== fi))}
+   888→                        disabled={sending}
+   889→                        className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80 transition"
+   890→                        title={`Remove ${f.name}`}
+   891→                        aria-label={`Remove ${f.name}`}
+   892→                      >
+   893→                        ×
+   894→                      </button>
+   895→                    </span>
+   896→                  ) : (
+   897→                    <span
+   898→                      key={`${f.name}-${fi}`}
+   899→                      className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-full bg-white border border-zinc-300 text-[11px] font-semibold text-zinc-600 max-w-[240px]"
+   900→                    >
+   901→                      <FileText className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+   902→                      <span className="truncate">{f.name}</span>
+   903→                      <button
+   904→                        onClick={() => setPendingFiles((prev) => prev.filter((_, pi) => pi !== fi))}
+   905→                        disabled={sending}
+   906→                        className="w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+   907→                        title={`Remove ${f.name}`}
+   908→                        aria-label={`Remove ${f.name}`}
+   909→                      >
+   910→                        ×
+   911→                      </button>
+   912→                    </span>
+   913→                  )
+   914→                )}
+   915→              </div>
+   916→            )}
+   917→            {suggestCamera && (
+   918→              <button
+   919→                onClick={() => setCameraOpen(true)}
+   920→                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+   921→              >
+   922→                📸 Open the camera — the AI asked for a photo
+   923→              </button>
+   924→            )}
+   925→
+   926→            {retryPayload && (
+   927→              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+   928→                <ShieldAlert className="w-4 h-4 shrink-0" />
+   929→                <span className="flex-1 min-w-0 truncate">
+   930→                  {engineError
+   931→                    ? "The engine hiccuped on that one."
+   932→                    : "Your message didn't go through."}
+   933→                </span>
+   934→                <button
+   935→                  onClick={() => void send(retryPayload.text, retryPayload.files)}
+   936→                  disabled={sending}
+   937→                  className="shrink-0 h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
+   938→                >
+   939→                  <RefreshCw className="w-3 h-3" />
+   940→                  Retry
+   941→                </button>
+   942→              </div>
+   943→            )}
+   944→
+   945→            {sessionGone && (
+   946→              <button
+   947→                onClick={newPaper}
+   948→                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+   949→              >
+   950→                <Plus className="w-4 h-4" />
+   951→                Start a new paper
+   952→              </button>
+   953→            )}
+   954→
+   955→            {dictation.listening && (
+   956→              <p className="px-2 text-xs text-zinc-500 flex items-center gap-1.5">
+   957→                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+   958→                {dictation.interim || "Listening…"}
+   959→              </p>
+   960→            )}
+   961→            {dictation.lastError && (
+   962→              <p className="px-2 text-xs text-red-600">{dictation.lastError}</p>
+   963→            )}
+   964→
+   965→            <Composer
+   966→              value={input}
+   967→              onChange={setInput}
+   968→              onSend={() => void send(input, pendingFiles)}
+   969→              sending={sending}
+   970→              suggestCamera={suggestCamera}
+   971→              onOpenCamera={() => setCameraOpen(true)}
+   972→              onAttach={(e) => void handleGalleryPick(e)}
+   973→              dictation={dictation}
+   974→              hasAttachments={pendingFiles.length > 0}
+   975→            />
+   976→
+   977→            <p className="text-center text-[10px] text-zinc-400">
+   978→              The AI holds every tool — many photos & PDFs at once (merge · split · watermark),
+   979→              papers, letters, checking, sharing — just ask.
+   980→            </p>
+   981→          </div>
+   982→        </footer>
+   983→      </div>
+   984→
+   985→      {/* Overlays */}
+   986→      <CameraOverlay
+   987→        open={cameraOpen}
+   988→        onClose={() => setCameraOpen(false)}
+   989→        onCapture={handleCameraCapture}
+   990→      />
+   991→      {paperOpen && session && hasArtifact && (
+   992→        <PaperSheet
+   993→          session={session}
+   994→          composing={false}
+   995→          pages={pages}
+   996→          onPagesChange={setPages}
+   997→          onClose={() => setPaperOpen(false)}
+   998→        />
+   999→      )}
+  1000→      {sending && !optimistic && !optimisticImage && !optimisticFiles && (
+  1001→        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/85 text-white text-xs font-medium shadow-lg animate-pop-in max-w-[92vw]">
+  1002→          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+  1003→          <span className="min-w-0 truncate">
+  1004→            {workingPhrase(false)}
+  1005→            {elapsed > 0 ? ` · ${elapsed}s` : ""}
+  1006→          </span>
+  1007→        </div>
+  1008→      )}
+  1009→    </div>
+  1010→  );
+  1011→}
+  1012→
