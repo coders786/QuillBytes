@@ -43,6 +43,11 @@ def test_layout_persists_through_the_router(api, monkeypatch):
         # turn 3: the orchestrator delegates the layout task to the worker
         {"calls": [{"name": "set_layout", "args": {"line_spacing": "relaxed"}}], "text": "kar diya"},
         {"text": "ho gaya"},
+        # turn 4: the lite model answers a follow-up by RE-COMPOSING (found
+        # live in production: the chip said "Paper composed" while the
+        # teacher's look choices died) — the fresh paper must keep the layout
+        {"calls": [{"name": "compose_paper", "args": {}}], "text": ""},
+        {"text": "again done"},
     ]
 
     def _fake_rotating(builder, fn):
@@ -83,3 +88,14 @@ def test_layout_persists_through_the_router(api, monkeypatch):
     r4 = api.get(f"/api/compose/{sid}")
     stored = (r4.json().get("paper") or {}).get("layout") or {}
     assert stored.get("line_spacing") == "relaxed", f"layout lost on reload: {stored}"
+
+    # LOOK SURVIVES RECOMPOSE (found live in production, turn 2 of the
+    # screenshots): a later compose_paper must not wipe the layout — the
+    # session's look choices ride onto the regenerated paper and persist.
+    r5 = api.post(f"/api/compose/{sid}/messages", json={"text": "aik dafa phir bana do"})
+    assert r5.status_code == 200, r5.text
+    body5 = r5.json()
+    assert (body5.get("paper") or {}).get("layout", {}).get("line_spacing") == "relaxed"
+    r6 = api.get(f"/api/compose/{sid}")
+    stored6 = (r6.json().get("paper") or {}).get("layout") or {}
+    assert stored6.get("line_spacing") == "relaxed", f"layout lost on recompose reload: {stored6}"

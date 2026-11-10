@@ -15,25 +15,39 @@ agent loop), and reaches both renderers:
   - frontend preview (ComposerPaper / DocumentPaper) — inline styles
   - backend PDF (generate_sindhi_pdf / generate_document_pdf) — real print
 
-Four knobs, human names, strict values — anything else is REJECTED with the
+Five knobs, human names, strict values — anything else is REJECTED with the
 allowed values in the message, so the orchestrator can correct itself in the
 same turn instead of claiming a change that did not happen.
+
+`option_style` (found live in production: the teacher asked for "one line one
+question per line and beneath question mcqs on next line" and no knob could
+say WHERE the MCQ options go — the model answered with a line-spacing tweak
+and then re-composed the paper, claiming success twice over nothing):
+  - "auto"  — the renderers' classic print flow (options stacked under the
+    question, like the board sample the PDF pipeline was built from),
+  - "inline" — all options on ONE line right after the question (the
+    compact print-economy look the preview used to show),
+  - "below" — options on the next line(s) beneath the question.
 """
 
 from typing import Any, Dict, Optional, Tuple
 
-LAYOUT_FIELDS = ("columns", "line_spacing", "text_size", "margins")
+LAYOUT_FIELDS = ("columns", "line_spacing", "text_size", "margins", "option_style")
 
 ALLOWED: Dict[str, Tuple[str, ...]] = {
     "columns": ("auto", "one", "two"),
     "line_spacing": ("compact", "normal", "relaxed"),
     "text_size": ("small", "normal", "large"),
     "margins": ("narrow", "normal", "wide"),
+    "option_style": ("auto", "inline", "below"),
 }
 
 DEFAULTS: Dict[str, str] = {f: ALLOWED[f][1] for f in LAYOUT_FIELDS}
-# ("auto" is columns' default — index 0 — so it is special-cased below.)
+# ("auto" is the default for both flow knobs — index 0 — special-cased below:
+# columns picks the question flow, option_style the MCQ options' placement.
+# Both renderers resolve "auto" the same way, so the screen IS the print.)
 DEFAULTS["columns"] = "auto"
+DEFAULTS["option_style"] = "auto"
 
 # Model noise tolerance: the orchestrator may send 1/2 as numbers or digits.
 _NUM_COLUMNS = {1: "one", 2: "two", "1": "one", "2": "two"}
@@ -43,6 +57,8 @@ _FIELD_ALIASES = {
     "spacing": "line_spacing", "lines": "line_spacing", "leading": "line_spacing",
     "font": "text_size", "font_size": "text_size", "size": "text_size", "text": "text_size",
     "page_margins": "margins", "border": "margins",
+    "options": "option_style", "option_placement": "option_style",
+    "option_layout": "option_style", "mcq_options": "option_style",
 }
 
 
@@ -152,6 +168,7 @@ def describe_changed(changed: Dict[str, Dict[str, str]]) -> str:
         "line_spacing": "line spacing",
         "text_size": "text size",
         "margins": "margins",
+        "option_style": "options",
     }
     return ", ".join(
         f"{words.get(f, f)}: {d['from']} → {d['to']}" for f, d in changed.items()

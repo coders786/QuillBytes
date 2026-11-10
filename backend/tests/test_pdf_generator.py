@@ -285,6 +285,88 @@ def test_layout_scales_the_print_styles():
     assert normal["question"].leading == 19
 
 
+# ---------------------------------------------------------------------------
+# option_style + option letters — the print side of the knob that did not
+# exist when the teacher asked for "beneath question mcqs on next line"
+# (found live: the preview showed options inline, the print stacked them,
+# and no knob could reconcile them — WYSIWYG died in the gap).
+# ---------------------------------------------------------------------------
+
+def _mcq_item(options):
+    return ExamItem(
+        question_number="۱",
+        question_text_verbatim="پاڻ سان ڳالهايو",
+        options=list(options),
+        assigned_marks=1.0,
+    )
+
+
+def test_option_letters_added_when_missing():
+    """The app prints (الف) (ب) (ج) (د) itself (the compose instruction says
+    options arrive WITHOUT prefixes) — the PDF now does what the preview
+    always did, but never double-letters an OCR-verbatim option."""
+    styles = _build_styles(is_rtl=True)
+    plain = _question_flowables(_mcq_item(["ڏاچي", "اٺ", "گهوڙي", "ٻڪري"]), styles, is_rtl=True)
+    texts = " ".join(getattr(f, "text", "") for f in plain)
+    assert shape_sindhi_text("(الف) ڏاچي") in texts
+    assert shape_sindhi_text("(ب) اٺ") in texts
+    # verbatim lettered options pass through untouched (no double prefix)
+    verbatim = _question_flowables(_mcq_item(["(الف) ڏاچي", "(ب) اٺ"]), styles, is_rtl=True)
+    vtexts = " ".join(getattr(f, "text", "") for f in verbatim)
+    assert shape_sindhi_text("(الف) ڏاچي") in vtexts
+    assert shape_sindhi_text("(الف) (الف) ڏاچي") not in vtexts
+
+
+def test_option_style_below_vs_inline_paragraph_counts():
+    """auto/below — every option on its own line beneath the question (the
+    classic board print); inline — ALL options on ONE line right after the
+    question (the compact look the preview shows for it)."""
+    styles = _build_styles(is_rtl=True)
+    item = _mcq_item(["ڏاچي", "اٺ", "گهوڙي", "ٻڪري"])
+    below = _question_flowables(item, styles, is_rtl=True, option_style="below")
+    auto = _question_flowables(item, styles, is_rtl=True, option_style="auto")
+    inline = _question_flowables(item, styles, is_rtl=True, option_style="inline")
+    assert len(below) == len(auto) == 5  # question + 4 option lines
+    assert len(inline) == 2              # question + ONE options line
+    joined = getattr(inline[-1], "text", "")
+    for opt in ("ڏاچي", "اٺ", "گهوڙي", "ٻڪري"):
+        assert shape_sindhi_text(opt) in joined
+
+
+def test_layout_auto_follows_the_preview_mcq_heuristic(monkeypatch):
+    """columns=auto resolves the SAME way on screen and in print: a section
+    with ≥4 MCQs flows in two balanced columns (the preview's long-standing
+    heuristic) — found live: the preview showed a one-page two-column sheet
+    while the download printed a three-page single column."""
+    from app.services import pdf_generator as pg
+    calls = []
+    real = pg.BalancedColumns
+
+    def _spy(*a, **k):
+        calls.append(k.get("nCols", a[1] if len(a) > 1 else None))
+        return real(*a, **k)
+
+    monkeypatch.setattr(pg, "BalancedColumns", _spy)
+    items = [
+        ExamItem(question_number=str(i), question_text_verbatim=f"سوال {i}",
+                 options=["ڏاچي", "اٺ", "گهوڙي", "ٻڪري"], assigned_marks=1.0)
+        for i in range(1, 7)
+    ]
+    mcq_paper = ExamPaperExtraction(
+        header=InstitutionHeader(institution_name_verbatim="پبلس اسڪول", total_marks=6),
+        sections=[ExamSection(section_title="MCQs", items=items)],
+    )
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = os.path.join(tmpdir, "auto.pdf")
+        generate_sindhi_pdf([mcq_paper], pdf_path, language="sindhi", layout={"columns": "auto"})
+        assert calls == [2]  # auto + MCQ-heavy → the preview's two-column flow
+        calls.clear()
+        pdf_path2 = os.path.join(tmpdir, "one.pdf")
+        generate_sindhi_pdf([mcq_paper], pdf_path2, language="sindhi", layout={"columns": "one"})
+        assert calls == []   # one line one question — full width, no columns
+
+
+
 def test_document_pdf_honours_layout_too():
     """The template documents (letters/applications) get the same honest
     knobs — margins wide actually widens the frame."""

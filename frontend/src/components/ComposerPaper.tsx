@@ -81,6 +81,12 @@ const SHEET_CSS = `
 .composer-opts { font-size:10pt; color:var(--ink); }
 .composer-opts .opt { white-space:nowrap; margin-inline-end:7pt; }
 .composer-opts .opt b { font-weight:700; }
+/* option_style=below / auto — each MCQ option on its own line beneath the
+   question: the classic print flow the PDF has always produced, so the
+   screen IS the page (found live: the teacher asked for exactly this and
+   the preview could not show it). */
+.composer-opts.opts-below { display:block; margin-top:1pt; }
+.composer-opts.opts-below .opt { display:block; white-space:normal; margin-inline-end:0; }
 .composer-marks { color:var(--gray); font-size:9pt; }
 .composer-empty { padding:64px 20px; text-align:center; color:#94a3b8; font-size:13px; }
 @media print {
@@ -127,7 +133,8 @@ function renderQuestion(
   item: ExamItem,
   idx: number,
   isRtl: boolean,
-  letters: string[]
+  letters: string[],
+  optsBelow: boolean
 ): { node: React.ReactNode; isMcq: boolean } | null {
   if (isOrLine(item.question_number) || isOrLine(item.question_text_verbatim)) {
     return {
@@ -168,15 +175,24 @@ function renderQuestion(
             {ln}
           </p>
         ))}
-        {isMcq && (
-          <span className="composer-opts">
-            {opts.slice(0, 4).map((o, oi) => (
-              <span className="opt" key={`o${oi}`}>
-                <b>({letters[oi] || oi + 1})</b> {o}
-              </span>
-            ))}
-          </span>
-        )}
+        {isMcq &&
+          (optsBelow ? (
+            <div className="composer-opts opts-below">
+              {opts.slice(0, 4).map((o, oi) => (
+                <div className="opt" key={`o${oi}`}>
+                  <b>({letters[oi] || oi + 1})</b> {o}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <span className="composer-opts">
+              {opts.slice(0, 4).map((o, oi) => (
+                <span className="opt" key={`o${oi}`}>
+                  <b>({letters[oi] || oi + 1})</b> {o}
+                </span>
+              ))}
+            </span>
+          ))}
       </div>
     ),
   };
@@ -224,6 +240,11 @@ export default function ComposerPaper({
 
   const header = paper?.header;
   const layout = paper?.layout || undefined;
+  // option_style (set_layout): "below" stacks every option under the
+  // question; "inline" keeps them on one line after it; "auto" — the
+  // default — is the classic print flow (below), the same way the PDF
+  // resolves it, so the preview never lies about the print.
+  const optsBelow = (layout?.option_style || "auto") !== "inline";
   const school =
     (header?.institution_name_verbatim || "").trim() || (isRtl ? "امتحاني پرچو" : "Examination Paper");
   const examBits = [
@@ -292,7 +313,7 @@ export default function ComposerPaper({
             </div>
             {(paper.sections || []).map((sec, si) => {
               const rendered = (sec.items || [])
-                .map((item, ii) => renderQuestion(item, ii, isRtl, letters))
+                .map((item, ii) => renderQuestion(item, ii, isRtl, letters, optsBelow))
                 .filter(Boolean) as { node: React.ReactNode; isMcq: boolean }[];
               if (!sec.section_title && !sec.section_instructions && rendered.length === 0) return null;
               const mcqCount = rendered.filter((r) => r.isMcq).length;

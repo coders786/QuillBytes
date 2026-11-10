@@ -146,14 +146,18 @@ def test_tools_declare_exactly_fourteen_functions():
     for d in decls:
         if d.name == "remember_correction":
             assert set(d.parameters.required) == {"key_pattern", "canonical_value"}
-    # set_layout carries the four layout knobs with enum-pinned values —
-    # the worker rejects anything else, so the wire should too
+    # set_layout carries the FIVE layout knobs with enum-pinned values —
+    # the worker rejects anything else, so the wire should too. option_style
+    # is the knob that did not exist when the teacher asked for "beneath
+    # question mcqs on next line" (found live: the model answered with a
+    # line-spacing tweak, then re-composed and claimed success over nothing).
     for d in decls:
         if d.name == "set_layout":
             props = d.parameters.properties
-            assert set(props.keys()) == {"line_spacing", "columns", "text_size", "margins", "target"}
+            assert set(props.keys()) == {"line_spacing", "columns", "option_style", "text_size", "margins", "target"}
             assert set(props["line_spacing"].enum) == {"compact", "normal", "relaxed"}
             assert set(props["columns"].enum) == {"auto", "one", "two"}
+            assert set(props["option_style"].enum) == {"auto", "inline", "below"}
             assert set(props["text_size"].enum) == {"small", "normal", "large"}
             assert set(props["margins"].enum) == {"narrow", "normal", "wide"}
             assert set(d.parameters.required) == set()
@@ -169,9 +173,14 @@ def test_orchestrator_prompt_pins_workers_and_truth():
     assert ca.TOOL_SET_LAYOUT in prompt
     assert "WORKERS DO THE WORK" in prompt
     assert "unforgivable" in prompt.lower()
-    # routing: looks -> set_layout, never edit_artifact
+    # routing: looks -> set_layout, never edit_artifact, never compose_paper
     assert "NEVER" in prompt and ca.TOOL_EDIT_ARTIFACT in prompt
     assert "set_layout tasks" in prompt.lower() or "set_layout" in prompt
+    # the phrase → knob map (found live twice: "one line one question" came
+    # back as a line-spacing tweak, then a re-compose claimed the rest)
+    assert "one line one question" in prompt
+    assert "option_style=below" in prompt
+    assert "columns=one" in prompt
 
 
 def test_essentials_roster_matches_the_interrogation_contract():
@@ -1508,3 +1517,126 @@ def test_agent_context_block_surfaces_the_live_layout(monkeypatch):
     text = contents[0].parts[0].text if hasattr(contents[0], "parts") else str(contents[0])
     assert "CURRENT PAPER LAYOUT" in text
     assert '"line_spacing": "relaxed"' in text
+
+
+# ---------------------------------------------------------------------------
+# option_style + the live-production phrase map (the screenshots bug: the
+# teacher asked "one line one question per line and beneath question mcqs on
+# next line" twice — a line-spacing tweak and a re-compose claimed success
+# twice while the page never moved)
+# ---------------------------------------------------------------------------
+
+def test_infer_look_tasks_maps_the_exact_live_phrases():
+    # the exact strings from the live production screenshots
+    assert ca._infer_look_tasks("one line one question") == {"columns": "one"}
+    assert ca._infer_look_tasks(
+        "one line one question per line and beneath question mcqs on next line"
+    ) == {"columns": "one", "option_style": "below"}
+    # the Roman-Urdu variants the teachers actually type
+    assert ca._infer_look_tasks("har sawal apni line par") == {"columns": "one"}
+    assert ca._infer_look_tasks(
+        "har sawal apni line par aur options neeche kar dein"
+    ) == {"columns": "one", "option_style": "below"}
+    assert ca._infer_look_tasks("options ko next line par dein") == {"option_style": "below"}
+    assert ca._infer_look_tasks("options ko same line par rakho") == {"option_style": "inline"}
+    # the pre-existing mappings keep working
+    assert ca._infer_look_tasks("do columns kar dein") == {"columns": "two"}
+    assert ca._infer_look_tasks("lines ka faasla barha dein") == {"line_spacing": "relaxed"}
+    # a content request maps to NOTHING — the net must never move the page
+    # for a non-look message
+    assert ca._infer_look_tasks("school ka naam change kar do") == {}
+
+
+def test_execute_set_layout_applies_option_style():
+    session_paper = json.loads(json.dumps(GOOD_PAPER))
+    state = {"paper": None, "session_paper": session_paper, "document": None,
+             "session_document": None, "tool_events": []}
+    ok, payload = ca._execute_tool(
+        ca.TOOL_SET_LAYOUT, {"columns": "one", "option_style": "below"}, state)
+    assert ok is True
+    assert payload["changed"]["columns"] == {"from": "auto", "to": "one"}
+    assert payload["changed"]["option_style"] == {"from": "auto", "to": "below"}
+    assert state["paper"]["layout"]["option_style"] == "below"
+    assert state["paper"] is not session_paper  # mutated copy, stored pristine
+    assert state["tool_events"][0]["changed"] == {"columns": "one", "option_style": "below"}
+    # the human summary speaks teacher words, not knob ids
+    assert "options" in payload["summary"]
+
+
+def test_agent_compose_preserves_the_session_layout(monkeypatch):
+    """LOOK SURVIVES RECOMPOSE (found live: the lite model answered a look
+    request by re-composing — the chip said 'Paper composed' while the
+    teacher's look choices died, because the regenerated CONTENT schema has
+    no layout keys). The fresh paper must carry the session's layout."""
+    layouted = json.loads(json.dumps(GOOD_PAPER))
+    layouted["layout"] = {"columns": "one", "option_style": "below", "line_spacing": "relaxed"}
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": "compose_paper", "args": {"assumptions_ok": True}}], "text": ""},
+        {"text": "Paper ready"},
+    ])
+    result = ca.run_agent_turn(layouted, [], "make it again")
+    assert result["changed"] is True
+    assert result["paper"]["layout"]["columns"] == "one"
+    assert result["paper"]["layout"]["option_style"] == "below"
+    assert result["paper"]["layout"]["line_spacing"] == "relaxed"
+
+
+def test_agent_safety_net_applies_the_look_after_a_compose(monkeypatch):
+    """THE LIVE PRODUCTION BUG, pinned (turn 2 of the screenshots): the
+    teacher asked for the look, the model re-composed instead, claimed
+    'options us ke bilkul neechay hain' — and nothing moved. The net now
+    runs the inferred worker task ON TOP of the composed paper so the claim
+    becomes TRUE (and the composed paper keeps it via promotion)."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": "compose_paper", "args": {"assumptions_ok": True}}], "text": ""},
+        {"text": "Main ne paper ko update kar diya hai — ab har question apni line par hai!"},
+    ])
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [],
+        "one line one question per line and beneath question mcqs on next line",
+    )
+    events = [e for e in result["tool_events"] if e["type"] == "layout_changed"]
+    assert any(e.get("inferred") and e["changed"] == {"columns": "one", "option_style": "below"}
+               for e in events)
+    # the artifact REALLY carries it — the reply's claim is now true
+    assert result["paper"]["layout"]["columns"] == "one"
+    assert result["paper"]["layout"]["option_style"] == "below"
+    assert result["changed"] is True
+
+
+def test_agent_safety_net_delta_after_a_wrong_knob_call(monkeypatch):
+    """THE OTHER LIVE BUG, pinned (turn 1 of the screenshots): the text said
+    'one line one question' and the model delegated line_spacing — the chip
+    said 'Layout updated — line spacing' while the questions stayed where
+    they were. The net applies the REMAINING inferred knobs (the delta), so
+    the claim ends up true without re-applying what already moved."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": "set_layout", "args": {"line_spacing": "compact"}}]},
+        {"text": "Ho gaya — har question apni line par hai."},
+    ])
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "one line one question",
+    )
+    events = [e for e in result["tool_events"] if e["type"] == "layout_changed"]
+    assert len(events) == 2  # the worker's call + the net's delta
+    assert events[0]["changed"] == {"line_spacing": "compact"}
+    assert events[1]["changed"] == {"columns": "one"}
+    assert events[1].get("inferred") is True
+    assert result["paper"]["layout"]["columns"] == "one"
+    assert result["paper"]["layout"]["line_spacing"] == "compact"
+
+
+def test_agent_safety_net_never_reapplies_an_applied_knob(monkeypatch):
+    """The worker already moved the knob the teacher asked for — the net
+    must not fire a second (no-op or duplicate) event for it."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": "set_layout", "args": {"columns": "one", "option_style": "below"}}]},
+        {"text": "Ho gaya — har sawal apni line par, options neeche."},
+    ])
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [],
+        "one line one question per line and mcqs on next line",
+    )
+    events = [e for e in result["tool_events"] if e["type"] == "layout_changed"]
+    assert len(events) == 1  # the worker did it all; nothing left to infer
+    assert events[0].get("inferred") is None

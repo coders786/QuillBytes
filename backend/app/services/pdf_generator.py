@@ -55,10 +55,18 @@ FONT_NAME_BOLD = "SonarDocsSindhi-Bold"
 # LAYOUT KNOBS (the set_layout worker's print side — user mandate: the
 # teacher asked to change "the lines and layout of the page" and the chat
 # claimed it while the PDF could not. Both renderers now honour the same
-# four knobs. Values are the artifact_layout tokens.)
+# five knobs. Values are the artifact_layout tokens.)
 _MARGIN_PT = {"narrow": 20, "normal": 40, "wide": 58}
 _TEXT_SCALE = {"small": 0.9, "normal": 1.0, "large": 1.14}
 _GAP_SCALE = {"compact": 0.55, "normal": 1.0, "relaxed": 1.7}
+
+# Option letters — the app prints (الف) (ب) (ج) (د) itself (the compose
+# instruction says options arrive WITHOUT prefixes; the preview has always
+# added them). The PDF does the same now, only when the option does not
+# already carry a marker (OCR-verbatim options often arrive with their own).
+_RTL_OPT_LETTERS = ("الف", "ب", "ج", "د")
+_LTR_OPT_LETTERS = ("A", "B", "C", "D")
+_HAS_OPT_MARKER = re.compile(r"^[A-Za-z0-9٠-٩۰-۹]\s*[.)،:]")
 
 # Candidate fonts, in priority order. Amiri MUST come first: SIL Lateef maps
 # ZERO Arabic Presentation Forms (fontTools-verified), so reshaped cursive
@@ -234,19 +242,45 @@ def _number_prefix(qnum: Optional[str]) -> str:
     return q + " "
 
 
-def _question_flowables(item, styles, is_rtl) -> List:
+def _lettered_options(options: List[str], is_rtl: bool) -> List[str]:
+    """The printable option strings — (الف)/(A) prefixes added ONLY when the
+    option does not already carry a marker (matches the preview exactly)."""
+    letters = _RTL_OPT_LETTERS if is_rtl else _LTR_OPT_LETTERS
+    out: List[str] = []
+    for i, opt in enumerate(options):
+        o = str(opt or "").strip()
+        if not o:
+            continue
+        if looks_like_option_line(o) or _HAS_OPT_MARKER.match(o):
+            out.append(o)
+        else:
+            out.append(f"({letters[i % 4]}) {o}")
+    return out
+
+
+def _question_flowables(
+    item, styles, is_rtl, option_style: str = "auto"
+) -> List:
     """One exam item → question line(s) + option lines + gray translation.
-    Any answer-shaped line is dropped here too (defense in depth)."""
+    Any answer-shaped line is dropped here too (defense in depth).
+
+    option_style (the set_layout knob):
+    - "auto"/"below" — each option on its own line beneath the question
+      (the classic board print flow, the PDF's long-standing look),
+    - "inline" — all options on ONE line right after the question (the
+      compact print-economy look the preview shows for it).
+    """
     shape = shape_sindhi_text if is_rtl else (lambda s: escape(str(s or "")))
     raw = strip_check_marks(item.question_text_verbatim or "")
     if not raw:
         return []
 
     lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
-    provided_options = [strip_check_marks(o) for o in (item.options or []) if strip_check_marks(o)]
-    if provided_options:
+    clean_options = [strip_check_marks(o) for o in (item.options or []) if strip_check_marks(o)]
+    if clean_options:
         # options live in their own field — never render them twice
         lines = [ln for ln in lines if not looks_like_option_line(ln)]
+    provided_options = _lettered_options(clean_options, is_rtl)
 
     prefix = _number_prefix(item.question_number)
     flow: List = []
@@ -256,9 +290,17 @@ def _question_flowables(item, styles, is_rtl) -> List:
         txt = (prefix + ln) if (idx == 0 and prefix) else ln
         flow.append(Paragraph(shape(txt), styles["question"]))
 
-    for opt in provided_options:
-        if not is_answer_line(opt):
-            flow.append(Paragraph(shape(opt), styles["option"]))
+    if option_style == "inline" and provided_options:
+        # ONE line carrying every option — shaped as a whole (like the meta
+        # line) so the bidi order matches the browser: first option at the
+        # reading edge in RTL, natural left-to-right order in English.
+        printable = [o for o in provided_options if not is_answer_line(o)]
+        if printable:
+            flow.append(Paragraph(shape("   ".join(printable)), styles["option"]))
+    else:
+        for opt in provided_options:
+            if not is_answer_line(opt):
+                flow.append(Paragraph(shape(opt), styles["option"]))
 
     tv = strip_check_marks(item.translation_verbatim or "").strip()
     if tv and not is_answer_line(tv):
@@ -424,7 +466,7 @@ def generate_sindhi_pdf(
                 if is_or_line(item.question_text_verbatim or "") or is_or_line(item.question_number or ""):
                     item_blocks.append([Paragraph(shape_sindhi_text("يا"), styles["or_line"])])
                     continue
-                block = _question_flowables(item, styles, is_rtl)
+                block = _question_flowables(item, styles, is_rtl, lay["option_style"])
                 if block:
                     block.append(Spacer(1, item_gap))
                     item_blocks.append(block)
@@ -440,9 +482,20 @@ def generate_sindhi_pdf(
                 section_flows.extend(head)
             # columns="two" — real balanced two-column print for this section
             # (the preview has always done this for MCQs; now the PDF does
-            # too, so the download matches the screen). "one"/"auto" keep the
-            # classic full-width flow.
-            if lay["columns"] == "two" and item_blocks:
+            # too, so the download matches the screen). "auto" follows the
+            # SAME MCQ heuristic as the preview (≥4 MCQs in the section) —
+            # found live: the preview showed a two-column one-pager while
+            # the download printed a three-page single column. "one" keeps
+            # the classic full-width flow ("one line one question").
+            mcq_count = sum(
+                1
+                for it in sec.items
+                if len([o for o in (it.options or []) if strip_check_marks(o)]) >= 2
+            )
+            want_two = lay["columns"] == "two" or (
+                lay["columns"] == "auto" and mcq_count >= 4
+            )
+            if want_two and item_blocks:
                 story.extend(head)
                 story.append(BalancedColumns(section_flows, nCols=2))
                 used_columns = True
@@ -489,7 +542,7 @@ def generate_sindhi_pdf(
                     if is_or_line(item.question_text_verbatim or "") or is_or_line(item.question_number or ""):
                         blocks.append([Paragraph(shape_sindhi_text("يا"), styles["or_line"])])
                         continue
-                    block = _question_flowables(item, styles, is_rtl)
+                    block = _question_flowables(item, styles, is_rtl, lay["option_style"])
                     if block:
                         block.append(Spacer(1, item_gap))
                         blocks.append(block)

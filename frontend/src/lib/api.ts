@@ -760,6 +760,10 @@ export interface PaperLayout {
   line_spacing?: "compact" | "normal" | "relaxed";
   text_size?: "small" | "normal" | "large";
   margins?: "narrow" | "normal" | "wide";
+  /** Where MCQ options print: below — on the next line(s) under the
+   *  question (the classic print flow, also the "auto" default); inline —
+   *  on the same line right after the question. Mirrors the backend. */
+  option_style?: "auto" | "inline" | "below";
 }
 
 export interface SchoolDocument {

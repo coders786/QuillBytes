@@ -71,16 +71,18 @@ export default function ToolEventChips({
         } else if (ev.type === "memory_saved") {
           chip = `🧠 Remembered${ev.title ? `: ${ev.title}` : ""}`;
         } else if (ev.type === "layout_changed") {
-          // The set_layout worker's REAL diff — the chip shows only what
-          // actually moved (the orchestrator's claim is the result's claim).
+          // The set_layout worker's REAL diff — the chip shows exactly what
+          // moved AND where it moved to (the orchestrator's claim is the
+          // result's claim, values included).
           const words: Record<string, string> = {
             columns: "columns",
             line_spacing: "line spacing",
             text_size: "text size",
             margins: "margins",
+            option_style: "options",
           };
-          const moved = Object.keys(ev.changed || {})
-            .map((k) => words[k] || k)
+          const moved = Object.entries(ev.changed || {})
+            .map(([k, v]) => `${words[k] || k}: ${v}`)
             .join(", ");
           chip = `✓ Layout updated${moved ? ` — ${moved}` : ""}`;
         }

@@ -235,12 +235,20 @@ YOUR TOOLS — and when to use them:
    document on their screen when nothing is attached. "Is par school ka naam
    laga dein", "watermark it".
 14. {TOOL_SET_LAYOUT}: change how the page LOOKS — the lines and the layout.
-   Line spacing ("lines ka faasla barha dein", "double spacing"), one or two
-   columns, bigger or smaller text, narrow or wide margins. Each change is a
-   TASK you delegate: pass ONLY the knobs the teacher asked for; the worker
-   applies them for real and reports back exactly what moved — report THAT,
-   nothing more. If they say "isay pehlay jaisa kar do", set the knobs back
-   (columns=auto, line_spacing=normal, text_size=normal, margins=normal).
+   Each change is a TASK you delegate: pass ONLY the knobs the teacher asked
+   for; the worker applies them for real and reports back exactly what moved
+   — report THAT, nothing more. The phrase → knob map (use it, never guess):
+   - "one line one question" / "one question per line" / "har sawal apni
+     line par" → columns=one. "two columns / side by side" → columns=two.
+   - "options on the next line" / "beneath the question" / "mcqs neeche" →
+     option_style=below. "options with the question / same line" →
+     option_style=inline.
+   - "double spacing / faasla barha" → line_spacing=relaxed; "compact /
+     tight / faasla kam" → line_spacing=compact.
+   - "font bara kar do" → text_size=large; "font chhota" → text_size=small.
+   - "margins wide / kam" → margins=wide / narrow.
+   If they say "isay pehlay jaisa kar do", set the knobs back (columns=auto,
+   line_spacing=normal, text_size=normal, margins=normal, option_style=auto).
 
 THE ORCHESTRATOR RULE — WORKERS DO THE WORK, RESULTS ARE THE TRUTH (hard
 user mandate — found live: the model claimed a layout change that never
@@ -248,9 +256,11 @@ happened):
 - You are the ORCHESTRATOR. Your words alone can NEVER touch the paper or
   the document — every change is a TASK delegated to a worker tool, and the
   worker's RESULT is the only proof anything happened.
-- LOOKS (lines, spacing, columns, font size, margins, layout) are
-  {TOOL_SET_LAYOUT} tasks — NEVER {TOOL_EDIT_ARTIFACT} (regeneration rewrites
-  CONTENT; it cannot move a margin), and never a bare promise.
+- LOOKS (lines, spacing, columns, font size, margins, layout, where the MCQ
+  options sit) are {TOOL_SET_LAYOUT} tasks — NEVER {TOOL_EDIT_ARTIFACT}
+  (regeneration rewrites CONTENT; it cannot move a margin), never
+  {TOOL_COMPOSE_PAPER} for a look-only request (a fresh paper does not
+  honour the phrase either), and never a bare promise.
 - CONTENT (questions, wording, marks, names, dates, tone) are
   {TOOL_EDIT_ARTIFACT} tasks.
 - Before you say "done / changed / ho gaya", CHECK: did a tool result in this
@@ -625,10 +635,12 @@ def _build_tools(types: Any) -> List[Any]:
                 description=(
                     "Change how the current paper/document LOOKS — the lines and "
                     "the layout. Real knobs, applied for real: line spacing, one "
-                    "or two columns, text size, page margins. This is a worker "
-                    "task: pass ONLY the knobs the teacher asked for (leave the "
-                    "rest null); the result reports exactly what changed — report "
-                    "only that. NEVER use edit_artifact for looks; NEVER promise a "
+                    "or two columns, where the MCQ options sit (same line as the "
+                    "question or on the next line below it), text size, page "
+                    "margins. This is a worker task: pass ONLY the knobs the "
+                    "teacher asked for (leave the rest null); the result reports "
+                    "exactly what changed — report only that. NEVER use "
+                    "edit_artifact or compose_paper for looks; NEVER promise a "
                     "look change without this call. Needs a paper or document to "
                     "already exist."
                 ),
@@ -644,9 +656,20 @@ def _build_tools(types: Any) -> List[Any]:
                         "columns": types.Schema(
                             type=t.STRING,
                             enum=list(artifact_layout.ALLOWED["columns"]),
-                            description="Question flow: one full-width column, "
-                            "two columns (short/MCQ questions side by side), or "
-                            "auto (the engine's own choice).",
+                            description="Question flow: one full-width column — "
+                            "each question on its own line ('one line one "
+                            "question', 'har sawal apni line par'); two columns "
+                            "(short/MCQ questions side by side); or auto (the "
+                            "engine's own choice).",
+                        ),
+                        "option_style": types.Schema(
+                            type=t.STRING,
+                            enum=list(artifact_layout.ALLOWED["option_style"]),
+                            description="Where the MCQ options print: below — on "
+                            "the next line(s) beneath the question ('options "
+                            "neeche kar dein', 'mcqs on the next line'); inline "
+                            "— on the same line right after the question; auto "
+                            "— the classic print flow (below).",
                         ),
                         "text_size": types.Schema(
                             type=t.STRING,
@@ -1830,6 +1853,90 @@ def _function_response_part(types: Any, name: str, ok: bool, payload: Dict[str, 
 
 
 # ---------------------------------------------------------------------------
+# the look safety net's phrase reader — module-level so tests can pin the
+# exact teacher phrases to the exact knobs (found live: "one line one
+# question" mapped to nothing, and the model's line-spacing tweak stood as
+# the whole answer)
+# ---------------------------------------------------------------------------
+
+_LOOK_RE = re.compile(
+    r"\b(layout|format|line|lines|spacing|spaced|space|column|columns|margin"
+    r"|margins|font|faasla|bara|bada|chota|chhota|khali|لائين|لائن|فونٽ|ترتيب|خالي)\b",
+    re.IGNORECASE,
+)
+_CLAIM_RE = re.compile(
+    r"\b(changed|change kar|done|updated|applied|adjusted|set |ho gaya|hogaya"
+    r"|badal|tabdeel|kar diya|kar dia|bana diya|update kar)\b",
+    re.IGNORECASE,
+)
+
+
+def _infer_look_tasks(text: str) -> Dict[str, str]:
+    """Teacher phrase → layout knobs. Conservative by design: only
+    unambiguous phrases map to a knob — a wrong inference would move the
+    page in a way nobody asked for."""
+    low = (text or "").lower()
+    out: Dict[str, str] = {}
+    # "one line one question" / "one question per line" / "har sawal apni
+    # line par" — the LIVE production phrase the old net could not read
+    # (it only knew the literal word "column", so the model's line-spacing
+    # tweak stood as the only change and the claim stayed false).
+    if (
+        re.search(r"(one|1|ek|single)\s+line.{0,16}(one|1|ek)\s+(question|sawal|swal|mcq)", low)
+        or re.search(
+            r"(one|1|ek|each|every|har)\s+(question|sawal|swal|mcq)s?\s+"
+            r"(per|on)\s+(a\s+|one\s+|its\s+|own\s+|each\s+|apni\s+|har\s+|the\s+)?"
+            r"(new\s+|next\s+|separate\s+|single\s+)?lines?\b",
+            low,
+        )
+        or re.search(r"(question|sawal|swal)s?\s+apni\s+line", low)
+        or re.search(r"one\s+question\s+per\s+line", low)
+        or re.search(r"(sawal|swal|question)\s+ek\s+line", low)
+    ):
+        out["columns"] = "one"
+    # Where the MCQ options go — the knob that did not exist when the
+    # teacher asked for "beneath question mcqs on next line" (found live:
+    # the model answered with a line-spacing tweak, then re-composed and
+    # claimed "options us ke bilkul neechay hain" over nothing).
+    if (
+        re.search(
+            r"(options?|mcqs?|jawabaat|choices)\s+(on\s+the\s+|in\s+the\s+|ko\s+)?"
+            r"(next|new|below|under|beneath|alag|separate)\s*(line|lines)?",
+            low,
+        )
+        or re.search(r"(options?|mcqs?|choices)\s+(neeche|niche|tale|heth)", low)
+        or re.search(r"(neeche|niche|heth)\s+(options?|mcqs?|jawab)", low)
+        or re.search(r"beneath\s+(the\s+)?(question|mcq)", low)
+        or re.search(r"(options?|mcqs?)\s+us\s+ke\s+(bilkul\s+)?neeche", low)
+    ):
+        out["option_style"] = "below"
+    elif re.search(r"(options?|mcqs?|choices)\s+(on\s+the\s+|ko\s+)?same\s+line", low) \
+            or re.search(r"(options?|mcqs?)\s+(saath|sath|ke\s+saath|ke\s+sath)", low):
+        out["option_style"] = "inline"
+    if re.search(r"\b(two|2|double|dwi|do)[\s-]*columns?\b", low):
+        out["columns"] = "two"
+    elif re.search(r"\b(one|1|single|ek)[\s-]*columns?\b", low):
+        out["columns"] = "one"
+    if re.search(r"\b(double|wide|relaxed|zyada|barha)[\s-]*(spac|line|faasla)", low) \
+            or re.search(r"\b(spac|faasla|line)[a-z]*\s*(barha|zyada|wide|double)\b", low):
+        out["line_spacing"] = "relaxed"
+    elif re.search(r"\b(single|compact|tight|kam)[\s-]*(spac|line|faasla)", low) \
+            or re.search(r"\b(spac|faasla)[a-z]*\s*(kam|tight|compact)\b", low):
+        out["line_spacing"] = "compact"
+    if re.search(r"\b(big|bigger|large|large)\s*(font|text|size)|font\s*(bara|bada|barha)|text\s*(bara|bada)|bara\s*(font|text|kar)\b", low) \
+            or re.search(r"\b(bara|bada)\b.*(font|text|size)\b", low):
+        out["text_size"] = "large"
+    elif re.search(r"\b(small|smaller|tiny)\s*(font|text|size)|font\s*(chota|chhota|kam)|text\s*(chota|chhota)|chhota\s*(font|text|kar)\b", low) \
+            or re.search(r"\b(chota|chhota)\b.*(font|text|size)\b", low):
+        out["text_size"] = "small"
+    if re.search(r"\bnarrow\s*margins?\b|\bmargins?\s*(kam|narrow|tight)\b", low):
+        out["margins"] = "narrow"
+    elif re.search(r"\b(wide|bara|bada|zyada)\s*margins?\b|\bmargins?\s*(wide|bara|bada|zyada)\b", low):
+        out["margins"] = "wide"
+    return out
+
+
+# ---------------------------------------------------------------------------
 # agent turn — the public entry point
 # ---------------------------------------------------------------------------
 
@@ -1974,10 +2081,23 @@ def run_agent_turn(
                 state["_compose_blocked"] = verdict
             else:
                 compose_context = list(contents)  # everything the agent has seen
-                state["_compose_candidate"] = _rotating(
+                candidate = _rotating(
                     _get_or_build_client,
                     lambda client: _structured_compose_call(client, types, compose_context),
                 )
+                # LOOK SURVIVES RECOMPOSE (found live in production: the lite
+                # model answered a look request by re-composing — chip said
+                # "Paper composed" while the teacher's look choices died,
+                # because the regenerated CONTENT schema has no layout keys).
+                # The session paper's layout rides onto the fresh paper — the
+                # same discipline the edit path applies below.
+                if candidate is not None and isinstance(
+                    (state.get("session_paper") or {}).get("layout"), dict
+                ):
+                    candidate["layout"] = artifact_layout.normalize_layout(
+                        state["session_paper"]["layout"]
+                    )
+                state["_compose_candidate"] = candidate
 
         edit_requested = any(name == TOOL_EDIT_ARTIFACT for name, _ in calls)
         if edit_requested and state.get("_edit_candidate") is None:
@@ -2100,57 +2220,33 @@ def run_agent_turn(
     # SAFETY NET (found live in production, twice): the lite model SAID it
     # changed "the lines and layout" while function_calls was 0 (or the call
     # never produced an event) — words alone move no margin. When an artifact
-    # exists, nothing actually changed this turn, the teacher's message
-    # plainly asks for a LOOK change, and the reply plainly claims success,
-    # run the inferred worker task so the claim on their screen becomes TRUE.
-    # Conservative by design: only unambiguous phrases map to a knob.
-    _LOOK_RE = re.compile(
-        r"\b(layout|format|line|lines|spacing|spaced|space|column|columns|margin"
-        r"|margins|font|faasla|bara|bada|chota|chhota|khali|لائين|لائن|فونٽ|ترتيب|خالي)\b",
-        re.IGNORECASE,
-    )
-    _CLAIM_RE = re.compile(
-        r"\b(changed|change kar|done|updated|applied|adjusted|set |ho gaya|hogaya"
-        r"|badal|tabdeel|kar diya|kar dia|bana diya|update kar)\b",
-        re.IGNORECASE,
-    )
+    # exists, the teacher's message plainly asks for a LOOK change, and the
+    # reply plainly claims success, run the inferred worker task so the claim
+    # on their screen becomes TRUE. The phrase reader lives at module level
+    # (_infer_look_tasks) where tests pin the exact live phrases.
 
-    def _infer_look_tasks(text: str) -> Dict[str, str]:
-        low = (text or "").lower()
-        out: Dict[str, str] = {}
-        if re.search(r"\b(two|2|double|dwi|do)[\s-]*columns?\b", low):
-            out["columns"] = "two"
-        elif re.search(r"\b(one|1|single|ek)[\s-]*columns?\b", low):
-            out["columns"] = "one"
-        if re.search(r"\b(double|wide|relaxed|zyada|barha)[\s-]*(spac|line|faasla)", low) \
-                or re.search(r"\b(spac|faasla|line)[a-z]*\s*(barha|zyada|wide|double)\b", low):
-            out["line_spacing"] = "relaxed"
-        elif re.search(r"\b(single|compact|tight|kam)[\s-]*(spac|line|faasla)", low) \
-                or re.search(r"\b(spac|faasla)[a-z]*\s*(kam|tight|compact)\b", low):
-            out["line_spacing"] = "compact"
-        if re.search(r"\b(big|bigger|large|large)\s*(font|text|size)|font\s*(bara|bada|barha)|text\s*(bara|bada)|bara\s*(font|text|kar)\b", low) \
-                or re.search(r"\b(bara|bada)\b.*(font|text|size)\b", low):
-            out["text_size"] = "large"
-        elif re.search(r"\b(small|smaller|tiny)\s*(font|text|size)|font\s*(chota|chhota|kam)|text\s*(chota|chhota)|chhota\s*(font|text|kar)\b", low) \
-                or re.search(r"\b(chota|chhota)\b.*(font|text|size)\b", low):
-            out["text_size"] = "small"
-        if re.search(r"\bnarrow\s*margins?\b|\bmargins?\s*(kam|narrow|tight)\b", low):
-            out["margins"] = "narrow"
-        elif re.search(r"\b(wide|bara|bada|zyada)\s*margins?\b|\bmargins?\s*(wide|bara|bada|zyada)\b", low):
-            out["margins"] = "wide"
-        return out
+    # Delta against the knobs this turn's set_layout ALREADY moved (found
+    # live: the text said "one line one question", the model delegated
+    # line_spacing instead of columns — a wrong-knob call claimed success).
+    # Knobs applied with the same value are never re-applied; the remaining
+    # inferred knobs still run, so the claim ends up TRUE either way.
+    _applied: Dict[str, str] = {}
+    for _ev in state["tool_events"]:
+        if _ev["type"] == "layout_changed":
+            _applied.update(_ev.get("changed") or {})
 
     if (
         _current_artifact(state)[0] is not None
-        and state.get("paper") is None
-        and state.get("document") is None
-        and not any(e["type"] == "layout_changed" for e in state["tool_events"])
         and user_text
         and _LOOK_RE.search(user_text)
         and reply
         and _CLAIM_RE.search(reply)
     ):
-        inferred = _infer_look_tasks(user_text)
+        inferred = {
+            k: v
+            for k, v in _infer_look_tasks(user_text).items()
+            if _applied.get(k) != v
+        }
         if inferred:
             target, _is_doc_target = _current_artifact(state)
             try:
@@ -2159,10 +2255,14 @@ def run_agent_turn(
                 # SQLAlchemy silently skips the UPDATE.
                 working = copy.deepcopy(target)
                 artifact_layout.apply_layout(working, inferred)
-                if _is_doc_target and state.get("document") is None:
+                # Promote UNCONDITIONALLY (found live in production): this
+                # turn's artifact may already sit in state (compose/edit ran
+                # first) — the net's mutated copy must REPLACE it, or the
+                # event claims a change the artifact never received.
+                if _is_doc_target:
                     state["document"] = working
                     state["paper"] = None
-                elif not _is_doc_target and state.get("paper") is None:
+                else:
                     state["paper"] = working
                     state["document"] = None
                 state["tool_events"].append({
