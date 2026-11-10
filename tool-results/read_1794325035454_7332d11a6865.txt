@@ -1,0 +1,854 @@
+     1→     1→"use client";
+     2→     2→
+     3→     3→import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+     4→     4→import {
+     5→     5→  FileText,
+     6→     6→  Loader2,
+     7→     7→  Menu,
+     8→     8→  Plus,
+     9→     9→  RefreshCw,
+    10→    10→  ShieldAlert,
+    11→    11→  Sparkles,
+    12→    12→} from "lucide-react";
+    13→    13→import CameraOverlay from "@/components/camera/CameraOverlay";
+    14→    14→import Composer from "@/components/chat/Composer";
+    15→    15→import PaperSheet from "@/components/chat/PaperSheet";
+    16→    16→import SessionSidebar from "@/components/chat/SessionSidebar";
+    17→    17→import ToolEventChips from "@/components/chat/ToolEventChips";
+    18→    18→import { useDictation } from "@/hooks/useDictation";
+    19→    19→import {
+    20→    20→  createComposeSession,
+    21→    21→  deleteComposeSession,
+    22→    22→  fetchComposeSession,
+    23→    23→  fetchHealth,
+    24→    24→  forgetSession,
+    25→    25→  isSessionGoneError,
+    26→    26→  listComposeSessions,
+    27→    27→  listLocalSessions,
+    28→    28→  mergeSessionLists,
+    29→    29→  rememberSession,
+    30→    30→  renameComposeSession,
+    31→    31→  sendComposeMessage,
+    32→    32→  sessionSummaryOf,
+    33→    33→  sniffPaperLanguage,
+    34→    34→  type BackendHealth,
+    35→    35→  type ComposeFilePayload,
+    36→    36→  type ComposeRestorePayload,
+    37→    37→  type ComposeSessionState,
+    38→    38→  type ComposeSessionSummary,
+    39→    39→} from "@/lib/api";
+    40→    40→import type { ExamPaperExtraction } from "@/lib/types";
+    41→    41→import { fileToJpegDataUrl } from "@/lib/imageDownscale";
+    42→    42→import { downloadComposeFile, downloadComposePdf, shareComposePdf } from "@/lib/delivery";
+    43→    43→
+    44→    44→/**
+    45→    45→ * SonarDocs — THE CHAT IS THE APP.
+    46→    46→ *
+    47→    47→ * One surface. No dashboard, no hero, no forms, no mode pickers. The whole
+    48→    48→ * UI is a conversation and the whole UX is chatting the paper into
+    49→    49→ * existence: the agent (gemini-3.5-flash-lite, native function calling)
+    50→    50→ * holds EVERY tool as a skill — it asks for photos (the camera opens by
+    51→    51→ * itself), interrogates the teacher, records what it learns, composes the
+    52→    52→ * paper with the appropriate engine, checks it, remembers corrections,
+    53→    53→ * and delivers the PDF / share sheet — all through plain talk. The paper
+    54→    54→ * itself is an artifact that slides over the chat when opened.
+    55→    55→ *
+    56→    56→ * Whole UX: muted monochrome. Black on zinc, nothing that shouts; red is
+    57→    57→ * reserved for errors/recording. History in the left rail (drawer on
+    58→    58→ * mobile): one chat = one paper.
+    59→    59→ */
+    60→    60→
+    61→    61→const STARTERS: { label: string; text: string }[] = [
+    62→    62→  { label: "Class 5 Sindhi paper — 20 MCQs", text: "Make a Class 5 Sindhi paper: 20 MCQs, 50 marks total, annual exam." },
+    63→    63→  { label: "Class 8 Science MCQ paper", text: "Make a Class 8 Science MCQ paper: 20 questions, total 40 marks, annual exam." },
+    64→    64→  { label: "Rebuild my old paper", text: "I have last year's paper — let me send you a photo of it and you rebuild it clean." },
+    65→    65→  { label: "Write my leave application", text: "Write my leave application for three days — I'll tell you the reason." },
+    66→    66→  { label: "Letter to the headmaster", text: "Write a formal letter to the headmaster — I'll tell you the topic." },
+    67→    67→  { label: "Merge my PDF files", text: "I have PDF files to merge into one — let me attach them." },
+    68→    68→];
+    69→    69→
+    70→    70→/** Client-side caps for PDF attachments (mirrors the backend schema — the
+    71→    71→ *  serverless request body is ~4.5MB, so ~2.5MB decoded per file, 4 files). */
+    72→    72→const MAX_PDF_FILES = 4;
+    73→    73→const MAX_PDF_BYTES = 2_500_000;
+    74→    74→
+    75→    75→function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
+    76→    76→  if (!meta || typeof meta !== "object") return null;
+    77→    77→  const engine = typeof meta.engine === "string" ? meta.engine : "";
+    78→    78→  const ms = typeof meta.elapsed_ms === "number" ? meta.elapsed_ms : 0;
+    79→    79→  if (!engine) return null;
+    80→    80→  const label = engine.includes("flash-lite") ? "Gemini 3.5 Flash-Lite" : engine;
+    81→    81→  return `${label} · ${(ms / 1000).toFixed(1)}s`;
+    82→    82→}
+    83→    83→
+    84→    84→/** The restore payload for a rotated session (send -> 404): the transcript
+    85→    85→ *  the client already holds, rebuilt server-side in ONE request. Images ride
+    86→    86→ *  only on the last few turns (payload bound) — the engine reads text turns
+    87→    87→ *  only; older photo turns keep their chips but drop the bulky data URL. */
+    88→    88→function restorePayloadOf(s: ComposeSessionState): ComposeRestorePayload {
+    89→    89→  const msgs = s.messages || [];
+    90→    90→  const keepImagesFrom = Math.max(0, msgs.length - 6);
+    91→    91→  return {
+    92→    92→    history: msgs.map((m, i) => ({
+    93→    93→      role: m.role,
+    94→    94→      text: m.text,
+    95→    95→      meta:
+    96→    96→        i >= keepImagesFrom
+    97→    97→          ? m.meta ?? null
+    98→    98→          : m.meta
+    99→    99→          ? { ...m.meta, image_data_url: undefined }
+   100→   100→          : null,
+   101→   101→    })),
+   102→   102→    paper: s.paper ?? null,
+   103→   103→    document: s.document ?? null,
+   104→   104→    intake: s.intake ?? null,
+   105→   105→    language: s.language,
+   106→   106→    title: s.title,
+   107→   107→  };
+   108→   108→}
+   109→   109→
+   110→   110→export default function ChatPage() {
+   111→   111→  const [session, setSession] = useState<ComposeSessionState | null>(null);
+   112→   112→  const [sessions, setSessions] = useState<ComposeSessionSummary[]>([]);
+   113→   113→  const [sessionsLoading, setSessionsLoading] = useState(true);
+   114→   114→  const [input, setInput] = useState("");
+   115→   115→  const [sending, setSending] = useState(false);
+   116→   116→  const [optimistic, setOptimistic] = useState<string | null>(null);
+   117→   117→  const [optimisticImage, setOptimisticImage] = useState<string | null>(null);
+   118→   118→  const [optimisticFiles, setOptimisticFiles] = useState<string[] | null>(null);
+   119→   119→  const [pendingPdfs, setPendingPdfs] = useState<ComposeFilePayload[]>([]);
+   120→   120→  const [error, setError] = useState<string | null>(null);
+   121→   121→  const [failedSend, setFailedSend] = useState<{
+   122→   122→    text: string;
+   123→   123→    imageDataUrl?: string;
+   124→   124→    files?: ComposeFilePayload[];
+   125→   125→  } | null>(null);
+   126→   126→  const [sidebarOpen, setSidebarOpen] = useState(false);
+   127→   127→  const [cameraOpen, setCameraOpen] = useState(false);
+   128→   128→  const [paperOpen, setPaperOpen] = useState(false);
+   129→   129→  const [pages, setPages] = useState(1);
+   130→   130→  const [health, setHealth] = useState<BackendHealth | null>(null);
+   131→   131→  const [elapsed, setElapsed] = useState(0);
+   132→   132→
+   133→   133→  const scrollRef = useRef<HTMLDivElement | null>(null);
+   134→   134→
+   135→   135→  const scrollBottom = useCallback(() => {
+   136→   136→    const el = scrollRef.current;
+   137→   137→    if (el) el.scrollTop = el.scrollHeight;
+   138→   138→  }, []);
+   139→   139→
+   140→   140→  useEffect(() => {
+   141→   141→    scrollBottom();
+   142→   142→  }, [session, optimistic, optimisticImage, sending, scrollBottom]);
+   143→   143→
+   144→   144→  // Live working status (user mandate): honest elapsed seconds + phase
+   145→   145→  // phrases in Roman Urdu + English. A photo turn reads, understands, then
+   146→   146→  // composes — the teacher sees exactly where the engine is instead of a
+   147→   147→  // silent "working…" that could sit there for minutes.
+   148→   148→  useEffect(() => {
+   149→   149→    if (!sending) {
+   150→   150→      setElapsed(0);
+   151→   151→      return;
+   152→   152→    }
+   153→   153→    const t = setInterval(() => setElapsed((s) => s + 1), 1000);
+   154→   154→    return () => clearInterval(t);
+   155→   155→  }, [sending]);
+   156→   156→
+   157→   157→  const workingPhrase = useCallback(
+   158→   158→    (photo: boolean) => {
+   159→   159→      if (photo) {
+   160→   160→        if (elapsed < 8) return "Reading your photo · aap ki photo parh rahe hain…";
+   161→   161→        if (elapsed < 25) return "Understanding the paper · paper samajh raha hoon…";
+   162→   162→        return "Composing your paper · paper tayyar ho raha hai…";
+   163→   163→      }
+   164→   164→      if (elapsed < 8) return "Thinking · soch raha hoon…";
+   165→   165→      if (elapsed < 25) return "Gathering the details · details jama kar raha hoon…";
+   166→   166→      return "Composing your paper · paper tayyar ho raha hai…";
+   167→   167→    },
+   168→   168→    [elapsed]
+   169→   169→  );
+   170→   170→
+   171→   171→  // ---- Sessions list -------------------------------------------------------
+   172→   172→
+   173→   173→  const refreshSessions = useCallback(async () => {
+   174→   174→    try {
+   175→   175→      const server = await listComposeSessions();
+   176→   176→      setSessions(mergeSessionLists(server, listLocalSessions()));
+   177→   177→    } catch {
+   178→   178→      setSessions(listLocalSessions()); // offline / instance rotated — registry keeps chats reachable
+   179→   179→    } finally {
+   180→   180→      setSessionsLoading(false);
+   181→   181→    }
+   182→   182→  }, []);
+   183→   183→
+   184→   184→  useEffect(() => {
+   185→   185→    void refreshSessions();
+   186→   186→    fetchHealth()
+   187→   187→      .then(setHealth)
+   188→   188→      .catch(() => setHealth(null));
+   189→   189→  }, [refreshSessions]);
+   190→   190→
+   191→   191→  // ---- URL sync (?s=<id>) — deep-linkable chats ----------------------------
+   192→   192→
+   193→   193→  useEffect(() => {
+   194→   194→    const params = new URLSearchParams(window.location.search);
+   195→   195→    const sid = params.get("s");
+   196→   196→    if (!sid || session) return;
+   197→   197→    fetchComposeSession(sid)
+   198→   198→      .then((s) => {
+   199→   199→        setSession(s);
+   200→   200→        rememberSession(sessionSummaryOf(s));
+   201→   201→        void refreshSessions();
+   202→   202→      })
+   203→   203→      .catch(() => {
+   204→   204→        forgetSession(sid);
+   205→   205→        void refreshSessions();
+   206→   206→      });
+   207→   207→    // eslint-disable-next-line react-hooks/exhaustive-deps
+   208→   208→  }, []);
+   209→   209→
+   210→   210→  const setUrlSession = useCallback((id: string | null) => {
+   211→   211→    const url = id ? `/?s=${encodeURIComponent(id)}` : "/";
+   212→   212→    window.history.replaceState(null, "", url);
+   213→   213→  }, []);
+   214→   214→
+   215→   215→  // ---- Voice ---------------------------------------------------------------
+   216→   216→
+   217→   217→  const dictation = useDictation(
+   218→   218→    useCallback((text: string) => {
+   219→   219→      setInput((v) => (v ? `${v} ${text}`.trim() : text));
+   220→   220→    }, [])
+   221→   221→  );
+   222→   222→
+   223→   223→  // ---- Send ----------------------------------------------------------------
+   224→   224→
+   225→   225→  const send = useCallback(
+   226→   226→    async (raw: string, imageDataUrl?: string, files?: ComposeFilePayload[]) => {
+   227→   227→      const text = raw.trim();
+   228→   228→      const turnFiles = files && files.length ? files.slice(0, MAX_PDF_FILES) : undefined;
+   229→   229→      if (sending) return;
+   230→   230→      if (!text && !imageDataUrl && !turnFiles) return;
+   231→   231→      setError(null);
+   232→   232→      setFailedSend(null);
+   233→   233→      setInput("");
+   234→   234→      setPendingPdfs([]);
+   235→   235→      if (dictation.listening) dictation.stop();
+   236→   236→      setSending(true);
+   237→   237→      setOptimistic(text || null);
+   238→   238→      setOptimisticImage(imageDataUrl ?? null);
+   239→   239→      setOptimisticFiles(turnFiles ? turnFiles.map((f) => f.name) : null);
+   240→   240→      try {
+   241→   241→        let next: ComposeSessionState;
+   242→   242→        if (session) {
+   243→   243→          try {
+   244→   244→            next = await sendComposeMessage(session.id, text, imageDataUrl, turnFiles);
+   245→   245→          } catch (e) {
+   246→   246→            if (!isSessionGoneError(e)) throw e;
+   247→   247→            // The serving instance rotated mid-chat (per-instance storage).
+   248→   248→            // The client holds the whole transcript — rebuild the session on
+   249→   249→            // the new instance and run the pending turn in the SAME request.
+   250→   250→            // The teacher sees nothing but their reply.
+   251→   251→            next = await createComposeSession(
+   252→   252→              text || undefined,
+   253→   253→              session.mode || "chat",
+   254→   254→              imageDataUrl,
+   255→   255→              restorePayloadOf(session),
+   256→   256→              turnFiles
+   257→   257→            );
+   258→   258→            rememberSession(sessionSummaryOf(next));
+   259→   259→            setUrlSession(next.id);
+   260→   260→            void refreshSessions();
+   261→   261→          }
+   262→   262→        } else {
+   263→   263→          // One round trip: the first message (text AND attachments together)
+   264→   264→          // creates the session AND runs the agent — a photo/PDF-first start is
+   265→   265→          // ONE request, so a fresh chat can never be split across two
+   266→   266→          // serverless instances.
+   267→   267→          next = await createComposeSession(text || undefined, "chat", imageDataUrl, undefined, turnFiles);
+   268→   268→          rememberSession(sessionSummaryOf(next));
+   269→   269→          setUrlSession(next.id);
+   270→   270→          void refreshSessions();
+   271→   271→        }
+   272→   272→        setSession(next);
+   273→   273→      } catch (e) {
+   274→   274→        setFailedSend({ text, imageDataUrl, files: turnFiles });
+   275→   275→        setError(e instanceof Error ? e.message : "Something went wrong — please try again.");
+   276→   276→      } finally {
+   277→   277→        setSending(false);
+   278→   278→        setOptimistic(null);
+   279→   279→        setOptimisticImage(null);
+   280→   280→        setOptimisticFiles(null);
+   281→   281→      }
+   282→   282→    },
+   283→   283→    [session, sending, dictation, setUrlSession, refreshSessions]
+   284→   284→  );
+   285→   285→
+   286→   286→  // ---- Session actions -----------------------------------------------------
+   287→   287→
+   288→   288→  const newPaper = useCallback(() => {
+   289→   289→    setSession(null);
+   290→   290→    setPaperOpen(false);
+   291→   291→    setInput("");
+   292→   292→    setError(null);
+   293→   293→    setFailedSend(null);
+   294→   294→    setPages(1);
+   295→   295→    setSidebarOpen(false);
+   296→   296→    setUrlSession(null);
+   297→   297→  }, [setUrlSession]);
+   298→   298→
+   299→   299→  const selectSession = useCallback(
+   300→   300→    async (id: string) => {
+   301→   301→      setSidebarOpen(false);
+   302→   302→      if (session?.id === id) return;
+   303→   303→      setError(null);
+   304→   304→      setFailedSend(null);
+   305→   305→      setPaperOpen(false);
+   306→   306→      try {
+   307→   307→        const s = await fetchComposeSession(id);
+   308→   308→        setSession(s);
+   309→   309→        rememberSession(sessionSummaryOf(s));
+   310→   310→        setUrlSession(id);
+   311→   311→      } catch {
+   312→   312→        forgetSession(id);
+   313→   313→        void refreshSessions();
+   314→   314→        setError("That chat is gone — its storage rotated. Start a new paper.");
+   315→   315→      }
+   316→   316→    },
+   317→   317→    [session?.id, setUrlSession, refreshSessions]
+   318→   318→  );
+   319→   319→
+   320→   320→  const renameSession = useCallback(
+   321→   321→    async (id: string, title: string) => {
+   322→   322→      try {
+   323→   323→        const s = await renameComposeSession(id, title);
+   324→   324→        rememberSession(sessionSummaryOf(s));
+   325→   325→        if (session?.id === id) setSession((prev) => (prev && prev.id === id ? s : prev));
+   326→   326→        void refreshSessions();
+   327→   327→      } catch {
+   328→   328→        void refreshSessions();
+   329→   329→      }
+   330→   330→    },
+   331→   331→    [session?.id, refreshSessions]
+   332→   332→  );
+   333→   333→
+   334→   334→  const deleteSession = useCallback(
+   335→   335→    async (id: string) => {
+   336→   336→      deleteComposeSession(id).catch(() => undefined);
+   337→   337→      forgetSession(id);
+   338→   338→      if (session?.id === id) {
+   339→   339→        setSession(null);
+   340→   340→        setUrlSession(null);
+   341→   341→      }
+   342→   342→      void refreshSessions();
+   343→   343→    },
+   344→   344→    [session?.id, setUrlSession, refreshSessions]
+   345→   345→  );
+   346→   346→
+   347→   347→  // ---- Photos & PDF attachments -------------------------------------------
+   348→   348→
+   349→   349→  const handleGalleryPick = useCallback(
+   350→   350→    async (e: React.ChangeEvent<HTMLInputElement>) => {
+   351→   351→      const picked = Array.from(e.target.files || []);
+   352→   352→      e.target.value = "";
+   353→   353→      if (!picked.length) return;
+   354→   354→      // PDFs accumulate as pending attachments (the pdf-manipulation skills'
+   355→   355→      // input — up to 4 per message); they ride the NEXT send. Images keep
+   356→   356→      // the existing one-tap photo flow.
+   357→   357→      const pdfs = picked.filter((f) => f.type === "application/pdf");
+   358→   358→      if (pdfs.length) {
+   359→   359→        const room = MAX_PDF_FILES - pendingPdfs.length;
+   360→   360→        if (room <= 0) {
+   361→   361→          setError(`Up to ${MAX_PDF_FILES} PDFs per message — send these in the next message.`);
+   362→   362→          return;
+   363→   363→        }
+   364→   364→        const accepted: ComposeFilePayload[] = [];
+   365→   365→        for (const f of pdfs.slice(0, room)) {
+   366→   366→          if (f.size > MAX_PDF_BYTES) {
+   367→   367→            setError(`"${f.name}" is too large — the limit is 2.5MB per PDF.`);
+   368→   368→            continue;
+   369→   369→          }
+   370→   370→          try {
+   371→   371→            const dataUrl = await new Promise<string>((resolve, reject) => {
+   372→   372→              const reader = new FileReader();
+   373→   373→              reader.onload = () => resolve(String(reader.result || ""));
+   374→   374→              reader.onerror = () => reject(new Error("read failed"));
+   375→   375→              reader.readAsDataURL(f);
+   376→   376→            });
+   377→   377→            if (!dataUrl.startsWith("data:application/pdf;base64,")) {
+   378→   378→              setError(`"${f.name}" isn't a readable PDF — try another file.`);
+   379→   379→              continue;
+   380→   380→            }
+   381→   381→            accepted.push({ name: f.name, data_url: dataUrl });
+   382→   382→          } catch {
+   383→   383→            setError(`Couldn't read "${f.name}" — try again.`);
+   384→   384→          }
+   385→   385→        }
+   386→   386→        if (accepted.length) setPendingPdfs((prev) => [...prev, ...accepted].slice(0, MAX_PDF_FILES));
+   387→   387→        return;
+   388→   388→      }
+   389→   389→      const f = picked[0];
+   390→   390→      try {
+   391→   391→        const dataUrl = await fileToJpegDataUrl(f);
+   392→   392→        void send(input, dataUrl);
+   393→   393→      } catch {
+   394→   394→        setError("Couldn't read that image — try another photo.");
+   395→   395→      }
+   396→   396→    },
+   397→   397→    [send, input, pendingPdfs.length]
+   398→   398→  );
+   399→   399→
+   400→   400→  const handleCameraCapture = useCallback(
+   401→   401→    (dataUrl: string) => {
+   402→   402→      setCameraOpen(false);
+   403→   403→      void send(input, dataUrl);
+   404→   404→    },
+   405→   405→    [send, input]
+   406→   406→  );
+   407→   407→
+   408→   408→  // ---- Derived view state ----------------------------------------------------
+   409→   409→
+   410→   410→  const messages = session?.messages ?? [];
+   411→   411→  const paper: ExamPaperExtraction | null = session?.paper ?? null;
+   412→   412→  const document = session?.document ?? null;
+   413→   413→  const hasArtifact = !!(paper || document);
+   414→   414→  const lang = useMemo(
+   415→   415→    () => (paper ? sniffPaperLanguage(paper) : session?.language || "sindhi"),
+   416→   416→    [paper, session?.language]
+   417→   417→  );
+   418→   418→
+   419→   419→  const lastMessage = messages.length ? messages[messages.length - 1] : null;
+   420→   420→
+   421→   421→  /** The engine flagged its own last reply as failed → offer a retry that
+   422→   422→   *  resends the teacher's last payload (words AND photo). */
+   423→   423→  const engineError =
+   424→   424→    !!lastMessage && lastMessage.role === "assistant" && lastMessage.meta?.engine_error === true;
+   425→   425→
+   426→   426→  const retryPayload = useMemo<{
+   427→   427→    text: string;
+   428→   428→    imageDataUrl?: string;
+   429→   429→    files?: ComposeFilePayload[];
+   430→   430→  } | null>(() => {
+   431→   431→    if (failedSend) return failedSend;
+   432→   432→    if (!engineError) return null;
+   433→   433→    for (let i = messages.length - 2; i >= 0; i--) {
+   434→   434→      const m = messages[i];
+   435→   435→      if (m.role === "teacher") {
+   436→   436→        return {
+   437→   437→          text: m.text,
+   438→   438→          imageDataUrl:
+   439→   439→            typeof m.meta?.image_data_url === "string" ? m.meta.image_data_url : undefined,
+   440→   440→        };
+   441→   441→      }
+   442→   442→    }
+   443→   443→    return null;
+   444→   444→  }, [failedSend, engineError, messages]);
+   445→   445→
+   446→   446→  /** The agent invited a photo → the camera button inverts. */
+   447→   447→  const suggestCamera =
+   448→   448→    !sending &&
+   449→   449→    !engineError &&
+   450→   450→    !!lastMessage &&
+   451→   451→    lastMessage.role === "assistant" &&
+   452→   452→    lastMessage.meta?.suggest_camera === true;
+   453→   453→
+   454→   454→  const sessionGone = !!error && error.toLowerCase().includes("not found on this server instance");
+   455→   455→  const empty = messages.length === 0 && !sending && !optimistic;
+   456→   456→
+   457→   457→  const engineDot =
+   458→   458→    !health || health.status === "unreachable"
+   459→   459→      ? "bg-zinc-300"
+   460→   460→      : health.gemini_configured
+   461→   461→      ? "bg-zinc-900"
+   462→   462→      : "bg-amber-500";
+   463→   463→
+   464→   464→  // ---- Render ---------------------------------------------------------------
+   465→   465→
+   466→   466→  const handleDownloadFile = useCallback((fileId: string, filename?: string) => {
+   467→   467→    downloadComposeFile(fileId, filename).catch(() =>
+   468→   468→      setError("The file didn't come through — produce it again in the chat.")
+   469→   469→    );
+   470→   470→  }, []);
+   471→   471→
+   472→   472→  const sidebarBody = (
+   473→   473→    <SessionSidebar
+   474→   474→      sessions={sessions}
+   475→   475→      activeId={session?.id ?? null}
+   476→   476→      loading={sessionsLoading}
+   477→   477→      onNew={newPaper}
+   478→   478→      onSelect={(id) => void selectSession(id)}
+   479→   479→      onRename={(id, t) => void renameSession(id, t)}
+   480→   480→      onDelete={(id) => void deleteSession(id)}
+   481→   481→    />
+   482→   482→  );
+   483→   483→
+   484→   484→  return (
+   485→   485→    <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-hidden">
+   486→   486→      {/* Desktop rail */}
+   487→   487→      <aside className="hidden lg:block w-72 shrink-0 border-r border-zinc-200 bg-white">
+   488→   488→        {sidebarBody}
+   489→   489→      </aside>
+   490→   490→
+   491→   491→      {/* Mobile drawer */}
+   492→   492→      {sidebarOpen && (
+   493→   493→        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-label="Chat history">
+   494→   494→          <button
+   495→   495→            className="absolute inset-0 bg-black/30"
+   496→   496→            onClick={() => setSidebarOpen(false)}
+   497→   497→            aria-label="Close chat history"
+   498→   498→          />
+   499→   499→          <div className="absolute left-0 top-0 bottom-0 w-72 shadow-2xl animate-slide-in-left">
+   500→   500→            {sidebarBody}
+   501→   501→          </div>
+   502→   502→        </div>
+   503→   503→      )}
+   504→   504→
+   505→   505→      {/* The conversation column */}
+   506→   506→      <div className="flex-1 flex flex-col min-w-0">
+   507→   507→        <header className="h-12 shrink-0 flex items-center gap-2 px-2 sm:px-4 bg-white border-b border-zinc-200">
+   508→   508→          <button
+   509→   509→            onClick={() => setSidebarOpen(true)}
+   510→   510→            className="lg:hidden w-10 h-10 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+   511→   511→            title="Chat history"
+   512→   512→            aria-label="Open chat history"
+   513→   513→          >
+   514→   514→            <Menu className="w-5 h-5" />
+   515→   515→          </button>
+   516→   516→
+   517→   517→          <div className="flex items-center gap-2 min-w-0">
+   518→   518→            <div className="w-7 h-7 rounded-lg bg-zinc-900 flex items-center justify-center text-white shrink-0">
+   519→   519→              <FileText className="w-4 h-4" />
+   520→   520→            </div>
+   521→   521→            <div className="min-w-0">
+   522→   522→              <h1 className="font-bold text-[15px] leading-tight text-zinc-900 truncate">
+   523→   523→                SonarDocs
+   524→   524→              </h1>
+   525→   525→              <p className="hidden sm:flex items-center gap-1.5 text-[11px] text-zinc-400 leading-tight">
+   526→   526→                <span className={`w-1.5 h-1.5 rounded-full ${engineDot}`} title="Engine status" />
+   527→   527→                {session?.title ? session.title : "chat your paper into existence"}
+   528→   528→              </p>
+   529→   529→            </div>
+   530→   530→          </div>
+   531→   531→
+   532→   532→          <div className="flex-1" />
+   533→   533→
+   534→   534→          {hasArtifact && (
+   535→   535→            <button
+   536→   536→              onClick={() => setPaperOpen(true)}
+   537→   537→              className="h-9 px-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold flex items-center gap-1.5 transition"
+   538→   538→              title={document ? "Open the current document" : "Open the current paper"}
+   539→   539→            >
+   540→   540→              <FileText className="w-3.5 h-3.5" />
+   541→   541→              {document ? "Document" : "Paper"}
+   542→   542→            </button>
+   543→   543→          )}
+   544→   544→          <button
+   545→   545→            onClick={newPaper}
+   546→   546→            className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
+   547→   547→            title="Start a new paper"
+   548→   548→          >
+   549→   549→            <Plus className="w-3.5 h-3.5" />
+   550→   550→            <span className="hidden sm:inline">New</span>
+   551→   551→          </button>
+   552→   552→        </header>
+   553→   553→
+   554→   554→        {/* Transcript */}
+   555→   555→        <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
+   556→   556→          {empty ? (
+   557→   557→            <div className="min-h-full flex flex-col items-center justify-center px-4 py-10">
+   558→   558→              <div className="w-12 h-12 rounded-2xl bg-zinc-900 flex items-center justify-center text-white mb-4">
+   559→   559→                <Sparkles className="w-6 h-6" />
+   560→   560→              </div>
+   561→   561→              <h2 className="text-xl sm:text-2xl font-bold text-zinc-900 text-center">
+   562→   562→                Chat your paper into existence.
+   563→   563→              </h2>
+   564→   564→              <p className="mt-2 text-sm text-zinc-500 text-center max-w-md leading-relaxed">
+   565→   565→                Just talk — the AI asks for a photo when it needs one, questions you on the
+   566→   566→                essentials, builds and checks the paper, and hands you the PDF. Nothing else
+   567→   567→                to learn.
+   568→   568→              </p>
+   569→   569→              <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
+   570→   570→                {STARTERS.map((s) => (
+   571→   571→                  <button
+   572→   572→                    key={s.label}
+   573→   573→                    onClick={() => void send(s.text)}
+   574→   574→                    className="h-11 px-3 rounded-xl border border-zinc-200 bg-white hover:border-zinc-400 hover:bg-zinc-50 text-left text-[13px] font-medium text-zinc-600 hover:text-zinc-900 transition truncate"
+   575→   575→                  >
+   576→   576→                    {s.label}
+   577→   577→                  </button>
+   578→   578→                ))}
+   579→   579→              </div>
+   580→   580→            </div>
+   581→   581→          ) : (
+   582→   582→            <div className="max-w-2xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+   583→   583→              {messages.map((m, i) => {
+   584→   584→                const img = typeof m.meta?.image_data_url === "string" ? m.meta.image_data_url : null;
+   585→   585→                const composedEvent = (m.meta?.tool_events || []).find(
+   586→   586→                  (e) => e.type === "paper_composed"
+   587→   587→                );
+   588→   588→                const stamp = m.role === "assistant" ? metaStamp(m.meta) : null;
+   589→   589→                const isLast = i === messages.length - 1;
+   590→   590→                return (
+   591→   591→                  <div
+   592→   592→                    key={i}
+   593→   593→                    className={`flex flex-col animate-fade-up ${
+   594→   594→                      m.role === "teacher" ? "items-end" : "items-start"
+   595→   595→                    }`}
+   596→   596→                  >
+   597→   597→                    {m.text && (
+   598→   598→                      <div
+   599→   599→                        className={
+   600→   600→                          m.role === "teacher"
+   601→   601→                            ? "max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+   602→   602→                            : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+   603→   603→                        }
+   604→   604→                      >
+   605→   605→                        {m.text}
+   606→   606→                      </div>
+   607→   607→                    )}
+   608→   608→
+   609→   609→                    {img && (
+   610→   610→                      // Teacher photo turn — inline thumbnail.
+   611→   611→                      <img
+   612→   612→                        src={img}
+   613→   613→                        alt="Photo you sent"
+   614→   614→                        className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+   615→   615→                        onClick={() => window.open(img, "_blank", "noopener")}
+   616→   616→                      />
+   617→   617→                    )}
+   618→   618→
+   619→   619→                    {m.role === "teacher" &&
+   620→   620→                      Array.isArray(m.meta?.file_names) &&
+   621→   621→                      (m.meta?.file_names as string[]).length > 0 && (
+   622→   622→                        // Teacher PDF attachments — muted chips under the bubble.
+   623→   623→                        <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+   624→   624→                          {(m.meta?.file_names as string[]).map((n, fi) => (
+   625→   625→                            <span
+   626→   626→                              key={fi}
+   627→   627→                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+   628→   628→                            >
+   629→   629→                              <FileText className="w-3 h-3 shrink-0" />
+   630→   630→                              <span className="truncate">{n}</span>
+   631→   631→                            </span>
+   632→   632→                          ))}
+   633→   633→                        </div>
+   634→   634→                      )}
+   635→   635→
+   636→   636→                    {m.role === "assistant" && (
+   637→   637→                      <div className="px-1">
+   638→   638→                        <ToolEventChips
+   639→   639→                          meta={m.meta ?? {}}
+   640→   640→                          busy={sending}
+   641→   641→                          onDownloadPdf={() => {
+   642→   642→                            if (!session) return;
+   643→   643→                            downloadComposePdf(session.id, session.title || "paper").catch(() =>
+   644→   644→                              setError("The PDF didn't come through — try again in a moment.")
+   645→   645→                            );
+   646→   646→                          }}
+   647→   647→                          onShare={() => {
+   648→   648→                            if (!session) return;
+   649→   649→                            shareComposePdf(session.id, session.title || "paper").catch(() =>
+   650→   650→                              setError("Sharing didn't go through — try again in a moment.")
+   651→   651→                            );
+   652→   652→                          }}
+   653→   653→                          onDownloadFile={handleDownloadFile}
+   654→   654→                        />
+   655→   655→                      </div>
+   656→   656→                    )}
+   657→   657→
+   658→   658→                    {/* The paper card — the artifact the agent just created,
+   659→   659→                        surfaced inside the conversation. */}
+   660→   660→                    {composedEvent && paper && (
+   661→   661→                      <button
+   662→   662→                        onClick={() => setPaperOpen(true)}
+   663→   663→                        className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm group"
+   664→   664→                      >
+   665→   665→                        <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+   666→   666→                          <FileText className="w-5 h-5" />
+   667→   667→                        </span>
+   668→   668→                        <span className="min-w-0">
+   669→   669→                          <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
+   670→   670→                            {paper.header?.exam_title || paper.header?.subject_name || session?.title || "Your paper"}
+   671→   671→                          </span>
+   672→   672→                          <span className="block text-[11px] text-zinc-500 font-medium">
+   673→   673→                            {typeof composedEvent.questions === "number"
+   674→   674→                              ? `${composedEvent.questions} questions · tap to open`
+   675→   675→                              : "Tap to open the paper"}
+   676→   676→                          </span>
+   677→   677→                        </span>
+   678→   678→                      </button>
+   679→   679→                    )}
+   680→   680→
+   681→   681→                    {stamp && isLast && (
+   682→   682→                      <span className="px-1 mt-0.5 text-[10px] text-zinc-400 font-medium">{stamp}</span>
+   683→   683→                    )}
+   684→   684→                  </div>
+   685→   685→                );
+   686→   686→              })}
+   687→   687→
+   688→   688→              {/* Optimistic teacher bubble while the engine thinks */}
+   689→   689→              {(optimistic || optimisticImage || optimisticFiles) && (
+   690→   690→                <div className="flex flex-col items-end animate-fade-up">
+   691→   691→                  {optimistic && (
+   692→   692→                    <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed shadow-sm">
+   693→   693→                      {optimistic}
+   694→   694→                    </div>
+   695→   695→                  )}
+   696→   696→                  {optimisticFiles && optimisticFiles.length > 0 && (
+   697→   697→                    <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+   698→   698→                      {optimisticFiles.map((n, fi) => (
+   699→   699→                        <span
+   700→   700→                          key={fi}
+   701→   701→                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+   702→   702→                        >
+   703→   703→                          <FileText className="w-3 h-3 shrink-0" />
+   704→   704→                          <span className="truncate">{n}</span>
+   705→   705→                        </span>
+   706→   706→                      ))}
+   707→   707→                    </div>
+   708→   708→                  )}
+   709→   709→                  {optimisticImage && (
+   710→   710→                    <img
+   711→   711→                      src={optimisticImage}
+   712→   712→                      alt="Photo you are sending"
+   713→   713→                      className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm"
+   714→   714→                    />
+   715→   715→                  )}
+   716→   716→                  <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
+   717→   717→                    <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
+   718→   718→                    <span className="min-w-0 truncate">
+   719→   719→                      {workingPhrase(Boolean(optimisticImage))}
+   720→   720→                      {elapsed > 0 ? ` · ${elapsed}s` : ""}
+   721→   721→                    </span>
+   722→   722→                  </div>
+   723→   723→                </div>
+   724→   724→              )}
+   725→   725→            </div>
+   726→   726→          )}
+   727→   727→        </main>
+   728→   728→
+   729→   729→        {/* Composer dock */}
+   730→   730→        <footer className="shrink-0 bg-zinc-100 px-3 sm:px-4 pb-3 pt-1.5">
+   731→   731→          <div className="max-w-2xl mx-auto space-y-1.5">
+   732→   732→            {pendingPdfs.length > 0 && (
+   733→   733→              // Pending PDF attachments — remove before sending.
+   734→   734→              <div className="flex flex-wrap gap-1.5 px-1">
+   735→   735→                {pendingPdfs.map((f, fi) => (
+   736→   736→                  <span
+   737→   737→                    key={`${f.name}-${fi}`}
+   738→   738→                    className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-full bg-white border border-zinc-300 text-[11px] font-semibold text-zinc-600 max-w-[240px]"
+   739→   739→                  >
+   740→   740→                    <FileText className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+   741→   741→                    <span className="truncate">{f.name}</span>
+   742→   742→                    <button
+   743→   743→                      onClick={() =>
+   744→   744→                        setPendingPdfs((prev) => prev.filter((_, pi) => pi !== fi))
+   745→   745→                      }
+   746→   746→                      disabled={sending}
+   747→   747→                      className="w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+   748→   748→                      title={`Remove ${f.name}`}
+   749→   749→                      aria-label={`Remove ${f.name}`}
+   750→   750→                    >
+   751→   751→                      ×
+   752→   752→                    </button>
+   753→   753→                  </span>
+   754→   754→                ))}
+   755→   755→              </div>
+   756→   756→            )}
+   757→   757→            {suggestCamera && (
+   758→   758→              <button
+   759→   759→                onClick={() => setCameraOpen(true)}
+   760→   760→                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+   761→   761→              >
+   762→   762→                📸 Open the camera — the AI asked for a photo
+   763→   763→              </button>
+   764→   764→            )}
+   765→   765→
+   766→   766→            {retryPayload && (
+   767→   767→              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+   768→   768→                <ShieldAlert className="w-4 h-4 shrink-0" />
+   769→   769→                <span className="flex-1 min-w-0 truncate">
+   770→   770→                  {engineError
+   771→   771→                    ? "The engine hiccuped on that one."
+   772→   772→                    : "Your message didn't go through."}
+   773→   773→                </span>
+   774→   774→                <button
+   775→   775→                  onClick={() =>
+   776→   776→                    void send(retryPayload.text, retryPayload.imageDataUrl, retryPayload.files)
+   777→   777→                  }
+   778→   778→                  disabled={sending}
+   779→   779→                  className="shrink-0 h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
+   780→   780→                >
+   781→   781→                  <RefreshCw className="w-3 h-3" />
+   782→   782→                  Retry
+   783→   783→                </button>
+   784→   784→              </div>
+   785→   785→            )}
+   786→   786→
+   787→   787→            {sessionGone && (
+   788→   788→              <button
+   789→   789→                onClick={newPaper}
+   790→   790→                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+   791→   791→              >
+   792→   792→                <Plus className="w-4 h-4" />
+   793→   793→                Start a new paper
+   794→   794→              </button>
+   795→   795→            )}
+   796→   796→
+   797→   797→            {dictation.listening && (
+   798→   798→              <p className="px-2 text-xs text-zinc-500 flex items-center gap-1.5">
+   799→   799→                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+   800→   800→                {dictation.interim || "Listening…"}
+   801→   801→              </p>
+   802→   802→            )}
+   803→   803→            {dictation.lastError && (
+   804→   804→              <p className="px-2 text-xs text-red-600">{dictation.lastError}</p>
+   805→   805→            )}
+   806→   806→
+   807→   807→            <Composer
+   808→   808→              value={input}
+   809→   809→              onChange={setInput}
+   810→   810→              onSend={() => void send(input, undefined, pendingPdfs)}
+   811→   811→              sending={sending}
+   812→   812→              suggestCamera={suggestCamera}
+   813→   813→              onOpenCamera={() => setCameraOpen(true)}
+   814→   814→              onAttach={(e) => void handleGalleryPick(e)}
+   815→   815→              dictation={dictation}
+   816→   816→              hasAttachments={pendingPdfs.length > 0}
+   817→   817→            />
+   818→   818→
+   819→   819→            <p className="text-center text-[10px] text-zinc-400">
+   820→   820→              The AI holds every tool — photos, PDFs (merge · split · watermark), papers,
+   821→   821→              letters, checking, sharing — just ask.
+   822→   822→            </p>
+   823→   823→          </div>
+   824→   824→        </footer>
+   825→   825→      </div>
+   826→   826→
+   827→   827→      {/* Overlays */}
+   828→   828→      <CameraOverlay
+   829→   829→        open={cameraOpen}
+   830→   830→        onClose={() => setCameraOpen(false)}
+   831→   831→        onCapture={handleCameraCapture}
+   832→   832→      />
+   833→   833→      {paperOpen && session && hasArtifact && (
+   834→   834→        <PaperSheet
+   835→   835→          session={session}
+   836→   836→          composing={false}
+   837→   837→          pages={pages}
+   838→   838→          onPagesChange={setPages}
+   839→   839→          onClose={() => setPaperOpen(false)}
+   840→   840→        />
+   841→   841→      )}
+   842→   842→      {sending && !optimistic && !optimisticImage && !optimisticFiles && (
+   843→   843→        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/85 text-white text-xs font-medium shadow-lg animate-pop-in max-w-[92vw]">
+   844→   844→          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+   845→   845→          <span className="min-w-0 truncate">
+   846→   846→            {workingPhrase(false)}
+   847→   847→            {elapsed > 0 ? ` · ${elapsed}s` : ""}
+   848→   848→          </span>
+   849→   849→        </div>
+   850→   850→      )}
+   851→   851→    </div>
+   852→   852→  );
+   853→   853→}
+   854→   854→
