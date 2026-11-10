@@ -1150,7 +1150,12 @@ def _agent_generate(
     )
 
 
-def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional[Dict[str, Any]]:
+def _structured_compose_call(
+    client: Any,
+    types: Any,
+    contents: Any,
+    language: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
     """The compose_paper power: a second model call pinned to JSON output
     (response_mime_type=application/json). The paper's exact shape is spelled
     out in the system instruction and the output is validated + salvaged
@@ -1172,11 +1177,10 @@ def _structured_compose_call(client: Any, types: Any, contents: Any) -> Optional
     # adds latency, not correctness, and a full paper must fit inside the
     # model's internal deadline (found live: medium thinking + 24k cap on
     # 3.7-flash blew straight past it; the whole turn hung).
-    compose_thinking = (
-        types.ThinkingConfig(thinking_budget=1024, include_thoughts=False)
-        if is_legacy
-        else types.ThinkingConfig(thinking_level="low", include_thoughts=False)
-    )
+    # LANGUAGE FLOORS (user mandate) ride on top: a Sindhi paper thinks
+    # atleast medium, english low, urdu in between — the deadline stays
+    # guarded by the turn clock, not by starving the harder languages.
+    compose_thinking = language_thinking_config(types, is_legacy, language)
     config = types.GenerateContentConfig(
         temperature=0.55,
         max_output_tokens=MAX_OUTPUT_TOKENS,
@@ -1283,7 +1287,12 @@ def _structured_edit_call(
         + (f"FOCUS: {focus}\n" if focus else "")
         + "Output the complete updated JSON now."
     )
-    return _structured_json_call(client, types, system, user)
+    # THINKING FLOOR (user mandate): the language being EDITED decides the
+    # engine's thinking — a Sindhi paper edit thinks medium, english low.
+    return _structured_json_call(
+        client, types, system, user,
+        language=_artifact_language(current_artifact),
+    )
 
 
 def _structured_document_call(
@@ -1319,7 +1328,114 @@ def _structured_document_call(
         f"TEACHER'S DETAILS: {details or '(none yet — sensible defaults)'}\n"
         "Write the complete document JSON now."
     )
-    return _structured_json_call(client, types, system, user, conversation_contents)
+    # THINKING FLOOR: the document follows the teacher's language — a
+    # Sindhi/Urdu-script conversation (or an explicit language word) thinks
+    # harder than a Latin-script one.
+    return _structured_json_call(
+        client, types, system, user, conversation_contents,
+        language=_texts_language([_contents_texts(conversation_contents), details, template]),
+    )
+
+
+# ---------------------------------------------------------------------------
+# LANGUAGE-AWARE THINKING FLOORS (user mandate, verbatim): "use medium
+# thinking atleast for sindhi and low for english and use low to medium for
+# urdu" — every paper/document ENGINE call thinks to the floor of the
+# language it is about to WRITE. Sindhi script is the hardest to generate
+# (weakest model coverage — it gets atleast medium, never lower). English is
+# the cheapest — low. Urdu rides the low-to-medium band: level-speaking (3.x)
+# models take "medium" (band top, quality-first — budgets on modern models
+# could not be live-probed from the build sandbox, so only PROVEN knobs are
+# used); budget-speaking (2.5) models take 4096 — truly between english's
+# 1024 and sindhi's 8192. The CHAT loop is deliberately untouched: its
+# standing medium mandate keeps tool-calling reliable in every language.
+# ---------------------------------------------------------------------------
+_SINDHI_WORD_RE = re.compile(r"\bsindhi\b|سنڌي", re.IGNORECASE)
+_URDU_WORD_RE = re.compile(r"\burdu\b|اردو", re.IGNORECASE)
+
+LANGUAGE_THINKING_FLOOR: Dict[str, str] = {
+    "sindhi": "medium",  # atleast medium — hard floor (user mandate)
+    "english": "low",
+    "urdu": "medium",    # low-to-medium band — level models take band top
+}
+LEGACY_LANGUAGE_THINKING_BUDGET: Dict[str, int] = {
+    "sindhi": 8192,
+    "english": 1024,  # the proven low anchor
+    "urdu": 4096,     # truly between low and medium
+}
+DEFAULT_LANGUAGE = "english"
+
+
+def _normalize_language(raw: Optional[str]) -> str:
+    lang = (raw or "").strip().lower()
+    return lang if lang in LANGUAGE_THINKING_FLOOR else DEFAULT_LANGUAGE
+
+
+def thinking_floor_for_language(language: Optional[str]) -> str:
+    """The mandate floor for a language (english default, sindhi hard floor)."""
+    return LANGUAGE_THINKING_FLOOR[_normalize_language(language)]
+
+
+def language_thinking_config(types: Any, is_legacy: bool, language: Optional[str]) -> Any:
+    """The ThinkingConfig for an engine call: legacy (2.5) models speak
+    budgets, current models speak levels — the language floor picks both."""
+    if is_legacy:
+        budget = LEGACY_LANGUAGE_THINKING_BUDGET[_normalize_language(language)]
+        return types.ThinkingConfig(thinking_budget=budget, include_thoughts=False)
+    return types.ThinkingConfig(
+        thinking_level=thinking_floor_for_language(language), include_thoughts=False
+    )
+
+
+def _contents_texts(contents: Any) -> List[str]:
+    """Every text part of the conversation contents (photos have none)."""
+    texts: List[str] = []
+    for c in contents or []:
+        for part in getattr(c, "parts", None) or []:
+            t = getattr(part, "text", None)
+            if t:
+                texts.append(t)
+    return texts
+
+
+def _texts_language(texts: Any) -> str:
+    """Content decides the language: Sindhi-only letters outrank other
+    Arabic-script text, and an explicit word (sindhi/سنڌي, urdu/اردو) boosts
+    the verdict when the teacher typed the request in Latin script (a Roman
+    Urdu or English ask for a Sindhi paper still means a Sindhi paper)."""
+    parts: List[str] = []
+
+    def _collect(v: Any) -> None:
+        if isinstance(v, str):
+            parts.append(v)
+        elif isinstance(v, (list, tuple)):
+            for x in v:
+                _collect(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                _collect(x)
+
+    _collect(texts)
+    text = " ".join(parts)
+    if not text.strip():
+        return DEFAULT_LANGUAGE
+    if _SINDHI_RE.search(text) or _SINDHI_WORD_RE.search(text):
+        return "sindhi"
+    if _URDU_WORD_RE.search(text):
+        return "urdu"
+    if _ARABIC_RE.search(text):
+        return "urdu"
+    return DEFAULT_LANGUAGE
+
+
+def _generation_language(state: Dict[str, Any], contents: Any) -> str:
+    """The language the engine is about to WRITE in: an existing artifact's
+    script decides (recompose keeps its language); otherwise the
+    conversation's script / explicit language words decide."""
+    current, _is_doc = _current_artifact(state)
+    if current:
+        return _artifact_language(current)
+    return _texts_language(_contents_texts(contents))
 
 
 def _structured_json_call(
@@ -1328,16 +1444,14 @@ def _structured_json_call(
     system: str,
     user: str,
     conversation_contents: Any = None,
+    language: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
-    """One strong-model call pinned to JSON output with the shared low-thinking
-    config + one corrective retry. `conversation_contents` (optional) replaces
-    the plain user turn so photos/history ride along."""
+    """One strong-model call pinned to JSON output with the language-aware
+    thinking floors (user mandate) + one corrective retry.
+    `conversation_contents` (optional) replaces the plain user turn so
+    photos/history ride along."""
     is_legacy = PAPER_MODEL.startswith("gemini-2.5")
-    thinking = (
-        types.ThinkingConfig(thinking_budget=1024, include_thoughts=False)
-        if is_legacy
-        else types.ThinkingConfig(thinking_level="low", include_thoughts=False)
-    )
+    thinking = language_thinking_config(types, is_legacy, language)
     config = types.GenerateContentConfig(
         temperature=0.35,
         max_output_tokens=MAX_OUTPUT_TOKENS,
@@ -2503,7 +2617,10 @@ def run_agent_turn(
                 compose_context = list(contents)  # everything the agent has seen
                 candidate = _rotating(
                     _get_or_build_client,
-                    lambda client: _structured_compose_call(client, types, compose_context),
+                    lambda client: _structured_compose_call(
+                        client, types, compose_context,
+                        language=_generation_language(state, compose_context),
+                    ),
                 )
                 # LOOK SURVIVES RECOMPOSE (found live in production: the lite
                 # model answered a look request by re-composing — chip said

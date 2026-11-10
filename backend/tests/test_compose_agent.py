@@ -65,8 +65,9 @@ def _patch_agent(monkeypatch, steps, compose_result="paper", edit_result=None, d
             text=step.get("text", ""),
         )
 
-    def _fake_compose(client, types, contents):
+    def _fake_compose(client, types, contents, language=None):
         recorded["compose_calls"] += 1
+        recorded.setdefault("compose_languages", []).append(language)
         if compose_result == "paper":
             return json.loads(json.dumps(GOOD_PAPER))
         if compose_result is None:
@@ -1811,3 +1812,157 @@ def test_agent_multi_image_turn_decodes_every_photo(monkeypatch):
     assert parts[0].inline_data.mime_type == "image/png"
     assert parts[0].inline_data.data == b"\x89PNG\r\n\x1a\n fake-page-1"
     assert parts[1].inline_data.data == b"\x89PNG\r\n\x1a\n fake-page-2"
+
+
+# ---------------------------------------------------------------------------
+# language-aware thinking floors (user mandate, verbatim): "use medium
+# thinking atleast for sindhi and low for english and use low to medium for
+# urdu" — the ENGINE calls obey the floor of the language they write.
+# ---------------------------------------------------------------------------
+
+def test_language_thinking_floors_mandate():
+    assert ca.thinking_floor_for_language("sindhi") == "medium"
+    assert ca.thinking_floor_for_language("SINDHI") == "medium"  # case-proof
+    assert ca.thinking_floor_for_language("english") == "low"
+    assert ca.thinking_floor_for_language("urdu") == "medium"    # band top
+    assert ca.thinking_floor_for_language(None) == "low"         # english default
+    assert ca.thinking_floor_for_language("klingon") == "low"    # unknown -> default
+
+
+def test_language_thinking_legacy_budget_band():
+    """Legacy (2.5) models speak budgets: english 1024 < urdu 4096 < sindhi 8192."""
+    b = ca.LEGACY_LANGUAGE_THINKING_BUDGET
+    assert b["english"] == 1024
+    assert b["urdu"] == 4096
+    assert b["sindhi"] == 8192
+    assert b["english"] < b["urdu"] < b["sindhi"]
+
+
+def test_language_thinking_config_modern_and_legacy():
+    class _Think:
+        def __init__(self, **kw):
+            self.kw = kw
+
+    class _Types:
+        ThinkingConfig = _Think
+
+    modern = ca.language_thinking_config(_Types, False, "sindhi")
+    assert modern.kw == {"thinking_level": "medium", "include_thoughts": False}
+    assert ca.language_thinking_config(_Types, False, "english").kw["thinking_level"] == "low"
+    assert ca.language_thinking_config(_Types, False, "urdu").kw["thinking_level"] == "medium"
+    legacy = ca.language_thinking_config(_Types, True, "urdu")
+    assert legacy.kw == {"thinking_budget": 4096, "include_thoughts": False}
+    assert ca.language_thinking_config(_Types, True, "sindhi").kw["thinking_budget"] == 8192
+    assert ca.language_thinking_config(_Types, True, "english").kw["thinking_budget"] == 1024
+
+
+def test_texts_language_detection():
+    # Sindhi-only letters (ڪ U+06AA) outrank other Arabic-script text
+    assert ca._texts_language(["ڪلاس پنجين جو ڪاغذ"]) == "sindhi"
+    # Urdu script without any Sindhi-only letter
+    assert ca._texts_language(["اردو قواعد کا کاغذ"]) == "urdu"
+    # Latin-script requests boosted by the explicit language word
+    assert ca._texts_language(["make a sindhi paper for class 5"]) == "sindhi"
+    assert ca._texts_language(["class 5 ka urdu paper bana do"]) == "urdu"
+    # plain English / empty structures
+    assert ca._texts_language(["class 5 math paper bana do"]) == "english"
+    assert ca._texts_language([None, "", {}, []]) == "english"
+
+
+def test_generation_language_prefers_artifact_then_conversation():
+    from types import SimpleNamespace
+
+    sindhi_state = {"session_paper": {
+        "sections": [{"items": [{"question_text_verbatim": "لا ۾ ڪهڙا ٻه اکر آهن؟"}]}],
+    }}
+    assert ca._generation_language(sindhi_state, []) == "sindhi"
+    conv_sindhi = [SimpleNamespace(parts=[SimpleNamespace(text="make a sindhi paper")])]
+    assert ca._generation_language({}, conv_sindhi) == "sindhi"
+    conv_plain = [SimpleNamespace(parts=[SimpleNamespace(text="math paper bana do")])]
+    assert ca._generation_language({}, conv_plain) == "english"
+
+
+def _json_call_fakes():
+    """Fakes for the real _structured_json_call / _structured_edit_call:
+    captures every GenerateContentConfig kwarg and answers valid JSON."""
+    from types import SimpleNamespace
+    captured = {}
+
+    class _Think:
+        def __init__(self, **kw):
+            self.kw = kw
+
+    class _GenCfg:
+        def __init__(self, **kw):
+            captured.update(kw)
+
+    class _Part:
+        @staticmethod
+        def from_text(text=None):
+            return ("part", text)
+
+    class _Content:
+        def __init__(self, role=None, parts=None):
+            self.role = role
+            self.parts = parts
+
+    class _Types:
+        ThinkingConfig = _Think
+        GenerateContentConfig = _GenCfg
+        Part = _Part
+        Content = _Content
+
+    class _Models:
+        def generate_content(self, model, contents, config):
+            return SimpleNamespace(text='{"ok": true}')
+
+    class _Client:
+        models = _Models()
+
+    return _Types, _Client, captured
+
+
+def test_structured_json_call_thinking_follows_language(monkeypatch):
+    """The shared JSON engine call wires the language floor into the REAL
+    ThinkingConfig — legacy budgets and modern levels both verified."""
+    types_ns, client, captured = _json_call_fakes()
+
+    monkeypatch.setattr(ca, "PAPER_MODEL", "gemini-2.5-flash")
+    out = ca._structured_json_call(client, types_ns, "sys", "user", language="sindhi")
+    assert out == {"ok": True}
+    assert captured["thinking_config"].kw["thinking_budget"] == 8192
+
+    captured.clear()
+    monkeypatch.setattr(ca, "PAPER_MODEL", "gemini-3.5-flash")
+    ca._structured_json_call(client, types_ns, "sys", "user", language="urdu")
+    assert captured["thinking_config"].kw["thinking_level"] == "medium"
+
+    captured.clear()
+    ca._structured_json_call(client, types_ns, "sys", "user", language="english")
+    assert captured["thinking_config"].kw["thinking_level"] == "low"
+
+
+def test_edit_call_inherits_artifact_language_floor(monkeypatch):
+    """edit_artifact's engine call thinks to the CURRENT artifact's language:
+    a Sindhi paper edit thinks medium (legacy budget 8192), english stays low."""
+    types_ns, client, captured = _json_call_fakes()
+    sindhi_paper = {
+        "header": {"total_marks": 5},
+        "sections": [{"section_title": "A", "items": [
+            {"question_text_verbatim": "لا ۾ ڪهڙا ٻه اکر آهن؟", "options": [], "assigned_marks": 5},
+        ]}],
+    }
+    monkeypatch.setattr(ca, "PAPER_MODEL", "gemini-2.5-flash")
+    out = ca._structured_edit_call(client, types_ns, sindhi_paper, False, "change Q1", "")
+    assert out == {"ok": True}
+    assert captured["thinking_config"].kw["thinking_budget"] == 8192
+
+    captured.clear()
+    english_paper = {
+        "header": {"total_marks": 5},
+        "sections": [{"section_title": "A", "items": [
+            {"question_text_verbatim": "What is a noun?", "options": [], "assigned_marks": 5},
+        ]}],
+    }
+    ca._structured_edit_call(client, types_ns, english_paper, False, "change Q1", "")
+    assert captured["thinking_config"].kw["thinking_budget"] == 1024

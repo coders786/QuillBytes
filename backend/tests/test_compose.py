@@ -181,9 +181,10 @@ def fake_agent(monkeypatch):
             text=step.get("text", ""),
         )
 
-    def _fake_compose(client, types, contents):
+    def _fake_compose(client, types, contents, language=None):
         recorded["compose_calls"] += 1
         recorded["compose_contents"].append(contents)
+        recorded.setdefault("compose_languages", []).append(language)
         if recorded["compose_paper"] is not None:
             return json.loads(json.dumps(recorded["compose_paper"]))
         return json.loads(json.dumps(GOOD_PAPER))
