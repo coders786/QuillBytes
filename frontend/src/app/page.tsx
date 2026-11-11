@@ -22,6 +22,8 @@ import { useDictation } from "@/hooks/useDictation";
 import {
   CHAT_MODELS,
   DEFAULT_CHAT_MODEL,
+  DEFAULT_PAPER_MODEL,
+  PAPER_MODELS,
   composeTurnBody,
   createComposeSession,
   deleteComposeSession,
@@ -29,15 +31,18 @@ import {
   fetchHealth,
   forgetSession,
   getChatModel,
+  getPaperModel,
   isSessionGoneError,
   listComposeSessions,
   listLocalSessions,
   mergeSessionLists,
   rememberSession,
   renameComposeSession,
+  selectPaperVersion,
   sendComposeMessage,
   sessionSummaryOf,
   setChatModel,
+  setPaperModel,
   sniffPaperLanguage,
   streamComposeTurn,
   StreamTurnError,
@@ -165,6 +170,9 @@ export default function ChatPage() {
   // Model select (user mandate): the chat ORCHESTRATOR's brain, persisted
   // on the device, riding every turn.
   const [chatModel, setChatModelState] = useState<string>(DEFAULT_CHAT_MODEL);
+  // PAPER model select: the brain that WRITES/EDITS papers and documents —
+  // its own picker, its own persistence.
+  const [paperModel, setPaperModelState] = useState<string>(DEFAULT_PAPER_MODEL);
   // The LIVE skill rail (user mandate: show what skills are being used,
   // their progress and current status) — fed by the streaming turn.
   const [skillRows, setSkillRows] = useState<SkillRow[]>([]);
@@ -172,6 +180,7 @@ export default function ChatPage() {
 
   useEffect(() => {
     setChatModelState(getChatModel());
+    setPaperModelState(getPaperModel());
   }, []);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -345,7 +354,8 @@ export default function ChatPage() {
         text,
         images.length ? images : undefined,
         pdfs.length ? pdfs : undefined,
-        chatModel
+        chatModel,
+        paperModel
       );
       try {
         let next: ComposeSessionState | null = null;
@@ -365,7 +375,8 @@ export default function ChatPage() {
                 restorePayloadOf(session),
                 pdfs.length ? pdfs : undefined,
                 images.length > 1 ? images.slice(1) : undefined,
-                chatModel
+                chatModel,
+                paperModel
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
@@ -382,7 +393,8 @@ export default function ChatPage() {
                 text,
                 images.length ? images : undefined,
                 pdfs.length ? pdfs : undefined,
-                chatModel
+                chatModel,
+                paperModel
               );
             }
           }
@@ -397,7 +409,8 @@ export default function ChatPage() {
             undefined,
             undefined,
             undefined,
-            chatModel
+            chatModel,
+            paperModel
           );
           rememberSession(sessionSummaryOf(fresh));
           setUrlSession(fresh.id);
@@ -414,7 +427,8 @@ export default function ChatPage() {
                 restorePayloadOf(fresh),
                 pdfs.length ? pdfs : undefined,
                 images.length > 1 ? images.slice(1) : undefined,
-                chatModel
+                chatModel,
+                paperModel
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
@@ -426,7 +440,8 @@ export default function ChatPage() {
                 text,
                 images.length ? images : undefined,
                 pdfs.length ? pdfs : undefined,
-                chatModel
+                chatModel,
+                paperModel
               );
             }
           }
@@ -445,7 +460,7 @@ export default function ChatPage() {
         setSkillPhase(null);
       }
     },
-    [session, sending, dictation, chatModel, applySkillEvent, setUrlSession, refreshSessions]
+    [session, sending, dictation, chatModel, paperModel, applySkillEvent, setUrlSession, refreshSessions]
   );
 
   // ---- Session actions -----------------------------------------------------
@@ -1012,32 +1027,56 @@ export default function ChatPage() {
                 — the ORCHESTRATOR's brain, persisted on the device; the rail
                 above shows what the chosen brain does with its skills. */}
             <div className="flex items-center justify-between gap-2 px-1">
-              <label className="inline-flex items-center gap-1.5">
-                <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
-                  Model
-                </span>
-                <select
-                  value={chatModel}
-                  onChange={(e) => {
-                    setChatModelState(e.target.value);
-                    setChatModel(e.target.value);
-                  }}
-                  disabled={sending}
-                  className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-                  aria-label="Chat model — the brain the AI thinks with"
-                  title="The brain the chat AI thinks with (workers always run on the production paper engine)"
-                >
-                  {CHAT_MODELS.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label} — {m.desc}
-                    </option>
-                  ))}
-                </select>
-              </label>
+              <div className="flex items-center gap-3 min-w-0">
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Model
+                  </span>
+                  <select
+                    value={chatModel}
+                    onChange={(e) => {
+                      setChatModelState(e.target.value);
+                      setChatModel(e.target.value);
+                    }}
+                    disabled={sending}
+                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+                    aria-label="Chat model — the brain the AI thinks with"
+                    title="The brain the chat AI thinks with"
+                  >
+                    {CHAT_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} — {m.desc}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="inline-flex items-center gap-1.5">
+                  <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+                    Paper
+                  </span>
+                  <select
+                    value={paperModel}
+                    onChange={(e) => {
+                      setPaperModelState(e.target.value);
+                      setPaperModel(e.target.value);
+                    }}
+                    disabled={sending}
+                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+                    aria-label="Paper engine — the brain that writes and edits the papers and documents"
+                    title="The brain that writes and edits papers & documents (model select for the paper engine)"
+                  >
+                    {PAPER_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} — {m.desc}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              </div>
               <p className="hidden sm:block text-[10px] text-zinc-400 truncate text-right">
-                {chatModel === DEFAULT_CHAT_MODEL
-                  ? "Flash-Lite orchestrates · the paper engine writes"
-                  : "this chat runs on the stronger brain"}
+                {paperModel === DEFAULT_PAPER_MODEL
+                  ? "the paper engine writes your papers"
+                  : "papers run on the stronger engine"}
               </p>
             </div>
             {pendingFiles.length > 0 && (
@@ -1167,6 +1206,10 @@ export default function ChatPage() {
           pages={pages}
           onPagesChange={setPages}
           onClose={() => setPaperOpen(false)}
+          onMakeMain={async (version) => {
+            const next = await selectPaperVersion(session.id, version);
+            setSession(next);
+          }}
         />
       )}
       {sending && !optimistic && !optimisticImage && !optimisticFiles && (

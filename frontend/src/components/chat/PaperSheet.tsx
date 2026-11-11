@@ -1,7 +1,7 @@
 "use client";
 
-import { useState } from "react";
-import { Download, Loader2, Printer, Share2, X } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Check, Download, Loader2, Printer, Share2, X } from "lucide-react";
 import ComposerPaper from "@/components/ComposerPaper";
 import DocumentPaper from "@/components/DocumentPaper";
 import { sniffPaperLanguage } from "@/lib/api";
@@ -14,6 +14,12 @@ import { downloadComposePdf, printComposePdf, shareComposePdf } from "@/lib/deli
  * Download / Print / Share right in the bar. Renders the board-style exam
  * paper OR the template document (letter/application/notice…) — whichever
  * the session currently holds. Muted monochrome.
+ *
+ * PAPER SET (many papers divided into categories): when the stored paper
+ * carries a `paper_set`, a tab row lists the labelled versions — every
+ * version previews right here, and a non-main tab offers "Make main": a
+ * DETERMINISTIC backend swap (no model call) that moves what Download /
+ * Share / Print serve.
  */
 export default function PaperSheet({
   session,
@@ -21,18 +27,33 @@ export default function PaperSheet({
   pages,
   onClose,
   onPagesChange,
+  onMakeMain,
 }: {
   session: ComposeSessionState;
   composing: boolean;
   pages: number;
   onClose: () => void;
   onPagesChange: (p: number) => void;
+  onMakeMain?: (version: number) => Promise<void>;
 }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [swapping, setSwapping] = useState(false);
+  const [verIdx, setVerIdx] = useState(0);
+
+  const paperSet = session.paper?.paper_set ?? null;
+  const mainIndex = session.paper?.main_index ?? 0;
+  const versions = paperSet && paperSet.length > 1 ? paperSet : null;
+
+  useEffect(() => {
+    // A new session (or a fresh set) snaps the view back to the main version.
+    setVerIdx(session.paper?.main_index ?? 0);
+  }, [session.id, session.paper?.main_index]);
 
   const doc = session.document || null;
-  const lang = session.paper ? sniffPaperLanguage(session.paper) : session.language || "sindhi";
+  const viewingOther = !!versions && verIdx !== mainIndex && !!versions[verIdx]?.paper;
+  const shownPaper = viewingOther ? versions![verIdx].paper : session.paper;
+  const lang = shownPaper ? sniffPaperLanguage(shownPaper) : session.language || "sindhi";
   const title = session.title || (doc ? "document" : "paper");
   // Documents render as a single A4 sheet — the badge says so regardless of
   // any page count a previous paper left in state.
@@ -48,6 +69,20 @@ export default function PaperSheet({
       setFailed(true);
     } finally {
       setBusy(false);
+    }
+  }
+
+  async function makeMain(idx: number) {
+    if (!onMakeMain) return;
+    setSwapping(true);
+    setFailed(false);
+    try {
+      await onMakeMain(idx + 1);
+      setVerIdx(idx);
+    } catch {
+      setFailed(true);
+    } finally {
+      setSwapping(false);
     }
   }
 
@@ -100,13 +135,47 @@ export default function PaperSheet({
         </button>
       </header>
 
+      {versions && !doc && (
+        // The paper-set tab row — one tab per category; the main version
+        // carries the badge, a non-main tab offers the deterministic swap.
+        <div className="shrink-0 flex items-center gap-1.5 px-3 sm:px-4 py-2 border-b border-zinc-200 bg-zinc-50 overflow-x-auto">
+          {versions.map((v, i) => (
+            <button
+              key={`${v.category}-${i}`}
+              onClick={() => setVerIdx(i)}
+              className={`h-7 px-2.5 rounded-full text-[11px] font-bold border whitespace-nowrap transition ${
+                i === verIdx
+                  ? "bg-zinc-900 text-white border-zinc-900"
+                  : "bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-100"
+              }`}
+              aria-pressed={i === verIdx}
+              title={i === mainIndex ? "This version is the main one (download/share serve it)" : `Preview the "${v.category}" version`}
+            >
+              {v.category || `Version ${i + 1}`}
+              {i === mainIndex && <Check className="inline w-3 h-3 ml-1 -mt-0.5" />}
+            </button>
+          ))}
+          {viewingOther && onMakeMain && (
+            <button
+              onClick={() => void makeMain(verIdx)}
+              disabled={swapping}
+              className="h-7 ml-auto px-2.5 rounded-full text-[11px] font-bold border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white transition disabled:opacity-60 whitespace-nowrap"
+              title="Make this version the main one — download/share will serve it"
+            >
+              {swapping ? <Loader2 className="inline w-3 h-3 animate-spin mr-1" /> : null}
+              Make main
+            </button>
+          )}
+        </div>
+      )}
+
       <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll bg-zinc-100 px-2 sm:px-6 py-4 sm:py-6">
         <div className="max-w-3xl mx-auto">
           {doc ? (
             <DocumentPaper doc={doc} />
           ) : (
             <ComposerPaper
-              paper={session.paper}
+              paper={shownPaper}
               language={lang}
               composing={composing}
               onPagesChange={onPagesChange}

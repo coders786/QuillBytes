@@ -65,16 +65,17 @@ def _patch_agent(monkeypatch, steps, compose_result="paper", edit_result=None, d
             text=step.get("text", ""),
         )
 
-    def _fake_compose(client, types, contents, language=None):
+    def _fake_compose(client, types, contents, language=None, model=None):
         recorded["compose_calls"] += 1
         recorded.setdefault("compose_languages", []).append(language)
+        recorded.setdefault("compose_models", []).append(model)
         if compose_result == "paper":
             return json.loads(json.dumps(GOOD_PAPER))
         if compose_result is None:
             return None
         return json.loads(json.dumps(compose_result))
 
-    def _fake_edit(client, types, current_artifact, is_document, change_request, focus):
+    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None):
         recorded["edit_calls"] += 1
         recorded["edit_requests"].append({
             "artifact": json.loads(json.dumps(current_artifact)),
@@ -86,7 +87,7 @@ def _patch_agent(monkeypatch, steps, compose_result="paper", edit_result=None, d
             return None
         return json.loads(json.dumps(edit_result))
 
-    def _fake_document(client, types, contents, template, details):
+    def _fake_document(client, types, contents, template, details, model=None):
         recorded["document_calls"] += 1
         recorded["document_requests"].append({"template": template, "details": details})
         if document_result is None:
@@ -112,19 +113,22 @@ def _png_data_url(payload: bytes) -> str:
 
 def test_tools_declare_exactly_sixteen_functions():
     """Wave 4 + the pdf-manipulation wave + the ORCHESTRATOR wave + the
-    INTERROGATION-PANEL wave + the MODEL-SELECT/BATCH wave: the agent holds
-    EVERY tool — capture, bookkeeping, composition, editing (edit_artifact),
-    template documents (create_document), delivery (export/share), quality
-    (check), the school's memory (lookup / remember), the PDF skills (merge
-    / extract / watermark), the layout worker (set_layout), the ask_details
-    panel (the interrogation pops as interactive cards, not prose) and the
-    BATCH reader (the multi-page pipeline as a chat skill, not a UI)."""
+    INTERROGATION-PANEL wave + the MODEL-SELECT/BATCH wave + the PAPER-SET
+    wave: the agent holds EVERY tool — capture, bookkeeping, composition,
+    editing (edit_artifact), template documents (create_document), delivery
+    (export/share), quality (check), the school's memory (lookup / remember),
+    the PDF skills (merge / extract / watermark), the layout worker
+    (set_layout), the ask_details panel (the interrogation pops as
+    interactive cards, not prose), the BATCH reader (the multi-page pipeline
+    as a chat skill, not a UI) and the PAPER SET (many papers, divided into
+    categories, in ONE gated call)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
     names = {d.name for d in decls}
     assert names == {
         "open_camera", "save_intake", "compose_paper",
+        "compose_paper_set",
         "edit_artifact", "create_document",
         "export_pdf", "share_paper", "check_paper",
         "lookup_memory", "remember_correction",
@@ -1966,3 +1970,105 @@ def test_edit_call_inherits_artifact_language_floor(monkeypatch):
     }
     ca._structured_edit_call(client, types_ns, english_paper, False, "change Q1", "")
     assert captured["thinking_config"].kw["thinking_budget"] == 1024
+
+
+# ---------------------------------------------------------------------------
+# paper model select + paper sets (user mandate: "add paper model selection"
+# + "pre compose many papers and divide them into category")
+# ---------------------------------------------------------------------------
+
+def test_resolve_paper_model_registry():
+    assert ca.resolve_paper_model(None) == ca.DEFAULT_PAPER_MODEL
+    assert ca.resolve_paper_model("gemini-3.5-flash") == "gemini-3.5-flash"
+    assert ca.resolve_paper_model("gemini-3.7-flash") == "gemini-3.7-flash"
+    # an unknown id never 422s a teacher mid-chat — it silently defaults
+    assert ca.resolve_paper_model("gemini-9.9-flash") == ca.DEFAULT_PAPER_MODEL
+    assert len(ca.PAPER_MODEL_REGISTRY) >= 3
+
+
+def test_agent_loop_threads_paper_model_into_engine(monkeypatch):
+    """The teacher's paper-engine pick rides the turn and lands on the
+    ENGINE call (the orchestrator keeps its own chat brain)."""
+    rec = _patch_agent(monkeypatch, [
+        {"calls": [
+            {"name": "save_intake", "args": {"fields": {
+                "school_name": "Public School", "class_or_grade": "5",
+                "subject_name": "Sindhi",
+            }}},
+            {"name": "compose_paper"},
+        ], "text": ""},
+        {"text": "Here's your paper ✓"},
+    ])
+    img = b"\x89PNG\r\n\x1a\n fake"
+    ca.run_agent_turn(
+        None, [], "Class 5 Sindhi paper",
+        image_data_url=_png_data_url(img),
+        paper_model="gemini-3.7-flash",
+    )
+    assert rec["compose_models"] == ["gemini-3.7-flash"]
+
+
+def test_sanitize_set_categories():
+    assert ca._sanitize_set_categories(["easy", " hard ", "easy"]) == ["easy", "hard"]
+    assert ca._sanitize_set_categories(None) == ["easy", "moderate", "challenging"]
+    assert ca._sanitize_set_categories(["only-one"]) == ["easy", "moderate", "challenging"]
+    assert len(ca._sanitize_set_categories(["a", "b", "c", "d", "e"])) == 4
+
+
+def test_agent_paper_set_flow(monkeypatch):
+    """'many papers divided into categories': compose_paper_set fires ONE
+    gated multi-category pre-build (one engine call per category); the
+    labelled set rides the stored paper and the event names the categories."""
+    rec = _patch_agent(monkeypatch, [
+        {"calls": [
+            {"name": "save_intake", "args": {"fields": {
+                "school_name": "Public School", "class_or_grade": "5",
+                "subject_name": "Sindhi",
+            }}},
+            {"name": "compose_paper_set", "args": {"categories": ["easy", "hard"]}},
+        ], "text": ""},
+        {"text": "Dono versions tayyar hain ✓"},
+    ])
+    img = b"\x89PNG\r\n\x1a\n fake"
+    result = ca.run_agent_turn(
+        None, [], "sindhi ke do versions bana do",
+        image_data_url=_png_data_url(img),
+    )
+    kinds = {e["type"] for e in result["tool_events"]}
+    assert "paper_set_composed" in kinds
+    set_event = next(e for e in result["tool_events"] if e["type"] == "paper_set_composed")
+    assert set_event["categories"] == ["easy", "hard"]
+    assert set_event["count"] == 2
+    assert result["paper"]["paper_set"][0]["category"] == "easy"
+    assert result["paper"]["paper_set"][1]["category"] == "hard"
+    assert result["paper"]["main_index"] == 0
+    assert result["intake"]["ready"] is True
+    assert rec["compose_calls"] == 2
+    assert rec["compose_languages"] == ["sindhi", "sindhi"]
+
+
+def test_agent_paper_set_blocked_by_gate(monkeypatch):
+    """Without essentials the gate blocks the SET — zero engine calls; the
+    model interrogates instead of burning N generations."""
+    rec = _patch_agent(monkeypatch, [
+        {"calls": [{"name": "compose_paper_set", "args": {"categories": ["easy", "hard"]}}], "text": ""},
+        {"text": "Pehle class bata dein?"},
+    ])
+    result = ca.run_agent_turn(None, [], "papers bana do")
+    assert rec["compose_calls"] == 0
+    assert result["paper"] is None
+
+
+def test_ride_paper_set_keeps_versions_alive():
+    """The set + pointer survive recompose/edit exactly like layout does."""
+    stored = {
+        "paper_set": [{"category": "easy", "paper": {"x": 1}}],
+        "main_index": 1,
+    }
+    target = {"header": {}}
+    ca._ride_paper_set(stored, target)
+    assert target["paper_set"] == stored["paper_set"]
+    assert target["main_index"] == 1
+    ca._ride_paper_set(None, target)  # never raises
+    assert target["main_index"] == 1
+    ca._ride_paper_set({"paper_set": [{"category": "z"}]}, None)  # never raises

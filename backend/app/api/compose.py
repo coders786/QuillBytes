@@ -30,6 +30,7 @@ from app.schemas.compose import (
     ComposeSessionOut,
     ComposeSessionRename,
     ComposeSessionSummary,
+    SelectVersionIn,
 )
 from app.services.compose_engine import MAX_STORED_MESSAGES as _MAX_STORED  # restore seed cap
 from app.schemas.extraction import ExamPaperExtraction
@@ -357,6 +358,7 @@ def create_compose_session(
                 save_file=_save_file_factory(db, s, institution_id),
                 images=turn_images,
                 chat_model=dto.model,
+                paper_model=dto.paper_model,
             )
         except ValueError:
             # Engine-side data-URL validation failure — friendly 422. A fresh
@@ -496,6 +498,37 @@ def rename_compose_session(
     return _to_out(s)
 
 
+@router.post("/{session_id}/select_version", response_model=ComposeSessionOut)
+def select_paper_version(
+    session_id: str,
+    dto: SelectVersionIn,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    """DETERMINISTIC paper-set version switch (the tabs' 'Make main') — no
+    model call. The chosen version BECOMES the session paper (what the PDF
+    renderer, download and share serve); the set and the pointer stay on the
+    stored paper. A real mutation by a real worker — never a model claim."""
+    s = _get_session(db, institution_id, session_id)
+    paper = s.paper_json if isinstance(s.paper_json, dict) else {}
+    paper_set = paper.get("paper_set")
+    if not isinstance(paper_set, list) or len(paper_set) < 2:
+        raise HTTPException(status_code=404, detail="No paper set on this session")
+    idx = dto.version - 1
+    if idx < 0 or idx >= len(paper_set):
+        raise HTTPException(status_code=422, detail="Version out of range")
+    entry = paper_set[idx] if isinstance(paper_set[idx], dict) else {}
+    if not entry.get("paper"):
+        raise HTTPException(status_code=409, detail="That version is empty — cannot switch")
+    new_main = json.loads(json.dumps(entry["paper"]))
+    new_main["paper_set"] = paper_set
+    new_main["main_index"] = idx
+    s.paper_json = new_main
+    db.commit()
+    db.refresh(s)
+    return _to_out(s)
+
+
 def _apology_turn(db: Session, s: ComposeSession, teacher_text: str) -> None:
     """FIX-2: an engine hiccup must never lose the teacher's message — store
     an honest apology, keep the stored artifacts untouched, commit. Shared
@@ -600,6 +633,7 @@ def send_compose_message(
             save_file=_save_file_factory(db, s, institution_id),
             images=turn_images,
             chat_model=dto.model,
+            paper_model=dto.paper_model,
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is
@@ -675,6 +709,7 @@ def send_compose_message_stream(
                     images=turn_images,
                     progress=_progress,
                     chat_model=dto.model,
+                    paper_model=dto.paper_model,
                 )
             except ValueError:
                 events.put({

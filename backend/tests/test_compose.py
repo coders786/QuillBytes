@@ -181,20 +181,21 @@ def fake_agent(monkeypatch):
             text=step.get("text", ""),
         )
 
-    def _fake_compose(client, types, contents, language=None):
+    def _fake_compose(client, types, contents, language=None, model=None):
         recorded["compose_calls"] += 1
         recorded["compose_contents"].append(contents)
         recorded.setdefault("compose_languages", []).append(language)
+        recorded.setdefault("compose_models", []).append(model)
         if recorded["compose_paper"] is not None:
             return json.loads(json.dumps(recorded["compose_paper"]))
         return json.loads(json.dumps(GOOD_PAPER))
 
-    def _fake_edit(client, types, current_artifact, is_document, change_request, focus):
+    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None):
         if recorded["edit_artifact"] is not None:
             return json.loads(json.dumps(recorded["edit_artifact"]))
         return json.loads(json.dumps(current_artifact))  # identity edit
 
-    def _fake_document(client, types, contents, template, details):
+    def _fake_document(client, types, contents, template, details, model=None):
         if recorded["create_document"] is not None:
             return json.loads(json.dumps(recorded["create_document"]))
         return {
@@ -1947,3 +1948,54 @@ def test_api_rejects_more_than_six_images(client):
         headers={"x-institution-id": "inst-compose"},
     )
     assert res.status_code == 422
+
+
+def test_api_select_version_swaps_main_deterministically(client, fake_agent):
+    """The paper-set tabs' 'Make main' — a REAL worker swap: the chosen
+    version becomes the session paper (what download/share render); no model
+    call involved; the set stays on the stored paper."""
+    v1 = json.loads(json.dumps(GOOD_PAPER))
+    v2 = json.loads(json.dumps(GOOD_PAPER))
+    v2["header"] = dict(v2.get("header") or {})
+    v2["header"]["exam_title"] = "VERSION TWO MARKER"
+    main = json.loads(json.dumps(GOOD_PAPER))
+    main["paper_set"] = [
+        {"category": "easy", "paper": v1},
+        {"category": "hard", "paper": v2},
+    ]
+    main["main_index"] = 0
+    fake_agent["compose_paper"] = main
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Dono versions tayyar hain ✓"},
+    ]
+    sid = client.post(
+        "/api/compose",
+        json={"first_message": "ڪلاس 5 جو سنڌي پرچو: 20 MCQs — ٻه نسخا", "mode": "instant"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    res = client.post(
+        f"/api/compose/{sid}/select_version",
+        json={"version": 2},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["paper"]["header"]["exam_title"] == "VERSION TWO MARKER"
+    assert body["paper"]["main_index"] == 1
+    assert len(body["paper"]["paper_set"]) == 2
+    # out of range -> 422; a session without a set -> 404
+    assert client.post(
+        f"/api/compose/{sid}/select_version", json={"version": 9},
+        headers={"x-institution-id": "inst-compose"},
+    ).status_code == 422
+    fake_agent["compose_paper"] = None
+    sid2 = client.post(
+        "/api/compose",
+        json={"first_message": "ڪلاس 5 جو سنڌي پرچو: 20 MCQs", "mode": "instant"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    assert client.post(
+        f"/api/compose/{sid2}/select_version", json={"version": 1},
+        headers={"x-institution-id": "inst-compose"},
+    ).status_code == 404

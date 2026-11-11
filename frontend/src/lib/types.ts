@@ -104,6 +104,11 @@ export interface ExamPaperExtraction {
    *  margins) — they ride inside the artifact JSON and drive BOTH the
    *  preview and the server-side PDF. */
   layout?: import("./api").PaperLayout | null;
+  /** PAPER SET (many papers divided into categories): the labelled versions
+   *  composed in one gated call; they ride the stored artifact exactly like
+   *  layout does. `main_index` points at the version download/share serve. */
+  paper_set?: Array<{ category: string; paper: ExamPaperExtraction }> | null;
+  main_index?: number;
 }
 
 /** A word/phrase the model was NOT fully sure about. The app draws `bbox`

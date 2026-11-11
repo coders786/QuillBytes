@@ -115,6 +115,13 @@ class ComposeSessionCreate(BaseModel):
         "(compose_agent.CHAT_MODEL_REGISTRY). Unknown/absent -> the pinned "
         "default. Worker calls always run on the production paper engine.",
     )
+    paper_model: Optional[str] = Field(
+        default=None,
+        description="The teacher's PAPER-ENGINE pick "
+        "(compose_agent.PAPER_MODEL_REGISTRY) — the brain that WRITES/EDITS "
+        "papers and documents this turn. Unknown/absent -> the pinned "
+        "production engine.",
+    )
     mode: Optional[str] = Field(
         default=None,
         description='"chat" (default) — free conversation that escalates into a short intake '
@@ -158,6 +165,13 @@ class ComposeMessageIn(BaseModel):
         description="The teacher's model-select pick for the chat ORCHESTRATOR "
         "(compose_agent.CHAT_MODEL_REGISTRY). Unknown/absent -> the pinned "
         "default. Worker calls always run on the production paper engine.",
+    )
+    paper_model: Optional[str] = Field(
+        default=None,
+        description="The teacher's PAPER-ENGINE pick "
+        "(compose_agent.PAPER_MODEL_REGISTRY) — the brain that WRITES/EDITS "
+        "papers and documents this turn. Unknown/absent -> the pinned "
+        "production engine.",
     )
 
     @model_validator(mode="after")
@@ -208,3 +222,10 @@ class ComposeSessionSummary(BaseModel):
 
 class ComposeSessionRename(BaseModel):
     title: str = Field(min_length=1, max_length=255)
+
+
+class SelectVersionIn(BaseModel):
+    """Deterministic paper-set version switch (the tabs' 'Make main') —
+    no model call; the stored set mutates for real."""
+
+    version: int = Field(ge=1, le=8, description="1-based position in the paper set")

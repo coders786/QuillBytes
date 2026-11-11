@@ -139,6 +139,7 @@ TOOL_WATERMARK_PDF = "watermark_pdf"
 TOOL_SET_LAYOUT = "set_layout"
 TOOL_ASK_DETAILS = "ask_details"
 TOOL_RUN_BATCH = "run_batch_ocr"
+TOOL_COMPOSE_PAPER_SET = "compose_paper_set"
 
 # The ask_details panel's hard bounds (the deterministic sanitizer enforces
 # them — model noise drops, never raises).
@@ -174,6 +175,25 @@ DEFAULT_CHAT_MODEL = COMPOSER_MODEL
 def resolve_chat_model(raw: Optional[str]) -> str:
     """Validate the teacher's model pick; unknown/absent -> the default."""
     return raw if raw in CHAT_MODEL_REGISTRY else DEFAULT_CHAT_MODEL
+
+
+# PAPER MODEL REGISTRY — the paper-engine half of the model-select feature
+# (user mandate: "add paper model selection"). The ORCHESTRATOR stays on the
+# lite chat brain; the ENGINE that actually writes/edits papers and documents
+# is now the teacher's choice too. Unknown/absent -> the pinned production
+# engine — never a 422 mid-chat.
+PAPER_MODEL_REGISTRY: Dict[str, str] = {
+    "gemini-3.5-flash": "Paper engine — the production default (fast, reliable)",
+    "gemini-3.6-flash": "Flash 3.6",
+    "gemini-3.7-flash": "Flash 3.7 — strongest (slower on heavy papers)",
+    "gemini-3.8-flash": "Flash 3.8 — newest",
+}
+DEFAULT_PAPER_MODEL = PAPER_MODEL
+
+
+def resolve_paper_model(raw: Optional[str]) -> str:
+    """Validate the teacher's paper-engine pick; unknown/absent -> the default."""
+    return raw if raw in PAPER_MODEL_REGISTRY else DEFAULT_PAPER_MODEL
 
 
 def _emit_progress(progress: Any, event: Dict[str, Any]) -> None:
@@ -424,7 +444,14 @@ PRINT ECONOMY (the teacher prints the paper and pays for every page):
 
 STYLE: numbers on Sindhi/Urdu papers use Eastern digits (۰۱۲۳۴۵۶۷۸۹); English
 papers use Western digits. If you promised something in your reply, make sure the
-matching tool call actually happened this turn."""
+matching tool call actually happened this turn.
+
+SEVERAL PAPERS (paper set): when the teacher wants MANY papers — versions,
+variants, 'teen/alag alag papers bana do', a set for several classes, subjects
+or difficulty levels — call compose_paper_set ONCE with the category labels
+(2-4). Never compose them one-by-one with compose_paper. The set arrives as
+labelled versions the teacher can tab through and switch between; name the
+categories in ONE short sentence."""
 
 # Mode addenda — the same agent, a slightly different opening behaviour.
 
@@ -520,6 +547,35 @@ def _build_tools(types: Any) -> List[Any]:
                     "exists, use edit_artifact instead."
                 ),
                 parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_COMPOSE_PAPER_SET,
+                description=(
+                    "Compose SEVERAL papers in one go — a labelled SET of "
+                    "versions. Use it when the teacher wants many papers, "
+                    "different versions, or papers for several categories "
+                    "(classes, subjects, difficulty levels): 'teen versions bana "
+                    "do', 'easy aur hard dono papers', 'class 6 aur class 7 dono "
+                    "ke papers'. Pass the category labels (2-4); each becomes "
+                    "its own full paper and the set arrives tabbed on the "
+                    "teacher's screen. Same essentials as compose_paper."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "categories": types.Schema(
+                            type=t.ARRAY,
+                            items=types.Schema(type=t.STRING),
+                            description=(
+                                "The category labels, in order — e.g. ['easy', "
+                                "'moderate', 'challenging'] or ['Class 6', "
+                                "'Class 7']. 2-4 labels; three balanced versions "
+                                "when omitted."
+                            ),
+                        ),
+                    },
+                    required=[],
+                ),
             ),
             types.FunctionDeclaration(
                 name=TOOL_EDIT_ARTIFACT,
@@ -1155,6 +1211,7 @@ def _structured_compose_call(
     types: Any,
     contents: Any,
     language: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """The compose_paper power: a second model call pinned to JSON output
     (response_mime_type=application/json). The paper's exact shape is spelled
@@ -1181,6 +1238,7 @@ def _structured_compose_call(
     # atleast medium, english low, urdu in between — the deadline stays
     # guarded by the turn clock, not by starving the harder languages.
     compose_thinking = language_thinking_config(types, is_legacy, language)
+    gen_model = model or PAPER_MODEL  # the teacher's paper-engine pick
     config = types.GenerateContentConfig(
         temperature=0.55,
         max_output_tokens=MAX_OUTPUT_TOKENS,
@@ -1207,7 +1265,7 @@ def _structured_compose_call(
     )
 
     response = client.models.generate_content(
-        model=PAPER_MODEL, contents=contents, config=config
+        model=gen_model, contents=contents, config=config
     )
     raw = (getattr(response, "text", "") or "").strip()
     paper = _parse_paper_blob(raw) if raw else None
@@ -1225,7 +1283,7 @@ def _structured_compose_call(
     ]
     try:
         response2 = client.models.generate_content(
-            model=PAPER_MODEL, contents=retry_contents, config=config
+            model=gen_model, contents=retry_contents, config=config
         )
     except Exception:
         return None
@@ -1240,6 +1298,7 @@ def _structured_edit_call(
     is_document: bool,
     change_request: str,
     focus: str,
+    model: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """The edit_artifact power: regenerate the CURRENT artifact (paper or
     document) with the teacher's change applied — ONE strong-model call
@@ -1292,6 +1351,7 @@ def _structured_edit_call(
     return _structured_json_call(
         client, types, system, user,
         language=_artifact_language(current_artifact),
+        model=model,
     )
 
 
@@ -1301,6 +1361,7 @@ def _structured_document_call(
     conversation_contents: Any,
     template: str,
     details: str,
+    model: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """The create_document power: ONE strong-model call pinned to JSON that
     writes the complete school document (letter/application/notice/…). Runs
@@ -1321,7 +1382,13 @@ def _structured_document_call(
         "teacher's language: an English or Roman-Urdu request prints a Latin-script "
         "document (Roman Urdu stays Roman Urdu, warmly mixed with English), Sindhi/"
         "Urdu script stays in that script. Honorifics in proper Unicode (ﷺ, علیہ "
-        "السلام…), never transliteration."
+        "السلام…), never transliteration. SPACING / BUDGET / AESTHETICS: honour "
+        "the teacher's print asks — compact or airy spacing, bigger text, narrow "
+        "or wide margins, a one-page or two-page length budget — by setting the "
+        "'layout' dict (line_spacing compact|normal|relaxed, columns "
+        "one|two|auto, option_style auto|inline|below, text_size "
+        "small|normal|large, margins narrow|normal|wide); default to clean, "
+        "respectful official-document spacing that stays on one page."
     )
     user = (
         f"TEMPLATE REQUESTED: {template}\n"
@@ -1334,6 +1401,7 @@ def _structured_document_call(
     return _structured_json_call(
         client, types, system, user, conversation_contents,
         language=_texts_language([_contents_texts(conversation_contents), details, template]),
+        model=model,
     )
 
 
@@ -1445,6 +1513,7 @@ def _structured_json_call(
     user: str,
     conversation_contents: Any = None,
     language: Optional[str] = None,
+    model: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """One strong-model call pinned to JSON output with the language-aware
     thinking floors (user mandate) + one corrective retry.
@@ -1452,6 +1521,7 @@ def _structured_json_call(
     photos/history ride along."""
     is_legacy = PAPER_MODEL.startswith("gemini-2.5")
     thinking = language_thinking_config(types, is_legacy, language)
+    gen_model = model or PAPER_MODEL  # the teacher's paper-engine pick
     config = types.GenerateContentConfig(
         temperature=0.35,
         max_output_tokens=MAX_OUTPUT_TOKENS,
@@ -1481,7 +1551,7 @@ def _structured_json_call(
         except Exception:
             return None
 
-    response = client.models.generate_content(model=PAPER_MODEL, contents=base_contents, config=config)
+    response = client.models.generate_content(model=gen_model, contents=base_contents, config=config)
     parsed = _clean_json((getattr(response, "text", "") or ""))
     if parsed is not None:
         return parsed
@@ -1490,7 +1560,7 @@ def _structured_json_call(
              "Resend ONLY the corrected complete JSON.")])
     try:
         response2 = client.models.generate_content(
-            model=PAPER_MODEL, contents=list(base_contents) + [note], config=config
+            model=gen_model, contents=list(base_contents) + [note], config=config
         )
     except Exception:
         return None
@@ -1519,6 +1589,37 @@ def _rotating(client_builder: Any, fn) -> Any:
 # tool execution — the server-side state machine the agent drives
 # ---------------------------------------------------------------------------
 
+_SET_MAX = 4
+_SET_DEFAULT_CATEGORIES = ("easy", "moderate", "challenging")
+
+
+def _sanitize_set_categories(raw: Any) -> List[str]:
+    """The set's category labels — 2-4 clean, de-duplicated strings; model
+    noise and one-label asks fall back to the balanced default trio."""
+    labels: List[str] = []
+    for item in raw if isinstance(raw, list) else []:
+        if isinstance(item, str) and item.strip():
+            label = item.strip()[:40]
+            if label and label not in labels:
+                labels.append(label)
+        if len(labels) >= _SET_MAX:
+            break
+    if len(labels) < 2:
+        return list(_SET_DEFAULT_CATEGORIES)
+    return labels
+
+
+def _ride_paper_set(source: Any, target: Any) -> None:
+    """Carry the version set + main pointer from the stored paper onto a
+    regenerated candidate — the EXACT discipline of the layout ride: the
+    teacher's tabs never die with the regenerated content."""
+    if not isinstance(target, dict) or not isinstance(source, dict):
+        return
+    for key in ("paper_set", "main_index"):
+        if source.get(key) is not None:
+            target[key] = source[key]
+
+
 def _normalize_paper_candidate(cand: Any) -> Optional[Dict[str, Any]]:
     """Validate a strong-model PAPER dict the same way _parse_paper_blob does
     (ExamPaperExtraction dump) — an invalid edit never reaches the session."""
@@ -1541,7 +1642,12 @@ def _normalize_document_candidate(cand: Any) -> Optional[Dict[str, Any]]:
         return None
     try:
         from app.schemas.document import normalize_document
-        return normalize_document(cand)
+        normalized = normalize_document(cand)
+        # SPACING/AESTHETICS (user mandate): a document may carry its own
+        # layout knobs — normalized exactly like a paper's.
+        if isinstance(normalized, dict) and isinstance(normalized.get("layout"), dict):
+            normalized["layout"] = artifact_layout.normalize_layout(normalized["layout"])
+        return normalized
     except Exception:
         return None
 
@@ -1665,7 +1771,7 @@ def _batch_read_page(client: Any, types: Any, blob: bytes, mime: str, goal: str)
         ),
     )
     response = client.models.generate_content(
-        model=PAPER_MODEL,
+        model=gen_model,
         contents=[types.Content(role="user", parts=[
             types.Part.from_bytes(data=blob, mime_type=mime),
             types.Part.from_text(text="Transcribe this page completely."),
@@ -1794,6 +1900,59 @@ def _execute_tool(
                 "Paper generation hiccup — tell the teacher plainly that you could "
                 "not finish the paper right now and ask them to say 'go on' to try "
                 "again."
+            ),
+        }
+
+    if name == TOOL_COMPOSE_PAPER_SET:
+        blocked = state.get("_set_blocked")
+        if blocked is not None:
+            return False, blocked
+        entries = state.get("_set_candidate")
+        if not entries:
+            return False, {
+                "composed": False,
+                "error": (
+                    "Paper-set generation hiccup — tell the teacher plainly that "
+                    "you could not finish the set right now and ask them to say "
+                    "'go on' to try again."
+                ),
+            }
+        good = [e for e in entries if e.get("paper")]
+        if len(good) < 2:
+            return False, {
+                "composed": False,
+                "error": (
+                    "Only one paper of the set finished — tell the teacher "
+                    "honestly and ask them to say 'go on' to try the set again."
+                ),
+            }
+        categories = [e["category"] for e in good]
+        primary = json.loads(json.dumps(good[0]["paper"]))
+        # The SET rides the stored paper (same discipline as layout): the
+        # tabs render from it and the deterministic select_version swap
+        # moves the main pointer without any model call.
+        primary["paper_set"] = [
+            {"category": e["category"], "paper": e["paper"]} for e in good
+        ]
+        primary["main_index"] = 0
+        state["paper"] = primary
+        state["document"] = None
+        state["intake"] = _merge_intake(state.get("intake"), {"ready": True})
+        state["tool_events"].append({
+            "type": "paper_set_composed",
+            "count": len(good),
+            "categories": categories,
+        })
+        return True, {
+            "composed": True,
+            "set": True,
+            "count": len(good),
+            "categories": categories,
+            "note": (
+                f"The {len(good)}-paper set is on the teacher's screen as "
+                "labelled, tabbed versions with download and share. Name the "
+                "categories in ONE short warm sentence; never repeat the "
+                "papers' content."
             ),
         }
 
@@ -2459,6 +2618,7 @@ def run_agent_turn(
     images: Optional[List[str]] = None,
     progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     chat_model: Optional[str] = None,
+    paper_model: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One teacher turn through the agentic loop.
 
@@ -2495,6 +2655,7 @@ def run_agent_turn(
     t0 = time.time()
     mode = mode if mode in _MODE_ADDENDUM or mode == "chat" else "chat"
     chat_model_used = resolve_chat_model(chat_model)
+    paper_model_used = resolve_paper_model(paper_model)
     _emit_progress(progress, {"type": "status", "phase": "thinking"})
     system = AGENT_SYSTEM_PROMPT + (_MODE_ADDENDUM.get(mode) or "")
     normalized_intake = _merge_intake(intake, None)
@@ -2620,6 +2781,7 @@ def run_agent_turn(
                     lambda client: _structured_compose_call(
                         client, types, compose_context,
                         language=_generation_language(state, compose_context),
+                        model=paper_model_used,
                     ),
                 )
                 # LOOK SURVIVES RECOMPOSE (found live in production: the lite
@@ -2634,7 +2796,59 @@ def run_agent_turn(
                     candidate["layout"] = artifact_layout.normalize_layout(
                         state["session_paper"]["layout"]
                     )
+                # The paper SET (versions) survives a recompose the same way
+                # layout does — the teacher's tabs never die with the content.
+                _ride_paper_set(state.get("session_paper"), candidate)
                 state["_compose_candidate"] = candidate
+
+        # PAPER SET candidate pre-build — one strong-model call PER category,
+        # each steered by a deterministic category note, sharing the compose
+        # gate (a blocked set must not burn N generations).
+        set_requested = any(name == TOOL_COMPOSE_PAPER_SET for name, _ in calls)
+        if set_requested and state.get("_set_candidate") is None:
+            set_args = next(
+                (args for name, args in calls if name == TOOL_COMPOSE_PAPER_SET), {}
+            )
+            verdict = _compose_gate(
+                _projected_intake(state, calls),
+                mode,
+                image_processed,
+                set_args,
+            )
+            if verdict is not None:
+                state["_set_blocked"] = verdict
+            else:
+                categories = _sanitize_set_categories(set_args.get("categories"))
+                set_context = list(contents)
+                gen_language = _generation_language(state, set_context)
+                set_entries: List[Dict[str, Any]] = []
+                for cat in categories:
+                    _emit_progress(progress, {
+                        "type": "skill", "skill": TOOL_COMPOSE_PAPER_SET,
+                        "status": "running", "detail": cat,
+                    })
+                    cat_contents = list(set_context) + [
+                        types.Content(role="user", parts=[types.Part.from_text(
+                            text=(
+                                f"SYSTEM NOTE (paper set): write ONE complete paper "
+                                f"for the category '{cat}'. Keep the class, subject, "
+                                f"marks budget and layout expectations from the "
+                                f"conversation, but make this copy its own paper — "
+                                f"fresh questions that match the category's "
+                                f"character. Output ONLY that paper's JSON."
+                            )
+                        )])]
+                    cand = _rotating(
+                        _get_or_build_client,
+                        lambda client, cc=cat_contents: _structured_compose_call(
+                            client, types, cc,
+                            language=gen_language,
+                            model=paper_model_used,
+                        ),
+                    )
+                    normalized = _normalize_paper_candidate(cand)
+                    set_entries.append({"category": cat, "paper": normalized})
+                state["_set_candidate"] = set_entries
 
         edit_requested = any(name == TOOL_EDIT_ARTIFACT for name, _ in calls)
         if edit_requested and state.get("_edit_candidate") is None:
@@ -2652,6 +2866,7 @@ def run_agent_turn(
                             client, types, current, is_doc,
                             str(edit_args.get("change_request") or ""),
                             str(edit_args.get("focus") or ""),
+                            model=paper_model_used,
                         ),
                     )
                 )
@@ -2664,6 +2879,9 @@ def run_agent_turn(
                     candidate["layout"] = artifact_layout.normalize_layout(
                         current["layout"]
                     )
+                # An edit regenerates content, never the teacher's version
+                # set — the tabs ride back onto the edited paper.
+                _ride_paper_set(current, candidate)
                 state["_edit_candidate"] = candidate
 
         doc_requested = any(name == TOOL_CREATE_DOCUMENT for name, _ in calls)
@@ -2679,6 +2897,7 @@ def run_agent_turn(
                         client, types, doc_context,
                         str(doc_args.get("template") or "letter"),
                         str(doc_args.get("details") or ""),
+                        model=paper_model_used,
                     ),
                 )
             )
@@ -2862,7 +3081,8 @@ def run_agent_turn(
         "meta": {
             "engine": chat_model_used,
             "chat_model": chat_model_used,
-            "paper_engine": PAPER_MODEL,
+            "paper_engine": paper_model_used,
+            "paper_model": paper_model_used,
             "thinking": COMPOSER_THINKING,
             "function_calling": True,
             "mode": mode,

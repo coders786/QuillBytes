@@ -7,7 +7,7 @@ of lines, so the strong model fills it reliably and the PDF renderer maps it
 one-to-one onto the page. Any template the chat invents still renders: the
 renderer only knows the FIELDS, not the template name.
 """
-from typing import List, Optional
+from typing import Dict, List, Optional
 
 from pydantic import BaseModel, Field, model_validator
 
@@ -34,7 +34,9 @@ DOCUMENT_JSON_SHAPE = (
     '"salutation": str|null, "body": ["paragraph", "paragraph", ...], '
     '"bullets": ["item", ...], "closing": str|null, '
     '"signature_name": str|null, "signature_role": str|null, '
-    '"cc_line": str|null, "language": "english|sindhi|urdu"}'
+    '"cc_line": str|null, "language": "english|sindhi|urdu", '
+    '"layout": {"line_spacing": str, "columns": str, "option_style": str, '
+    '"text_size": str, "margins": str}|null}'
 )
 
 
@@ -55,6 +57,14 @@ class SchoolDocument(BaseModel):
     signature_name: str = Field(default="", description="Signer's name")
     signature_role: str = Field(default="", description="Signer's role / designation")
     cc_line: str = Field(default="", description="CC line when the letter must reach others")
+    layout: Optional[Dict[str, str]] = Field(
+        default=None,
+        description="Optional print knobs (set_layout's vocabulary): line_spacing "
+        "compact|normal|relaxed, columns one|two|auto, option_style "
+        "auto|inline|below, text_size small|normal|large, margins "
+        "narrow|normal|wide — the teacher's spacing/aesthetics/budget asks "
+        "land here and drive the PDF render.",
+    )
     language: str = Field(
         default="english",
         description="Document language hint — the content decides the print language",

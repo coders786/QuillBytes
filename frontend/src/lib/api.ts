@@ -889,6 +889,61 @@ export function chatModelLabel(id: string): string {
   return CHAT_MODELS.find((m) => m.id === id)?.label ?? id;
 }
 
+/** DETERMINISTIC paper-set version switch (the tabs' 'Make main') — the
+ *  backend swaps the stored paper for real; no model call involved. */
+export async function selectPaperVersion(
+  sessionId: string,
+  version: number
+): Promise<ComposeSessionState> {
+  const res = await fetch(`${API_BASE}/compose/${sessionId}/select_version`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ version }),
+  });
+  return composeJson<ComposeSessionState>(res);
+}
+
+// ---------------------------------------------------------------------------
+// PAPER model select (user mandate: "add paper model selection") — the
+// teacher ALSO picks the brain that WRITES/EDITS papers and documents; the
+// chat orchestrator stays on its own picker above. Mirrors the backend's
+// compose_agent.PAPER_MODEL_REGISTRY (unknown ids fall back server-side).
+// ---------------------------------------------------------------------------
+
+export const PAPER_MODELS: ChatModelOption[] = [
+  { id: "gemini-3.5-flash", label: "Paper 3.5", desc: "production default" },
+  { id: "gemini-3.6-flash", label: "Paper 3.6", desc: "flash 3.6" },
+  { id: "gemini-3.7-flash", label: "Paper 3.7", desc: "strongest, slower" },
+  { id: "gemini-3.8-flash", label: "Paper 3.8", desc: "newest" },
+];
+
+export const DEFAULT_PAPER_MODEL = PAPER_MODELS[0].id;
+
+const PAPER_MODEL_KEY = "sd_paper_model";
+
+/** The device's selected paper-engine model (SSR-safe). */
+export function getPaperModel(): string {
+  if (typeof window === "undefined") return DEFAULT_PAPER_MODEL;
+  try {
+    const v = window.localStorage.getItem(PAPER_MODEL_KEY);
+    return PAPER_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_PAPER_MODEL;
+  } catch {
+    return DEFAULT_PAPER_MODEL;
+  }
+}
+
+export function setPaperModel(id: string): void {
+  try {
+    if (PAPER_MODELS.some((m) => m.id === id)) window.localStorage.setItem(PAPER_MODEL_KEY, id);
+  } catch {
+    /* best-effort — storage may be full or partitioned */
+  }
+}
+
+export function paperModelLabel(id: string): string {
+  return PAPER_MODELS.find((m) => m.id === id)?.label ?? id;
+}
+
 /** The wire body of one teacher turn — shared by the sync and streaming
  *  send paths. A photo-only turn (empty composer) must send text: null —
  *  the literal empty string hit the backend's field-level min_length and
@@ -899,7 +954,8 @@ export function composeTurnBody(
   text: string,
   images?: string[],
   files?: ComposeFilePayload[],
-  model?: string
+  model?: string,
+  paperModel?: string
 ): Record<string, unknown> {
   const hasImages = !!images && images.length > 0;
   const hasFiles = !!files && files.length > 0;
@@ -914,7 +970,12 @@ export function composeTurnBody(
           ...(hasFiles ? { files } : {}),
         }
       : { text };
-  return model ? { ...base, model } : base;
+  const withModels = {
+    ...base,
+    ...(model ? { model } : {}),
+    ...(paperModel ? { paper_model: paperModel } : {}),
+  };
+  return withModels;
 }
 
 /** One question card of the ask_details interrogation panel — the agent's
@@ -997,7 +1058,8 @@ export async function createComposeSession(
   restore?: ComposeRestorePayload,
   files?: ComposeFilePayload[],
   images?: string[],
-  model?: string
+  model?: string,
+  paperModel?: string
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(`${API_BASE}/compose`, {
     method: "POST",
@@ -1010,6 +1072,7 @@ export async function createComposeSession(
       ...(restore ? { restore } : {}),
       ...(files && files.length ? { files } : {}),
       ...(model ? { model } : {}),
+      ...(paperModel ? { paper_model: paperModel } : {}),
     }),
   });
   return composeJson<ComposeSessionState>(res);
@@ -1155,12 +1218,13 @@ export async function sendComposeMessage(
   text: string,
   images?: string[],
   files?: ComposeFilePayload[],
-  model?: string
+  model?: string,
+  paperModel?: string
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(`${API_BASE}/compose/${sessionId}/messages`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(composeTurnBody(text, images, files, model)),
+    body: JSON.stringify(composeTurnBody(text, images, files, model, paperModel)),
   });
   return composeJson<ComposeSessionState>(res);
 }
