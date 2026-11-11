@@ -340,13 +340,13 @@ def test_layout_auto_follows_the_preview_mcq_heuristic(monkeypatch):
     while the download printed a three-page single column."""
     from app.services import pdf_generator as pg
     calls = []
-    real = pg.BalancedColumns
+    real = pg._column_chunk_table
 
     def _spy(*a, **k):
-        calls.append(k.get("nCols", a[1] if len(a) > 1 else None))
+        calls.append(k.get("is_rtl", a[4] if len(a) > 4 else None))
         return real(*a, **k)
 
-    monkeypatch.setattr(pg, "BalancedColumns", _spy)
+    monkeypatch.setattr(pg, "_column_chunk_table", _spy)
     items = [
         ExamItem(question_number=str(i), question_text_verbatim=f"سوال {i}",
                  options=["ڏاچي", "اٺ", "گهوڙي", "ٻڪري"], assigned_marks=1.0)
@@ -359,7 +359,7 @@ def test_layout_auto_follows_the_preview_mcq_heuristic(monkeypatch):
     with tempfile.TemporaryDirectory() as tmpdir:
         pdf_path = os.path.join(tmpdir, "auto.pdf")
         generate_sindhi_pdf([mcq_paper], pdf_path, language="sindhi", layout={"columns": "auto"})
-        assert calls == [2]  # auto + MCQ-heavy → the preview's two-column flow
+        assert calls == [True]  # auto + MCQ-heavy → the preview's two-column flow
         calls.clear()
         pdf_path2 = os.path.join(tmpdir, "one.pdf")
         generate_sindhi_pdf([mcq_paper], pdf_path2, language="sindhi", layout={"columns": "one"})
@@ -407,3 +407,180 @@ def test_numeric_margin_inches_beat_the_preset():
     assert _resolve_margin_pt({"margins": "wide", "margin_in": 0.12}) == 9
     assert _resolve_margin_pt({"margin_in": 0.5}) == 36
     assert _resolve_margin_pt({"margin_in": 1}) == 72
+
+
+# ---------------------------------------------------------------------------
+# THE REWORKED COLUMN ENGINE (user: "this is the kind of pdf it threw.
+# fucked up so rework the html generational pipeline … rework the html an
+# pdf generation"). The old BalancedColumns path split the loose flowables
+# anywhere: numbers orphaned on their own lines, option stacks scattered
+# into the wrong column, RTL reading order printed backwards, half-empty
+# pages. The engine pins all four away BY CONSTRUCTION.
+# ---------------------------------------------------------------------------
+
+def _mcq_section_paper(n, language="urdu"):
+    """An MCQ-only paper: n questions, unique two-char numbers (۱۰..۲۴ stay
+    substring-unique in extracted text), unique option word per question."""
+    lang = {"urdu": "اردو", "sindhi": "سنڌي", "english": "English"}[language]
+    items = [
+        ExamItem(
+            question_number=str(i),
+            question_text_verbatim=f"سوال {i} کا صحیح جواب چونیے" if language != "english" else f"Choose the correct answer {i}.",
+            # pure-letter unique words — digits inside option text get
+            # reordered away from the word by bidi (found while pinning),
+            # so extraction-safe markers are letter runs only
+            options=[f"{'س' * i}واب", f"{'غ' * i}لط", "دوسرا", "چوتھا"] if language != "english"
+            else [f"opt{i}a", f"opt{i}b", f"opt{i}c", f"opt{i}d"],
+            assigned_marks=1.0,
+        )
+        for i in range(1, n + 1)
+    ]
+    return ExamPaperExtraction(
+        header=InstitutionHeader(
+            institution_name_verbatim="ائمامی پربریج" if language != "english" else "Public School",
+            exam_title="ششماہی امتحان" if language != "english" else "Half Yearly Exam",
+            class_or_grade="پانچویں" if language != "english" else "Five",
+            subject_name=lang,
+            total_marks=float(n),
+        ),
+        sections=[ExamSection(section_title="MCQs", items=items)],
+    )
+
+
+def test_column_engine_rtl_reads_the_right_column_first():
+    """THE reading-order fix: for RTL papers the FIRST half of a chunk goes
+    into the RIGHT cell (the reading edge). The old engine filled the left
+    column first and printed Urdu/Sindhi sheets backwards."""
+    from app.services import pdf_generator as pg
+    t = pg._column_chunk_table(["Q1", "Q2"], ["Q3"], 200.0, 16.0, is_rtl=True)
+    row = t._cellvalues[0]
+    assert row[0] == ["Q3"] and row[2] == ["Q1", "Q2"]  # left=second, right=first
+    assert t._argW == [200.0, 16.0, 200.0]              # [column, gutter, column]
+
+
+def test_column_engine_ltr_reads_the_left_column_first():
+    from app.services import pdf_generator as pg
+    t = pg._column_chunk_table(["Q1", "Q2"], ["Q3"], 200.0, 16.0, is_rtl=False)
+    row = t._cellvalues[0]
+    assert row[0] == ["Q1", "Q2"] and row[2] == ["Q3"]
+
+
+def test_column_split_balances_by_measured_height():
+    """The greedy cut equalises the two columns by MEASURED height (10+10+10
+    vs 30 balance exactly), never strands a question outside the row, and
+    keeps at least one unit per column."""
+    from app.services import pdf_generator as pg
+    a, b, h1, h2 = pg._split_half(list("abcd"), [10.0, 10.0, 10.0, 30.0])
+    assert a == ["a", "b", "c"] and b == ["d"]
+    assert h1 == 30.0 and h2 == 30.0
+    a, b, h1, h2 = pg._split_half(["only"], [999.0])
+    assert a == ["only"] and b == [] and h2 == 0.0
+
+
+def test_column_chunks_cut_at_page_capacity_and_overflow_giants():
+    """Chunks never exceed the page capacity they are cut for; a single
+    question taller than a full page comes back as full-width overflow (its
+    flowables split naturally) instead of wrecking the row."""
+    from app.services import pdf_generator as pg
+    blocks = [[f"b{i}"] for i in range(10)]
+    heights = [100.0] * 10
+    tables, overflow = pg._column_chunks(blocks, heights, 200.0, (380.0, 700.0), is_rtl=True)
+    assert overflow == []
+    assert len(tables) == 2  # 4 per first-chunk page (380pt cap), rest fit 700pt? no —
+    # first chunk: while max-half <= 380 → up to 7 units?? heights 100 each:
+    # balanced half of 7 = 350 <= 380, of 8 = 400 > 380 → flush at 7.
+    # second chunk: up to 700/… 3 more units (4 would make half 200… wait
+    # 4 units = 400 total, half 200 <= 700 fine — actually all 3 remaining fit one chunk.
+    assert sum(len(t._cellvalues[0][0]) + len(t._cellvalues[0][2]) for t in tables) == 10
+    # a GIANT block (taller than the full page) overflows full width
+    giant = ["giant-line"]
+    tables2, overflow2 = pg._column_chunks([giant], [900.0], 200.0, (380.0, 700.0), is_rtl=True)
+    assert tables2 == [] and overflow2 == ["giant-line"]
+
+
+def test_urdu_two_column_pdf_stays_atomic_and_compact():
+    """THE REPRO end-to-end: the teacher's Urdu MCQ sheet must come out
+    compact (no half-empty waste pages) with every question present — the
+    engine's rows are atomic, so no number can shed its text and no option
+    stack can scatter into the wrong column."""
+    paper = _mcq_section_paper(24, language="urdu")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = os.path.join(tmpdir, "urdu2col.pdf")
+        generate_sindhi_pdf([paper], pdf_path, language="urdu", layout={"columns": "two"})
+        reader = PdfReader(pdf_path)
+        # COMPACT: 24 stacked-option MCQs in balanced columns — the broken
+        # print wasted whole half-pages and sprawled past 2 pages.
+        assert len(reader.pages) <= 3
+        pages = [p.extract_text() for p in reader.pages]
+        full = "\n".join(pages)
+        # NOTHING LOST: every question number appears (bidi flips digit
+        # pairs in extraction — accept either order) and every unique
+        # option word survives on the SAME page as its number (the row is
+        # atomic — a regression to the old scatter would split them).
+        for i in range(10, 25):
+            tok = eastern_digits(str(i))
+            assert tok in full or tok[::-1] in full, f"question {i} lost"
+            home = [k for k, t in enumerate(pages) if tok in t or tok[::-1] in t]
+            assert home, f"question {i} has no page"
+            # extraction keeps each word's letters in LOGICAL order (reshape
+            # only — the bidi visual flip is what extraction undoes)
+            import arabic_reshaper
+            word = arabic_reshaper.reshape("س" * i + "واب")
+            assert any(word in pages[k] for k in home), f"question {i} number detached from its options"
+
+
+def test_english_two_column_pdf_reads_columns_in_order():
+    """LTR order pin end-to-end: the stream draws the left column first, so
+    question numbers appear in strictly ascending first-occurrence order —
+    the exact inverse of the old backwards-printing behaviour."""
+    paper = _mcq_section_paper(24, language="english")
+    with tempfile.TemporaryDirectory() as tmpdir:
+        pdf_path = os.path.join(tmpdir, "eng2col.pdf")
+        generate_sindhi_pdf([paper], pdf_path, language="english", layout={"columns": "two"})
+        reader = PdfReader(pdf_path)
+        assert len(reader.pages) <= 3
+        text = reader.pages[0].extract_text()
+        positions = []
+        for i in range(1, 25):
+            idx = text.find(f"{i}.")
+            if idx >= 0:
+                positions.append((i, idx))
+        found = [i for i, _ in positions]
+        # every number found on page 1 must ascend in stream order (the left
+        # column carries the first half, drawn first)
+        assert found == sorted(found)
+
+
+def test_paper_html_column_pipeline_matches_the_pdf_engine():
+    """The HTML pipeline honours the same columns knob: MCQ-heavy sections
+    wrap in real CSS multicol (.cols-2), every question carries break-inside
+    avoid (atomic — no orphaned numbers), 'one' keeps the classic flow, and
+    the numeric margin_in reaches the print CSS."""
+    from app.services.paper_html import build_paper_html
+    paper = _mcq_section_paper(8, language="urdu")
+    two = build_paper_html([paper], language="urdu", layout={"columns": "two"})
+    assert 'class="cols-2"' in two
+    assert "break-inside: avoid" in two
+    assert "column-gap" in two
+    one = build_paper_html([paper], language="urdu", layout={"columns": "one"})
+    assert 'class="cols-2"' not in one
+    # auto follows the SAME ≥4-MCQ heuristic as the print side
+    auto = build_paper_html([paper], language="urdu")
+    assert 'class="cols-2"' in auto
+    # the numeric margin knob rides into @page + .paper (parity: 'margins 0.12')
+    m = build_paper_html([paper], language="urdu", layout={"margin_in": 0.12})
+    assert "0.12in" in m
+
+
+def test_paper_html_margin_and_type_knobs_scale():
+    from app.services.paper_html import build_paper_html
+    paper = _mcq_section_paper(6, language="sindhi")
+    big = build_paper_html([paper], language="sindhi", layout={"text_size": "large", "line_spacing": "relaxed"})
+    small = build_paper_html([paper], language="sindhi", layout={"text_size": "small", "line_spacing": "compact"})
+    import re as _re
+    def _body_size(doc):
+        m = _re.search(r"font-size: ([0-9.]+)pt", doc)
+        return float(m.group(1))
+    assert _body_size(big) > _body_size(small)
+    wide = build_paper_html([paper], language="sindhi", layout={"margins": "wide"})
+    assert "18mm" in wide

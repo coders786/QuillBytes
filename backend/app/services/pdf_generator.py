@@ -23,7 +23,7 @@ Eastern numerals and the ۷۸۶ bismillah numeral.
 import os
 import re
 from html import escape
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from reportlab.lib.pagesizes import A4
 from reportlab.lib import colors
@@ -34,7 +34,6 @@ from reportlab.platypus import (
     SimpleDocTemplate, Paragraph, Spacer, Table, TableStyle,
     KeepTogether, HRFlowable,
 )
-from reportlab.platypus.flowables import BalancedColumns
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.pdfbase.pdfmetrics import registerFontFamily
@@ -59,6 +58,11 @@ FONT_NAME_BOLD = "SonarDocsSindhi-Bold"
 _MARGIN_PT = {"narrow": 20, "normal": 40, "wide": 58}
 _TEXT_SCALE = {"small": 0.9, "normal": 1.0, "large": 1.14}
 _GAP_SCALE = {"compact": 0.55, "normal": 1.0, "relaxed": 1.7}
+
+# THE COLUMN ENGINE's tuning: the gutter between the two print columns and
+# the safety slack subtracted when estimating how much a page can hold.
+_COL_GAP_PT = 16.0
+_PAGE_SLACK_PT = 12.0
 
 
 def _resolve_margin_pt(layout: Optional[dict]) -> int:
@@ -355,6 +359,137 @@ def _meta_table_flowables(tbl, styles, is_rtl) -> List:
     return out
 
 
+# ---------------------------------------------------------------------------
+# THE COLUMN ENGINE (the two-column print, reworked from the ground up).
+#
+# Found live in production (the teacher's Urdu MCQ sheet): ReportLab's
+# BalancedColumns treated EVERY question line and option as a loose
+# flowable and split the stream anywhere — question numbers orphaned on
+# their own lines ("۔12" under the text), option stacks scattered into the
+# wrong column, and RTL reading order printed BACKWARDS (it always fills
+# the left column first, but Sindhi/Urdu read the right column first).
+#
+# This engine fixes all three by construction:
+# 1. ATOMIC — a question block (number + text + options + translation) is
+#    one unit; chunks are page-sized Tables whose single row NEVER splits,
+#    so a question can never shed its number or scatter its options.
+# 2. MEASURED — every block is measured at column width; chunks are cut at
+#    page capacity, so sheets stay compact instead of wasting half pages.
+# 3. RTL-CORRECT — the first half goes into the RIGHT cell for RTL papers
+#    (the reading edge), the left cell for LTR.
+# ---------------------------------------------------------------------------
+
+
+def _flowables_height(flows: List, width: float) -> float:
+    """Measured drawn height of a flowable list laid out at `width` — the
+    column engine's measuring stick. Frames collapse adjacent space (the
+    gap between neighbours is max(spaceAfter(prev), spaceBefore(next))),
+    and the measurement must match, or chunks overflow their page."""
+    total = 0.0
+    prev_after = 0.0
+    for f in flows:
+        try:
+            _, h = f.wrap(width, 100000.0)
+        except Exception:  # noqa: BLE001 — an unmeasurable flowable costs 0
+            h = 0.0
+        try:
+            sb = f.getSpaceBefore() or 0
+        except Exception:  # noqa: BLE001
+            sb = 0
+        try:
+            sa = f.getSpaceAfter() or 0
+        except Exception:  # noqa: BLE001
+            sa = 0
+        total += max(float(prev_after), float(sb)) + float(h)
+        prev_after = sa
+    return total
+
+
+def _split_half(units: List, heights: List[float]) -> Tuple[List, List, float, float]:
+    """Greedy height-balanced cut of one page-chunk into its two columns.
+    Returns (first, second, h1, h2) — `first` reads FIRST. Never empty on
+    both sides while more than one unit exists (at least one unit per
+    column, so a cut can never strand a question outside the row)."""
+    n = len(units)
+    if n <= 1:
+        return list(units), [], float(sum(heights)), 0.0
+    total = float(sum(heights))
+    acc = 0.0
+    cut = n - 1
+    for i, h in enumerate(heights):
+        acc += float(h)
+        if acc >= total / 2.0:
+            cut = i + 1
+            break
+    cut = min(max(cut, 1), n - 1)
+    h1 = float(sum(heights[:cut]))
+    return list(units[:cut]), list(units[cut:]), h1, total - h1
+
+
+def _column_chunk_table(first: List, second: List, col_w: float, gap_w: float,
+                        is_rtl: bool) -> Table:
+    """One page-chunk as a single-row Table [column, gutter, column]. A
+    Table row never splits mid-cell, so every question in it stays WHOLE —
+    its number, text, options and translation land together or not at all.
+    RTL: the FIRST half goes in the RIGHT cell (read first); LTR: the left."""
+    left = second if is_rtl else first
+    right = first if is_rtl else second
+    t = Table([[left, "", right]], colWidths=[col_w, gap_w, col_w], hAlign="CENTER")
+    t.setStyle(TableStyle([
+        ("VALIGN", (0, 0), (-1, -1), "TOP"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 0),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 0),
+        ("TOPPADDING", (0, 0), (-1, -1), 0),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
+    ]))
+    return t
+
+
+def _column_chunks(
+    blocks: List[List],
+    heights: List[float],
+    col_w: float,
+    caps: Tuple[float, float],
+    is_rtl: bool,
+) -> Tuple[List, List]:
+    """Cut the atomic question blocks into page-sized balanced chunks.
+    Returns (chunk_tables, overflow_flowables). `caps` is
+    (first_page_capacity, full_page_capacity): the first chunk shares its
+    page with the paper header + section head, later pages hold columns
+    only. A single block taller than even a full page's column area can
+    never sit in a column — it comes back as overflow to print full width
+    (its flowables split across pages naturally, like the one-column flow).
+    """
+    first_cap, full_cap = caps
+    tables: List = []
+    overflow: List = []
+    cur: List[Tuple[List, float]] = []
+    cap = max(float(first_cap), 60.0)
+
+    def _flush() -> None:
+        nonlocal cur, cap
+        if cur:
+            units = [b for b, _ in cur]
+            hs = [h for _, h in cur]
+            a, b, _, _ = _split_half(units, hs)
+            tables.append(_column_chunk_table(a, b, col_w, _COL_GAP_PT, is_rtl))
+        cur = []
+        cap = max(float(full_cap), 60.0)
+
+    for blk, h in zip(blocks, heights):
+        if h > full_cap:
+            overflow.extend(blk)
+            continue
+        if cur:
+            trial_hs = [x[1] for x in cur] + [h]
+            _, _, ha, hb = _split_half([x[0] for x in cur] + [blk], trial_hs)
+            if max(ha, hb) > cap:
+                _flush()
+        cur.append((blk, h))
+    _flush()
+    return tables, overflow
+
+
 def _numbered_canvas_factory(footer_fmt, is_rtl: bool):
     """Two-pass canvas: after pagination every page gets the printed footer
     '{school} | page x of y' — exactly like the sample's صفحو X از Y line."""
@@ -407,8 +542,10 @@ def generate_sindhi_pdf(
     - text_size: small / normal / large — scales every font + leading
     - line_spacing: compact / normal / relaxed — scales leading + gaps
     - columns: "two" renders MCQ/short sections in two balanced columns
-      (reportlab BalancedColumns); "one" forces full width; "auto" keeps the
-      classic single-column print flow.
+      (the reworked column engine: atomic question blocks, measured page
+      chunks, RTL reads the right column first); "one" forces full width;
+      "auto" keeps the classic single-column print flow unless a section
+      is MCQ-heavy (≥4 MCQs — the preview's heuristic).
     """
     ensure_sindhi_font_registered()
     lay = normalize_layout(layout)
@@ -497,13 +634,13 @@ def generate_sindhi_pdf(
                     section_flows.extend(block)
             else:
                 section_flows.extend(head)
-            # columns="two" — real balanced two-column print for this section
-            # (the preview has always done this for MCQs; now the PDF does
-            # too, so the download matches the screen). "auto" follows the
-            # SAME MCQ heuristic as the preview (≥4 MCQs in the section) —
-            # found live: the preview showed a two-column one-pager while
-            # the download printed a three-page single column. "one" keeps
-            # the classic full-width flow ("one line one question").
+            # columns="two" — the reworked column engine (see THE COLUMN
+            # ENGINE comment above): atomic measured page-chunks, RTL reads
+            # the RIGHT column first. "auto" follows the SAME MCQ heuristic
+            # as the preview (≥4 MCQs in the section) — found live: the
+            # preview showed a two-column one-pager while the download
+            # printed a three-page single column. "one" keeps the classic
+            # full-width flow ("one line one question").
             mcq_count = sum(
                 1
                 for it in sec.items
@@ -513,8 +650,24 @@ def generate_sindhi_pdf(
                 lay["columns"] == "auto" and mcq_count >= 4
             )
             if want_two and item_blocks:
+                col_w = (doc.width - _COL_GAP_PT) / 2.0
+                body_h = A4[1] - doc.topMargin - doc.bottomMargin
+                first_cap = (
+                    body_h
+                    - _flowables_height(header_story, doc.width)
+                    - _flowables_height(head, doc.width)
+                    - _PAGE_SLACK_PT
+                )
+                full_cap = body_h - _PAGE_SLACK_PT
+                blocks = [list(b) for b in item_blocks]
+                heights = [_flowables_height(b, col_w) for b in blocks]
+                col_tables, overflow = _column_chunks(
+                    blocks, heights, col_w, (first_cap, full_cap), is_rtl
+                )
                 story.extend(head)
-                story.append(BalancedColumns(section_flows, nCols=2))
+                story.extend(col_tables)
+                if overflow:
+                    story.extend(overflow)
                 used_columns = True
             else:
                 story.extend(section_flows)

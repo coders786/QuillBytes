@@ -33,6 +33,7 @@ from html import escape
 from typing import List, Optional
 
 from app.schemas.extraction import ExamPaperExtraction
+from app.services.artifact_layout import normalize_layout
 from app.services.paper_rules import (
     eastern_digits,
     is_answer_line,
@@ -40,7 +41,9 @@ from app.services.paper_rules import (
     looks_like_option_line,
     strip_check_marks,
 )
-from app.services.pdf_generator import GAP, _LABELS, _number_prefix
+from app.services.pdf_generator import (
+    _GAP_SCALE, _TEXT_SCALE, GAP, _LABELS, _number_prefix,
+)
 
 _FONT_STACK = (
     "'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', 'Lateef', "
@@ -50,17 +53,25 @@ _FONT_STACK = (
 # Embedded stylesheet — mirrors the reportlab style tokens 1:1 (sizes in pt,
 # same grays, same rule weights). @page A4 + the fixed .print-footer give a
 # true A4 print with '{school} | page footer' on every printed sheet.
+#
+# THE COLUMN CSS (reworked with the PDF's column engine — the download was a
+# scrambled mess: numbers orphaned, options scattered, RTL reading order
+# backwards). .cols-2 is real CSS multicol: the browser fills the INLINE-START
+# column first — the RIGHT one for RTL papers — so reading order is correct
+# natively, and .question / .or-line carry break-inside: avoid so a question
+# can never shed its number or scatter its options across columns (the same
+# atomicity the PDF engine enforces with its page-chunked Tables).
 _PAPER_CSS = """
 :root { --ink: #111111; --gray: #5f6368; --soft: #444444; }
 * { box-sizing: border-box; }
-@page { size: A4 portrait; margin: 14mm 12mm 20mm 12mm; }
+@page { size: A4 portrait; margin: %(page_margin)s; }
 html, body { margin: 0; padding: 0; }
 body {
   background: #e9ecef;
   color: var(--ink);
   font-family: %(font_stack)s;
-  font-size: 12pt;
-  line-height: 1.7;
+  font-size: %(body_pt)spt;
+  line-height: %(body_lead)s;
   -webkit-print-color-adjust: exact;
   print-color-adjust: exact;
 }
@@ -68,7 +79,7 @@ body {
   max-width: 210mm;
   margin: 10mm auto;
   background: #ffffff;
-  padding: 15mm 14mm 18mm;
+  padding: %(page_margin)s;
   box-shadow: 0 2px 14px rgba(15, 23, 42, 0.18);
 }
 .paper-head { text-align: center; }
@@ -82,11 +93,14 @@ body {
 .thick-rule { border: 0; border-bottom: 2.2pt solid var(--ink); margin: 7pt 0 11pt; }
 .section-title { text-align: center; font-weight: 700; font-size: 13.5pt; margin: 12pt 0 3pt; }
 .section-instruction { text-align: center; font-weight: 700; font-size: 11.5pt; margin: 0 0 7pt; }
-.question { margin: 0 0 8pt; }
+.question { margin: 0 0 8pt; break-inside: avoid; page-break-inside: avoid; }
 .q-line { margin: 0; font-size: 12pt; line-height: 1.8; }
 .option-line { margin: 0 0 1pt; padding-inline-start: 1.4em; font-size: 11.5pt; line-height: 1.65; }
 .translation-line { color: var(--gray); font-size: 10.5pt; margin: 1pt 0 0; line-height: 1.6; }
-.or-line { text-align: center; font-weight: 700; font-size: 12pt; margin: 9pt 0; }
+.or-line { text-align: center; font-weight: 700; font-size: 12pt; margin: 9pt 0; break-inside: avoid; page-break-inside: avoid; }
+.cols-2 { columns: 2; column-gap: 18pt; }
+.cols-2 .question, .cols-2 .or-line { break-inside: avoid; page-break-inside: avoid; }
+.cols-2 .question { margin: 0 0 6pt; }
 .exam-table { border-collapse: collapse; width: 100%%; margin: 7pt 0 11pt; }
 .exam-table th, .exam-table td {
   border: 1pt solid var(--ink); padding: 4pt 7pt;
@@ -218,16 +232,43 @@ def _table_html(tbl, is_rtl: bool) -> str:
     )
 
 
+def _page_margin_css(lay) -> str:
+    """The page margin as a CSS length. The numeric margin_in knob (inches —
+    'margins 0.12') wins over the preset token, exactly like the PDF's
+    _resolve_margin_pt (1in = 72pt there; here the browser does the math)."""
+    mi = lay.get("margin_in")
+    if mi is not None:
+        try:
+            return f"{float(mi):g}in"
+        except (TypeError, ValueError):
+            pass
+    return {"narrow": "10mm", "normal": "14mm", "wide": "18mm"}.get(
+        lay.get("margins") or "normal", "14mm"
+    )
+
+
 def build_paper_html(
     extractions: List[ExamPaperExtraction],
     institution_title: Optional[str] = None,
     language: str = "sindhi",
+    layout: Optional[dict] = None,
 ) -> str:
-    """Renders the complete standalone HTML question paper (questions only)."""
+    """Renders the complete standalone HTML question paper (questions only).
+
+    Honours the artifact's layout knobs (the same ones the PDF engine takes):
+    margins / margin_in size the page, text_size + line_spacing scale the
+    type, and columns (two / auto / one) puts MCQ-heavy sections in real CSS
+    multicol — the browser fills the inline-start (right for RTL) column
+    first, with every question atomic, so the HTML preview matches the
+    reworked PDF column engine."""
     lang = language if language in _LABELS else "sindhi"
     lbl = _LABELS[lang]
     is_rtl = lang in ("sindhi", "urdu")
     html_lang = {"sindhi": "sd", "urdu": "ur", "english": "en"}[lang]
+    lay = normalize_layout(layout)
+    size_f = _TEXT_SCALE[lay["text_size"]]
+    gap_f = _GAP_SCALE[lay["line_spacing"]]
+    page_margin = _page_margin_css(lay)
 
     school = (institution_title
               or (extractions[0].header.institution_name_normalized if extractions and extractions[0].header else None)
@@ -255,7 +296,25 @@ def build_paper_html(
                     blocks.append(blk)
 
             if head_parts or blocks:
-                body.append(f'<section>{"".join(head_parts + blocks)}</section>')
+                # THE COLUMN CSS (parity with the PDF column engine): an
+                # MCQ-heavy section flows in two balanced columns — the
+                # browser fills the inline-start (right for RTL) column
+                # first — while the section head spans full width above.
+                mcq_count = sum(
+                    1
+                    for it in sec.items
+                    if len([o for o in (it.options or []) if strip_check_marks(o)]) >= 2
+                )
+                want_two = lay["columns"] == "two" or (
+                    lay["columns"] == "auto" and mcq_count >= 4
+                )
+                head_html = "".join(head_parts)
+                if want_two and blocks:
+                    body.append(
+                        f'<section>{head_html}<div class="cols-2">{"".join(blocks)}</div></section>'
+                    )
+                else:
+                    body.append(f'<section>{head_html}{"".join(blocks)}</section>')
 
         for tbl in extraction.tables:
             th = _table_html(tbl, is_rtl)
@@ -270,7 +329,12 @@ def build_paper_html(
     body.append(f'<footer class="paper-footer screen-only">{_e(footer_txt)}</footer>')
     body.append(f'<div class="print-footer">{_e(school)}</div>')
 
-    css = _PAPER_CSS % {"font_stack": _FONT_STACK}
+    css = _PAPER_CSS % {
+        "font_stack": _FONT_STACK,
+        "page_margin": page_margin,
+        "body_pt": round(12 * size_f, 1),
+        "body_lead": round(1.7 * size_f * (1 + (gap_f - 1) * 0.5), 2),
+    }
     return (
         "<!DOCTYPE html>\n"
         f'<html lang="{html_lang}" dir="{"rtl" if is_rtl else "ltr"}">\n'
