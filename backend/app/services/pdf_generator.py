@@ -60,6 +60,23 @@ _MARGIN_PT = {"narrow": 20, "normal": 40, "wide": 58}
 _TEXT_SCALE = {"small": 0.9, "normal": 1.0, "large": 1.14}
 _GAP_SCALE = {"compact": 0.55, "normal": 1.0, "relaxed": 1.7}
 
+
+def _resolve_margin_pt(layout: Optional[dict]) -> int:
+    """The page margin in POINTS. The numeric `margin_in` knob (inches — the
+    conversational-edit overhaul: 'margins 0.12' is a NUMBER the
+    narrow/normal/wide presets cannot say) wins over any preset riding
+    alongside it; 1in = 72pt, clamped to a printable band. Absent/invalid →
+    the preset token resolves as before."""
+    lay = normalize_layout(layout)
+    mi = lay.get("margin_in")
+    if mi is not None:
+        try:
+            pt = int(round(float(mi) * 72))
+            return max(6, min(160, pt))
+        except (TypeError, ValueError):
+            pass
+    return _MARGIN_PT.get(lay.get("margins") or "normal", 40)
+
 # Option letters — the app prints (الف) (ب) (ج) (د) itself (the compose
 # instruction says options arrive WITHOUT prefixes; the preview has always
 # added them). The PDF does the same now, only when the option does not
@@ -399,7 +416,7 @@ def generate_sindhi_pdf(
     lbl = _LABELS[lang]
     is_rtl = lang in ("sindhi", "urdu")
 
-    margin = _MARGIN_PT[lay["margins"]]
+    margin = _resolve_margin_pt(lay)
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     doc = SimpleDocTemplate(
         output_path,
@@ -631,7 +648,7 @@ def generate_document_pdf(document, output_path: str, language: Optional[str] = 
     is_rtl = lang in ("sindhi", "urdu")
 
     lay = normalize_layout(layout)
-    margin = _MARGIN_PT[lay["margins"]] + 12  # letters breathe a little more
+    margin = _resolve_margin_pt(lay) + 12  # letters breathe a little more
     os.makedirs(os.path.dirname(output_path), exist_ok=True)
     doc = SimpleDocTemplate(
         output_path, pagesize=A4,

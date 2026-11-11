@@ -121,12 +121,21 @@ const LAYOUT_STYLE: Record<
 function layoutSheetStyle(layout?: PaperLayout | null): React.CSSProperties {
   const size = LAYOUT_STYLE[layout?.text_size || "normal"];
   const gap = LAYOUT_STYLE[layout?.line_spacing || "normal"];
-  const margin = LAYOUT_STYLE[layout?.margins || "normal"];
-  return {
+  const base: React.CSSProperties = {
     ...(size.fontSize ? { fontSize: size.fontSize } : {}),
     ...(gap.lineHeight ? { lineHeight: gap.lineHeight } : {}),
-    ...(margin.padding ? { padding: margin.padding } : {}),
+    ...(LAYOUT_STYLE[layout?.margins || "normal"]?.padding
+      ? { padding: LAYOUT_STYLE[layout?.margins || "normal"].padding }
+      : {}),
   };
+  // NUMERIC MARGINS ("margins 0.12") — inches beat the preset, on screen
+  // and in the @page print rule (mirrors pdf_generator._resolve_margin_pt).
+  const mi = Number(layout?.margin_in);
+  if (Number.isFinite(mi) && mi > 0) {
+    const mm = +(mi * 25.4).toFixed(2);
+    base.padding = `${mm}mm`;
+  }
+  return base;
 }
 
 function renderQuestion(
@@ -240,6 +249,8 @@ export default function ComposerPaper({
 
   const header = paper?.header;
   const layout = paper?.layout || undefined;
+  const numericMarginMm = Number(layout?.margin_in);
+  const hasNumericMargin = Number.isFinite(numericMarginMm) && numericMarginMm > 0;
   // option_style (set_layout): "below" stacks every option under the
   // question; "inline" keeps them on one line after it; "auto" — the
   // default — is the classic print flow (below), the same way the PDF
@@ -277,6 +288,11 @@ export default function ComposerPaper({
   return (
     <div>
       <style>{SHEET_CSS}</style>
+      {hasNumericMargin && (
+        // The print rule must match the numeric margin too — the printed
+        // page keeps the exact margins the teacher asked for.
+        <style>{`@media print { @page { margin: ${+(numericMarginMm * 25.4).toFixed(2)}mm !important; } }`}</style>
+      )}
       <link
         rel="stylesheet"
         href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&display=swap"

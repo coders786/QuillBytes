@@ -44,6 +44,13 @@ function docLayoutClasses(layout?: PaperLayout | null) {
     pad: margin.pad || "px-7 sm:px-14 py-10 sm:py-14",
     leading: gap.leading || "leading-relaxed",
     bodyGap: gap.gap || "space-y-4",
+    /** NUMERIC MARGINS ("margins 0.12") — inches beat the preset here too,
+     *  applied as an inline style by the caller (Tailwind cannot express a
+     *  runtime number; mirrors pdf_generator's +12pt letter breathing). */
+    numericPadMm:
+      Number(layout?.margin_in) > 0 && Number.isFinite(Number(layout?.margin_in))
+        ? +(Number(layout?.margin_in) * 25.4).toFixed(2)
+        : null,
   };
 }
 
@@ -58,9 +65,18 @@ export default function DocumentPaper({ doc }: { doc: SchoolDocument }) {
   const rtl = isRtl(doc);
   const lines = (s: string) => (s || "").trim().length > 0;
   const lc = docLayoutClasses(doc.layout);
+  const numericPad = lc.numericPadMm;
 
   return (
-    <div dir={rtl ? "rtl" : "ltr"} className={`bg-white text-zinc-900 shadow-sm border border-zinc-200 rounded-sm ${lc.pad} ${lc.text} ${lc.leading}`}>
+    <div
+      dir={rtl ? "rtl" : "ltr"}
+      className={`bg-white text-zinc-900 shadow-sm border border-zinc-200 rounded-sm ${lc.pad} ${lc.text} ${lc.leading}`}
+      style={
+        numericPad
+          ? { padding: `${numericPad}mm` }
+          : undefined
+      }
+    >
       {lines(doc.school_name) && (
         <div className="text-center">
           <h2 className="text-xl font-bold">{doc.school_name}</h2>

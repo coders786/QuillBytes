@@ -168,15 +168,18 @@ def test_tools_declare_exactly_sixteen_functions():
     # is the knob that did not exist when the teacher asked for "beneath
     # question mcqs on next line" (found live: the model answered with a
     # line-spacing tweak, then re-composed and claimed success over nothing).
+    # margin_in is the NUMERIC margins knob (found live: "margins 0.12" is a
+    # number no preset can say) — the wire must carry the number.
     for d in decls:
         if d.name == "set_layout":
             props = d.parameters.properties
-            assert set(props.keys()) == {"line_spacing", "columns", "option_style", "text_size", "margins", "target"}
+            assert set(props.keys()) == {"line_spacing", "columns", "option_style", "text_size", "margins", "margin_in", "target"}
             assert set(props["line_spacing"].enum) == {"compact", "normal", "relaxed"}
             assert set(props["columns"].enum) == {"auto", "one", "two"}
             assert set(props["option_style"].enum) == {"auto", "inline", "below"}
             assert set(props["text_size"].enum) == {"small", "normal", "large"}
             assert set(props["margins"].enum) == {"narrow", "normal", "wide"}
+            assert props["margin_in"].type == types.Type.NUMBER
             assert set(d.parameters.required) == set()
 
 
@@ -2327,3 +2330,116 @@ def test_batch_page_reader_has_no_name_error(monkeypatch):
 
     out = ca._batch_read_page(_Client(), _Types(), b"blob", "image/png", "", model=None)
     assert "ساليانو" in out
+
+
+# ---------------------------------------------------------------------------
+# the conversational-edit OVERHAUL (user live failure: "sirf economy ke MCQs"
+# left both topics on the page and "margins 0.12" was inexpressible)
+# ---------------------------------------------------------------------------
+
+def test_infer_look_tasks_reads_numeric_margins():
+    """The teacher names a NUMBER — narrow/normal/wide cannot say it. The
+    phrase reader passes the number through verbatim (inches by default,
+    cm/mm converted)."""
+    assert ca._infer_look_tasks("keep the margins of paper to 0.12") == {"margin_in": "0.12"}
+    assert ca._infer_look_tasks("margins 0.12 kar dein") == {"margin_in": "0.12"}
+    assert ca._infer_look_tasks("margin 1 inch rakho") == {"margin_in": "1"}
+    assert ca._infer_look_tasks("0.5 inch margins chahiye") == {"margin_in": "0.5"}
+    assert ca._infer_look_tasks("margins 0.5 cm kar do") == {"margin_in": "0.197"}  # 0.5 / 2.54
+    # the preset phrases still map to their tokens, untouched
+    assert ca._infer_look_tasks("margins narrow") == {"margins": "narrow"}
+    assert ca._infer_look_tasks("wide margins") == {"margins": "wide"}
+    # a margin-less look ask gains no numeric knob
+    assert "margin_in" not in ca._infer_look_tasks("font bara kar do")
+
+
+def test_set_layout_declaration_carries_the_numeric_margin():
+    """The wire must carry the number: set_layout gains margin_in (NUMBER) —
+    the enum-pinned presets stay for narrow/normal/wide asks."""
+    _genai, types = ca._ensure_sdk()
+    tools = ca._build_tools(types)
+    decls = [d for t in tools for d in t.function_declarations]
+    (sl,) = [d for d in decls if d.name == ca.TOOL_SET_LAYOUT]
+    props = sl.parameters.properties
+    assert "margin_in" in props
+    assert props["margin_in"].type == types.Type.NUMBER
+
+
+def test_execute_set_layout_applies_numeric_margin_for_real():
+    """'margins 0.12' end-to-end at the worker: the artifact really carries
+    margin_in 0.12, the event shows the real to-value, the stored session
+    dict stays pristine (SQLAlchemy discipline)."""
+    session_paper = json.loads(json.dumps(GOOD_PAPER))
+    state = {"paper": None, "session_paper": session_paper, "document": None,
+             "session_document": None, "tool_events": []}
+    ok, payload = ca._execute_tool(ca.TOOL_SET_LAYOUT, {"margin_in": 0.12}, state)
+    assert ok is True
+    assert payload["changed"]["margin_in"] == {"from": "normal", "to": "0.12in"}
+    assert state["paper"]["layout"]["margin_in"] == 0.12
+    assert state["tool_events"][0]["changed"]["margin_in"] == "0.12in"
+
+
+def test_edit_ops_shape_teaches_bulk_keep_and_remove():
+    """The wire contract the engine is taught MUST carry the bulk ops —
+    'keep only the economy MCQs' cannot be ten fragile remove ops."""
+    from app.services.edit_ops import EDIT_OPS_SHAPE
+
+    assert "keep_questions" in EDIT_OPS_SHAPE
+    assert "remove_questions" in EDIT_OPS_SHAPE
+    assert '"only"' in EDIT_OPS_SHAPE  # mcq / descriptive filter
+
+
+def test_edit_event_carries_before_after_counts(monkeypatch):
+    """The UX overhaul's truth line: the paper_composed(edited) event carries
+    REAL before/after counts, so the screen can say 7 → 3 questions without
+    anyone downloading to check."""
+    current = json.loads(json.dumps(GOOD_PAPER))
+    ops = {"mode": "ops", "ops": [{"op": "remove_questions", "match": ["۲", "۳", "۴"]}]}
+    _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "remove questions 2 3 4"}}], "text": ""},
+            {"text": "Teen sawal hata diye."},
+        ],
+    )
+    monkeypatch.setattr(ca, "_structured_edit_call", lambda *a, **k: ops)
+    result = ca.run_agent_turn(current, [], "remove questions 2 3 4")
+    assert result["changed"] is True
+    assert len(result["paper"]["sections"][0]["items"]) == 17
+    (event,) = [e for e in result["tool_events"] if e["type"] == "paper_composed"]
+    counts = event.get("counts") or {}
+    assert counts["before"]["questions"] == 20
+    assert counts["after"]["questions"] == 17
+    assert counts["before"]["total_marks"] == 20
+    assert counts["after"]["total_marks"] == 17
+    assert event.get("applied")  # the worker's real report rides along
+
+
+def test_set_layout_promotes_onto_a_turn_artifact(monkeypatch):
+    """edit_artifact + set_layout in ONE turn: the layout worker must promote
+    its mutated copy OVER the turn's edited artifact (found latent in the
+    overhaul review: the old promote-guard skipped when the turn already had
+    a paper — the edit held but the margin silently vanished while the chip
+    claimed it moved)."""
+    current = json.loads(json.dumps(GOOD_PAPER))
+    ops = {"mode": "ops", "ops": [{"op": "remove_questions", "match": ["۲", "۳"]}]}
+    _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [
+                {"name": ca.TOOL_EDIT_ARTIFACT, "args": {"change_request": "remove 2 3"}},
+                {"name": ca.TOOL_SET_LAYOUT, "args": {"margin_in": 0.12}},
+            ], "text": ""},
+            {"text": "Ho gaya — teen sawal mit gaye, margins 0.12 set."},
+        ],
+    )
+    monkeypatch.setattr(ca, "_structured_edit_call", lambda *a, **k: ops)
+    result = ca.run_agent_turn(current, [], "remove 2 3 and keep margins 0.12")
+    assert result["changed"] is True
+    # THE EDIT held ...
+    assert len(result["paper"]["sections"][0]["items"]) == 18
+    # ... AND the layout landed on the SAME artifact — neither dies.
+    assert result["paper"]["layout"]["margin_in"] == 0.12
+    types_fired = [e["type"] for e in result["tool_events"]]
+    assert "paper_composed" in types_fired and "layout_changed" in types_fired

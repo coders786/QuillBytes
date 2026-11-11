@@ -393,3 +393,17 @@ def test_document_pdf_honours_layout_too():
     lay = normalize_layout({"margins": "wide", "text_size": "large"})
     assert lay["margins"] == "wide" and lay["text_size"] == "large"
     assert lay["columns"] == "auto" and lay["line_spacing"] == "normal"
+
+
+def test_numeric_margin_inches_beat_the_preset():
+    """'margins 0.12' is a NUMBER the narrow/normal/wide presets cannot say —
+    the numeric knob resolves to points (1in = 72pt) and wins over any
+    preset riding alongside it."""
+    from app.services.pdf_generator import _resolve_margin_pt
+
+    assert _resolve_margin_pt({}) == 40  # normal preset default
+    assert _resolve_margin_pt({"margins": "wide"}) == 58
+    assert _resolve_margin_pt({"margin_in": 0.12}) == 9  # round(0.12 * 72)
+    assert _resolve_margin_pt({"margins": "wide", "margin_in": 0.12}) == 9
+    assert _resolve_margin_pt({"margin_in": 0.5}) == 36
+    assert _resolve_margin_pt({"margin_in": 1}) == 72

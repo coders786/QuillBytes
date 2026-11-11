@@ -722,6 +722,17 @@ export interface ComposeMessageMeta {
     /** paper_composed(edited) / document_edited — the ops that REALLY applied
      *  (the deterministic worker's report; length = the honest change count). */
     applied?: Array<{ op?: string; detail?: string }>;
+    /** paper_composed(edited) — the ops the worker honestly REJECTED, with
+     *  the reason each (the EditTrail shows them; the teacher stops
+     *  downloading to discover what did not happen). */
+    rejected?: Array<{ op?: string; reason?: string }>;
+    /** paper_composed(edited) — the REAL before/after counts (questions +
+     *  marks for papers, paragraphs for documents): the truth line the
+     *  EditTrail renders so no one has to download to check. */
+    counts?: {
+      before?: { questions?: number; total_marks?: number; paragraphs?: number };
+      after?: { questions?: number; total_marks?: number; paragraphs?: number };
+    };
     /** paper_composed(edited) — which application path ran (ops | rewrite). */
     path?: string;
     /** edit_failed — the honest reason the claimed change did not apply. */
@@ -732,7 +743,7 @@ export interface ComposeMessageMeta {
     pages?: number;
     kind?: "merged" | "extracted" | "split" | "watermarked";
     /** layout_changed — the knobs that actually moved (the worker's diff). */
-    changed?: Record<string, string>;
+    changed?: Record<string, string | { from?: string; to?: string }>;
     /** layout_changed — true when the honesty net applied it on the model's behalf. */
     inferred?: boolean;
     /** asked_details — the interrogation panel the teacher answers inline. */
@@ -783,6 +794,9 @@ export interface PaperLayout {
    *  question (the classic print flow, also the "auto" default); inline —
    *  on the same line right after the question. Mirrors the backend. */
   option_style?: "auto" | "inline" | "below";
+  /** EXACT page margins in inches (the numeric margin knob — "margins
+   *  0.12"). When set it beats the margins preset in BOTH renderers. */
+  margin_in?: number | null;
 }
 
 export interface SchoolDocument {

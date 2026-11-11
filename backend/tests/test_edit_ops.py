@@ -255,3 +255,120 @@ def test_describe_report_reads_like_a_human():
     assert "25 March" in edit_ops.describe_report(rep)
     rep2 = {"applied": [], "rejected": [{"reason": "question '9' not found"}]}
     assert "nothing applied" in edit_ops.describe_report(rep2)
+
+
+# ---------------------------------------------------------------------------
+# bulk keep / remove — the conversational-edit overhaul (user live failure:
+# "sirf economy ke MCQs rakho" left BOTH topics on the page; the old op set
+# could only remove questions one fragile match at a time)
+# ---------------------------------------------------------------------------
+
+def _topic_paper():
+    """5 MCQs (3 economy, 2 other) + 2 descriptive (1 economy essay, 1 other)
+    — the mixed paper shape behind the live two-page complaint."""
+    return {
+        "header": {"institution_name_verbatim": "Public School", "total_marks": 22},
+        "sections": [
+            {
+                "section_title": "MCQs",
+                "section_instructions": "Choose the correct answer",
+                "items": [
+                    {"question_number": "1", "question_text_verbatim": "Define economy and its main types", "options": ["A", "B", "C", "D"], "assigned_marks": 1},
+                    {"question_number": "2", "question_text_verbatim": "The economy of Sindh depends on agriculture", "options": ["A", "B", "C", "D"], "assigned_marks": 1},
+                    {"question_number": "3", "question_text_verbatim": "How does trade shape an economy", "options": ["A", "B", "C", "D"], "assigned_marks": 1},
+                    {"question_number": "4", "question_text_verbatim": "Photosynthesis happens in leaves", "options": ["A", "B", "C", "D"], "assigned_marks": 1},
+                    {"question_number": "5", "question_text_verbatim": "Name the continents of the world", "options": ["A", "B", "C", "D"], "assigned_marks": 1},
+                ],
+            },
+            {
+                "section_title": "Descriptive",
+                "section_instructions": "Answer any two",
+                "items": [
+                    {"question_number": "6", "question_text_verbatim": "Write an essay on the economy of Pakistan", "options": [], "assigned_marks": 10},
+                    {"question_number": "7", "question_text_verbatim": "Explain the water cycle with a diagram", "options": [], "assigned_marks": 8},
+                ],
+            },
+        ],
+    }
+
+
+def test_keep_questions_keeps_only_the_matches_and_renumbers():
+    """'sirf economy ke MCQs rakho' — the engine answers keep_questions with
+    the economy numbers + only=mcq; the worker keeps EXACTLY those and
+    removes the rest, renumbers 1..N and recomputes the total."""
+    out = edit_ops.apply_edit_ops(_topic_paper(), [
+        {"op": "keep_questions", "match": ["economy"], "only": "mcq"},
+    ])
+    secs = out["artifact"]["sections"]
+    assert [s["section_title"] for s in secs] == ["MCQs"]  # emptied section dropped
+    items = secs[0]["items"]
+    assert [i["question_number"] for i in items] == ["1", "2", "3"]
+    assert all("economy" in i["question_text_verbatim"].lower() for i in items)
+    assert out["artifact"]["header"]["total_marks"] == 3
+    (applied,) = [a for a in out["applied"] if a["op"] == "keep_questions"]
+    assert "3 of 7" in applied["detail"] and "4 removed" in applied["detail"]
+    # the input was never touched
+    assert len(_topic_paper()["sections"][1]["items"]) == 2
+
+
+def test_keep_questions_only_mcq_drops_descriptive_without_matches():
+    out = edit_ops.apply_edit_ops(_topic_paper(), [{"op": "keep_questions", "only": "mcq"}])
+    secs = out["artifact"]["sections"]
+    assert [s["section_title"] for s in secs] == ["MCQs"]
+    assert len(secs[0]["items"]) == 5
+    assert [i["question_number"] for i in secs[0]["items"]] == ["1", "2", "3", "4", "5"]
+
+
+def test_keep_questions_exact_numbers_win_over_substrings():
+    out = edit_ops.apply_edit_ops(_topic_paper(), [
+        {"op": "keep_questions", "match": ["1", "4"]},
+    ])
+    items = [i for s in out["artifact"]["sections"] for i in s["items"]]
+    assert [i["question_number"] for i in items] == ["1", "2"]
+    texts = [i["question_text_verbatim"] for i in items]
+    assert "Define economy and its main types" in texts
+    assert "Photosynthesis happens in leaves" in texts
+
+
+def test_remove_questions_bulk_substring():
+    out = edit_ops.apply_edit_ops(_topic_paper(), [{"op": "remove_questions", "match": ["economy"]}])
+    items = [i for s in out["artifact"]["sections"] for i in s["items"]]
+    assert len(items) == 3  # photosynthesis, continents, water cycle
+    assert [i["question_number"] for i in items] == ["1", "2", "3"]
+    assert all("economy" not in i["question_text_verbatim"].lower() for i in items)
+    assert out["artifact"]["header"]["total_marks"] == 10  # 1+1+8
+    (applied,) = [a for a in out["applied"] if a["op"] == "remove_questions"]
+    assert "4" in applied["detail"] and "3" in applied["detail"]  # removed 4, 3 remain
+
+
+def test_keep_questions_honest_rejection_when_nothing_matches():
+    p = _topic_paper()
+    frozen = copy.deepcopy(p)
+    out = edit_ops.apply_edit_ops(p, [{"op": "keep_questions", "match": ["quantum"]}])
+    assert out["applied"] == []
+    assert "no question matches" in out["rejected"][0]["reason"]
+    assert out["artifact"] == p == frozen  # keep-nothing removes nothing
+
+
+def test_keep_questions_rejects_vague_ask():
+    out = edit_ops.apply_edit_ops(_topic_paper(), [{"op": "keep_questions"}])
+    assert out["applied"] == []
+    assert "which questions" in out["rejected"][0]["reason"]
+
+
+def test_renumber_uses_eastern_digit_style():
+    """GOOD_PAPER numbers in eastern digits — removals renumber in the SAME
+    script, never silently switching the paper to ASCII."""
+    out = edit_ops.apply_edit_ops(_paper(), [{"op": "remove_questions", "match": ["۲", "۳"]}])
+    nums = [i["question_number"] for i in out["artifact"]["sections"][0]["items"]]
+    assert len(nums) == 18
+    assert nums[0] == "۱" and nums[-1] == "۱۸"
+    assert out["artifact"]["header"]["total_marks"] == 18
+
+
+def test_keep_questions_renumber_false_preserves_numbers():
+    out = edit_ops.apply_edit_ops(_topic_paper(), [
+        {"op": "keep_questions", "match": ["1", "4"], "renumber": False},
+    ])
+    items = [i for s in out["artifact"]["sections"] for i in s["items"]]
+    assert [i["question_number"] for i in items] == ["1", "4"]

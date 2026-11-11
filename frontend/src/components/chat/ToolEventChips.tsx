@@ -2,6 +2,7 @@
 
 import { Download, Share2 } from "lucide-react";
 import type { ComposeMessageMeta } from "@/lib/api";
+import EditTrail from "@/components/chat/EditTrail";
 
 const FIELD_LABELS: Record<string, string> = {
   class_or_grade: "class",
@@ -41,10 +42,20 @@ export default function ToolEventChips({
   const hasPdf = events.some((e) => e.type === "pdf_ready");
   const hasShare = events.some((e) => e.type === "share_requested");
 
+  /** An edit with the WORKER's report renders the full EditTrail — real
+   *  before/after, honest rejections. Legacy edit events without a report
+   *  (old stored sessions) keep the simple chip. */
+  const hasTrail = (ev: (typeof events)[number]) =>
+    ((ev.type === "paper_composed" && ev.edited) || ev.type === "document_edited") &&
+    ((ev.applied?.length ?? 0) > 0 || (ev.rejected?.length ?? 0) > 0 || !!ev.counts);
+
   return (
     <div className="flex flex-wrap gap-1 mt-1.5" aria-label="What the AI did this turn">
       {events.map((ev, i) => {
         if (ev.type === "pdf_ready" || ev.type === "share_requested") return null; // rendered below
+        if (hasTrail(ev)) {
+          return <EditTrail key={i} event={ev} />;
+        }
         let chip: string | null = null;
         if (ev.type === "camera_opened") chip = "📸 Photo requested";
         else if (ev.type === "intake_saved") {
@@ -53,9 +64,7 @@ export default function ToolEventChips({
             .join(", ");
           chip = `✓ Noted${keys ? `: ${keys}` : ""}`;
         } else if (ev.type === "paper_composed") {
-          // An edit re-uses the composed event with edited=true — the chip
-          // must say UPDATED (the teacher changed something, not composed
-          // anew), and show how many changes really applied.
+          // Bare edited event (legacy, no worker report): still say UPDATED.
           chip = ev.edited
             ? `✓ Paper updated${
                 Array.isArray(ev.applied) && ev.applied.length > 0
@@ -94,16 +103,21 @@ export default function ToolEventChips({
         } else if (ev.type === "layout_changed") {
           // The set_layout worker's REAL diff — the chip shows exactly what
           // moved AND where it moved to (the orchestrator's claim is the
-          // result's claim, values included).
+          // result's claim, values included). The numeric margin reads as
+          // "margins: 0.12in" — teacher words, worker values.
           const words: Record<string, string> = {
             columns: "columns",
             line_spacing: "line spacing",
             text_size: "text size",
             margins: "margins",
+            margin_in: "margins",
             option_style: "options",
           };
           const moved = Object.entries(ev.changed || {})
-            .map(([k, v]) => `${words[k] || k}: ${v}`)
+            .map(([k, v]) => {
+              const to = typeof v === "string" ? v : v?.to;
+              return `${words[k] || k}: ${to}`;
+            })
             .join(", ");
           chip = `✓ Layout updated${moved ? ` — ${moved}` : ""}`;
         }

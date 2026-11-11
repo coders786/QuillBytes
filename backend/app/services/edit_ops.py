@@ -29,6 +29,15 @@ compose_agent._structured_edit_call):
                               "options": [str]|null, "section": str|null,
                               "after": str|null}
   {"op": "remove_question",   "match": "3" | "substring"}
+  {"op": "keep_questions",    "match": ["1", "4", "economy"]|null,
+                              "only": "mcq"|"descriptive"|null,
+                              "renumber": true|false — keep ONLY the matching
+                              questions, remove EVERYTHING else ("MCQs only",
+                              "sirf economy ke MCQs rakho"), drop the emptied
+                              sections, renumber 1..N in the paper's own digit
+                              style, recompute the total
+  {"op": "remove_questions",  "match": [...]|null, "only": ...|null — remove
+                              EVERY matching question in one honest sweep
   {"op": "rename_section",    "match": "A", "title": str|null,
                               "instructions": str|null}
   {"op": "replace_text",      "find": str, "replace": str}
@@ -82,6 +91,8 @@ PAPER_OPS = (
     "edit_question",
     "add_question",
     "remove_question",
+    "keep_questions",
+    "remove_questions",
     "rename_section",
     "replace_text",
     "set_total_marks",
@@ -98,6 +109,9 @@ DOCUMENT_OPS = (
 # Eastern + Arabic-Indic digits -> ASCII (question-number matching must
 # survive "سوال ۳" vs "3").
 _DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+
+
+_EASTERN_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
 
 
 def _norm(text: Any) -> str:
@@ -199,6 +213,132 @@ def _recompute_total_marks(artifact: Dict[str, Any]) -> Optional[float]:
     if not seen:
         return None
     return int(total) if total == int(total) else total
+
+
+# ---------------------------------------------------------------------------
+# bulk keep / remove — the filter semantics ("MCQs only", "sirf economy ke
+# MCQs rakho"). The old op set could only remove questions ONE fragile match
+# at a time; a missed match silently kept the wrong topic on the page.
+# ---------------------------------------------------------------------------
+
+def _bulk_match_items(
+    items: List[Tuple[Dict[str, Any], Dict[str, Any]]],
+    tokens: List[str],
+    only: Optional[str],
+) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+    """Every (section, item) matching ANY token (exact question number, or a
+    substring of the question text when the token carries letters — so "1"
+    means question 1, never every question containing a 1) and the `only`
+    item-type filter (mcq = has options, descriptive = none)."""
+    folds = [_norm(t) for t in tokens if _norm(t)]
+    out: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+    for sec, item in items:
+        is_mcq = len(item.get("options") or []) >= 2
+        if only == "mcq" and not is_mcq:
+            continue
+        if only == "descriptive" and is_mcq:
+            continue
+        if not folds:
+            out.append((sec, item))  # only= drives the selection alone
+            continue
+        num = _norm(item.get("question_number"))
+        text = _norm(item.get("question_text_verbatim"))
+        for tok in folds:
+            if num and num == tok:  # exact number (digit-folded)
+                out.append((sec, item))
+                break
+            if any(ch.isalpha() for ch in tok) and tok in text:
+                out.append((sec, item))
+                break
+    return out
+
+
+def _detect_numbering_convention(all_items: List[Tuple[Dict[str, Any], Dict[str, Any]]]) -> bool:
+    """TRUE = the paper restarts numbering per section (Section B: 1, 2…);
+    FALSE = one global run (Section B continues 6, 7…). Read from the
+    ORIGINAL numbers BEFORE the removal — the first numbered item of each
+    later section votes: 1 means restart, anything else means continue."""
+    prev_sec: Optional[Dict[str, Any]] = None
+    for sec, item in all_items:
+        q = _norm(item.get("question_number"))
+        if not q or not q.isdigit():
+            continue
+        if prev_sec is None:
+            prev_sec = sec
+            continue
+        if sec is not prev_sec:
+            return int(q) == 1  # this later section restarts / continues
+        prev_sec = sec
+    return False
+
+
+def _renumber_items(
+    artifact: Dict[str, Any],
+    style_source: List[Dict[str, Any]],
+    per_section: bool = False,
+) -> None:
+    """Renumber the surviving questions 1..N — continuing the paper's OWN
+    convention (per-section restart or one global run) and its OWN digit
+    style (eastern digits stay eastern). Unnumbered items (or-lines,
+    sub-parts) keep their shape."""
+    eastern = any(
+        any(ch in _EASTERN_DIGITS for ch in str(it.get("question_number") or ""))
+        for it in style_source
+    )
+
+    def _styled(n: int) -> str:
+        digits = str(n)
+        if eastern:
+            digits = "".join(_EASTERN_DIGITS[int(d)] for d in digits if d.isdigit())
+        return digits
+
+    counter = 0
+    for sec in artifact.get("sections") or []:
+        if not isinstance(sec, dict):
+            continue
+        if per_section:
+            counter = 0  # the paper restarts each section — honour it
+        for it in sec.get("items") or []:
+            if not isinstance(it, dict):
+                continue
+            if not str(it.get("question_number") or "").strip():
+                continue
+            counter += 1
+            it["question_number"] = _styled(counter)
+
+
+def _drop_emptied_sections(artifact: Dict[str, Any]) -> None:
+    sections = [
+        s
+        for s in (artifact.get("sections") or [])
+        if isinstance(s, dict) and (s.get("items") or [])
+    ]
+    artifact["sections"] = sections
+
+
+def _bulk_op_request(op: Dict[str, Any], out: Dict[str, Any], kind: str) -> Optional[Tuple[List[str], Optional[str]]]:
+    """Parse + validate the shared keep/remove request shape. Returns
+    (tokens, only) or None after appending an honest rejection."""
+    raw_match = op.get("match")
+    if isinstance(raw_match, list):
+        tokens = [str(m) for m in raw_match if str(m or "").strip()]
+    else:
+        tokens = [str(raw_match)] if str(raw_match or "").strip() else []
+    only_raw = str(op.get("only") or "").strip().lower()
+    only = only_raw or None
+    if only not in (None, "mcq", "descriptive"):
+        out["rejected"].append({
+            "op": kind,
+            "reason": "only must be 'mcq' or 'descriptive'",
+        })
+        return None
+    if not tokens and only is None:
+        out["rejected"].append({
+            "op": kind,
+            "reason": "say which questions — match (numbers/text) or only (mcq/descriptive)",
+        })
+        return None
+    return tokens, only
 
 
 # ---------------------------------------------------------------------------
@@ -435,6 +575,72 @@ def apply_edit_ops(
                 out["applied"].append({
                     "op": kind, "detail": f"removed question {label}",
                 })
+
+            elif kind in ("keep_questions", "remove_questions"):
+                req = _bulk_op_request(op, out, kind)
+                if req is None:
+                    continue
+                tokens, only = req
+                all_items = _iter_items(working)
+                per_section = _detect_numbering_convention(all_items)
+                matches = _bulk_match_items(all_items, tokens, only)
+                match_ids = {id(it) for _s, it in matches}
+                if kind == "keep_questions":
+                    if not matches:
+                        shown = ", ".join(tokens[:3]) or (only or "")
+                        out["rejected"].append({
+                            "op": kind,
+                            "reason": f"no question matches '{shown}' — nothing was removed",
+                        })
+                        continue
+                    keep_ids = match_ids
+                    style_source = [it for _s, it in matches]
+                else:
+                    if not matches:
+                        shown = ", ".join(tokens[:3]) or (only or "")
+                        out["rejected"].append({
+                            "op": kind,
+                            "reason": f"no question matches '{shown}'",
+                        })
+                        continue
+                    keep_ids = {id(it) for _s, it in all_items} - match_ids
+                    style_source = [it for _s, it in all_items if id(it) in keep_ids]
+                removed = 0
+                removed_marks = False
+                for sec in working.get("sections") or []:
+                    if not isinstance(sec, dict):
+                        continue
+                    before_n = len(sec.get("items") or [])
+                    sec["items"] = [
+                        it
+                        for it in (sec.get("items") or [])
+                        if isinstance(it, dict) and id(it) in keep_ids
+                    ]
+                    removed += before_n - len(sec["items"])
+                removed_marks = any(
+                    it.get("assigned_marks") is not None
+                    for _s, it in all_items
+                    if id(it) not in keep_ids
+                )
+                _drop_emptied_sections(working)
+                if op.get("renumber") is not False and (style_source or removed):
+                    _renumber_items(working, style_source, per_section)
+                marks_touched = marks_touched or removed_marks
+                total_now = sum(
+                    len(s.get("items") or [])
+                    for s in (working.get("sections") or [])
+                    if isinstance(s, dict)
+                )
+                if kind == "keep_questions":
+                    detail = (
+                        f"kept {len(matches)} of {len(all_items)} questions "
+                        f"({removed} removed)"
+                    )
+                else:
+                    detail = (
+                        f"removed {len(matches)} questions ({total_now} remain)"
+                    )
+                out["applied"].append({"op": kind, "detail": detail})
 
             elif kind == "rename_section":
                 sec = _find_section(working, str(op.get("match") or ""))
@@ -686,6 +892,17 @@ EDIT_OPS_SHAPE = (
     '  {"op": "add_question", "text": str, "marks": number|null, "options": '
     '["..."]|null, "section": str|null, "after": str|null}\n'
     '  {"op": "remove_question", "match": "<number or substring>"}\n'
+    '  {"op": "keep_questions", "match": ["<number or unique text substring>", '
+    '...]|null, "only": "mcq"|"descriptive"|null, "renumber": true|false} — keep '
+    "ONLY the questions that match ANY of the match tokens (or the whole mcq/"
+    "descriptive type when only= is given) and REMOVE everything else; the "
+    'worker renumbers and recomputes the total. This is THE op for "MCQs only", '
+    '"sirf economy ke MCQs rakho", "keep only the questions I listed": pick the '
+    "matches yourself from the paper (numbers are safest), never one-op-per-"
+    "question removal\n"
+    '  {"op": "remove_questions", "match": [...]|null, "only": "mcq"|'
+    '"descriptive"|null} — remove EVERY matching question in one sweep ("remove '
+    'all geography questions")\n'
     '  {"op": "rename_section", "match": "<title or substring>", "title": '
     "str|null, \"instructions\": str|null}\n"
     '  {"op": "replace_text", "find": str, "replace": str}\n'

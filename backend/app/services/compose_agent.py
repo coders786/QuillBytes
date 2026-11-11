@@ -305,7 +305,11 @@ YOUR TOOLS — and when to use them:
    what is already on their screen — the paper OR the document — call it with their
    request in their own words. Harder questions, more or fewer MCQs, different
    marks, another class or subject, a new school name, a different date, a shorter
-   letter, a different tone — EVERYTHING is edit_artifact. NEVER reply "I have
+   letter, a different tone — EVERYTHING is edit_artifact. KEEP-ONLY asks are
+   edits too: "MCQs only", "sirf economy ke MCQs rakho", "remove all geography
+   questions" — pass the teacher's words and WHICH questions/topics should stay
+   or go (the worker's keep_questions / remove_questions ops keep exactly that
+   and drop the rest, renumber and re-total for real). NEVER reply "I have
    changed it" without calling it, and NEVER say a change is impossible — every
    change is possible.
 5. {TOOL_CREATE_DOCUMENT}: the teacher wants a DOCUMENT instead of an exam paper —
@@ -352,6 +356,9 @@ YOUR TOOLS — and when to use them:
      tight / faasla kam" → line_spacing=compact.
    - "font bara kar do" → text_size=large; "font chhota" → text_size=small.
    - "margins wide / kam" → margins=wide / narrow.
+   - A NUMBER on the margins ("margins 0.12", "margins to 0.5 inch", "0.5 cm
+     margins") → margin_in=the number (inches; cm/mm are converted for you).
+     The number beats the preset — pass margin_in, not margins.
    If they say "isay pehlay jaisa kar do", set the knobs back (columns=auto,
    line_spacing=normal, text_size=normal, margins=normal, option_style=auto).
 15. {TOOL_ASK_DETAILS}: the DETAILS PANEL — when TWO OR MORE details are
@@ -841,6 +848,15 @@ def _build_tools(types: Any) -> List[Any]:
                             enum=list(artifact_layout.ALLOWED["margins"]),
                             description="Page margins: narrow, normal or wide.",
                         ),
+                        "margin_in": types.Schema(
+                            type=t.NUMBER,
+                            description=(
+                                "EXACT page margins in INCHES — e.g. 0.12. Pass this "
+                                "when the teacher names a number ('margins 0.12', "
+                                "'0.5 inch margins'); it beats the preset. Range "
+                                "0.05-2.0."
+                            ),
+                        ),
                         "target": types.Schema(
                             type=t.STRING,
                             enum=["paper", "document"],
@@ -1122,6 +1138,14 @@ def _count_paper(paper: Dict[str, Any]) -> Tuple[int, float]:
             if isinstance(m, (int, float)):
                 marks += m
     return n, marks
+
+
+def _count_document(doc: Dict[str, Any]) -> int:
+    """The document's truth line for the edit trail: how many body
+    paragraphs the letter/application/notice now carries."""
+    return len([
+        p for p in ((doc or {}).get("body") or []) if str(p or "").strip()
+    ])
 
 
 # ---------------------------------------------------------------------------
@@ -2114,13 +2138,19 @@ def _execute_tool(
         report = state.get("_edit_report") or {}
         if candidate:
             if is_doc:
+                before_doc = current
                 state["document"] = candidate
                 state["paper"] = None
                 state["tool_events"].append({
                     "type": "document_edited",
                     "template": candidate.get("template") or "",
                     "applied": report.get("applied") or [],
+                    "rejected": report.get("rejected") or [],
                     "path": report.get("path") or "",
+                    "counts": {
+                        "before": {"paragraphs": _count_document(before_doc)},
+                        "after": {"paragraphs": _count_document(candidate)},
+                    },
                 })
                 return True, {
                     "edited": True,
@@ -2128,6 +2158,10 @@ def _execute_tool(
                     "what_changed": report.get("detail") or "",
                     "applied": report.get("applied") or [],
                     "rejected": report.get("rejected") or [],
+                    "counts": {
+                        "before": {"paragraphs": _count_document(before_doc)},
+                        "after": {"paragraphs": _count_document(candidate)},
+                    },
                     "note": (
                         "The updated document is on the teacher's screen. Confirm in "
                         "ONE short warm sentence; report EXACTLY what_changed and "
@@ -2135,13 +2169,19 @@ def _execute_tool(
                     ),
                 }
             n, marks = _count_paper(candidate)
+            n_before, marks_before = _count_paper(current)
             state["paper"] = candidate
             state["document"] = None
             state["tool_events"].append({
                 "type": "paper_composed", "questions": n, "total_marks": marks,
                 "edited": True,
                 "applied": report.get("applied") or [],
+                "rejected": report.get("rejected") or [],
                 "path": report.get("path") or "",
+                "counts": {
+                    "before": {"questions": n_before, "total_marks": marks_before},
+                    "after": {"questions": n, "total_marks": marks},
+                },
             })
             return True, {
                 "edited": True,
@@ -2151,6 +2191,10 @@ def _execute_tool(
                 "what_changed": report.get("detail") or "",
                 "applied": report.get("applied") or [],
                 "rejected": report.get("rejected") or [],
+                "counts": {
+                    "before": {"questions": n_before, "total_marks": marks_before},
+                    "after": {"questions": n, "total_marks": marks},
+                },
                 "note": (
                     "The updated paper is on the teacher's screen. Confirm in ONE "
                     "short warm sentence; report EXACTLY what_changed and nothing "
@@ -2546,12 +2590,18 @@ def _execute_tool(
             new_layout, changed = artifact_layout.apply_layout(working, requested)
         except artifact_layout.LayoutSkillError as exc:
             return False, {"applied": False, "error": str(exc)}
-        # Promote the MUTATED COPY to THIS turn's result so the router
-        # persists it (the turn endpoints save state["paper"] / ["document"]).
-        if is_doc and state.get("document") is None:
+        # Promote the MUTATED COPY UNCONDITIONALLY (found latent in the
+        # overhaul review: the old promote-guard skipped when this turn
+        # already had a paper — edit_artifact + set_layout in ONE turn kept
+        # the edit but SILENTLY DROPPED the layout, while the chip still
+        # claimed the margin moved. The copy was deep-copied FROM the
+        # current artifact, so promoting it over the turn's result carries
+        # everything forward — the same discipline the look safety net
+        # applies).
+        if is_doc:
             state["document"] = working
             state["paper"] = None
-        elif not is_doc and state.get("paper") is None:
+        else:
             state["paper"] = working
             state["document"] = None
         state["tool_events"].append({
@@ -2797,6 +2847,32 @@ def _infer_look_tasks(text: str) -> Dict[str, str]:
         out["margins"] = "narrow"
     elif re.search(r"\b(wide|bara|bada|zyada)\s*margins?\b|\bmargins?\s*(wide|bara|bada|zyada)\b", low):
         out["margins"] = "wide"
+    # NUMERIC MARGINS (the conversational-edit overhaul, found live: the
+    # teacher said "keep the margins of paper to 0.12" and NO preset could
+    # say it — narrow/normal/wide are words, 0.12 is a number, so the claim
+    # was made and nothing moved). A number near the word "margin" rides
+    # through verbatim: inches by default, cm/mm converted exactly.
+    _m = re.search(
+        r"\bmargins?\b[^0-9\n%]{0,24}?([0-9]+(?:\.[0-9]+)?)\s*"
+        r"(inches|inch|in|cm|mm|[\"”'])?(?![a-z0-9])",
+        low,
+    ) or re.search(
+        r"([0-9]+(?:\.[0-9]+)?)\s*(inches|inch|in|cm|mm|[\"”'])?\s*margins?\b",
+        low,
+    )
+    if _m:
+        try:
+            val = float(_m.group(1))
+        except (TypeError, ValueError):
+            val = None
+        if val is not None:
+            unit = (_m.group(2) or "in").lower()
+            if unit == "cm":
+                val /= 2.54
+            elif unit == "mm":
+                val /= 25.4
+            val = round(val, 3)
+            out["margin_in"] = str(int(val)) if val == int(val) else str(val)
     return out
 
 
@@ -3322,18 +3398,29 @@ def run_agent_turn(
                     "type": "document_edited",
                     "template": net_candidate.get("template") or "",
                     "applied": net_report.get("applied") or [],
+                    "rejected": net_report.get("rejected") or [],
                     "path": net_report.get("path") or "",
+                    "counts": {
+                        "before": {"paragraphs": _count_document(net_target)},
+                        "after": {"paragraphs": _count_document(net_candidate)},
+                    },
                     "inferred": True,
                 })
             else:
                 state["paper"] = net_candidate
                 state["document"] = None
                 n_net, marks_net = _count_paper(net_candidate)
+                n_net_before, marks_net_before = _count_paper(net_target)
                 state["tool_events"].append({
                     "type": "paper_composed", "questions": n_net,
                     "total_marks": marks_net, "edited": True,
                     "applied": net_report.get("applied") or [],
+                    "rejected": net_report.get("rejected") or [],
                     "path": net_report.get("path") or "",
+                    "counts": {
+                        "before": {"questions": n_net_before, "total_marks": marks_net_before},
+                        "after": {"questions": n_net, "total_marks": marks_net},
+                    },
                     "inferred": True,
                 })
         elif reply and _CLAIM_RE.search(reply):

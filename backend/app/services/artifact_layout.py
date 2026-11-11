@@ -15,9 +15,19 @@ agent loop), and reaches both renderers:
   - frontend preview (ComposerPaper / DocumentPaper) — inline styles
   - backend PDF (generate_sindhi_pdf / generate_document_pdf) — real print
 
-Five knobs, human names, strict values — anything else is REJECTED with the
-allowed values in the message, so the orchestrator can correct itself in the
-same turn instead of claiming a change that did not happen.
+Five content knobs + one NUMERIC knob, human names, strict values — anything
+else is REJECTED with the allowed values in the message, so the orchestrator
+can correct itself in the same turn instead of claiming a change that did not
+happen.
+
+`margin_in` (the conversational-edit overhaul: the teacher said "keep the
+margins of paper to 0.12" and NO preset could say that — narrow/normal/wide
+are words, 0.12 is a number). It carries the exact page margin in INCHES and
+BEATS the `margins` preset in both renderers:
+  - pdf_generator._resolve_margin_pt: 0.12in -> 9pt (1in = 72pt),
+  - the frontend preview: inches -> mm padding, and the @page print rule.
+Range 0.05–2.0 inches — anything else is rejected with the range in the
+message, so "margins 5" gets an honest refusal instead of a broken page.
 
 `option_style` (found live in production: the teacher asked for "one line one
 question per line and beneath question mcqs on next line" and no knob could
@@ -32,7 +42,9 @@ and then re-composed the paper, claiming success twice over nothing):
 
 from typing import Any, Dict, Optional, Tuple
 
-LAYOUT_FIELDS = ("columns", "line_spacing", "text_size", "margins", "option_style")
+LAYOUT_FIELDS = (
+    "columns", "line_spacing", "text_size", "margins", "option_style", "margin_in",
+)
 
 ALLOWED: Dict[str, Tuple[str, ...]] = {
     "columns": ("auto", "one", "two"),
@@ -42,12 +54,20 @@ ALLOWED: Dict[str, Tuple[str, ...]] = {
     "option_style": ("auto", "inline", "below"),
 }
 
-DEFAULTS: Dict[str, str] = {f: ALLOWED[f][1] for f in LAYOUT_FIELDS}
+# The numeric knobs — field -> (min, max) in their unit (margin_in: inches).
+# A number outside the range is an honest rejection, never a broken page.
+NUMERIC_FIELDS: Dict[str, Tuple[float, float]] = {
+    "margin_in": (0.05, 2.0),
+}
+
+DEFAULTS: Dict[str, Any] = {f: ALLOWED[f][1] for f in ALLOWED}
 # ("auto" is the default for both flow knobs — index 0 — special-cased below:
 # columns picks the question flow, option_style the MCQ options' placement.
 # Both renderers resolve "auto" the same way, so the screen IS the print.)
 DEFAULTS["columns"] = "auto"
 DEFAULTS["option_style"] = "auto"
+# The numeric knob carries NO default — None means "the preset decides".
+DEFAULTS["margin_in"] = None
 
 # Model noise tolerance: the orchestrator may send 1/2 as numbers or digits.
 _NUM_COLUMNS = {1: "one", 2: "two", "1": "one", "2": "two"}
@@ -59,6 +79,10 @@ _FIELD_ALIASES = {
     "page_margins": "margins", "border": "margins",
     "options": "option_style", "option_placement": "option_style",
     "option_layout": "option_style", "mcq_options": "option_style",
+    # the NUMERIC margins knob — the teacher names a number, not a preset
+    "margin": "margin_in", "margin_size": "margin_in", "margins_size": "margin_in",
+    "margin_inches": "margin_in", "margins_inches": "margin_in",
+    "margin_inch": "margin_in", "page_margin": "margin_in", "border_size": "margin_in",
 }
 
 
@@ -75,19 +99,27 @@ def normalize_layout(raw: Any) -> Dict[str, str]:
         return out
     for key, val in raw.items():
         field = _FIELD_ALIASES.get(str(key).strip().lower(), str(key).strip().lower())
-        if field not in ALLOWED:
+        if field not in ALLOWED and field not in NUMERIC_FIELDS:
             continue
         canon = _canonical(field, val)
-        if canon:
+        if canon is not None:
             out[field] = canon
     return out
 
 
 def _canonical(field: str, val: Any) -> Optional[str]:
     """One user/model value → the allowed token, or None (drop silently in
-    normalize; raise in apply)."""
+    normalize; raise in apply). Numeric fields go through their range check
+    here too — the canonical form of a margin is a FLOAT in inches."""
     if val is None:
         return None
+    if field in NUMERIC_FIELDS:
+        try:
+            f = float(str(val).strip().strip('"”\''))
+        except (TypeError, ValueError):
+            return None
+        lo, hi = NUMERIC_FIELDS[field]
+        return f if lo <= f <= hi else None
     if field == "columns":
         if isinstance(val, (int, float)) or (
             isinstance(val, str) and val.strip() in _NUM_COLUMNS
@@ -114,7 +146,7 @@ def apply_layout(
     if not isinstance(artifact, dict):
         raise LayoutSkillError("No artifact to format — nothing is on the screen yet.")
 
-    wanted: Dict[str, str] = {}
+    wanted: Dict[str, Any] = {}
     for raw_key, raw_val in (requested or {}).items():
         if raw_val is None or (isinstance(raw_val, str) and not raw_val.strip()):
             continue
@@ -122,13 +154,18 @@ def apply_layout(
         field = _FIELD_ALIASES.get(key, key)
         if field == "target":
             continue  # loop plumbing — never a layout knob
-        if field not in ALLOWED:
+        if field not in ALLOWED and field not in NUMERIC_FIELDS:
             valid = ", ".join(f"{f}" for f in LAYOUT_FIELDS)
             raise LayoutSkillError(
                 f"'{key}' is not a layout control. The layout controls are: {valid}."
             )
         canon = _canonical(field, raw_val)
         if canon is None:
+            if field in NUMERIC_FIELDS:
+                lo, hi = NUMERIC_FIELDS[field]
+                raise LayoutSkillError(
+                    f"{field} must be a number between {lo} and {hi} inches — got '{raw_val}'."
+                )
             raise LayoutSkillError(
                 f"{field} must be one of: {', '.join(ALLOWED[field])} — got '{raw_val}'."
             )
@@ -137,14 +174,28 @@ def apply_layout(
     if not wanted:
         raise LayoutSkillError(
             "No layout change was specified. Send any of: "
-            + ", ".join(f"{f} ({'/'.join(ALLOWED[f])})" for f in LAYOUT_FIELDS)
+            + ", ".join(
+                [f"{f} ({'/'.join(ALLOWED[f])})" for f in ALLOWED]
+                + [f"margin_in ({lo}\u2013{hi} inches)" for lo, hi in NUMERIC_FIELDS.values()]
+            )
             + "."
         )
 
     current = normalize_layout(artifact.get("layout"))
     changed: Dict[str, Dict[str, str]] = {}
     for field, new_val in wanted.items():
-        old_val = current[field]
+        old_val = current.get(field)
+        if field in NUMERIC_FIELDS:
+            if old_val is not None and abs(float(new_val) - float(old_val)) < 1e-9:
+                continue
+            changed[field] = {
+                "from": (
+                    f"{float(old_val):g}in" if old_val is not None else str(current.get("margins") or "normal")
+                ),
+                "to": f"{float(new_val):g}in",
+            }
+            current[field] = float(new_val)
+            continue
         if new_val == old_val:
             continue
         changed[field] = {"from": old_val, "to": new_val}
@@ -169,6 +220,7 @@ def describe_changed(changed: Dict[str, Dict[str, str]]) -> str:
         "text_size": "text size",
         "margins": "margins",
         "option_style": "options",
+        "margin_in": "margins",  # the numeric knob reads like its preset sibling
     }
     return ", ".join(
         f"{words.get(f, f)}: {d['from']} → {d['to']}" for f, d in changed.items()
