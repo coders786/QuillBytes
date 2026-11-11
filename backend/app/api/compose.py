@@ -12,7 +12,8 @@ Teachers can send photos (data URLs, multimodal turns), sessions can be
 listed / renamed / deleted, and the current paper can be exported as PDF.
 """
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from typing import Any, Dict, List, Optional, Tuple
 import json
@@ -43,6 +44,7 @@ from app.services.compose_engine import (
 from app.services.compose_agent import run_agent_turn
 from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
 from app.services import pdf_tools
+from app.services import voice as voice_service
 from app.schemas.document import SchoolDocument
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
@@ -251,6 +253,51 @@ def _title_from_paper(s: ComposeSession, paper: Dict[str, Any]) -> None:
     label = hdr.get("exam_title") or hdr.get("subject_name")
     if label and _is_default_title(s):
         s.title = str(label)[:255]
+
+
+# ---------------------------------------------------------------------------
+# VOICE — the talking face (stateless, session-free): Urdu TTS for the
+# mascot's lipsync and Gemini ASR for the universal dictation fix.
+# ---------------------------------------------------------------------------
+
+class VoiceSpeakIn(BaseModel):
+    text: str
+    language: str = "urdu"
+
+
+class VoiceTranscribeIn(BaseModel):
+    audio_data_url: str
+    language: str = "auto"
+
+
+@router.post("/voice/speak")
+def voice_speak(payload: VoiceSpeakIn) -> Response:
+    """One spoken line as audio/wav — the mascot's voice. Browsers that
+    can't reach the engine fall back to speechSynthesis client-side, so a
+    503 here degrades gracefully, never silently."""
+    try:
+        wav = voice_service.synthesize_speech(payload.text, payload.language)
+    except voice_service.VoiceError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
+    return Response(
+        content=wav,
+        media_type="audio/wav",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.post("/voice/transcribe")
+def voice_transcribe(payload: VoiceTranscribeIn) -> Dict[str, str]:
+    """One recording -> its verbatim transcript (Sindhi / Urdu / Roman Urdu
+    / English). The dictation fix: works on every browser that can record,
+    not just the ones shipping Web Speech."""
+    try:
+        text = voice_service.transcribe_audio(payload.audio_data_url, payload.language)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
+    except voice_service.VoiceError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
+    return {"text": text}
 
 
 @router.post("", response_model=ComposeSessionOut, status_code=status.HTTP_201_CREATED)

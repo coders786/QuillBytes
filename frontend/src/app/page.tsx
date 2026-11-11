@@ -5,19 +5,21 @@ import {
   FileText,
   Loader2,
   Menu,
+  Mic,
   Plus,
   RefreshCw,
   ShieldAlert,
-  Sparkles,
 } from "lucide-react";
 import CameraOverlay from "@/components/camera/CameraOverlay";
 import Composer from "@/components/chat/Composer";
 import CopyButton from "@/components/chat/CopyButton";
+import Mascot from "@/components/chat/Mascot";
 import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
 import SessionSidebar from "@/components/chat/SessionSidebar";
 import SkillRail, { type SkillRow } from "@/components/chat/SkillRail";
 import ToolEventChips from "@/components/chat/ToolEventChips";
+import VoiceMode from "@/components/chat/VoiceMode";
 import { useDictation } from "@/hooks/useDictation";
 import {
   CHAT_MODELS,
@@ -164,6 +166,9 @@ export default function ChatPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
+  // VOICE MODE (user mandate: the mascot-led Urdu interrogation) — the
+  // full-screen conversation with Ustaad's talking face.
+  const [voiceOpen, setVoiceOpen] = useState(false);
   const [pages, setPages] = useState(1);
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -265,12 +270,29 @@ export default function ChatPage() {
     window.history.replaceState(null, "", url);
   }, []);
 
+  // ---- Derived artifacts + language (needed early: dictation + voice mode
+  //      both steer the backend ASR by the conversation's language) ---------
+
+  const paper: ExamPaperExtraction | null = session?.paper ?? null;
+  const document = session?.document ?? null;
+  const lang = useMemo<"sindhi" | "urdu" | "english">(
+    () =>
+      paper
+        ? sniffPaperLanguage(paper)
+        : ((session?.language as "sindhi" | "urdu" | "english" | undefined) ||
+          "sindhi"),
+    [paper, session?.language]
+  );
+
   // ---- Voice ---------------------------------------------------------------
 
   const dictation = useDictation(
     useCallback((text: string) => {
       setInput((v) => (v ? `${v} ${text}`.trim() : text));
-    }, [])
+    }, []),
+    // The language hint rides every transcription — the ASR then knows the
+    // teacher is speaking Urdu / Sindhi / English instead of guessing.
+    { lang }
   );
 
   // ---- Send ----------------------------------------------------------------
@@ -653,13 +675,7 @@ export default function ChatPage() {
   // ---- Derived view state ----------------------------------------------------
 
   const messages = session?.messages ?? [];
-  const paper: ExamPaperExtraction | null = session?.paper ?? null;
-  const document = session?.document ?? null;
   const hasArtifact = !!(paper || document);
-  const lang = useMemo(
-    () => (paper ? sniffPaperLanguage(paper) : session?.language || "sindhi"),
-    [paper, session?.language]
-  );
 
   const lastMessage = messages.length ? messages[messages.length - 1] : null;
 
@@ -771,9 +787,12 @@ export default function ChatPage() {
           </button>
 
           <div className="flex items-center gap-2 min-w-0">
-            <div className="w-7 h-7 rounded-lg bg-zinc-900 flex items-center justify-center text-white shrink-0">
-              <FileText className="w-4 h-4" />
-            </div>
+            {/* The face of the app — Ustaad thinks while the engine works. */}
+            <Mascot
+              state={sending ? "thinking" : "idle"}
+              size={30}
+              label="Ustaad, the SonarDocs paper companion"
+            />
             <div className="min-w-0">
               <h1 className="font-bold text-[15px] leading-tight text-zinc-900 truncate">
                 SonarDocs
@@ -811,10 +830,8 @@ export default function ChatPage() {
         <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
           {empty ? (
             <div className="min-h-full flex flex-col items-center justify-center px-4 py-10">
-              <div className="w-12 h-12 rounded-2xl bg-zinc-900 flex items-center justify-center text-white mb-4">
-                <Sparkles className="w-6 h-6" />
-              </div>
-              <h2 className="text-xl sm:text-2xl font-bold text-zinc-900 text-center">
+              <Mascot state="idle" size={92} label="Ustaad, your paper companion" />
+              <h2 className="mt-4 text-xl sm:text-2xl font-bold text-zinc-900 text-center">
                 Chat your paper into existence.
               </h2>
               <p className="mt-2 text-sm text-zinc-500 text-center max-w-md leading-relaxed">
@@ -822,6 +839,14 @@ export default function ChatPage() {
                 essentials, builds and checks the paper, and hands you the PDF. Nothing else
                 to learn.
               </p>
+              <button
+                onClick={() => setVoiceOpen(true)}
+                className="mt-5 h-12 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-2 transition shadow-sm"
+                title="Talk to Ustaad in Urdu — the voice interrogation"
+              >
+                <Mic className="w-4 h-4" />
+                Bol kar banao — Ustaad se Urdu mein baat karein
+              </button>
               <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
                 {STARTERS.map((s) => (
                   <button
@@ -861,6 +886,19 @@ export default function ChatPage() {
                       m.role === "teacher" ? "items-end" : "items-start"
                     }`}
                   >
+                    {m.role === "assistant" && (
+                      // The face on every reply — Ustaad speaks here.
+                      <div className="flex items-center gap-1.5 mb-0.5">
+                        <Mascot
+                          state={isLast && sending ? "thinking" : "idle"}
+                          size={22}
+                          label="Ustaad"
+                        />
+                        <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
+                          Ustaad
+                        </span>
+                      </div>
+                    )}
                     {m.text && (
                       <div
                         className={
@@ -1174,10 +1212,19 @@ export default function ChatPage() {
               </button>
             )}
 
-            {dictation.listening && (
+            {(dictation.listening || dictation.busy) && (
               <p className="px-2 text-xs text-zinc-500 flex items-center gap-1.5">
-                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                {dictation.interim || "Listening…"}
+                {dictation.listening ? (
+                  <>
+                    <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+                    Recording · bol rahe hain… {dictation.elapsed}s (tap the mic to send)
+                  </>
+                ) : (
+                  <>
+                    <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin" />
+                    Sun raha hoon… (listening)
+                  </>
+                )}
               </p>
             )}
             {dictation.lastError && (
@@ -1209,6 +1256,14 @@ export default function ChatPage() {
         open={cameraOpen}
         onClose={() => setCameraOpen(false)}
         onCapture={handleCameraCapture}
+      />
+      <VoiceMode
+        open={voiceOpen}
+        onClose={() => setVoiceOpen(false)}
+        session={session}
+        sending={sending}
+        onSend={(text) => void send(text)}
+        lang={lang}
       />
       {paperOpen && session && hasArtifact && (
         <PaperSheet

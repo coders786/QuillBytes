@@ -1,7 +1,7 @@
 "use client";
 
 import { useRef } from "react";
-import { Camera, ImagePlus, Mic, Send, Square } from "lucide-react";
+import { Camera, ImagePlus, Loader2, Mic, Send, Square } from "lucide-react";
 import type { UseDictation } from "@/hooks/useDictation";
 
 /**
@@ -101,21 +101,40 @@ export default function Composer({
         />
       </div>
 
-      {/* Dictation */}
+      {/* Dictation — MediaRecorder + backend ASR (works on every browser,
+          understands Urdu/Sindhi/English). busy = the transcription hop. */}
       {dictation.supported && (
         <button
           type="button"
           onClick={dictation.toggle}
-          disabled={sending || disabled}
+          disabled={sending || disabled || dictation.busy}
           className={`w-11 h-11 shrink-0 rounded-xl flex items-center justify-center transition disabled:opacity-40 ${
             dictation.listening
               ? "bg-red-600 text-white shadow-md"
               : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
           }`}
-          title={dictation.listening ? "Stop dictation" : "Dictate your message"}
-          aria-label={dictation.listening ? "Stop dictation" : "Dictate your message"}
+          title={
+            dictation.listening
+              ? "Stop — rok kar bhejein"
+              : dictation.busy
+              ? "Listening…"
+              : "Dictate your message — boliye"
+          }
+          aria-label={
+            dictation.listening
+              ? "Stop dictation"
+              : dictation.busy
+              ? "Transcribing your recording"
+              : "Dictate your message"
+          }
         >
-          {dictation.listening ? <Square className="w-4 h-4" /> : <Mic className="w-5 h-5" />}
+          {dictation.listening ? (
+            <Square className="w-4 h-4" />
+          ) : dictation.busy ? (
+            <Loader2 className="w-5 h-5 animate-spin" />
+          ) : (
+            <Mic className="w-5 h-5" />
+          )}
         </button>
       )}
 

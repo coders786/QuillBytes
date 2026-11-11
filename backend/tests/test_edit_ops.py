@@ -372,3 +372,78 @@ def test_keep_questions_renumber_false_preserves_numbers():
     ])
     items = [i for s in out["artifact"]["sections"] for i in s["items"]]
     assert [i["question_number"] for i in items] == ["1", "4"]
+
+
+# ---------------------------------------------------------------------------
+# THE BULK WORKER POWERS — append_items / shuffle_items (the surgical
+# skills' deterministic engines: add_questions / shuffle_questions).
+# ---------------------------------------------------------------------------
+
+def test_append_items_appends_renumbers_and_retotals():
+    paper = _paper()
+    frozen = copy.deepcopy(paper)
+    out = edit_ops.append_items(paper, [
+        {"question_text_verbatim": "NAYA 1", "options": ["a", "b"], "assigned_marks": 2},
+        {"question_text_verbatim": "NAYA 2", "options": [], "assigned_marks": 3},
+    ])
+    items = [i for s in out["artifact"]["sections"] for i in s["items"]]
+    assert len(items) == 22
+    assert [i["question_text_verbatim"] for i in items[-2:]] == ["NAYA 1", "NAYA 2"]
+    assert items[-1]["question_number"] == "۲۲"  # the paper's own eastern style
+    assert out["artifact"]["header"]["total_marks"] == 25  # 20 + 2 + 3, the REAL sum
+    assert any(a["op"] == "append_items" for a in out["applied"])
+    assert paper == frozen  # the caller's dict is never touched
+
+
+def test_append_items_unknown_section_is_rejected():
+    out = edit_ops.append_items(_paper(), [{"question_text_verbatim": "X"}], "Science")
+    assert out["applied"] == []
+    assert "not found" in out["rejected"][0]["reason"]
+    assert out["artifact"] is None  # nothing promoted
+
+
+def test_append_items_empty_payload_is_rejected():
+    out = edit_ops.append_items(_paper(), [{"options": ["a"]}, "junk"])
+    assert out["applied"] == []
+    assert "no usable new questions" in out["rejected"][0]["reason"]
+
+
+def test_append_items_creates_a_section_for_a_bare_paper():
+    bare = {"header": {}, "sections": []}
+    out = edit_ops.append_items(bare, [{"question_text_verbatim": "First"}])
+    assert len(out["artifact"]["sections"]) == 1
+    assert out["artifact"]["sections"][0]["items"][0]["question_text_verbatim"] == "First"
+
+
+def test_shuffle_items_preserves_content_and_numbering():
+    paper = _paper()
+    frozen = copy.deepcopy(paper)
+    out = edit_ops.shuffle_items(paper, seed=1234)
+    items = [i for s in out["artifact"]["sections"] for i in s["items"]]
+    before = [i for s in frozen["sections"] for i in s["items"]]
+    assert len(items) == 20
+    assert sorted(i["question_text_verbatim"] for i in items) == sorted(
+        i["question_text_verbatim"] for i in before
+    )
+    assert sum(i["assigned_marks"] for i in items) == 20
+    assert [i["question_number"] for i in items] == [
+        "".join("۰۱۲۳۴۵۶۷۸۹"[int(d)] for d in str(n)) for n in range(1, 21)
+    ]
+    assert any(a["question_text_verbatim"] != b["question_text_verbatim"]
+               for a, b in zip(before, items))
+    assert paper == frozen  # untouched input
+
+
+def test_shuffle_items_is_deterministic_for_a_seed():
+    a = edit_ops.shuffle_items(_paper(), seed=7)["artifact"]
+    b = edit_ops.shuffle_items(_paper(), seed=7)["artifact"]
+    assert a == b
+
+
+def test_shuffle_items_needs_two_questions():
+    tiny = {"header": {}, "sections": [{"section_title": "A", "items": [
+        {"question_number": "1", "question_text_verbatim": "only one"}
+    ]}]}
+    out = edit_ops.shuffle_items(tiny, seed=1)
+    assert out["applied"] == []
+    assert "two or more" in out["rejected"][0]["reason"]

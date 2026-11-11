@@ -97,7 +97,7 @@ from app.services import pdf_tools
 from app.services import artifact_layout
 from app.services import edit_ops
 
-AGENT_MAX_STEPS = 5  # generate calls per teacher turn (loop + retries)
+AGENT_MAX_STEPS = 6  # generate calls per teacher turn (loop + retries) — the surgical-tool wave raised it so a turn can compose AND touch up (add questions, set the header, move the layout) without the budget dying mid-chain
 MAX_OUTPUT_TOKENS = 24_000
 
 # Intake checklist — superset of the legacy fields: school_name joins the
@@ -141,6 +141,30 @@ TOOL_SET_LAYOUT = "set_layout"
 TOOL_ASK_DETAILS = "ask_details"
 TOOL_RUN_BATCH = "run_batch_ocr"
 TOOL_COMPOSE_PAPER_SET = "compose_paper_set"
+
+# THE SURGICAL WAVE (user mandate: "give the AI more tools and more
+# intelligence"): five focused skills for the most common paper asks. Four
+# are pure deterministic workers (no engine call — instant, exact, honest);
+# add_questions burns exactly one small engine call that writes ONLY the new
+# questions, and the worker owns placement/numbering/totals.
+TOOL_ADD_QUESTIONS = "add_questions"
+TOOL_REMOVE_QUESTIONS = "remove_questions"
+TOOL_SET_HEADER = "set_header"
+TOOL_SHUFFLE_QUESTIONS = "shuffle_questions"
+TOOL_TRANSLATE_PAPER = "translate_paper"
+
+# set_header's editable roster (total_marks deliberately NOT here — marks
+# live with the questions; add/remove/edit own that arithmetic).
+SET_HEADER_FIELDS = (
+    "institution_name_verbatim",
+    "exam_title",
+    "class_or_grade",
+    "subject_name",
+    "date_or_session",
+)
+
+# add_questions: sane ceiling on one engine batch.
+MAX_NEW_QUESTIONS = 20
 
 # The ask_details panel's hard bounds (the deterministic sanitizer enforces
 # them — model noise drops, never raises).
@@ -265,6 +289,18 @@ def _skill_summary(payload: Any) -> Optional[str]:
         if payload.get("total_marks") is not None:
             out += f" · {payload['total_marks']} marks"
         return out
+    if payload.get("added") is not None:
+        return f"{payload['added']} questions added"
+    if payload.get("removed") is not None:
+        remaining = payload.get("remaining")
+        return (
+            f"{payload['removed']} questions removed"
+            + (f" · {remaining} left" if remaining is not None else "")
+        )
+    if payload.get("shuffled") is not None:
+        return f"{payload['shuffled']} questions shuffled"
+    if payload.get("translated"):
+        return f"translated to {payload.get('language') or 'the target language'}"
     applied = payload.get("applied")
     if isinstance(applied, list) and applied:
         return f"{len(applied)} change{'s' if len(applied) != 1 else ''} applied"
@@ -348,17 +384,18 @@ YOUR TOOLS — and when to use them:
       (c) the teacher sends a photo of an existing paper and its essentials are
           readable — rebuild it as a clean paper.
    Never say "done" without calling it.
-4. {TOOL_EDIT_ARTIFACT}: THE editing tool. When the teacher asks for ANY change to
-   what is already on their screen — the paper OR the document — call it with their
-   request in their own words. Harder questions, more or fewer MCQs, different
-   marks, another class or subject, a new school name, a different date, a shorter
-   letter, a different tone — EVERYTHING is edit_artifact. KEEP-ONLY asks are
-   edits too: "MCQs only", "sirf economy ke MCQs rakho", "remove all geography
-   questions" — pass the teacher's words and WHICH questions/topics should stay
-   or go (the worker's keep_questions / remove_questions ops keep exactly that
-   and drop the rest, renumber and re-total for real). NEVER reply "I have
-   changed it" without calling it, and NEVER say a change is impossible — every
-   change is possible.
+4. {TOOL_EDIT_ARTIFACT}: THE editing tool for generative changes — reworded
+   questions, different tone, harder questions, changed marks distribution,
+   a shorter letter. When the teacher asks for ANY change to what is already
+   on their screen, call it with their words — EXCEPT the SURGICAL skills
+   below (17-21), which are faster and exact for their own asks: prefer the
+   matching surgical skill when the ask is purely "add / remove / header /
+   shuffle / translate". KEEP-ONLY asks are edits too: "MCQs only", "sirf
+   economy ke MCQs rakho" — pass the teacher's words and WHICH questions or
+   topics should stay or go (the worker's keep_questions / remove_questions
+   ops keep exactly that and drop the rest, renumber and re-total for real).
+   NEVER reply "I have changed it" without calling a tool, and NEVER say a
+   change is impossible — every change is possible.
 5. {TOOL_CREATE_DOCUMENT}: the teacher wants a DOCUMENT instead of an exam paper —
    a letter, application, leave application, notice, certificate, invitation,
    permission slip, note to parents — call it with the template and everything
@@ -425,6 +462,32 @@ YOUR TOOLS — and when to use them:
    hands you the full transcript; then save_intake what is useful or
    compose. NOT for a single photo (read that with your own eyes) and NOT
    for PDF files (the pdf skills handle those).
+17. {TOOL_ADD_QUESTIONS}: MORE questions on the existing paper — "add 5 more
+   MCQs", "2 aur long questions daal do photosynthesis par". Pass the
+   teacher's request in their own words (and 'section' only when they named
+   one). The engine writes JUST the new questions; the worker appends them,
+   renumbers and re-totals for real. PREFER this over edit_artifact for pure
+   "add more" asks — it touches nothing that already exists.
+18. {TOOL_REMOVE_QUESTIONS}: delete questions — "question 3 hata do", "last
+   two MCQs delete karo", "sab descriptive sawal hata do", "remove all
+   geography questions". Pass which: 'match' (question numbers, text
+   snippets, or both) and/or 'only' (mcq / descriptive). Pure worker —
+   instant, exact; the paper renumbers and re-totals for real. PREFER this
+   over edit_artifact for pure removal asks.
+19. {TOOL_SET_HEADER}: change the paper's title, school name, class, subject
+   or date — "title change karo", "school ka naam X likho", "date 25
+   March kar do". Pass ONLY the fields the teacher asked for. Pure worker —
+   instant and exact. NOT for total_marks (marks live with the questions —
+   add/remove/edit own that arithmetic) and not for document fields (those
+   go through edit_artifact).
+20. {TOOL_SHUFFLE_QUESTIONS}: shuffle the question order — "questions
+   shuffle karo", "order alag kar do" (anti-cheating: several printed
+   copies of the same paper, each in a different order). Pure worker — the
+   content never changes, only the order and numbering.
+21. {TOOL_TRANSLATE_PAPER}: translate the WHOLE paper into another language
+   — "is paper ko Urdu mein bana do", "translate it to English / Sindhi".
+   Pass the target language. The engine rewrites every question in that
+   language; the teacher's layout and version tabs ride along untouched.
 
 THE ORCHESTRATOR RULE — WORKERS DO THE WORK, RESULTS ARE THE TRUTH (hard
 user mandate — found live: the model claimed a layout change that never
@@ -438,7 +501,10 @@ happened):
   {TOOL_COMPOSE_PAPER} for a look-only request (a fresh paper does not
   honour the phrase either), and never a bare promise.
 - CONTENT (questions, wording, marks, names, dates, tone) are
-  {TOOL_EDIT_ARTIFACT} tasks.
+  {TOOL_EDIT_ARTIFACT} tasks — or, when the ask matches one of the SURGICAL
+  skills exactly (add_questions / remove_questions / set_header /
+  shuffle_questions / translate_paper), THAT skill's task: prefer the
+  surgical skill; it is exact and touches nothing else.
 - Before you say "done / changed / ho gaya", CHECK: did a tool result in this
   turn actually confirm it? If the result says blocked, failed or "nothing to
   change", say exactly that in the teacher's language and take the next step
@@ -1008,6 +1074,147 @@ def _build_tools(types: Any) -> List[Any]:
                     required=[],
                 ),
             ),
+            types.FunctionDeclaration(
+                name=TOOL_ADD_QUESTIONS,
+                description=(
+                    "Add MORE questions to the paper already on the "
+                    "teacher's screen — 'add 5 more MCQs', '2 aur long "
+                    "questions daal do'. The engine writes ONLY the new "
+                    "questions; the worker appends them, renumbers and "
+                    "re-totals — nothing that already exists changes. "
+                    "PREFER this over edit_artifact for pure 'add more' "
+                    "asks. Needs a paper to exist (compose first)."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "request": types.Schema(
+                            type=t.STRING,
+                            description="What new questions to write, in the "
+                            "teacher's own words — e.g. '5 more MCQs about "
+                            "photosynthesis, same difficulty'.",
+                        ),
+                        "count": types.Schema(
+                            type=t.NUMBER,
+                            description="How many new questions the teacher "
+                            "asked for, when they named a number.",
+                        ),
+                        "section": types.Schema(
+                            type=t.STRING,
+                            description="The section to append to (title or "
+                            "substring) — only when the teacher named one. "
+                            "Omit to append to the last section.",
+                        ),
+                    },
+                    required=["request"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_REMOVE_QUESTIONS,
+                description=(
+                    "Delete questions from the paper on the teacher's "
+                    "screen — 'question 3 hata do', 'last two MCQs delete "
+                    "karo', 'sab descriptive sawal hata do'. Pure "
+                    "deterministic worker: instant, exact; the paper "
+                    "renumbers and re-totals for real. PREFER this over "
+                    "edit_artifact for pure removal asks. Needs a paper."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "match": types.Schema(
+                            type=t.ARRAY,
+                            items=types.Schema(type=t.STRING),
+                            description="Which questions to remove — question "
+                            "numbers ('3'), unique text snippets "
+                            "('the photosynthesis one'), or both. Omit when "
+                            "only= carries the whole ask.",
+                        ),
+                        "only": types.Schema(
+                            type=t.STRING,
+                            enum=["mcq", "descriptive"],
+                            description="Remove every question of this type "
+                            "(mcq = has options, descriptive = no options).",
+                        ),
+                    },
+                    required=[],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_SET_HEADER,
+                description=(
+                    "Change the paper's header fields — title, school "
+                    "name, class, subject or date. 'Title change karo', "
+                    "'school ka naam X likho', 'date 25 March kar do'. "
+                    "Pure deterministic worker: instant and exact. NOT for "
+                    "total_marks (marks live with the questions) and not "
+                    "for documents (edit_artifact handles those). Needs a "
+                    "paper. Pass ONLY the fields the teacher asked for."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "institution_name_verbatim": types.Schema(
+                            type=t.STRING,
+                            description="The school / institution name as it "
+                            "should print.",
+                        ),
+                        "exam_title": types.Schema(
+                            type=t.STRING,
+                            description="The exam title line, e.g. 'Annual "
+                            "Examination 2026'.",
+                        ),
+                        "class_or_grade": types.Schema(
+                            type=t.STRING,
+                            description="The class or grade, e.g. 'Class 5'.",
+                        ),
+                        "subject_name": types.Schema(
+                            type=t.STRING,
+                            description="The subject, e.g. 'Science'.",
+                        ),
+                        "date_or_session": types.Schema(
+                            type=t.STRING,
+                            description="The date or session line, e.g. "
+                            "'25 March 2026' or 'Morning Session'.",
+                        ),
+                    },
+                    required=[],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_SHUFFLE_QUESTIONS,
+                description=(
+                    "Shuffle the question order of the paper on the "
+                    "teacher's screen (within each section) — the "
+                    "anti-cheating ask: print several copies of the same "
+                    "paper, each in a different order. Pure deterministic "
+                    "worker: content, marks and structure never change, "
+                    "only the order and numbering. Needs a paper."
+                ),
+                parameters=types.Schema(type=t.OBJECT, properties={}, required=[]),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_TRANSLATE_PAPER,
+                description=(
+                    "Translate the WHOLE paper on the teacher's screen into "
+                    "another language — 'is paper ko Urdu mein bana do', "
+                    "'translate it to English', 'Sindhi version bana do'. "
+                    "The engine rewrites every question in the target "
+                    "language; the teacher's layout and version tabs ride "
+                    "along. Needs a paper."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "language": types.Schema(
+                            type=t.STRING,
+                            enum=["sindhi", "urdu", "english"],
+                            description="The target language.",
+                        ),
+                    },
+                    required=["language"],
+                ),
+            ),
         ]),
     ]
 
@@ -1556,6 +1763,137 @@ def _run_edit_pipeline(
         ),
     )
     return _apply_edit_envelope(raw2, current, is_document)
+
+
+# ---------------------------------------------------------------------------
+# THE SURGICAL WAVE'S ENGINE CALLS — add_questions writes ONLY the new
+# questions (the worker owns placement/numbering/totals); translate_paper
+# rewrites the whole paper in the target language. Both go through the same
+# JSON-pinned, language-floored, key-rotating path as every other worker.
+# ---------------------------------------------------------------------------
+
+_TRANSLATE_LANG_NOTE = {
+    "sindhi": (
+        "Sindhi in the proper Sindhi-Arabic 52-letter script (ٻ, ڄ, ڃ, ٽ, ٺ, "
+        "ڀ, ڦ, ڌ, ڏ, ڍ, ڙ — never Urdu/Arabic substitutions), Eastern digits ۰-۹"
+    ),
+    "urdu": "Urdu in proper Urdu script, Eastern digits ۰-۹",
+    "english": "English in Latin script, Western digits 0-9",
+}
+
+
+def _sanitize_new_items(raw: Any) -> List[Dict[str, Any]]:
+    """The add_questions candidate: engine noise in, clean item dicts out.
+    Accepts {"items": [...]} / {"questions": [...]} / a bare list; every
+    entry needs real question text; options/marks are cleaned; capped at
+    MAX_NEW_QUESTIONS."""
+    if isinstance(raw, dict):
+        raw = raw.get("items") if isinstance(raw.get("items"), list) else raw.get("questions")
+    if not isinstance(raw, list):
+        return []
+    items: List[Dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        text = str(entry.get("question_text_verbatim") or entry.get("text") or "").strip()
+        if not text:
+            continue
+        options = [
+            str(o).strip()
+            for o in (entry.get("options") or [])
+            if str(o or "").strip()
+        ]
+        marks = entry.get("assigned_marks", entry.get("marks"))
+        marks_f: Optional[float] = None
+        if marks is not None and not isinstance(marks, bool):
+            try:
+                marks_f = float(marks)
+            except (TypeError, ValueError):
+                marks_f = None
+        if marks_f is not None and (marks_f != marks_f or marks_f < 0):  # NaN / negative
+            marks_f = None
+        if marks_f is not None and marks_f == int(marks_f):
+            marks_f = int(marks_f)
+        items.append({
+            "item_type": "question_answer",
+            "question_text_verbatim": text[:600],
+            "options": options[:6],
+            "assigned_marks": marks_f,
+            "question_number": None,
+        })
+        if len(items) >= MAX_NEW_QUESTIONS:
+            break
+    return items
+
+
+def _structured_add_questions_call(
+    client: Any,
+    types: Any,
+    current_artifact: Dict[str, Any],
+    request: str,
+    count_hint: Any = None,
+    model: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """The add_questions power's WIRE call: the engine answers with ONLY the
+    new question items — {"items": [{"question_text_verbatim", "options",
+    "assigned_marks"}]} — never the whole paper. Nothing to truncate, nothing
+    to drift: the deterministic worker owns the rest."""
+    try:
+        count_n = int(count_hint)
+    except (TypeError, ValueError):
+        count_n = None
+    system = (
+        "You are the question-writing engine inside SonarDocs. The teacher wants "
+        "MORE questions on an existing exam paper. Output ONLY JSON — no "
+        "commentary, no code fences — exactly: "
+        '{"items": [{"question_text_verbatim": str, "options": ["..."], '
+        '"assigned_marks": number}]} — 4 plain option strings (no letter '
+        "prefixes) for MCQs, [] for descriptive questions. Write questions "
+        "that match the paper's language, script, difficulty and digit style, "
+        "on the topics the request names. "
+        + (f"Write exactly {count_n} new questions. " if count_n else "")
+        + "Print economy still applies: short, crisp questions."
+    )
+    user = (
+        f"EXISTING PAPER JSON (do not rewrite it — only NEW questions):\n"
+        f"{json.dumps(current_artifact, ensure_ascii=False)}\n\n"
+        f"REQUEST: {request or '(more questions like the existing ones)'}\n"
+        "Respond with the items JSON now."
+    )
+    return _structured_json_call(
+        client, types, system, user,
+        language=_artifact_language(current_artifact),
+        model=model,
+    )
+
+
+def _structured_translate_call(
+    client: Any,
+    types: Any,
+    current_artifact: Dict[str, Any],
+    language: str,
+    model: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """The translate_paper power's WIRE call: the complete paper, rewritten
+    in the target language — same shape, same question count, same marks,
+    same numbering style. Honorifics stay proper Unicode."""
+    note = _TRANSLATE_LANG_NOTE.get(language) or _TRANSLATE_LANG_NOTE["english"]
+    system = (
+        "You are the paper-translation engine inside SonarDocs. Translate the "
+        "complete exam paper into " + note + ". Output ONLY the translated "
+        "complete paper JSON — same shape as the input, no commentary, no "
+        "code fences. Translate MEANING, not letter-by-letter; keep the "
+        "question count, marks, section structure and honorifics exactly. "
+        "Questions ONLY — never answers or solutions; MCQ options are plain "
+        "strings WITHOUT letter prefixes."
+    )
+    user = (
+        f"CURRENT PAPER JSON:\n{json.dumps(current_artifact, ensure_ascii=False)}\n\n"
+        "Respond with the fully translated paper JSON now."
+    )
+    return _structured_json_call(
+        client, types, system, user, language=language, model=model,
+    )
 
 
 def _structured_document_call(
@@ -2735,6 +3073,310 @@ def _execute_tool(
             ),
         }
 
+    # ---- THE SURGICAL SKILLS (papers only; documents edit via
+    # edit_artifact). Four are pure workers; add_questions consumes the
+    # pre-built engine candidate. Every branch promotes a REAL mutated copy
+    # (apply/append/shuffle never touch the caller's dict) — the same
+    # deep-copy discipline as set_layout, so SQLAlchemy always sees the
+    # UPDATE.
+
+    if name == TOOL_ADD_QUESTIONS:
+        current, is_doc = _current_artifact(state)
+        if current is None:
+            return False, {
+                "added": 0,
+                "error": (
+                    "There is no paper yet — call compose_paper first, then "
+                    "add questions to it."
+                ),
+            }
+        if is_doc:
+            return False, {
+                "added": 0,
+                "error": (
+                    "This skill adds questions to a PAPER. For the document "
+                    "on the teacher's screen use edit_artifact."
+                ),
+            }
+        items = state.get("_add_items") or []
+        if not items:
+            return False, {
+                "added": 0,
+                "error": (
+                    "Question generation hiccup — tell the teacher plainly "
+                    "that the new questions could not be written right now "
+                    "and ask them to say 'go on' to try again."
+                ),
+            }
+        section_ref = str((args or {}).get("section") or "").strip() or None
+        result = edit_ops.append_items(current, items, section_ref)
+        if not result.get("applied"):
+            return False, {
+                "added": 0,
+                "error": (
+                    edit_ops.describe_report(result)
+                    or "the questions could not be added"
+                ),
+            }
+        candidate = result["artifact"]
+        state["paper"] = candidate
+        state["document"] = None
+        n, marks = _count_paper(candidate)
+        state["tool_events"].append({
+            "type": "questions_added",
+            "added": len(items),
+            "questions": n,
+            "total_marks": marks,
+            "detail": edit_ops.describe_report(result),
+        })
+        return True, {
+            "added": len(items),
+            "questions": n,
+            "total_marks": marks,
+            "what_changed": edit_ops.describe_report(result),
+            "note": (
+                "The new questions are already on the teacher's screen — "
+                "appended, renumbered, totals recomputed. Confirm in ONE "
+                "short warm sentence using what_changed; never list the new "
+                "questions back."
+            ),
+        }
+
+    if name == TOOL_REMOVE_QUESTIONS:
+        current, is_doc = _current_artifact(state)
+        if current is None:
+            return False, {
+                "removed": 0,
+                "error": "There is no paper yet — compose it first, then remove questions.",
+            }
+        if is_doc:
+            return False, {
+                "removed": 0,
+                "error": (
+                    "This skill removes questions from a PAPER. For the "
+                    "document on the teacher's screen use edit_artifact."
+                ),
+            }
+        raw_match = (args or {}).get("match")
+        if isinstance(raw_match, list):
+            tokens = [str(m) for m in raw_match if str(m or "").strip()]
+        elif str(raw_match or "").strip():
+            tokens = [str(raw_match)]
+        else:
+            tokens = []
+        only = str((args or {}).get("only") or "").strip().lower() or None
+        if only not in (None, "mcq", "descriptive"):
+            only = None
+        if not tokens and only is None:
+            return False, {
+                "removed": 0,
+                "error": (
+                    "Say which questions to remove — pass 'match' (question "
+                    "numbers or text snippets) and/or 'only' (mcq / "
+                    "descriptive)."
+                ),
+            }
+        result = edit_ops.apply_edit_ops(
+            current,
+            [{"op": "remove_questions", "match": tokens, "only": only}],
+            False,
+        )
+        if not result.get("applied"):
+            return False, {
+                "removed": 0,
+                "error": (
+                    edit_ops.describe_report(result)
+                    or "no matching questions were found"
+                ),
+            }
+        candidate = result["artifact"]
+        state["paper"] = candidate
+        state["document"] = None
+        n, marks = _count_paper(candidate)
+        n_before, _marks_before = _count_paper(current)
+        state["tool_events"].append({
+            "type": "questions_removed",
+            "removed": n_before - n,
+            "remaining": n,
+            "total_marks": marks,
+            "detail": edit_ops.describe_report(result),
+        })
+        return True, {
+            "removed": n_before - n,
+            "remaining": n,
+            "total_marks": marks,
+            "what_changed": edit_ops.describe_report(result),
+            "note": (
+                "The questions are gone from the teacher's screen — the "
+                "paper renumbered and re-totaled for real. Confirm in ONE "
+                "short warm sentence using what_changed."
+            ),
+        }
+
+    if name == TOOL_SET_HEADER:
+        current, is_doc = _current_artifact(state)
+        if current is None:
+            return False, {
+                "changed": {},
+                "error": "There is no paper yet — compose it first, then set the header.",
+            }
+        if is_doc:
+            return False, {
+                "changed": {},
+                "error": (
+                    "This skill sets a PAPER's header. For the document on "
+                    "the teacher's screen use edit_artifact."
+                ),
+            }
+        fields = {
+            k: str(v).strip()
+            for k, v in (args or {}).items()
+            if k in SET_HEADER_FIELDS and str(v or "").strip()
+        }
+        if not fields:
+            return False, {
+                "changed": {},
+                "error": (
+                    "Say which header field to change — pass at least one of: "
+                    + ", ".join(SET_HEADER_FIELDS) + "."
+                ),
+            }
+        result = edit_ops.apply_edit_ops(
+            current,
+            [
+                {"op": "set_header", "field": k, "value": v}
+                for k, v in fields.items()
+            ],
+            False,
+        )
+        if not result.get("applied"):
+            return False, {
+                "changed": {},
+                "error": (
+                    edit_ops.describe_report(result)
+                    or "nothing on the header changed"
+                ),
+            }
+        candidate = result["artifact"]
+        state["paper"] = candidate
+        state["document"] = None
+        n, marks = _count_paper(candidate)
+        state["tool_events"].append({
+            "type": "header_changed",
+            "changed": fields,
+            "detail": edit_ops.describe_report(result),
+        })
+        return True, {
+            "changed": fields,
+            "questions": n,
+            "total_marks": marks,
+            "what_changed": edit_ops.describe_report(result),
+            "note": (
+                "The header on the teacher's screen now shows the new "
+                "values. Confirm in ONE short warm sentence using "
+                "what_changed."
+            ),
+        }
+
+    if name == TOOL_SHUFFLE_QUESTIONS:
+        current, is_doc = _current_artifact(state)
+        if current is None:
+            return False, {
+                "shuffled": 0,
+                "error": "There is no paper yet — compose it first, then shuffle it.",
+            }
+        if is_doc:
+            return False, {
+                "shuffled": 0,
+                "error": (
+                    "This skill shuffles a PAPER's questions. Documents have "
+                    "no questions — use edit_artifact to reorder paragraphs."
+                ),
+            }
+        seed = int(time.time() * 1000) % (2 ** 31)
+        result = edit_ops.shuffle_items(current, seed)
+        if not result.get("applied"):
+            return False, {
+                "shuffled": 0,
+                "error": (
+                    edit_ops.describe_report(result)
+                    or "there was nothing to shuffle"
+                ),
+            }
+        candidate = result["artifact"]
+        state["paper"] = candidate
+        state["document"] = None
+        n, marks = _count_paper(candidate)
+        state["tool_events"].append({
+            "type": "questions_shuffled",
+            "shuffled": n,
+            "questions": n,
+            "total_marks": marks,
+        })
+        return True, {
+            "shuffled": n,
+            "questions": n,
+            "total_marks": marks,
+            "note": (
+                "The questions on the teacher's screen are in their new "
+                "order — same questions, same marks, renumbered. Confirm in "
+                "ONE short warm sentence; print as many copies as they need."
+            ),
+        }
+
+    if name == TOOL_TRANSLATE_PAPER:
+        current, is_doc = _current_artifact(state)
+        if current is None:
+            return False, {
+                "translated": False,
+                "error": "There is no paper yet — compose it first, then translate it.",
+            }
+        if is_doc:
+            return False, {
+                "translated": False,
+                "error": (
+                    "This skill translates a PAPER. For the document on the "
+                    "teacher's screen use edit_artifact with the translation "
+                    "request."
+                ),
+            }
+        candidate = state.get("_translate_candidate")
+        if not candidate:
+            return False, {
+                "translated": False,
+                "error": (
+                    "Translation hiccup — tell the teacher plainly that the "
+                    "translated paper could not be written right now and ask "
+                    "them to say 'go on' to try again."
+                ),
+            }
+        # The teacher's look and version tabs ride along (same discipline as
+        # every regeneration path — a translation must not reset them).
+        if isinstance(current.get("layout"), dict):
+            candidate["layout"] = artifact_layout.normalize_layout(current["layout"])
+        _ride_paper_set(current, candidate)
+        state["paper"] = candidate
+        state["document"] = None
+        target_lang = state.get("_translate_language") or "english"
+        n, marks = _count_paper(candidate)
+        state["tool_events"].append({
+            "type": "paper_translated",
+            "language": target_lang,
+            "questions": n,
+            "total_marks": marks,
+        })
+        return True, {
+            "translated": True,
+            "language": target_lang,
+            "questions": n,
+            "total_marks": marks,
+            "note": (
+                "The translated paper is already on the teacher's screen. "
+                "Confirm in ONE short warm sentence naming the language; "
+                "never repeat the paper's content."
+            ),
+        }
+
     # Unknown tool — tell the model honestly; it will adapt next step.
     return False, {"error": f"Unknown tool '{name}'"}
 
@@ -3065,6 +3707,12 @@ def run_agent_turn(
         "_edit_candidate": None,
         "_doc_candidate": None,
         "_compose_blocked": None,
+        # Surgical-skill candidates (pre-built by the loop, consumed by the
+        # executor): the engine-written new-question items and the
+        # translated-paper candidate.
+        "_add_items": None,
+        "_translate_candidate": None,
+        "_translate_language": None,
     }
     function_call_count = 0
     reply: Optional[str] = None
@@ -3236,6 +3884,48 @@ def run_agent_turn(
                     ),
                 )
             )
+
+        # SURGICAL pre-build — add_questions burns ONE small engine call
+        # that writes ONLY the new items; translate_paper rewrites the whole
+        # paper in the target language. Both are papers-only: without a live
+        # paper the executor answers honestly and nothing burns here.
+        add_requested = any(name == TOOL_ADD_QUESTIONS for name, _ in calls)
+        if add_requested and state.get("_add_items") is None:
+            current_add, current_is_doc = _current_artifact(state)
+            if current_add is not None and not current_is_doc:
+                add_args = next(
+                    (a for n, a in calls if n == TOOL_ADD_QUESTIONS), {}
+                )
+                state["_add_items"] = _sanitize_new_items(_rotating(
+                    _get_or_build_client,
+                    lambda client: _structured_add_questions_call(
+                        client, types, current_add,
+                        str(add_args.get("request") or ""),
+                        add_args.get("count"),
+                        model=paper_model_used,
+                    ),
+                ))
+            else:
+                state["_add_items"] = []
+
+        translate_requested = any(name == TOOL_TRANSLATE_PAPER for name, _ in calls)
+        if translate_requested and state.get("_translate_candidate") is None:
+            current_tr, tr_is_doc = _current_artifact(state)
+            if current_tr is not None and not tr_is_doc:
+                tr_args = next(
+                    (a for n, a in calls if n == TOOL_TRANSLATE_PAPER), {}
+                )
+                target_lang = _normalize_language(str(tr_args.get("language") or ""))
+                state["_translate_language"] = target_lang
+                state["_translate_candidate"] = _normalize_paper_candidate(
+                    _rotating(
+                        _get_or_build_client,
+                        lambda client: _structured_translate_call(
+                            client, types, current_tr, target_lang,
+                            model=paper_model_used,
+                        ),
+                    )
+                )
 
         # Execute every requested call, in order, and collect responses.
         function_response_parts: List[Any] = []
@@ -3426,6 +4116,13 @@ def run_agent_turn(
     _artifact_now, _is_doc_now = _current_artifact(state)
     _produced = {
         "paper_composed", "document_created", "document_edited", "layout_changed",
+        # The SURGICAL wave's successes are productions too — a questions_added
+        # / questions_removed / header_changed / questions_shuffled /
+        # paper_translated event means an artifact-producing skill already
+        # moved the paper this turn, and the edit net must stay quiet
+        # (found live: the net re-burned the engine after set_header).
+        "questions_added", "questions_removed", "header_changed",
+        "questions_shuffled", "paper_translated",
     }
     if (
         _artifact_now is not None

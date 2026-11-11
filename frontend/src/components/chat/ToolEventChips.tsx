@@ -120,6 +120,22 @@ export default function ToolEventChips({
             })
             .join(", ");
           chip = `✓ Layout updated${moved ? ` — ${moved}` : ""}`;
+        } else if (ev.type === "questions_added") {
+          chip = `✓ ${typeof ev.added === "number" ? ev.added : ""} questions added`;
+        } else if (ev.type === "questions_removed") {
+          chip =
+            `✓ ${typeof ev.removed === "number" ? ev.removed : ""} questions removed` +
+            (typeof ev.remaining === "number" ? ` — ${ev.remaining} left` : "");
+        } else if (ev.type === "header_changed") {
+          const vals = Object.values(ev.changed || {})
+            .map((v) => (typeof v === "string" ? v : v?.to || ""))
+            .filter(Boolean)
+            .join(", ");
+          chip = `✓ Header updated${vals ? ` — ${vals.slice(0, 60)}` : ""}`;
+        } else if (ev.type === "questions_shuffled") {
+          chip = `✓ Shuffled — ${typeof ev.shuffled === "number" ? ev.shuffled : ""} questions, new order`;
+        } else if (ev.type === "paper_translated") {
+          chip = `✓ Translated to ${ev.language || "the target language"}`;
         }
         if (!chip) return null;
         return (

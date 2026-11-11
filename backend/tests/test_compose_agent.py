@@ -112,17 +112,19 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_sixteen_functions():
+def test_tools_declare_exactly_twenty_two_functions():
     """Wave 4 + the pdf-manipulation wave + the ORCHESTRATOR wave + the
     INTERROGATION-PANEL wave + the MODEL-SELECT/BATCH wave + the PAPER-SET
-    wave: the agent holds EVERY tool — capture, bookkeeping, composition,
-    editing (edit_artifact), template documents (create_document), delivery
-    (export/share), quality (check), the school's memory (lookup / remember),
-    the PDF skills (merge / extract / watermark), the layout worker
-    (set_layout), the ask_details panel (the interrogation pops as
-    interactive cards, not prose), the BATCH reader (the multi-page pipeline
-    as a chat skill, not a UI) and the PAPER SET (many papers, divided into
-    categories, in ONE gated call)."""
+    wave + the SURGICAL wave: the agent holds EVERY tool — capture,
+    bookkeeping, composition, editing (edit_artifact), template documents
+    (create_document), delivery (export/share), quality (check), the
+    school's memory (lookup / remember), the PDF skills (merge / extract /
+    watermark), the layout worker (set_layout), the ask_details panel (the
+    interrogation pops as interactive cards, not prose), the BATCH reader
+    (the multi-page pipeline as a chat skill, not a UI), the PAPER SET
+    (many papers, divided into categories, in ONE gated call) and the five
+    SURGICAL skills (add_questions / remove_questions / set_header /
+    shuffle_questions / translate_paper)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
@@ -135,7 +137,15 @@ def test_tools_declare_exactly_sixteen_functions():
         "lookup_memory", "remember_correction",
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
         "set_layout", "ask_details", "run_batch_ocr",
+        "add_questions", "remove_questions", "set_header",
+        "shuffle_questions", "translate_paper",
     }
+    by_name = {d.name: d for d in decls}
+    # The surgical wire contracts: add needs the request, translate needs
+    # the language, set_header exposes exactly the editable roster.
+    assert set(by_name["add_questions"].parameters.required) == {"request"}
+    assert set(by_name["translate_paper"].parameters.required) == {"language"}
+    assert set(by_name["set_header"].parameters.properties.keys()) == set(ca.SET_HEADER_FIELDS)
     # ask_details: questions required; every card carries id+label and a
     # bounded type enum — the panel's wire contract.
     for d in decls:
@@ -2592,3 +2602,278 @@ def test_stream_paper_snapshot_document_replaces_paper_honestly(monkeypatch):
     assert snaps[0]["document"]["template"] == "leave_application"
     assert snaps[0]["paper"] is None
     assert result["paper"] is None and result["document"] is not None
+
+
+# ---------------------------------------------------------------------------
+# THE SURGICAL WAVE — five focused skills for the most common paper asks.
+# Four are pure deterministic workers (no engine call at all); add_questions
+# burns exactly one small call that writes ONLY the new questions.
+# ---------------------------------------------------------------------------
+
+def _paper_items(paper):
+    return [it for sec in paper.get("sections") or [] for it in sec.get("items") or []]
+
+
+def test_add_questions_appends_renumbers_and_retotals(monkeypatch):
+    """add_questions: the engine call receives the CURRENT paper + the
+    teacher's request and returns ONLY the new items; the worker appends
+    them, renumbers in the paper's own digit style and recomputes the
+    total for real."""
+    recorded = {"calls": 0, "requests": []}
+
+    def _fake_add(client, types, artifact, request, count_hint=None, model=None):
+        recorded["calls"] += 1
+        recorded["requests"].append({
+            "request": request,
+            "count": count_hint,
+            "title": artifact.get("header", {}).get("exam_title"),
+        })
+        return {"items": [
+            {"question_text_verbatim": f"NAYA SAWAL {i}",
+             "options": ["الف", "ب", "ج", "د"],
+             "assigned_marks": 2}
+            for i in (1, 2)
+        ]}
+
+    monkeypatch.setattr(ca, "_structured_add_questions_call", _fake_add)
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_ADD_QUESTIONS,
+                    "args": {"request": "2 more MCQs", "count": 2}}], "text": ""},
+        {"text": "Do aur sawal add kar diye."},
+    ])
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "do aur sawal daal do"
+    )
+    assert recorded["calls"] == 1
+    assert recorded["requests"][0]["request"] == "2 more MCQs"
+    assert recorded["requests"][0]["count"] == 2
+    assert recorded["requests"][0]["title"] == GOOD_PAPER["header"]["exam_title"]
+    items = _paper_items(result["paper"])
+    assert len(items) == 22  # 20 + 2
+    assert [it["question_text_verbatim"] for it in items[-2:]] == ["NAYA SAWAL 1", "NAYA SAWAL 2"]
+    # the paper renumbered its own way (eastern digits, item 1 was ۱)
+    assert items[-1]["question_number"] == "۲۲"
+    # and the total is the REAL sum now: 20 x 1 + 2 x 2
+    n, marks = ca._count_paper(result["paper"])
+    assert (n, marks) == (22, 24)
+    assert result["paper"]["header"]["total_marks"] == 24
+    (event,) = [e for e in result["tool_events"] if e["type"] == "questions_added"]
+    assert event["added"] == 2 and event["questions"] == 22
+
+
+def test_add_questions_engine_failure_is_honest(monkeypatch):
+    """add_questions when the engine returns nothing usable: no fake chip, no
+    invented questions — the tool reports the hiccup and the paper stands."""
+    monkeypatch.setattr(
+        ca, "_structured_add_questions_call",
+        lambda client, types, artifact, request, count_hint=None, model=None: None,
+    )
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_ADD_QUESTIONS,
+                    "args": {"request": "5 more MCQs"}}], "text": ""},
+        {"text": "Abhi nahi ban sake — phir koshish karein."},
+    ])
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "paanch aur MCQs daal do"
+    )
+    assert result["changed"] is False
+    assert not any(e["type"] == "questions_added" for e in result["tool_events"])
+
+
+def test_remove_questions_is_a_pure_deterministic_worker(monkeypatch):
+    """remove_questions: NO engine call is spent (the loop never touches the
+    strong model), the sweep removes the matched questions, renumbers and
+    re-totals for real."""
+    rec = _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_REMOVE_QUESTIONS,
+                    "args": {"match": ["1", "2"]}}], "text": ""},
+        {"text": "Dono hata diye."},
+    ])
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "question 1 aur 2 hata do"
+    )
+    assert rec["compose_calls"] == 0 and rec["edit_calls"] == 0  # pure worker
+    items = _paper_items(result["paper"])
+    assert len(items) == 18
+    assert items[0]["question_number"] == "۱"  # renumbered, eastern style kept
+    n, marks = ca._count_paper(result["paper"])
+    assert (n, marks) == (18, 18)
+    (event,) = [e for e in result["tool_events"] if e["type"] == "questions_removed"]
+    assert event["removed"] == 2 and event["remaining"] == 18
+
+
+def test_remove_questions_by_type_sweep_and_no_match_is_honest(monkeypatch):
+    """only=descriptive sweeps every descriptive question; a match that hits
+    nothing is an honest failure, never a fake chip."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_REMOVE_QUESTIONS,
+                    "args": {"only": "descriptive"}}], "text": ""},
+        {"text": "Ho gaya."},
+    ])
+    paper = json.loads(json.dumps(GOOD_PAPER))
+    paper["sections"][0]["items"][0]["options"] = []  # one descriptive question
+    result = ca.run_agent_turn(paper, [], "sab descriptive hata do")
+    items = _paper_items(result["paper"])
+    assert len(items) == 19  # only the descriptive one went
+    assert all(len(it.get("options") or []) >= 2 for it in items)
+
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_REMOVE_QUESTIONS,
+                    "args": {"match": ["photosynthesis"]}}], "text": ""},
+        {"text": "Aisa koi sawal nahi tha."},
+    ])
+    result2 = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "photosynthesis wala hata do"
+    )
+    assert result2["changed"] is False
+    assert not any(e["type"] == "questions_removed" for e in result2["tool_events"])
+
+
+def test_set_header_moves_fields_instantly(monkeypatch):
+    """set_header: pure worker — the named fields move, everything else
+    (questions, marks) stays byte-identical."""
+    rec = _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_SET_HEADER,
+                    "args": {"exam_title": "Half Yearly Exam 2026",
+                             "date_or_session": "25 March 2026"}}], "text": ""},
+        {"text": "Title aur date dono badal diye."},
+    ])
+    current = json.loads(json.dumps(GOOD_PAPER))
+    result = ca.run_agent_turn(current, [], "title aur date change karo")
+    assert rec["compose_calls"] == 0 and rec["edit_calls"] == 0
+    assert result["paper"]["header"]["exam_title"] == "Half Yearly Exam 2026"
+    assert result["paper"]["header"]["date_or_session"] == "25 March 2026"
+    # the questions never moved
+    assert _paper_items(result["paper"]) == _paper_items(current)
+    (event,) = [e for e in result["tool_events"] if e["type"] == "header_changed"]
+    assert event["changed"] == {
+        "exam_title": "Half Yearly Exam 2026",
+        "date_or_session": "25 March 2026",
+    }
+
+
+def test_shuffle_preserves_content_marks_and_numbering(monkeypatch):
+    """shuffle_questions: same questions (multiset), same marks, renumbered
+    1..N — only the order changed."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_SHUFFLE_QUESTIONS, "args": {}}], "text": ""},
+        {"text": "Order mila diya."},
+    ])
+    current = json.loads(json.dumps(GOOD_PAPER))
+    result = ca.run_agent_turn(current, [], "questions shuffle karo")
+    before = _paper_items(current)
+    after = _paper_items(result["paper"])
+    assert len(after) == len(before) == 20
+    assert sorted(it["question_text_verbatim"] for it in before) == sorted(
+        it["question_text_verbatim"] for it in after
+    )
+    assert sum(it["assigned_marks"] for it in after) == sum(
+        it["assigned_marks"] for it in before
+    )
+    assert [it["question_number"] for it in after] == [
+        "".join("۰۱۲۳۴۵۶۷۸۹"[int(d)] for d in str(i)) for i in range(1, 21)
+    ]
+    order_changed = any(
+        a["question_text_verbatim"] != b["question_text_verbatim"]
+        for a, b in zip(before, after)
+    )
+    assert order_changed  # 20 items — a no-op shuffle is beyond chance
+    (event,) = [e for e in result["tool_events"] if e["type"] == "questions_shuffled"]
+    assert event["shuffled"] == 20
+
+
+def test_translate_paper_rides_layout_and_versions(monkeypatch):
+    """translate_paper: the engine call names the target language, the
+    translated paper lands, and the teacher's layout + version tabs ride
+    along (a translation must never reset the look or the set)."""
+    recorded = {"calls": 0, "languages": []}
+
+    def _fake_translate(client, types, artifact, language, model=None):
+        recorded["calls"] += 1
+        recorded["languages"].append(language)
+        out = json.loads(json.dumps(artifact))
+        out["header"]["exam_title"] = "سالانہ امتحان (اردو)"
+        for sec in out.get("sections") or []:
+            for it in sec.get("items") or []:
+                it["question_text_verbatim"] = "اردو: " + it["question_text_verbatim"]
+        return out
+
+    monkeypatch.setattr(ca, "_structured_translate_call", _fake_translate)
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_TRANSLATE_PAPER,
+                    "args": {"language": "urdu"}}], "text": ""},
+        {"text": "Urdu version tayyar hai."},
+    ])
+    current = json.loads(json.dumps(GOOD_PAPER))
+    current["layout"] = {"columns": "two", "line_spacing": "relaxed"}
+    current["paper_set"] = [
+        {"category": "easy", "paper": json.loads(json.dumps(GOOD_PAPER))},
+        {"category": "hard", "paper": json.loads(json.dumps(GOOD_PAPER))},
+    ]
+    current["main_index"] = 1
+    result = ca.run_agent_turn(current, [], "is paper ko Urdu mein bana do")
+    assert recorded["calls"] == 1 and recorded["languages"] == ["urdu"]
+    assert result["paper"]["header"]["exam_title"] == "سالانہ امتحان (اردو)"
+    assert _paper_items(result["paper"])[0]["question_text_verbatim"].startswith("اردو:")
+    # the look and the versions rode along (normalize_layout fills the
+    # untouched knobs with defaults — the moved ones must survive)
+    assert result["paper"]["layout"]["columns"] == "two"
+    assert result["paper"]["layout"]["line_spacing"] == "relaxed"
+    assert [v["category"] for v in result["paper"]["paper_set"]] == ["easy", "hard"]
+    assert result["paper"]["main_index"] == 1
+    (event,) = [e for e in result["tool_events"] if e["type"] == "paper_translated"]
+    assert event["language"] == "urdu" and event["questions"] == 20
+
+
+def test_surgical_skills_refuse_documents_honestly(monkeypatch):
+    """remove_questions on a live DOCUMENT: honest refusal, no crash, no
+    engine burn — documents edit through edit_artifact."""
+    rec = _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_REMOVE_QUESTIONS,
+                    "args": {"match": ["1"]}}], "text": ""},
+        {"text": "Yeh document ke liye nahi hai."},
+    ])
+    result = ca.run_agent_turn(None, [], "question 1 hata do",
+                               document=json.loads(json.dumps(GOOD_DOCUMENT)))
+    assert result["changed"] is False
+    assert rec["compose_calls"] == 0 and rec["edit_calls"] == 0
+    assert not any(e["type"] == "questions_removed" for e in result["tool_events"])
+
+
+def test_surgical_skill_without_paper_never_burns_the_engine(monkeypatch):
+    """add_questions with nothing on screen: the loop never spends the engine
+    call — the executor answers honestly and the model adapts."""
+    monkeypatch.setattr(
+        ca, "_structured_add_questions_call",
+        lambda *a, **k: pytest.fail("the engine must never burn without a paper"),
+    )
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_ADD_QUESTIONS,
+                    "args": {"request": "5 more MCQs"}}], "text": ""},
+        {"text": "Pehle paper banate hain."},
+    ])
+    result = ca.run_agent_turn(None, [], "paanch aur mcqs")
+    assert result["changed"] is False
+
+
+def test_sanitize_new_items_bounds_and_cleans():
+    """The candidate sanitizer: text-less entries drop, options/marks clean,
+    the hard cap holds, dict-or-list shapes all accepted."""
+    raw = {
+        "items": [
+            {"question_text_verbatim": "  Real question  ", "options": ["a", "", "b"], "assigned_marks": 2},
+            {"text": "Second", "marks": "3"},  # alternate keys
+            {"options": ["x"]},  # no text -> dropped
+            "junk",  # not a dict -> dropped
+        ]
+        + [{"text": f"Q{i}"} for i in range(30)]  # cap at 20
+    }
+    items = ca._sanitize_new_items(raw)
+    assert len(items) == ca.MAX_NEW_QUESTIONS
+    assert items[0]["question_text_verbatim"] == "Real question"
+    assert items[0]["options"] == ["a", "b"]
+    assert items[0]["assigned_marks"] == 2
+    assert items[1]["question_text_verbatim"] == "Second"
+    assert items[1]["assigned_marks"] == 3
+    assert ca._sanitize_new_items(None) == []
+    assert ca._sanitize_new_items({"questions": [{"text": "ok"}]})[0]["question_text_verbatim"] == "ok"

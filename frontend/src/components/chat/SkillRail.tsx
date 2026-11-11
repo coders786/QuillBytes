@@ -38,6 +38,11 @@ const SKILL_LABELS: Record<string, { en: string; ur: string }> = {
   set_layout: { en: "Fixing the layout", ur: "layout theek ho raha hai" },
   ask_details: { en: "Preparing question cards", ur: "sawal cards bantay hain" },
   run_batch_ocr: { en: "Batch reading pages", ur: "tamam pages parh rahe hain" },
+  add_questions: { en: "Adding questions", ur: "sawal add ho rahe hain" },
+  remove_questions: { en: "Removing questions", ur: "sawal hata rahe hain" },
+  set_header: { en: "Fixing the header", ur: "header theek ho raha hai" },
+  shuffle_questions: { en: "Shuffling questions", ur: "sawal shuffle ho rahe hain" },
+  translate_paper: { en: "Translating the paper", ur: "paper translate ho raha hai" },
 };
 
 function skillLabel(skill: string): string {

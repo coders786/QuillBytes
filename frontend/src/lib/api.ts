@@ -709,7 +709,12 @@ export interface ComposeMessageMeta {
       | "layout_changed"
       | "asked_details"
       | "batch_read"
-      | "edit_failed";
+      | "edit_failed"
+      | "questions_added"
+      | "questions_removed"
+      | "header_changed"
+      | "questions_shuffled"
+      | "paper_translated";
     reason?: string;
     fields?: Record<string, string>;
     questions?: number;
@@ -719,6 +724,17 @@ export interface ComposeMessageMeta {
     title?: string;
     template?: string;
     edited?: boolean;
+    /** questions_added — how many NEW questions the worker appended. */
+    added?: number;
+    /** questions_removed — how many the sweep removed / how many remain. */
+    removed?: number;
+    remaining?: number;
+    /** questions_shuffled — how many questions moved into a new order. */
+    shuffled?: number;
+    /** header_changed / paper_translated — the fields that moved / the
+     *  target language. */
+    changed?: Record<string, string | { from?: string; to?: string }>;
+    language?: string;
     /** paper_composed(edited) / document_edited — the ops that REALLY applied
      *  (the deterministic worker's report; length = the honest change count). */
     applied?: Array<{ op?: string; detail?: string }>;
@@ -742,8 +758,6 @@ export interface ComposeMessageMeta {
     filename?: string;
     pages?: number;
     kind?: "merged" | "extracted" | "split" | "watermarked";
-    /** layout_changed — the knobs that actually moved (the worker's diff). */
-    changed?: Record<string, string | { from?: string; to?: string }>;
     /** layout_changed — true when the honesty net applied it on the model's behalf. */
     inferred?: boolean;
     /** asked_details — the interrogation panel the teacher answers inline. */
@@ -1402,4 +1416,40 @@ export async function deleteComposeSession(sessionId: string): Promise<void> {
     headers: getHeaders(),
   });
   if (!res.ok) throw new Error("Could not delete the compose session");
+}
+
+// ---------------------------------------------------------------------------
+// VOICE — the talking face (user mandate: a mascot with lipsync, talking
+// back and forth in Urdu). Gemini TTS for the mascot's voice; Gemini ASR
+// for the universal dictation fix (the old Web Speech mic simply did not
+// exist on Firefox/Safari and mangled Urdu — recording + server-side
+// transcription works everywhere MediaRecorder works).
+// ---------------------------------------------------------------------------
+
+/** One spoken line as a playable object URL (audio/wav). Throws on any
+ *  failure — the caller falls back to browser speechSynthesis so the
+ *  mascot never goes mute. */
+export async function fetchSpeechUrl(text: string, language: string): Promise<string> {
+  const res = await queuedFetch(`${API_BASE}/compose/voice/speak`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ text, language }),
+  });
+  if (!res.ok) throw new Error(`voice engine unavailable (${res.status})`);
+  const blob = await res.blob();
+  if (!blob.size) throw new Error("voice engine returned no audio");
+  return URL.createObjectURL(blob);
+}
+
+/** One recording -> its verbatim transcript (Sindhi / Urdu / Roman Urdu /
+ *  English — in the script it was spoken). Raises the caller's Error with
+ *  the teacher-friendly detail on bad input (422) or engine hiccups (503). */
+export async function transcribeAudio(dataUrl: string, language: string): Promise<string> {
+  const res = await queuedFetch(`${API_BASE}/compose/voice/transcribe`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ audio_data_url: dataUrl, language }),
+  });
+  const body = await composeJson<{ text: string }>(res);
+  return (body.text || "").trim();
 }

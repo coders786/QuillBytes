@@ -59,6 +59,7 @@ from __future__ import annotations
 
 import copy
 import json
+import random
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -594,7 +595,11 @@ def apply_edit_ops(
                         })
                         continue
                     keep_ids = match_ids
-                    style_source = [it for _s, it in matches]
+                    # STYLE comes from the WHOLE paper, not the survivors — a
+                    # removal must never flip the paper's digit script (found
+                    # live: removing the only eastern-numbered question
+                    # silently switched the whole paper to ASCII digits).
+                    style_source = [it for _s, it in all_items]
                 else:
                     if not matches:
                         shown = ", ".join(tokens[:3]) or (only or "")
@@ -604,7 +609,7 @@ def apply_edit_ops(
                         })
                         continue
                     keep_ids = {id(it) for _s, it in all_items} - match_ids
-                    style_source = [it for _s, it in all_items if id(it) in keep_ids]
+                    style_source = [it for _s, it in all_items]
                 removed = 0
                 removed_marks = False
                 for sec in working.get("sections") or []:
@@ -743,6 +748,166 @@ def apply_edit_ops(
                 "detail": f"total marks recomputed -> {recomputed}",
             })
 
+    out["artifact"] = working
+    return out
+
+
+# ---------------------------------------------------------------------------
+# BULK WORKER POWERS — the top-level chat skills (add_questions /
+# shuffle_questions) apply through the same deterministic discipline as the
+# op applier: pure Python, real mutations, honest reports, never touching
+# the caller's dict.
+# ---------------------------------------------------------------------------
+
+def append_items(
+    artifact: Any,
+    items: Any,
+    section: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Bulk-append NEW question items (the add_questions skill's worker).
+
+    `items` is a list of engine-written dicts ({question_text_verbatim,
+    options, assigned_marks}); THIS module owns placement, numbering and the
+    marks total. The paper renumbers 1..N in its OWN digit style and its OWN
+    convention (per-section restart or one global run), and total_marks is
+    recomputed — the same discipline the bulk remove ops apply.
+
+    Returns {"artifact", "applied", "rejected"} exactly like apply_edit_ops
+    (artifact None only when the input itself is unusable)."""
+    out: Dict[str, Any] = {"artifact": None, "applied": [], "rejected": []}
+    if not isinstance(artifact, dict):
+        out["rejected"].append({"op": "append_items", "reason": "no paper to add to"})
+        return out
+    clean: List[Dict[str, Any]] = []
+    if isinstance(items, list):
+        for entry in items:
+            if not isinstance(entry, dict):
+                continue
+            text = _clean_str(entry.get("question_text_verbatim"))
+            if not text:
+                continue
+            options = [
+                _clean_str(o)
+                for o in (entry.get("options") or [])
+                if _clean_str(o)
+            ]
+            clean.append({
+                "item_type": "question_answer",
+                "question_text_verbatim": text,
+                "options": options,
+                "assigned_marks": _clean_marks(entry.get("assigned_marks")),
+                "question_number": None,
+                "translation_verbatim": _clean_str(entry.get("translation_verbatim")),
+            })
+    if not clean:
+        out["rejected"].append({
+            "op": "append_items",
+            "reason": "no usable new questions came back",
+        })
+        return out
+
+    working = copy.deepcopy(artifact)
+    target = None
+    if section:
+        target = _find_section(working, section)
+        if target is None:
+            out["rejected"].append({
+                "op": "append_items",
+                "reason": f"section '{section}' not found",
+            })
+            return out
+    if target is None:
+        sections = [s for s in (working.get("sections") or []) if isinstance(s, dict)]
+        if sections:
+            target = sections[-1]
+        else:
+            target = {
+                "section_title": "Questions",
+                "section_instructions": None,
+                "items": [],
+            }
+            working["sections"] = [target]
+
+    # Placement: appended AFTER the target section's last numbered question
+    # but BEFORE any trailing unnumbered or-lines — simplest honest rule that
+    # keeps numbering sane: insert right after the last numbered item.
+    bucket = target.setdefault("items", [])
+    insert_at = len(bucket)
+    paper_numbers = any(
+        isinstance(it, dict) and str(it.get("question_number") or "").strip()
+        for _sec, it in _iter_items(working)
+    )
+    if paper_numbers:
+        # The paper numbers its questions — the new ones JOIN the run (a
+        # temporary number each, so the renumberer styles them like the
+        # rest; unnumbered papers stay unnumbered).
+        base = 1000
+        for i, new_item in enumerate(clean):
+            new_item["question_number"] = str(base + i)
+    for i in range(len(bucket) - 1, -1, -1):
+        it = bucket[i]
+        if isinstance(it, dict) and str(it.get("question_number") or "").strip():
+            insert_at = i + 1
+            break
+    for offset, new_item in enumerate(clean):
+        bucket.insert(insert_at + offset, new_item)
+
+    all_items = _iter_items(working)
+    per_section = _detect_numbering_convention(all_items)
+    _renumber_items(working, [it for _s, it in all_items], per_section)
+    recomputed = _recompute_total_marks(working)
+    if recomputed is not None:
+        working.setdefault("header", {})["total_marks"] = recomputed
+        out["applied"].append({
+            "op": "recompute_total",
+            "detail": f"total marks recomputed -> {recomputed}",
+        })
+    out["applied"].insert(0, {
+        "op": "append_items",
+        "detail": (
+            f"added {len(clean)} question{'s' if len(clean) != 1 else ''} "
+            f"to '{target.get('section_title') or 'the paper'}'"
+        ),
+    })
+    out["artifact"] = working
+    return out
+
+
+def shuffle_items(artifact: Any, seed: int = 0) -> Dict[str, Any]:
+    """Shuffle the question order WITHIN each section (the shuffle_questions
+    skill's worker — the anti-cheating ask: several printed copies of the same
+    paper, each with a different order). Seeded => reproducible in tests;
+    content, marks and the numbering convention are preserved exactly, the
+    paper just re-numbers the shuffled run."""
+    out: Dict[str, Any] = {"artifact": None, "applied": [], "rejected": []}
+    if not isinstance(artifact, dict):
+        out["rejected"].append({"op": "shuffle_items", "reason": "no paper to shuffle"})
+        return out
+    working = copy.deepcopy(artifact)
+    all_items = _iter_items(working)
+    per_section = _detect_numbering_convention(all_items)
+    rng = random.Random(seed)
+    shuffled = 0
+    for sec in working.get("sections") or []:
+        if not isinstance(sec, dict):
+            continue
+        items = [it for it in (sec.get("items") or []) if isinstance(it, dict)]
+        if len(items) < 2:
+            continue
+        rng.shuffle(items)
+        sec["items"] = items
+        shuffled += len(items)
+    if not shuffled:
+        out["rejected"].append({
+            "op": "shuffle_items",
+            "reason": "no section has two or more questions to shuffle",
+        })
+        return out
+    _renumber_items(working, [it for _s, it in _iter_items(working)], per_section)
+    out["applied"].append({
+        "op": "shuffle_items",
+        "detail": f"shuffled {shuffled} questions into a new order",
+    })
     out["artifact"] = working
     return out
 
