@@ -1,0 +1,752 @@
+     1→  1999→def _execute_tool(
+     2→  2000→    name: str,
+     3→  2001→    args: Dict[str, Any],
+     4→  2002→    state: Dict[str, Any],
+     5→  2003→) -> Tuple[bool, Dict[str, Any]]:
+     6→  2004→    """Execute one tool call against the turn state. Returns (ok, payload)
+     7→  2005→    that goes back to the model as the function response.
+     8→  2006→
+     9→  2007→    compose_paper / edit_artifact / create_document are NOT handled here —
+    10→  2008→    their strong-model calls must rotate keys, so the agent loop resolves the
+    11→  2009→    candidates first and passes them through state["_compose_candidate"] /
+    12→  2010→    state["_edit_candidate"] / state["_doc_candidate"]; the branches below
+    13→  2011→    only do the bookkeeping (paper, document, intake, tool_events).
+    14→  2012→    """
+    15→  2013→    if name == TOOL_ASK_DETAILS:
+    16→  2014→        panel = _sanitize_question_panel(args)
+    17→  2015→        if not panel["questions"]:
+    18→  2016→            return False, {
+    19→  2017→                "asked": False,
+    20→  2018→                "error": (
+    21→  2019→                    "The panel came back empty — rebuild it with at least one "
+    22→  2020→                    "question (id + label; options for choice/multi cards)."
+    23→  2021→                ),
+    24→  2022→            }
+    25→  2023→        state["tool_events"].append({"type": "asked_details", "panel": panel})
+    26→  2024→        return True, {
+    27→  2025→            "asked": True,
+    28→  2026→            "questions": len(panel["questions"]),
+    29→  2027→            "note": (
+    30→  2028→                "The question cards just popped up on the teacher's screen as an "
+    31→  2029→                "interactive panel — do NOT repeat the questions in your reply. "
+    32→  2030→                "Write ONE short warm sentence (why you need these details), then "
+    33→  2031→                "stop. Their answers arrive as the next message: save_intake every "
+    34→  2032→                "answer, and call compose_paper the moment the essentials are "
+    35→  2033→                "complete."
+    36→  2034→            ),
+    37→  2035→        }
+    38→  2036→
+    39→  2037→    if name == TOOL_OPEN_CAMERA:
+    40→  2038→        reason = str((args or {}).get("reason") or "").strip()[:200]
+    41→  2039→        state["tool_events"].append({"type": "camera_opened", "reason": reason})
+    42→  2040→        return True, {
+    43→  2041→            "camera_opened": True,
+    44→  2042→            "what_happens_next": (
+    45→  2043→                "The camera just opened on the teacher's screen; their NEXT message "
+    46→  2044→                "will carry the photo. Say one short warm sentence about it. When the "
+    47→  2045→                "photo arrives, read it and save_intake what you recognize."
+    48→  2046→            ),
+    49→  2047→        }
+    50→  2048→
+    51→  2049→    if name == TOOL_SAVE_INTAKE:
+    52→  2050→        fields = (args or {}).get("fields") or {}
+    53→  2051→        state["intake"] = _merge_intake(state.get("intake"), fields)
+    54→  2052→        missing = _missing_essentials(state["intake"])
+    55→  2053→        state["tool_events"].append({"type": "intake_saved", "fields": {
+    56→  2054→            k: v for k, v in state["intake"].items() if v and k != "ready"
+    57→  2055→        }})
+    58→  2056→        payload: Dict[str, Any] = {
+    59→  2057→            "saved": True,
+    60→  2058→            "intake": state["intake"],
+    61→  2059→            "missing_essentials": missing,
+    62→  2060→        }
+    63→  2061→        if len(missing) >= 2:
+    64→  2062→            payload["guidance"] = (
+    65→  2063→                f"Still missing {len(missing)} essentials. Call ask_details with "
+    66→  2064→                "them as cards (most important first) and reply ONE warm "
+    67→  2065→                "sentence — the cards do the asking. When the answers arrive, "
+    68→  2066→                "save_intake them and call compose_paper the moment the "
+    69→  2067→                "essentials are complete."
+    70→  2068→            )
+    71→  2069→        elif missing:
+    72→  2070→            payload["guidance"] = (
+    73→  2071→                "One essential is missing — ask it in ONE simple question in the "
+    74→  2072→                "teacher's language. When the essentials are known — or the "
+    75→  2073→                "teacher says just make it / grows impatient — call compose_paper "
+    76→  2074→                "in that same turn."
+    77→  2075→            )
+    78→  2076→        else:
+    79→  2077→            payload["guidance"] = (
+    80→  2078→                "Essentials are known — call compose_paper in this same turn unless "
+    81→  2079→                "the teacher explicitly wants to add more first."
+    82→  2080→            )
+    83→  2081→        return True, payload
+    84→  2082→
+    85→  2083→    if name == TOOL_COMPOSE_PAPER:
+    86→  2084→        # The interrogation gate closed on this request (loop verdict) —
+    87→  2085→        # return the blocked payload so the model interrogates instead of
+    88→  2086→        # composing blind. (Gate enforcement lives in the loop, which
+    89→  2087→        # evaluates the PROJECTED intake and skips the strong-model call;
+    90→  2088→        # this branch only replays the verdict.)
+    91→  2089→        blocked = state.get("_compose_blocked")
+    92→  2090→        if blocked is not None:
+    93→  2091→            return False, blocked
+    94→  2092→        candidate = state.get("_compose_candidate")
+    95→  2093→        if candidate:
+    96→  2094→            n, marks = _count_paper(candidate)
+    97→  2095→            state["paper"] = candidate
+    98→  2096→            # ONE artifact slot: a fresh paper replaces any live document.
+    99→  2097→            state["document"] = None
+   100→  2098→            state["intake"] = _merge_intake(state.get("intake"), {"ready": True})
+   101→  2099→            state["tool_events"].append(
+   102→  2100→                {"type": "paper_composed", "questions": n, "total_marks": marks}
+   103→  2101→            )
+   104→  2102→            return True, {
+   105→  2103→                "composed": True,
+   106→  2104→                "questions": n,
+   107→  2105→                "total_marks": marks,
+   108→  2106→                "note": (
+   109→  2107→                    "The paper is already on the teacher's screen as a preview with "
+   110→  2108→                    "download and share buttons. Confirm in ONE short warm sentence; "
+   111→  2109→                    "never repeat the paper's content."
+   112→  2110→                ),
+   113→  2111→            }
+   114→  2112→        return False, {
+   115→  2113→            "composed": False,
+   116→  2114→            "error": (
+   117→  2115→                "Paper generation hiccup — tell the teacher plainly that you could "
+   118→  2116→                "not finish the paper right now and ask them to say 'go on' to try "
+   119→  2117→                "again."
+   120→  2118→            ),
+   121→  2119→        }
+   122→  2120→
+   123→  2121→    if name == TOOL_COMPOSE_PAPER_SET:
+   124→  2122→        blocked = state.get("_set_blocked")
+   125→  2123→        if blocked is not None:
+   126→  2124→            return False, blocked
+   127→  2125→        entries = state.get("_set_candidate")
+   128→  2126→        if not entries:
+   129→  2127→            return False, {
+   130→  2128→                "composed": False,
+   131→  2129→                "error": (
+   132→  2130→                    "Paper-set generation hiccup — tell the teacher plainly that "
+   133→  2131→                    "you could not finish the set right now and ask them to say "
+   134→  2132→                    "'go on' to try again."
+   135→  2133→                ),
+   136→  2134→            }
+   137→  2135→        good = [e for e in entries if e.get("paper")]
+   138→  2136→        if len(good) < 2:
+   139→  2137→            return False, {
+   140→  2138→                "composed": False,
+   141→  2139→                "error": (
+   142→  2140→                    "Only one paper of the set finished — tell the teacher "
+   143→  2141→                    "honestly and ask them to say 'go on' to try the set again."
+   144→  2142→                ),
+   145→  2143→            }
+   146→  2144→        categories = [e["category"] for e in good]
+   147→  2145→        primary = json.loads(json.dumps(good[0]["paper"]))
+   148→  2146→        # The SET rides the stored paper (same discipline as layout): the
+   149→  2147→        # tabs render from it and the deterministic select_version swap
+   150→  2148→        # moves the main pointer without any model call.
+   151→  2149→        primary["paper_set"] = [
+   152→  2150→            {"category": e["category"], "paper": e["paper"]} for e in good
+   153→  2151→        ]
+   154→  2152→        primary["main_index"] = 0
+   155→  2153→        state["paper"] = primary
+   156→  2154→        state["document"] = None
+   157→  2155→        state["intake"] = _merge_intake(state.get("intake"), {"ready": True})
+   158→  2156→        state["tool_events"].append({
+   159→  2157→            "type": "paper_set_composed",
+   160→  2158→            "count": len(good),
+   161→  2159→            "categories": categories,
+   162→  2160→        })
+   163→  2161→        return True, {
+   164→  2162→            "composed": True,
+   165→  2163→            "set": True,
+   166→  2164→            "count": len(good),
+   167→  2165→            "categories": categories,
+   168→  2166→            "note": (
+   169→  2167→                f"The {len(good)}-paper set is on the teacher's screen as "
+   170→  2168→                "labelled, tabbed versions with download and share. Name the "
+   171→  2169→                "categories in ONE short warm sentence; never repeat the "
+   172→  2170→                "papers' content."
+   173→  2171→            ),
+   174→  2172→        }
+   175→  2173→
+   176→  2174→    if name == TOOL_EDIT_ARTIFACT:
+   177→  2175→        current, is_doc = _current_artifact(state)
+   178→  2176→        if current is None:
+   179→  2177→            return False, {
+   180→  2178→                "edited": False,
+   181→  2179→                "error": (
+   182→  2180→                    "Nothing to edit yet — no paper or document exists. Call "
+   183→  2181→                    "compose_paper (or create_document) first, then edit."
+   184→  2182→                ),
+   185→  2183→            }
+   186→  2184→        candidate = state.get("_edit_candidate")
+   187→  2185→        report = state.get("_edit_report") or {}
+   188→  2186→        if candidate:
+   189→  2187→            if is_doc:
+   190→  2188→                before_doc = current
+   191→  2189→                state["document"] = candidate
+   192→  2190→                state["paper"] = None
+   193→  2191→                state["tool_events"].append({
+   194→  2192→                    "type": "document_edited",
+   195→  2193→                    "template": candidate.get("template") or "",
+   196→  2194→                    "applied": report.get("applied") or [],
+   197→  2195→                    "rejected": report.get("rejected") or [],
+   198→  2196→                    "path": report.get("path") or "",
+   199→  2197→                    "counts": {
+   200→  2198→                        "before": {"paragraphs": _count_document(before_doc)},
+   201→  2199→                        "after": {"paragraphs": _count_document(candidate)},
+   202→  2200→                    },
+   203→  2201→                })
+   204→  2202→                return True, {
+   205→  2203→                    "edited": True,
+   206→  2204→                    "artifact": "document",
+   207→  2205→                    "what_changed": report.get("detail") or "",
+   208→  2206→                    "applied": report.get("applied") or [],
+   209→  2207→                    "rejected": report.get("rejected") or [],
+   210→  2208→                    "counts": {
+   211→  2209→                        "before": {"paragraphs": _count_document(before_doc)},
+   212→  2210→                        "after": {"paragraphs": _count_document(candidate)},
+   213→  2211→                    },
+   214→  2212→                    "note": (
+   215→  2213→                        "The updated document is on the teacher's screen. Confirm in "
+   216→  2214→                        "ONE short warm sentence; report EXACTLY what_changed and "
+   217→  2215→                        "nothing more — never repeat its content."
+   218→  2216→                    ),
+   219→  2217→                }
+   220→  2218→            n, marks = _count_paper(candidate)
+   221→  2219→            n_before, marks_before = _count_paper(current)
+   222→  2220→            state["paper"] = candidate
+   223→  2221→            state["document"] = None
+   224→  2222→            state["tool_events"].append({
+   225→  2223→                "type": "paper_composed", "questions": n, "total_marks": marks,
+   226→  2224→                "edited": True,
+   227→  2225→                "applied": report.get("applied") or [],
+   228→  2226→                "rejected": report.get("rejected") or [],
+   229→  2227→                "path": report.get("path") or "",
+   230→  2228→                "counts": {
+   231→  2229→                    "before": {"questions": n_before, "total_marks": marks_before},
+   232→  2230→                    "after": {"questions": n, "total_marks": marks},
+   233→  2231→                },
+   234→  2232→            })
+   235→  2233→            return True, {
+   236→  2234→                "edited": True,
+   237→  2235→                "artifact": "paper",
+   238→  2236→                "questions": n,
+   239→  2237→                "total_marks": marks,
+   240→  2238→                "what_changed": report.get("detail") or "",
+   241→  2239→                "applied": report.get("applied") or [],
+   242→  2240→                "rejected": report.get("rejected") or [],
+   243→  2241→                "counts": {
+   244→  2242→                    "before": {"questions": n_before, "total_marks": marks_before},
+   245→  2243→                    "after": {"questions": n, "total_marks": marks},
+   246→  2244→                },
+   247→  2245→                "note": (
+   248→  2246→                    "The updated paper is on the teacher's screen. Confirm in ONE "
+   249→  2247→                    "short warm sentence; report EXACTLY what_changed and nothing "
+   250→  2248→                    "more — never repeat the paper's content."
+   251→  2249→                ),
+   252→  2250→            }
+   253→  2251→        return False, {
+   254→  2252→            "edited": False,
+   255→  2253→            "detail": report.get("detail") or "",
+   256→  2254→            "error": (
+   257→  2255→                "The edit did NOT go through — nothing on the artifact changed. "
+   258→  2256→                "Tell the teacher plainly that the change did not stick this "
+   259→  2257→                "moment and ask them to say 'go on' to try again (or to say the "
+   260→  2258→                "change in a slightly different way). NEVER claim the edit "
+   261→  2259→                "happened."
+   262→  2260→            ),
+   263→  2261→        }
+   264→  2262→
+   265→  2263→    if name == TOOL_CREATE_DOCUMENT:
+   266→  2264→        candidate = state.get("_doc_candidate")
+   267→  2265→        if candidate:
+   268→  2266→            template = candidate.get("template") or str((args or {}).get("template") or "letter")
+   269→  2267→            state["document"] = candidate
+   270→  2268→            # ONE artifact slot: a fresh document replaces any live paper.
+   271→  2269→            state["paper"] = None
+   272→  2270→            state["tool_events"].append({
+   273→  2271→                "type": "document_created", "template": template,
+   274→  2272→            })
+   275→  2273→            return True, {
+   276→  2274→                "created": True,
+   277→  2275→                "template": template,
+   278→  2276→                "note": (
+   279→  2277→                    "The document is on the teacher's screen as a preview with "
+   280→  2278→                    "download and share buttons. Confirm in ONE short warm sentence; "
+   281→  2279→                    "never repeat its content. Changes come later through "
+   282→  2280→                    "edit_artifact."
+   283→  2281→                ),
+   284→  2282→            }
+   285→  2283→        return False, {
+   286→  2284→            "created": False,
+   287→  2285→            "error": (
+   288→  2286→                "Document generation hiccup — tell the teacher plainly that you "
+   289→  2287→                "could not finish the document right now and ask them to say "
+   290→  2288→                "'go on' to try again."
+   291→  2289→            ),
+   292→  2290→        }
+   293→  2291→
+   294→  2292→    if name in (TOOL_EXPORT_PDF, TOOL_SHARE_PAPER):
+   295→  2293→        # Delivery tools: an artifact must exist — the one produced THIS turn
+   296→  2294→        # or the session's existing artifact (state["session_paper"] /
+   297→  2295→        # state["session_document"]). The PDF itself is rendered on demand by
+   298→  2296→        # /api/compose/{id}/pdf, so the tool only validates and signals the UI
+   299→  2297→        # (pdf_ready / share_requested).
+   300→  2298→        has_artifact = (
+   301→  2299→            state.get("paper") is not None
+   302→  2300→            or state.get("document") is not None
+   303→  2301→            or state.get("session_paper") is not None
+   304→  2302→            or state.get("session_document") is not None
+   305→  2303→        )
+   306→  2304→        if not has_artifact:
+   307→  2305→            return False, {
+   308→  2306→                "ready": False,
+   309→  2307→                "error": (
+   310→  2308→                    "There is no paper or document yet — nothing to deliver. Call "
+   311→  2309→                    "compose_paper or create_document first, then try again."
+   312→  2310→                ),
+   313→  2311→            }
+   314→  2312→        event_type = "pdf_ready" if name == TOOL_EXPORT_PDF else "share_requested"
+   315→  2313→        state["tool_events"].append({"type": event_type})
+   316→  2314→        return True, {
+   317→  2315→            "ready": True,
+   318→  2316→            event_type: True,
+   319→  2317→            "note": (
+   320→  2318→                "The teacher's screen now shows the download button / share sheet "
+   321→  2319→                "for the paper's PDF. Confirm in one short warm sentence."
+   322→  2320→            ),
+   323→  2321→        }
+   324→  2322→
+   325→  2323→    if name == TOOL_CHECK_PAPER:
+   326→  2324→        paper_now = state.get("paper") or state.get("session_paper")
+   327→  2325→        if paper_now is None:
+   328→  2326→            return False, {
+   329→  2327→                "checked": False,
+   330→  2328→                "error": "There is no paper yet — compose it first, then check it.",
+   331→  2329→            }
+   332→  2330→        try:
+   333→  2331→            from app.schemas.extraction import ExamPaperExtraction
+   334→  2332→            from app.services.validator import validate_exam_paper
+   335→  2333→
+   336→  2334→            extraction = ExamPaperExtraction.model_validate(paper_now)
+   337→  2335→            issues = validate_exam_paper(extraction)
+   338→  2336→            compact = [
+   339→  2337→                {"severity": i.severity, "field": i.field_path, "message": i.message}
+   340→  2338→                for i in issues[:10]
+   341→  2339→            ]
+   342→  2340→            state["tool_events"].append({"type": "paper_checked", "issues": len(issues)})
+   343→  2341→            if issues:
+   344→  2342→                return True, {
+   345→  2343→                    "checked": True,
+   346→  2344→                    "issue_count": len(issues),
+   347→  2345→                    "issues": compact,
+   348→  2346→                    "note": (
+   349→  2347→                        "Report every issue plainly in the teacher's language and fix "
+   350→  2348→                        "the paper by calling compose_paper again (the checks run on "
+   351→  2349→                        "the result automatically next time)."
+   352→  2350→                    ),
+   353→  2351→                }
+   354→  2352→            return True, {
+   355→  2353→                "checked": True,
+   356→  2354→                "issue_count": 0,
+   357→  2355→                "note": "The paper passes every check — say so in one short sentence.",
+   358→  2356→            }
+   359→  2357→        except Exception as exc:  # noqa: BLE001 — reported to the model, never raised
+   360→  2358→            return False, {"checked": False, "error": f"Check failed: {exc.__class__.__name__}"}
+   361→  2359→
+   362→  2360→    if name == TOOL_LOOKUP_MEMORY:
+   363→  2361→        db = state.get("_db")
+   364→  2362→        institution_id = state.get("_institution_id")
+   365→  2363→        if db is None or not institution_id:
+   366→  2364→            return False, {
+   367→  2365→                "error": (
+   368→  2366→                    "Institutional memory is not connected to this chat. Tell the "
+   369→  2367→                    "teacher plainly that the school memory is unavailable right now."
+   370→  2368→                )
+   371→  2369→            }
+   372→  2370→        try:
+   373→  2371→            from app.services.memory_engine import InstitutionalMemoryService
+   374→  2372→
+   375→  2373→            query = str((args or {}).get("query") or "").strip()[:120]
+   376→  2374→            rows = InstitutionalMemoryService.list_memories(
+   377→  2375→                db, institution_id, search=query or None, is_active=True
+   378→  2376→            )
+   379→  2377→            entries = [
+   380→  2378→                {
+   381→  2379→                    "title": r.title,
+   382→  2380→                    "category": r.category,
+   383→  2381→                    "key_pattern": r.key_pattern,
+   384→  2382→                    "accepted_value": r.canonical_value,
+   385→  2383→                    "guidance": r.context_guidance,
+   386→  2384→                }
+   387→  2385→                for r in rows[:20]
+   388→  2386→            ]
+   389→  2387→            state["tool_events"].append({"type": "memory_lookup", "count": len(entries)})
+   390→  2388→            return True, {
+   391→  2389→                "entries": entries,
+   392→  2390→                "note": (
+   393→  2391→                    "These are the school's verified rules — honour them when writing "
+   394→  2392→                    "or rebuilding the paper."
+   395→  2393→                    if entries
+   396→  2394→                    else "The school has no stored rules for that yet."
+   397→  2395→                ),
+   398→  2396→            }
+   399→  2397→        except Exception as exc:  # noqa: BLE001
+   400→  2398→            return False, {"error": f"Memory lookup failed: {exc.__class__.__name__}"}
+   401→  2399→
+   402→  2400→    if name == TOOL_REMEMBER_CORRECTION:
+   403→  2401→        db = state.get("_db")
+   404→  2402→        institution_id = state.get("_institution_id")
+   405→  2403→        if db is None or not institution_id:
+   406→  2404→            return False, {
+   407→  2405→                "error": (
+   408→  2406→                    "Institutional memory is not connected to this chat. Tell the "
+   409→  2407→                    "teacher plainly that the school memory is unavailable right now."
+   410→  2408→                )
+   411→  2409→            }
+   412→  2410→        key_pattern = str((args or {}).get("key_pattern") or "").strip()[:255]
+   413→  2411→        canonical = str((args or {}).get("canonical_value") or "").strip()[:255]
+   414→  2412→        title = str((args or {}).get("title") or "").strip()[:255]
+   415→  2413→        if not key_pattern or not canonical:
+   416→  2414→            return False, {
+   417→  2415→                "error": (
+   418→  2416→                    "A correction needs BOTH the pattern to watch for and the "
+   419→  2417→                    "accepted value. Ask the teacher for the exact accepted spelling "
+   420→  2418→                    "if it is missing."
+   421→  2419→                )
+   422→  2420→            }
+   423→  2421→        try:
+   424→  2422→            from app.schemas.memory import MemoryEntryCreate
+   425→  2423→            from app.services.memory_engine import InstitutionalMemoryService
+   426→  2424→
+   427→  2425→            data = MemoryEntryCreate(
+   428→  2426→                category="handwriting_confusion",
+   429→  2427→                title=title or f"Verified correction: {canonical}",
+   430→  2428→                key_pattern=key_pattern,
+   431→  2429→                canonical_value=canonical,
+   432→  2430→                context_guidance=(
+   433→  2431→                    f"When the pattern '{key_pattern}' appears (written or spoken), the "
+   434→  2432→                    f"accepted reading is '{canonical}' — confirmed by the teacher in chat."
+   435→  2433→                ),
+   436→  2434→                verified_by="chat-agent",
+   437→  2435→            )
+   438→  2436→            entry = InstitutionalMemoryService.create_memory(db, institution_id, data)
+   439→  2437→            state["tool_events"].append({
+   440→  2438→                "type": "memory_saved",
+   441→  2439→                "title": entry.title,
+   442→  2440→            })
+   443→  2441→            return True, {
+   444→  2442→                "saved": True,
+   445→  2443→                "title": entry.title,
+   446→  2444→                "note": (
+   447→  2445→                    "The correction is stored permanently. Confirm warmly in one "
+   448→  2446→                    "short sentence — every future paper honours it."
+   449→  2447→                ),
+   450→  2448→            }
+   451→  2449→        except Exception as exc:  # noqa: BLE001
+   452→  2450→            return False, {"error": f"Could not save the correction: {exc.__class__.__name__}"}
+   453→  2451→
+   454→  2452→    if name == TOOL_MERGE_PDFS:
+   455→  2453→        try:
+   456→  2454→            merged, pages = pdf_tools.merge_pdfs(state.get("files") or [])
+   457→  2455→        except pdf_tools.PdfSkillError as exc:
+   458→  2456→            return False, {"merged": False, "error": str(exc)}
+   459→  2457→        except Exception:  # noqa: BLE001 — reported to the model, never raised
+   460→  2458→            return False, {
+   461→  2459→                "merged": False,
+   462→  2460→                "error": (
+   463→  2461→                    "The merge failed on those files — ask the teacher to attach "
+   464→  2462→                    "them again (unprotected, standard PDFs work best)."
+   465→  2463→                ),
+   466→  2464→            }
+   467→  2465→        file_id = _save_output_file(state, "merged.pdf", merged, pages)
+   468→  2466→        if file_id is None:
+   469→  2467→            return False, {
+   470→  2468→                "merged": False,
+   471→  2469→                "error": "File delivery is unavailable in this chat right now — tell the teacher plainly.",
+   472→  2470→            }
+   473→  2471→        state["tool_events"].append({
+   474→  2472→            "type": "file_ready", "file_id": file_id,
+   475→  2473→            "filename": "merged.pdf", "pages": pages, "kind": "merged",
+   476→  2474→        })
+   477→  2475→        return True, {
+   478→  2476→            "merged": True,
+   479→  2477→            "filename": "merged.pdf",
+   480→  2478→            "pages": pages,
+   481→  2479→            "note": (
+   482→  2480→                "The merged PDF is ready — the teacher's screen shows a one-tap "
+   483→  2481→                "download button for merged.pdf. Confirm in ONE short warm sentence."
+   484→  2482→            ),
+   485→  2483→        }
+   486→  2484→
+   487→  2485→    if name == TOOL_EXTRACT_PAGES:
+   488→  2486→        try:
+   489→  2487→            fname, data = pdf_tools.resolve_file(state, (args or {}).get("file"), "extract")
+   490→  2488→            spec = str((args or {}).get("pages") or "").strip()
+   491→  2489→            stem = _file_stem(fname, "pages")
+   492→  2490→            produced: List[Dict[str, Any]] = []
+   493→  2491→            if spec:
+   494→  2492→                out, pages = pdf_tools.extract_pages(data, spec)
+   495→  2493→                short = re.sub(r"[^0-9,\-]", "", spec)[:24]
+   496→  2494→                out_name = f"{stem}-pages-{short}.pdf" if short else f"{stem}-extract.pdf"
+   497→  2495→                file_id = _save_output_file(state, out_name, out, pages)
+   498→  2496→                if file_id is None:
+   499→  2497→                    return False, {
+   500→  2498→                        "extracted": False,
+   501→  2499→                        "error": "File delivery is unavailable in this chat right now — tell the teacher plainly.",
+   502→  2500→                    }
+   503→  2501→                state["tool_events"].append({
+   504→  2502→                    "type": "file_ready", "file_id": file_id,
+   505→  2503→                    "filename": out_name, "pages": pages, "kind": "extracted",
+   506→  2504→                })
+   507→  2505→                produced.append({"filename": out_name, "pages": pages})
+   508→  2506→            else:
+   509→  2507→                pieces, total = pdf_tools.split_all_pages(data)
+   510→  2508→                for no, content in pieces:
+   511→  2509→                    out_name = f"{stem}-page-{no}.pdf"
+   512→  2510→                    file_id = _save_output_file(state, out_name, content, 1)
+   513→  2511→                    if file_id is None:
+   514→  2512→                        return False, {
+   515→  2513→                            "extracted": False,
+   516→  2514→                            "error": "File delivery is unavailable in this chat right now — tell the teacher plainly.",
+   517→  2515→                        }
+   518→  2516→                    state["tool_events"].append({
+   519→  2517→                        "type": "file_ready", "file_id": file_id,
+   520→  2518→                        "filename": out_name, "pages": 1, "kind": "split",
+   521→  2519→                    })
+   522→  2520→                    produced.append({"filename": out_name, "pages": 1})
+   523→  2521→                pages = total
+   524→  2522→        except pdf_tools.PdfSkillError as exc:
+   525→  2523→            return False, {"extracted": False, "error": str(exc)}
+   526→  2524→        except Exception:  # noqa: BLE001
+   527→  2525→            return False, {
+   528→  2526→                "extracted": False,
+   529→  2527→                "error": (
+   530→  2528→                    "The page extraction failed on that file — ask the teacher to "
+   531→  2529→                    "attach it again (unprotected, standard PDFs work best)."
+   532→  2530→                ),
+   533→  2531→            }
+   534→  2532→        return True, {
+   535→  2533→            "extracted": True,
+   536→  2534→            "files": produced,
+   537→  2535→            "note": (
+   538→  2536→                "The extracted PDF(s) are ready — each shows a one-tap download "
+   539→  2537→                "button on the teacher's screen. Confirm in ONE short warm "
+   540→  2538→                "sentence; never list every file name back."
+   541→  2539→            ),
+   542→  2540→        }
+   543→  2541→
+   544→  2542→    if name == TOOL_WATERMARK_PDF:
+   545→  2543→        text = str((args or {}).get("text") or "").strip()
+   546→  2544→        file_arg = str((args or {}).get("file") or "").strip()
+   547→  2545→        try:
+   548→  2546→            if file_arg or state.get("files"):
+   549→  2547→                fname, data = pdf_tools.resolve_file(state, file_arg or None, "watermark")
+   550→  2548→                out_name = f"{_file_stem(fname, 'pages')}-watermarked.pdf"
+   551→  2549→            else:
+   552→  2550→                artifact, is_doc = _current_artifact(state)
+   553→  2551→                if artifact is None:
+   554→  2552→                    return False, {
+   555→  2553→                        "watermarked": False,
+   556→  2554→                        "error": (
+   557→  2555→                            "There is nothing to stamp yet — attach the PDF to watermark, "
+   558→  2556→                            "or compose a paper/document first."
+   559→  2557→                        ),
+   560→  2558→                    }
+   561→  2559→                data = _render_artifact_pdf(state, artifact, is_doc)
+   562→  2560→                out_name = "watermarked-paper.pdf" if not is_doc else "watermarked-document.pdf"
+   563→  2561→            if not text:
+   564→  2562→                school = (state.get("intake") or {}).get("school_name")
+   565→  2563→                text = str(school).strip() if school else "DRAFT"
+   566→  2564→            out, pages = pdf_tools.watermark_pdf(data, text)
+   567→  2565→        except pdf_tools.PdfSkillError as exc:
+   568→  2566→            return False, {"watermarked": False, "error": str(exc)}
+   569→  2567→        except Exception:  # noqa: BLE001
+   570→  2568→            return False, {
+   571→  2569→                "watermarked": False,
+   572→  2570→                "error": (
+   573→  2571→                    "The watermark could not be applied to that file — ask the "
+   574→  2572→                    "teacher to attach it again (unprotected, standard PDFs work best)."
+   575→  2573→                ),
+   576→  2574→            }
+   577→  2575→        file_id = _save_output_file(state, out_name, out, pages)
+   578→  2576→        if file_id is None:
+   579→  2577→            return False, {
+   580→  2578→                "watermarked": False,
+   581→  2579→                "error": "File delivery is unavailable in this chat right now — tell the teacher plainly.",
+   582→  2580→            }
+   583→  2581→        state["tool_events"].append({
+   584→  2582→            "type": "file_ready", "file_id": file_id,
+   585→  2583→            "filename": out_name, "pages": pages, "kind": "watermarked",
+   586→  2584→        })
+   587→  2585→        return True, {
+   588→  2586→            "watermarked": True,
+   589→  2587→            "filename": out_name,
+   590→  2588→            "pages": pages,
+   591→  2589→            "watermark_text": text,
+   592→  2590→            "note": (
+   593→  2591→                "The watermarked PDF is ready — the teacher's screen shows a "
+   594→  2592→                "one-tap download button. Confirm in ONE short warm sentence."
+   595→  2593→            ),
+   596→  2594→        }
+   597→  2595→
+   598→  2596→    if name == TOOL_SET_LAYOUT:
+   599→  2597→        # THE ORCHESTRATOR-WORKER LAYOUT SKILL (user mandate: "the lite model
+   600→  2598→        # claimed it changed the lines and layout but nothing moved"). Pure
+   601→  2599→        # deterministic Python — no model call — so the result the orchestrator
+   602→  2600→        # reports IS the truth. The knobs ride INSIDE the artifact JSON, so the
+   603→  2601→        # change persists with the session and reaches preview + PDF.
+   604→  2602→        target = str((args or {}).get("target") or "").strip().lower()
+   605→  2603→        current, is_doc = _current_artifact(state)
+   606→  2604→        if current is None:
+   607→  2605→            return False, {
+   608→  2606→                "applied": False,
+   609→  2607→                "error": (
+   610→  2608→                    "There is no paper or document yet — nothing to format. "
+   611→  2609→                    "Compose one first (compose_paper / create_document), then "
+   612→  2610→                    "set the layout."
+   613→  2611→                ),
+   614→  2612→            }
+   615→  2613→        # An explicit target that does not match the live artifact is honest
+   616→  2614→        # friction, not a guess: the model re-targets next step.
+   617→  2615→        if target in ("paper", "document") and target != ("document" if is_doc else "paper"):
+   618→  2616→            return False, {
+   619→  2617→                "applied": False,
+   620→  2618→                "error": (
+   621→  2619→                    f"The artifact on screen is a {('document' if is_doc else 'paper')}, "
+   622→  2620→                    f"not a {target}. Call set_layout again with the right target "
+   623→  2621→                    "(or omit it)."
+   624→  2622→                ),
+   625→  2623→            }
+   626→  2624→        requested = {
+   627→  2625→            k: v
+   628→  2626→            for k, v in (args or {}).items()
+   629→  2627→            if k in artifact_layout.LAYOUT_FIELDS
+   630→  2628→        }
+   631→  2629→        # DEEP-COPY BEFORE MUTATING (found live in production): SQLAlchemy
+   632→  2630→        # skips the UPDATE when the assigned JSON equals the committed value —
+   633→  2631→        # and mutating the session's loaded dict in place makes them the SAME
+   634→  2632→        # object, so the layout silently vanished on reload. The worker
+   635→  2633→        # mutates a copy; the stored dict stays pristine (clean committed
+   636→  2634→        # state), so the promoted result genuinely differs and persists.
+   637→  2635→        working = copy.deepcopy(current)
+   638→  2636→        try:
+   639→  2637→            new_layout, changed = artifact_layout.apply_layout(working, requested)
+   640→  2638→        except artifact_layout.LayoutSkillError as exc:
+   641→  2639→            return False, {"applied": False, "error": str(exc)}
+   642→  2640→        # Promote the MUTATED COPY UNCONDITIONALLY (found latent in the
+   643→  2641→        # overhaul review: the old promote-guard skipped when this turn
+   644→  2642→        # already had a paper — edit_artifact + set_layout in ONE turn kept
+   645→  2643→        # the edit but SILENTLY DROPPED the layout, while the chip still
+   646→  2644→        # claimed the margin moved. The copy was deep-copied FROM the
+   647→  2645→        # current artifact, so promoting it over the turn's result carries
+   648→  2646→        # everything forward — the same discipline the look safety net
+   649→  2647→        # applies).
+   650→  2648→        if is_doc:
+   651→  2649→            state["document"] = working
+   652→  2650→            state["paper"] = None
+   653→  2651→        else:
+   654→  2652→            state["paper"] = working
+   655→  2653→            state["document"] = None
+   656→  2654→        state["tool_events"].append({
+   657→  2655→            "type": "layout_changed",
+   658→  2656→            "changed": {f: d["to"] for f, d in changed.items()},
+   659→  2657→        })
+   660→  2658→        return True, {
+   661→  2659→            "applied": True,
+   662→  2660→            "changed": changed,
+   663→  2661→            "layout": new_layout,
+   664→  2662→            "summary": artifact_layout.describe_changed(changed),
+   665→  2663→            "note": (
+   666→  2664→                "The layout change is REAL and already on the teacher's screen "
+   667→  2665→                "(preview re-rendered). Confirm in ONE short warm sentence using "
+   668→  2666→                "the summary — never claim more than the summary says."
+   669→  2667→            ),
+   670→  2668→        }
+   671→  2669→
+   672→  2670→    if name == TOOL_RUN_BATCH:
+   673→  2671→        # THE BATCH SKILL (user mandate: "preserve the batch thing as tool
+   674→  2672→        # not as a UI") — the multi-page reading pipeline as a chat power.
+   675→  2673→        # One careful worker read per attached photo, in order, with LIVE
+   676→  2674→        # per-page progress; the merged transcript rides back as the tool
+   677→  2675→        # result so the orchestrator can save_intake / compose from it. No
+   678→  2676→        # new UI surface — the skill lives entirely inside the conversation.
+   679→  2677→        images = state.get("_images") or []
+   680→  2678→        if not images:
+   681→  2679→            return False, {
+   682→  2680→                "read": False,
+   683→  2681→                "error": (
+   684→  2682→                    "No photos arrived this turn — ask the teacher to attach "
+   685→  2683→                    "the pages (paperclip or camera), then call run_batch_ocr "
+   686→  2684→                    "again."
+   687→  2685→                ),
+   688→  2686→            }
+   689→  2687→        progress = state.get("_progress")
+   690→  2688→        goal = str((args or {}).get("goal") or "").strip()[:200]
+   691→  2689→        pages_out: List[Dict[str, Any]] = []
+   692→  2690→        for idx, url in enumerate(images[:MAX_BATCH_PAGES], 1):
+   693→  2691→            if callable(progress):
+   694→  2692→                _emit_progress(progress, {
+   695→  2693→                    "type": "skill", "skill": TOOL_RUN_BATCH,
+   696→  2694→                    "status": "running",
+   697→  2695→                    "detail": f"page {idx} of {min(len(images), MAX_BATCH_PAGES)}",
+   698→  2696→                })
+   699→  2697→            try:
+   700→  2698→                blob, mime = _decode_data_url(url)
+   701→  2699→                text = _rotating(
+   702→  2700→                    _get_or_build_client,
+   703→  2701→                    lambda client: _batch_read_page(
+   704→  2702→                        client, types, blob, mime, goal, model=paper_model_used
+   705→  2703→                    ),  # noqa: B023 — loop-local use
+   706→  2704→                )
+   707→  2705→                pages_out.append({"page": idx, "text": (text or "").strip()[:4_000]})
+   708→  2706→            except Exception:  # noqa: BLE001 — one bad page never kills the batch
+   709→  2707→                pages_out.append({"page": idx, "text": None})
+   710→  2708→        readable = [p for p in pages_out if p.get("text")]
+   711→  2709→        if not readable:
+   712→  2710→            return False, {
+   713→  2711→                "read": False,
+   714→  2712→                "error": (
+   715→  2713→                    "None of the pages could be read — ask the teacher to "
+   716→  2714→                    "send them again, sharper and well-lit, one or two at a "
+   717→  2715→                    "time."
+   718→  2716→                ),
+   719→  2717→            }
+   720→  2718→        state["tool_events"].append({
+   721→  2719→            "type": "batch_read", "pages": len(images), "read": len(readable),
+   722→  2720→        })
+   723→  2721→        transcript = "\n\n".join(
+   724→  2722→            f"--- page {p['page']} ---\n{p['text']}" for p in readable
+   725→  2723→        )
+   726→  2724→        return True, {
+   727→  2725→            "read": True,
+   728→  2726→            "pages": len(images),
+   729→  2727→            "readable": len(readable),
+   730→  2728→            "unreadable_pages": [p["page"] for p in pages_out if not p.get("text")],
+   731→  2729→            "transcript": transcript[:16_000],
+   732→  2730→            "note": (
+   733→  2731→                "The full batch transcript is above. save_intake everything "
+   734→  2732→                "useful for the task at hand; if the essentials for a paper "
+   735→  2733→                "are now known, compose in this same turn. Tell the teacher "
+   736→  2734→                "honestly which pages (if any) could not be read."
+   737→  2735→            ),
+   738→  2736→        }
+   739→  2737→
+   740→  2738→    # Unknown tool — tell the model honestly; it will adapt next step.
+   741→  2739→    return False, {"error": f"Unknown tool '{name}'"}
+   742→  2740→
+   743→  2741→
+   744→  2742→def AGENT_PING(client: Any) -> str:
+   745→  2743→    """Minimal chat-model generate for the /api/compose/ping/engine probe —
+   746→  2744→    the smallest honest wire test of the exact path the agent runs."""
+   747→  2745→    _genai, types = _ensure_sdk()
+   748→  2746→    response = _agent_generate(
+   749→  2747→        client, types, "Reply with exactly: ok", "You are a ping probe. Reply with one word.", []
+   750→  2748→    )
+   751→
+   752→[showing lines 1999-2748 of 3533; use offset=2749 with limit to continue reading]

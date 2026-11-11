@@ -1,0 +1,618 @@
+     1→   621→    [pendingFiles]
+     2→   622→  );
+     3→   623→
+     4→   624→  /** A camera capture lands in the same tray — it does NOT fire by itself
+     5→   625→   *  (user mandate: wait for the teacher to press Send). */
+     6→   626→  const handleCameraCapture = useCallback(
+     7→   627→    (dataUrl: string) => {
+     8→   628→      setCameraOpen(false);
+     9→   629→      if (pendingFiles.length >= MAX_ATTACHMENTS) {
+    10→   630→        setError(
+    11→   631→          "The tray is full — send these first, then add the photo. " +
+    12→   632→            "(Pehlay yeh bhej dein, phir photo add karein.)"
+    13→   633→        );
+    14→   634→        return;
+    15→   635→      }
+    16→   636→      const next: PendingAttachment[] = [
+    17→   637→        ...pendingFiles,
+    18→   638→        { kind: "image", name: `photo-${pendingFiles.length + 1}.jpg`, data_url: dataUrl },
+    19→   639→      ];
+    20→   640→      if (next.reduce((n, a) => n + a.data_url.length, 0) > MAX_PAYLOAD_CHARS) {
+    21→   641→        setError(
+    22→   642→          "This photo is too much together with the others — send these first, then the photo. " +
+    23→   643→            "(Pehlay yeh bhej dein, phir photo bhejein.)"
+    24→   644→        );
+    25→   645→        return;
+    26→   646→      }
+    27→   647→      setPendingFiles(next);
+    28→   648→      setError(null);
+    29→   649→    },
+    30→   650→    [pendingFiles]
+    31→   651→  );
+    32→   652→
+    33→   653→  // ---- Derived view state ----------------------------------------------------
+    34→   654→
+    35→   655→  const messages = session?.messages ?? [];
+    36→   656→  const paper: ExamPaperExtraction | null = session?.paper ?? null;
+    37→   657→  const document = session?.document ?? null;
+    38→   658→  const hasArtifact = !!(paper || document);
+    39→   659→  const lang = useMemo(
+    40→   660→    () => (paper ? sniffPaperLanguage(paper) : session?.language || "sindhi"),
+    41→   661→    [paper, session?.language]
+    42→   662→  );
+    43→   663→
+    44→   664→  const lastMessage = messages.length ? messages[messages.length - 1] : null;
+    45→   665→
+    46→   666→  /** The engine flagged its own last reply as failed → offer a retry that
+    47→   667→   *  resends the teacher's last payload (words AND photo). */
+    48→   668→  const engineError =
+    49→   669→    !!lastMessage && lastMessage.role === "assistant" && lastMessage.meta?.engine_error === true;
+    50→   670→
+    51→   671→  const retryPayload = useMemo<{
+    52→   672→    text: string;
+    53→   673→    files?: PendingAttachment[];
+    54→   674→  } | null>(() => {
+    55→   675→    if (failedSend) return failedSend;
+    56→   676→    if (!engineError) return null;
+    57→   677→    for (let i = messages.length - 2; i >= 0; i--) {
+    58→   678→      const m = messages[i];
+    59→   679→      if (m.role === "teacher") {
+    60→   680→        // Rebuild the photo attachments from the stored meta (the single
+    61→   681→        // camera path + the multi-photo tray list). PDFs only ride the
+    62→   682→        // original send's payload — the retry restores words + photos.
+    63→   683→        const urls: string[] = [];
+    64→   684→        if (typeof m.meta?.image_data_url === "string" && m.meta.image_data_url)
+    65→   685→          urls.push(m.meta.image_data_url);
+    66→   686→        if (Array.isArray(m.meta?.images))
+    67→   687→          for (const u of m.meta.images as string[])
+    68→   688→            if (typeof u === "string" && u && !urls.includes(u)) urls.push(u);
+    69→   689→        return {
+    70→   690→          text: m.text,
+    71→   691→          files: urls.map((data_url, fi) => ({
+    72→   692→            kind: "image" as const,
+    73→   693→            name: `photo-${fi + 1}.jpg`,
+    74→   694→            data_url,
+    75→   695→          })),
+    76→   696→        };
+    77→   697→      }
+    78→   698→    }
+    79→   699→    return null;
+    80→   700→  }, [failedSend, engineError, messages]);
+    81→   701→
+    82→   702→  /** The agent invited a photo → the camera button inverts. */
+    83→   703→  const suggestCamera =
+    84→   704→    !sending &&
+    85→   705→    !engineError &&
+    86→   706→    !!lastMessage &&
+    87→   707→    lastMessage.role === "assistant" &&
+    88→   708→    lastMessage.meta?.suggest_camera === true;
+    89→   709→
+    90→   710→  const sessionGone = !!error && error.toLowerCase().includes("not found on this server instance");
+    91→   711→  const empty = messages.length === 0 && !sending && !optimistic;
+    92→   712→
+    93→   713→  const engineDot =
+    94→   714→    !health || health.status === "unreachable"
+    95→   715→      ? "bg-zinc-300"
+    96→   716→      : health.gemini_configured
+    97→   717→      ? "bg-zinc-900"
+    98→   718→      : "bg-amber-500";
+    99→   719→
+   100→   720→  // ---- Render ---------------------------------------------------------------
+   101→   721→
+   102→   722→  const handleDownloadFile = useCallback((fileId: string, filename?: string) => {
+   103→   723→    downloadComposeFile(fileId, filename).catch(() =>
+   104→   724→      setError("The file didn't come through — produce it again in the chat.")
+   105→   725→    );
+   106→   726→  }, []);
+   107→   727→
+   108→   728→  const sidebarBody = (
+   109→   729→    <SessionSidebar
+   110→   730→      sessions={sessions}
+   111→   731→      activeId={session?.id ?? null}
+   112→   732→      loading={sessionsLoading}
+   113→   733→      onNew={newPaper}
+   114→   734→      onSelect={(id) => void selectSession(id)}
+   115→   735→      onRename={(id, t) => void renameSession(id, t)}
+   116→   736→      onDelete={(id) => void deleteSession(id)}
+   117→   737→    />
+   118→   738→  );
+   119→   739→
+   120→   740→  return (
+   121→   741→    <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-hidden">
+   122→   742→      {/* Desktop rail */}
+   123→   743→      <aside className="hidden lg:block w-72 shrink-0 border-r border-zinc-200 bg-white">
+   124→   744→        {sidebarBody}
+   125→   745→      </aside>
+   126→   746→
+   127→   747→      {/* Mobile drawer */}
+   128→   748→      {sidebarOpen && (
+   129→   749→        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-label="Chat history">
+   130→   750→          <button
+   131→   751→            className="absolute inset-0 bg-black/30"
+   132→   752→            onClick={() => setSidebarOpen(false)}
+   133→   753→            aria-label="Close chat history"
+   134→   754→          />
+   135→   755→          <div className="absolute left-0 top-0 bottom-0 w-72 shadow-2xl animate-slide-in-left">
+   136→   756→            {sidebarBody}
+   137→   757→          </div>
+   138→   758→        </div>
+   139→   759→      )}
+   140→   760→
+   141→   761→      {/* The conversation column */}
+   142→   762→      <div className="flex-1 flex flex-col min-w-0">
+   143→   763→        <header className="h-12 shrink-0 flex items-center gap-2 px-2 sm:px-4 bg-white border-b border-zinc-200">
+   144→   764→          <button
+   145→   765→            onClick={() => setSidebarOpen(true)}
+   146→   766→            className="lg:hidden w-10 h-10 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+   147→   767→            title="Chat history"
+   148→   768→            aria-label="Open chat history"
+   149→   769→          >
+   150→   770→            <Menu className="w-5 h-5" />
+   151→   771→          </button>
+   152→   772→
+   153→   773→          <div className="flex items-center gap-2 min-w-0">
+   154→   774→            <div className="w-7 h-7 rounded-lg bg-zinc-900 flex items-center justify-center text-white shrink-0">
+   155→   775→              <FileText className="w-4 h-4" />
+   156→   776→            </div>
+   157→   777→            <div className="min-w-0">
+   158→   778→              <h1 className="font-bold text-[15px] leading-tight text-zinc-900 truncate">
+   159→   779→                SonarDocs
+   160→   780→              </h1>
+   161→   781→              <p className="hidden sm:flex items-center gap-1.5 text-[11px] text-zinc-400 leading-tight">
+   162→   782→                <span className={`w-1.5 h-1.5 rounded-full ${engineDot}`} title="Engine status" />
+   163→   783→                {session?.title ? session.title : "chat your paper into existence"}
+   164→   784→              </p>
+   165→   785→            </div>
+   166→   786→          </div>
+   167→   787→
+   168→   788→          <div className="flex-1" />
+   169→   789→
+   170→   790→          {hasArtifact && (
+   171→   791→            <button
+   172→   792→              onClick={() => setPaperOpen(true)}
+   173→   793→              className="h-9 px-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold flex items-center gap-1.5 transition"
+   174→   794→              title={document ? "Open the current document" : "Open the current paper"}
+   175→   795→            >
+   176→   796→              <FileText className="w-3.5 h-3.5" />
+   177→   797→              {document ? "Document" : "Paper"}
+   178→   798→            </button>
+   179→   799→          )}
+   180→   800→          <button
+   181→   801→            onClick={newPaper}
+   182→   802→            className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
+   183→   803→            title="Start a new paper"
+   184→   804→          >
+   185→   805→            <Plus className="w-3.5 h-3.5" />
+   186→   806→            <span className="hidden sm:inline">New</span>
+   187→   807→          </button>
+   188→   808→        </header>
+   189→   809→
+   190→   810→        {/* Transcript */}
+   191→   811→        <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
+   192→   812→          {empty ? (
+   193→   813→            <div className="min-h-full flex flex-col items-center justify-center px-4 py-10">
+   194→   814→              <div className="w-12 h-12 rounded-2xl bg-zinc-900 flex items-center justify-center text-white mb-4">
+   195→   815→                <Sparkles className="w-6 h-6" />
+   196→   816→              </div>
+   197→   817→              <h2 className="text-xl sm:text-2xl font-bold text-zinc-900 text-center">
+   198→   818→                Chat your paper into existence.
+   199→   819→              </h2>
+   200→   820→              <p className="mt-2 text-sm text-zinc-500 text-center max-w-md leading-relaxed">
+   201→   821→                Just talk — the AI asks for a photo when it needs one, questions you on the
+   202→   822→                essentials, builds and checks the paper, and hands you the PDF. Nothing else
+   203→   823→                to learn.
+   204→   824→              </p>
+   205→   825→              <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
+   206→   826→                {STARTERS.map((s) => (
+   207→   827→                  <button
+   208→   828→                    key={s.label}
+   209→   829→                    // NO auto-send (user mandate): a picked starter lands in
+   210→   830→                    // the composer as editable text — Send stays the
+   211→   831→                    // teacher's decision.
+   212→   832→                    onClick={() => setInput(s.text)}
+   213→   833→                    className="h-11 px-3 rounded-xl border border-zinc-200 bg-white hover:border-zinc-400 hover:bg-zinc-50 text-left text-[13px] font-medium text-zinc-600 hover:text-zinc-900 transition truncate"
+   214→   834→                  >
+   215→   835→                    {s.label}
+   216→   836→                  </button>
+   217→   837→                ))}
+   218→   838→              </div>
+   219→   839→            </div>
+   220→   840→          ) : (
+   221→   841→            <div className="max-w-2xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+   222→   842→              {messages.map((m, i) => {
+   223→   843→                const img = typeof m.meta?.image_data_url === "string" ? m.meta.image_data_url : null;
+   224→   844→                const imgs: string[] = Array.isArray(m.meta?.images)
+   225→   845→                  ? (m.meta?.images as string[]).filter((u) => typeof u === "string" && u)
+   226→   846→                  : img
+   227→   847→                  ? [img]
+   228→   848→                  : [];
+   229→   849→                const composedEvent = (m.meta?.tool_events || []).find(
+   230→   850→                  (e) => e.type === "paper_composed"
+   231→   851→                );
+   232→   852→                const panels: PanelData[] = (m.meta?.tool_events || [])
+   233→   853→                  .filter((e) => e.type === "asked_details" && e.panel?.questions?.length)
+   234→   854→                  .map((e) => e.panel as PanelData);
+   235→   855→                const stamp = m.role === "assistant" ? metaStamp(m.meta) : null;
+   236→   856→                const isLast = i === messages.length - 1;
+   237→   857→                return (
+   238→   858→                  <div
+   239→   859→                    key={i}
+   240→   860→                    className={`flex flex-col animate-fade-up ${
+   241→   861→                      m.role === "teacher" ? "items-end" : "items-start"
+   242→   862→                    }`}
+   243→   863→                  >
+   244→   864→                    {m.text && (
+   245→   865→                      <div
+   246→   866→                        className={
+   247→   867→                          m.role === "teacher"
+   248→   868→                            ? "max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+   249→   869→                            : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+   250→   870→                        }
+   251→   871→                      >
+   252→   872→                        {m.text}
+   253→   873→                      </div>
+   254→   874→                    )}
+   255→   875→
+   256→   876→                    {/* Copy (prompt/reply) — user mandate: a copy button on
+   257→   877→                        every message; works on teacher and assistant turns. */}
+   258→   878→                    {m.text && <CopyButton text={m.text} className="mt-1 px-1" />}
+   259→   879→
+   260→   880→                    {imgs.length > 0 && (
+   261→   881→                      // Teacher photo turn — one thumbnail, or a grid when
+   262→   882→                      // several photos rode the same message.
+   263→   883→                      <div
+   264→   884→                        className={`mt-1.5 flex flex-wrap gap-1.5 ${
+   265→   885→                          imgs.length === 1 ? "" : "max-w-[85%]"
+   266→   886→                        }`}
+   267→   887→                      >
+   268→   888→                        {imgs.map((u, ui) => (
+   269→   889→                          <img
+   270→   890→                            key={ui}
+   271→   891→                            src={u}
+   272→   892→                            alt={`Photo you sent (${ui + 1})`}
+   273→   893→                            className={
+   274→   894→                              imgs.length === 1
+   275→   895→                                ? "max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+   276→   896→                                : "w-24 h-24 object-cover rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+   277→   897→                            }
+   278→   898→                            onClick={() => window.open(u, "_blank", "noopener")}
+   279→   899→                          />
+   280→   900→                        ))}
+   281→   901→                      </div>
+   282→   902→                    )}
+   283→   903→
+   284→   904→                    {m.role === "teacher" &&
+   285→   905→                      Array.isArray(m.meta?.file_names) &&
+   286→   906→                      (m.meta?.file_names as string[]).length > 0 && (
+   287→   907→                        // Teacher PDF attachments — muted chips under the bubble.
+   288→   908→                        <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+   289→   909→                          {(m.meta?.file_names as string[]).map((n, fi) => (
+   290→   910→                            <span
+   291→   911→                              key={fi}
+   292→   912→                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+   293→   913→                            >
+   294→   914→                              <FileText className="w-3 h-3 shrink-0" />
+   295→   915→                              <span className="truncate">{n}</span>
+   296→   916→                            </span>
+   297→   917→                          ))}
+   298→   918→                        </div>
+   299→   919→                      )}
+   300→   920→
+   301→   921→                    {m.role === "assistant" && (
+   302→   922→                      <div className="px-1">
+   303→   923→                        <ToolEventChips
+   304→   924→                          meta={m.meta ?? {}}
+   305→   925→                          busy={sending}
+   306→   926→                          onDownloadPdf={() => {
+   307→   927→                            if (!session) return;
+   308→   928→                            downloadComposePdf(session.id, session.title || "paper").catch(() =>
+   309→   929→                              setError("The PDF didn't come through — try again in a moment.")
+   310→   930→                            );
+   311→   931→                          }}
+   312→   932→                          onShare={() => {
+   313→   933→                            if (!session) return;
+   314→   934→                            shareComposePdf(session.id, session.title || "paper").catch(() =>
+   315→   935→                              setError("Sharing didn't go through — try again in a moment.")
+   316→   936→                            );
+   317→   937→                          }}
+   318→   938→                          onDownloadFile={handleDownloadFile}
+   319→   939→                        />
+   320→   940→                      </div>
+   321→   941→                    )}
+   322→   942→
+   323→   943→                    {/* The interrogation panel — pops up as part of the AI's
+   324→   944→                        message; cards fill locally, nothing auto-sends. */}
+   325→   945→                    {m.role === "assistant" &&
+   326→   946→                      panels.map((p, pi) => (
+   327→   947→                        <QuestionPanel
+   328→   948→                          key={`panel-${pi}`}
+   329→   949→                          panel={p}
+   330→   950→                          busy={sending}
+   331→   951→                          onSubmit={(txt) => void send(txt)}
+   332→   952→                        />
+   333→   953→                      ))}
+   334→   954→
+   335→   955→                    {/* The paper card — the artifact the agent just created,
+   336→   956→                        surfaced inside the conversation. */}
+   337→   957→                    {composedEvent && paper && (
+   338→   958→                      <button
+   339→   959→                        onClick={() => setPaperOpen(true)}
+   340→   960→                        className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm group"
+   341→   961→                      >
+   342→   962→                        <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+   343→   963→                          <FileText className="w-5 h-5" />
+   344→   964→                        </span>
+   345→   965→                        <span className="min-w-0">
+   346→   966→                          <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
+   347→   967→                            {paper.header?.exam_title || paper.header?.subject_name || session?.title || "Your paper"}
+   348→   968→                          </span>
+   349→   969→                          <span className="block text-[11px] text-zinc-500 font-medium">
+   350→   970→                            {typeof composedEvent.questions === "number"
+   351→   971→                              ? `${composedEvent.questions} questions · tap to open`
+   352→   972→                              : "Tap to open the paper"}
+   353→   973→                          </span>
+   354→   974→                        </span>
+   355→   975→                      </button>
+   356→   976→                    )}
+   357→   977→
+   358→   978→                    {stamp && isLast && (
+   359→   979→                      <span className="px-1 mt-0.5 text-[10px] text-zinc-400 font-medium">{stamp}</span>
+   360→   980→                    )}
+   361→   981→                  </div>
+   362→   982→                );
+   363→   983→              })}
+   364→   984→
+   365→   985→              {/* Optimistic teacher bubble while the engine thinks — the
+   366→   986→                  LIVE skill rail (user mandate) rides under it when the
+   367→   987→                  stream reports skills; the plain phrase is the fallback. */}
+   368→   988→              {(optimistic || optimisticImage || optimisticFiles) && (
+   369→   989→                <div className="flex flex-col items-end animate-fade-up">
+   370→   990→                  {optimistic && (
+   371→   991→                    <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed shadow-sm">
+   372→   992→                      {optimistic}
+   373→   993→                    </div>
+   374→   994→                  )}
+   375→   995→                  {optimisticFiles && optimisticFiles.length > 0 && (
+   376→   996→                    <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+   377→   997→                      {optimisticFiles.map((n, fi) => (
+   378→   998→                        <span
+   379→   999→                          key={fi}
+   380→  1000→                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+   381→  1001→                        >
+   382→  1002→                          <FileText className="w-3 h-3 shrink-0" />
+   383→  1003→                          <span className="truncate">{n}</span>
+   384→  1004→                        </span>
+   385→  1005→                      ))}
+   386→  1006→                    </div>
+   387→  1007→                  )}
+   388→  1008→                  {optimisticImage && (
+   389→  1009→                    <img
+   390→  1010→                      src={optimisticImage}
+   391→  1011→                      alt="Photo you are sending"
+   392→  1012→                      className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm"
+   393→  1013→                    />
+   394→  1014→                  )}
+   395→  1015→                  {skillRows.length > 0 || skillPhase ? (
+   396→  1016→                    <div className="w-full flex justify-start">
+   397→  1017→                      <SkillRail rows={skillRows} phase={skillPhase} elapsed={elapsed} />
+   398→  1018→                    </div>
+   399→  1019→                  ) : (
+   400→  1020→                    <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
+   401→  1021→                      <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
+   402→  1022→                      <span className="min-w-0 truncate">
+   403→  1023→                        {workingPhrase(Boolean(optimisticImage))}
+   404→  1024→                        {elapsed > 0 ? ` · ${elapsed}s` : ""}
+   405→  1025→                      </span>
+   406→  1026→                    </div>
+   407→  1027→                  )}
+   408→  1028→                </div>
+   409→  1029→              )}
+   410→  1030→            </div>
+   411→  1031→          )}
+   412→  1032→        </main>
+   413→  1033→
+   414→  1034→        {/* Composer dock */}
+   415→  1035→        <footer className="shrink-0 bg-zinc-100 px-3 sm:px-4 pb-3 pt-1.5">
+   416→  1036→          <div className="max-w-2xl mx-auto space-y-1.5">
+   417→  1037→            {/* Model select (user mandate: "add a model select feature here")
+   418→  1038→                — the ORCHESTRATOR's brain, persisted on the device; the rail
+   419→  1039→                above shows what the chosen brain does with its skills. */}
+   420→  1040→            <div className="flex items-center justify-between gap-2 px-1">
+   421→  1041→              <div className="flex items-center gap-3 min-w-0">
+   422→  1042→                <label className="inline-flex items-center gap-1.5">
+   423→  1043→                  <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+   424→  1044→                    Model
+   425→  1045→                  </span>
+   426→  1046→                  <select
+   427→  1047→                    value={chatModel}
+   428→  1048→                    onChange={(e) => {
+   429→  1049→                      setChatModelState(e.target.value);
+   430→  1050→                      setChatModel(e.target.value);
+   431→  1051→                    }}
+   432→  1052→                    disabled={sending}
+   433→  1053→                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+   434→  1054→                    aria-label="Chat model — the brain the AI thinks with"
+   435→  1055→                    title="The brain the chat AI thinks with"
+   436→  1056→                  >
+   437→  1057→                    {CHAT_MODELS.map((m) => (
+   438→  1058→                      <option key={m.id} value={m.id}>
+   439→  1059→                        {m.label} — {m.desc}
+   440→  1060→                      </option>
+   441→  1061→                    ))}
+   442→  1062→                  </select>
+   443→  1063→                </label>
+   444→  1064→                <label className="inline-flex items-center gap-1.5">
+   445→  1065→                  <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+   446→  1066→                    Paper
+   447→  1067→                  </span>
+   448→  1068→                  <select
+   449→  1069→                    value={paperModel}
+   450→  1070→                    onChange={(e) => {
+   451→  1071→                      setPaperModelState(e.target.value);
+   452→  1072→                      setPaperModel(e.target.value);
+   453→  1073→                    }}
+   454→  1074→                    disabled={sending}
+   455→  1075→                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+   456→  1076→                    aria-label="Paper engine — the brain that writes and edits the papers and documents"
+   457→  1077→                    title="The brain that writes and edits papers & documents (model select for the paper engine)"
+   458→  1078→                  >
+   459→  1079→                    {PAPER_MODELS.map((m) => (
+   460→  1080→                      <option key={m.id} value={m.id}>
+   461→  1081→                        {m.label} — {m.desc}
+   462→  1082→                      </option>
+   463→  1083→                    ))}
+   464→  1084→                  </select>
+   465→  1085→                </label>
+   466→  1086→              </div>
+   467→  1087→              <p className="hidden sm:block text-[10px] text-zinc-400 truncate text-right">
+   468→  1088→                {paperModel === DEFAULT_PAPER_MODEL
+   469→  1089→                  ? "the paper engine writes your papers"
+   470→  1090→                  : "papers run on the stronger engine"}
+   471→  1091→              </p>
+   472→  1092→            </div>
+   473→  1093→            {pendingFiles.length > 0 && (
+   474→  1094→              // The attachment tray — photos AND PDFs wait here; NOTHING is
+   475→  1095→              // sent until the teacher presses Send (user mandate).
+   476→  1096→              <div className="flex flex-wrap gap-1.5 px-1">
+   477→  1097→                {pendingFiles.map((f, fi) =>
+   478→  1098→                  f.kind === "image" ? (
+   479→  1099→                    <span
+   480→  1100→                      key={`${f.name}-${fi}`}
+   481→  1101→                      className="relative inline-block rounded-xl border border-zinc-300 bg-white overflow-hidden shadow-sm"
+   482→  1102→                    >
+   483→  1103→                      <img
+   484→  1104→                        src={f.data_url}
+   485→  1105→                        alt={`Attachment: ${f.name}`}
+   486→  1106→                        className="w-14 h-14 object-cover"
+   487→  1107→                      />
+   488→  1108→                      <button
+   489→  1109→                        onClick={() => setPendingFiles((prev) => prev.filter((_, pi) => pi !== fi))}
+   490→  1110→                        disabled={sending}
+   491→  1111→                        className="absolute top-0.5 right-0.5 w-5 h-5 rounded-full bg-black/60 text-white flex items-center justify-center hover:bg-black/80 transition"
+   492→  1112→                        title={`Remove ${f.name}`}
+   493→  1113→                        aria-label={`Remove ${f.name}`}
+   494→  1114→                      >
+   495→  1115→                        ×
+   496→  1116→                      </button>
+   497→  1117→                    </span>
+   498→  1118→                  ) : (
+   499→  1119→                    <span
+   500→  1120→                      key={`${f.name}-${fi}`}
+   501→  1121→                      className="inline-flex items-center gap-1.5 pl-2.5 pr-1 py-1 rounded-full bg-white border border-zinc-300 text-[11px] font-semibold text-zinc-600 max-w-[240px]"
+   502→  1122→                    >
+   503→  1123→                      <FileText className="w-3.5 h-3.5 shrink-0 text-zinc-400" />
+   504→  1124→                      <span className="truncate">{f.name}</span>
+   505→  1125→                      <button
+   506→  1126→                        onClick={() => setPendingFiles((prev) => prev.filter((_, pi) => pi !== fi))}
+   507→  1127→                        disabled={sending}
+   508→  1128→                        className="w-5 h-5 shrink-0 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+   509→  1129→                        title={`Remove ${f.name}`}
+   510→  1130→                        aria-label={`Remove ${f.name}`}
+   511→  1131→                      >
+   512→  1132→                        ×
+   513→  1133→                      </button>
+   514→  1134→                    </span>
+   515→  1135→                  )
+   516→  1136→                )}
+   517→  1137→              </div>
+   518→  1138→            )}
+   519→  1139→            {suggestCamera && (
+   520→  1140→              <button
+   521→  1141→                onClick={() => setCameraOpen(true)}
+   522→  1142→                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+   523→  1143→              >
+   524→  1144→                📸 Open the camera — the AI asked for a photo
+   525→  1145→              </button>
+   526→  1146→            )}
+   527→  1147→
+   528→  1148→            {retryPayload && (
+   529→  1149→              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+   530→  1150→                <ShieldAlert className="w-4 h-4 shrink-0" />
+   531→  1151→                <span className="flex-1 min-w-0 truncate">
+   532→  1152→                  {engineError
+   533→  1153→                    ? "The engine hiccuped on that one."
+   534→  1154→                    : "Your message didn't go through."}
+   535→  1155→                </span>
+   536→  1156→                <button
+   537→  1157→                  onClick={() => void send(retryPayload.text, retryPayload.files)}
+   538→  1158→                  disabled={sending}
+   539→  1159→                  className="shrink-0 h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
+   540→  1160→                >
+   541→  1161→                  <RefreshCw className="w-3 h-3" />
+   542→  1162→                  Retry
+   543→  1163→                </button>
+   544→  1164→              </div>
+   545→  1165→            )}
+   546→  1166→
+   547→  1167→            {sessionGone && (
+   548→  1168→              <button
+   549→  1169→                onClick={newPaper}
+   550→  1170→                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+   551→  1171→              >
+   552→  1172→                <Plus className="w-4 h-4" />
+   553→  1173→                Start a new paper
+   554→  1174→              </button>
+   555→  1175→            )}
+   556→  1176→
+   557→  1177→            {dictation.listening && (
+   558→  1178→              <p className="px-2 text-xs text-zinc-500 flex items-center gap-1.5">
+   559→  1179→                <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
+   560→  1180→                {dictation.interim || "Listening…"}
+   561→  1181→              </p>
+   562→  1182→            )}
+   563→  1183→            {dictation.lastError && (
+   564→  1184→              <p className="px-2 text-xs text-red-600">{dictation.lastError}</p>
+   565→  1185→            )}
+   566→  1186→
+   567→  1187→            <Composer
+   568→  1188→              value={input}
+   569→  1189→              onChange={setInput}
+   570→  1190→              onSend={() => void send(input, pendingFiles)}
+   571→  1191→              sending={sending}
+   572→  1192→              suggestCamera={suggestCamera}
+   573→  1193→              onOpenCamera={() => setCameraOpen(true)}
+   574→  1194→              onAttach={(e) => void handleGalleryPick(e)}
+   575→  1195→              dictation={dictation}
+   576→  1196→              hasAttachments={pendingFiles.length > 0}
+   577→  1197→            />
+   578→  1198→
+   579→  1199→            <p className="text-center text-[10px] text-zinc-400">
+   580→  1200→              The AI holds every tool — many photos & PDFs at once (merge · split · watermark),
+   581→  1201→              papers, letters, checking, sharing — just ask.
+   582→  1202→            </p>
+   583→  1203→          </div>
+   584→  1204→        </footer>
+   585→  1205→      </div>
+   586→  1206→
+   587→  1207→      {/* Overlays */}
+   588→  1208→      <CameraOverlay
+   589→  1209→        open={cameraOpen}
+   590→  1210→        onClose={() => setCameraOpen(false)}
+   591→  1211→        onCapture={handleCameraCapture}
+   592→  1212→      />
+   593→  1213→      {paperOpen && session && hasArtifact && (
+   594→  1214→        <PaperSheet
+   595→  1215→          session={session}
+   596→  1216→          composing={false}
+   597→  1217→          pages={pages}
+   598→  1218→          onPagesChange={setPages}
+   599→  1219→          onClose={() => setPaperOpen(false)}
+   600→  1220→          onMakeMain={async (version) => {
+   601→  1221→            const next = await selectPaperVersion(session.id, version);
+   602→  1222→            setSession(next);
+   603→  1223→          }}
+   604→  1224→        />
+   605→  1225→      )}
+   606→  1226→      {sending && !optimistic && !optimisticImage && !optimisticFiles && (
+   607→  1227→        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/85 text-white text-xs font-medium shadow-lg animate-pop-in max-w-[92vw]">
+   608→  1228→          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+   609→  1229→          <span className="min-w-0 truncate">
+   610→  1230→            {workingPhrase(false)}
+   611→  1231→            {elapsed > 0 ? ` · ${elapsed}s` : ""}
+   612→  1232→          </span>
+   613→  1233→        </div>
+   614→  1234→      )}
+   615→  1235→    </div>
+   616→  1236→  );
+   617→  1237→}
+   618→  1238→
