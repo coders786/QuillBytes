@@ -2220,6 +2220,39 @@ def test_safety_net_makes_the_claimed_edit_true(monkeypatch):
     assert result["changed"] is True
 
 
+def test_safety_net_catches_the_live_mcq_add_lie(monkeypatch):
+    """FOUND LIVE ON PRODUCTION (the exact phrase): 'Paanch aur MCQs add kar
+    do' — the lite model replied '5 aur MCQs add kar diye hain!' with ZERO
+    tool calls and the paper still had 20 questions, because 'MCQs' was not
+    an edit noun. The net must read the ask, run the pipeline and make the
+    claim TRUE."""
+    assert ca._is_edit_request("Paanch aur MCQs add kar do") is True
+    assert ca._is_edit_request("add 5 more mcqs about photosynthesis") is True
+    edited = json.loads(json.dumps(GOOD_PAPER))
+    extra = json.loads(json.dumps(GOOD_PAPER))
+    for i in range(1, 6):
+        extra["sections"][0]["items"].append({
+            "question_number": str(20 + i),
+            "question_text_verbatim": f"MCQ {i}",
+            "options": ["a", "b", "c", "d"],
+            "assigned_marks": 1,
+        })
+    rec = _patch_agent(
+        monkeypatch,
+        [{"text": "Bilkul, 5 aur MCQs add kar diye hain paper mein!"}],
+        edit_result=extra,
+    )
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [],
+        "Paanch aur MCQs add kar do",
+    )
+    assert rec["edit_calls"] == 1  # the net spent the pipeline
+    items = [it for s in result["paper"]["sections"] for it in s["items"]]
+    assert len(items) == 25  # the claim became TRUE
+    event = next(e for e in result["tool_events"] if e["type"] == "paper_composed")
+    assert event["edited"] is True and event["inferred"] is True
+
+
 def test_safety_net_runs_on_zero_calls_even_without_a_claim(monkeypatch):
     """The lite model ignores the edit AND does not even claim it ("ok." with
     no tool call) — the net still makes the ask happen; a silent ignore is

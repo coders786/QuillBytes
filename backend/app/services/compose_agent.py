@@ -3441,7 +3441,12 @@ _EDIT_VERB_RE = re.compile(
 _EDIT_NOUN_RE = re.compile(
     r"\b(question|questions|marks|mark|date|session|name|title|subject|school"
     r"|class|section|option|options|paragraph|letter|application|certificate"
-    r"|notice|header|instruction|instructions|total|word|words)\b"
+    r"|notice|header|instruction|instructions|total|word|words"
+    # found LIVE on production: "Paanch aur MCQs add kar do" — the lite model
+    # claimed the add with zero tool calls and the net stayed quiet because
+    # "MCQs" was not an artifact noun. The teacher's most common edit ask
+    # must always read as an edit.
+    r"|mcq|mcqs|mcq's|quiz)\b"
     r"|\b(sawal|sawalat|number|tareekh|naam|moazal)\b",
     re.IGNORECASE,
 )
