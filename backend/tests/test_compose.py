@@ -190,7 +190,8 @@ def fake_agent(monkeypatch):
             return json.loads(json.dumps(recorded["compose_paper"]))
         return json.loads(json.dumps(GOOD_PAPER))
 
-    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None):
+    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None, retry_note=""):
+        recorded.setdefault("edit_retry_notes", []).append(retry_note)
         if recorded["edit_artifact"] is not None:
             return json.loads(json.dumps(recorded["edit_artifact"]))
         return json.loads(json.dumps(current_artifact))  # identity edit
@@ -1999,3 +2000,142 @@ def test_api_select_version_swaps_main_deterministically(client, fake_agent):
         f"/api/compose/{sid2}/select_version", json={"version": 1},
         headers={"x-institution-id": "inst-compose"},
     ).status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# THE CONVERSATIONAL EDIT, END TO END AT THE API (user mandate: "make it
+# work and test until it is working") — the FULL loop the teacher runs:
+# chat create -> conversational edit -> the SESSION's paper really changed
+# and stays changed on a fresh GET. Plus the safety-net path and the
+# no-fake-change discipline through the real router.
+# ---------------------------------------------------------------------------
+
+def test_api_conversational_edit_round_trip(client, fake_agent):
+    """create -> edit_artifact(ops) -> the session's paper REALLY changed,
+    the response carries it, and a fresh GET proves it persisted."""
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
+    sid = client.post(
+        "/api/compose",
+        json={"first_message": "make a paper", "mode": "chat"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    before = client.get(
+        f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}
+    ).json()
+    assert "date_or_session" not in (before["paper"]["header"] or {})
+
+    # the engine answers with SURGICAL OPS — the worker mutates for real
+    fake_agent["edit_artifact"] = {
+        "mode": "ops",
+        "ops": [
+            {"op": "set_header", "field": "date_or_session",
+             "value": "25 March 2026"},
+            {"op": "edit_question", "match": "1", "marks": 2},
+        ],
+    }
+    fake_agent["script"] = [
+        {"calls": [{"name": "edit_artifact",
+                    "args": {"change_request": "date 25 March kar do aur pehle sawal ke marks 2 karo"}}],
+         "text": ""},
+        {"text": "Date 25 March kar di hai aur marks bhi."},
+    ]
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "date 25 March kar do aur pehle sawal ke marks 2 karo"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["paper"]["header"]["date_or_session"] == "25 March 2026"
+    # marks discipline held across the API boundary too
+    assert body["paper"]["header"]["total_marks"] == 21  # 19x1 + 2
+    # the event reports what REALLY applied (the truth the chip shows)
+    events = body["messages"][-1]["meta"]["tool_events"]
+    edit_event = next(e for e in events if e["type"] == "paper_composed")
+    assert edit_event["edited"] is True and edit_event["path"] == "ops"
+    assert len(edit_event["applied"]) == 3  # header + marks + recompute
+    # PERSISTED: a fresh GET shows the edited paper, not the stale one
+    after = client.get(
+        f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}
+    ).json()
+    assert after["paper"]["header"]["date_or_session"] == "25 March 2026"
+    assert after["paper"]["header"]["total_marks"] == 21
+
+
+def test_api_conversational_edit_safety_net_round_trip(client, fake_agent):
+    """FOUND LIVE: the lite model answers the edit with ZERO tool calls and
+    claims it in words. Through the REAL router, the net runs the pipeline
+    on the teacher's own words — the session's paper really moves."""
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
+    sid = client.post(
+        "/api/compose",
+        json={"first_message": "make a paper", "mode": "chat"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    fake_agent["edit_artifact"] = {
+        "mode": "ops",
+        "ops": [{"op": "set_header", "field": "date_or_session",
+                 "value": "1 April 2026"}],
+    }
+    fake_agent["script"] = [
+        {"text": "Date change kar diya hai ✓ — 1 April 2026."},  # NO tool call
+    ]
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "please change the exam date to 1 April 2026"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    assert res.json()["paper"]["header"]["date_or_session"] == "1 April 2026"
+    events = res.json()["messages"][-1]["meta"]["tool_events"]
+    assert any(
+        e["type"] == "paper_composed" and e.get("inferred") for e in events
+    )
+    after = client.get(
+        f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}
+    ).json()
+    assert after["paper"]["header"]["date_or_session"] == "1 April 2026"
+
+
+def test_api_conversational_edit_no_change_is_honest(client, fake_agent):
+    """The engine returns the artifact unchanged — the session's paper is
+    NEVER overwritten with a fake success and the turn stays clean."""
+    fake_agent["script"] = [
+        {"calls": COMPOSE_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
+    sid = client.post(
+        "/api/compose",
+        json={"first_message": "make a paper", "mode": "chat"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    stored = client.get(
+        f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}
+    ).json()["paper"]
+    fake_agent["edit_artifact"] = stored  # identity answer
+    fake_agent["script"] = [
+        {"calls": [{"name": "edit_artifact",
+                    "args": {"change_request": "make it harder"}}], "text": ""},
+        {"text": "Maaf kijiye — change nahi hua, dobara kehein."},
+    ]
+    res = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "make it harder"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    # two engine attempts (attempt + corrective retry), zero fake success
+    assert len(fake_agent["edit_retry_notes"]) == 2
+    assert "FAILED to change" in fake_agent["edit_retry_notes"][1]
+    assert body["paper"] == stored  # byte-for-byte the stored paper
+    events = body["messages"][-1]["meta"]["tool_events"]
+    assert not any(
+        e["type"] == "paper_composed" and e.get("edited") for e in events
+    )

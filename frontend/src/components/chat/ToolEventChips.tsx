@@ -53,7 +53,22 @@ export default function ToolEventChips({
             .join(", ");
           chip = `✓ Noted${keys ? `: ${keys}` : ""}`;
         } else if (ev.type === "paper_composed") {
-          chip = `✓ Paper composed${typeof ev.questions === "number" ? ` — ${ev.questions} questions` : ""}`;
+          // An edit re-uses the composed event with edited=true — the chip
+          // must say UPDATED (the teacher changed something, not composed
+          // anew), and show how many changes really applied.
+          chip = ev.edited
+            ? `✓ Paper updated${
+                Array.isArray(ev.applied) && ev.applied.length > 0
+                  ? ` — ${ev.applied.length} change${ev.applied.length === 1 ? "" : "s"}`
+                  : ""
+              }`
+            : `✓ Paper composed${
+                typeof ev.questions === "number" ? ` — ${ev.questions} questions` : ""
+              }`;
+        } else if (ev.type === "edit_failed") {
+          // THE HONESTY CHIP (user mandate: never a fake "done") — the reply
+          // claimed a change the engine could not make; the screen says so.
+          chip = "⚠ Change didn't go through — try again";
         } else if (ev.type === "batch_read") {
           // The BATCH skill's honest result — pages attached vs pages that
           // actually read (the orchestrator reports unreadable ones).

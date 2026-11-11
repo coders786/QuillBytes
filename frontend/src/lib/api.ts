@@ -708,7 +708,8 @@ export interface ComposeMessageMeta {
       | "file_ready"
       | "layout_changed"
       | "asked_details"
-      | "batch_read";
+      | "batch_read"
+      | "edit_failed";
     reason?: string;
     fields?: Record<string, string>;
     questions?: number;
@@ -718,6 +719,13 @@ export interface ComposeMessageMeta {
     title?: string;
     template?: string;
     edited?: boolean;
+    /** paper_composed(edited) / document_edited — the ops that REALLY applied
+     *  (the deterministic worker's report; length = the honest change count). */
+    applied?: Array<{ op?: string; detail?: string }>;
+    /** paper_composed(edited) — which application path ran (ops | rewrite). */
+    path?: string;
+    /** edit_failed — the honest reason the claimed change did not apply. */
+    detail?: string;
     /** file_ready — a PDF the agent's manipulation skills produced. */
     file_id?: string;
     filename?: string;

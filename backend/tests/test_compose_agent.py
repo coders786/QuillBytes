@@ -75,13 +75,14 @@ def _patch_agent(monkeypatch, steps, compose_result="paper", edit_result=None, d
             return None
         return json.loads(json.dumps(compose_result))
 
-    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None):
+    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None, retry_note=""):
         recorded["edit_calls"] += 1
         recorded["edit_requests"].append({
             "artifact": json.loads(json.dumps(current_artifact)),
             "is_document": is_document,
             "change_request": change_request,
             "focus": focus,
+            "retry_note": retry_note,
         })
         if edit_result is None:
             return None
@@ -566,10 +567,12 @@ def test_document_schema_tolerates_explicit_nulls():
 def test_agent_edit_document_nulls_normalized(monkeypatch):
     """The edit path normalizes the strong-model document candidate — explicit
     nulls from the model never reach the session (they used to 500 the PDF
-    render straight from production)."""
+    render straight from production). The edit also carries a REAL change, so
+    the no-fake-change detector lets it through."""
     edited = json.loads(json.dumps(GOOD_DOCUMENT))
     edited["cc_line"] = None
     edited["bullets"] = None
+    edited["body"][1] = "Kindly grant me leave for FIVE days. I shall be grateful."
     _patch_agent(
         monkeypatch,
         [
@@ -583,6 +586,7 @@ def test_agent_edit_document_nulls_normalized(monkeypatch):
                                document=json.loads(json.dumps(GOOD_DOCUMENT)))
     assert result["document"]["cc_line"] == ""
     assert result["document"]["bullets"] == []
+    assert "FIVE days" in result["document"]["body"][1]
 
 
 def test_agent_edit_paper_invalid_candidate_is_honest(monkeypatch):
@@ -1508,17 +1512,26 @@ def test_execute_set_layout_wrong_target_is_honest_friction():
 def test_agent_edit_artifact_preserves_the_layout(monkeypatch):
     """LAYOUT SURVIVES CONTENT: a strong-model edit regenerates the artifact
     WITHOUT layout keys (the content schema has none) — the loop must ride
-    the teacher's look choices back onto the regenerated paper."""
+    the teacher's look choices back onto the regenerated paper. The engine
+    returns a REAL content change (an extra question); with NO content change
+    the edit is honestly rejected now (see the no-change pin)."""
     layouted = json.loads(json.dumps(GOOD_PAPER))
     layouted["layout"] = {"line_spacing": "relaxed", "columns": "two"}
+    edited = json.loads(json.dumps(GOOD_PAPER))
+    edited["sections"][0]["items"].append({
+        "question_number": "21",
+        "question_text_verbatim": "نئون سوال",
+        "options": [], "assigned_marks": 1,
+    })
     _patch_agent(monkeypatch, [{"calls": [{"name": "edit_artifact",
                                            "args": {"change_request": "add 2 more MCQs"}}]},
                                {"text": "Done — 2 more MCQs added."}],
-                 edit_result=json.loads(json.dumps(GOOD_PAPER)))
+                 edit_result=edited)
     result = ca.run_agent_turn(layouted, [], "add 2 more MCQs")
     assert result["changed"] is True
     assert result["paper"]["layout"]["line_spacing"] == "relaxed"
     assert result["paper"]["layout"]["columns"] == "two"
+    assert len(result["paper"]["sections"][0]["items"]) == 21
 
 
 def test_agent_layout_safety_net_makes_the_claim_true(monkeypatch):
@@ -2072,3 +2085,245 @@ def test_ride_paper_set_keeps_versions_alive():
     ca._ride_paper_set(None, target)  # never raises
     assert target["main_index"] == 1
     ca._ride_paper_set({"paper_set": [{"category": "z"}]}, None)  # never raises
+
+
+# ---------------------------------------------------------------------------
+# wave: the DETERMINISTIC conversational edit (user mandate: "the
+# conversational edit is not working — make it work and test until it is")
+# ---------------------------------------------------------------------------
+
+def test_agent_edit_ops_envelope_applies_deterministically(monkeypatch):
+    """The engine answers with tiny SURGICAL OPS — the worker applies them in
+    pure Python: the paper REALLY changes, edit_calls == 1, and the event
+    carries the applied ops (the truth the chip shows)."""
+    ops_envelope = {
+        "mode": "ops",
+        "ops": [{"op": "set_header", "field": "date_or_session",
+                 "value": "25 March 2026"}],
+    }
+    _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "date 25 March kar do"}}], "text": ""},
+            {"text": "Date 25 March kar di hai."},
+        ],
+        edit_result=ops_envelope,
+    )
+    result = ca.run_agent_turn(json.loads(json.dumps(GOOD_PAPER)), [], "date change")
+    assert result["paper"] is not None
+    assert result["paper"]["header"]["date_or_session"] == "25 March 2026"
+    # nothing else drifted — every untouched question survived byte-for-byte
+    original = json.loads(json.dumps(GOOD_PAPER))
+    assert result["paper"]["sections"] == original["sections"]
+    assert result["changed"] is True
+    event = next(e for e in result["tool_events"] if e["type"] == "paper_composed")
+    assert event["edited"] is True
+    assert event["path"] == "ops"
+    assert event["applied"][0]["op"] == "set_header"
+
+
+def test_agent_edit_no_change_is_honest_after_retry(monkeypatch):
+    """The engine returns the artifact UNCHANGED (the old silent-fake-success):
+    the change detector refuses it, the corrective retry runs, and when the
+    retry also changes nothing the tool reports an HONEST failure — no
+    paper_composed event, no changed flag."""
+    # A production session paper IS a normalized dump — build the fixture the
+    # same way so an unchanged rewrite compares equal to it.
+    base = ca._normalize_paper_candidate(json.loads(json.dumps(GOOD_PAPER)))
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "make it harder"}}], "text": ""},
+            {"text": "Maaf kijiye, change nahi hua."},
+        ],
+        edit_result=base,
+    )
+    result = ca.run_agent_turn(json.loads(json.dumps(base)), [], "make it harder")
+    assert rec["edit_calls"] == 2  # attempt + corrective retry
+    assert "FAILED to change the artifact" in rec["edit_requests"][1]["retry_note"]
+    assert result["paper"] is None  # the session's paper is untouched
+    assert result["changed"] is False
+    assert result["tool_events"] == []
+    # the tool result the MODEL saw was an honest failure, not a success
+    assert result["reply"] == "Maaf kijiye, change nahi hua."
+
+
+def test_agent_edit_rejected_ops_feed_the_corrective_retry(monkeypatch):
+    """First answer references a question that does not exist; the applier's
+    REAL rejections ride the retry — and the retry's ops succeed."""
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "title badal do"}}], "text": ""},
+            {"text": "Title badal di hai."},
+        ],
+    )
+    rec["retry_notes"] = []
+    queue = [
+        {"mode": "ops", "ops": [
+            {"op": "edit_question", "match": "۹۹۹", "marks": 5},
+        ]},
+        {"mode": "ops", "ops": [
+            {"op": "set_header", "field": "exam_title", "value": "نصاب امتحان"},
+        ]},
+    ]
+
+    def _fake_edit(client, types, current_artifact, is_document, change_request,
+                   focus, model=None, retry_note=""):
+        rec["edit_calls"] += 1
+        rec["retry_notes"].append(retry_note)
+        return queue.pop(0)
+
+    monkeypatch.setattr(ca, "_structured_edit_call", _fake_edit)
+    result = ca.run_agent_turn(json.loads(json.dumps(GOOD_PAPER)), [], "title badal do")
+    assert rec["edit_calls"] == 2
+    assert rec["retry_notes"][0] == ""  # the first attempt carries no note
+    assert "۹۹۹" in rec["retry_notes"][1] and "not found" in rec["retry_notes"][1]
+    assert result["paper"]["header"]["exam_title"] == "نصاب امتحان"
+    assert result["changed"] is True
+
+
+def test_safety_net_makes_the_claimed_edit_true(monkeypatch):
+    """FOUND LIVE: the lite model answers a content change in plain words with
+    ZERO function calls. The net runs the deterministic pipeline on the
+    teacher's own words so the words become TRUE — the paper really moves."""
+    edited = json.loads(json.dumps(GOOD_PAPER))
+    edited["header"]["date_or_session"] = "25 March 2026"
+    _patch_agent(
+        monkeypatch,
+        [{"text": "Date change kar diya hai ✓ — 25 March 2026 set ho gayi."}],
+        edit_result=edited,
+    )
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [],
+        "please change the date to 25 March 2026",
+    )
+    assert result["paper"]["header"]["date_or_session"] == "25 March 2026"
+    event = next(e for e in result["tool_events"] if e["type"] == "paper_composed")
+    assert event["edited"] is True and event["inferred"] is True
+    assert result["changed"] is True
+
+
+def test_safety_net_runs_on_zero_calls_even_without_a_claim(monkeypatch):
+    """The lite model ignores the edit AND does not even claim it ("ok." with
+    no tool call) — the net still makes the ask happen; a silent ignore is
+    as broken as a false claim."""
+    edited = json.loads(json.dumps(GOOD_PAPER))
+    edited["header"]["date_or_session"] = "1 April 2026"
+    _patch_agent(
+        monkeypatch,
+        [{"text": "Ok."}],
+        edit_result=edited,
+    )
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [],
+        "change the exam date to 1 April 2026",
+    )
+    assert result["paper"]["header"]["date_or_session"] == "1 April 2026"
+
+
+def test_safety_net_never_fires_on_questions_creations_or_noise(monkeypatch):
+    """Conservative by design: a model question back, a creation ask, and
+    plain thanks NEVER burn an engine edit call."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"text": "Kaunsi date? Bas bata dein."}],
+    )
+    paper = json.loads(json.dumps(GOOD_PAPER))
+    r1 = ca.run_agent_turn(paper, [], "Which date should I set for the paper?")
+    r2 = ca.run_agent_turn(paper, [], "write me a new leave application")
+    r3 = ca.run_agent_turn(paper, [], "Thanks!")
+    assert rec["edit_calls"] == 0
+    for r in (r1, r2, r3):
+        assert r["paper"] is None
+        assert r["tool_events"] == []
+
+
+def test_safety_net_looks_belong_to_the_layout_net(monkeypatch):
+    "A LOOK ask (lines/margins/font) is never hijacked by the edit net — the layout net owns it."
+    rec = _patch_agent(
+        monkeypatch,
+        [{"text": "Layout one-line-one-question kar diya."}],
+    )
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [],
+        "one line one question kar do",
+    )
+    assert rec["edit_calls"] == 0  # the EDIT pipeline never ran
+    kinds = [e["type"] for e in result["tool_events"]]
+    assert kinds == ["layout_changed"]  # the LAYOUT net answered, honestly
+
+
+def test_safety_net_honest_failure_marks_the_false_claim(monkeypatch):
+    "The reply claimed it; the engine could not deliver — edit_failed marks it."
+    _patch_agent(
+        monkeypatch,
+        [{"text": "Marks theek kar diya hai ✓"}],
+        edit_result=None,
+    )
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [],
+        "change the marks of question 3 to 5",
+    )
+    kinds = [e["type"] for e in result["tool_events"]]
+    assert "edit_failed" in kinds
+    assert result["paper"] is None
+
+
+def test_tool_edit_attempted_failure_never_double_burns(monkeypatch):
+    "The model called edit_artifact, the engine failed, the reply claims it — the net must NOT re-run; one edit_failed marks it."
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "more marks"}}], "text": ""},
+            {"text": "Marks update kar diye ✓"},
+        ],
+        edit_result=None,
+    )
+    result = ca.run_agent_turn(json.loads(json.dumps(GOOD_PAPER)), [], "more marks")
+    assert rec["edit_calls"] == 2  # attempt + retry, NEVER a third
+    kinds = [e["type"] for e in result["tool_events"]]
+    assert kinds.count("edit_failed") == 1
+    assert result["paper"] is None
+
+
+def test_batch_page_reader_has_no_name_error(monkeypatch):
+    "FOUND LIVE: _batch_read_page referenced an undefined gen_model — every page died. Pinned fixed."
+    class _Types:
+        class GenerateContentConfig:
+            def __init__(self, **kw):
+                pass
+
+        class ThinkingConfig:
+            def __init__(self, **kw):
+                pass
+
+        class Part:
+            @staticmethod
+            def from_bytes(data, mime_type):
+                return object()
+
+            @staticmethod
+            def from_text(text):
+                return object()
+
+        class Content:
+            def __init__(self, role, parts):
+                pass
+
+    class _Resp:
+        text = "صفحو: ساليانو امتحان"
+
+    class _Models:
+        def generate_content(self, **kw):
+            return _Resp()
+
+    class _Client:
+        models = _Models()
+
+    out = ca._batch_read_page(_Client(), _Types(), b"blob", "image/png", "", model=None)
+    assert "ساليانو" in out

@@ -95,6 +95,7 @@ from app.services.gemini_provider import (
 )
 from app.services import pdf_tools
 from app.services import artifact_layout
+from app.services import edit_ops
 
 AGENT_MAX_STEPS = 5  # generate calls per teacher turn (loop + retries)
 MAX_OUTPUT_TOKENS = 24_000
@@ -217,6 +218,9 @@ def _skill_summary(payload: Any) -> Optional[str]:
         if payload.get("total_marks") is not None:
             out += f" · {payload['total_marks']} marks"
         return out
+    applied = payload.get("applied")
+    if isinstance(applied, list) and applied:
+        return f"{len(applied)} change{'s' if len(applied) != 1 else ''} applied"
     if isinstance(payload.get("changed"), dict) and payload["changed"]:
         vals = [
             (d.get("to") if isinstance(d, dict) else str(d))
@@ -1299,21 +1303,29 @@ def _structured_edit_call(
     change_request: str,
     focus: str,
     model: Optional[str] = None,
+    retry_note: str = "",
 ) -> Optional[Dict[str, Any]]:
-    """The edit_artifact power: regenerate the CURRENT artifact (paper or
-    document) with the teacher's change applied — ONE strong-model call
-    pinned to JSON, fed the artifact itself. The lite chat model never has
-    to reconstruct anything: it relays the request, the engine does the edit.
+    """The edit_artifact power's WIRE call: the engine answers with the
+    ops-or-rewrite envelope (edit_ops.EDIT_OPS_SHAPE) — tiny surgical ops
+    for nameable changes (nothing to truncate, nothing to drift), a full
+    rewrite only for generative changes. The DETERMINISTIC applier in
+    edit_ops.py does the actual mutation (see _run_edit_pipeline); this
+    function only carries the conversation to the strong model and back.
+
+    A bare-artifact answer (no envelope) is accepted too — the pipeline
+    treats it as a rewrite; test doubles and older probes rely on it.
+    `retry_note` carries the applier's REAL rejections back to the engine
+    on the corrective retry — the model fixes what actually failed.
     """
     from app.schemas.document import DOCUMENT_JSON_SHAPE
+    from app.services.edit_ops import EDIT_OPS_SHAPE
 
     if is_document:
         shape = DOCUMENT_JSON_SHAPE
         rules = (
-            "Apply the change EXACTLY and keep every part the teacher did NOT ask "
-            "to change. Write like a real school office: respectful, precise, "
-            "complete. The document's language follows the teacher's language — "
-            "an English or Roman-Urdu request prints a Latin-script document, "
+            "Write like a real school office: respectful, precise, complete. "
+            "The document's language follows the teacher's language — an "
+            "English or Roman-Urdu request prints a Latin-script document, "
             "Sindhi/Urdu script stays in that script."
         )
         label = "DOCUMENT"
@@ -1327,24 +1339,26 @@ def _structured_edit_call(
             'number|null, "translation_verbatim": str|null}]}]}'
         )
         rules = (
-            "Keep every question the teacher did NOT ask to change. Apply the "
-            "change exactly; total_marks equals the sum of question marks; "
-            "questions ONLY — never answers or solutions; MCQ options are plain "
-            "strings WITHOUT letter prefixes."
+            "Keep every question the teacher did NOT ask to change. total_marks "
+            "equals the sum of question marks; questions ONLY — never answers "
+            "or solutions; MCQ options are plain strings WITHOUT letter prefixes."
         )
         label = "PAPER"
 
     system = (
         f"You are the artifact-editing engine inside SonarDocs. You receive the "
-        f"current {label} JSON and one change request. Output ONLY the JSON of the "
-        f"COMPLETE updated {label} — no commentary, no code fences — exactly in "
+        f"current {label} JSON and one change request. Output ONLY JSON — no "
+        f"commentary, no code fences — in ONE of these two shapes:\n\n"
+        f"{EDIT_OPS_SHAPE}\n\n"
+        f"When you choose the rewrite shape, the artifact must be EXACTLY in "
         f"this shape:\n{shape}\n{rules}"
     )
     user = (
         f"CURRENT {label} JSON:\n{json.dumps(current_artifact, ensure_ascii=False)}\n\n"
         f"CHANGE REQUEST: {change_request or '(unspecified — improve polish only)'}\n"
         + (f"FOCUS: {focus}\n" if focus else "")
-        + "Output the complete updated JSON now."
+        + (f"SYSTEM NOTE: {retry_note}\n" if retry_note else "")
+        + "Respond with the ops or rewrite JSON now."
     )
     # THINKING FLOOR (user mandate): the language being EDITED decides the
     # engine's thinking — a Sindhi paper edit thinks medium, english low.
@@ -1353,6 +1367,124 @@ def _structured_edit_call(
         language=_artifact_language(current_artifact),
         model=model,
     )
+
+
+def _apply_edit_envelope(
+    raw: Any,
+    current: Dict[str, Any],
+    is_document: bool,
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """Turn the engine's edit answer into a REAL candidate artifact.
+
+    Accepts the ops-or-rewrite envelope AND a bare artifact dict (legacy
+    shapes / test doubles). Applies ops DETERMINISTICALLY via edit_ops;
+    validates rewrites exactly as the compose path does. Returns
+    (candidate_or_None, report) where report carries path/applied/rejected —
+    the truth the tool result and the chips show. Nothing here can fake a
+    change: an answer that mutates nothing yields candidate=None.
+    """
+    report: Dict[str, Any] = {
+        "path": None, "applied": [], "rejected": [], "detail": "",
+    }
+    if not isinstance(raw, dict):
+        report["detail"] = "engine returned no JSON"
+        return None, report
+
+    ops = raw.get("ops")
+    if isinstance(ops, list) and raw.get("mode") != "rewrite":
+        result = edit_ops.apply_edit_ops(current, ops, is_document)
+        report["path"] = "ops"
+        report["applied"] = result.get("applied") or []
+        report["rejected"] = result.get("rejected") or []
+        report["detail"] = edit_ops.describe_report(result)
+        if not report["applied"]:
+            return None, report
+        candidate = result["artifact"]
+    else:
+        rewritten = raw.get("artifact") if isinstance(raw.get("artifact"), dict) else raw
+        if not isinstance(rewritten, dict):
+            report["detail"] = "engine returned no usable artifact"
+            return None, report
+        report["path"] = "rewrite"
+        candidate = (
+            _normalize_document_candidate if is_document else _normalize_paper_candidate
+        )(rewritten)
+        if candidate is None:
+            report["detail"] = "the rewritten artifact failed validation"
+            return None, report
+
+    # THE CHANGE DETECTOR — a candidate identical to the current artifact is
+    # NOT an edit (the old path reported edited=True on exactly this and the
+    # teacher's screen never moved). Nothing changed -> honest failure.
+    # Compared against BOTH the raw current AND its normalized form — legacy
+    # stored papers may lack the defaults validation adds, and a rewrite that
+    # only adds those defaults changed NOTHING the teacher can see.
+    same_current = False
+    if not edit_ops.artifacts_differ(current, candidate):
+        same_current = True
+    else:
+        normalized_current = (
+            _normalize_document_candidate if is_document else _normalize_paper_candidate
+        )(current)
+        if normalized_current is not None and not edit_ops.artifacts_differ(
+            normalized_current, candidate
+        ):
+            same_current = True
+    if same_current:
+        if report["path"] == "ops":
+            report["detail"] = report["detail"] or "ops applied no actual change"
+        else:
+            report["detail"] = report["detail"] or "the rewrite equals the current artifact"
+        return None, report
+    return candidate, report
+
+
+def _run_edit_pipeline(
+    state: Dict[str, Any],
+    current: Dict[str, Any],
+    is_document: bool,
+    change_request: str,
+    focus: str,
+    model: Optional[str] = None,
+) -> Tuple[Optional[Dict[str, Any]], Dict[str, Any]]:
+    """The whole edit engine path, verified: wire call -> deterministic
+    application (ops) or validated rewrite -> change detection -> ONE
+    corrective retry fed by the applier's REAL rejections. Returns
+    (candidate_or_None, report) — candidate None means NOTHING changed and
+    the teacher will be told so, never a fake success."""
+    _genai, types = _ensure_sdk()
+    raw = _rotating(
+        _get_or_build_client,
+        lambda client: _structured_edit_call(
+            client, types, current, is_document,
+            change_request, focus, model=model,
+        ),
+    )
+    candidate, report = _apply_edit_envelope(raw, current, is_document)
+    if candidate is not None:
+        return candidate, report
+
+    # CORRECTIVE RETRY — the engine hears exactly what its first answer did
+    # wrong (validation failure, rejected ops, or a no-op answer).
+    reasons = report.get("detail") or "the answer did not apply the change"
+    rejected = report.get("rejected") or []
+    if rejected:
+        reasons += "; rejected: " + "; ".join(
+            f"{r.get('op')}: {r.get('reason')}" for r in rejected[:6] if isinstance(r, dict)
+        )
+    retry_note = (
+        f"Your previous response FAILED to change the artifact: {reasons}. "
+        "Fix exactly that and answer again — ops must reference real question "
+        "numbers/text from the CURRENT artifact; a rewrite must differ from it."
+    )
+    raw2 = _rotating(
+        _get_or_build_client,
+        lambda client: _structured_edit_call(
+            client, _ensure_sdk()[1], current, is_document,
+            change_request, focus, model=model, retry_note=retry_note,
+        ),
+    )
+    return _apply_edit_envelope(raw2, current, is_document)
 
 
 def _structured_document_call(
@@ -1750,10 +1882,22 @@ def _render_artifact_pdf(state: Dict[str, Any], artifact: Dict[str, Any], is_doc
             pass
 
 
-def _batch_read_page(client: Any, types: Any, blob: bytes, mime: str, goal: str) -> str:
+def _batch_read_page(
+    client: Any,
+    types: Any,
+    blob: bytes,
+    mime: str,
+    goal: str,
+    model: Optional[str] = None,
+) -> str:
     """One worker read of one page — the BATCH skill's per-page call. Plain
     verbatim transcription (no JSON contract to break); the orchestrator
     does the structuring from the merged transcript."""
+    # FOUND LIVE (bug): this function referenced an undefined `gen_model`,
+    # so EVERY page read raised NameError — swallowed per-page, the whole
+    # batch reported "none of the pages could be read". Workers are pinned
+    # to the paper engine unless the caller says otherwise.
+    gen_model = model or PAPER_MODEL
     config = types.GenerateContentConfig(
         temperature=0.1,
         max_output_tokens=4_096,
@@ -1967,6 +2111,7 @@ def _execute_tool(
                 ),
             }
         candidate = state.get("_edit_candidate")
+        report = state.get("_edit_report") or {}
         if candidate:
             if is_doc:
                 state["document"] = candidate
@@ -1974,13 +2119,19 @@ def _execute_tool(
                 state["tool_events"].append({
                     "type": "document_edited",
                     "template": candidate.get("template") or "",
+                    "applied": report.get("applied") or [],
+                    "path": report.get("path") or "",
                 })
                 return True, {
                     "edited": True,
                     "artifact": "document",
+                    "what_changed": report.get("detail") or "",
+                    "applied": report.get("applied") or [],
+                    "rejected": report.get("rejected") or [],
                     "note": (
                         "The updated document is on the teacher's screen. Confirm in "
-                        "ONE short warm sentence; never repeat its content."
+                        "ONE short warm sentence; report EXACTLY what_changed and "
+                        "nothing more — never repeat its content."
                     ),
                 }
             n, marks = _count_paper(candidate)
@@ -1989,22 +2140,32 @@ def _execute_tool(
             state["tool_events"].append({
                 "type": "paper_composed", "questions": n, "total_marks": marks,
                 "edited": True,
+                "applied": report.get("applied") or [],
+                "path": report.get("path") or "",
             })
             return True, {
                 "edited": True,
                 "artifact": "paper",
                 "questions": n,
                 "total_marks": marks,
+                "what_changed": report.get("detail") or "",
+                "applied": report.get("applied") or [],
+                "rejected": report.get("rejected") or [],
                 "note": (
                     "The updated paper is on the teacher's screen. Confirm in ONE "
-                    "short warm sentence; never repeat its content."
+                    "short warm sentence; report EXACTLY what_changed and nothing "
+                    "more — never repeat the paper's content."
                 ),
             }
         return False, {
             "edited": False,
+            "detail": report.get("detail") or "",
             "error": (
-                "Edit hiccup — tell the teacher plainly that the change did not go "
-                "through this moment and ask them to say 'go on' to try again."
+                "The edit did NOT go through — nothing on the artifact changed. "
+                "Tell the teacher plainly that the change did not stick this "
+                "moment and ask them to say 'go on' to try again (or to say the "
+                "change in a slightly different way). NEVER claim the edit "
+                "happened."
             ),
         }
 
@@ -2440,7 +2601,9 @@ def _execute_tool(
                 blob, mime = _decode_data_url(url)
                 text = _rotating(
                     _get_or_build_client,
-                    lambda client: _batch_read_page(client, types, blob, mime, goal),  # noqa: B023 — loop-local use
+                    lambda client: _batch_read_page(
+                        client, types, blob, mime, goal, model=paper_model_used
+                    ),  # noqa: B023 — loop-local use
                 )
                 pages_out.append({"page": idx, "text": (text or "").strip()[:4_000]})
             except Exception:  # noqa: BLE001 — one bad page never kills the batch
@@ -2518,9 +2681,58 @@ _LOOK_RE = re.compile(
 )
 _CLAIM_RE = re.compile(
     r"\b(changed|change kar|done|updated|applied|adjusted|set |ho gaya|hogaya"
-    r"|badal|tabdeel|kar diya|kar dia|bana diya|update kar)\b",
+    r"|badal|tabdeel|kar diya|kar dia|kar diye|kar din|kar da|bana diya|update kar)\b",
     re.IGNORECASE,
 )
+
+# THE EDIT SAFETY NET's intent reader (found live, twice: the lite model
+# answered a content change in plain words — "date change kar diya hai ✓" —
+# with ZERO function calls, so nothing ever moved on the teacher's screen;
+# the layout/merge nets could not catch it because the ask was CONTENT).
+# A message reads as a conversational edit when a change verb AND an
+# artifact noun appear together, or a comparative asks for more/less of the
+# same — and does NOT read as creating something new.
+_EDIT_VERB_RE = re.compile(
+    r"\b(change|changes|replace|rename|update|fix|correct|revise|swap|add|adds"
+    r"|remove|removes|delete|drop|insert|shorten|lengthen|make)\b"
+    r"|\b(badal|badlo|tabdeel|theek|hatao|hata|hatan|lagao|jamao|barha|barhao"
+    r"|ghata|ghatao|karo)\b|\bkar (do|dijiye|dein|dena|den)\b",
+    re.IGNORECASE,
+)
+_EDIT_NOUN_RE = re.compile(
+    r"\b(question|questions|marks|mark|date|session|name|title|subject|school"
+    r"|class|section|option|options|paragraph|letter|application|certificate"
+    r"|notice|header|instruction|instructions|total|word|words)\b"
+    r"|\b(sawal|sawalat|number|tareekh|naam|moazal)\b",
+    re.IGNORECASE,
+)
+_EDIT_COMP_RE = re.compile(
+    r"\b(harder|easier|tougher|simpler|shorter|longer|more|fewer|less)\b"
+    r"|\b(mushkil|aasan|sahl|bara|chhota|zyada|kam)\b",
+    re.IGNORECASE,
+)
+_EDIT_CREATE_RE = re.compile(
+    r"\b(make|compose|create|write|draft|banao|bana do|bana dein|tayyar)\b"
+    r"[^\n]{0,24}\b(a|an|another|one|new)\b[^\n]{0,16}\b(paper|document|letter"
+    r"|application|notice|certificate|slip)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_edit_request(text: str) -> bool:
+    """TRUE only for conversational CONTENT-edit asks on something that
+    exists — conservative on purpose: a false fire would run an engine call
+    nobody asked for. Creation asks and look asks are NOT edit requests
+    (they belong to compose/create_document and set_layout)."""
+    low = (text or "").strip()
+    if not low or _LOOK_RE.search(low):
+        return False  # looks are the LAYOUT net's job, never an edit
+    comparative = bool(_EDIT_COMP_RE.search(low))
+    if comparative and _EDIT_VERB_RE.search(low):
+        return True  # "make the MCQs harder" — an edit despite 'make'
+    if _EDIT_CREATE_RE.search(low):
+        return False  # "write me a leave application" — a creation ask
+    return bool(_EDIT_VERB_RE.search(low) and _EDIT_NOUN_RE.search(low))
 
 
 def _infer_look_tasks(text: str) -> Dict[str, str]:
@@ -2857,19 +3069,14 @@ def run_agent_turn(
                 edit_args = next(
                     (args for name, args in calls if name == TOOL_EDIT_ARTIFACT), {}
                 )
-                candidate = (
-                    _normalize_document_candidate if is_doc else _normalize_paper_candidate
-                )(
-                    _rotating(
-                        _get_or_build_client,
-                        lambda client: _structured_edit_call(
-                            client, types, current, is_doc,
-                            str(edit_args.get("change_request") or ""),
-                            str(edit_args.get("focus") or ""),
-                            model=paper_model_used,
-                        ),
-                    )
+                state["_edit_attempted"] = True  # the net never double-burns
+                candidate, report = _run_edit_pipeline(
+                    state, current, is_doc,
+                    str(edit_args.get("change_request") or ""),
+                    str(edit_args.get("focus") or ""),
+                    model=paper_model_used,
                 )
+                state["_edit_report"] = report
                 # LAYOUT SURVIVES CONTENT (found live: an edit_artifact pass
                 # wiped the layout the set_layout worker had applied — the
                 # strong model regenerates the CONTENT schema, which has no
@@ -3050,7 +3257,7 @@ def run_agent_turn(
             except Exception:  # noqa: BLE001 — the model's reply stands; ask again works
                 pass
 
-    # SAFETY NET (found live in production): the lite model sometimes asks for
+    # SAFETY NET (found live in production, twice): the lite model sometimes asks for
     # a photo in plain prose without calling open_camera — the words alone
     # open nothing on the teacher's screen. When the reply clearly invites a
     # photo and no tool event fired, infer the camera_opened event (reason is
@@ -3070,6 +3277,90 @@ def run_agent_turn(
             state["tool_events"].append(
                 {"type": "camera_opened", "reason": "inferred-from-reply"}
             )
+
+    # SAFETY NET — THE CONVERSATIONAL EDIT (the mandate: "the conversational
+    # edit is not working — make it work"). Found live: the lite model
+    # answers a content change in plain words ("date change kar diya hai ✓",
+    # "marks theek kar diye") with ZERO function calls — nothing moves, the
+    # claim is false, and the teacher asks why the edit is not working.
+    # When an artifact exists, the teacher's message plainly asks for a
+    # CONTENT change, no artifact-producing skill ran this turn, and either
+    # the reply claims success or the model called no tool at all, run the
+    # DETERMINISTIC edit pipeline on the teacher's own words so the words on
+    # the screen become TRUE. Engine failure here surfaces honestly as an
+    # edit_failed event — never a fake chip, never a fake "done".
+    _artifact_now, _is_doc_now = _current_artifact(state)
+    _produced = {
+        "paper_composed", "document_created", "document_edited", "layout_changed",
+    }
+    if (
+        _artifact_now is not None
+        and user_text
+        and _is_edit_request(user_text)
+        and not state.get("_edit_attempted")
+        and not any(e["type"] in _produced for e in state["tool_events"])
+        and (
+            (reply and _CLAIM_RE.search(reply))
+            or (function_call_count == 0 and reply and "?" not in reply)
+        )
+    ):
+        net_target, net_is_doc = _artifact_now, _is_doc_now
+        net_candidate, net_report = _run_edit_pipeline(
+            state, net_target, net_is_doc, user_text, "", model=paper_model_used,
+        )
+        if net_candidate is not None:
+            # Layout + version-set ride (same discipline as the tool path).
+            if isinstance(net_target.get("layout"), dict):
+                net_candidate["layout"] = artifact_layout.normalize_layout(
+                    net_target["layout"]
+                )
+            _ride_paper_set(net_target, net_candidate)
+            if net_is_doc:
+                state["document"] = net_candidate
+                state["paper"] = None
+                state["tool_events"].append({
+                    "type": "document_edited",
+                    "template": net_candidate.get("template") or "",
+                    "applied": net_report.get("applied") or [],
+                    "path": net_report.get("path") or "",
+                    "inferred": True,
+                })
+            else:
+                state["paper"] = net_candidate
+                state["document"] = None
+                n_net, marks_net = _count_paper(net_candidate)
+                state["tool_events"].append({
+                    "type": "paper_composed", "questions": n_net,
+                    "total_marks": marks_net, "edited": True,
+                    "applied": net_report.get("applied") or [],
+                    "path": net_report.get("path") or "",
+                    "inferred": True,
+                })
+        elif reply and _CLAIM_RE.search(reply):
+            # The reply CLAIMED the change and the pipeline could not make it
+            # true — the screen must say so (the unforgivable answer is a
+            # false "done" with nothing marking it false).
+            state["tool_events"].append({
+                "type": "edit_failed",
+                "detail": (net_report.get("detail") or "the change did not apply")[:160],
+            })
+
+    # The PATHOLOGICAL variant (found live): the model DID call edit_artifact,
+    # the engine failed, the tool result said so honestly — and the model
+    # STILL replied "changed ✓". The tool result is the truth; the chip must
+    # mark the claim false so the teacher retries instead of printing.
+    if (
+        state.get("_edit_attempted")
+        and state.get("_edit_candidate") is None
+        and reply
+        and _CLAIM_RE.search(reply)
+        and not any(e["type"] in _produced for e in state["tool_events"])
+        and not any(e["type"] == "edit_failed" for e in state["tool_events"])
+    ):
+        state["tool_events"].append({
+            "type": "edit_failed",
+            "detail": "the engine reported the change did not go through",
+        })
 
     return {
         "reply": reply.strip(),
