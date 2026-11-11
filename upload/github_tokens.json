@@ -1,11 +1,10 @@
 {
-  "_comment": "PERSISTENT credential store (this folder survived the last sandbox reset). User explicitly asked to store these on the server. NOTE: tool OUTPUTS mask github tokens (view-level) — values on disk are real.",
+  "_comment": "PERSISTENT credential store (survives sandbox resets). Tool OUTPUTS mask github tokens (view-level) — values on disk are real. 2026-11-10 user directive: SonarDocs-AntigravityVer IS THE MAIN repo; it is the recovery source (a sandbox reset wiped /home/z/repos and it was re-cloned from here).",
   "github": {
     "user": "coders786",
-    "antigravity-repo-push (WORKS: coders786/SonarDocs-AntigravityVer; scoped to that repo ONLY)": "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",
-    "sonardocs-pat-22 (identity=coders786; CAN create repos (Administration) but CANNOT push — needs Contents:read/write + repo grant to populate coders786/SonarDocs)": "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",
-    "repo coders786/SonarDocs (created 2026-11-10, private, via sonardocs-pat-22)": "push PENDING — both PATs 403 Contents; grant Contents:read/write on the PAT then: git push sonardocs main --tags",
-    "repo coders786/SonarDocs-AntigravityVer": "primary remote origin — pushes WORK via antigravity-repo-push PAT"
+    "MAIN repo = coders786/SonarDocs-AntigravityVer (full access via the PAT below; origin remote; primary + recovery source)": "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",
+    "sonardocs-pat-22 (identity=coders786; can create repos but CANNOT push — parked)": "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",
+    "coders786/SonarDocs (created 2026-11-10, private, EMPTY — parked after user made AntigravityVer the main)": "delete anytime via API if unwanted"
   },
   "vercel": {
     "smartboard": "vcp_8Yk0WqOgpvmznKjOCtL1Poa7SAPVLaclSdaJqRK1Zwq7g76I4145c5do",
