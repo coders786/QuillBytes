@@ -2443,3 +2443,152 @@ def test_set_layout_promotes_onto_a_turn_artifact(monkeypatch):
     assert result["paper"]["layout"]["margin_in"] == 0.12
     types_fired = [e["type"] for e in result["tool_events"]]
     assert "paper_composed" in types_fired and "layout_changed" in types_fired
+
+
+# ---------------------------------------------------------------------------
+# LIVE paper snapshots on the skill stream (user mandate: "fast updating …
+# papers live updating preview") — the preview updates the MOMENT the artifact
+# really mutates mid-turn, never only when the verdict lands.
+# ---------------------------------------------------------------------------
+
+_ESSENTIAL_INTAKE = {
+    "school_name": "Public School",
+    "class_or_grade": "5",
+    "subject_name": "Sindhi",
+    "total_marks": "50",
+    "question_style": "mcqs",
+    "question_count": "20",
+}
+
+
+def test_paper_snapshot_helper_silent_without_landed_slots():
+    """Nothing landed this turn -> no snapshot (intake/camera/memory chips
+    must not touch the preview); the sync path (progress=None) never raises;
+    a non-JSON artifact can never break the turn."""
+    seen = []
+    ca._emit_paper_snapshot(seen.append, {"paper": None, "document": None})
+    assert seen == []
+    ca._emit_paper_snapshot(None, {"paper": {"a": 1}})  # sync path — silent
+    ca._emit_paper_snapshot(seen.append, {"paper": {"a": 1}, "document": None})
+    assert len(seen) == 1
+    assert seen[0]["type"] == "paper" and seen[0]["paper"] == {"a": 1}
+    assert seen[0]["document"] is None
+    ca._emit_paper_snapshot(seen.append, {"paper": object()})  # unserializable
+    assert len(seen) == 1  # swallowed — the turn goes on
+
+
+def test_stream_paper_snapshot_rides_compose(monkeypatch):
+    """The moment compose_paper lands, the REAL paper rides the stream —
+    the teacher sees the artifact mid-turn, not a chip and a wait."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_COMPOSE_PAPER}], "text": ""},
+        {"text": "Paper tayyar hai."},
+    ])
+    events = []
+    result = ca.run_agent_turn(
+        None, [], "make my paper",
+        intake=dict(_ESSENTIAL_INTAKE), progress=events.append,
+    )
+    snaps = [e for e in events if e.get("type") == "paper"]
+    assert len(snaps) == 1
+    assert snaps[0]["document"] is None
+    n, marks = ca._count_paper(snaps[0]["paper"])
+    assert (n, marks) == ca._count_paper(GOOD_PAPER)
+    assert result["paper"] is not None
+
+
+def test_stream_paper_snapshot_edit_shows_real_before_after(monkeypatch):
+    """The edit's snapshot carries the REAL mutated artifact — the header
+    change is in, the untouched content survived byte-for-byte (zero fake
+    success: the snapshot is the worker's truth, not a model claim)."""
+    ops = {"mode": "ops", "ops": [
+        {"op": "set_header", "field": "date_or_session", "value": "25 March 2026"},
+    ]}
+    _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_EDIT_ARTIFACT,
+                        "args": {"change_request": "date 25 March kar do"}}], "text": ""},
+            {"text": "Date laga di."},
+        ],
+        edit_result=ops,
+    )
+    events = []
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "date change",
+        progress=events.append,
+    )
+    snaps = [e for e in events if e.get("type") == "paper"]
+    assert len(snaps) == 1
+    snap_paper = snaps[0]["paper"]
+    # THE AFTER (real): the edit landed in the live snapshot ...
+    assert snap_paper["header"]["date_or_session"] == "25 March 2026"
+    # ... and matches exactly what the turn commits ...
+    assert snap_paper == result["paper"]
+    # ... while the untouched content survived byte-for-byte.
+    assert snap_paper["sections"] == json.loads(json.dumps(GOOD_PAPER))["sections"]
+
+
+def test_stream_paper_snapshot_layout_margin_lands_live(monkeypatch):
+    """'keep the margins of paper to 0.12' — the numeric margin lands on the
+    artifact AND the live snapshot carries it mid-turn (the repro bug's
+    UX half: the teacher SEES the margin land)."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_SET_LAYOUT, "args": {"margin_in": 0.12}}], "text": ""},
+        {"text": "Margins 0.12 set."},
+    ])
+    events = []
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "margins 0.12",
+        progress=events.append,
+    )
+    snaps = [e for e in events if e.get("type") == "paper"]
+    assert len(snaps) == 1
+    assert snaps[0]["paper"]["layout"]["margin_in"] == pytest.approx(0.12)
+    assert result["paper"]["layout"]["margin_in"] == pytest.approx(0.12)
+
+
+def test_stream_paper_set_previews_grow_live(monkeypatch):
+    """A paper set builds one paper PER category — every landed category
+    rides the stream immediately, so the tab row grows in real time; the
+    final snapshot holds the full labelled set."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_COMPOSE_PAPER_SET,
+                    "args": {"categories": ["economy", "non-economy", "mixed"]}}],
+         "text": ""},
+        {"text": "Teen versions tayyar hain."},
+    ])
+    events = []
+    result = ca.run_agent_turn(
+        None, [], "teen versions bana do",
+        intake=dict(_ESSENTIAL_INTAKE), progress=events.append,
+    )
+    snaps = [e for e in events if e.get("type") == "paper"]
+    # one LIVE partial per category + the final full snapshot
+    assert [len(e["paper"]["paper_set"]) for e in snaps] == [1, 2, 3, 3]
+    assert all(e["paper"]["main_index"] == 0 for e in snaps)
+    cats = [v["category"] for v in snaps[-1]["paper"]["paper_set"]]
+    assert cats == ["economy", "non-economy", "mixed"]
+    assert result["paper"]["paper_set"][0]["category"] == "economy"
+
+
+def test_stream_paper_snapshot_document_replaces_paper_honestly(monkeypatch):
+    """A fresh document replaces the live paper — the snapshot's null paper
+    slot is honest (the preview must not resurrect the old paper)."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_CREATE_DOCUMENT,
+                    "args": {"template": "leave_application", "details": "three days"}}],
+         "text": ""},
+        {"text": "Application likh di."},
+    ], document_result=json.loads(json.dumps(GOOD_DOCUMENT)))
+    events = []
+    result = ca.run_agent_turn(
+        json.loads(json.dumps(GOOD_PAPER)), [], "leave application likho",
+        document=json.loads(json.dumps(GOOD_PAPER)),  # a paper lives in-session
+        progress=events.append,
+    )
+    snaps = [e for e in events if e.get("type") == "paper"]
+    assert len(snaps) == 1
+    assert snaps[0]["document"]["template"] == "leave_application"
+    assert snaps[0]["paper"] is None
+    assert result["paper"] is None and result["document"] is not None

@@ -208,6 +208,53 @@ def _emit_progress(progress: Any, event: Dict[str, Any]) -> None:
         pass
 
 
+def _emit_paper_snapshot(
+    progress: Any,
+    state: Dict[str, Any],
+    _set_preview: Optional[List[Dict[str, Any]]] = None,
+) -> None:
+    """LIVE PAPER PREVIEW (user mandate: "fast updating … papers live
+    updating preview"): the moment the artifact REALLY mutates this turn,
+    its current form rides the skill stream as a {"type": "paper"} event so
+    the teacher's preview updates in real time — not only when the turn's
+    verdict lands. progress=None (the sync fallback path) pays nothing.
+
+    The snapshot mirrors what the session WILL hold: state["paper"] /
+    state["document"] are the turn's landed slots (a fresh artifact replaces
+    the old one, so a None slot is honest — documents replace papers and
+    vice versa). While a paper SET is still building, `_set_preview` carries
+    the categories finished so far — the tab row grows live, one version per
+    landed category, minutes before the full set exists."""
+    if not callable(progress):
+        return
+    paper = state.get("paper")
+    document = state.get("document")
+    if _set_preview:
+        first = _set_preview[0].get("paper")
+        if not isinstance(first, dict):
+            return
+        paper = json.loads(json.dumps(first))
+        paper["paper_set"] = [
+            {"category": e.get("category") or "", "paper": e.get("paper") or {}}
+            for e in _set_preview
+            if e.get("paper")
+        ]
+        paper["main_index"] = 0
+        document = None
+    if paper is None and document is None:
+        return  # this turn has not landed an artifact yet — nothing to show
+    try:
+        _emit_progress(progress, {
+            "type": "paper",
+            "paper": json.loads(json.dumps(paper)) if paper is not None else None,
+            "document": (
+                json.loads(json.dumps(document)) if document is not None else None
+            ),
+        })
+    except (TypeError, ValueError):
+        return  # a snapshot must never break the turn
+
+
 def _skill_summary(payload: Any) -> Optional[str]:
     """A short human summary of a succeeded tool result for the skill rail
     (defensive — model-driven payloads vary; anything missing -> None)."""
@@ -3136,6 +3183,11 @@ def run_agent_turn(
                     )
                     normalized = _normalize_paper_candidate(cand)
                     set_entries.append({"category": cat, "paper": normalized})
+                    # LIVE PAPER PREVIEW: a set builds one paper PER category —
+                    # minutes pass between versions, so each finished category
+                    # rides the stream the moment it lands; the teacher's tab
+                    # row grows in real time, never only at the verdict.
+                    _emit_paper_snapshot(progress, state, _set_preview=set_entries)
                 state["_set_candidate"] = set_entries
 
         edit_requested = any(name == TOOL_EDIT_ARTIFACT for name, _ in calls)
@@ -3196,6 +3248,12 @@ def run_agent_turn(
                     "summary": _skill_summary(payload),
                     "ms": int((time.time() - _tool_t0) * 1000),
                 })
+                # LIVE PAPER PREVIEW: the artifact-touching skills (compose /
+                # set / edit / document / layout) just landed a REAL mutation
+                # — the current form rides the stream so the teacher's preview
+                # updates the moment it happens (non-artifact tools emit
+                # nothing: the helper skips turns with no landed slots).
+                _emit_paper_snapshot(progress, state)
             else:
                 _emit_progress(progress, {
                     "type": "skill", "skill": name,

@@ -284,6 +284,17 @@ export default function ChatPage() {
       setSkillPhase(ev.phase || null);
       return;
     }
+    if (ev.type === "paper") {
+      // LIVE PAPER PREVIEW (user mandate: "fast updating … papers live
+      // updating preview"): a skill REALLY mutated the artifact mid-turn —
+      // the preview reflects it the moment it lands, never verdict-time.
+      // A null slot is honest (documents replace papers and vice versa);
+      // a paper set still building shows the categories landed so far.
+      setSession((prev) =>
+        prev ? { ...prev, paper: ev.paper ?? null, document: ev.document ?? null } : prev
+      );
+      return;
+    }
     if (ev.type === "final") return;
     if (ev.type === "error") {
       if (ev.session) setSession(ev.session);

@@ -1264,7 +1264,7 @@ export async function sendComposeMessage(
  *  session; type=error carries a bilingual failure (engine=true means the
  *  turn already ran server-side — never silently re-send it). */
 export interface SkillEvent {
-  type: "status" | "skill" | "final" | "error";
+  type: "status" | "skill" | "paper" | "final" | "error";
   phase?: string;
   skill?: string;
   status?: "running" | "done" | "failed" | "blocked";
@@ -1272,6 +1272,13 @@ export interface SkillEvent {
   summary?: string;
   ms?: number;
   session?: ComposeSessionState;
+  /** paper events — the LIVE artifact snapshot: the paper/document the
+   *  moment a skill REALLY mutated it (real-time preview — the artifact
+   *  lands on screen mid-turn, never only at the verdict). A null slot is
+   *  honest: documents replace papers and vice versa. While a paper set is
+   *  still building, paper.paper_set holds the categories finished so far. */
+  paper?: ExamPaperExtraction | null;
+  document?: SchoolDocument | null;
   /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
   status_code?: number;
 }

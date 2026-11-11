@@ -669,8 +669,16 @@ def send_compose_message_stream(
          "summary":"12 questions · 50 marks","ms":18400}
         {"type":"skill","skill":"compose_paper","status":"blocked",
          "detail":"needs the class, the total marks"}
+        {"type":"paper","paper":{...current paper or null},
+         "document":{...current document or null}}
         {"type":"final","session":{...full ComposeSessionOut...}}
         {"type":"error","status_code":503,"detail":"..."}
+
+    The "paper" events are the LIVE ARTIFACT SNAPSHOT (user mandate: "fast
+    updating … papers live updating preview"): emitted the moment a skill
+    REALLY mutates the artifact — compose / set (one per landed category,
+    so the tab row grows live) / edit / document / layout — so the teacher's
+    preview updates mid-turn, never only at the verdict.
 
     The turn runs in a worker thread so its progress events reach the wire
     while the strong engine thinks. Validation (404/422) happens BEFORE the
