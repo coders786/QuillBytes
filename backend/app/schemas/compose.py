@@ -173,6 +173,14 @@ class ComposeMessageIn(BaseModel):
         "papers and documents this turn. Unknown/absent -> the pinned "
         "production engine.",
     )
+    regenerate: bool = Field(
+        default=False,
+        description="The RETRY button (user mandate: a retry option for a fully "
+        "generated answer): re-run the creation skill for a FRESH alternative "
+        "of the last artifact with the same requirements. Releases the "
+        "mandatory-interrogation gate (it already ran for this artifact) and "
+        "makes the text field optional (the retry may carry no words).",
+    )
 
     @model_validator(mode="after")
     def _text_or_photo(self) -> "ComposeMessageIn":
@@ -183,7 +191,13 @@ class ComposeMessageIn(BaseModel):
         # (field-level constraints here would resurrect the photo-only 422).
         has_files = bool(self.files and [f for f in self.files if (f.data_url or "").strip()])
         has_images = bool(self.images and [f for f in self.images if (f.data_url or "").strip()])
-        if not has_text and not has_photo and not has_files and not has_images:
+        if (
+            not has_text
+            and not has_photo
+            and not has_files
+            and not has_images
+            and not self.regenerate
+        ):
             raise ValueError("Send a message, a photo, or attach a file")
         return self
 

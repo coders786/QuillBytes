@@ -54,10 +54,19 @@ TOOLS (server-executed):
   can never move a margin — this worker is the only honest path for looks.
 
 INTERROGATION GATE (user mandate: "if someone says make me a paper so
-interrogate them"): compose_paper is BLOCKED server-side while the intake
-essentials are missing and no photo spoke for the teacher. The blocked tool
-result lists exactly what is missing, so the lite model cannot talk its way
-into composing a blind paper — it must ask first.
+interrogate them" — extended: the interrogation is now a MANDATORY SKILL
+EXECUTION before every document): compose_paper AND create_document are
+BLOCKED server-side unless the interrogation skill has run since the last
+artifact was created. The gate is deterministic (not a prompt hope): the
+loop checks the transcript for a prior interrogate/ask_details execution.
+The blocked tool result tells the model exactly what to do: call
+{TOOL_INTERROGATE} — the AI-PERSONALIZED interrogation (an intro that
+names the teacher's own request + tap-to-confirm cards prefilled with
+what is already known) — and STOP until the answers arrive. Releases:
+"instant" mode, "interview" mode (it IS the interrogation), a photo
+processed this turn (the photo IS the spec), assumptions_ok ("just make
+it"), and the Regenerate retry (the interrogation already happened for
+the artifact being redone).
 
 AGENT LOOP (max AGENT_MAX_STEPS generate calls per turn):
     contents = transcript + new message (+ photo part)
@@ -139,6 +148,7 @@ TOOL_EXTRACT_PAGES = "extract_pdf_pages"
 TOOL_WATERMARK_PDF = "watermark_pdf"
 TOOL_SET_LAYOUT = "set_layout"
 TOOL_ASK_DETAILS = "ask_details"
+TOOL_INTERROGATE = "interrogate"
 TOOL_RUN_BATCH = "run_batch_ocr"
 TOOL_COMPOSE_PAPER_SET = "compose_paper_set"
 
@@ -166,8 +176,8 @@ SET_HEADER_FIELDS = (
 # add_questions: sane ceiling on one engine batch.
 MAX_NEW_QUESTIONS = 20
 
-# The ask_details panel's hard bounds (the deterministic sanitizer enforces
-# them — model noise drops, never raises).
+# The ask_details/interrogate panel's hard bounds (the deterministic
+# sanitizer enforces them — model noise drops, never raises).
 PANEL_MAX_QUESTIONS = 6
 PANEL_MAX_OPTIONS = 6
 PANEL_QUESTION_TYPES = ("choice", "multi", "text")
@@ -449,15 +459,18 @@ YOUR TOOLS — and when to use them:
      The number beats the preset — pass margin_in, not margins.
    If they say "isay pehlay jaisa kar do", set the knobs back (columns=auto,
    line_spacing=normal, text_size=normal, margins=normal, option_style=auto).
-15. {TOOL_ASK_DETAILS}: the DETAILS PANEL — when TWO OR MORE details are
-   missing at once (the compose gate just blocked you, or a document needs
-   several facts), call it INSTEAD of a prose interrogation. Each question
-   becomes one interactive card on the teacher's screen: type "choice"
-   with 2-6 short options (classes, marks, styles — tap-to-pick), "multi"
-   for pick-many, "text" for free writing. Write labels and options in the
-   teacher's language (Roman Urdu stays Roman Urdu). Your reply is ONE
-   short warm sentence — the cards ask, your words never repeat them.
-   Their answers arrive as the next message: save_intake them at once.
+15. {TOOL_ASK_DETAILS}: the DETAILS PANEL — for EXTRA details AFTER the
+   interrogation has run (or for non-creation asks: "what topics should the
+   worksheet cover?"). When TWO OR MORE details are missing at once, call
+   it instead of a prose interrogation. Each question becomes one
+   interactive card on the teacher's screen: type "choice" with 2-6 short
+   options (classes, marks, styles — tap-to-pick), "multi" for pick-many,
+   "text" for free writing. Write labels and options in the teacher's
+   language (Roman Urdu stays Roman Urdu). Your reply is ONE short warm
+   sentence — the cards ask, your words never repeat them. Their answers
+   arrive as the next message: save_intake them at once. For the MANDATORY
+   pre-creation interrogation use {TOOL_INTERROGATE} instead (see the gate
+   below) — it works the same way but is personalized to the request.
 16. {TOOL_RUN_BATCH}: BATCH READING — when SEVERAL photos arrive at once and
    the teacher wants them read, digitized, transcribed or typed out ("yeh
    sab pages parh kar type kar do", "extract these pages", "mera register
@@ -532,24 +545,33 @@ permission slips, notes to parents. If the want does not fit a paper, it fits a
 document. After a document exists, edits go through {TOOL_EDIT_ARTIFACT} exactly
 like papers — and the PDF/download/share tools work on it the same way.
 
-INTERROGATION — THE HARD GATE (user mandate: "if someone says make me a
-paper, interrogate them"): when the teacher asks you to make or compose a
-paper and the essentials are not all known, {TOOL_COMPOSE_PAPER} is BLOCKED
-server-side — you MUST ask before composing. NEVER compose a bare "make me a
-paper" silently. When the gate blocks you: if TWO OR MORE essentials are
-missing, call {TOOL_ASK_DETAILS} with the missing ones as cards (the most
-important first) and reply with one warm sentence; if exactly ONE is
-missing, just ask it in one short warm sentence. Either way STOP there;
-save_intake every answer; call {TOOL_COMPOSE_PAPER} the moment the
-essentials are complete. The one override: the teacher says "just
-make it" in any language (رڳو ٺاهي ڏيو / بس بنا دو) or grows impatient —
-call {TOOL_COMPOSE_PAPER} with assumptions_ok=true and state your assumptions
-in one short sentence. HARD LIMIT: after 6 question turns you MUST call
-{TOOL_COMPOSE_PAPER} with assumptions_ok=true. For a document ({TOOL_CREATE_DOCUMENT})
-the same rule applies softly: ask only for what the document truly needs
-(who it is to, the purpose, dates, names) — never interrogate a teacher who
-said "just write it". Skip anything the intake snapshot already has — never
-re-ask a filled field.
+INTERROGATION — THE HARD GATE, A MANDATORY SKILL (user mandate: "add an
+interrogate system which is mandatory before making a document — the AI
+personalizes the interrogation msg for easing things"): BEFORE you make
+ANY document — compose_paper, compose_paper_set OR create_document — the
+{TOOL_INTERROGATE} skill MUST have run for it. The server enforces this:
+both compose tools are BLOCKED until an interrogation has happened since
+the last artifact, no matter how complete the details look. When the gate
+blocks you, do NOT retry the compose — call {TOOL_INTERROGATE}:
+- PERSONALIZE IT (the mandate): the intro names the teacher's OWN request —
+  "Aap ne Class 6 ke liye Sindhi ka test kaha — bas yeh pakka kar lein:" —
+  never a generic "please provide details".
+- EASE IT (the mandate): every essential becomes one tap-to-confirm card;
+  options PRE-FILL what you already know (the known value FIRST), so most
+  answers are one tap. Missing essentials ask plainly. Same card rules as
+  ask_details (choice/multi/text, the teacher's language).
+- STOP after it: one short warm personalized sentence in your reply, then
+  NOTHING until the answers arrive as the next message — save_intake every
+  answer, then compose in that same turn (the gate is open now).
+- ONE exception only: the teacher says "just make it / just write it" in
+  any language (رڳو ٺاهي ڏيو / بس بنا دو / بس لکھ دو) or grows impatient —
+  then pass assumptions_ok=true to the compose/create tool and state your
+  assumptions in one short sentence. HARD LIMIT: after 6 question turns
+  you MUST call the compose tool with assumptions_ok=true.
+- Regenerate (the teacher pressed the Regenerate button) never needs a new
+  interrogation — the gate is open for it.
+Skip nothing and re-ask nothing: fields the intake snapshot already has
+go into the cards as pre-filled confirmations, never as fresh questions.
 
 PHOTOS: when a photo arrives, read it carefully with your eyes. Call save_intake
 with everything you can read from it (school name, class, subject, exam title,
@@ -602,6 +624,16 @@ your eyes, then call save_intake with what you recognized (school, class, subjec
 exam type, marks, time, question pattern). If it's an exam paper and the essentials
 are readable, also call compose_paper in this same turn. If it's a textbook page or
 notes, say what you see in one sentence and ask what to do with it."""
+
+_REGENERATE_NOTE = (
+    "SYSTEM NOTE (Regenerate): the teacher pressed REGENERATE on the artifact you "
+    "made — they want a FRESH ALTERNATIVE version with the SAME requirements and "
+    "the same quality bar. Do NOT ask any questions (the interrogation already "
+    "happened for this artifact) and do NOT call edit_artifact: call the SAME "
+    "creation skill that produced it (compose_paper / compose_paper_set / "
+    "create_document) now, and produce a genuinely different take — new wording, "
+    "new questions, same spec. The previous version stays in the version tabs."
+)
 
 
 # ---------------------------------------------------------------------------
@@ -765,6 +797,13 @@ def _build_tools(types: Any) -> List[Any]:
                             description="Everything you know for the document: who "
                             "writes to whom, the purpose, names, dates, reasons, "
                             "tone. Empty when they have not said yet.",
+                        ),
+                        GATE_OVERRIDE_ARG: types.Schema(
+                            type=t.BOOLEAN,
+                            description="Pass true ONLY when the teacher said "
+                            "'just write it' or grows impatient — skips the "
+                            "mandatory interrogation; state your assumptions in "
+                            "your reply.",
                         ),
                     },
                     required=["template", "details"],
@@ -1054,6 +1093,81 @@ def _build_tools(types: Any) -> List[Any]:
                 ),
             ),
             types.FunctionDeclaration(
+                name=TOOL_INTERROGATE,
+                description=(
+                    "THE MANDATORY INTERROGATION — the skill you MUST run before "
+                    "making ANY document (paper, paper set or letter/application). "
+                    "It pops up as interactive question cards on the teacher's "
+                    "screen, PERSONALIZED to their request: the intro names what "
+                    "THEY asked for, and every card's options pre-fill what you "
+                    "already know (the known value first) so most answers are one "
+                    "tap. Missing essentials ask plainly; never re-ask a field the "
+                    "intake snapshot already has as a fresh question — pre-fill it "
+                    "as a confirmation instead. The server blocks compose/create "
+                    "until this has run. After it: reply ONE short warm personalized "
+                    "sentence and STOP — the answers arrive as the next message; "
+                    "save_intake them, then compose."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "intro": types.Schema(
+                            type=t.STRING,
+                            description="One short warm line PERSONALIZED to this "
+                            "request, shown above the cards, in the teacher's "
+                            "language — name what THEY asked for (e.g. 'Aap ne "
+                            "Class 6 ka Sindhi test kaha — bas yeh pakka kar "
+                            "lein:'). Not generic.",
+                        ),
+                        "questions": types.Schema(
+                            type=t.ARRAY,
+                            items=types.Schema(
+                                type=t.OBJECT,
+                                properties={
+                                    "id": types.Schema(
+                                        type=t.STRING,
+                                        description="Stable short key for the "
+                                        "answer — use the intake field name "
+                                        "when it matches (class_or_grade, "
+                                        "subject_name, total_marks, duration, "
+                                        "question_style, question_count, "
+                                        "exam_type, topics, school_name).",
+                                    ),
+                                    "label": types.Schema(
+                                        type=t.STRING,
+                                        description="The question shown on the "
+                                        "card, short, in the teacher's language "
+                                        "(e.g. 'Kis class ke liye?').",
+                                    ),
+                                    "type": types.Schema(
+                                        type=t.STRING,
+                                        enum=list(PANEL_QUESTION_TYPES),
+                                        description="choice = pick one of the "
+                                        "options; multi = pick any of them; "
+                                        "text = free writing. A choice without "
+                                        "options becomes text.",
+                                    ),
+                                    "options": types.Schema(
+                                        type=t.ARRAY,
+                                        items=types.Schema(type=t.STRING),
+                                        description="2-6 short options for "
+                                        "choice/multi cards. PRE-FILL what you "
+                                        "already know: the known value FIRST so "
+                                        "one tap confirms (e.g. ['Class 6', "
+                                        "'Class 5', 'Class 7'] when they said "
+                                        "Class 6).",
+                                    ),
+                                },
+                                required=["id", "label"],
+                            ),
+                            description="The question cards — at most 6, the "
+                            "most important first.",
+                        ),
+                    },
+                    required=["questions"],
+                ),
+            ),
+            types.FunctionDeclaration(
                 name=TOOL_RUN_BATCH,
                 description=(
                     "BATCH READ every photo attached this turn — one careful "
@@ -1327,32 +1441,102 @@ def _projected_intake(state: Dict[str, Any], calls: List[Tuple[str, Dict[str, An
     return _merge_intake(state.get("intake"), fields)
 
 
+def _interrogation_done(history: List[Dict[str, Any]]) -> bool:
+    """True when an interrogation skill (interrogate / ask_details) has run
+    AFTER the last artifact was created — or ever, when no artifact exists.
+
+    The MANDATORY-INTERROGATION gate's memory (user mandate: the interrogation
+    is a skill execution the AI MUST run before making a document). Reads the
+    persisted transcript, not the model's claims: assistant turns carry their
+    tool_events in meta, and those events ARE the record of what really ran.
+    """
+    last_interrogation = -1
+    last_artifact = -1
+    for i, m in enumerate(history or []):
+        if m.get("role") != "assistant":
+            continue
+        meta = m.get("meta") or {}
+        evs = meta.get("tool_events") or []
+        types = {e.get("type") for e in evs if isinstance(e, dict)}
+        if types & {"asked_details", "interrogated"}:
+            last_interrogation = i
+        if types & {"paper_composed", "paper_set_composed", "document_created"}:
+            last_artifact = i
+    return last_interrogation > last_artifact
+
+
 def _compose_gate(
     intake: Dict[str, Any],
     mode: str,
     image_processed: bool,
     compose_args: Dict[str, Any],
+    interrogated: Optional[bool] = None,
+    asked_this_turn: bool = False,
+    regenerate: bool = False,
 ) -> Optional[Dict[str, Any]]:
     """The gate verdict for one compose_paper request: None = go ahead,
     dict = the BLOCKED tool result the model must answer by interrogating.
 
     Releases the gate:
-    - "instant" mode (its whole point is compose-now, no interrogation),
+    - "instant" mode (its whole point is compose-now, no interrogation) and
+      "interview" mode (the one-question-per-turn flow IS the interrogation),
     - a photo processed this turn (the photo IS the spec — the photo-first
       one-turn flow stays intact),
     - assumptions_ok=true (the teacher said "just make it" / is impatient —
       the model's judged override, stated assumptions required in its reply),
-    - every essential known in the (projected) intake.
+    - the Regenerate retry (the interrogation already happened for the
+      artifact being redone — asking again would be cruel),
+    - every essential known in the (projected) intake AND the mandatory
+      interrogation already run for this artifact (interrogated=True).
+
+    `interrogated=None` keeps the legacy essentials-only contract (direct
+    callers / tests); run_agent_turn passes the transcript-derived truth.
     """
-    if mode == "instant":
+    if regenerate:
+        return None
+    if mode in ("instant", "interview"):
         return None
     if image_processed:
         return None
     if (compose_args or {}).get(GATE_OVERRIDE_ARG):
         return None
+    if asked_this_turn:
+        # The interrogation cards are ALREADY on the teacher's screen from an
+        # earlier step of this same turn — the answers cannot have arrived.
+        # Composing now would run ahead of the teacher; the honest verdict is
+        # STOP, whatever the essentials say.
+        return {
+            "composed": False,
+            "blocked_by_interrogation": True,
+            "missing_essentials": [],
+            "error": (
+                "BLOCKED by the mandatory interrogation — you already showed the "
+                "interrogation cards THIS turn, but the teacher has not answered "
+                "them yet. STOP now: do NOT call compose_paper again and do NOT "
+                "ask anything more. Your reply is ONE short warm sentence saying "
+                "the cards are on the screen. The answers arrive as the next "
+                "message — save_intake them, then compose."
+            ),
+        }
     missing = _missing_essentials(intake or {})
     if not missing:
-        return None
+        if interrogated is not False:
+            return None
+        return {
+            "composed": False,
+            "blocked_by_interrogation": True,
+            "missing_essentials": [],
+            "error": (
+                "BLOCKED by the MANDATORY INTERROGATION — the essentials are known "
+                "but you have NOT run the interrogation skill for this document yet, "
+                "and it MUST run before you make anything (user mandate). Call "
+                f"{TOOL_INTERROGATE} now: write the intro PERSONALLY for THIS request "
+                "(name what the teacher asked for, one warm sentence), and show the "
+                "essentials as tap-to-confirm cards whose options PRE-FILL what you "
+                "already know (the known value first) so one tap confirms. Then STOP. "
+                "When the answers arrive, save_intake them and call compose_paper."
+            ),
+        }
     human = {
         "class_or_grade": "the class/grade",
         "subject_name": "the subject",
@@ -1361,17 +1545,12 @@ def _compose_gate(
         "question_count": "how many questions",
     }
     need = ", ".join(human.get(f, f) for f in missing)
-    if len(missing) >= 2:
-        how = (
-            "Call ask_details with the missing essentials as cards (the most "
-            "important first) and reply ONE short warm sentence — the cards do "
-            "the asking. Do not repeat the questions in prose."
-        )
-    else:
-        how = (
-            "Ask for the one missing essential in ONE short warm message in the "
-            "teacher's language, then stop."
-        )
+    how = (
+        f"Call {TOOL_INTERROGATE} — the MANDATORY interrogation skill — with the "
+        "missing essentials as cards (the most important first) and reply ONE "
+        "short warm PERSONALIZED sentence that names what the teacher asked for "
+        "— the cards do the asking, never repeat them in prose."
+    )
     return {
         "composed": False,
         "blocked_by_interrogation": True,
@@ -1383,6 +1562,54 @@ def _compose_gate(
             f"compose_paper the moment the essentials are complete — or with "
             f"{GATE_OVERRIDE_ARG}=true ONLY if the teacher says 'just make it' or "
             "grows impatient (state your assumptions in your reply then)."
+        ),
+    }
+
+
+def _doc_gate(
+    mode: str,
+    image_processed: bool,
+    doc_args: Dict[str, Any],
+    interrogated: Optional[bool] = None,
+    asked_this_turn: bool = False,
+    regenerate: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """The MANDATORY-INTERROGATION gate for create_document (letters,
+    applications, notices...). Same releases as the paper gate; the blocked
+    verdict scopes the interrogation to what the document truly needs so it
+    stays a quick, kind confirm — never a bureaucratic wall."""
+    if regenerate:
+        return None
+    if mode in ("instant", "interview"):
+        return None
+    if image_processed:
+        return None
+    if (doc_args or {}).get(GATE_OVERRIDE_ARG):
+        return None
+    if asked_this_turn:
+        return {
+            "created": False,
+            "blocked_by_interrogation": True,
+            "error": (
+                "BLOCKED by the mandatory interrogation — the cards are already on "
+                "the teacher's screen; STOP and wait for the answers. Do NOT call "
+                "create_document again this turn."
+            ),
+        }
+    if interrogated is not False:
+        return None
+    return {
+        "created": False,
+        "blocked_by_interrogation": True,
+        "error": (
+            "BLOCKED by the MANDATORY INTERROGATION — a document may not be created "
+            f"without the interrogation skill running first (user mandate). Call "
+            f"{TOOL_INTERROGATE} now: personalize the intro to THIS request (name the "
+            "letter/application they described) and ask ONLY what this document truly "
+            "needs (who it is to, the purpose, names, dates) — options pre-filled with "
+            "what you already know so one tap confirms. Then STOP. When the answers "
+            "arrive, save_intake them and call create_document — or pass "
+            f"{GATE_OVERRIDE_ARG}=true ONLY if the teacher said 'just write it'."
         ),
     }
 
@@ -2363,6 +2590,7 @@ def _execute_tool(
                 ),
             }
         state["tool_events"].append({"type": "asked_details", "panel": panel})
+        state["_interrogate_ran"] = True  # an interrogation skill ran this turn
         return True, {
             "asked": True,
             "questions": len(panel["questions"]),
@@ -2373,6 +2601,38 @@ def _execute_tool(
                 "stop. Their answers arrive as the next message: save_intake every "
                 "answer, and call compose_paper the moment the essentials are "
                 "complete."
+            ),
+        }
+
+    if name == TOOL_INTERROGATE:
+        # THE MANDATORY INTERROGATION (user mandate: the interrogation is a
+        # skill execution the AI MUST run before making a document, and the
+        # AI personalizes its message to ease things). Same card machinery as
+        # ask_details; the event type is its own so the UI, the gate's
+        # transcript memory and the rail all see the interrogation happened.
+        panel = _sanitize_question_panel(args)
+        if not panel["questions"]:
+            return False, {
+                "asked": False,
+                "error": (
+                    "The interrogation panel came back empty — rebuild it with at "
+                    "least one question (id + label; options for choice/multi "
+                    "cards, pre-filled with what you already know)."
+                ),
+            }
+        state["tool_events"].append({"type": "interrogated", "panel": panel})
+        state["_interrogate_ran"] = True
+        return True, {
+            "asked": True,
+            "interrogated": True,
+            "questions": len(panel["questions"]),
+            "note": (
+                "The interrogation cards just popped up on the teacher's screen as "
+                "an interactive panel — do NOT repeat the questions in your reply. "
+                "Write ONE short warm sentence PERSONALIZED to their request (name "
+                "what they asked for), then STOP. Do NOT call compose_paper / "
+                "create_document until the answers arrive as the next message — "
+                "then save_intake every answer and compose in that same turn."
             ),
         }
 
@@ -2603,6 +2863,9 @@ def _execute_tool(
         }
 
     if name == TOOL_CREATE_DOCUMENT:
+        blocked = state.get("_doc_blocked")
+        if blocked is not None:
+            return False, blocked
         candidate = state.get("_doc_candidate")
         if candidate:
             template = candidate.get("template") or str((args or {}).get("template") or "letter")
@@ -3605,6 +3868,7 @@ def run_agent_turn(
     progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     chat_model: Optional[str] = None,
     paper_model: Optional[str] = None,
+    regenerate: bool = False,
 ) -> Dict[str, Any]:
     """One teacher turn through the agentic loop.
 
@@ -3629,6 +3893,11 @@ def run_agent_turn(
     detail, summary, ms}. The sync path passes None and pays nothing.
     `chat_model` is the teacher's model-select pick for the ORCHESTRATOR
     (validated against CHAT_MODEL_REGISTRY; workers stay on PAPER_MODEL).
+    `regenerate` is the RETRY button (user mandate: "a little retry option
+    for a fully generated answer"): the teacher wants a fresh alternative
+    of the last artifact — the mandatory-interrogation gate releases (it
+    already ran for this artifact) and a system note steers the engine to
+    re-run the creation skill for a genuinely different take.
 
     Returns {reply, paper|None, document|None, changed, intake, tool_events,
     meta} — the outer shape the API contract has always had; meta now
@@ -3652,6 +3921,14 @@ def run_agent_turn(
     contents: Any = _build_user_content(paper, history, user_text, normalized_intake, document)
     if files_note:
         contents = contents + "\n\n" + files_note
+    if regenerate:
+        contents = contents + "\n\n" + _REGENERATE_NOTE
+
+    # The MANDATORY-INTERROGATION gate's memory (user mandate): has the
+    # interrogation skill run since the last artifact was created? Derived
+    # deterministically from the persisted transcript — never from the
+    # model's word. A regenerate retry releases the gate wholesale.
+    interrogated_before = True if regenerate else _interrogation_done(history)
 
     image_processed = False
     image_urls: List[str] = []
@@ -3716,6 +3993,8 @@ def run_agent_turn(
         "_edit_candidate": None,
         "_doc_candidate": None,
         "_compose_blocked": None,
+        "_doc_blocked": None,
+        "_interrogate_ran": False,
         # Surgical-skill candidates (pre-built by the loop, consumed by the
         # executor): the engine-written new-question items and the
         # translated-paper candidate.
@@ -3763,6 +4042,15 @@ def run_agent_turn(
                 mode,
                 image_processed,
                 compose_args,
+                interrogated=interrogated_before,
+                asked_this_turn=(
+                    bool(state.get("_interrogate_ran"))
+                    # An interrogation riding the SAME batch counts: the cards
+                    # will be on the teacher's screen the moment this batch
+                    # executes — compose must not run ahead of the answers.
+                    or any(n in (TOOL_INTERROGATE, TOOL_ASK_DETAILS) for n, _ in calls)
+                ),
+                regenerate=regenerate,
             )
             if verdict is not None:
                 state["_compose_blocked"] = verdict
@@ -3806,6 +4094,12 @@ def run_agent_turn(
                 mode,
                 image_processed,
                 set_args,
+                interrogated=interrogated_before,
+                asked_this_turn=(
+                    bool(state.get("_interrogate_ran"))
+                    or any(n in (TOOL_INTERROGATE, TOOL_ASK_DETAILS) for n, _ in calls)
+                ),
+                regenerate=regenerate,
             )
             if verdict is not None:
                 state["_set_blocked"] = verdict
@@ -3881,18 +4175,36 @@ def run_agent_turn(
             doc_args = next(
                 (args for name, args in calls if name == TOOL_CREATE_DOCUMENT), {}
             )
-            doc_context = list(contents)  # photo of an old letter rides along
-            state["_doc_candidate"] = _normalize_document_candidate(
-                _rotating(
-                    _get_or_build_client,
-                    lambda client: _structured_document_call(
-                        client, types, doc_context,
-                        str(doc_args.get("template") or "letter"),
-                        str(doc_args.get("details") or ""),
-                        model=paper_model_used,
-                    ),
-                )
+            # THE MANDATORY-INTERROGATION GATE for documents (user mandate:
+            # the interrogation is a skill execution the AI MUST run before
+            # making a document). A blocked verdict skips the strong-model
+            # call entirely and replays through the tool result.
+            doc_verdict = _doc_gate(
+                mode,
+                image_processed,
+                doc_args,
+                interrogated=interrogated_before,
+                asked_this_turn=(
+                    bool(state.get("_interrogate_ran"))
+                    or any(n in (TOOL_INTERROGATE, TOOL_ASK_DETAILS) for n, _ in calls)
+                ),
+                regenerate=regenerate,
             )
+            if doc_verdict is not None:
+                state["_doc_blocked"] = doc_verdict
+            else:
+                doc_context = list(contents)  # photo of an old letter rides along
+                state["_doc_candidate"] = _normalize_document_candidate(
+                    _rotating(
+                        _get_or_build_client,
+                        lambda client: _structured_document_call(
+                            client, types, doc_context,
+                            str(doc_args.get("template") or "letter"),
+                            str(doc_args.get("details") or ""),
+                            model=paper_model_used,
+                        ),
+                    )
+                )
 
         # SURGICAL pre-build — add_questions burns ONE small engine call
         # that writes ONLY the new items; translate_paper rewrites the whole
@@ -4004,7 +4316,9 @@ def run_agent_turn(
             reply = "Here's your paper ✓ — aap ka paper tayyar hai. ✓"
         elif state.get("document") is not None:
             reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
-        elif any(e["type"] == "asked_details" for e in state["tool_events"]):
+        elif any(
+            e["type"] in ("asked_details", "interrogated") for e in state["tool_events"]
+        ):
             reply = "Bas yeh batadein — itna sa. (Just answer these — that's all I need.)"
         elif any(e["type"] == "camera_opened" for e in state["tool_events"]):
             reply = "Go ahead — jab tayyar hon photo bhej dein. (Send me a photo when you're ready.)"

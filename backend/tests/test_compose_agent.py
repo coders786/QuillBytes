@@ -112,19 +112,21 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_twenty_two_functions():
+def test_tools_declare_exactly_twenty_three_functions():
     """Wave 4 + the pdf-manipulation wave + the ORCHESTRATOR wave + the
     INTERROGATION-PANEL wave + the MODEL-SELECT/BATCH wave + the PAPER-SET
-    wave + the SURGICAL wave: the agent holds EVERY tool — capture,
-    bookkeeping, composition, editing (edit_artifact), template documents
-    (create_document), delivery (export/share), quality (check), the
-    school's memory (lookup / remember), the PDF skills (merge / extract /
-    watermark), the layout worker (set_layout), the ask_details panel (the
-    interrogation pops as interactive cards, not prose), the BATCH reader
-    (the multi-page pipeline as a chat skill, not a UI), the PAPER SET
-    (many papers, divided into categories, in ONE gated call) and the five
-    SURGICAL skills (add_questions / remove_questions / set_header /
-    shuffle_questions / translate_paper)."""
+    wave + the SURGICAL wave + the MANDATORY-INTERROGATION wave: the agent
+    holds EVERY tool — capture, bookkeeping, composition, editing
+    (edit_artifact), template documents (create_document), delivery
+    (export/share), quality (check), the school's memory (lookup / remember),
+    the PDF skills (merge / extract / watermark), the layout worker
+    (set_layout), the ask_details panel (the interrogation pops as
+    interactive cards, not prose), the BATCH reader (the multi-page pipeline
+    as a chat skill, not a UI), the PAPER SET (many papers, divided into
+    categories, in ONE gated call), the five SURGICAL skills (add_questions
+    / remove_questions / set_header / shuffle_questions / translate_paper)
+    and the MANDATORY INTERROGATION skill (interrogate — the AI-personalized
+    gate the agent MUST run before making any document)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
@@ -136,7 +138,7 @@ def test_tools_declare_exactly_twenty_two_functions():
         "export_pdf", "share_paper", "check_paper",
         "lookup_memory", "remember_correction",
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
-        "set_layout", "ask_details", "run_batch_ocr",
+        "set_layout", "ask_details", "interrogate", "run_batch_ocr",
         "add_questions", "remove_questions", "set_header",
         "shuffle_questions", "translate_paper",
     }
@@ -486,7 +488,8 @@ def test_agent_edit_without_any_artifact_reports_honestly(monkeypatch):
 def test_agent_create_document_flow(monkeypatch):
     """create_document: the strong-model call receives template + details, the
     validated document lands in result['document'], and the document_created
-    event carries the template."""
+    event carries the template. The mandatory interrogation already ran (its
+    event rides the transcript) — the doc gate is open."""
     rec = _patch_agent(
         monkeypatch,
         [
@@ -497,7 +500,13 @@ def test_agent_create_document_flow(monkeypatch):
         ],
         document_result=GOOD_DOCUMENT,
     )
-    result = ca.run_agent_turn(None, [], "meri 3 din ki chhutti ki application likho")
+    interrogated_history = [
+        {"role": "teacher", "text": "meri 3 din ki chhutti ki application likho"},
+        {"role": "assistant", "text": "Chhutti ki application ke liye yeh batayein:",
+         "meta": {"tool_events": [{"type": "interrogated"}]}},
+        {"role": "teacher", "text": "headmaster ke liye, fever hai"},
+    ]
+    result = ca.run_agent_turn(None, interrogated_history, "likho")
     assert result["changed"] is True
     assert result["document"]["template"] == "leave_application"
     assert result["document"]["subject_line"].startswith("Subject:")
@@ -528,7 +537,9 @@ def test_agent_create_document_failure_is_honest(monkeypatch):
 
 def test_agent_one_artifact_slot_document_replaces_paper(monkeypatch):
     """ONE artifact slot: creating a document after a paper replaces it —
-    state clears the paper so the PDF endpoint never serves a stale one."""
+    state clears the paper so the PDF endpoint never serves a stale one.
+    The interrogation already ran for this document (the transcript shows
+    it) so the doc gate is open."""
     _patch_agent(
         monkeypatch,
         [
@@ -538,8 +549,14 @@ def test_agent_one_artifact_slot_document_replaces_paper(monkeypatch):
         ],
         document_result=GOOD_DOCUMENT,
     )
+    interrogated_history = [
+        {"role": "teacher", "text": "ab aik letter likho"},
+        {"role": "assistant", "text": "Letter ke liye yeh batayein:",
+         "meta": {"tool_events": [{"type": "interrogated"}]}},
+        {"role": "teacher", "text": "DEO ke naam"},
+    ]
     result = ca.run_agent_turn(
-        json.loads(json.dumps(GOOD_PAPER)), [], "ab aik letter likho"
+        json.loads(json.dumps(GOOD_PAPER)), interrogated_history, "likho"
     )
     assert result["document"] is not None
     assert result["paper"] is None
@@ -1198,8 +1215,10 @@ def test_agent_loop_gate_blocks_and_the_model_asks(monkeypatch):
 
 
 def test_agent_loop_gate_reopens_after_answers_complete(monkeypatch):
-    """Turn 1 blocked; the teacher answers; turn 2's projected intake (this
-    batch's save_intake + the stored intake) is complete -> compose runs."""
+    """The NEW mandate: turn 1 blocked -> the model ran the interrogate skill
+    (the cards); the teacher answers; turn 2's projected intake (this batch's
+    save_intake + the stored intake) is complete AND the transcript shows the
+    interrogation -> compose runs in the answers' turn."""
     rec = _patch_agent(monkeypatch, [
         {"calls": [
             {"name": "save_intake", "args": {"fields": {
@@ -1211,9 +1230,20 @@ def test_agent_loop_gate_reopens_after_answers_complete(monkeypatch):
         {"text": "Here's your paper ✓"},
     ])
     stored = ca._merge_intake({"school_name": "Public School"}, None)
-    result = ca.run_agent_turn(None, [], "50 marks, 20 MCQs", intake=stored)
+    # The turn-1 transcript: the interrogation skill REALLY ran (its event
+    # rides the assistant meta — the gate's memory is the transcript, not
+    # the model's word).
+    interrogated_history = [
+        {"role": "teacher", "text": "make me a paper"},
+        {"role": "assistant", "text": "Aap ne paper kaha — bas yeh pakka kar lein:",
+         "meta": {"tool_events": [{"type": "interrogated"}]}},
+        {"role": "teacher", "text": "Class 5, Sindhi, 50 marks, 20 MCQs"},
+    ]
+    result = ca.run_agent_turn(
+        None, interrogated_history, "50 marks, 20 MCQs", intake=stored,
+    )
     assert result["changed"] is True
-    assert rec["compose_calls"] == 1  # the projected intake opened the gate
+    assert rec["compose_calls"] == 1  # the projected intake + the interrogation opened the gate
 
 
 # ---------------------------------------------------------------------------
@@ -2522,14 +2552,21 @@ def test_paper_snapshot_helper_silent_without_landed_slots():
 
 def test_stream_paper_snapshot_rides_compose(monkeypatch):
     """The moment compose_paper lands, the REAL paper rides the stream —
-    the teacher sees the artifact mid-turn, not a chip and a wait."""
+    the teacher sees the artifact mid-turn, not a chip and a wait. The
+    interrogation already ran (transcript event) so the gate is open."""
     _patch_agent(monkeypatch, [
         {"calls": [{"name": ca.TOOL_COMPOSE_PAPER}], "text": ""},
         {"text": "Paper tayyar hai."},
     ])
+    interrogated_history = [
+        {"role": "teacher", "text": "make my paper"},
+        {"role": "assistant", "text": "Bas yeh pakka kar lein:",
+         "meta": {"tool_events": [{"type": "interrogated"}]}},
+        {"role": "teacher", "text": "sab bata diya"},
+    ]
     events = []
     result = ca.run_agent_turn(
-        None, [], "make my paper",
+        None, interrogated_history, "go on",
         intake=dict(_ESSENTIAL_INTAKE), progress=events.append,
     )
     snaps = [e for e in events if e.get("type") == "paper"]
@@ -2602,8 +2639,14 @@ def test_stream_paper_set_previews_grow_live(monkeypatch):
         {"text": "Teen versions tayyar hain."},
     ])
     events = []
+    interrogated_history = [
+        {"role": "teacher", "text": "teen versions bana do"},
+        {"role": "assistant", "text": "Versions ke liye yeh pakka kar lein:",
+         "meta": {"tool_events": [{"type": "interrogated"}]}},
+        {"role": "teacher", "text": "theek hai"},
+    ]
     result = ca.run_agent_turn(
-        None, [], "teen versions bana do",
+        None, interrogated_history, "go on",
         intake=dict(_ESSENTIAL_INTAKE), progress=events.append,
     )
     snaps = [e for e in events if e.get("type") == "paper"]
@@ -2625,8 +2668,14 @@ def test_stream_paper_snapshot_document_replaces_paper_honestly(monkeypatch):
         {"text": "Application likh di."},
     ], document_result=json.loads(json.dumps(GOOD_DOCUMENT)))
     events = []
+    interrogated_history = [
+        {"role": "teacher", "text": "leave application likho"},
+        {"role": "assistant", "text": "Application ke liye yeh batayein:",
+         "meta": {"tool_events": [{"type": "interrogated"}]}},
+        {"role": "teacher", "text": "three days, fever"},
+    ]
     result = ca.run_agent_turn(
-        json.loads(json.dumps(GOOD_PAPER)), [], "leave application likho",
+        json.loads(json.dumps(GOOD_PAPER)), interrogated_history, "likho",
         document=json.loads(json.dumps(GOOD_PAPER)),  # a paper lives in-session
         progress=events.append,
     )

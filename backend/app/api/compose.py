@@ -681,6 +681,7 @@ def send_compose_message(
             images=turn_images,
             chat_model=dto.model,
             paper_model=dto.paper_model,
+            regenerate=dto.regenerate,
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is
@@ -765,6 +766,7 @@ def send_compose_message_stream(
                     progress=_progress,
                     chat_model=dto.model,
                     paper_model=dto.paper_model,
+                    regenerate=dto.regenerate,
                 )
             except ValueError:
                 events.put({

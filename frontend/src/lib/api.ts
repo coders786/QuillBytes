@@ -708,6 +708,8 @@ export interface ComposeMessageMeta {
       | "file_ready"
       | "layout_changed"
       | "asked_details"
+      | "interrogated"
+      | "paper_set_composed"
       | "batch_read"
       | "edit_failed"
       | "questions_added"
@@ -760,7 +762,8 @@ export interface ComposeMessageMeta {
     kind?: "merged" | "extracted" | "split" | "watermarked";
     /** layout_changed — true when the honesty net applied it on the model's behalf. */
     inferred?: boolean;
-    /** asked_details — the interrogation panel the teacher answers inline. */
+    /** asked_details / interrogated — the interrogation panel the teacher
+     *  answers inline (interrogated = the MANDATORY pre-creation skill). */
     panel?: PanelData;
     /** batch_read — pages that actually read (out of `pages` attached). */
     read?: number;
@@ -985,13 +988,17 @@ export function paperModelLabel(id: string): string {
  *  the literal empty string hit the backend's field-level min_length and
  *  422'd with a raw pydantic dump (the exact "upload an image threw an
  *  error" bug). Attachments ride -> text nulls. The first photo also rides
- *  image_data_url (the single-camera contract). */
+ *  image_data_url (the single-camera contract). `regenerate` is the RETRY
+ *  button (user mandate: a retry option for a fully generated answer) — the
+ *  backend re-runs the creation skill for a fresh alternative of the last
+ *  artifact and releases the mandatory-interrogation gate for it. */
 export function composeTurnBody(
   text: string,
   images?: string[],
   files?: ComposeFilePayload[],
   model?: string,
-  paperModel?: string
+  paperModel?: string,
+  regenerate?: boolean
 ): Record<string, unknown> {
   const hasImages = !!images && images.length > 0;
   const hasFiles = !!files && files.length > 0;
@@ -1005,11 +1012,12 @@ export function composeTurnBody(
             : {}),
           ...(hasFiles ? { files } : {}),
         }
-      : { text };
+      : { text: text || (regenerate ? null : text) };
   const withModels = {
     ...base,
     ...(model ? { model } : {}),
     ...(paperModel ? { paper_model: paperModel } : {}),
+    ...(regenerate ? { regenerate: true } : {}),
   };
   return withModels;
 }
@@ -1262,14 +1270,17 @@ export async function sendComposeMessage(
   files?: ComposeFilePayload[],
   model?: string,
   paperModel?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  regenerate?: boolean
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(
     `${API_BASE}/compose/${sessionId}/messages`,
     {
       method: "POST",
       headers: getHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(composeTurnBody(text, images, files, model, paperModel)),
+      body: JSON.stringify(
+        composeTurnBody(text, images, files, model, paperModel, regenerate)
+      ),
     },
     signal
   );

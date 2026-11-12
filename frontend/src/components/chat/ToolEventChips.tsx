@@ -74,6 +74,17 @@ export default function ToolEventChips({
             : `✓ Paper composed${
                 typeof ev.questions === "number" ? ` — ${ev.questions} questions` : ""
               }`;
+        } else if (ev.type === "interrogated") {
+          // The MANDATORY interrogation (user mandate: the AI interrogates
+          // before making any document) — the cards themselves render as the
+          // QuestionPanel; the chip marks the skill in the activity trail.
+          chip = `❓ Interrogation — Golu ne pooch liya${
+            Array.isArray(ev.panel?.questions) && ev.panel!.questions.length
+              ? ` (${ev.panel!.questions.length})`
+              : ""
+          }`;
+        } else if (ev.type === "paper_set_composed") {
+          chip = `✓ Paper set — ${typeof ev.count === "number" ? ev.count : ""} versions`;
         } else if (ev.type === "edit_failed") {
           // THE HONESTY CHIP (user mandate: never a fake "done") — the reply
           // claimed a change the engine could not make; the screen says so.

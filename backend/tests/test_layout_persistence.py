@@ -65,7 +65,7 @@ def test_layout_persists_through_the_router(api, monkeypatch):
     monkeypatch.setattr(ca, "_structured_compose_call", lambda *a, **k: json.loads(json.dumps(GOOD_PAPER)))
     monkeypatch.setattr(ca, "_candidate_keys", lambda: ["k"])
 
-    r = api.post("/api/compose", json={"mode": "chat", "text": "hello"})
+    r = api.post("/api/compose", json={"mode": "instant", "text": "hello"})
     assert r.status_code == 201, r.text
     sid = r.json()["id"]
 

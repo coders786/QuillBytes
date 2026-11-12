@@ -7,9 +7,15 @@ import type { PanelData, PanelQuestion } from "@/lib/api";
 /**
  * QuestionPanel — the interrogation panel (user mandate: "add an
  * interrogation panel, it pops as a msg from AI to select or enter options
- * or things"). The agent's ask_details tool call pops up as interactive
- * cards under the assistant's message: choice cards tap-to-pick, multi
- * cards toggle, text cards take free writing.
+ * or things"). The agent's ask_details — and the MANDATORY interrogate
+ * skill (user mandate: "an interrogate system which is mandatory before
+ * making a document, the AI personalizes the interrogation msg") — pop up
+ * as interactive cards under the assistant's message: choice cards
+ * tap-to-pick, multi cards toggle, text cards take free writing.
+ *
+ * The `interrogate` variant is the mandatory pre-creation gate: the header
+ * says Golu is confirming before he makes it, and the intro above the cards
+ * is the AI's PERSONALIZED line (it names the teacher's own request).
  *
  * NOTHING auto-sends (user mandate): every tap only fills the local draft.
  * The answers go out as ONE message only when the teacher presses
@@ -20,10 +26,14 @@ export default function QuestionPanel({
   panel,
   busy,
   onSubmit,
+  variant = "details",
 }: {
   panel: PanelData;
   busy?: boolean;
   onSubmit: (answersText: string) => void;
+  /** details = the ask_details panel; interrogate = the MANDATORY
+   *  pre-creation interrogation (personalized header + guidance). */
+  variant?: "details" | "interrogate";
 }) {
   const questions = useMemo(
     () =>
@@ -77,7 +87,9 @@ export default function QuestionPanel({
           <ListChecks className="w-4 h-4" />
         </span>
         <p className="text-[13px] font-bold text-zinc-900 leading-tight">
-          Chand tafseelat chahiye · A few details needed
+          {variant === "interrogate"
+            ? "Banane se pehle ek nazar · Quick check before I make it"
+            : "Chand tafseelat chahiye · A few details needed"}
         </p>
       </div>
 
@@ -160,7 +172,9 @@ export default function QuestionPanel({
           </span>
         </button>
         <p className="mt-1.5 text-center text-[10px] text-zinc-400">
-          Select freely — nothing is sent until you press the button.
+          {variant === "interrogate"
+            ? "Jawab do — Golu foran banayega. (Answer these — I'll make it right after.)"
+            : "Select freely — nothing is sent until you press the button."}
         </p>
       </div>
     </div>

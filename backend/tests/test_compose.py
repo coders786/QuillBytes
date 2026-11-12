@@ -368,7 +368,7 @@ def test_api_create_with_first_message_composes(client, fake_agent):
     ]
     res = client.post(
         "/api/compose",
-        json={"first_message": "ڪلاس 5 جو سنڌي پرچو ٺاهيو: 20 MCQs"},
+        json={"first_message": "ڪلاس 5 جو سنڌي پرچو ٺاهيو: 20 MCQs", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     )
     assert res.status_code == 201, res.text
@@ -387,7 +387,7 @@ def test_api_create_with_first_message_composes(client, fake_agent):
 def test_api_message_turn_updates_paper(client, fake_agent):
     sid = client.post(
         "/api/compose",
-        json={},
+        json={"mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     # seed a paper by a composing turn
@@ -866,7 +866,7 @@ def test_api_message_turn_engine_failure_returns_200_apology(client, fake_agent)
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper"},
+        json={"first_message": "make a paper", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     seeded = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()
@@ -916,7 +916,7 @@ def test_api_list_sessions_order_flags_and_scoping(client, fake_agent):
     ]
     a_id = client.post(
         "/api/compose",
-        json={"first_message": "make a paper"},  # agent ships GOOD_PAPER
+        json={"first_message": "make a paper", "mode": "instant"},  # agent ships GOOD_PAPER
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     b_id = client.post(
@@ -981,7 +981,7 @@ def test_api_pdf_endpoint(client, fake_agent):
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper"},
+        json={"first_message": "make a paper", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     # POST must fail — the route is a GET now
@@ -1020,7 +1020,7 @@ def test_api_create_document_persists_and_pdf_renders(client, fake_agent):
     ]
     body = client.post(
         "/api/compose",
-        json={"first_message": "write a letter to the headmaster about furniture"},
+        json={"first_message": "write a letter to the headmaster about furniture", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
     assert body["document"]["template"] == "letter"
@@ -1058,7 +1058,7 @@ def test_api_edit_artifact_updates_stored_paper(client, fake_agent):
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper"},
+        json={"first_message": "make a paper", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
 
@@ -1144,7 +1144,7 @@ def test_api_auto_title_header_label_takes_precedence(client, fake_agent):
     ]
     body = client.post(
         "/api/compose",
-        json={"first_message": "just make a nice paper for me quickly please"},
+        json={"first_message": "just make a nice paper for me quickly please", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
     assert body["paper"] is not None
@@ -1386,7 +1386,8 @@ def _restore_payload():
         "history": [
             {"role": "assistant", "text": "Hello! I'm your paper companion."},
             {"role": "teacher", "text": "Make a Class 5 Sindhi paper: 20 MCQs."},
-            {"role": "assistant", "text": "Great — I can start from that."},
+            {"role": "assistant", "text": "Great — I can start from that.",
+             "meta": {"tool_events": [{"type": "interrogated"}]}},
         ],
         "paper": json.loads(json.dumps(GOOD_PAPER)),
         "intake": {"class_or_grade": "5", "subject_name": "Sindhi", "ready": False},
@@ -1784,7 +1785,7 @@ def test_api_pdf_files_ride_through_merge_and_download(client, fake_agent):
 def test_api_extract_pages_split_and_watermark(client, fake_agent):
     """extract_pdf_pages with a range -> one extracted file; watermark_pdf
     with no attachment stamps the CURRENT artifact instead."""
-    sid = client.post("/api/compose", json={}, headers={"x-institution-id": "inst-files"}).json()["id"]
+    sid = client.post("/api/compose", json={"mode": "instant"}, headers={"x-institution-id": "inst-files"}).json()["id"]
     # seed a paper so the artifact-watermark path has something to stamp
     fake_agent["script"] = [
         {"calls": COMPOSE_STEP, "text": ""},
@@ -2019,7 +2020,7 @@ def test_api_conversational_edit_round_trip(client, fake_agent):
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper", "mode": "chat"},
+        json={"first_message": "make a paper", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     before = client.get(
@@ -2075,7 +2076,7 @@ def test_api_conversational_edit_safety_net_round_trip(client, fake_agent):
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper", "mode": "chat"},
+        json={"first_message": "make a paper", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     fake_agent["edit_artifact"] = {
@@ -2112,7 +2113,7 @@ def test_api_conversational_edit_no_change_is_honest(client, fake_agent):
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper", "mode": "chat"},
+        json={"first_message": "make a paper", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     stored = client.get(

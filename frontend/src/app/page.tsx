@@ -462,7 +462,11 @@ export default function ChatPage() {
   }, []);
 
   const send = useCallback(
-    async (raw: string, files?: PendingAttachment[]) => {
+    async (
+      raw: string,
+      files?: PendingAttachment[],
+      opts?: { regenerate?: boolean }
+    ) => {
       const text = raw.trim();
       const turnFiles = files && files.length ? files.slice(0, MAX_ATTACHMENTS) : undefined;
       // Split the tray: photos ride the images list, PDFs ride files.
@@ -470,8 +474,12 @@ export default function ChatPage() {
       const pdfs: ComposeFilePayload[] = (turnFiles || [])
         .filter((f) => f.kind === "pdf")
         .map((f) => ({ name: f.name, data_url: f.data_url }));
+      const isRegenerate = Boolean(opts?.regenerate);
       if (sending) return;
-      if (!text && !images.length && !pdfs.length) return;
+      // A REGENERATE carries no words by definition (the retry button) —
+      // the empty-payload guard releases for it; the backend makes text
+      // optional on a regenerate turn.
+      if (!text && !images.length && !pdfs.length && !isRegenerate) return;
       setError(null);
       setFailedSend(null);
       setInput("");
@@ -491,7 +499,8 @@ export default function ChatPage() {
         images.length ? images : undefined,
         pdfs.length ? pdfs : undefined,
         chatModel,
-        paperModel
+        paperModel,
+        isRegenerate
       );
       try {
         let next: ComposeSessionState | null = null;
@@ -531,7 +540,8 @@ export default function ChatPage() {
                 pdfs.length ? pdfs : undefined,
                 chatModel,
                 paperModel,
-                aborter.signal
+                aborter.signal,
+                isRegenerate
               );
             }
           }
@@ -579,7 +589,8 @@ export default function ChatPage() {
                 pdfs.length ? pdfs : undefined,
                 chatModel,
                 paperModel,
-                aborter.signal
+                aborter.signal,
+                isRegenerate
               );
             }
           }
@@ -840,6 +851,22 @@ export default function ChatPage() {
     lastMessage.role === "assistant" &&
     lastMessage.meta?.suggest_camera === true;
 
+  // ---- REGENERATE (user mandate: "a little retry option for a fully
+  //      generated answer") — the artifact on screen can be redone as a
+  //      FRESH alternative with the same requirements; the backend releases
+  //      the mandatory-interrogation gate for it (it already ran). */
+  const canRegenerate = !sending && !!session && hasArtifact;
+  const lastTeacherText = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i].role === "teacher") return messages[i].text || "";
+    }
+    return "";
+  }, [messages]);
+  const regenerateLast = useCallback(() => {
+    if (!canRegenerate) return;
+    void send(lastTeacherText, undefined, { regenerate: true });
+  }, [canRegenerate, send, lastTeacherText]);
+
   const sessionGone = !!error && error.toLowerCase().includes("not found on this server instance");
   const empty = messages.length === 0 && !sending && !optimistic;
 
@@ -983,9 +1010,20 @@ export default function ChatPage() {
                 const composedEvent = (m.meta?.tool_events || []).find(
                   (e) => e.type === "paper_composed"
                 );
-                const panels: PanelData[] = (m.meta?.tool_events || [])
-                  .filter((e) => e.type === "asked_details" && e.panel?.questions?.length)
-                  .map((e) => e.panel as PanelData);
+                const panels: { data: PanelData; variant: "details" | "interrogate" }[] =
+                  (m.meta?.tool_events || [])
+                    .filter(
+                      (e) =>
+                        (e.type === "asked_details" || e.type === "interrogated") &&
+                        e.panel?.questions?.length
+                    )
+                    .map((e) => ({
+                      data: e.panel as PanelData,
+                      variant:
+                        e.type === "interrogated"
+                          ? ("interrogate" as const)
+                          : ("details" as const),
+                    }));
                 const stamp = m.role === "assistant" ? metaStamp(m.meta) : null;
                 const isLast = i === messages.length - 1;
                 return (
@@ -1088,12 +1126,16 @@ export default function ChatPage() {
                     )}
 
                     {/* The interrogation panel — pops up as part of the AI's
-                        message; cards fill locally, nothing auto-sends. */}
+                        message; cards fill locally, nothing auto-sends. The
+                        interrogate variant is the MANDATORY pre-creation
+                        interrogation (user mandate) with the AI's personalized
+                        intro. */}
                     {m.role === "assistant" &&
                       panels.map((p, pi) => (
                         <QuestionPanel
                           key={`panel-${pi}`}
-                          panel={p}
+                          panel={p.data}
+                          variant={p.variant}
                           busy={sending}
                           onSubmit={(txt) => void send(txt)}
                         />
@@ -1128,6 +1170,23 @@ export default function ChatPage() {
                   </div>
                 );
               })}
+
+              {/* The REGENERATE chip (user mandate: "a little retry option
+                  for a fully generated answer") — one tap remakes the
+                  artifact on screen as a fresh alternative; the previous
+                  version stays in the version tabs. */}
+              {canRegenerate && (
+                <div className="flex px-1">
+                  <button
+                    onClick={regenerateLast}
+                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-zinc-500 hover:text-zinc-900 text-[12px] font-bold transition"
+                    title="Make a fresh alternative with the same details — the old version stays in the tabs"
+                  >
+                    <RefreshCw className="w-3.5 h-3.5" />
+                    Dobarah banayein · Regenerate
+                  </button>
+                </div>
+              )}
 
               {/* Optimistic teacher bubble while the engine thinks — the
                   LIVE skill rail (user mandate) rides under it when the
