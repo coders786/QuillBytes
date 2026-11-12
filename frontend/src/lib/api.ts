@@ -1067,9 +1067,14 @@ export function isSessionGoneError(e: unknown): boolean {
  *  The error message is bilingual Roman Urdu + English (user mandate). */
 const AGENT_TURN_TIMEOUT_MS = 300_000;
 
-async function agentTurnFetch(url: string, init: RequestInit): Promise<Response> {
+async function agentTurnFetch(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), AGENT_TURN_TIMEOUT_MS);
+  const onExternalAbort = () => ctrl.abort();
+  if (signal) {
+    if (signal.aborted) ctrl.abort();
+    else signal.addEventListener("abort", onExternalAbort);
+  }
   try {
     return await queuedFetch(url, { ...init, signal: ctrl.signal });
   } catch (e) {
@@ -1077,6 +1082,7 @@ async function agentTurnFetch(url: string, init: RequestInit): Promise<Response>
     throw e;
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", onExternalAbort);
   }
 }
 
@@ -1255,13 +1261,18 @@ export async function sendComposeMessage(
   images?: string[],
   files?: ComposeFilePayload[],
   model?: string,
-  paperModel?: string
+  paperModel?: string,
+  signal?: AbortSignal
 ): Promise<ComposeSessionState> {
-  const res = await agentTurnFetch(`${API_BASE}/compose/${sessionId}/messages`, {
-    method: "POST",
-    headers: getHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify(composeTurnBody(text, images, files, model, paperModel)),
-  });
+  const res = await agentTurnFetch(
+    `${API_BASE}/compose/${sessionId}/messages`,
+    {
+      method: "POST",
+      headers: getHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(composeTurnBody(text, images, files, model, paperModel)),
+    },
+    signal
+  );
   return composeJson<ComposeSessionState>(res);
 }
 
@@ -1317,10 +1328,16 @@ export class StreamTurnError extends Error {
 export async function streamComposeTurn(
   sessionId: string,
   body: Record<string, unknown>,
-  onEvent: (ev: SkillEvent) => void
+  onEvent: (ev: SkillEvent) => void,
+  signal?: AbortSignal
 ): Promise<ComposeSessionState> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), AGENT_TURN_TIMEOUT_MS);
+  const onExternalAbort = () => ctrl.abort();
+  if (signal) {
+    if (signal.aborted) ctrl.abort();
+    else signal.addEventListener("abort", onExternalAbort);
+  }
   let started = false;
   try {
     const res = await fetch(`${API_BASE}/compose/${sessionId}/messages/stream`, {
@@ -1384,6 +1401,7 @@ export async function streamComposeTurn(
     );
   } finally {
     clearTimeout(timer);
+    if (signal) signal.removeEventListener("abort", onExternalAbort);
   }
 }
 

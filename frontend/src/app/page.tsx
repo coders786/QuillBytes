@@ -9,6 +9,7 @@ import {
   Plus,
   RefreshCw,
   ShieldAlert,
+  X,
 } from "lucide-react";
 import CameraOverlay from "@/components/camera/CameraOverlay";
 import Composer from "@/components/chat/Composer";
@@ -98,6 +99,80 @@ interface PendingAttachment {
   data_url: string;
 }
 
+/**
+ * friendlyError — every error the UI shows must be SIMPLE LANGUAGE
+ * (user mandate: "tell me about errors in simple language in UI").
+ * Technical shapes — status codes, fetch jargon, engine strings — become
+ * one short Roman-Urdu + English line a non-techy teacher understands.
+ * Anything already human passes through untouched.
+ */
+function friendlyError(e: unknown): string {
+  const raw = e instanceof Error ? e.message : String(e ?? "");
+  const msg = raw.trim();
+  if (!msg) {
+    return "Kuch ghalat ho gaya — dobara bhejein. (Something went wrong — please send it again.)";
+  }
+  const m = msg.toLowerCase();
+  // The session-rotated 404 has its own dedicated UI — pass it untouched.
+  if (m.includes("not found on this server instance")) return msg;
+  if (
+    m.includes("failed to fetch") ||
+    m.includes("fetch failed") ||
+    m.includes("load failed") ||
+    m.includes("networkerror") ||
+    m.includes("network error")
+  ) {
+    return (
+      "Internet nahi pahunch raha — connection check karein aur dobara bhejein. " +
+      "(Can't reach the server — check your internet and send again.)"
+    );
+  }
+  if (/\b429\b|busy|rate.?limit|quota|resource.?exhaust/.test(m)) {
+    return (
+      "Engine busy hai — thori dair baad dobara bhejein. " +
+      "(The engine is busy — try again in a minute.)"
+    );
+  }
+  if (/\b408\b|\b504\b|timeout|timed.?out|deadline/.test(m)) {
+    return (
+      "Is dafa waqt zyada lag gaya — dobara bhejein, agli dafa aa jayega. " +
+      "(That took too long — send it again, it usually works.)"
+    );
+  }
+  if (/\b503\b|unavailable|overloaded/.test(m)) {
+    return (
+      "Engine thori dair ke liye aaram par hai — thori dair baad try karein. " +
+      "(The engine is briefly unavailable — try again shortly.)"
+    );
+  }
+  if (/\b401\b|\b403\b|unauthorized|forbidden|permission|api.?key/.test(m)) {
+    return (
+      "Access ka masla hai — thori dair baad koshish karein. " +
+      "(There's an access problem — try again a little later.)"
+    );
+  }
+  if (/\b413\b|too.?large|payload|entity.?too.?big/.test(m)) {
+    return (
+      "Message bohat bara hai — kam ya chhoti files bhejein. " +
+      "(The message is too big — send fewer or smaller files.)"
+    );
+  }
+  if (/request.?failed|composer.?request/.test(m)) {
+    return (
+      "Message pohanch nahi saka — dobara bhejein. " +
+      "(Your message didn't get through — send it again.)"
+    );
+  }
+  if (/\b500\b|internal.?server|hiccup|engine.?error/.test(m)) {
+    return (
+      "Aik masla ho gaya — dobara bhejein. " +
+      "(Something went wrong — please send it again.)"
+    );
+  }
+  // Already human (backend bilingual copy etc.) — keep it.
+  return msg;
+}
+
 function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
   if (!meta || typeof meta !== "object") return null;
   const engine = typeof meta.engine === "string" ? meta.engine : "";
@@ -161,6 +236,10 @@ export default function ChatPage() {
   // VOICE MODE (user mandate: the mascot-led Urdu interrogation) — the
   // full-screen conversation with Golu's talking face.
   const [voiceOpen, setVoiceOpen] = useState(false);
+  /** The in-flight turn's abort handle (user mandate: a Cancel while the AI
+   *  works + the chance to pick a different model and send again). */
+  const sendAbortRef = useRef<AbortController | null>(null);
+  const userCancelRef = useRef(false);
   const [pages, setPages] = useState(1);
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -217,17 +296,35 @@ export default function ChatPage() {
 
   const workingPhrase = useCallback(
     (photo: boolean) => {
+      // The honest approximation (user mandate: "remaining time calculated
+      // approximation"): rough seconds-left learned from typical turn
+      // lengths — reading photos costs about double. Over the estimate it
+      // says so plainly instead of promising.
+      const eta = photo ? 45 : 22;
+      const left = eta - elapsed;
+      const tail = left > 0 ? ` · ~${left}s left` : "";
+      const over = elapsed > eta + 10 ? " · taking longer than usual…" : "";
       if (photo) {
-        if (elapsed < 8) return "Reading your photo · aap ki photo parh rahe hain…";
-        if (elapsed < 25) return "Understanding the paper · paper samajh raha hoon…";
-        return "Composing your paper · paper tayyar ho raha hai…";
+        if (elapsed < 8) return `Reading your photo · aap ki photo parh rahe hain…${tail}`;
+        if (elapsed < 25) return `Understanding the paper · paper samajh raha hoon…${tail}`;
+        return `Composing your paper · paper tayyar ho raha hai…${over}`;
       }
-      if (elapsed < 8) return "Thinking · soch raha hoon…";
-      if (elapsed < 25) return "Gathering the details · details jama kar raha hoon…";
-      return "Composing your paper · paper tayyar ho raha hai…";
+      if (elapsed < 8) return `Thinking · soch raha hoon…${tail}`;
+      if (elapsed < 25) return `Gathering the details · details jama kar raha hoon…${tail}`;
+      return `Composing your paper · paper tayyar ho raha hai…${over}`;
     },
     [elapsed]
   );
+
+  /** The teacher pressed Cancel (user mandate): abort the in-flight turn.
+   *  The engine may still finish server-side (a sent request can't be
+   *  un-sent), but the UI stops immediately and the words come back to the
+   *  composer so a different model can be picked and sent again. */
+  const cancelSend = useCallback(() => {
+    if (!sending) return;
+    userCancelRef.current = true;
+    sendAbortRef.current?.abort();
+  }, [sending]);
 
   // ---- Sessions list -------------------------------------------------------
 
@@ -386,6 +483,9 @@ export default function ChatPage() {
       setOptimisticFiles(turnFiles ? turnFiles.map((f) => f.name) : null);
       setSkillRows([]);
       setSkillPhase("thinking");
+      const aborter = new AbortController();
+      sendAbortRef.current = aborter;
+      userCancelRef.current = false;
       const body = composeTurnBody(
         text,
         images.length ? images : undefined,
@@ -398,7 +498,7 @@ export default function ChatPage() {
         if (session) {
           try {
             // LIVE first (user mandate: skills, progress, status on screen).
-            next = await streamComposeTurn(session.id, body, applySkillEvent);
+            next = await streamComposeTurn(session.id, body, applySkillEvent, aborter.signal);
           } catch (e) {
             if (isSessionGoneError(e)) {
               // The serving instance rotated mid-chat (per-instance storage).
@@ -430,7 +530,8 @@ export default function ChatPage() {
                 images.length ? images : undefined,
                 pdfs.length ? pdfs : undefined,
                 chatModel,
-                paperModel
+                paperModel,
+                aborter.signal
               );
             }
           }
@@ -451,7 +552,7 @@ export default function ChatPage() {
           rememberSession(sessionSummaryOf(fresh));
           setUrlSession(fresh.id);
           try {
-            next = await streamComposeTurn(fresh.id, body, applySkillEvent);
+            next = await streamComposeTurn(fresh.id, body, applySkillEvent, aborter.signal);
           } catch (e) {
             if (isSessionGoneError(e)) {
               // The fresh instance rotated before the turn landed —
@@ -477,7 +578,8 @@ export default function ChatPage() {
                 images.length ? images : undefined,
                 pdfs.length ? pdfs : undefined,
                 chatModel,
-                paperModel
+                paperModel,
+                aborter.signal
               );
             }
           }
@@ -485,8 +587,20 @@ export default function ChatPage() {
         }
         setSession(next);
       } catch (e) {
-        setFailedSend({ text, files: turnFiles });
-        setError(e instanceof Error ? e.message : "Something went wrong — please try again.");
+        if (userCancelRef.current) {
+          // USER CANCEL (user mandate: "add a cancel and select different
+          // model"): the words and attachments go back so the teacher can
+          // pick another model and send again. No scary red banner.
+          setInput(text);
+          setPendingFiles(turnFiles ?? []);
+          setError(
+            "Aap ne rok diya — neeche se doosra model chunein aur dobara bhejein. " +
+              "(You cancelled — pick a different model below and send again.)"
+          );
+        } else {
+          setFailedSend({ text, files: turnFiles });
+          setError(friendlyError(e));
+        }
       } finally {
         setSending(false);
         setOptimistic(null);
@@ -1056,6 +1170,13 @@ export default function ChatPage() {
                         {workingPhrase(Boolean(optimisticImage))}
                         {elapsed > 0 ? ` · ${elapsed}s` : ""}
                       </span>
+                      <button
+                        onClick={cancelSend}
+                        className="ml-1 shrink-0 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-red-400 hover:text-red-700 text-[12px] font-bold transition"
+                        title="Cancel this turn — then pick a different model and send again"
+                      >
+                        Cancel · روکیں
+                      </button>
                     </div>
                   )}
                 </div>
@@ -1117,10 +1238,8 @@ export default function ChatPage() {
                   </select>
                 </label>
               </div>
-              <p className="hidden sm:block text-[10px] text-zinc-400 truncate text-right">
-                {paperModel === DEFAULT_PAPER_MODEL
-                  ? "the paper engine writes your papers"
-                  : "papers run on the stronger engine"}
+              <p className="hidden lg:block text-[10px] text-zinc-400 truncate text-right">
+                Model = talks · Paper = writes
               </p>
             </div>
             {pendingFiles.length > 0 && (
@@ -1178,6 +1297,26 @@ export default function ChatPage() {
               </button>
             )}
 
+            {error && !sessionGone && (
+              // The simple-language error banner (user mandate): WHAT went
+              // wrong in plain Roman Urdu + English, dismissible.
+              <div
+                className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-[13px] font-medium"
+                role="alert"
+              >
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span className="flex-1 min-w-0">{error}</span>
+                <button
+                  onClick={() => setError(null)}
+                  className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-red-400 hover:text-red-700 hover:bg-red-100 transition"
+                  title="Dismiss"
+                  aria-label="Dismiss the error"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            )}
+
             {retryPayload && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
@@ -1223,7 +1362,7 @@ export default function ChatPage() {
               </p>
             )}
             {dictation.lastError && (
-              <p className="px-2 text-xs text-red-600">{dictation.lastError}</p>
+              <p className="px-2 text-xs text-red-600">{friendlyError(dictation.lastError)}</p>
             )}
 
             <Composer
@@ -1280,6 +1419,13 @@ export default function ChatPage() {
             {workingPhrase(false)}
             {elapsed > 0 ? ` · ${elapsed}s` : ""}
           </span>
+          <button
+            onClick={cancelSend}
+            className="shrink-0 h-8 px-3 rounded-full border border-white/30 text-white/90 hover:bg-white/10 text-[11px] font-bold transition"
+            title="Cancel this turn — then pick a different model and send again"
+          >
+            Cancel
+          </button>
         </div>
       )}
     </div>
