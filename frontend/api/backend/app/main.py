@@ -1,0 +1,174 @@
+from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from typing import Optional
+import os
+
+from app.config import settings
+from app.database import engine, Base
+from app.models import (
+    Institution,
+    User,
+    Batch,
+    DocumentPage,
+    ExtractionResult,
+    FieldCorrectionAudit,
+    InstitutionalMemoryEntry,
+)
+from app.api.institutions import router as institutions_router
+from app.api.batches import router as batches_router, ALLOWED_LANGUAGES, ALLOWED_SUBJECTS
+from app.api.memory import router as memory_router
+from app.api.jobs import router as jobs_router
+from app.api.google_docs import router as google_docs_router
+from app.api.compose import router as compose_router
+from app.services.gemini_provider import GeminiDocumentProvider
+
+# Ensure tables are created
+Base.metadata.create_all(bind=engine)
+from app.database import ensure_schema_upgrades
+ensure_schema_upgrades()
+
+app = FastAPI(
+    title="SonarDocs API",
+    description="Handwritten Sindhi Document Automation & PDF Generation SaaS",
+    version="1.0.0"
+)
+
+# CORS Middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins or ["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Mount storage for document image/PDF viewing. The DB persists full paths
+# like "<STORAGE_DIR>/uploads/<batch>/processed/x.jpeg" — i.e. relative to the
+# PARENT of STORAGE_DIR — so the mount must expose that parent at /storage
+# for URLs of the form /storage/uploads/... to resolve (STORAGE_DIR itself
+# already ends in /uploads; mounting it directly would double the segment).
+_storage_parent = os.path.dirname(os.path.abspath(settings.STORAGE_DIR))
+if os.path.exists(_storage_parent):
+    app.mount("/storage", StaticFiles(directory=_storage_parent), name="storage")
+
+# Include API Routers
+app.include_router(institutions_router, prefix="/api")
+app.include_router(batches_router, prefix="/api")
+app.include_router(memory_router, prefix="/api")
+app.include_router(jobs_router, prefix="/api")
+app.include_router(google_docs_router, prefix="/api")
+app.include_router(compose_router, prefix="/api")
+
+@app.get("/api/health")
+def health_check():
+    """HONEST engine health: reports whether a Gemini key is actually
+    configured and which engine will really run — the UI labels never claim
+    Gemini when the fallback is what will execute. Also publishes the
+    whitelists the UI may offer for per-run model / thinking selection.
+
+    AI-routing honesty: when the deployed GEMINI_MODEL is NOT a known
+    registry engine, traffic silently reroutes to the registry default.
+    That reroute is reported loudly here (model_config_warning) so a stale
+    or mistyped env value can never hide behind a healthy-looking engine.
+    """
+    requested_model = settings.GEMINI_MODEL
+    configured_known = requested_model in GeminiDocumentProvider.ALLOWED_MODELS
+    resolved_default = (
+        requested_model
+        if configured_known
+        else next(iter(GeminiDocumentProvider.MODEL_REGISTRY))
+    )
+    gemini_configured = bool(settings.GEMINI_API_KEY and len(settings.GEMINI_API_KEY) > 20)
+    if gemini_configured:
+        active_engine = resolved_default
+    elif settings.OCR_FALLBACK_ENABLED:
+        active_engine = "glm-5v-turbo (local fallback — GEMINI_API_KEY not configured)"
+    else:
+        active_engine = "none (fallback disabled)"
+    model_config_warning = (
+        None
+        if configured_known
+        else (
+            f"GEMINI_MODEL '{requested_model}' is not a known engine — model routing "
+            f"fell back to '{resolved_default}'. Fix the deployment env to stop the silent reroute."
+        )
+    )
+    return {
+        "status": "healthy",
+        "service": "SonarDocs Backend",
+        "gemini_configured": gemini_configured,
+        "active_engine": active_engine,
+        "gemini_model": resolved_default,
+        "requested_model": requested_model,
+        "model_config_warning": model_config_warning,
+        "thinking_level": settings.GEMINI_THINKING_LEVEL,
+        "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
+        "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
+        "google_docs_oauth_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
+        # Production-verified model roster with metadata so the UI can label
+        # engine status honestly.
+        "available_models": [
+            {"id": mid, **meta} for mid, meta in GeminiDocumentProvider.MODEL_REGISTRY.items()
+        ],
+        "available_thinking_levels": list(GeminiDocumentProvider.ALLOWED_THINKING_LEVELS),
+        "available_languages": list(ALLOWED_LANGUAGES),
+        "available_subjects": list(ALLOWED_SUBJECTS),
+        "database": "sqlite" if settings.DATABASE_URL.startswith("sqlite") else "postgresql",
+        "sindhi_script_ready": True
+    }
+
+
+@app.get("/api/engine/test")
+def engine_test(model: Optional[str] = None, tools: bool = False):
+    """Minimal Gemini reachability probe. One tiny generateContent — no
+    image, no tools (unless ?tools=1), LOW thinking, 64-token cap. Isolates
+    transport/egress saturation from the heavy OCR request shape: if this
+    returns ok while full extractions hang, the problem is the heavy request
+    shape or big-workload capacity; if this also hangs, egress to
+    generativelanguage.googleapis.com is down for this deployment."""
+    import time
+    from google import genai
+    from google.genai import types
+
+    resolved = (
+        model
+        if model in GeminiDocumentProvider.ALLOWED_MODELS
+        else next(iter(GeminiDocumentProvider.MODEL_REGISTRY))
+    )
+    key = settings.GEMINI_API_KEY
+    if not key or len(key) < 20:
+        return {"ok": False, "model": resolved, "error": "no Gemini key configured"}
+    client = genai.Client(api_key=key, http_options={"timeout": 45000})
+    # 2.5-generation models speak thinking_budget, not thinking_level (same
+    # per-request translation the extraction provider performs).
+    is_legacy = resolved.startswith("gemini-2.5")
+    cfg_kwargs: dict = {"max_output_tokens": 64}
+    if is_legacy:
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_budget=512)
+    else:
+        cfg_kwargs["thinking_config"] = types.ThinkingConfig(thinking_level="LOW")
+    if tools:
+        cfg_kwargs["tools"] = [types.Tool(code_execution=types.ToolCodeExecution())]
+    t0 = time.time()
+    try:
+        resp = client.models.generate_content(
+            model=resolved,
+            contents="Reply with exactly: ENGINE_OK",
+            config=types.GenerateContentConfig(**cfg_kwargs),
+        )
+        return {
+            "ok": True,
+            "model": resolved,
+            "tools": tools,
+            "latency_ms": int((time.time() - t0) * 1000),
+            "reply": (resp.text or "")[:40],
+        }
+    except Exception as e:
+        return {
+            "ok": False,
+            "model": resolved,
+            "tools": tools,
+            "latency_ms": int((time.time() - t0) * 1000),
+            "error": str(e)[:300],
+        }

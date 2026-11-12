@@ -1,0 +1,909 @@
+"""Conversational exam composer API — POST /api/compose.
+
+One chat session = one paper being composed. Sessions live in the
+per-instance SQLite (same lifetime as batches). The engine is the AGENT
+(compose_agent.py): gemini-3.5-flash-lite with NATIVE function calling —
+the model itself opens the camera (open_camera), records what it learns
+from words or photos (save_intake) and triggers composition
+(compose_paper -> strict structured-output call). All modes route through
+the same agent; mode only shapes the opening behaviour.
+
+Teachers can send photos (data URLs, multimodal turns), sessions can be
+listed / renamed / deleted, and the current paper can be exported as PDF.
+"""
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
+from fastapi.responses import FileResponse, Response, StreamingResponse
+from pydantic import BaseModel
+from sqlalchemy.orm import Session
+from typing import Any, Dict, List, Optional, Tuple
+import json
+import queue
+import re
+import tempfile
+import threading
+
+from app.database import get_db
+from app.models.compose import ComposeSession, ComposeFile
+from app.schemas.compose import (
+    ChatMessage,
+    ComposeMessageIn,
+    ComposeSessionCreate,
+    ComposeSessionOut,
+    ComposeSessionRename,
+    ComposeSessionSummary,
+    SelectVersionIn,
+)
+from app.services.compose_engine import MAX_STORED_MESSAGES as _MAX_STORED  # restore seed cap
+from app.schemas.extraction import ExamPaperExtraction
+from app.services.compose_engine import (
+    CHAT_GREETING,
+    GREETING,
+    INTERVIEW_GREETING,
+    MAX_STORED_MESSAGES,
+)
+from app.services.compose_agent import run_agent_turn
+from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
+from app.services import pdf_tools
+from app.services import voice as voice_service
+from app.schemas.document import SchoolDocument
+
+router = APIRouter(prefix="/compose", tags=["Compose"])
+
+MODES = ("chat", "instant", "interview")
+DEFAULT_MODE = "chat"  # engine v2: unified chat is the default (was "instant")
+
+GONE_DETAIL = (
+    "Compose session not found on this server instance — a restart or redeploy "
+    "rotates isolated per-instance storage, so sessions created before it are "
+    "gone. Please start a new paper (your chat and draft were on that instance)."
+)
+
+# Sindhi-specific letters (ڪ ڏ ٽ ٿ ڄ ڻ ڱ ڙ) — Urdu shares the Arabic block
+# but not these; Latin script means English.
+_SINDHI_CHARS = re.compile(r"[ڪڏٿٽڄڙڱڻں]", re.UNICODE)
+_ARABIC_CHARS = re.compile(r"[\u0600-\u06FF]", re.UNICODE)
+
+
+def get_current_institution_id(x_institution_id: Optional[str] = Header(None)) -> str:
+    return x_institution_id or "default-institution"
+
+
+def _resolve_mode(raw: Optional[str]) -> str:
+    """Absent/unknown/legacy-null mode -> "chat". Stored "instant"/"interview"
+    (legacy sessions) keep their behaviour — they are in MODES."""
+    return raw if raw in MODES else DEFAULT_MODE
+
+
+def _sniff_language(text: str) -> str:
+    if _SINDHI_CHARS.search(text or ""):
+        return "sindhi"
+    if _ARABIC_CHARS.search(text or ""):
+        return "urdu"
+    return "english"
+
+
+def _decode_files(files: Optional[List[Any]]) -> List[Dict[str, Any]]:
+    """Validate + decode the turn's attached PDFs into the shape the agent's
+    pdf-manipulation skills consume: [{name, data(bytes), pages}]. Raises
+    ValueError (router -> friendly 422) on anything unreadable — the pdf
+    skill messages are already teacher-facing."""
+    out: List[Dict[str, Any]] = []
+    for i, f in enumerate(files or [], 1):
+        name = (getattr(f, "name", None) or f"file-{i}.pdf").strip()[:160]
+        data_url = getattr(f, "data_url", None) or ""
+        try:
+            data, pages = pdf_tools.decode_pdf_data_url(data_url, name)
+        except pdf_tools.PdfSkillError as exc:
+            raise ValueError(str(exc))
+        out.append({"name": name, "data": data, "pages": pages})
+    return out
+
+
+def _collect_images(dto: Any) -> List[str]:
+    """The turn's photos in order: the single-camera path first, then the
+    attach tray — deduped, non-empty. Decoding/strict validation happens in
+    the engine (_decode_data_url), which raises ValueError -> friendly 422."""
+    urls: List[str] = []
+    first = (getattr(dto, "image_data_url", None) or "").strip()
+    if first:
+        urls.append(first)
+    for f in (getattr(dto, "images", None) or []):
+        u = (getattr(f, "data_url", None) or "").strip()
+        if u and u not in urls:
+            urls.append(u)
+    return urls
+
+
+def _save_file_factory(db: Session, session: ComposeSession, institution_id: str):
+    """The agent's produced-PDF persistence hook: one merged/extracted/
+    watermarked file -> a ComposeFile row -> its download id. Files live in
+    the same per-instance SQLite as the session itself."""
+
+    def _save(filename: str, content: bytes, pages: int) -> str:
+        import base64 as _b64
+
+        row = ComposeFile(
+            institution_id=institution_id,
+            session_id=session.id,
+            filename=(filename or "file.pdf")[:255],
+            pages=int(pages or 0),
+            content_b64=_b64.b64encode(content).decode("ascii"),
+        )
+        db.add(row)
+        db.flush()
+        return row.id
+
+    return _save
+
+
+def _paper_language(paper: Dict[str, Any], fallback: str) -> str:
+    """The paper's own content decides the PDF language — the session hint
+    (column default "sindhi", sniffed once from the first chat message) is
+    only the fallback for a contentless paper. An English chat that produced
+    an English paper must not print Sindhi labels/RTL, and a Sindhi paper
+    from an English-typed chat must still print Sindhi. Mirrors the
+    frontend's sniffPaperLanguage (see frontend/src/lib/api.ts)."""
+    parts: List[str] = []
+
+    def _collect(v: Any) -> None:
+        if isinstance(v, str):
+            parts.append(v)
+        elif isinstance(v, list):
+            for x in v:
+                _collect(x)
+        elif isinstance(v, dict):
+            for x in v.values():
+                _collect(x)
+
+    _collect(paper or {})
+    text = " ".join(parts)
+    if not text.strip():
+        return fallback if fallback in ("sindhi", "urdu", "english") else "sindhi"
+    if _SINDHI_CHARS.search(text):
+        return "sindhi"
+    if _ARABIC_CHARS.search(text):
+        return "urdu"
+    return "english"
+
+
+def _greeting_for(mode: str) -> str:
+    if mode == "interview":
+        return INTERVIEW_GREETING
+    if mode == "instant":
+        return GREETING
+    return CHAT_GREETING
+
+
+def _to_out(s: ComposeSession) -> ComposeSessionOut:
+    return ComposeSessionOut(
+        id=s.id,
+        title=s.title or "New paper",
+        language=s.language or "sindhi",
+        mode=_resolve_mode(s.mode),
+        paper=s.paper_json,
+        document=s.document_json,
+        intake=s.intake_json,
+        messages=[ChatMessage.model_validate(m) for m in (s.messages or [])],
+        created_at=s.created_at,
+        updated_at=s.updated_at,
+    )
+
+
+def _engine_503(exc: Exception) -> HTTPException:
+    """Honest 503: friendly message first, plus a compact technical hint so
+    failures are diagnosable from the client (upstream quota/region errors
+    otherwise vanish into a bare 503)."""
+    hint = str(exc) or exc.__class__.__name__
+    hint = " ".join(hint.split())[:180]
+    return HTTPException(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        detail=(
+            "The composer engine is temporarily unavailable — please try again in a moment. "
+            "(Engine is waqt maujood nahin — thori dair mein dobara koshish karein.) "
+            f"[{exc.__class__.__name__}: {hint}]"
+        ),
+    )
+
+
+def _get_session(db: Session, institution_id: str, session_id: str) -> ComposeSession:
+    s = (
+        db.query(ComposeSession)
+        .filter(ComposeSession.id == session_id, ComposeSession.institution_id == institution_id)
+        .first()
+    )
+    if not s:
+        raise HTTPException(status_code=404, detail=GONE_DETAIL)
+    return s
+
+
+def _append(db: Session, s: ComposeSession, role: str, text: str, meta: Optional[dict] = None) -> None:
+    msgs = list(s.messages or [])
+    entry = {"role": role, "text": text}
+    if meta:
+        entry["meta"] = meta
+    msgs.append(entry)
+    s.messages = msgs[-MAX_STORED_MESSAGES:]
+    # FIX-4: no explicit `s.updated_at = s.updated_at` touch — the Column
+    # onupdate fires on the flush of the reassignment above; the old
+    # self-assignment was a misleading no-op.
+
+
+def _is_default_title(s: ComposeSession) -> bool:
+    return s.title in (None, "", "New paper")
+
+
+def _auto_title(s: ComposeSession, teacher_text: str) -> None:
+    """FIX-3: while the title is still the default, promote the teacher's
+    first message to the session title (first 48 chars, whitespace
+    collapsed). The header-based label below takes precedence when it fires —
+    this is the fallback for turns that do not ship a paper."""
+    if not _is_default_title(s):
+        return
+    t = " ".join((teacher_text or "").split())[:48].strip()
+    if t:
+        s.title = t
+
+
+def _title_from_paper(s: ComposeSession, paper: Dict[str, Any]) -> None:
+    """Existing header-based auto-title, kept verbatim in spirit: when a
+    paper arrives and the title is still default, use the exam title /
+    subject label. Applied BEFORE _auto_title so the header label wins
+    (FIX-3 precedence)."""
+    hdr = (paper.get("header") or {})
+    label = hdr.get("exam_title") or hdr.get("subject_name")
+    if label and _is_default_title(s):
+        s.title = str(label)[:255]
+
+
+# ---------------------------------------------------------------------------
+# VOICE — the talking face (stateless, session-free): Urdu TTS for the
+# mascot's lipsync and Gemini ASR for the universal dictation fix.
+# ---------------------------------------------------------------------------
+
+class VoiceSpeakIn(BaseModel):
+    text: str
+    language: str = "urdu"
+
+
+class VoiceTranscribeIn(BaseModel):
+    audio_data_url: str
+    language: str = "auto"
+
+
+@router.post("/voice/speak")
+def voice_speak(payload: VoiceSpeakIn) -> Response:
+    """One spoken line as audio/wav — the mascot's voice. Browsers that
+    can't reach the engine fall back to speechSynthesis client-side, so a
+    503 here degrades gracefully, never silently."""
+    try:
+        wav = voice_service.synthesize_speech(payload.text, payload.language)
+    except voice_service.VoiceError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
+    return Response(
+        content=wav,
+        media_type="audio/wav",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )
+
+
+@router.post("/voice/transcribe")
+def voice_transcribe(payload: VoiceTranscribeIn) -> Dict[str, str]:
+    """One recording -> its verbatim transcript (Sindhi / Urdu / Roman Urdu
+    / English). The dictation fix: works on every browser that can record,
+    not just the ones shipping Web Speech."""
+    try:
+        text = voice_service.transcribe_audio(payload.audio_data_url, payload.language)
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
+    except voice_service.VoiceError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
+    return {"text": text}
+
+
+@router.post("", response_model=ComposeSessionOut, status_code=status.HTTP_201_CREATED)
+def create_compose_session(
+    dto: ComposeSessionCreate,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    """Create a chat session with the greeting; optionally compose the first
+    draft immediately when `first_message` is present (one round trip for the
+    teacher's very first action).
+
+    Serverless rotation hardening (found live: the old photo-first flow was
+    TWO requests — create, then a follow-up message POST with the photo —
+    and the second request routinely landed on a fresh instance whose
+    /tmp database had never seen the session -> 404 "Your message didn't
+    go through"):
+    - `image_data_url` rides WITH the create call: a photo-first start is
+      ONE request, create + agent turn — no second round trip to lose.
+    - `restore` rebuilds a rotated session (the client 404'd on send) from
+      the transcript it already holds, then runs the pending turn in this
+      same request — the rotation stays invisible to the teacher.
+
+    Every mode runs the SAME agentic engine (native function calling);
+    mode only shapes the opening behaviour:
+    - "chat" (default): free conversation — the agent opens the camera,
+      interrogates, and composes purely at its own discretion.
+    - "instant": the agent composes on the very first message.
+    - "interview": one-question-per-turn interrogation until the
+      essentials are known, then compose.
+    """
+    mode = _resolve_mode(dto.mode)
+    s = ComposeSession(institution_id=institution_id, messages=[], mode=mode)
+    if dto.title:
+        s.title = dto.title[:255]
+    restoring = bool(dto.restore)
+    if restoring:
+        r = dto.restore
+        # Rebuild the conversation verbatim (greeting included), capped to
+        # the same window the DB enforces for live sessions.
+        seeded = [m.model_dump() for m in (r.history or [])]
+        if seeded:
+            s.messages = seeded[-_MAX_STORED:]
+        if r.paper is not None:
+            s.paper_json = r.paper
+        if r.document is not None:
+            s.document_json = r.document
+        if r.intake is not None:
+            s.intake_json = r.intake
+        if r.language in ("sindhi", "urdu", "english"):
+            s.language = r.language
+        if r.title:
+            s.title = r.title[:255]
+    db.add(s)
+    # FIX-1: nothing is durable until the engine succeeds. flush() gives the
+    # row an identity inside the open transaction (no commit yet) so the
+    # failure path below can delete it again — no orphan "New paper" rows.
+    db.flush()
+    if not restoring or not (dto.restore.history or []):
+        _append(db, s, "assistant", _greeting_for(mode))
+    if restoring:
+        # The rebuilt session is durable NOW — a failing pending turn must
+        # never lose the restored conversation (it would 404 again on the
+        # next attempt). Turn failures below answer the FIX-2 apology way.
+        db.commit()
+        db.refresh(s)
+
+    first = (dto.first_message or "").strip()[:4000]
+    turn_images = _collect_images(dto)
+    has_photo = bool(turn_images)
+    try:
+        turn_files = _decode_files(dto.files)
+    except ValueError as exc:
+        # FIX-1: no orphan session on a failed first turn.
+        db.delete(s)
+        db.commit()
+        raise HTTPException(status_code=422, detail=str(exc))
+    has_files = bool(turn_files)
+    if first or has_photo or has_files:
+        meta: Dict[str, Any] = {}
+        if has_photo:
+            # Every photo of the turn rides the transcript (the first also
+            # under image_data_url — the older renderers/restore paths read
+            # that key); multi-photo turns render the full grid.
+            meta["image_data_url"] = turn_images[0]
+            if len(turn_images) > 1:
+                meta["images"] = turn_images
+        if has_files:
+            meta["file_names"] = [f["name"] for f in turn_files]
+        _append(db, s, "teacher", first, meta or None)
+        if not s.language and first:
+            s.language = _sniff_language(first)
+        prior = list(s.messages or [])[:-1]  # history BEFORE this teacher turn
+        try:
+            result = run_agent_turn(
+                s.paper_json,
+                prior,
+                first,
+                mode=mode,
+                intake=s.intake_json,
+                db=db,
+                institution_id=institution_id,
+                document=s.document_json,
+                files=turn_files,
+                save_file=_save_file_factory(db, s, institution_id),
+                images=turn_images,
+                chat_model=dto.model,
+                paper_model=dto.paper_model,
+            )
+        except ValueError:
+            # Engine-side data-URL validation failure — friendly 422. A fresh
+            # session is deleted (FIX-1: no orphan); a RESTORED session
+            # survives — it was committed above and the teacher may simply
+            # retry the photo on the same chat.
+            if not restoring:
+                db.delete(s)
+                db.commit()
+            raise HTTPException(
+                status_code=422,
+                detail="That photo couldn't be read — try sending it again.",
+            )
+        except Exception as exc:
+            if not restoring:
+                # FIX-1: no orphan "New paper" rows on a failed first turn.
+                db.delete(s)
+                db.commit()
+                raise _engine_503(exc)
+            # FIX-2 (restore variant): the rebuilt conversation is durable —
+            # store an honest apology, keep the paper untouched, return 200
+            # so the teacher can simply resend on the SAME session.
+            _append(
+                db,
+                s,
+                "assistant",
+                "I hit a snag on my side — please send that again in a moment. "
+                "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
+                meta={"engine_error": True},
+            )
+            db.commit()
+            db.refresh(s)
+            return _to_out(s)
+        _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
+        if result.get("changed") and result.get("paper"):
+            s.paper_json = result["paper"]
+            _title_from_paper(s, result["paper"])
+        if result.get("changed") and result.get("document"):
+            s.document_json = result["document"]
+            # ONE artifact slot: a document replaces any live paper.
+            s.paper_json = None
+            if not s.title or s.title == "New paper":
+                hdr = (result["document"] or {}).get("title") or (result["document"] or {}).get("template")
+                if hdr:
+                    s.title = str(hdr)[:255]
+        elif result.get("changed") and result.get("paper"):
+            # A fresh paper replaces any live document.
+            s.document_json = None
+        if result.get("intake"):
+            s.intake_json = result["intake"]
+        _auto_title(s, first)
+    db.commit()
+    db.refresh(s)
+    return _to_out(s)
+
+
+@router.get("")
+def list_compose_sessions(
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+) -> Dict[str, Any]:
+    """Session list for the sidebar: institution-scoped, most recently
+    active first (updated_at DESC, created_at DESC tiebreak)."""
+    rows = (
+        db.query(ComposeSession)
+        .filter(ComposeSession.institution_id == institution_id)
+        .order_by(ComposeSession.updated_at.desc(), ComposeSession.created_at.desc())
+        .all()
+    )
+    return {
+        "sessions": [
+            ComposeSessionSummary(
+                id=s.id,
+                title=s.title or "New paper",
+                mode=_resolve_mode(s.mode),
+                has_paper=s.paper_json is not None or s.document_json is not None,
+                created_at=s.created_at,
+                updated_at=s.updated_at,
+            )
+            for s in rows
+        ]
+    }
+
+
+@router.get("/ping/engine")
+def compose_engine_ping(
+    db: Session = Depends(get_db),
+    heavy: bool = Query(
+        default=False,
+        description="false (default): minimal chat-model wire; true: the full teacher-turn wire (prompt + tools)",
+    ),
+):
+    """Diagnostics: ONE minimal generate on the chat model through the same
+    rotating key pool the agent uses. Reports exactly what the wire does —
+    ok / error class / elapsed — so a live outage is distinguishable from a
+    code hang. No user data involved."""
+    import time as _t
+    from app.services.compose_agent import (
+        _rotating, _get_or_build_client, AGENT_PING, AGENT_PING_HEAVY,
+    )
+    fn = AGENT_PING_HEAVY if heavy else AGENT_PING
+    t0 = _t.time()
+    try:
+        text = _rotating(_get_or_build_client, fn)
+        return {"ok": True, "heavy": heavy, "elapsed_ms": int((_t.time() - t0) * 1000), "reply": (text or "")[:80]}
+    except Exception as exc:  # noqa: BLE001 — this endpoint exists to report it
+        return {
+            "ok": False,
+            "heavy": heavy,
+            "elapsed_ms": int((_t.time() - t0) * 1000),
+            "error_class": exc.__class__.__name__,
+            "error": " ".join(str(exc).split())[:300],
+        }
+
+
+@router.get("/{session_id}", response_model=ComposeSessionOut)
+def get_compose_session(
+    session_id: str,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    return _to_out(_get_session(db, institution_id, session_id))
+
+
+@router.patch("/{session_id}", response_model=ComposeSessionOut)
+def rename_compose_session(
+    session_id: str,
+    dto: ComposeSessionRename,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    """Rename a session (teacher-facing title in the session list)."""
+    s = _get_session(db, institution_id, session_id)
+    s.title = dto.title.strip()[:255]
+    db.commit()
+    db.refresh(s)
+    return _to_out(s)
+
+
+@router.post("/{session_id}/select_version", response_model=ComposeSessionOut)
+def select_paper_version(
+    session_id: str,
+    dto: SelectVersionIn,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    """DETERMINISTIC paper-set version switch (the tabs' 'Make main') — no
+    model call. The chosen version BECOMES the session paper (what the PDF
+    renderer, download and share serve); the set and the pointer stay on the
+    stored paper. A real mutation by a real worker — never a model claim."""
+    s = _get_session(db, institution_id, session_id)
+    paper = s.paper_json if isinstance(s.paper_json, dict) else {}
+    paper_set = paper.get("paper_set")
+    if not isinstance(paper_set, list) or len(paper_set) < 2:
+        raise HTTPException(status_code=404, detail="No paper set on this session")
+    idx = dto.version - 1
+    if idx < 0 or idx >= len(paper_set):
+        raise HTTPException(status_code=422, detail="Version out of range")
+    entry = paper_set[idx] if isinstance(paper_set[idx], dict) else {}
+    if not entry.get("paper"):
+        raise HTTPException(status_code=409, detail="That version is empty — cannot switch")
+    new_main = json.loads(json.dumps(entry["paper"]))
+    new_main["paper_set"] = paper_set
+    new_main["main_index"] = idx
+    s.paper_json = new_main
+    db.commit()
+    db.refresh(s)
+    return _to_out(s)
+
+
+def _apology_turn(db: Session, s: ComposeSession, teacher_text: str) -> None:
+    """FIX-2: an engine hiccup must never lose the teacher's message — store
+    an honest apology, keep the stored artifacts untouched, commit. Shared
+    by the sync and streaming endpoints."""
+    _append(
+        db,
+        s,
+        "assistant",
+        "I hit a snag on my side — please send that again in a moment. "
+        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
+        meta={"engine_error": True},
+    )
+    _auto_title(s, teacher_text)
+    db.commit()
+    db.refresh(s)
+
+
+def _stage_teacher_turn(
+    db: Session,
+    s: ComposeSession,
+    text: str,
+    turn_images: List[str],
+    turn_files: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """Append the teacher message (+ attachment meta), sniff the language
+    once, and return the prior history for the agent. Shared by the sync and
+    streaming endpoints."""
+    prior = list(s.messages or [])
+    if turn_images or turn_files:
+        # Photo/PDF turn: keep the teacher's text ("" when absent) and stamp
+        # the attachments on the teacher message so turns are auditable.
+        meta: Dict[str, Any] = {}
+        if turn_images:
+            meta["image_data_url"] = turn_images[0]
+            if len(turn_images) > 1:
+                meta["images"] = turn_images
+        if turn_files:
+            meta["file_names"] = [f["name"] for f in turn_files]
+        _append(db, s, "teacher", text, meta)
+    else:
+        _append(db, s, "teacher", text)
+    if not s.language and text:
+        s.language = _sniff_language(text)
+    return prior
+
+
+def _persist_turn_result(
+    db: Session, s: ComposeSession, result: Dict[str, Any], teacher_text: str
+) -> None:
+    """Persist one successful agent turn (reply + artifacts + intake +
+    title) and commit — shared by the sync and streaming endpoints."""
+    _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
+    if result.get("changed") and result.get("paper"):
+        s.paper_json = result["paper"]
+        _title_from_paper(s, result["paper"])
+    if result.get("changed") and result.get("document"):
+        s.document_json = result["document"]
+        # ONE artifact slot: a document replaces any live paper.
+        s.paper_json = None
+        if not s.title or s.title == "New paper":
+            hdr = (result["document"] or {}).get("title") or (result["document"] or {}).get("template")
+            if hdr:
+                s.title = str(hdr)[:255]
+    elif result.get("changed") and result.get("paper"):
+        # A fresh paper replaces any live document.
+        s.document_json = None
+    if result.get("intake"):
+        s.intake_json = result["intake"]
+    _auto_title(s, teacher_text)
+    db.commit()
+    db.refresh(s)
+
+
+@router.post("/{session_id}/messages", response_model=ComposeSessionOut)
+def send_compose_message(
+    session_id: str,
+    dto: ComposeMessageIn,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    s = _get_session(db, institution_id, session_id)
+    text = (dto.text or "").strip()[:4000]
+    turn_images = _collect_images(dto)
+    try:
+        turn_files = _decode_files(dto.files)
+    except ValueError as exc:
+        # PDF attachment failed validation — nothing is persisted.
+        raise HTTPException(status_code=422, detail=str(exc))
+    prior = _stage_teacher_turn(db, s, text, turn_images, turn_files)
+    mode = _resolve_mode(s.mode)
+    try:
+        result = run_agent_turn(
+            s.paper_json,
+            prior,
+            text or "",
+            mode=mode,
+            intake=s.intake_json,
+            db=db,
+            institution_id=institution_id,
+            document=s.document_json,
+            files=turn_files,
+            save_file=_save_file_factory(db, s, institution_id),
+            images=turn_images,
+            chat_model=dto.model,
+            paper_model=dto.paper_model,
+        )
+    except ValueError:
+        # Engine-side data-URL validation failure — friendly 422; the turn is
+        # not persisted (nothing was committed, the staged message is lost).
+        raise HTTPException(
+            status_code=422,
+            detail="That photo couldn't be read — try sending it again.",
+        )
+    except Exception:
+        # FIX-2: an engine hiccup must never lose the teacher's message —
+        # store an honest apology, keep the stored paper untouched, and
+        # return the session 200 so the teacher can simply resend.
+        _apology_turn(db, s, text)
+        return _to_out(s)
+    _persist_turn_result(db, s, result, text)
+    return _to_out(s)
+
+
+@router.post("/{session_id}/messages/stream")
+def send_compose_message_stream(
+    session_id: str,
+    dto: ComposeMessageIn,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    """THE LIVE SKILL STREAM (user mandate: "show what skills being used and
+    their progress and current status"). Same turn as POST /messages, but
+    the response is an NDJSON stream of live events:
+
+        {"type":"status","phase":"thinking"|"working"}
+        {"type":"skill","skill":"compose_paper","status":"running"}
+        {"type":"skill","skill":"compose_paper","status":"done",
+         "summary":"12 questions · 50 marks","ms":18400}
+        {"type":"skill","skill":"compose_paper","status":"blocked",
+         "detail":"needs the class, the total marks"}
+        {"type":"paper","paper":{...current paper or null},
+         "document":{...current document or null}}
+        {"type":"final","session":{...full ComposeSessionOut...}}
+        {"type":"error","status_code":503,"detail":"..."}
+
+    The "paper" events are the LIVE ARTIFACT SNAPSHOT (user mandate: "fast
+    updating … papers live updating preview"): emitted the moment a skill
+    REALLY mutates the artifact — compose / set (one per landed category,
+    so the tab row grows live) / edit / document / layout — so the teacher's
+    preview updates mid-turn, never only at the verdict.
+
+    The turn runs in a worker thread so its progress events reach the wire
+    while the strong engine thinks. Validation (404/422) happens BEFORE the
+    stream starts, so those stay real HTTP statuses for the client's
+    fallback path. The sync endpoint above stays untouched as the fallback.
+    """
+    s = _get_session(db, institution_id, session_id)
+    text = (dto.text or "").strip()[:4000]
+    turn_images = _collect_images(dto)
+    try:
+        turn_files = _decode_files(dto.files)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+
+    events: queue.Queue = queue.Queue()
+
+    def _progress(ev: Dict[str, Any]) -> None:
+        events.put(dict(ev))
+
+    def _worker() -> None:
+        try:
+            prior = _stage_teacher_turn(db, s, text, turn_images, turn_files)
+            mode = _resolve_mode(s.mode)
+            try:
+                result = run_agent_turn(
+                    s.paper_json,
+                    prior,
+                    text or "",
+                    mode=mode,
+                    intake=s.intake_json,
+                    db=db,
+                    institution_id=institution_id,
+                    document=s.document_json,
+                    files=turn_files,
+                    save_file=_save_file_factory(db, s, institution_id),
+                    images=turn_images,
+                    progress=_progress,
+                    chat_model=dto.model,
+                    paper_model=dto.paper_model,
+                )
+            except ValueError:
+                events.put({
+                    "type": "error", "status_code": 422,
+                    "detail": "That photo couldn't be read — try sending it again.",
+                })
+                return
+            except Exception as exc:  # noqa: BLE001 — FIX-2 apology + honest error event
+                _apology_turn(db, s, text)
+                hint = " ".join(str(exc).split())[:160]
+                events.put({
+                    "type": "error", "status_code": 503,
+                    "detail": (
+                        "I hit a snag on my side — please send that again in a moment. "
+                        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)"
+                        + (f" [{exc.__class__.__name__}: {hint}]" if hint else "")
+                    ),
+                })
+                return
+            _persist_turn_result(db, s, result, text)
+            out = _to_out(s)
+            events.put({
+                "type": "final",
+                "session": json.loads(ComposeSessionOut.model_dump_json(out)),
+            })
+        except Exception as exc:  # noqa: BLE001 — the stream must ALWAYS end with a verdict
+            events.put({
+                "type": "error", "status_code": 503,
+                "detail": f"[{exc.__class__.__name__}] unexpected stream failure",
+            })
+        finally:
+            events.put(None)
+
+    threading.Thread(target=_worker, daemon=True).start()
+
+    def _gen():
+        while True:
+            ev = events.get()
+            if ev is None:
+                return
+            yield json.dumps(ev, ensure_ascii=False) + "\n"
+            if isinstance(ev, dict) and ev.get("type") in ("final", "error"):
+                return
+
+    return StreamingResponse(
+        _gen(),
+        media_type="application/x-ndjson",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
+@router.get("/{session_id}/pdf")
+def compose_session_pdf(
+    session_id: str,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+) -> FileResponse:
+    """Render the session's current artifact to a printable A4 PDF — the
+    board-style question paper, or the template document (letter/application/
+    notice/certificate…) when one is live."""
+    s = _get_session(db, institution_id, session_id)
+    slug = re.sub(r"[^a-zA-Z0-9]+", "-", (s.title or "paper"))[:40].strip("-").lower() or "paper"
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+        path = tmp.name
+    if s.document_json is not None:
+        # The document is the live artifact (documents replace papers).
+        document = SchoolDocument.model_validate(s.document_json)
+        generate_document_pdf(
+            document,
+            path,
+            language=_paper_language(s.document_json, s.language or "english"),
+            # The set_layout worker's knobs ride inside the artifact JSON —
+            # validation strips them (schema has no layout), so pass them
+            # through from the stored raw dict.
+            layout=(s.document_json or {}).get("layout"),
+        )
+        return FileResponse(path, media_type="application/pdf", filename=f"{slug}.pdf")
+    if s.paper_json is None:
+        raise HTTPException(status_code=404, detail="No paper yet — compose one first.")
+    extraction = ExamPaperExtraction.model_validate(s.paper_json)
+    generate_sindhi_pdf(
+        [extraction],
+        path,
+        # Content decides the print language; the session hint is only the
+        # fallback (see _paper_language).
+        language=_paper_language(s.paper_json, s.language or "sindhi"),
+        layout=(s.paper_json or {}).get("layout"),
+    )
+    # NOTE: NamedTemporaryFile(delete=False) + FileResponse — Starlette's
+    # FileResponse does NOT unlink the file after sending it. That is
+    # acceptable here: the file lives on ephemeral /tmp storage which the
+    # OS reaps; delete=False is what lets the file survive until the
+    # response has been fully streamed.
+    return FileResponse(path, media_type="application/pdf", filename=f"{slug}.pdf")
+
+
+@router.get("/files/{file_id}")
+def download_compose_file(
+    file_id: str,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+) -> FileResponse:
+    """Download a PDF the agent's manipulation skills produced (merged /
+    extracted / watermarked) — institution-scoped, per-instance lifetime
+    (the same honest rotation story as the sessions themselves)."""
+    row = (
+        db.query(ComposeFile)
+        .filter(ComposeFile.id == file_id, ComposeFile.institution_id == institution_id)
+        .first()
+    )
+    if not row:
+        raise HTTPException(
+            status_code=404,
+            detail=(
+                "That file isn't available on this server instance — a restart or "
+                "redeploy rotates per-instance storage. Please produce it again in "
+                "the chat."
+            ),
+        )
+    import base64 as _b64
+
+    data = _b64.b64decode(row.content_b64 or "")
+    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+        path = tmp.name
+        tmp.write(data)
+    return FileResponse(
+        path,
+        media_type="application/pdf",
+        filename=row.filename or "file.pdf",
+    )
+
+
+@router.delete("/{session_id}")
+def delete_compose_session(
+    session_id: str,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    s = _get_session(db, institution_id, session_id)
+    db.delete(s)
+    db.commit()
+    return {"ok": True}
