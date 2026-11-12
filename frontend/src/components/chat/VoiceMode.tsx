@@ -12,12 +12,15 @@ import { transcribeAudio, type ComposeSessionState } from "@/lib/api";
  * interrogation (user mandate: "a mascot or something as a face with lipsync
  * and talking back and forth in Urdu as interrogation").
  *
- * Before a paper exists the mascot runs a scripted interrogation — one
- * question at a time, SPOKEN in Urdu (Gemini TTS + lipsync), answered by
+ * Before an artifact exists the mascot runs a short scripted interrogation —
+ * one question at a time, SPOKEN in Urdu (Gemini TTS + lipsync), answered by
  * voice (Gemini ASR) or typing — then composes through the normal chat
  * pipeline (the whole agentic engine, live preview and skills still work).
- * After the artifact lands, the overlay becomes a hands-free conversation:
- * the mascot speaks every reply, the mic sends every spoken edit.
+ * No salam, no self-introduction, no paper-maker identity (user mandate:
+ * "just ask what do you want to make") — the FIRST line is the direct ask:
+ * "بولیے — کیا بنانا ہے؟" and every question talks DOCS in general, never
+ * one exam paper. After the artifact lands, the overlay becomes a hands-free
+ * conversation: the mascot speaks every reply, the mic sends every spoken edit.
  */
 
 interface Question {
@@ -26,57 +29,48 @@ interface Question {
   roman: string;
 }
 
+/** The interrogation is DOCS-GENERIC (user mandate: "just ask what do you
+ *  want to make — talk about docs, not a single exam paper"). Three direct
+ *  questions, no salam, no self-intro, no "paper wala" identity. */
 const QUESTIONS: Question[] = [
   {
-    id: "subject_name",
-    ur: "السلام علیکم! میں آپ کا کاغذ بنانے والا دوست ہوں۔ بتائیں، کس مضمون کا paper بنانا ہے؟",
-    roman: "Assalam-o-Alaikum! Kis subject ka paper banana hai?",
+    id: "doc_request",
+    ur: "بولیے — کیا بنانا ہے؟",
+    roman: "Boliye — kya banana hai?",
   },
   {
-    id: "class_or_grade",
-    ur: "یہ paper کس کلاس کے لیے چاہیے؟",
-    roman: "Kis class ke liye paper chahiye?",
+    id: "doc_for",
+    ur: "کس کے لیے — کون سی کلاس؟",
+    roman: "Kis ke liye — kaun si class?",
   },
   {
-    id: "exam_type",
-    ur: "امتحان کس قسم کا ہے — ماہانہ، نصف سالانہ یا سالانہ؟ اور کل نمبر کتنے ہیں؟",
-    roman: "Exam kis type ka — monthly, half-yearly ya annual? Total marks kitne?",
-  },
-  {
-    id: "question_style",
-    ur: "سوالات کس انداز کے چاہیے — MCQ، مختصر یا طویل؟ اور کتنے سوالات؟",
-    roman: "Sawalat kis andaz ke — MCQ, short ya long? Kitne sawal?",
-  },
-  {
-    id: "duration_school",
-    ur: "آخری سوال — paper کا دورانیہ کتنا ہو، اور اسکول کا نام کیا ہے؟",
-    roman: "Aakhri sawal — duration kitna ho, aur school ka naam kya hai?",
+    id: "doc_details",
+    ur: "اور کیا ضروری ہے؟",
+    roman: "Aur kya zaroori hai?",
   },
 ];
 
-const CONFIRM_UR =
-  "شکریہ! سب کچھ مل گیا۔ کیا میں ابھی paper بنا دوں؟";
-const CONFIRM_ROMAN = "Shukriya! Sab mil gaya. Paper bana doon?";
+const CONFIRM_UR = "سب مل گیا۔ بنا دوں؟";
+const CONFIRM_ROMAN = "Sab mil gaya. Bana doon?";
 
-const DONE_UR = "مبارک ہو! آپ کا paper تیار ہے۔ کوئی تبدیلی چاہیے تو بتائیں۔";
-const DONE_ROMAN = "Mubarak ho! Paper tayyar hai. Koi tabdeeli chahiye to batayein.";
+const DONE_UR = "ہو گیا — آپ کا کام تیار ہے۔ کوئی تبدیلی چاہیے تو بتائیں۔";
+const DONE_ROMAN = "Ho gaya — aap ka kaam tayyar hai. Koi tabdeeli chahiye to batayein.";
 
-const SENDING_UR = "Paper لکھا جا رہا ہے، ایک منٹ دیجیے۔";
+const SENDING_UR = "لکھا جا رہا ہے — ایک منٹ دیجیے۔";
 
-/** The compose prompt built from the interrogation answers. The closing
- *  sentence is the interrogation gate's escape hatch ("just make it") so a
- *  voice session never dead-ends on a details panel hidden behind this
- *  overlay — the agent states its assumptions and composes. */
+/** The compose prompt built from the interrogation answers — the teacher's
+ *  OWN words lead ("what do you want me to compose"); the closing sentence
+ *  is the interrogation gate's escape hatch ("just make it") so a voice
+ *  session never dead-ends on a details panel hidden behind this overlay —
+ *  the agent states its assumptions and composes. */
 function buildPrompt(answers: Record<string, string>): string {
   const bits: string[] = [];
-  if (answers.subject_name) bits.push(`Subject: ${answers.subject_name}`);
-  if (answers.class_or_grade) bits.push(`Class: ${answers.class_or_grade}`);
-  if (answers.exam_type) bits.push(`Exam type / total marks: ${answers.exam_type}`);
-  if (answers.question_style) bits.push(`Question style / count: ${answers.question_style}`);
-  if (answers.duration_school) bits.push(`Duration / school name: ${answers.duration_school}`);
+  if (answers.doc_request) bits.push(`What to make: ${answers.doc_request}`);
+  if (answers.doc_for) bits.push(`For: ${answers.doc_for}`);
+  if (answers.doc_details) bits.push(`Details: ${answers.doc_details}`);
   const detail = bits.length ? ` — ${bits.join("; ")}` : "";
   return (
-    `Ek exam paper banaiye (make me an exam paper)${detail}. ` +
+    `Yeh banao (make this for me)${detail}. ` +
     "Jo cheez maine nahi batayi, woh aap khud munasib tarike se decide kar lein — " +
     "just make it with sensible assumptions."
   );
@@ -257,7 +251,7 @@ export default function VoiceMode({
             Golu se baat — voice mode
           </h2>
           <p className="text-[11px] text-zinc-400 truncate">
-            bol kar paper banayein — speak, and the paper writes itself
+            boliye kya banana hai — tell Golu what to make
           </p>
         </div>
         <button
@@ -284,7 +278,7 @@ export default function VoiceMode({
           state={mood}
           size={168}
           amplitudeRef={tts.amplitudeRef}
-          label="Golu, your paper companion"
+          label="Golu, your docs companion"
         />
 
         {phase === "ask" && (
@@ -320,7 +314,7 @@ export default function VoiceMode({
                 disabled={sending}
                 className="h-12 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold disabled:opacity-50 transition"
               >
-                Haan, paper bana do
+                Haan — bana do
               </button>
               <button
                 onClick={() => {

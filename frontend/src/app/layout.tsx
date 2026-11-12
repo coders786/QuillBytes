@@ -2,9 +2,9 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "SonarDocs — chat your paper into existence",
+  title: "SonarDocs — chat your docs into existence",
   description:
-    "The whole app is one chat: tell the AI what paper you need, send a photo when it asks, and it builds, checks, remembers and delivers the print-ready PDF — all by conversation.",
+    "The whole app is one chat: tell the AI what to make — a paper, a letter, notes — send a photo when it asks, and it builds, checks, remembers and delivers the print-ready PDF — all by conversation.",
 };
 
 export const viewport: Viewport = {

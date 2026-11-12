@@ -5,8 +5,8 @@ Two stateless powers, both riding the same key-rotating Gemini plumbing as
 every other worker:
 
 - synthesize_speech(text, language): Urdu-first TTS through
-  `gemini-2.5-flash-preview-tts` (native multi-lingual voices, warm teacher
-  tone). The API answers with raw PCM (24kHz 16-bit mono); we wrap the
+  `gemini-2.5-flash-preview-tts` (native multi-lingual voices, deep resonant
+  MALE teacher — the pet is a he). The API answers with raw PCM (24kHz 16-bit mono); we wrap the
   classic 44-byte WAV header so the browser can play it directly. A small
   bounded LRU cache keeps repeated lines (the interrogation script) off the
   engine.
@@ -38,7 +38,10 @@ from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
 
 # The TTS wire contract (native Gemini speech synthesis).
 TTS_MODEL = "gemini-2.5-flash-preview-tts"
-TTS_VOICE = "Aoede"  # warm, clear, carries Urdu beautifully
+# DEEP, RESONANT MALE (user mandate: Golu is a he — "make him male and
+# change the voice to male"). Charon is the informative, deep male voice
+# in Gemini's prebuilt set; it carries Urdu beautifully.
+TTS_VOICE = "Charon"
 TTS_SAMPLE_RATE = 24_000  # the API's fixed PCM rate
 TTS_MAX_CHARS = 400  # one spoken turn, never a whole paper
 
@@ -90,25 +93,33 @@ def _pcm_to_wav(pcm: bytes) -> bytes:
 
 
 def _tts_prompt(text: str, language: str) -> str:
-    """The style instruction that rides the synthesis request."""
+    """The style instruction that rides the synthesis request — MALE and
+    deep (user mandate: the pet is a he, voice low and resonant), direct
+    and commanding, never chatty-cute."""
     if language == "urdu":
         return (
-            "Speak warmly like a friendly Pakistani school teacher asking a "
-            "student a question — natural, unhurried Urdu, clear diction: "
+            "Speak in a deep, resonant MALE voice — a confident senior "
+            "Pakistani school teacher asking a student a question — natural, "
+            "unhurried Urdu, clear diction, warm but commanding: "
             f"{text}"
         )
     if language == "sindhi":
         return (
-            "Speak warmly like a friendly Sindhi school teacher — natural, "
-            f"unhurried Sindhi, clear diction: {text}"
+            "Speak in a deep, resonant MALE voice — a confident senior "
+            "Sindhi school teacher — natural, unhurried Sindhi, clear "
+            f"diction, warm but commanding: {text}"
         )
     if language == "roman-urdu":
         return (
-            "Read this warmly like a friendly teacher — it is Urdu written "
-            "in Latin letters; speak it as natural conversational Urdu-"
-            f"English mix: {text}"
+            "Read this in a deep, resonant MALE voice like a confident "
+            "senior teacher — it is Urdu written in Latin letters; speak it "
+            "as natural conversational Urdu-English mix, unhurried and "
+            f"commanding: {text}"
         )
-    return f"Speak warmly like a friendly school teacher: {text}"
+    return (
+        "Speak in a deep, resonant MALE voice, like a confident senior "
+        f"school teacher, unhurried and commanding: {text}"
+    )
 
 
 def synthesize_speech(text: str, language: str = "urdu") -> bytes:

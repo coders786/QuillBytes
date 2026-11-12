@@ -81,6 +81,7 @@ export default function Composer({
       {/* Textarea */}
       <div className="flex-1 min-w-0 rounded-2xl border border-zinc-300 bg-white focus-within:border-zinc-500 focus-within:ring-2 focus-within:ring-zinc-900/10 transition">
         <textarea
+          id="composer-input"
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
@@ -90,7 +91,7 @@ export default function Composer({
             }
           }}
           rows={1}
-          placeholder="Chat your paper into existence…"
+          placeholder="Boliye — kya banana hai…"
           className="w-full resize-none bg-transparent px-3.5 py-3 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-40"
           onInput={(e) => {
             const el = e.currentTarget;

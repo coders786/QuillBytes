@@ -13,6 +13,7 @@ import {
 import CameraOverlay from "@/components/camera/CameraOverlay";
 import Composer from "@/components/chat/Composer";
 import CopyButton from "@/components/chat/CopyButton";
+import EssentialsFlow from "@/components/chat/EssentialsFlow";
 import Mascot from "@/components/chat/Mascot";
 import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
@@ -76,15 +77,6 @@ import { downloadComposeFile, downloadComposePdf, shareComposePdf } from "@/lib/
  * reserved for errors/recording. History in the left rail (drawer on
  * mobile): one chat = one paper.
  */
-
-const STARTERS: { label: string; text: string }[] = [
-  { label: "Class 5 Sindhi paper — 20 MCQs", text: "Make a Class 5 Sindhi paper: 20 MCQs, 50 marks total, annual exam." },
-  { label: "Class 8 Science MCQ paper", text: "Make a Class 8 Science MCQ paper: 20 questions, total 40 marks, annual exam." },
-  { label: "Rebuild my old paper", text: "I have last year's paper — let me send you a photo of it and you rebuild it clean." },
-  { label: "Write my leave application", text: "Write my leave application for three days — I'll tell you the reason." },
-  { label: "Letter to the headmaster", text: "Write a formal letter to the headmaster — I'll tell you the topic." },
-  { label: "Merge my PDF files", text: "I have PDF files to merge into one — let me attach them." },
-];
 
 /** Client-side caps for attachments (mirror the backend schema). The
  *  serverless request body is the real wall (~4.5MB), so per-file caps stay
@@ -211,6 +203,17 @@ export default function ChatPage() {
     const t = setInterval(() => setElapsed((s) => s + 1), 1000);
     return () => clearInterval(t);
   }, [sending]);
+
+  // The no-voice essentials flow (user mandate): AI-message pop-ups that ask
+  // the essentials right in the empty chat — the draft lands in the composer,
+  // Send stays the teacher's decision.
+  const handleEssentialsCompose = useCallback((draft: string) => {
+    if (draft) setInput(draft);
+    requestAnimationFrame(() => {
+      const el = window.document.getElementById("composer-input");
+      if (el instanceof HTMLTextAreaElement) el.focus({ preventScroll: true });
+    });
+  }, []);
 
   const workingPhrase = useCallback(
     (photo: boolean) => {
@@ -799,7 +802,7 @@ export default function ChatPage() {
               </h1>
               <p className="hidden sm:flex items-center gap-1.5 text-[11px] text-zinc-400 leading-tight">
                 <span className={`w-1.5 h-1.5 rounded-full ${engineDot}`} title="Engine status" />
-                {session?.title ? session.title : "chat your paper into existence"}
+                {session?.title ? session.title : "chat your docs into existence"}
               </p>
             </div>
           </div>
@@ -830,37 +833,29 @@ export default function ChatPage() {
         <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
           {empty ? (
             <div className="min-h-full flex flex-col items-center justify-center px-4 py-10">
-              <Mascot state="idle" size={92} label="Golu, your paper companion" />
+              <Mascot state="idle" size={92} label="Golu, your docs companion" />
               <h2 className="mt-4 text-xl sm:text-2xl font-bold text-zinc-900 text-center">
-                Chat your paper into existence.
+                Chat your docs into existence.
               </h2>
               <p className="mt-2 text-sm text-zinc-500 text-center max-w-md leading-relaxed">
-                Just talk — the AI asks for a photo when it needs one, questions you on the
-                essentials, builds and checks the paper, and hands you the PDF. Nothing else
-                to learn.
+                Just talk — the AI asks for what it needs, builds and checks the document, and
+                hands you the PDF. Nothing else to learn.
               </p>
+
+              {/* The essentials pop-ups (user mandate: in chat, without voice,
+                  asking about the essentials — shown as AI messages). */}
+              <div className="mt-7 w-full flex justify-center">
+                <EssentialsFlow onCompose={handleEssentialsCompose} />
+              </div>
+
               <button
                 onClick={() => setVoiceOpen(true)}
-                className="mt-5 h-12 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-2 transition shadow-sm"
+                className="mt-7 h-12 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-2 transition shadow-sm"
                 title="Talk to Golu in Urdu — the voice interrogation"
               >
                 <Mic className="w-4 h-4" />
                 Bol kar banao — Golu se Urdu mein baat karein
               </button>
-              <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
-                {STARTERS.map((s) => (
-                  <button
-                    key={s.label}
-                    // NO auto-send (user mandate): a picked starter lands in
-                    // the composer as editable text — Send stays the
-                    // teacher's decision.
-                    onClick={() => setInput(s.text)}
-                    className="h-11 px-3 rounded-xl border border-zinc-200 bg-white hover:border-zinc-400 hover:bg-zinc-50 text-left text-[13px] font-medium text-zinc-600 hover:text-zinc-900 transition truncate"
-                  >
-                    {s.label}
-                  </button>
-                ))}
-              </div>
             </div>
           ) : (
             <div className="max-w-2xl mx-auto px-3 sm:px-4 py-4 space-y-4">

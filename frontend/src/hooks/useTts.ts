@@ -23,6 +23,26 @@ const SPEECH_LANG: Record<string, string> = {
   "roman-urdu": "ur-PK",
 };
 
+/** GOLO IS A HE (user mandate: "make him male and change the voice to
+ *  male"). The backend engine voice is male; this fallback picker keeps the
+ *  browser speechSynthesis path male too — best-effort, because engines
+ *  expose no gender metadata, so known male voice names are matched by
+ *  hand (Microsoft Asad is the male Urdu voice; David/Daniel/George etc.
+ *  are the common male English ones). Falls back to any same-language
+ *  voice; pitch is deepened either way. */
+const MALE_VOICE_HINTS =
+  /(\bmale\b|asad|david|daniel|alex|george|fred|thomas|arthur|guy|christopher|eric|brian|liam|rishi|madhur|prabhat)/i;
+
+function pickMaleVoice(langTag: string): SpeechSynthesisVoice | null {
+  const voices = window.speechSynthesis.getVoices();
+  if (!voices.length) return null;
+  const base = (langTag || "").split("-")[0].toLowerCase();
+  const same = voices.filter((v) =>
+    (v.lang || "").replace("_", "-").toLowerCase().startsWith(base)
+  );
+  return same.find((v) => MALE_VOICE_HINTS.test(v.name)) || same[0] || null;
+}
+
 export interface UseTts {
   speaking: boolean;
   /** 0..1 live audio amplitude — feed this to the Mascot's amplitudeRef. */
@@ -49,6 +69,22 @@ export function useTts(): UseTts {
   const rafRef = useRef<number | null>(null);
   /** fallback amplitude driver (speechSynthesis has no analyser) */
   const fallbackRafRef = useRef<number | null>(null);
+
+  /** Warm the voice list early — engines populate getVoices() lazily; the
+   *  sooner it's loaded, the sooner the fallback can pick a male voice. */
+  useEffect(() => {
+    if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
+    const warm = () => {
+      try {
+        window.speechSynthesis.getVoices();
+      } catch {
+        /* not ready — the speak-time picker retries */
+      }
+    };
+    warm();
+    window.speechSynthesis.addEventListener?.("voiceschanged", warm);
+    return () => window.speechSynthesis.removeEventListener?.("voiceschanged", warm);
+  }, []);
 
   useEffect(() => {
     mutedRef.current = muted;
@@ -181,8 +217,12 @@ export function useTts(): UseTts {
         if (mutedRef.current) return;
         if (typeof window === "undefined" || !("speechSynthesis" in window)) return;
         try {
+          const langTag = SPEECH_LANG[language] || SPEECH_LANG.urdu;
           const utter = new SpeechSynthesisUtterance(clean.slice(0, 300));
-          utter.lang = SPEECH_LANG[language] || SPEECH_LANG.urdu;
+          utter.lang = langTag;
+          const male = pickMaleVoice(langTag);
+          if (male) utter.voice = male;
+          utter.pitch = 0.65; // Golu is a he — deepen whatever voice we got
           utter.rate = 0.95;
           utter.onend = () => stopInternal();
           utter.onerror = () => stopInternal();
