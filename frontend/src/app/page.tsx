@@ -167,7 +167,7 @@ export default function ChatPage() {
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
   // VOICE MODE (user mandate: the mascot-led Urdu interrogation) — the
-  // full-screen conversation with Ustaad's talking face.
+  // full-screen conversation with Golu's talking face.
   const [voiceOpen, setVoiceOpen] = useState(false);
   const [pages, setPages] = useState(1);
   const [health, setHealth] = useState<BackendHealth | null>(null);
@@ -787,11 +787,11 @@ export default function ChatPage() {
           </button>
 
           <div className="flex items-center gap-2 min-w-0">
-            {/* The face of the app — Ustaad thinks while the engine works. */}
+            {/* The face of the app — Golu thinks while the engine works. */}
             <Mascot
               state={sending ? "thinking" : "idle"}
               size={30}
-              label="Ustaad, the SonarDocs paper companion"
+              label="Golu, the SonarDocs paper companion"
             />
             <div className="min-w-0">
               <h1 className="font-bold text-[15px] leading-tight text-zinc-900 truncate">
@@ -830,7 +830,7 @@ export default function ChatPage() {
         <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
           {empty ? (
             <div className="min-h-full flex flex-col items-center justify-center px-4 py-10">
-              <Mascot state="idle" size={92} label="Ustaad, your paper companion" />
+              <Mascot state="idle" size={92} label="Golu, your paper companion" />
               <h2 className="mt-4 text-xl sm:text-2xl font-bold text-zinc-900 text-center">
                 Chat your paper into existence.
               </h2>
@@ -842,10 +842,10 @@ export default function ChatPage() {
               <button
                 onClick={() => setVoiceOpen(true)}
                 className="mt-5 h-12 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-2 transition shadow-sm"
-                title="Talk to Ustaad in Urdu — the voice interrogation"
+                title="Talk to Golu in Urdu — the voice interrogation"
               >
                 <Mic className="w-4 h-4" />
-                Bol kar banao — Ustaad se Urdu mein baat karein
+                Bol kar banao — Golu se Urdu mein baat karein
               </button>
               <div className="mt-6 grid grid-cols-1 sm:grid-cols-2 gap-2 w-full max-w-xl">
                 {STARTERS.map((s) => (
@@ -887,15 +887,15 @@ export default function ChatPage() {
                     }`}
                   >
                     {m.role === "assistant" && (
-                      // The face on every reply — Ustaad speaks here.
+                      // The face on every reply — Golu speaks here.
                       <div className="flex items-center gap-1.5 mb-0.5">
                         <Mascot
                           state={isLast && sending ? "thinking" : "idle"}
                           size={22}
-                          label="Ustaad"
+                          label="Golu"
                         />
                         <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
-                          Ustaad
+                          Golu
                         </span>
                       </div>
                     )}

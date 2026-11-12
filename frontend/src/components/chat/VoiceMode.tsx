@@ -8,7 +8,7 @@ import { blobToDataUrl, useVoiceRecorder } from "@/hooks/useVoiceRecorder";
 import { transcribeAudio, type ComposeSessionState } from "@/lib/api";
 
 /**
- * VoiceMode — "Ustaad se baat" (talk to the teacher): the MASCOT-led Urdu
+ * VoiceMode — "Golu se baat" (talk to the pet): the MASCOT-led Urdu
  * interrogation (user mandate: "a mascot or something as a face with lipsync
  * and talking back and forth in Urdu as interrogation").
  *
@@ -248,13 +248,13 @@ export default function VoiceMode({
     <div
       className="fixed inset-0 z-50 bg-white flex flex-col"
       role="dialog"
-      aria-label="Voice mode — talk to Ustaad"
+      aria-label="Voice mode — talk to Golu"
     >
       {/* Header */}
       <header className="h-14 shrink-0 flex items-center gap-2 px-3 border-b border-zinc-200">
         <div className="min-w-0 flex-1">
           <h2 className="font-bold text-[15px] text-zinc-900 truncate">
-            Ustaad se baat — voice mode
+            Golu se baat — voice mode
           </h2>
           <p className="text-[11px] text-zinc-400 truncate">
             bol kar paper banayein — speak, and the paper writes itself
@@ -263,7 +263,7 @@ export default function VoiceMode({
         <button
           onClick={() => tts.setMuted(!tts.muted)}
           className="w-11 h-11 rounded-xl flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-          title={tts.muted ? "Unmute Ustaad" : "Mute Ustaad"}
+          title={tts.muted ? "Unmute Golu" : "Mute Golu"}
           aria-label={tts.muted ? "Unmute the voice" : "Mute the voice"}
         >
           {tts.muted ? <VolumeX className="w-5 h-5" /> : <Volume2 className="w-5 h-5" />}
@@ -284,7 +284,7 @@ export default function VoiceMode({
           state={mood}
           size={168}
           amplitudeRef={tts.amplitudeRef}
-          label="Ustaad, your paper companion"
+          label="Golu, your paper companion"
         />
 
         {phase === "ask" && (
