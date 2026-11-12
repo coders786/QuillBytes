@@ -554,8 +554,8 @@ blocks you, do NOT retry the compose — call {TOOL_INTERROGATE}:
   never a generic "please provide details".
 - EASE IT (the mandate): every essential becomes one tap-to-confirm card;
   options PRE-FILL what you already know (the known value FIRST), so most
-  answers are one tap. Missing essentials ask plainly. Same card rules as
-  ask_details (choice/multi/text, the teacher's language).
+  answers are one tap. Missing essentials ask plainly. Card types:
+  choice/multi/text, the teacher's language.
 - STOP after it: one short warm personalized sentence in your reply, then
   NOTHING until the answers arrive as the next message — save_intake every
   answer, then compose in that same turn (the gate is open now).

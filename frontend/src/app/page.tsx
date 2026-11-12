@@ -1020,7 +1020,12 @@ export default function ChatPage() {
                     .map((e) => ({
                       data: e.panel as PanelData,
                       variant:
-                        e.type === "interrogated"
+                        // The interrogate variant for the MANDATORY
+                        // pre-creation interrogation — and for ANY panel
+                        // before an artifact exists (nothing made yet, so
+                        // the panel IS the interrogation, whatever legacy
+                        // name an old session's event carries).
+                        e.type === "interrogated" || !hasArtifact
                           ? ("interrogate" as const)
                           : ("details" as const),
                     }));
