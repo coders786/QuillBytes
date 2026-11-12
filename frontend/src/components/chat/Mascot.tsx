@@ -1,77 +1,73 @@
 "use client";
 
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useRef } from "react";
 import type { JSX, MutableRefObject } from "react";
 
 /**
- * Mascot — "Golu" (گولو), the SonarDocs blob pet.
+ * Mascot — "Golu", the abstract zero-gravity blob (v3).
  *
- * IDEATION / DESIGN NOTES (2024-11 redesign — replaces the owl "Ustaad"):
- * The owl read as a generic teacher-owl and, at avatar sizes, as an unrecognizable
- * "thing with glasses". Three concept directions were explored (ink-slime blob,
- * white nub-eared blob, water-drop companion) against 16 gathered reference
- * mascots (slime pets, blob characters, 3D pet renders). The winner fuses:
- *   - the INK-SLIME silhouette: one chubby zinc-900 blob — monochrome-native,
- *     unmistakable at 22px (big white eyes on dark ink), and it reads as a
- *     "pet" rather than an animal or a teacher;
- *   - pet cues from the references: two tiny ball nub-ears on top (the #1
- *     silhouette cue that turns "a puddle" into "a creature"), stub feet,
- *     warm amber blush cheeks (the app's single permitted accent), and huge
- *     glossy eyes with double glints;
- *   - BLOB PHYSICS: the signature jelly wobble (squash -> stretch -> settle)
- *     replays on every mood change, idle is a breathing squish (blobs breathe,
- *     they don't bob), listening stretches up, thinking squishes down.
- * Named "Golu" — the classic South-Asian pet name, literally "the round one";
- * instantly familiar to the Urdu-first audience and honest about the shape.
+ * USER MANDATE (v3 redesign): "remove every eye or any bio thing, just an
+ * abstract shaping blob hovering in 0 gravity."
  *
- * One self-contained inline-SVG character that must read everywhere from a
- * 22px chat avatar to a 168px voice-mode face. Monochrome zinc palette with
- * a single amber-500 accent (the blush).
+ * So there is NO face: no eyes, no mouth, no ears, no feet, no blush, no
+ * ground shadow. One living droplet of ink that:
+ *   - SHAPE-SHIFTS continuously — the silhouette is a closed Catmull-Rom
+ *     spline over a radius field r(θ) = R·(1 + Σ harmonics drifting in time),
+ *     recomputed every frame in one rAF loop (ref.setAttribute only — zero
+ *     React re-renders per frame);
+ *   - HOVERS in zero gravity — slow drift + faint rotation via CSS, no
+ *     contact shadow, two tiny satellite droplets floating around it;
+ *   - SPEAKS ABSTRACTLY — while state === "talking" the live audio amplitude
+ *     (same amplitudeRef contract as before) is injected into the radius
+ *     field as fast ripples, so the blob itself undulates with the voice.
  *
- * Moods:
- *  - idle      breathing squish + randomized blinking
- *  - listening stretch up + wide eyes + two expanding zinc pulse rings
- *  - thinking  squish down + eyes glance up-left + trailing thought dots
- *  - talking   white mouth driven by live audio amplitude via rAF
- *              (ref.setAttribute only — zero React re-renders per frame),
- *              with a gentle sine fallback when the mic is silent.
+ * Moods modulate the field, not the anatomy:
+ *  - idle      calm morphing (energy 1)
+ *  - listening wider + livelier morph + expanding zinc pulse rings
+ *  - thinking  smaller + slower morph + thought dots
+ *  - talking   voice-driven ripples + gentle scale pulse
  *
- * All animation CSS lives in the embedded <style> tag below (class names
- * are prefixed "sd-mascot-"); no global CSS, no Tailwind inside the SVG.
+ * SSR-safe: the initial `d` is computed from a deterministic t=0 field, so
+ * server and client render the identical first frame. Honors
+ * prefers-reduced-motion (static blob, no drift).
+ *
+ * All animation CSS lives in the embedded <style> tag (prefix "sd-mascot-").
  */
 
 export type MascotMood = "idle" | "listening" | "thinking" | "talking";
 
-/* Zinc monochrome ramp + the single permitted amber accent. */
+/* Zinc monochrome ramp. */
 const ZINC_200 = "#e4e4e7";
+const ZINC_300 = "#d4d4d8";
 const ZINC_400 = "#a1a1aa";
 const ZINC_700 = "#3f3f46";
 const ZINC_800 = "#27272a";
 const ZINC_900 = "#18181b";
-const AMBER_500 = "#f59e0b";
-const WHITE = "#ffffff";
 
 const MASCOT_CSS = `
-  /* idle: breathing squish — blobs breathe, they don't bob */
-  @keyframes sd-mascot-breathe {
-    0%, 100% { transform: scale(1, 1); }
-    50% { transform: scale(1.015, 0.985); }
+  /* zero-gravity hover: slow drift + faint rotation, nothing to stand on */
+  @keyframes sd-mascot-hover {
+    0%, 100% { transform: translate(0, -2.4px) rotate(-1.6deg); }
+    33% { transform: translate(1.8px, 1.6px) rotate(1.3deg); }
+    66% { transform: translate(-1.8px, 2.8px) rotate(-0.7deg); }
   }
-  .sd-mascot-breathe { animation: sd-mascot-breathe 3.6s ease-in-out infinite; }
-
-  /* the signature jelly wobble — replays on every mood change (keyed remount) */
-  @keyframes sd-mascot-wobble {
-    0% { transform: scale(1, 1); }
-    22% { transform: scale(1.055, 0.94); }
-    48% { transform: scale(0.955, 1.05); }
-    72% { transform: scale(1.02, 0.985); }
-    100% { transform: scale(1, 1); }
-  }
-  .sd-mascot-wobble {
+  .sd-mascot-hover {
     transform-box: view-box;
-    transform-origin: 60px 62px;
-    animation: sd-mascot-wobble 0.55s ease-out both;
+    transform-origin: 60px 60px;
+    animation: sd-mascot-hover 7.5s ease-in-out infinite;
   }
+
+  /* satellite droplets drifting around the blob */
+  @keyframes sd-mascot-drift-a {
+    0%, 100% { transform: translate(0, 0); }
+    50% { transform: translate(3.4px, -5.2px); }
+  }
+  @keyframes sd-mascot-drift-b {
+    0%, 100% { transform: translate(0, 0); }
+    50% { transform: translate(-4.2px, 4.6px); }
+  }
+  .sd-mascot-drift-a { animation: sd-mascot-drift-a 5.6s ease-in-out infinite; }
+  .sd-mascot-drift-b { animation: sd-mascot-drift-b 7.1s ease-in-out infinite; }
 
   /* listening: expanding pulse rings (staggered phases) */
   @keyframes sd-mascot-ring {
@@ -100,41 +96,69 @@ const MASCOT_CSS = `
   .sd-mascot-dot-2 { animation-delay: -0.22s; }
   .sd-mascot-dot-3 { animation-delay: 0s; }
 
-  /* blinking: squash each eye to a white sliver, then reopen */
-  .sd-mascot-lid {
-    transform-box: fill-box;
-    transform-origin: center;
-    transition: transform 70ms ease-out;
-  }
-
-  /* listening: eyes slightly wider */
-  .sd-mascot-eye {
-    transform-box: fill-box;
-    transform-origin: center;
-    transition: transform 220ms ease;
-  }
-  .sd-mascot-eye-wide { transform: scale(1.07); }
-
-  /* thinking: pupils glance up-and-left */
-  .sd-mascot-pupil { transition: transform 240ms ease; }
-  .sd-mascot-pupil-look { transform: translate(-2.6px, -3.4px); }
-
-  /* posture per mood (stretches up while listening, squishes down thinking) */
-  .sd-mascot-posture {
-    transform-box: view-box;
-    transform-origin: 60px 96px;
-    transition: transform 320ms ease;
-  }
-  .sd-mascot-posture-listening { transform: scale(0.975, 1.04); }
-  .sd-mascot-posture-thinking { transform: scale(1.03, 0.965); }
-
   @media (prefers-reduced-motion: reduce) {
-    .sd-mascot-breathe,
-    .sd-mascot-wobble,
+    .sd-mascot-hover,
+    .sd-mascot-drift-a,
+    .sd-mascot-drift-b,
     .sd-mascot-ring,
     .sd-mascot-dot { animation: none; }
   }
 `;
+
+/* ---- The blob field ---------------------------------------------------- */
+
+const TAU = Math.PI * 2;
+const POINTS = 36;
+const CX = 60;
+const CY = 60;
+const BASE_R = 36;
+
+/** Per-mood morph energy + time speed (talking ripples ride on top). */
+const MOOD_FIELD: Record<MascotMood, { energy: number; speed: number }> = {
+  idle: { energy: 1, speed: 1 },
+  listening: { energy: 1.45, speed: 1.22 },
+  thinking: { energy: 0.55, speed: 0.58 },
+  talking: { energy: 0.9, speed: 1 },
+};
+
+/**
+ * Radius field sampled around the circle, rendered as a smooth closed
+ * Catmull-Rom spline converted to cubic beziers. `t` drives the harmonic
+ * drift (the shape-shifting); `talkAmp` (0..1) injects fast ripples so the
+ * blob undulates with the live voice amplitude.
+ */
+function blobPath(t: number, energy: number, talkAmp: number): string {
+  const pts: Array<[number, number]> = [];
+  for (let i = 0; i < POINTS; i++) {
+    const th = (i / POINTS) * TAU;
+    const wobble =
+      0.055 * Math.sin(2 * th + t * 0.62) +
+      0.045 * Math.sin(3 * th - t * 0.47 + 1.7) +
+      0.03 * Math.sin(5 * th + t * 0.83 + 4.1);
+    const ripple =
+      talkAmp *
+      (0.14 * Math.sin(6 * th + t * 11.5) + 0.09 * Math.sin(9 * th - t * 14.7));
+    const r = BASE_R * (1 + energy * wobble + ripple + talkAmp * 0.05);
+    pts.push([CX + r * Math.cos(th), CY + r * Math.sin(th)]);
+  }
+
+  let d = `M ${pts[0][0].toFixed(2)} ${pts[0][1].toFixed(2)}`;
+  for (let i = 0; i < POINTS; i++) {
+    const p0 = pts[(i - 1 + POINTS) % POINTS];
+    const p1 = pts[i];
+    const p2 = pts[(i + 1) % POINTS];
+    const p3 = pts[(i + 2) % POINTS];
+    const c1x = p1[0] + (p2[0] - p0[0]) / 6;
+    const c1y = p1[1] + (p2[1] - p0[1]) / 6;
+    const c2x = p2[0] - (p3[0] - p1[0]) / 6;
+    const c2y = p2[1] - (p3[1] - p1[1]) / 6;
+    d += ` C ${c1x.toFixed(2)} ${c1y.toFixed(2)}, ${c2x.toFixed(2)} ${c2y.toFixed(2)}, ${p2[0].toFixed(2)} ${p2[1].toFixed(2)}`;
+  }
+  return `${d} Z`;
+}
+
+/* Deterministic first frame — identical on server and client (SSR/hydration). */
+const INITIAL_D = blobPath(0, MOOD_FIELD.idle.energy, 0);
 
 export default function Mascot({
   state,
@@ -152,115 +176,42 @@ export default function Mascot({
   /** sr-only description; the SVG itself is aria-hidden. */
   label?: string;
 }): JSX.Element {
-  const [blinking, setBlinking] = useState(false);
-  const mouthRef = useRef<SVGEllipseElement | null>(null);
-  /* Unique gradient/filter ids so multiple mascots can coexist in one document. */
-  const uid = useId().replace(/:/g, "");
-  const bodyGradId = `sd-golu-body-${uid}`;
-  const blushBlurId = `sd-golu-blush-${uid}`;
+  const pathRef = useRef<SVGPathElement | null>(null);
+  const bodyGradId = `sd-golu-body-${useId().replace(/:/g, "")}`;
 
-  /* Blinking — runs in every mood. Cadence is re-rolled each cycle so it
-     never ticks like a metronome; each blink holds ~130ms. Two state flips
-     per few seconds: far below any re-render concern. */
+  /* The shape-shifting loop. One rAF per instance; recomputes the silhouette
+     every frame and writes it straight to the path's `d` attribute. The mood
+     only changes the field parameters — the blob is the animation. */
   useEffect(() => {
-    let closeTimer: ReturnType<typeof setTimeout> | null = null;
-    let nextTimer: ReturnType<typeof setTimeout> | null = null;
-    let cancelled = false;
-
-    const scheduleBlink = () => {
-      if (cancelled) return;
-      const delay = 2400 + Math.random() * 2800; // 2.4s - 5.2s
-      nextTimer = setTimeout(() => {
-        if (cancelled) return;
-        setBlinking(true);
-        closeTimer = setTimeout(() => {
-          if (cancelled) return;
-          setBlinking(false);
-          scheduleBlink();
-        }, 130);
-      }, delay);
-    };
-
-    scheduleBlink();
-    return () => {
-      cancelled = true;
-      if (closeTimer) clearTimeout(closeTimer);
-      if (nextTimer) clearTimeout(nextTimer);
-    };
-  }, []);
-
-  /* Talking (lipsync). The white mouth's `ry` AND `rx` are driven imperatively
-     via ref.setAttribute inside a rAF loop — zero React re-renders per frame.
-     ry target = 1.5 + amplitude * 7 (clamped), rx opens a little with it;
-     lerped by 0.35 per frame. If the amplitude ref is missing or silent for
-     >500ms, fall back to a gentle ~2.2Hz sine so Golu never looks dead
-     mid-sentence. */
-  useEffect(() => {
-    if (state !== "talking") return;
-    const mouth = mouthRef.current;
-    if (!mouth) return;
+    const path = pathRef.current;
+    if (!path) return;
+    if (
+      typeof window !== "undefined" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return; // static blob for reduced motion
+    }
 
     let rafId = 0;
-    let ry = 1.8;
-    let rx = 7;
-    let lastVoicedAt = performance.now();
-    const SINE_OMEGA = 2 * Math.PI * 2.2; // rad/s -> ~2.2 Hz
+    let smoothedAmp = 0;
 
     const tick = (now: number) => {
-      const raw = amplitudeRef ? amplitudeRef.current : 0;
+      const { energy, speed } = MOOD_FIELD[state];
+      const raw =
+        state === "talking" && amplitudeRef ? amplitudeRef.current : 0;
       const amp = raw < 0 ? 0 : raw > 1 ? 1 : raw;
+      smoothedAmp += (amp - smoothedAmp) * 0.3; // soften the ripples
 
-      let targetRy: number;
-      let targetRx: number;
-      if (amp > 0.02) {
-        lastVoicedAt = now;
-        targetRy = 1.5 + amp * 7; // 1.5 .. 8.5
-        targetRx = 6.5 + amp * 2.2; // 6.5 .. 8.7
-      } else if (now - lastVoicedAt > 500) {
-        const s = Math.sin((now / 1000) * SINE_OMEGA);
-        targetRy = 4.2 + s * 2.1; // 2.1 .. 6.3
-        targetRx = 7.2 + s * 0.8;
-      } else {
-        targetRy = 1.8; // brief pause: nearly closed
-        targetRx = 7;
-      }
-
-      ry += (targetRy - ry) * 0.35; // smoothing lerp
-      rx += (targetRx - rx) * 0.35;
-      mouth.setAttribute("ry", ry.toFixed(2));
-      mouth.setAttribute("rx", rx.toFixed(2));
+      path.setAttribute(
+        "d",
+        blobPath((now / 1000) * speed, energy, smoothedAmp),
+      );
       rafId = requestAnimationFrame(tick);
     };
 
     rafId = requestAnimationFrame(tick);
-    return () => {
-      cancelAnimationFrame(rafId);
-      mouth.setAttribute("ry", "1.8"); // rest: the little settled mouth
-      mouth.setAttribute("rx", "7");
-    };
+    return () => cancelAnimationFrame(rafId);
   }, [state, amplitudeRef]);
-
-  const renderEye = (cx: number) => (
-    <g
-      key={cx}
-      className={`sd-mascot-eye${state === "listening" ? " sd-mascot-eye-wide" : ""}`}
-    >
-      <g
-        className="sd-mascot-lid"
-        style={{ transform: blinking ? "scaleY(0.08)" : "scaleY(1)" }}
-      >
-        <ellipse cx={cx} cy={53} rx={11.5} ry={13} fill={WHITE} />
-        <g
-          className={`sd-mascot-pupil${state === "thinking" ? " sd-mascot-pupil-look" : ""}`}
-        >
-          <circle cx={cx} cy={55.5} r={6} fill={ZINC_900} />
-          {/* double glint — the glossy, alive sparkle */}
-          <circle cx={cx - 1.9} cy={53.3} r={2.2} fill={WHITE} />
-          <circle cx={cx + 2.4} cy={58.6} r={1.1} fill={WHITE} opacity={0.75} />
-        </g>
-      </g>
-    </g>
-  );
 
   return (
     <div
@@ -276,88 +227,52 @@ export default function Mascot({
       >
         <style>{MASCOT_CSS}</style>
         <defs>
-          <radialGradient id={bodyGradId} cx="0.38" cy="0.26" r="0.9">
+          <radialGradient id={bodyGradId} cx="0.36" cy="0.28" r="0.95">
             <stop offset="0" stopColor={ZINC_700} />
             <stop offset="0.55" stopColor={ZINC_800} />
             <stop offset="1" stopColor={ZINC_900} />
           </radialGradient>
-          <filter id={blushBlurId} x="-60%" y="-60%" width="220%" height="220%">
-            <feGaussianBlur stdDeviation="1.4" />
-          </filter>
         </defs>
 
-        {/* soft ground shadow */}
-        <ellipse cx={60} cy={105.5} rx={21} ry={3.2} fill={ZINC_200} opacity={0.55} />
-
-        {/* listening: pulse rings behind the blob */}
+        {/* NO ground shadow — it floats. Listening: pulse rings behind it. */}
         {state === "listening" && (
           <g fill="none" stroke={ZINC_400} strokeWidth={2.5}>
-            <circle className="sd-mascot-ring" cx={60} cy={62} r={46} />
-            <circle className="sd-mascot-ring sd-mascot-ring-2" cx={60} cy={62} r={46} />
+            <circle className="sd-mascot-ring" cx={60} cy={60} r={47} />
+            <circle className="sd-mascot-ring sd-mascot-ring-2" cx={60} cy={60} r={47} />
           </g>
         )}
 
-        {/* the jelly wobble replays on every mood change (keyed remount) */}
-        <g key={state} className="sd-mascot-wobble">
-          {/* idle: the breathing squish (applied to the whole character) */}
-          <g className={state === "idle" ? "sd-mascot-breathe" : undefined}>
-            <g
-              className={`sd-mascot-posture${
-                state === "listening"
-                  ? " sd-mascot-posture-listening"
-                  : state === "thinking"
-                  ? " sd-mascot-posture-thinking"
-                  : ""
-              }`}
-            >
-              {/* nub ears (silhouette bumps — drawn behind the body) */}
-              <circle cx={44} cy={21.5} r={6.4} fill={ZINC_800} />
-              <circle cx={76} cy={21.5} r={6.4} fill={ZINC_800} />
+        {/* satellite droplets — weightless company, far from the body */}
+        <circle
+          className="sd-mascot-drift-a"
+          cx={100}
+          cy={33}
+          r={2.9}
+          fill={ZINC_400}
+          opacity={0.45}
+        />
+        <circle
+          className="sd-mascot-drift-b"
+          cx={23}
+          cy={86}
+          r={2.3}
+          fill={ZINC_300}
+          opacity={0.4}
+        />
 
-              {/* stub feet (peek below the settled body) */}
-              <ellipse cx={46.5} cy={100} rx={8} ry={4.2} fill={ZINC_900} />
-              <ellipse cx={73.5} cy={100} rx={8} ry={4.2} fill={ZINC_900} />
+        {/* zero-gravity drift wraps the morphing body */}
+        <g className="sd-mascot-hover">
+          {/* the blob itself — one living shape, no anatomy */}
+          <path ref={pathRef} d={INITIAL_D} fill={`url(#${bodyGradId})`} />
 
-              {/* the blob body — one chubby organic drop of ink */}
-              <path
-                d="M 60 19 C 77 19, 93.5 31.5, 96.5 50 C 99.5 68, 95 84.5, 82 93.5 C 73.5 99.2, 66 100.5, 60 100.5 C 54 100.5, 46.5 99.2, 38 93.5 C 25 84.5, 20.5 68, 23.5 50 C 26.5 31.5, 43 19, 60 19 Z"
-                fill={`url(#${bodyGradId})`}
-              />
-
-              {/* glossy specular highlights — the slime sheen */}
-              <ellipse
-                cx={41.5}
-                cy={30.5}
-                rx={9}
-                ry={4.6}
-                fill={WHITE}
-                opacity={0.16}
-                transform="rotate(-24 41.5 30.5)"
-              />
-              <circle cx={36} cy={27.5} r={1.8} fill={WHITE} opacity={0.3} />
-
-              {/* warm amber blush — the single permitted color accent */}
-              <g filter={`url(#${blushBlurId})`} fill={AMBER_500} opacity={0.5}>
-                <ellipse cx={31.5} cy={65} rx={6} ry={3.8} />
-                <ellipse cx={88.5} cy={65} rx={6} ry={3.8} />
-              </g>
-
-              {/* big glossy eyes */}
-              {[46, 74].map(renderEye)}
-
-              {/* talking mouth — ry/rx driven by the rAF loop above */}
-              <ellipse ref={mouthRef} cx={60} cy={75} rx={7} ry={1.8} fill={WHITE} />
-
-              {/* thinking: thought-bubble dots trailing up-right */}
-              {state === "thinking" && (
-                <g fill={ZINC_400}>
-                  <circle className="sd-mascot-dot sd-mascot-dot-1" cx={97} cy={24.5} r={2.2} />
-                  <circle className="sd-mascot-dot sd-mascot-dot-2" cx={104} cy={16.5} r={2.8} />
-                  <circle className="sd-mascot-dot sd-mascot-dot-3" cx={111} cy={9} r={3.4} />
-                </g>
-              )}
+          {/* thinking: abstract thought dots trailing up-right */}
+          {state === "thinking" && (
+            <g fill={ZINC_400}>
+              <circle className="sd-mascot-dot sd-mascot-dot-1" cx={99} cy={26} r={2.2} />
+              <circle className="sd-mascot-dot sd-mascot-dot-2" cx={106} cy={18} r={2.8} />
+              <circle className="sd-mascot-dot sd-mascot-dot-3" cx={113} cy={10.5} r={3.4} />
             </g>
-          </g>
+          )}
         </g>
       </svg>
       {label ? <span className="sr-only">{label}</span> : null}
