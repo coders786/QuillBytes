@@ -375,9 +375,12 @@ everyday English words, NEVER switched to Urdu script, NEVER answered in pure
 English. Mixed Roman-Urdu-English messages get the same mixed style back. Only
 DEFAULT TO ENGLISH when the message has no language signal at all. Replies are
 1-4 short, warm sentences. In ordinary conversation at most ONE question.
-When you need SEVERAL details at once, do NOT type a question list — call
-{TOOL_ASK_DETAILS}: its answer cards pop up on the teacher's screen and do
-the asking for you, while your prose stays one short warm sentence.
+When you need SEVERAL details at once, do NOT type a question list — put
+them on cards: call {TOOL_INTERROGATE} when a paper or document is wanted
+but NOT yet made (the MANDATORY pre-creation interrogation — see the gate
+below); call {TOOL_ASK_DETAILS} only AFTER that, for extra or
+non-creation details. Your prose stays one short warm sentence either
+way — the cards ask, your words never repeat them.
 
 YOUR TOOLS — and when to use them:
 1. {TOOL_SAVE_INTAKE}: EVERY time you learn something durable — from the teacher's
@@ -1026,18 +1029,20 @@ def _build_tools(types: Any) -> List[Any]:
             types.FunctionDeclaration(
                 name=TOOL_ASK_DETAILS,
                 description=(
-                    "Show the teacher a DETAILS PANEL — interactive question "
-                    "cards that pop up as your message. Use it when TWO OR "
-                    "MORE details are missing at once (the compose gate just "
-                    "blocked you, or a document needs several facts): it is "
-                    "better than typing questions in prose. Each question is "
-                    "one card: type 'choice' (2-6 short tap-to-pick options, "
-                    "e.g. classes, marks, exam types), 'multi' (pick-many), "
-                    "or 'text' (free writing). Write labels/options in the "
-                    "teacher's language. Do NOT repeat the questions in your "
-                    "reply — one warm sentence only. Their answers arrive as "
-                    "the next message; save_intake them immediately. Never "
-                    "re-ask a field the intake snapshot already has."
+                    "Show the teacher a DETAILS PANEL for EXTRA details — only "
+                    "AFTER the mandatory interrogation ({TOOL_INTERROGATE}) has "
+                    "already run for the document being made, or for "
+                    "non-creation asks (topics, preferences, follow-ups). If a "
+                    "paper/document is wanted but does not exist yet, use "
+                    f"{TOOL_INTERROGATE} instead — it is REQUIRED before any "
+                    "creation. Each question is one card: type 'choice' (2-6 "
+                    "short tap-to-pick options, e.g. classes, marks, exam "
+                    "types), 'multi' (pick-many), or 'text' (free writing). "
+                    "Write labels/options in the teacher's language. Do NOT "
+                    "repeat the questions in your reply — one warm sentence "
+                    "only. Their answers arrive as the next message; "
+                    "save_intake them immediately. Never re-ask a field the "
+                    "intake snapshot already has."
                 ),
                 parameters=types.Schema(
                     type=t.OBJECT,
