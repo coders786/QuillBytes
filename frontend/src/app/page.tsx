@@ -297,21 +297,25 @@ export default function ChatPage() {
   const workingPhrase = useCallback(
     (photo: boolean) => {
       // The honest approximation (user mandate: "remaining time calculated
-      // approximation"): rough seconds-left learned from typical turn
-      // lengths — reading photos costs about double. Over the estimate it
-      // says so plainly instead of promising.
-      const eta = photo ? 45 : 22;
+      // approximation"): rough seconds-left learned from REAL turn lengths.
+      // Found live (the teacher's dense full-page WhatsApp photo sat at 147s
+      // while the UI said "taking longer than usual" from ~55s — that IS the
+      // usual time for a handwritten-page rebuild): a photo turn reads the
+      // page AND the strong paper engine rewrites every question, so the
+      // honest baseline is ~2 minutes, not 45s. Over the estimate it says so
+      // plainly instead of promising.
+      const eta = photo ? 120 : 30;
       const left = eta - elapsed;
       const tail = left > 0 ? ` · ~${left}s left` : "";
-      const over = elapsed > eta + 10 ? " · taking longer than usual…" : "";
+      const over = elapsed > eta + 60 ? " · taking longer than usual…" : "";
       if (photo) {
-        if (elapsed < 8) return `Reading your photo · aap ki photo parh rahe hain…${tail}`;
-        if (elapsed < 25) return `Understanding the paper · paper samajh raha hoon…${tail}`;
-        return `Composing your paper · paper tayyar ho raha hai…${over}`;
+        if (elapsed < 12) return `Reading your photo · aap ki photo parh rahe hain…${tail}`;
+        if (elapsed < 35) return `Understanding the paper · paper samajh raha hoon…${tail}`;
+        return `Writing your paper — a full page takes a couple of minutes · paper likha ja raha hai…${tail}${over}`;
       }
-      if (elapsed < 8) return `Thinking · soch raha hoon…${tail}`;
-      if (elapsed < 25) return `Gathering the details · details jama kar raha hoon…${tail}`;
-      return `Composing your paper · paper tayyar ho raha hai…${over}`;
+      if (elapsed < 10) return `Thinking · soch raha hoon…${tail}`;
+      if (elapsed < 30) return `Gathering the details · details jama kar raha hoon…${tail}`;
+      return `Writing your paper · paper likha ja raha hai…${tail}${over}`;
     },
     [elapsed]
   );
