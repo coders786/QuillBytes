@@ -1159,26 +1159,35 @@ export default function ChatPage() {
                       className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm"
                     />
                   )}
-                  {skillRows.length > 0 || skillPhase ? (
-                    <div className="w-full flex justify-start">
-                      <SkillRail rows={skillRows} phase={skillPhase} elapsed={elapsed} />
+                  {/* The rail (or the plain phrase) and the CANCEL sit side
+                      by side — cancel must be reachable in every state. */}
+                  <div className="w-full flex items-start justify-between gap-2">
+                    <div className="min-w-0 flex-1">
+                      {skillRows.length > 0 || skillPhase ? (
+                        <SkillRail
+                          rows={skillRows}
+                          phase={skillPhase}
+                          elapsed={elapsed}
+                          etaText={workingPhrase(Boolean(optimisticImage))}
+                        />
+                      ) : (
+                        <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
+                          <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
+                          <span className="min-w-0 truncate">
+                            {workingPhrase(Boolean(optimisticImage))}
+                            {elapsed > 0 ? ` · ${elapsed}s` : ""}
+                          </span>
+                        </div>
+                      )}
                     </div>
-                  ) : (
-                    <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
-                      <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
-                      <span className="min-w-0 truncate">
-                        {workingPhrase(Boolean(optimisticImage))}
-                        {elapsed > 0 ? ` · ${elapsed}s` : ""}
-                      </span>
-                      <button
-                        onClick={cancelSend}
-                        className="ml-1 shrink-0 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-red-400 hover:text-red-700 text-[12px] font-bold transition"
-                        title="Cancel this turn — then pick a different model and send again"
-                      >
-                        Cancel · روکیں
-                      </button>
-                    </div>
-                  )}
+                    <button
+                      onClick={cancelSend}
+                      className="mt-2 shrink-0 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-red-400 hover:text-red-700 text-[12px] font-bold transition"
+                      title="Cancel this turn — then pick a different model and send again"
+                    >
+                      Cancel · روکیں
+                    </button>
+                  </div>
                 </div>
               )}
             </div>

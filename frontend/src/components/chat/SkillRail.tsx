@@ -55,10 +55,14 @@ export default function SkillRail({
   rows,
   phase,
   elapsed,
+  etaText,
 }: {
   rows: SkillRow[];
   phase: string | null;
   elapsed: number;
+  /** The approximate-ETA working phrase from the caller ("… · ~14s left") —
+   *  replaces the plain phase line when given (user mandate). */
+  etaText?: string;
 }) {
   if (rows.length === 0 && !phase) return null;
   return (
@@ -106,9 +110,10 @@ export default function SkillRail({
       <div className="flex items-center gap-1.5 pt-1 text-[10px] text-zinc-400">
         <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-zinc-800 animate-pulse" />
         <span className="min-w-0 truncate">
-          {phase === "thinking"
-            ? "Thinking · soch raha hoon…"
-            : "Working · kaam ho raha hai…"}
+          {etaText ||
+            (phase === "thinking"
+              ? "Thinking · soch raha hoon…"
+              : "Working · kaam ho raha hai…")}
           {elapsed > 0 ? ` · ${elapsed}s` : ""}
         </span>
       </div>
