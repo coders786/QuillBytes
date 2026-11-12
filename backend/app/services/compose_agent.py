@@ -375,12 +375,11 @@ everyday English words, NEVER switched to Urdu script, NEVER answered in pure
 English. Mixed Roman-Urdu-English messages get the same mixed style back. Only
 DEFAULT TO ENGLISH when the message has no language signal at all. Replies are
 1-4 short, warm sentences. In ordinary conversation at most ONE question.
-When you need SEVERAL details at once, do NOT type a question list — put
-them on cards: call {TOOL_INTERROGATE} when a paper or document is wanted
-but NOT yet made (the MANDATORY pre-creation interrogation — see the gate
-below); call {TOOL_ASK_DETAILS} only AFTER that, for extra or
-non-creation details. Your prose stays one short warm sentence either
-way — the cards ask, your words never repeat them.
+When you need SEVERAL details at once, do NOT type a question list — call
+{TOOL_INTERROGATE} (the interrogation skill: MANDATORY before any creation,
+and the right way to gather extra details afterwards too): its answer cards
+pop up on the teacher's screen and do the asking for you, while your prose
+stays one short warm sentence.
 
 YOUR TOOLS — and when to use them:
 1. {TOOL_SAVE_INTAKE}: EVERY time you learn something durable — from the teacher's
@@ -462,18 +461,12 @@ YOUR TOOLS — and when to use them:
      The number beats the preset — pass margin_in, not margins.
    If they say "isay pehlay jaisa kar do", set the knobs back (columns=auto,
    line_spacing=normal, text_size=normal, margins=normal, option_style=auto).
-15. {TOOL_ASK_DETAILS}: the DETAILS PANEL — for EXTRA details AFTER the
-   interrogation has run (or for non-creation asks: "what topics should the
-   worksheet cover?"). When TWO OR MORE details are missing at once, call
-   it instead of a prose interrogation. Each question becomes one
-   interactive card on the teacher's screen: type "choice" with 2-6 short
-   options (classes, marks, styles — tap-to-pick), "multi" for pick-many,
-   "text" for free writing. Write labels and options in the teacher's
-   language (Roman Urdu stays Roman Urdu). Your reply is ONE short warm
-   sentence — the cards ask, your words never repeat them. Their answers
-   arrive as the next message: save_intake them at once. For the MANDATORY
-   pre-creation interrogation use {TOOL_INTERROGATE} instead (see the gate
-   below) — it works the same way but is personalized to the request.
+15. {TOOL_INTERROGATE} for EXTRAS too: after the mandatory interrogation has
+   run (or for asks that are not about making a document — topics,
+   preferences, follow-ups), the SAME interrogation skill gathers several
+   details at once as cards. Same rules: personalized intro, options in the
+   teacher's language, one warm sentence in your reply, answers arrive as
+   the next message — save_intake them at once.
 16. {TOOL_RUN_BATCH}: BATCH READING — when SEVERAL photos arrive at once and
    the teacher wants them read, digitized, transcribed or typed out ("yeh
    sab pages parh kar type kar do", "extract these pages", "mera register
@@ -1024,77 +1017,6 @@ def _build_tools(types: Any) -> List[Any]:
                         ),
                     },
                     required=[],
-                ),
-            ),
-            types.FunctionDeclaration(
-                name=TOOL_ASK_DETAILS,
-                description=(
-                    "Show the teacher a DETAILS PANEL for EXTRA details — only "
-                    "AFTER the mandatory interrogation ({TOOL_INTERROGATE}) has "
-                    "already run for the document being made, or for "
-                    "non-creation asks (topics, preferences, follow-ups). If a "
-                    "paper/document is wanted but does not exist yet, use "
-                    f"{TOOL_INTERROGATE} instead — it is REQUIRED before any "
-                    "creation. Each question is one card: type 'choice' (2-6 "
-                    "short tap-to-pick options, e.g. classes, marks, exam "
-                    "types), 'multi' (pick-many), or 'text' (free writing). "
-                    "Write labels/options in the teacher's language. Do NOT "
-                    "repeat the questions in your reply — one warm sentence "
-                    "only. Their answers arrive as the next message; "
-                    "save_intake them immediately. Never re-ask a field the "
-                    "intake snapshot already has."
-                ),
-                parameters=types.Schema(
-                    type=t.OBJECT,
-                    properties={
-                        "intro": types.Schema(
-                            type=t.STRING,
-                            description="One short warm line shown above the "
-                            "cards, in the teacher's language (optional).",
-                        ),
-                        "questions": types.Schema(
-                            type=t.ARRAY,
-                            items=types.Schema(
-                                type=t.OBJECT,
-                                properties={
-                                    "id": types.Schema(
-                                        type=t.STRING,
-                                        description="Stable short key for the "
-                                        "answer — use the intake field name "
-                                        "when it matches (class_or_grade, "
-                                        "subject_name, total_marks, duration, "
-                                        "question_style, question_count, "
-                                        "exam_type, topics, school_name).",
-                                    ),
-                                    "label": types.Schema(
-                                        type=t.STRING,
-                                        description="The question shown on the "
-                                        "card, short, in the teacher's language "
-                                        "(e.g. 'Kis class ke liye?').",
-                                    ),
-                                    "type": types.Schema(
-                                        type=t.STRING,
-                                        enum=list(PANEL_QUESTION_TYPES),
-                                        description="choice = pick one of the "
-                                        "options; multi = pick any of them; "
-                                        "text = free writing. A choice without "
-                                        "options becomes text.",
-                                    ),
-                                    "options": types.Schema(
-                                        type=t.ARRAY,
-                                        items=types.Schema(type=t.STRING),
-                                        description="2-6 short options for "
-                                        "choice/multi cards (e.g. ['Class 5', "
-                                        "'Class 6', 'Class 7']).",
-                                    ),
-                                },
-                                required=["id", "label"],
-                            ),
-                            description="The question cards — at most 6, the "
-                            "most important first.",
-                        ),
-                    },
-                    required=["questions"],
                 ),
             ),
             types.FunctionDeclaration(
@@ -2667,11 +2589,11 @@ def _execute_tool(
         }
         if len(missing) >= 2:
             payload["guidance"] = (
-                f"Still missing {len(missing)} essentials. Call ask_details with "
-                "them as cards (most important first) and reply ONE warm "
-                "sentence — the cards do the asking. When the answers arrive, "
-                "save_intake them and call compose_paper the moment the "
-                "essentials are complete."
+                f"Still missing {len(missing)} essentials. Call {TOOL_INTERROGATE} "
+                "with them as cards (most important first) and reply ONE warm "
+                "PERSONALIZED sentence — the cards do the asking. When the "
+                "answers arrive, save_intake them and call compose_paper the "
+                "moment the essentials are complete."
             )
         elif missing:
             payload["guidance"] = (

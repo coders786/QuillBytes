@@ -112,7 +112,7 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_twenty_three_functions():
+def test_tools_declare_exactly_twenty_two_functions():
     """Wave 4 + the pdf-manipulation wave + the ORCHESTRATOR wave + the
     INTERROGATION-PANEL wave + the MODEL-SELECT/BATCH wave + the PAPER-SET
     wave + the SURGICAL wave + the MANDATORY-INTERROGATION wave: the agent
@@ -120,13 +120,15 @@ def test_tools_declare_exactly_twenty_three_functions():
     (edit_artifact), template documents (create_document), delivery
     (export/share), quality (check), the school's memory (lookup / remember),
     the PDF skills (merge / extract / watermark), the layout worker
-    (set_layout), the ask_details panel (the interrogation pops as
-    interactive cards, not prose), the BATCH reader (the multi-page pipeline
-    as a chat skill, not a UI), the PAPER SET (many papers, divided into
-    categories, in ONE gated call), the five SURGICAL skills (add_questions
-    / remove_questions / set_header / shuffle_questions / translate_paper)
-    and the MANDATORY INTERROGATION skill (interrogate — the AI-personalized
-    gate the agent MUST run before making any document)."""
+    (set_layout), the BATCH reader (the multi-page pipeline as a chat skill,
+    not a UI), the PAPER SET (many papers, divided into categories, in ONE
+    gated call), the five SURGICAL skills (add_questions / remove_questions /
+    set_header / shuffle_questions / translate_paper) and the MANDATORY
+    INTERROGATION skill (interrogate — the AI-personalized gate the agent
+    MUST run before making any document). The old ask_details tool is GONE
+    from the wire: interrogate is the ONE card skill, so the lite model can
+    never route the pre-creation interrogation to the legacy habit
+    (found live in production)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
@@ -138,7 +140,7 @@ def test_tools_declare_exactly_twenty_three_functions():
         "export_pdf", "share_paper", "check_paper",
         "lookup_memory", "remember_correction",
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
-        "set_layout", "ask_details", "interrogate", "run_batch_ocr",
+        "set_layout", "interrogate", "run_batch_ocr",
         "add_questions", "remove_questions", "set_header",
         "shuffle_questions", "translate_paper",
     }
@@ -148,10 +150,10 @@ def test_tools_declare_exactly_twenty_three_functions():
     assert set(by_name["add_questions"].parameters.required) == {"request"}
     assert set(by_name["translate_paper"].parameters.required) == {"language"}
     assert set(by_name["set_header"].parameters.properties.keys()) == set(ca.SET_HEADER_FIELDS)
-    # ask_details: questions required; every card carries id+label and a
-    # bounded type enum — the panel's wire contract.
+    # interrogate (the ONE card skill): questions required; every card
+    # carries id+label and a bounded type enum — the panel's wire contract.
     for d in decls:
-        if d.name == "ask_details":
+        if d.name == "interrogate":
             assert set(d.parameters.required) == {"questions"}
             card = d.parameters.properties["questions"].items
             assert set(card.properties.keys()) == {"id", "label", "type", "options"}
