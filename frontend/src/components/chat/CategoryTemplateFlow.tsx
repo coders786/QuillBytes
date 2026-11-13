@@ -162,12 +162,12 @@ export default function CategoryTemplateFlow({
   return (
     <div
       ref={rootRef}
-      className="mt-2 w-full max-w-full rounded-2xl border-2 border-zinc-300 bg-white shadow-md overflow-hidden animate-pop-in"
+      className="mt-2 w-full max-w-full rounded-2xl border border-zinc-200 bg-white shadow-sm overflow-hidden animate-pop-in"
     >
       {/* ---------------- STAGE 1 — the document categories ---------------- */}
       <div className="flex items-center gap-2 px-3.5 pt-3 pb-1.5">
         <LayoutGrid className="w-4 h-4 text-zinc-400 shrink-0" />
-        <p className="text-[13px] font-bold text-zinc-800 flex-1 min-w-0">
+        <p className="text-[13px] font-semibold text-zinc-800 flex-1 min-w-0">
           Step 1 · What do you want to make?
         </p>
         <button
@@ -192,12 +192,12 @@ export default function CategoryTemplateFlow({
                 aria-selected={active}
                 disabled={busy}
                 onClick={() => pickCategory(c.id)}
-                className={`relative min-h-[64px] rounded-xl border-2 px-2.5 py-2 text-left transition disabled:opacity-60 ${
+                className={`relative min-h-[64px] rounded-xl border px-2.5 py-2 text-left transition disabled:opacity-60 ${
                   active
-                    ? "border-zinc-900 bg-zinc-900 text-white shadow-md"
+                    ? "border-zinc-800 bg-zinc-900 text-white shadow-sm"
                     : recommended
-                    ? "border-emerald-400 bg-emerald-50/60 hover:border-emerald-500 text-zinc-900 shadow-sm"
-                    : "border-zinc-200 bg-white hover:border-zinc-500 hover:shadow-sm text-zinc-900"
+                    ? "border-emerald-300 bg-emerald-50/50 hover:border-emerald-400 text-zinc-900"
+                    : "border-zinc-200 bg-white hover:border-zinc-400 hover:shadow-sm text-zinc-900"
                 }`}
               >
                 {recommended && !active && (
@@ -206,8 +206,8 @@ export default function CategoryTemplateFlow({
                   </span>
                 )}
                 <span className="flex items-center gap-1.5">
-                  <FileText className={`w-4 h-4 shrink-0 ${active ? "text-white" : "text-zinc-400"}`} />
-                  <span className="text-[14px] font-bold leading-tight">{c.label}</span>
+                  <FileText className={`w-4 h-4 shrink-0 ${active ? "text-zinc-300" : "text-zinc-400"}`} />
+                  <span className="text-[14px] font-semibold leading-tight">{c.label}</span>
                 </span>
                 <span
                   className={`mt-0.5 block text-[10.5px] leading-snug ${
@@ -224,18 +224,18 @@ export default function CategoryTemplateFlow({
 
       {/* ---------------- STAGE 2 — ONLY this category's 4 templates ------- */}
       {cat && (
-        <div ref={stage2Ref} className="border-t-2 border-dashed border-zinc-200 px-3.5 py-3">
+        <div ref={stage2Ref} className="border-t border-zinc-100 px-3.5 py-3">
           <div className="flex items-center gap-2 pb-2.5">
             <button
               onClick={() => setCat(null)}
               disabled={busy}
-              className="shrink-0 h-8 w-8 rounded-lg border border-zinc-300 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 flex items-center justify-center transition disabled:opacity-50"
+              className="shrink-0 h-8 w-8 rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 flex items-center justify-center transition disabled:opacity-50"
               title="Back to all document types"
               aria-label="Back to all document types"
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
-            <p className="text-[13px] font-bold text-zinc-800">
+            <p className="text-[13px] font-semibold text-zinc-800">
               {catLabel} · pick a design
             </p>
             {pickedTemplate && (
@@ -260,23 +260,23 @@ export default function CategoryTemplateFlow({
                   disabled={busy}
                   onClick={() => onOpenQuestions(t)}
                   title={t.description}
-                  className={`group shrink-0 text-left rounded-2xl border-2 transition disabled:opacity-60 ${
+                  className={`group shrink-0 text-left rounded-2xl border transition disabled:opacity-60 ${
                     picked
-                      ? "border-zinc-900 shadow-lg"
-                      : "border-zinc-200 hover:border-zinc-500 hover:shadow-sm"
+                      ? "border-zinc-800 shadow-md"
+                      : "border-zinc-200 hover:border-zinc-400 hover:shadow-sm"
                   }`}
                   style={{ width: CARD_W }}
                 >
                   <div className="relative">
                     <TemplateThumb html={t.html} title={t.name} />
                     {picked && (
-                      <span className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-zinc-900 text-white flex items-center justify-center shadow-md">
-                        <Check className="w-4 h-4" strokeWidth={3} />
+                      <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-zinc-900 text-white flex items-center justify-center shadow-md">
+                        <Check className="w-3.5 h-3.5" strokeWidth={3} />
                       </span>
                     )}
                   </div>
-                  <div className="px-2.5 py-2">
-                    <p className="text-[13px] font-bold text-zinc-900 leading-tight truncate">
+                  <div className="px-2.5 pt-2 pb-1.5">
+                    <p className="text-[13px] font-semibold text-zinc-900 leading-tight truncate">
                       {t.name}
                     </p>
                     <p className="text-[10px] text-zinc-400 leading-snug line-clamp-2 pt-0.5">
@@ -284,7 +284,7 @@ export default function CategoryTemplateFlow({
                     </p>
                   </div>
                   <div className="px-2.5 pb-2.5">
-                    <span className="flex items-center justify-center gap-1.5 w-full h-9 rounded-xl bg-zinc-900 text-white text-[12px] font-bold">
+                    <span className="flex items-center justify-center gap-1.5 w-full h-8 rounded-lg bg-zinc-50 text-zinc-500 text-[11.5px] font-semibold transition group-hover:bg-zinc-900 group-hover:text-white">
                       <Sparkles className="w-3.5 h-3.5" />
                       Use this design
                     </span>

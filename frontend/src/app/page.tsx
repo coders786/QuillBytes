@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
+  Camera,
   Download,
   FileDown,
   FileText,
@@ -1749,7 +1750,7 @@ export default function ChatPage() {
         disabled={sending}
         placeholder="Tell AI what to change…"
         aria-label="Tell AI what to change on this document"
-        className="flex-1 min-w-0 h-12 rounded-xl border-2 border-zinc-300 bg-white px-3.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
+        className="flex-1 min-w-0 h-12 rounded-xl border border-zinc-300 bg-white px-3.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
       />
       <button
         onClick={submitInspectorEdit}
@@ -1782,7 +1783,7 @@ export default function ChatPage() {
       <button
         onClick={() => void instantSavePicture()}
         disabled={sending || savePicBusy}
-        className="shrink-0 h-12 w-12 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 flex items-center justify-center transition disabled:opacity-50"
+        className="shrink-0 h-12 w-12 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 flex items-center justify-center transition disabled:opacity-50"
         title="Save as Picture (To Gallery)"
         aria-label="Save the document as a picture to your gallery"
       >
@@ -1795,7 +1796,7 @@ export default function ChatPage() {
       <button
         onClick={() => void instantDownload()}
         disabled={pdfBusy || sending}
-        className="shrink-0 h-12 px-4 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[14px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+        className="shrink-0 h-12 px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[14px] font-semibold flex items-center gap-1.5 transition disabled:opacity-50"
         title="Instant Download PDF — the exact A4 sheets you see"
       >
         {pdfBusy ? <Loader2 className="w-4.5 h-4.5 animate-spin" /> : <Download className="w-4.5 h-4.5" />}
@@ -1815,11 +1816,11 @@ export default function ChatPage() {
       {sidebarOpen && (
         <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-label="Chat history">
           <button
-            className="absolute inset-0 bg-black/30"
+            className="absolute inset-0 bg-black/30 animate-fade-in"
             onClick={() => setSidebarOpen(false)}
             aria-label="Close chat history"
           />
-          <div className="absolute left-0 top-0 bottom-0 w-72 shadow-2xl animate-slide-in-left">
+          <div className="absolute left-0 top-0 bottom-0 w-[300px] max-w-[86vw] shadow-2xl animate-slide-in-left">
             {drawerSidebar}
           </div>
         </div>
@@ -1861,7 +1862,7 @@ export default function ChatPage() {
               mandate: the safety net lives in the header too). */}
           <button
             onClick={() => setSavedOpen(true)}
-            className="h-9 pl-2.5 pr-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold flex items-center gap-1.5 transition"
+            className="h-9 pl-2.5 pr-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition"
             title="My Saved Documents — every doc you ever made, re-open and re-share"
             aria-label="Open My Saved Documents"
           >
@@ -1888,7 +1889,7 @@ export default function ChatPage() {
           {hasArtifact && (
             <button
               onClick={() => (htmlArtifact ? setPreviewOpen(true) : setPaperOpen(true))}
-              className="h-9 px-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold flex items-center gap-1.5 transition"
+              className="h-9 px-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition"
               title={document ? "Open the current document" : "Open the current paper"}
             >
               <FileText className="w-3.5 h-3.5" />
@@ -1897,7 +1898,7 @@ export default function ChatPage() {
           )}
           <button
             onClick={newPaper}
-            className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition"
+            className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center gap-1.5 transition"
             title="Start a new paper"
           >
             <Plus className="w-3.5 h-3.5" />
@@ -2524,9 +2525,10 @@ export default function ChatPage() {
             {suggestCamera && (
               <button
                 onClick={() => setCameraOpen(true)}
-                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
+                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13px] font-semibold flex items-center justify-center gap-2 transition"
               >
-                📸 Open the camera — the AI asked for a photo
+                <Camera className="w-4 h-4" />
+                Open the camera — the AI asked for a photo
               </button>
             )}
 
@@ -2661,7 +2663,7 @@ export default function ChatPage() {
             <div className="h-14 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
               <button
                 onClick={() => setPreviewOpen(false)}
-                className="w-11 h-11 rounded-lg border border-zinc-200 flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 hover:border-zinc-400 transition"
+                className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
                 title="Back to the chat"
                 aria-label="Close the inspector"
               >
@@ -2884,7 +2886,7 @@ export default function ChatPage() {
             <div className="h-14 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
               <button
                 onClick={() => setSavedViewer(null)}
-                className="w-11 h-11 rounded-lg border border-zinc-200 flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 hover:border-zinc-400 transition"
+                className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
                 title="Back to the list"
                 aria-label="Close the saved document viewer"
               >

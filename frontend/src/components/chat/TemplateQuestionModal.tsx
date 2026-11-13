@@ -227,11 +227,11 @@ export default function TemplateQuestionModal({
           <button
             onClick={() => !generating && onClose()}
             disabled={generating}
-            className="shrink-0 w-11 h-11 rounded-xl flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40"
+            className="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40"
             title="Close — your answers here are kept"
             aria-label="Close the questions"
           >
-            <X className="w-5 h-5" />
+            <X className="w-[18px] h-[18px]" />
           </button>
         </div>
 
@@ -275,13 +275,13 @@ export default function TemplateQuestionModal({
                   }}
                   placeholder={q.placeholder}
                   autoComplete="off"
-                  className="flex-1 min-w-0 h-[52px] rounded-xl border-2 border-zinc-300 bg-white px-3.5 text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
+                  className="flex-1 min-w-0 h-[52px] rounded-xl border border-zinc-300 bg-white px-3.5 text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
                 />
                 {q.type === "date" && !val && (
                   <button
                     type="button"
                     onClick={() => setAnswer(q.id, todayISO())}
-                    className="shrink-0 h-[52px] px-3 rounded-xl border-2 border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-[13px] font-bold text-zinc-700 flex items-center gap-1.5 transition"
+                    className="shrink-0 h-[52px] px-3 rounded-xl border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-[13px] font-semibold text-zinc-700 flex items-center gap-1.5 transition"
                   >
                     <CalendarDays className="w-4 h-4" />
                     Today's Date
@@ -291,7 +291,7 @@ export default function TemplateQuestionModal({
                   <button
                     type="button"
                     onClick={() => skipField(q.id)}
-                    className="shrink-0 h-[52px] px-3 rounded-xl border-2 border-dashed border-zinc-300 bg-white hover:bg-zinc-50 text-[13px] font-bold text-zinc-500 flex items-center gap-1 transition"
+                    className="shrink-0 h-[52px] px-3 rounded-xl border border-dashed border-zinc-300 bg-white hover:bg-zinc-50 text-[13px] font-semibold text-zinc-500 flex items-center gap-1 transition"
                     title="Skip this — you will never get stuck on an optional field"
                   >
                     <SkipForward className="w-4 h-4" />
@@ -323,7 +323,7 @@ export default function TemplateQuestionModal({
               {step > 0 && (
                 <button
                   onClick={back}
-                  className="shrink-0 h-[52px] px-4 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 text-[14px] font-bold text-zinc-600 flex items-center gap-1 transition"
+                  className="shrink-0 h-[52px] px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-[14px] font-semibold text-zinc-600 flex items-center gap-1 transition"
                 >
                   <ChevronLeft className="w-4 h-4" />
                   Back
@@ -331,7 +331,7 @@ export default function TemplateQuestionModal({
               )}
               <button
                 onClick={next}
-                className="flex-1 min-w-0 h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-bold flex items-center justify-center gap-2 transition shadow-sm"
+                className="flex-1 min-w-0 h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-semibold flex items-center justify-center gap-2 transition shadow-sm"
               >
                 {step < questions.length - 1 ? (
                   <>
@@ -341,7 +341,7 @@ export default function TemplateQuestionModal({
                 ) : (
                   <>
                     <Sparkles className="w-5 h-5" />
-                    Generate Document ✨
+                    Generate Document
                   </>
                 )}
               </button>
@@ -351,16 +351,16 @@ export default function TemplateQuestionModal({
             <button
               onClick={generateNow}
               disabled={answeredAll && questions.length > 0}
-              className={`w-full h-11 rounded-xl text-[13.5px] font-bold flex items-center justify-center gap-1.5 transition ${
+              className={`w-full h-11 rounded-xl text-[13.5px] font-semibold flex items-center justify-center gap-1.5 transition ${
                 answeredAll
-                  ? "bg-emerald-50 border-2 border-emerald-300 text-emerald-700 cursor-default"
-                  : "border border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50 hover:border-zinc-400"
+                  ? "bg-emerald-50 border border-emerald-300 text-emerald-700 cursor-default"
+                  : "border border-zinc-300 bg-white text-zinc-500 hover:bg-zinc-50 hover:border-zinc-400"
               }`}
               title="Skip the remaining questions and build with whatever is filled"
             >
               <CheckCircle2 className="w-4 h-4" />
               {answeredAll
-                ? "All answers in — press Generate ✨"
+                ? "All answers in — press Generate"
                 : "Generate Now with Current Info"}
             </button>
           )}

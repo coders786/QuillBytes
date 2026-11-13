@@ -88,12 +88,14 @@ export default function DocumentCard({
     if (!justArrived || framedRef.current) return;
     framedRef.current = true;
     const t = window.setTimeout(() => {
+      // The eyes land on THE hero — the teacher-friendly share (user
+      // mandate: WhatsApp is how teachers find their files again).
+      const share = document.getElementById(`doccard-share-${docId}`);
       const bar = document.getElementById(`doccard-primary-${docId}`);
-      triggerGuidancePop(bar || rootRef.current, "Tap here to view PDF 👆", "emerald", {
+      triggerGuidancePop(share || bar || rootRef.current, "Share it on WhatsApp", "emerald", {
         badgeId: `sd-badge-doc-${docId}`,
         badgeMs: 3200,
       });
-      const share = document.getElementById(`doccard-share-${docId}`);
       share?.classList.add("sd-glow-soft");
       window.setTimeout(() => share?.classList.remove("sd-glow-soft"), 5200);
     }, 350);
@@ -120,21 +122,21 @@ export default function DocumentCard({
   return (
     <div
       ref={rootRef}
-      className="mt-2 w-full max-w-full rounded-2xl border border-zinc-300 bg-white shadow-md overflow-hidden animate-pop-in"
+      className="mt-2 w-full max-w-full rounded-2xl border border-zinc-200 bg-white shadow-md overflow-hidden animate-pop-in"
       data-doc-card={docId}
     >
       {/* Version & change badge row */}
-      <div className="flex items-center gap-2 px-3.5 pt-3 pb-2 flex-wrap">
-        <span className="shrink-0 rounded-full bg-zinc-900 text-white text-[11px] font-bold px-2.5 py-1">
+      <div className="flex items-center gap-1.5 px-3.5 pt-3 pb-2 flex-wrap">
+        <span className="shrink-0 rounded-full bg-zinc-900 text-white text-[10.5px] font-semibold px-2.5 py-1">
           Doc #{docId.replace(/^doc_/, "") || "1"} • Version {version}
         </span>
         {typeof pages === "number" && pages > 0 && (
-          <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10px] font-bold px-2 py-1">
+          <span className="shrink-0 rounded-full bg-zinc-50 border border-zinc-200 text-zinc-500 text-[10px] font-semibold px-2 py-1">
             A4 · {pages} page{pages === 1 ? "" : "s"}
           </span>
         )}
         {made && (
-          <span className="shrink-0 rounded-full bg-zinc-50 border border-zinc-200 text-zinc-400 text-[10px] font-bold px-2 py-1">
+          <span className="shrink-0 rounded-full bg-zinc-50 border border-zinc-200 text-zinc-400 text-[10px] font-medium px-2 py-1">
             Made by AI · {made}
           </span>
         )}
@@ -144,7 +146,7 @@ export default function DocumentCard({
       <div className="px-3.5">
         <button
           onClick={onOpen}
-          className="block w-full rounded-xl overflow-hidden border border-zinc-200 bg-zinc-100 focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/30"
+          className="block w-full rounded-xl overflow-hidden border border-zinc-200 bg-zinc-50 hover:border-zinc-300 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
           title={`Open ${title} — the full A4 PDF view`}
           aria-label={`Open the full A4 view of ${title}`}
         >
@@ -184,50 +186,48 @@ export default function DocumentCard({
         ) : null}
       </div>
 
-      {/* Guided action bar — two quiet rows, one thumb, no hunting. The
-          GREEN share button is the hero: teachers find their file through
-          WhatsApp, not Downloads. The picture/PDF pair stays small and calm
-          — professional, never shouting. */}
+      {/* Guided action bar — ONE hero (the green WhatsApp share — how
+          teachers keep their files) and a quiet row for everything else.
+          One thumb, no hunting, no shouting. */}
       <div className="p-3 pt-2 space-y-1.5">
+        <button
+          id={`doccard-share-${docId}`}
+          onClick={onShare}
+          disabled={busy || shareBusy}
+          className="w-full h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
+          title="Share on WhatsApp / Send File — the real PDF file, straight from your phone"
+        >
+          {shareBusy ? (
+            <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
+          ) : (
+            <MessageCircle className="w-4 h-4 shrink-0" />
+          )}
+          <span className="truncate">Share on WhatsApp / Send File</span>
+        </button>
         <div className="flex gap-2">
           <button
             id={`doccard-primary-${docId}`}
             onClick={onOpen}
             disabled={busy}
-            className="flex-1 min-w-0 h-12 rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[14px] font-bold flex items-center justify-center gap-1.5 transition shadow-sm disabled:opacity-50"
+            className="flex-1 min-w-0 h-10 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="Open the full A4 view"
           >
             <Eye className="w-4 h-4 shrink-0" />
-            <span className="truncate">Open Full A4</span>
+            <span className="truncate">Open A4</span>
           </button>
-          <button
-            id={`doccard-share-${docId}`}
-            onClick={onShare}
-            disabled={busy || shareBusy}
-            className="flex-1 min-w-0 h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14px] font-bold flex items-center justify-center gap-1.5 transition shadow-sm disabled:opacity-50"
-            title="Send the real PDF file to WhatsApp, Email or any app on your phone"
-          >
-            {shareBusy ? (
-              <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
-            ) : (
-              <MessageCircle className="w-4 h-4 shrink-0" />
-            )}
-            <span className="truncate">WhatsApp</span>
-          </button>
-        </div>
-        <div className="flex gap-2">
           <button
             id={`doccard-pic-${docId}`}
             onClick={onSavePicture}
             disabled={busy || saveBusy}
             className="flex-1 min-w-0 h-10 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Turn the document into a picture and save it to your phone's gallery"
+            title="Save as Picture (To Gallery) — a high-res image of the document"
           >
             {saveBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
               <ImageDown className="w-4 h-4 shrink-0" />
             )}
-            <span className="truncate">Save as Picture</span>
+            <span className="truncate">Save Picture</span>
           </button>
           <button
             onClick={onDownload}

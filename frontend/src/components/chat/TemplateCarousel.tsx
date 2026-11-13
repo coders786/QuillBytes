@@ -79,10 +79,10 @@ export default function TemplateCarousel({
               disabled={busy}
               onClick={() => onPick(t)}
               title={t.description}
-              className={`group shrink-0 text-left rounded-xl border-2 transition disabled:opacity-60 ${
+              className={`group shrink-0 text-left rounded-xl border transition disabled:opacity-60 ${
                 picked
-                  ? "border-zinc-900 shadow-md"
-                  : "border-zinc-200 hover:border-zinc-500 hover:shadow-sm"
+                  ? "border-zinc-800 shadow-md"
+                  : "border-zinc-200 hover:border-zinc-400 hover:shadow-sm"
               }`}
               style={{ width: THUMB_W }}
             >

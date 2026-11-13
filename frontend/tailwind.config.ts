@@ -8,6 +8,13 @@ const config: Config = {
   ],
   theme: {
     extend: {
+      // The half-steps the UI uses for icon boxes (4.5/5.5/8.5) — without
+      // these the utilities silently no-op and every icon drifts off-grid.
+      spacing: {
+        "4.5": "1.125rem",
+        "5.5": "1.375rem",
+        "8.5": "2.125rem",
+      },
       fontFamily: {
         sindhi: ["Lateef", "Amiri", "Tahoma", "sans-serif"],
       },

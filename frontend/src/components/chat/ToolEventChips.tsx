@@ -57,7 +57,7 @@ export default function ToolEventChips({
           return <EditTrail key={i} event={ev} />;
         }
         let chip: string | null = null;
-        if (ev.type === "camera_opened") chip = "📸 Photo requested";
+        if (ev.type === "camera_opened") chip = "Photo requested";
         else if (ev.type === "intake_saved") {
           const keys = Object.keys(ev.fields || {})
             .map((k) => FIELD_LABELS[k] || k)
@@ -78,7 +78,7 @@ export default function ToolEventChips({
           // The MANDATORY interrogation (user mandate: the AI interrogates
           // before making any document) — the cards themselves render as the
           // QuestionPanel; the chip marks the skill in the activity trail.
-          chip = `❓ Interrogation — Golu ne pooch liya${
+          chip = `Interrogation — Golu ne pooch liya${
             Array.isArray(ev.panel?.questions) && ev.panel!.questions.length
               ? ` (${ev.panel!.questions.length})`
               : ""
@@ -88,19 +88,19 @@ export default function ToolEventChips({
         } else if (ev.type === "edit_failed") {
           // THE HONESTY CHIP (user mandate: never a fake "done") — the reply
           // claimed a change the engine could not make; the screen says so.
-          chip = "⚠ Change didn't go through — try again";
+          chip = "Change didn't go through — try again";
         } else if (ev.type === "author_failed") {
           // The de-skilled honesty chip: the author engine could not produce
           // the claimed document — the false "done" is marked false.
-          chip = "⚠ The change didn't go through — try again";
+          chip = "The change didn't go through — try again";
         } else if (ev.type === "vision_fixed") {
           // THE VISION SELF-CORRECTION LOOP (user mandate): the VLM caught a
           // visual bug and the document healed itself into a new version.
-          chip = `👁 Vision QA auto-fixed${typeof ev.issues === "number" && ev.issues ? ` — ${ev.issues} issue${ev.issues === 1 ? "" : "s"}` : ""}${typeof ev.version === "number" ? ` · v${ev.version}` : ""}`;
+          chip = `Vision QA auto-fixed${typeof ev.issues === "number" && ev.issues ? ` — ${ev.issues} issue${ev.issues === 1 ? "" : "s"}` : ""}${typeof ev.version === "number" ? ` · v${ev.version}` : ""}`;
         } else if (ev.type === "templates_shown") {
           // The carousel renders right below the message — the chip marks
           // the flow step in the activity trail.
-          chip = `🎨 Designs dikhaye${ev.category ? ` — ${ev.category}` : ""}`;
+          chip = `Designs dikhaye${ev.category ? ` — ${ev.category}` : ""}`;
         } else if (ev.type === "batch_read") {
           // The BATCH skill's honest result — pages attached vs pages that
           // actually read (the orchestrator reports unreadable ones).
@@ -116,15 +116,15 @@ export default function ToolEventChips({
         } else if (ev.type === "paper_checked") {
           chip =
             typeof ev.issues === "number" && ev.issues > 0
-              ? `🔍 Checked — ${ev.issues} issue${ev.issues === 1 ? "" : "s"} found`
-              : "🔍 Checked — all clear";
+              ? `Checked — ${ev.issues} issue${ev.issues === 1 ? "" : "s"} found`
+              : "Checked — all clear";
         } else if (ev.type === "memory_lookup") {
           chip =
             typeof ev.count === "number" && ev.count > 0
-              ? `🧠 School rules: ${ev.count}`
+              ? `School rules: ${ev.count}`
               : null; // empty lookups are not worth a chip
         } else if (ev.type === "memory_saved") {
-          chip = `🧠 Remembered${ev.title ? `: ${ev.title}` : ""}`;
+          chip = `Remembered${ev.title ? `: ${ev.title}` : ""}`;
         } else if (ev.type === "layout_changed") {
           // The set_layout worker's REAL diff — the chip shows exactly what
           // moved AND where it moved to (the orchestrator's claim is the
@@ -166,10 +166,10 @@ export default function ToolEventChips({
           // chat) — the card itself renders as the RecalledPaperCard; this
           // chip marks the skill in the activity trail, honest on a miss.
           chip = ev.found
-            ? `🗂 Library — mil gaya${ev.chat_title ? `: ${ev.chat_title.slice(0, 40)}` : ""}`
+            ? `Library — mil gaya${ev.chat_title ? `: ${ev.chat_title.slice(0, 40)}` : ""}`
             : ev.empty_library
-              ? "🗂 Library — abhi khali hai (empty)"
-              : "🗂 Library — kuch nahi mila (no match)";
+              ? "Library — abhi khali hai (empty)"
+              : "Library — kuch nahi mila (no match)";
         }
         if (!chip) return null;
         return (

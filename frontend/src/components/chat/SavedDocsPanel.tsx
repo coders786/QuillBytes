@@ -92,22 +92,22 @@ export default function SavedDocsPanel({
       />
       <div className="relative w-full sm:max-w-lg h-[86vh] sm:h-[76vh] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden animate-slide-up-card flex flex-col">
         <div className="shrink-0 flex items-center gap-2.5 px-4 py-3.5 border-b border-zinc-100">
-          <span className="w-9 h-9 rounded-xl bg-zinc-900 text-white flex items-center justify-center">
+          <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
             <FolderOpen className="w-4.5 h-4.5" />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-[16px] font-bold text-zinc-900 leading-tight">📁 My Saved Documents</p>
+            <p className="text-[15px] font-bold text-zinc-900 leading-tight">My Saved Documents</p>
             <p className="text-[11px] text-zinc-400 font-medium">
               Every document you ever made — safe in this app
             </p>
           </div>
           <button
             onClick={onClose}
-            className="w-11 h-11 rounded-xl flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
             title="Close"
             aria-label="Close My Saved Documents"
           >
-            <X className="w-5 h-5" />
+            <X className="w-[18px] h-[18px]" />
           </button>
         </div>
 
@@ -169,11 +169,11 @@ export default function SavedDocsPanel({
                       </button>
                       <button
                         onClick={() => onShare(row)}
-                        className="shrink-0 w-11 h-11 rounded-xl bg-green-600 hover:bg-green-700 text-white flex items-center justify-center transition"
+                        className="shrink-0 w-10 h-10 rounded-xl bg-green-600 hover:bg-green-700 text-white flex items-center justify-center transition"
                         title="Share this PDF on WhatsApp"
                         aria-label="Share this PDF on WhatsApp"
                       >
-                        <MessageCircle className="w-4.5 h-4.5" />
+                        <MessageCircle className="w-4 h-4" />
                       </button>
                     </div>
                   </li>
