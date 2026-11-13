@@ -94,28 +94,31 @@ INTAKE_FIELDS = (
 )
 
 GREETING = (
-    "Hi! I'm your paper companion. Tell me about the paper you need — for example: "
-    "\"Class 5 Sindhi, 20 MCQs, 50 marks total\". I'll compose it right away, and then we "
-    "simply keep chatting to refine it. (Type in English, Roman Urdu, Sindhi or Urdu — "
-    "I reply in the language you use.)"
+    "Hi! I'm Golu, your document companion. Tell me what you need — for example: "
+    "\"Class 5 Sindhi paper, 20 MCQs, 50 marks\" — and I'll compose it right away. "
+    "After that we just keep chatting to refine it. (English, Roman Urdu, Sindhi or "
+    "Urdu — I reply the way you talk.)"
 )
 
 # Interview mode: the greeting IS the first interrogation question — no
 # model call is spent on it. Static, bilingual, asks for class first and
-# tells the teacher they can dump everything at once.
+# tells the teacher they can dump everything at once. One phone-friendly
+# breath, not a paragraph.
 INTERVIEW_GREETING = (
-    "Hi! I'm your paper companion. Main kuch chhote sawal poochun ga taake paper bilkul "
-    "theek bane — first one: which class is the paper for? (If you already know everything, "
-    "just type it all at once — e.g. \"Class 5, Sindhi, annual exam, 20 MCQs, 50 marks\" — "
-    "and I'll compose immediately.)"
+    "Hi! I'm Golu. Main chhote chhote sawal poochun ga taake cheez bilkul theek bane — "
+    "pehla sawal: kis class ke liye hai? (Sab pata hai? Sab kuch ek hi message mein likh dein — "
+    "main foran bana dunga.)"
 )
 
-# Chat mode (engine v2 default): plain, ChatGPT-like opener. Bilingual
+# Chat mode (engine v2 default): the front door. Warm, human, bilingual
 # Roman Urdu + English (user mandate), zero mode/engine words — it must
-# read like any familiar chat assistant.
+# read like a familiar colleague, and fit on a phone screen in two short
+# lines. It names what the app ACTUALLY makes (documents of every kind),
+# and offers the two doors in: typing, or a photo of something existing.
 CHAT_GREETING = (
-    "Hi! Kya banaein aaj? Tell me about the paper you need, send a photo "
-    "of one, or just ask me anything."
+    "Assalam-o-alaikum! Main Golu hoon — boliye, kya banana hai? "
+    "An application, paper, letter, notes — likh dein, ya purani cheez ki photo bhej dein, "
+    "main dekh kar bana dunga."
 )
 
 _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate):
