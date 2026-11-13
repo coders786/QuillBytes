@@ -142,6 +142,13 @@ class ComposeSessionCreate(BaseModel):
         '"interview" — conversational interrogation first: one question per turn until '
         "the intake checklist is filled or the teacher says just make it",
     )
+    template: Optional[str] = Field(
+        default=None,
+        max_length=80,
+        description="THE TEMPLATE PICK for the first turn (the strict UX flow) — the id "
+        "of the visual template tapped in the carousel; its complete HTML becomes the "
+        "author engine's base. Same contract as ComposeMessageIn.template.",
+    )
 
 
 class ComposeMessageIn(BaseModel):
@@ -188,10 +195,18 @@ class ComposeMessageIn(BaseModel):
     regenerate: bool = Field(
         default=False,
         description="The RETRY button (user mandate: a retry option for a fully "
-        "generated answer): re-run the creation skill for a FRESH alternative "
+        "generated answer): re-run the author engine for a FRESH alternative "
         "of the last artifact with the same requirements. Releases the "
-        "mandatory-interrogation gate (it already ran for this artifact) and "
-        "makes the text field optional (the retry may carry no words).",
+        "template gate (it already ran for this artifact) and makes the text "
+        "field optional (the retry may carry no words).",
+    )
+    template: Optional[str] = Field(
+        default=None,
+        max_length=80,
+        description="THE TEMPLATE PICK (the strict UX flow): the id of the visual "
+        "template the teacher tapped in the carousel (templates_library). The "
+        "template's complete HTML becomes the author engine's base this turn. "
+        "Absence keeps whatever pick the chat already holds.",
     )
     memory_index: Optional[List[Dict[str, Any]]] = Field(
         default=None,
@@ -230,8 +245,9 @@ class ComposeSessionOut(BaseModel):
     paper: Optional[Dict[str, Any]] = None
     document: Optional[Dict[str, Any]] = Field(
         default=None,
-        description="The session's current template document (SchoolDocument) when the "
-        "chat composes a letter/application/notice instead of an exam paper",
+        description="The session's live document. kind='html' is the Autonomous "
+        "Document Architect artifact (complete self-contained A4 HTML with "
+        "versioned states); absence of kind is the legacy SchoolDocument JSON.",
     )
     intake: Optional[Dict[str, Any]] = Field(
         default=None,
@@ -263,3 +279,24 @@ class SelectVersionIn(BaseModel):
     no model call; the stored set mutates for real."""
 
     version: int = Field(ge=1, le=8, description="1-based position in the paper set")
+
+
+class VisionQAIn(BaseModel):
+    """THE VISION SELF-CORRECTION LOOP's wire shape: the client rendered the
+    A4 document, screenshotted the page(s), and sends them back for the VLM
+    to inspect. One call, one verdict; a fix round (when needed) lands as a
+    new versioned state of the same document."""
+
+    doc_id: str = Field(min_length=1, max_length=60, description="Which document artifact")
+    version: Optional[int] = Field(
+        default=None, ge=1, le=8, description="The version the screenshots show"
+    )
+    screenshots: List[str] = Field(
+        min_length=1,
+        max_length=4,
+        description="Rendered A4 page(s) as data:image/png;base64,... URLs, in order",
+    )
+    note: Optional[str] = Field(
+        default=None, max_length=600,
+        description="Optional client context (e.g. the user-visible viewport used)",
+    )

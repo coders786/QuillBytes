@@ -1,12 +1,13 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Download, Loader2, Printer, Share2, X } from "lucide-react";
 import ComposerPaper from "@/components/ComposerPaper";
 import DocumentPaper from "@/components/DocumentPaper";
-import { sniffPaperLanguage } from "@/lib/api";
-import type { ComposeSessionState } from "@/lib/api";
+import { isHtmlArtifact, sniffPaperLanguage } from "@/lib/api";
+import type { ComposeSessionState, SchoolDocument } from "@/lib/api";
 import { downloadComposePdf, printComposePdf, shareComposePdf } from "@/lib/delivery";
+import { buildPreviewDoc } from "@/components/chat/A4Preview";
 
 /**
  * PaperSheet — the artifact view. The chat stays the home; the artifact
@@ -50,7 +51,20 @@ export default function PaperSheet({
     setVerIdx(session.paper?.main_index ?? 0);
   }, [session.id, session.paper?.main_index]);
 
-  const doc = session.document || null;
+  const doc: SchoolDocument | null =
+    session.document && !isHtmlArtifact(session.document)
+      ? (session.document as SchoolDocument)
+      : null;
+  // THE ARCHITECT ARTIFACT (a recalled chat / legacy open path): its A4
+  // preview renders right here with the same 1:1 print contract.
+  const htmlDoc = isHtmlArtifact(session.document) ? session.document : null;
+  const a4Ref = useRef<HTMLIFrameElement | null>(null);
+  const printA4 = useCallback(() => {
+    const frame = a4Ref.current;
+    if (!frame?.contentWindow) return;
+    frame.contentWindow.focus();
+    frame.contentWindow.print();
+  }, []);
   const viewingOther = !!versions && verIdx !== mainIndex && !!versions[verIdx]?.paper;
   const shownPaper = viewingOther ? versions![verIdx].paper : session.paper;
   const lang = shownPaper ? sniffPaperLanguage(shownPaper) : session.language || "sindhi";
@@ -101,10 +115,16 @@ export default function PaperSheet({
           {effectivePages <= 1 ? "1 page ✓" : `≈ ${effectivePages} pages`}
         </span>
         <button
-          onClick={() => void run(() => downloadComposePdf(session.id, title))}
+          onClick={() => {
+            if (htmlDoc) {
+              printA4();
+              return;
+            }
+            void run(() => downloadComposePdf(session.id, title));
+          }}
           disabled={busy}
           className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
-          title="Download the PDF"
+          title={htmlDoc ? "Print / save as PDF — exactly what you see" : "Download the PDF"}
         >
           {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
           <span className="hidden sm:inline">PDF</span>
@@ -171,7 +191,18 @@ export default function PaperSheet({
 
       <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll bg-zinc-100 px-2 sm:px-6 py-4 sm:py-6">
         <div className="max-w-3xl mx-auto">
-          {doc ? (
+          {htmlDoc ? (
+            // The A4 artifact's embedded preview — strict sheets, scaled to
+            // the column; the PDF button prints THIS iframe (1:1).
+            <iframe
+              ref={a4Ref}
+              title="A4 document preview"
+              srcDoc={buildPreviewDoc(htmlDoc.html)}
+              sandbox="allow-same-origin"
+              className="w-full bg-transparent"
+              style={{ height: "75vh", border: "0" }}
+            />
+          ) : doc ? (
             <DocumentPaper doc={doc} />
           ) : (
             <ComposerPaper

@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import CameraOverlay from "@/components/camera/CameraOverlay";
+import A4Preview, { type A4PreviewHandle } from "@/components/chat/A4Preview";
 import Composer from "@/components/chat/Composer";
 import CopyButton from "@/components/chat/CopyButton";
 import EssentialsFlow from "@/components/chat/EssentialsFlow";
@@ -21,6 +22,7 @@ import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
 import SessionSidebar from "@/components/chat/SessionSidebar";
 import SkillRail, { type SkillRow } from "@/components/chat/SkillRail";
+import TemplateCarousel from "@/components/chat/TemplateCarousel";
 import ToolEventChips from "@/components/chat/ToolEventChips";
 import VoiceMode from "@/components/chat/VoiceMode";
 import { useDictation } from "@/hooks/useDictation";
@@ -42,16 +44,20 @@ import {
   createComposeSession,
   deleteComposeSession,
   fetchComposeSession,
+  fetchComposeTemplates,
   fetchHealth,
   forgetSession,
   getChatModel,
   getPaperModel,
+  isHtmlArtifact,
   isSessionGoneError,
   listComposeSessions,
   listLocalSessions,
   mergeSessionLists,
   rememberSession,
   renameComposeSession,
+  runVisionQA,
+  selectDocumentVersion,
   selectPaperVersion,
   sendComposeMessage,
   sessionSummaryOf,
@@ -67,8 +73,11 @@ import {
   type ComposeRestorePayload,
   type ComposeSessionState,
   type ComposeSessionSummary,
+  type DocumentArtifact,
+  type LiveDocument,
   type PanelData,
   type SkillEvent,
+  type TemplateDef,
 } from "@/lib/api";
 import type { ExamPaperExtraction } from "@/lib/types";
 import { fileToJpegDataUrl } from "@/lib/imageDownscale";
@@ -227,6 +236,53 @@ function restorePayloadOf(s: ComposeSessionState): ComposeRestorePayload {
   };
 }
 
+/** THE VISION QA PILL — the self-correction loop's live status on the A4
+ *  pane: checking (the VLM is inspecting the rendered sheets), ready (clean
+ *  render), fixed (a visual bug was caught and healed into a new version),
+ *  failed (a bug was seen but the rewrite failed — honest). */
+function VisionPill({
+  state,
+  issues,
+}: {
+  state: "idle" | "checking" | "ready" | "fixed" | "failed";
+  issues?: number;
+}) {
+  if (state === "idle") return null;
+  const conf: Record<
+    string,
+    { label: string; cls: string; spin?: boolean }
+  > = {
+    checking: {
+      label: "Vision QA: sheet dekh raha hoon…",
+      cls: "bg-white/95 border-zinc-300 text-zinc-600",
+      spin: true,
+    },
+    ready: {
+      label: "Vision QA: clean ✓",
+      cls: "bg-emerald-600/95 border-emerald-700 text-white",
+    },
+    fixed: {
+      label: `Vision QA: ${issues || 1} bug${issues === 1 ? "" : "s"} caught — fixed ✓`,
+      cls: "bg-emerald-600/95 border-emerald-700 text-white",
+    },
+    failed: {
+      label: "Vision QA: fix couldn't land — reflow karein",
+      cls: "bg-amber-500/95 border-amber-600 text-white",
+    },
+  };
+  const c = conf[state];
+  return (
+    <div
+      className={`absolute z-10 left-1/2 -translate-x-1/2 top-12 flex items-center gap-1.5 px-3 h-7 rounded-full border text-[10.5px] font-bold shadow-sm ${c.cls}`}
+      role="status"
+      aria-live="polite"
+    >
+      {c.spin && <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />}
+      {c.label}
+    </div>
+  );
+}
+
 export default function ChatPage() {
   const [session, setSession] = useState<ComposeSessionState | null>(null);
   const [sessions, setSessions] = useState<ComposeSessionSummary[]>([]);
@@ -252,6 +308,10 @@ export default function ChatPage() {
    *  works + the chance to pick a different model and send again). */
   const sendAbortRef = useRef<AbortController | null>(null);
   const userCancelRef = useRef(false);
+  /** The artifact version that JUST landed from the engine this app-open —
+   *  the vision QA loop's trigger (an old artifact re-opened from the
+   *  library must not silently burn a QA round). */
+  const justLandedRef = useRef<string>("");
   const [pages, setPages] = useState(1);
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -270,10 +330,42 @@ export default function ChatPage() {
   // underneath stays untouched.
   const [recallView, setRecallView] = useState<ComposeSessionState | null>(null);
   const [recallPages, setRecallPages] = useState(1);
+  // THE TEMPLATE LIBRARY (the strict UX flow): the visual designs fetched
+  // once from the server; the teacher's pick rides the turns until a
+  // document lands, then it is consumed.
+  const [templates, setTemplates] = useState<TemplateDef[]>([]);
+  const [pickedTemplateId, setPickedTemplateId] = useState<string | null>(null);
+  // The carousel mid-stream (the templates event arrives before the final).
+  const [liveTemplates, setLiveTemplates] = useState<string | null>(null);
+  // THE A4 PREVIEW pane (true WYSIWYG): a fixed right column on desktop,
+  // a full-screen sheet on mobile; the vision QA chip lives on it.
+  const [previewOpen, setPreviewOpen] = useState(false);
+  const previewRef = useRef<A4PreviewHandle | null>(null);
+  const [vision, setVision] = useState<{
+    state: "idle" | "checking" | "ready" | "fixed" | "failed";
+    issues?: number;
+  }>({ state: "idle" });
+  const lastQaRef = useRef<string>("");
 
   useEffect(() => {
     setChatModelState(getChatModel());
     setPaperModelState(getPaperModel());
+  }, []);
+
+  // THE TEMPLATE LIBRARY fetch (once per app open; cached in memory).
+  useEffect(() => {
+    let alive = true;
+    fetchComposeTemplates()
+      .then((t) => {
+        if (alive) setTemplates(t);
+      })
+      .catch(() => {
+        /* the carousel shows its loading-honest state; a later turn retries
+           through fetchComposeTemplates' cache miss */
+      });
+    return () => {
+      alive = false;
+    };
   }, []);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -432,6 +524,12 @@ export default function ChatPage() {
 
   const paper: ExamPaperExtraction | null = session?.paper ?? null;
   const document = session?.document ?? null;
+  // THE A4 ARTIFACT (the de-skilled pivot): the live html document, when one
+  // exists — the preview pane renders it, the vision QA checks it.
+  const htmlArtifact: DocumentArtifact | null = isHtmlArtifact(document)
+    ? document
+    : null;
+  const hasArtifact = !!paper || !!document;
   const lang = useMemo<"sindhi" | "urdu" | "english">(
     () =>
       paper
@@ -469,9 +567,22 @@ export default function ChatPage() {
       // the preview reflects it the moment it lands, never verdict-time.
       // A null slot is honest (documents replace papers and vice versa);
       // a paper set still building shows the categories landed so far.
+      // An html artifact landing mid-turn is HOT RELOAD: the A4 pane
+      // re-renders instantly (the de-skilled architect's every edit).
       setSession((prev) =>
         prev ? { ...prev, paper: ev.paper ?? null, document: ev.document ?? null } : prev
       );
+      if (isHtmlArtifact(ev.document)) {
+        justLandedRef.current = `${ev.document.doc_id}:${ev.document.current}`;
+        setPickedTemplateId(null); // the pick is consumed
+        setLiveTemplates(null);
+      }
+      return;
+    }
+    if (ev.type === "templates") {
+      // THE CAROUSEL OPENS (the deterministic flow net or the model's
+      // <show_templates/> tag): the visual cards render under the turn.
+      setLiveTemplates(ev.category || "general");
       return;
     }
     if (ev.type === "final") return;
@@ -522,7 +633,7 @@ export default function ChatPage() {
     async (
       raw: string,
       files?: PendingAttachment[],
-      opts?: { regenerate?: boolean }
+      opts?: { regenerate?: boolean; template?: string | null }
     ) => {
       const text = raw.trim();
       const turnFiles = files && files.length ? files.slice(0, MAX_ATTACHMENTS) : undefined;
@@ -567,7 +678,12 @@ export default function ChatPage() {
         chatModel,
         paperModel,
         isRegenerate,
-        memoryIndex
+        memoryIndex,
+        // THE TEMPLATE PICK (the strict UX flow): the tapped design rides
+        // the turn; the server resolves its full HTML for the author engine.
+        // opts.template wins (the pick tap sets state + sends in one tick —
+        // the closure here would still hold the OLD id).
+        (opts && opts.template !== undefined ? opts.template : pickedTemplateId) || undefined
       );
       try {
         let next: ComposeSessionState | null = null;
@@ -590,7 +706,8 @@ export default function ChatPage() {
                 images.length > 1 ? images.slice(1) : undefined,
                 chatModel,
                 paperModel,
-                memoryIndex
+                memoryIndex,
+                pickedTemplateId || undefined
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
@@ -611,7 +728,8 @@ export default function ChatPage() {
                 paperModel,
                 aborter.signal,
                 isRegenerate,
-                memoryIndex
+                memoryIndex,
+                pickedTemplateId || undefined
               );
             }
           }
@@ -647,7 +765,8 @@ export default function ChatPage() {
                 images.length > 1 ? images.slice(1) : undefined,
                 chatModel,
                 paperModel,
-                memoryIndex
+                memoryIndex,
+                pickedTemplateId || undefined
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
@@ -663,7 +782,8 @@ export default function ChatPage() {
                 paperModel,
                 aborter.signal,
                 isRegenerate,
-                memoryIndex
+                memoryIndex,
+                pickedTemplateId || undefined
               );
             }
           }
@@ -674,6 +794,13 @@ export default function ChatPage() {
           // THE LIBRARY SAVE (user mandate: local storage for memories and
           // past chats) — every landed turn is on the device from now on.
           saveLocalChat(next);
+          if (isHtmlArtifact(next.document)) {
+            // THE PICK IS CONSUMED + the vision QA loop arms for this
+            // version (the effect below screenshots the rendered A4).
+            justLandedRef.current = `${next.document.doc_id}:${next.document.current}`;
+            setPickedTemplateId(null);
+            setLiveTemplates(null);
+          }
           if (!hadTeacherMessages && text) {
             // UNIQUE NAMING: name the chat from the teacher's own words +
             // the clock, deduped library-wide; the server's copy follows
@@ -717,8 +844,87 @@ export default function ChatPage() {
         setSkillPhase(null);
       }
     },
-    [session, sending, dictation, chatModel, paperModel, applySkillEvent, setUrlSession, refreshSessions]
+    [session, sending, dictation, chatModel, paperModel, pickedTemplateId, applySkillEvent, setUrlSession, refreshSessions]
   );
+
+  // ---- The template pick (STEP 1 of the strict UX flow) ---------------------
+
+  /** The teacher tapped a visual template card: the pick rides the NEXT
+   *  turn (its complete HTML becomes the author engine's base) and the
+   *  card's selection is announced in the chat so the conversation stays
+   *  honest about what was chosen. */
+  const pickTemplate = useCallback(
+    (t: TemplateDef) => {
+      if (sending) return;
+      setPickedTemplateId(t.id);
+      // The pick rides THIS turn explicitly (stale-closure-proof).
+      void send(`"${t.name}" design chun liya ✓ — ab baqi sawalat ke jawab dein.`, undefined, {
+        template: t.id,
+      });
+    },
+    [sending, send]
+  );
+
+  // ---- THE VISION SELF-CORRECTION LOOP (the client half) --------------------
+
+  /** When an artifact version lands (author/edit/regenerate/vision-fix),
+   *  screenshot the rendered A4 sheets and send them to the VLM; a caught
+   *  visual bug triggers the autonomous rewrite — the corrected artifact
+   *  hot-swaps into the preview. An honest stand-down on any hiccup. */
+  // The "clean" verdict is news for a moment, then it gets out of the way.
+  useEffect(() => {
+    if (vision.state !== "ready") return;
+    const t = setTimeout(() => setVision({ state: "idle" }), 4000);
+    return () => clearTimeout(t);
+  }, [vision.state]);
+
+  useEffect(() => {
+    const doc = session?.document;
+    if (!isHtmlArtifact(doc) || sending) return;
+    // Only the VISIBLE pane screenshots cleanly (html2canvas on a
+    // display:none iframe returns blank) — on mobile the preview sheet
+    // must be open.
+    if (typeof window !== "undefined" && window.innerWidth < 1024 && !previewOpen) return;
+    const mark = `${doc.doc_id}:${doc.current}`;
+    if (!justLandedRef.current || justLandedRef.current !== mark) return;
+    let cancelled = false;
+    setVision({ state: "checking" });
+    const run = async () => {
+      try {
+        // Let the iframe finish laying out (late fonts, images).
+        await new Promise((r) => setTimeout(r, 700));
+        if (cancelled) return;
+        const shots = await previewRef.current?.capturePages();
+        if (cancelled) return;
+        if (!shots || shots.length === 0) {
+          setVision({ state: "idle" });
+          return;
+        }
+        const res = await runVisionQA(session!.id, doc.doc_id, shots);
+        if (cancelled) return;
+        if (res.verdict === "fixed" && res.document) {
+          // Arm for the fixed version FIRST (the state update re-runs this
+          // effect; the mark below keeps it from looping).
+          justLandedRef.current = `${res.document.doc_id}:${res.document.current}`;
+          setSession((prev) =>
+            prev && prev.id === session!.id ? { ...prev, document: res.document ?? null } : prev
+          );
+          setVision({ state: "fixed", issues: res.issues?.length || 0 });
+        } else if (res.verdict === "ready") {
+          setVision({ state: "ready" });
+        } else {
+          // fix_failed / unknown — stand down honestly, keep the current art.
+          setVision(res.verdict === "fix_failed" ? { state: "failed" } : { state: "idle" });
+        }
+      } catch {
+        if (!cancelled) setVision({ state: "idle" });
+      }
+    };
+    void run();
+    return () => {
+      cancelled = true;
+    };
+  }, [session?.document, session?.id, sending, previewOpen]);
 
   // ---- Session actions -----------------------------------------------------
 
@@ -951,7 +1157,17 @@ export default function ChatPage() {
   // ---- Derived view state ----------------------------------------------------
 
   const messages = session?.messages ?? [];
-  const hasArtifact = !!(paper || document);
+  // The carousel's anchor: the LAST assistant message that opened the
+  // template flow — the cards render under exactly that message.
+  const templatesAnchorIndex = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role === "assistant" && (m.meta?.tool_events || []).some((e) => e.type === "templates_shown")) {
+        return i;
+      }
+    }
+    return -1;
+  }, [messages]);
 
   const lastMessage = messages.length ? messages[messages.length - 1] : null;
 
@@ -1100,12 +1316,12 @@ export default function ChatPage() {
 
           {hasArtifact && (
             <button
-              onClick={() => setPaperOpen(true)}
+              onClick={() => (htmlArtifact ? setPreviewOpen(true) : setPaperOpen(true))}
               className="h-9 px-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold flex items-center gap-1.5 transition"
               title={document ? "Open the current document" : "Open the current paper"}
             >
               <FileText className="w-3.5 h-3.5" />
-              {document ? "Document" : "Paper"}
+              {document ? (htmlArtifact ? "A4 Preview" : "Document") : "Paper"}
             </button>
           )}
           <button
@@ -1263,6 +1479,14 @@ export default function ChatPage() {
                           busy={sending}
                           onDownloadPdf={() => {
                             if (!session) return;
+                            // THE TRUE WYSIWYG PATH (the de-skilled pivot):
+                            // the html artifact's PDF IS the A4 preview —
+                            // print this very iframe; no second engine.
+                            if (previewRef.current && htmlArtifact) {
+                              previewRef.current.print();
+                              if (window.innerWidth < 1024) setPreviewOpen(true);
+                              return;
+                            }
                             downloadComposePdf(session.id, session.title || "paper").catch(() =>
                               setError("The PDF didn't come through — try again in a moment.")
                             );
@@ -1332,12 +1556,70 @@ export default function ChatPage() {
                       </button>
                     )}
 
+                    {/* THE A4 ARTIFACT CARD (the de-skilled pivot): the
+                        document the Architect just wrote — one tap opens the
+                        true-WYSIWYG A4 preview pane. */}
+                    {m.role === "assistant" &&
+                      (m.meta?.tool_events || [])
+                        .filter(
+                          (e) =>
+                            (e.type === "document_created" || e.type === "document_edited") &&
+                            typeof e.doc_id === "string"
+                        )
+                        .map((ev, di) => (
+                          <button
+                            key={`doc-${di}`}
+                            onClick={() => setPreviewOpen(true)}
+                            className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm"
+                          >
+                            <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+                              <FileText className="w-5 h-5" />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
+                                {(ev.title as string) || htmlArtifact?.title || session?.title || "Your document"}
+                              </span>
+                              <span className="block text-[11px] text-zinc-500 font-medium">
+                                A4 document{typeof ev.version === "number" ? ` · v${ev.version}` : ""}
+                                {typeof ev.pages === "number" ? ` · ${ev.pages} page${ev.pages === 1 ? "" : "s"}` : ""}
+                                {" · tap to open"}
+                              </span>
+                            </span>
+                          </button>
+                        ))}
+
+                    {/* THE TEMPLATE CAROUSEL (STEP 1 of the strict UX flow):
+                        the visual designs under the AI's message — the pick
+                        sets the base HTML/CSS the author engine builds on. */}
+                    {m.role === "assistant" &&
+                      i === templatesAnchorIndex &&
+                      pickedTemplateId === null &&
+                      templates.length > 0 && (
+                        <TemplateCarousel
+                          templates={templates}
+                          pickedId={pickedTemplateId}
+                          busy={sending}
+                          onPick={pickTemplate}
+                        />
+                      )}
+
                     {stamp && isLast && (
                       <span className="px-1 mt-0.5 text-[10px] text-zinc-400 font-medium">{stamp}</span>
                     )}
                   </div>
                 );
               })}
+
+              {/* The LIVE carousel (the templates event arrived mid-stream,
+                  before the final verdict pins it onto the message meta). */}
+              {sending && liveTemplates && pickedTemplateId === null && (
+                <TemplateCarousel
+                  templates={templates}
+                  pickedId={pickedTemplateId}
+                  busy={sending}
+                  onPick={pickTemplate}
+                />
+              )}
 
               {/* The REGENERATE chip (user mandate: "a little retry option
                   for a fully generated answer") — one tap remakes the
@@ -1620,6 +1902,71 @@ export default function ChatPage() {
           </div>
         </footer>
       </div>
+
+      {/* THE A4 PREVIEW PANE (desktop right column) — the strict 210mm x
+          297mm WYSIWYG canvas, hot-reloaded on every author edit; the
+          vision QA chip rides its top. */}
+      {htmlArtifact && (
+        <aside
+          className="hidden lg:flex w-[44%] xl:w-[42%] shrink-0 border-l border-zinc-300 flex-col min-h-0 relative"
+          aria-label="A4 document preview — exactly what prints"
+        >
+          <VisionPill state={vision.state} issues={vision.issues} />
+          <A4Preview
+            ref={previewRef}
+            artifact={htmlArtifact}
+            busy={sending}
+            onVersionChange={(v) => {
+              if (!session) return;
+              selectDocumentVersion(session.id, v)
+                .then((next) => {
+                  setSession(next);
+                  saveLocalChat(next);
+                })
+                .catch(() =>
+                  setError("That version didn't switch — try again in a moment.")
+                );
+            }}
+          />
+        </aside>
+      )}
+
+      {/* THE A4 PREVIEW SHEET (mobile + tablet) — full-screen, the same
+          canvas; the chat stays underneath. */}
+      {previewOpen && htmlArtifact && (
+        <div className="fixed inset-0 z-50 lg:hidden bg-zinc-200 flex flex-col" role="dialog" aria-label="A4 document preview">
+          <div className="h-12 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
+            <span className="text-sm font-bold text-zinc-900 truncate min-w-0 flex-1">
+              {htmlArtifact.title || "Document"}
+            </span>
+            <button
+              onClick={() => setPreviewOpen(false)}
+              className="w-10 h-10 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+              title="Back to the chat"
+              aria-label="Close the preview"
+            >
+              <X className="w-5 h-5" />
+            </button>
+          </div>
+          <VisionPill state={vision.state} issues={vision.issues} />
+          <A4Preview
+            ref={previewRef}
+            artifact={htmlArtifact}
+            busy={sending}
+            onVersionChange={(v) => {
+              if (!session) return;
+              selectDocumentVersion(session.id, v)
+                .then((next) => {
+                  setSession(next);
+                  saveLocalChat(next);
+                })
+                .catch(() =>
+                  setError("That version didn't switch — try again in a moment.")
+                );
+            }}
+          />
+        </div>
+      )}
 
       {/* Overlays */}
       <CameraOverlay

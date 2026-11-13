@@ -691,6 +691,9 @@ export interface ComposeToolEvent {
     | "paper_set_composed"
     | "batch_read"
     | "edit_failed"
+    | "author_failed"
+    | "vision_fixed"
+    | "templates_shown"
     | "questions_added"
     | "questions_removed"
     | "header_changed"
@@ -766,7 +769,18 @@ export interface ComposeToolEvent {
     period_missed?: boolean;
     /** The device sent no library at all (nothing saved yet). */
     empty_library?: boolean;
-  /** Forward-compatible: the engine may attach other fields. */
+    /** templates_shown — the visual template carousel opens under the AI's
+     *  message (the strict UX flow: templates first, then max-7 questions). */
+    category?: string;
+    /** document_created / document_edited (the Architect artifact) — the
+     *  doc id, the version that just landed, its title and page count, and
+     *  what produced it (author | direct | net | regenerate). */
+    doc_id?: string;
+    version?: number;
+    origin?: string;
+    /** pdf_ready — the html artifact prints from the EXACT A4 preview. */
+    client_print?: boolean;
+    /** Forward-compatible: the engine may attach other fields. */
   [key: string]: unknown;
 }
 
@@ -874,13 +888,61 @@ export interface SchoolDocument {
   layout?: PaperLayout | null;
 }
 
+// ---------------------------------------------------------------------------
+// THE AUTONOMOUS DOCUMENT ARCHITECT artifact (the de-skilling pivot):
+// the document IS a complete self-contained A4 HTML string, versioned.
+// ---------------------------------------------------------------------------
+
+/** One versioned state of an A4 html document — the previewer's chips. */
+export interface DocumentVersion {
+  v: number;
+  note?: string;
+  origin?: "author" | "direct" | "net" | "regenerate" | "vision_qa" | string;
+  at?: string;
+  html: string;
+}
+
+/** The live document artifact: strict A4 sheets the preview renders exactly
+ *  as they print (true WYSIWYG), with the full version history on board. */
+export interface DocumentArtifact {
+  kind: "html";
+  doc_id: string;
+  template?: string;
+  title: string;
+  language?: string;
+  /** The CURRENT version's html (fast path — no version lookup needed). */
+  html: string;
+  versions: DocumentVersion[];
+  current: number;
+  pages?: number;
+}
+
+export type LiveDocument = SchoolDocument | DocumentArtifact;
+
+export function isHtmlArtifact(d: LiveDocument | null | undefined): d is DocumentArtifact {
+  return !!d && (d as DocumentArtifact).kind === "html" && typeof (d as DocumentArtifact).html === "string";
+}
+
+/** A visual template of the carousel (server-owned library) — the metadata
+ *  AND the complete A4 html: the thumbnail renders the real document. */
+export interface TemplateDef {
+  id: string;
+  name: string;
+  category: string;
+  description: string;
+  accent: string;
+  html: string;
+}
+
 export interface ComposeSessionState {
   id: string;
   title: string;
   language: string;
   mode?: ComposeMode; // instant (default) | interview
   paper: ExamPaperExtraction | null;
-  document?: SchoolDocument | null; // template document when the chat writes a letter/application/…
+  /** The live artifact: the legacy SchoolDocument JSON OR the Architect's
+   *  html A4 artifact (kind === "html") — discriminate with isHtmlArtifact. */
+  document?: LiveDocument | null;
   intake?: ComposeIntake | null; // interview mode only
   messages: ComposeChatMessage[];
   created_at?: string;
@@ -1040,7 +1102,8 @@ export function composeTurnBody(
   model?: string,
   paperModel?: string,
   regenerate?: boolean,
-  memoryIndex?: Array<Record<string, unknown>>
+  memoryIndex?: Array<Record<string, unknown>>,
+  template?: string
 ): Record<string, unknown> {
   const hasImages = !!images && images.length > 0;
   const hasFiles = !!files && files.length > 0;
@@ -1061,6 +1124,9 @@ export function composeTurnBody(
     ...(paperModel ? { paper_model: paperModel } : {}),
     ...(regenerate ? { regenerate: true } : {}),
     ...(memoryIndex && memoryIndex.length ? { memory_index: memoryIndex } : {}),
+    // THE TEMPLATE PICK (the strict UX flow): the tapped card's id — the
+    // author engine starts from that design. Rides until a document lands.
+    ...(template ? { template } : {}),
   };
   return withModels;
 }
@@ -1091,7 +1157,7 @@ export interface ComposeRestorePayload {
     meta?: ComposeMessageMeta | null;
   }>;
   paper?: ExamPaperExtraction | null;
-  document?: SchoolDocument | null;
+  document?: LiveDocument | null;
   intake?: ComposeIntake | null;
   language?: string | null;
   title?: string | null;
@@ -1153,7 +1219,8 @@ export async function createComposeSession(
   images?: string[],
   model?: string,
   paperModel?: string,
-  memoryIndex?: Array<Record<string, unknown>>
+  memoryIndex?: Array<Record<string, unknown>>,
+  template?: string
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(`${API_BASE}/compose`, {
     method: "POST",
@@ -1168,6 +1235,7 @@ export async function createComposeSession(
       ...(model ? { model } : {}),
       ...(paperModel ? { paper_model: paperModel } : {}),
       ...(memoryIndex && memoryIndex.length ? { memory_index: memoryIndex } : {}),
+      ...(template ? { template } : {}),
     }),
   });
   return composeJson<ComposeSessionState>(res);
@@ -1300,7 +1368,7 @@ export function sessionSummaryOf(s: ComposeSessionState): ComposeSessionSummary 
     id: s.id,
     title: s.title || "New paper",
     mode: s.mode ?? "chat",
-    has_paper: !!s.paper,
+    has_paper: !!s.paper || !!s.document,
     created_at: s.created_at ?? null,
     updated_at: s.updated_at ?? null,
   };
@@ -1333,7 +1401,8 @@ export async function sendComposeMessage(
   paperModel?: string,
   signal?: AbortSignal,
   regenerate?: boolean,
-  memoryIndex?: Array<Record<string, unknown>>
+  memoryIndex?: Array<Record<string, unknown>>,
+  template?: string
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(
     `${API_BASE}/compose/${sessionId}/messages`,
@@ -1341,7 +1410,7 @@ export async function sendComposeMessage(
       method: "POST",
       headers: getHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(
-        composeTurnBody(text, images, files, model, paperModel, regenerate, memoryIndex)
+        composeTurnBody(text, images, files, model, paperModel, regenerate, memoryIndex, template)
       ),
     },
     signal
@@ -1362,7 +1431,7 @@ export async function sendComposeMessage(
  *  session; type=error carries a bilingual failure (engine=true means the
  *  turn already ran server-side — never silently re-send it). */
 export interface SkillEvent {
-  type: "status" | "skill" | "paper" | "final" | "error";
+  type: "status" | "skill" | "paper" | "final" | "error" | "templates";
   phase?: string;
   skill?: string;
   status?: "running" | "done" | "failed" | "blocked";
@@ -1376,7 +1445,11 @@ export interface SkillEvent {
    *  honest: documents replace papers and vice versa. While a paper set is
    *  still building, paper.paper_set holds the categories finished so far. */
   paper?: ExamPaperExtraction | null;
-  document?: SchoolDocument | null;
+  document?: LiveDocument | null;
+  /** templates events — the carousel opens NOW (deterministic flow net or
+   *  the model's <show_templates/> tag): the visual cards render under the
+   *  streaming reply. */
+  category?: string;
   /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
   status_code?: number;
 }
@@ -1543,4 +1616,62 @@ export async function transcribeAudio(dataUrl: string, language: string): Promis
   });
   const body = await composeJson<{ text: string }>(res);
   return (body.text || "").trim();
+}
+
+// ---------------------------------------------------------------------------
+// THE TEMPLATE LIBRARY (the strict UX flow) + THE VISION SELF-CORRECTION LOOP
+// ---------------------------------------------------------------------------
+
+let templatesCache: TemplateDef[] | null = null;
+
+/** The server-owned visual template catalog (GET /compose/templates) —
+ *  metadata AND each template's complete A4 html: the carousel thumbnail
+ *  renders the real document the teacher will get. Fetched once, cached in
+ *  memory; a failure surfaces to the carousel (the flow needs the cards). */
+export async function fetchComposeTemplates(): Promise<TemplateDef[]> {
+  if (templatesCache && templatesCache.length) return templatesCache;
+  const res = await queuedFetch(`${API_BASE}/compose/templates`, {
+    headers: getHeaders(),
+  });
+  const body = await composeJson<{ version: number; templates: TemplateDef[] }>(res);
+  templatesCache = Array.isArray(body.templates) ? body.templates : [];
+  return templatesCache;
+}
+
+/** THE VISION QA verdict shape (POST /compose/{id}/vision-qa): "ready" —
+ *  the rendering is clean; "fixed" — the VLM caught a defect and the
+ *  self-heal round landed a new version; "fix_failed" — a bug was seen but
+ *  the rewrite failed; "unknown" — the QA engine hiccuped (stand down,
+ *  never a fake all-clear). */
+export interface VisionQAResult {
+  verdict: "ready" | "fixed" | "fix_failed" | "unknown";
+  issues: Array<{ severity?: string; page?: number; where?: string; problem?: string }>;
+  document?: DocumentArtifact | null;
+  version?: number;
+}
+
+/** The Vision-Based Self-Correction Loop's client half: the rendered A4
+ *  page screenshots go back to the VLM; a detected visual bug triggers an
+ *  autonomous rewrite server-side and the corrected artifact comes back for
+ *  a seamless hot-swap. */
+export async function runVisionQA(
+  sessionId: string,
+  docId: string,
+  screenshots: string[]
+): Promise<VisionQAResult> {
+  const res = await agentTurnFetch(`${API_BASE}/compose/${sessionId}/vision-qa`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({ doc_id: docId, screenshots }),
+  });
+  return composeJson<VisionQAResult>(res);
+}
+
+/** Deterministically point the live document at one of its stored versions
+ *  (the version chips) — no model call, a real persisted mutation. */
+export async function selectDocumentVersion(
+  sessionId: string,
+  version: number
+): Promise<ComposeSessionState> {
+  return selectPaperVersion(sessionId, version);
 }

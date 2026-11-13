@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, Share2 } from "lucide-react";
+import { Download, Printer, Share2 } from "lucide-react";
 import type { ComposeMessageMeta } from "@/lib/api";
 import EditTrail from "@/components/chat/EditTrail";
 
@@ -89,6 +89,18 @@ export default function ToolEventChips({
           // THE HONESTY CHIP (user mandate: never a fake "done") — the reply
           // claimed a change the engine could not make; the screen says so.
           chip = "⚠ Change didn't go through — try again";
+        } else if (ev.type === "author_failed") {
+          // The de-skilled honesty chip: the author engine could not produce
+          // the claimed document — the false "done" is marked false.
+          chip = "⚠ The change didn't go through — try again";
+        } else if (ev.type === "vision_fixed") {
+          // THE VISION SELF-CORRECTION LOOP (user mandate): the VLM caught a
+          // visual bug and the document healed itself into a new version.
+          chip = `👁 Vision QA auto-fixed${typeof ev.issues === "number" && ev.issues ? ` — ${ev.issues} issue${ev.issues === 1 ? "" : "s"}` : ""}${typeof ev.version === "number" ? ` · v${ev.version}` : ""}`;
+        } else if (ev.type === "templates_shown") {
+          // The carousel renders right below the message — the chip marks
+          // the flow step in the activity trail.
+          chip = `🎨 Designs dikhaye${ev.category ? ` — ${ev.category}` : ""}`;
         } else if (ev.type === "batch_read") {
           // The BATCH skill's honest result — pages attached vs pages that
           // actually read (the orchestrator reports unreadable ones).
@@ -96,9 +108,11 @@ export default function ToolEventChips({
           const read = typeof ev.read === "number" ? ev.read : pages;
           chip = `✓ Batch read — ${pages} page${pages === 1 ? "" : "s"}${read < pages ? ` (${read} readable)` : ""}`;
         } else if (ev.type === "document_created") {
-          chip = `✓ Document composed${ev.template ? ` — ${ev.template.replace(/_/g, " ")}` : ""}`;
+          // THE ARCHITECT ARTIFACT: the A4 document landed — name it and
+          // its version (the previewer's chips keep the full history).
+          chip = `✓ Document ready${ev.title ? ` — ${ev.title.slice(0, 42)}` : ""}${typeof ev.version === "number" ? ` · v${ev.version}` : ""}`;
         } else if (ev.type === "document_edited") {
-          chip = `✓ Document updated${ev.template ? ` — ${ev.template.replace(/_/g, " ")}` : ""}`;
+          chip = `✓ Document updated${typeof ev.version === "number" ? ` — v${ev.version}` : ""}`;
         } else if (ev.type === "paper_checked") {
           chip =
             typeof ev.issues === "number" && ev.issues > 0
@@ -201,6 +215,18 @@ export default function ToolEventChips({
         >
           <Download className="w-3 h-3" />
           {busy ? "Preparing…" : "Download PDF"}
+        </button>
+      )}
+      {/* The html artifact's print path — the EXACT A4 preview prints. */}
+      {events.some((e) => e.type === "pdf_ready" && e.client_print) && (
+        <button
+          onClick={onDownloadPdf}
+          disabled={busy}
+          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
+          title="The A4 preview prints — what you see is the PDF"
+        >
+          <Printer className="w-3 h-3" />
+          Print / Save PDF
         </button>
       )}
       {hasShare && (

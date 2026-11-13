@@ -136,20 +136,20 @@ def fake_agent(monkeypatch):
     """Script the AGENT loop (compose_agent.run_agent_turn) — the code path
     the API actually runs for every mode. Each scripted step
     {"calls": [{"name", "args"}], "text": "..."} becomes one agent generate
-    response; compose_paper resolves through the fake structured writer
-    (GOOD_PAPER, deep-copied). No network."""
+    response; author_document resolves through the fake author engine, which
+    returns a complete self-contained A4 HTML document (GOOD_HTML,
+    deep-copied). No network."""
     from app.services import compose_agent as ca
+    from tests.test_compose_agent import GOOD_HTML as _AUTHOR_HTML
 
     recorded = {
         "script": [],
         "agent_systems": [],
         "agent_contents": [],
-        "compose_calls": 0,
-        "compose_contents": [],
+        "author_calls": 0,
+        "author_requests": [],
+        "author_html": None,  # override the GOOD_HTML default when set
         "fail_generate": False,
-        "compose_paper": None,  # override the GOOD_PAPER default when set
-        "edit_artifact": None,  # strong-model candidate for edit_artifact
-        "create_document": None,  # strong-model candidate for create_document
     }
 
     class _FakeCall:
@@ -181,46 +181,28 @@ def fake_agent(monkeypatch):
             text=step.get("text", ""),
         )
 
-    def _fake_compose(client, types, contents, language=None, model=None, **kwargs):
-        recorded["compose_calls"] += 1
-        recorded["compose_contents"].append(contents)
-        recorded.setdefault("compose_languages", []).append(language)
-        recorded.setdefault("compose_models", []).append(model)
-        if recorded["compose_paper"] is not None:
-            return json.loads(json.dumps(recorded["compose_paper"]))
-        return json.loads(json.dumps(GOOD_PAPER))
-
-    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None, retry_note="", **kwargs):
-        recorded.setdefault("edit_retry_notes", []).append(retry_note)
-        if recorded["edit_artifact"] is not None:
-            return json.loads(json.dumps(recorded["edit_artifact"]))
-        return json.loads(json.dumps(current_artifact))  # identity edit
-
-    def _fake_document(client, types, contents, template, details, model=None, **kwargs):
-        if recorded["create_document"] is not None:
-            return json.loads(json.dumps(recorded["create_document"]))
-        return {
-            "template": template or "letter",
-            "title": "Letter",
-            "school_name": "Govt High School Hyderabad",
-            "date_line": "25 March 2026",
-            "to_line": "To: The Headmaster",
-            "subject_line": "Subject: School furniture request",
-            "salutation": "Respected Sir,",
-            "body": ["We respectfully request new furniture for the science lab."],
-            "bullets": [],
-            "closing": "Yours sincerely,",
-            "signature_name": "Ali Khan",
-            "signature_role": "Teacher",
-            "cc_line": "",
-            "language": "english",
-        }
+    def _fake_author(client, types, contents, instruction="", base_html="",
+                     current_html="", doc_id="doc_1", operation="create",
+                     language=None, weight="light", model=None):
+        recorded["author_calls"] += 1
+        recorded["author_requests"].append({
+            "instruction": instruction,
+            "base_html": base_html,
+            "current_html": current_html,
+            "doc_id": doc_id,
+            "operation": operation,
+            "language": language,
+            "model": model,
+        })
+        if recorded["author_html"] is not None:
+            html = recorded["author_html"]  # "" -> the honest failure path
+        else:
+            html = _AUTHOR_HTML
+        return json.loads(json.dumps(html)) if html else ""
 
     monkeypatch.setattr(ca, "_rotating", _fake_rotating)
     monkeypatch.setattr(ca, "_agent_generate", _fake_agent_generate)
-    monkeypatch.setattr(ca, "_structured_compose_call", _fake_compose)
-    monkeypatch.setattr(ca, "_structured_edit_call", _fake_edit)
-    monkeypatch.setattr(ca, "_structured_document_call", _fake_document)
+    monkeypatch.setattr(ca.arch, "author_document", _fake_author)
     monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
     return recorded
 
@@ -349,39 +331,52 @@ def test_run_compose_turn_retries_bad_json_then_gives_up(monkeypatch):
 # 3. API flow
 # ---------------------------------------------------------------------------
 
-COMPOSE_STEP = [
-    # The interrogation gate (user mandate) blocks a blind compose — every
-    # scripted compose in these API tests saves the full essentials first,
-    # exactly like the real agent does once the teacher's details are known.
+AUTHOR_STEP = [
+    # The TEMPLATE gate (the strict UX flow) blocks a blind create — every
+    # scripted create in these API tests either rides an instant mode (the
+    # teacher's skip-the-flow choice) or a picked template, exactly like the
+    # real agent does once the flow is honoured.
     {"name": "save_intake", "args": {"fields": {
         "class_or_grade": "5", "subject_name": "سنڌي", "total_marks": "50",
         "question_style": "MCQs", "question_count": "20",
     }}},
-    {"name": "compose_paper", "args": {}},
+    {"name": "author_document", "args": {
+        "operation": "create",
+        "instruction": "Class 5 Sindhi paper, 20 MCQs, 50 marks, one page",
+    }},
 ]
+COMPOSE_STEP = AUTHOR_STEP  # legacy alias for the restore-seeding helpers
 
 
 def test_api_create_with_first_message_composes(client, fake_agent):
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "پرچو تيار آهي — 20 MCQs، هڪ صفحو."},
     ]
     res = client.post(
         "/api/compose",
-        json={"first_message": "ڪلاس 5 جو سنڌي پرچو ٺاهيو: 20 MCQs", "mode": "instant"},
+        json={"first_message": "ڪلاس 5 جو سنڌي پرچو ٺاهيو: 20 MCQs",
+              "mode": "instant", "template": "tpl_exam_standard"},
         headers={"x-institution-id": "inst-compose"},
     )
     assert res.status_code == 201, res.text
     body = res.json()
     assert body["language"] == "sindhi"
-    assert body["paper"]["header"]["class_or_grade"] == "پنجون"
+    # THE DE-SKILLED ARTIFACT: a complete self-contained A4 HTML document
+    assert body["paper"] is None
+    doc = body["document"]
+    assert doc["kind"] == "html" and doc["doc_id"] == "doc_1"
+    assert doc["title"] == "Leave Application"
+    assert doc["template"] == "tpl_exam_standard"  # the pick echoed back
+    assert "<style" in doc["html"] and "210mm" in doc["html"]
+    assert doc["current"] == 1 and len(doc["versions"]) == 1
     roles = [m["role"] for m in body["messages"]]
     assert roles == ["assistant", "teacher", "assistant"]  # greeting, teacher, reply
     assert "تيار" in body["messages"][-1]["text"]
     meta = body["messages"][-1]["meta"]
     assert meta["function_calling"] is True
     assert meta["function_calls"] == 2
-    assert any(e["type"] == "paper_composed" for e in meta["tool_events"])
+    assert any(e["type"] == "document_created" for e in meta["tool_events"])
 
 
 def test_api_message_turn_updates_paper(client, fake_agent):
@@ -390,9 +385,9 @@ def test_api_message_turn_updates_paper(client, fake_agent):
         json={"mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
-    # seed a paper by a composing turn
+    # seed a document by an authoring turn (instant mode skips the gate)
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "پرچو تيار آهي"},
     ]
     after = client.post(
@@ -400,10 +395,10 @@ def test_api_message_turn_updates_paper(client, fake_agent):
         json={"text": "پرچو ٺاهيو"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
-    assert after["paper"] is not None
-    assert after["title"]  # auto-set from the paper's exam title
-    # a plain-chat turn (no tool calls) keeps the stored paper byte-identical
-    snapshot = json.dumps(after["paper"], sort_keys=True)
+    assert after["document"] is not None
+    assert after["title"] == "Leave Application"  # auto-set from the artifact
+    # a plain-chat turn (no tool calls) keeps the stored document byte-identical
+    snapshot = json.dumps(after["document"], sort_keys=True)
     fake_agent["script"] = [{"text": "اڃا ڪجهه؟"}]
     res = client.post(
         f"/api/compose/{sid}/messages",
@@ -411,7 +406,7 @@ def test_api_message_turn_updates_paper(client, fake_agent):
         headers={"x-institution-id": "inst-compose"},
     )
     assert res.status_code == 200, res.text
-    assert json.dumps(res.json()["paper"], sort_keys=True) == snapshot
+    assert json.dumps(res.json()["document"], sort_keys=True) == snapshot
 
 
 def test_api_404_is_honest_about_instance_storage(client, fake_agent):
@@ -635,22 +630,26 @@ def test_api_interview_turn_stores_intake_and_paper(client, fake_agent):
                 "subject_name": "سنڌي", "exam_type": "ساليانو",
                 "total_marks": "50", "question_style": "MCQ", "question_count": "20",
             }}},
-            {"name": "compose_paper", "args": {}},
+            {"name": "author_document", "args": {
+                "operation": "create",
+                "instruction": "Class 5 Sindhi annual paper, 20 MCQs, 50 marks",
+            }},
         ], "text": ""},
         {"text": "پرچو تيار آهي ✓"},
     ]
     body2 = client.post(
         f"/api/compose/{sid}/messages",
-        json={"text": "سنڌي، ساليانو، 20 MCQs، 50 مارڪ"},
+        json={"text": "سنڌي، ساليانو، 20 MCQs، 50 مارڪ", "template": "tpl_exam_standard"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
-    assert body2["paper"] is not None
+    assert body2["document"] is not None
     assert body2["intake"]["subject_name"] == "سنڌي"
     assert body2["intake"]["class_or_grade"] == "5"  # nothing lost between turns
     assert body2["intake"]["ready"] is True
     assert body2["mode"] == "interview"  # sticky for the session
-    ctx = _content_text(fake_agent["compose_contents"][-1])
+    ctx = _content_text(fake_agent["agent_contents"][-1])
     assert '"class_or_grade": "5"' in ctx  # stored checklist reached the writer
+    assert fake_agent["author_requests"][-1]["base_html"] != ""  # the pick rode along
 
 
 def test_engine_rotates_keys_on_transient_errors(monkeypatch):
@@ -861,7 +860,7 @@ def test_api_message_turn_engine_failure_returns_200_apology(client, fake_agent)
     paper is untouched (no silent rollback loss)."""
     # first: the agent composes on create so the session seeds a paper
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "Here's your paper ✓"},
     ]
     sid = client.post(
@@ -870,8 +869,8 @@ def test_api_message_turn_engine_failure_returns_200_apology(client, fake_agent)
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     seeded = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()
-    assert seeded["paper"] is not None
-    snapshot = json.dumps(seeded["paper"], sort_keys=True)
+    assert seeded["document"] is not None
+    snapshot = json.dumps(seeded["document"], sort_keys=True)
 
     # now: the engine breaks on the NEXT turn
     fake_agent["fail_generate"] = True
@@ -888,7 +887,7 @@ def test_api_message_turn_engine_failure_returns_200_apology(client, fake_agent)
     apology = body["messages"][-1]
     assert "snag" in apology["text"]
     assert apology["meta"] == {"engine_error": True}
-    assert json.dumps(body["paper"], sort_keys=True) == snapshot  # paper untouched
+    assert json.dumps(body["document"], sort_keys=True) == snapshot  # artifact untouched
 
 
 def test_api_create_engine_failure_leaves_no_orphan(client, fake_agent):
@@ -911,12 +910,12 @@ def test_api_list_sessions_order_flags_and_scoping(client, fake_agent):
     """GET /compose: newest-first ordering, has_paper flags, institution
     scoping (a second institution sees none)."""
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
-        {"text": "Here's your paper ✓"},
+        {"calls": AUTHOR_STEP, "text": ""},
+        {"text": "Here's your document ✓"},
     ]
     a_id = client.post(
         "/api/compose",
-        json={"first_message": "make a paper", "mode": "instant"},  # agent ships GOOD_PAPER
+        json={"first_message": "make a paper", "mode": "instant"},  # agent ships the A4 document
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     b_id = client.post(
@@ -971,29 +970,28 @@ def test_api_rename_session(client, fake_engine):
 
 
 def test_api_pdf_endpoint(client, fake_agent):
-    """GET /pdf on a session with a paper -> real PDF bytes; without a
-    paper -> honest 404. (GET, not POST — the frontend fetches it as a
-    plain download and the route stays link-shareable; the POST/GET
-    mismatch was found as a live 405 in browser E2E.)"""
-    fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
-        {"text": "Here it is ✓"},
-    ]
-    sid = client.post(
+    """The legacy JSON paper path still prints server-side (ReportLab): a
+    restored paper renders to a real PDF. The html Architect artifact does
+    NOT come here — it prints from the exact A4 preview (client_print)."""
+    res = client.post(
         "/api/compose",
-        json={"first_message": "make a paper", "mode": "instant"},
+        json={
+            "mode": "chat",
+            "restore": {
+                "history": [{"role": "assistant", "text": "Hi!"}],
+                "paper": json.loads(json.dumps(GOOD_PAPER)),
+                "title": "Sindhi Paper",
+            },
+        },
         headers={"x-institution-id": "inst-compose"},
-    ).json()["id"]
-    # POST must fail — the route is a GET now
-    res_post = client.post(f"/api/compose/{sid}/pdf", headers={"x-institution-id": "inst-compose"})
-    assert res_post.status_code == 405
-    res = client.get(f"/api/compose/{sid}/pdf", headers={"x-institution-id": "inst-compose"})
-    assert res.status_code == 200, res.text
-    assert res.headers["content-type"].startswith("application/pdf")
-    assert res.content[:4] == b"%PDF"
-    # Sindhi title slugs to nothing -> "paper"; check the filename header
-    assert 'filename="paper.pdf"' in res.headers.get("content-disposition", "")
-    # session without a paper
+    )
+    assert res.status_code == 201, res.text
+    sid = res.json()["id"]
+    pdf_res = client.get(f"/api/compose/{sid}/pdf", headers={"x-institution-id": "inst-compose"})
+    assert pdf_res.status_code == 200, pdf_res.text
+    assert pdf_res.content[:4] == b"%PDF"
+    assert 'filename="sindhi-paper.pdf"' in pdf_res.headers.get("content-disposition", "")
+    # session without an artifact
     sid2 = client.post(
         "/api/compose",
         json={},
@@ -1008,96 +1006,106 @@ def test_api_pdf_endpoint(client, fake_agent):
     assert "per-instance storage" in res3.json()["detail"]
 
 
-def test_api_create_document_persists_and_pdf_renders(client, fake_agent):
-    """The templates wave end-to-end at the API: create_document stores the
-    validated SchoolDocument, the session out carries it, the document
-    REPLACES any live paper (one artifact slot), and the /pdf endpoint
-    renders the LETTER (not the stale paper)."""
+def test_api_create_document_persists_and_pdf_is_client_print(client, fake_agent):
+    """The Architect end-to-end at the API: author_document stores the
+    complete A4 HTML artifact (versioned), the session out carries it, the
+    document REPLACES any live paper (one artifact slot), and the /pdf
+    endpoint honestly points at the client print path (true WYSIWYG)."""
     fake_agent["script"] = [
-        {"calls": [{"name": "create_document",
-                    "args": {"template": "letter", "details": "furniture request"}}], "text": ""},
+        {"calls": [{"name": "author_document",
+                    "args": {"operation": "create", "instruction": "furniture request letter"}}],
+         "text": ""},
         {"text": "Letter tayyar hai."},
     ]
     body = client.post(
         "/api/compose",
-        json={"first_message": "write a letter to the headmaster about furniture", "mode": "instant"},
+        json={"first_message": "write a letter to the headmaster about furniture",
+              "mode": "instant", "template": "tpl_letter_official"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
-    assert body["document"]["template"] == "letter"
-    assert body["document"]["subject_line"].startswith("Subject:")
+    assert body["document"]["kind"] == "html"
+    assert body["document"]["title"] == "Leave Application"
+    assert body["document"]["template"] == "tpl_letter_official"
     assert body["paper"] is None
     last = body["messages"][-1]
     assert last["role"] == "assistant"
     assert [e["type"] for e in (last["meta"].get("tool_events") or [])] == ["document_created"]
 
-    # the PDF endpoint serves the DOCUMENT now
+    # the PDF endpoint refuses to double-render the html artifact
     res = client.get(f"/api/compose/{body['id']}/pdf", headers={"x-institution-id": "inst-compose"})
-    assert res.status_code == 200, res.text
-    assert res.content[:4] == b"%PDF"
+    assert res.status_code == 409, res.text
+    assert "client_print" in res.json()["detail"]
 
-    # a fresh paper replaces the live document
+    # a NEW document in the SAME chat takes the next doc id and the slot
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
-        {"text": "Here it is ✓"},
+        {"calls": [{"name": "author_document",
+                    "args": {"operation": "create", "instruction": "now a notice"}}],
+         "text": ""},
+        {"text": "Notice tayyar."},
     ]
     body2 = client.post(
         f"/api/compose/{body['id']}/messages",
-        json={"text": "ab paper bana do"},
+        json={"text": "ab aik notice bana do", "template": "tpl_notice_bold"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
-    assert body2["paper"] is not None
-    assert body2["document"] is None
+    assert body2["document"] is not None
+    assert body2["document"]["doc_id"] == "doc_2"
+    assert body2["document"]["template"] == "tpl_notice_bold"
 
 
-def test_api_edit_artifact_updates_stored_paper(client, fake_agent):
-    """edit_artifact end-to-end at the API: a change request on a live paper
-    runs the strong-model edit and stores the updated paper."""
+def test_api_edit_artifact_updates_stored_document(client, fake_agent):
+    """The de-skilled edit end-to-end at the API: a change request on a live
+    document runs the author engine with FULL read access to the current
+    HTML and stores the result as a NEW versioned state."""
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "Here it is ✓"},
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper", "mode": "instant"},
+        json={"first_message": "make a letter", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
 
-    edited = json.loads(json.dumps(GOOD_PAPER))
-    edited["header"]["total_marks"] = 60
-    fake_agent["edit_artifact"] = edited
+    from tests.test_compose_agent import GOOD_HTML as _H
+    fake_agent["author_html"] = _H.replace("Respected Sir,", "Respected Sir (v2),")
     fake_agent["script"] = [
-        {"calls": [{"name": "edit_artifact",
-                    "args": {"change_request": "make total 60 marks"}}], "text": ""},
-        {"text": "Ho gaya — 60 marks."},
+        {"calls": [{"name": "author_document",
+                    "args": {"operation": "edit", "instruction": "softer tone",
+                             "doc_id": "doc_1"}}], "text": ""},
+        {"text": "Ho gaya."},
     ]
     body = client.post(
         f"/api/compose/{sid}/messages",
-        json={"text": "total 60 kar do"},
+        json={"text": "tone thora naram kar do"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
-    assert body["paper"]["header"]["total_marks"] == 60
+    doc = body["document"]
+    assert doc["current"] == 2 and len(doc["versions"]) == 2
+    assert doc["versions"][-1]["origin"] == "author"
+    # the author engine SAW the current html (full read/write)
+    assert fake_agent["author_requests"][-1]["current_html"] != ""
     events = [e["type"] for e in (body["messages"][-1]["meta"].get("tool_events") or [])]
-    assert "paper_composed" in events
+    assert "document_edited" in events
+    # PERSISTED: a fresh GET shows version 2
+    after = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()
+    assert after["document"]["current"] == 2
 
 
 def test_api_restore_carries_document(client, fake_agent):
-    """Restore rebuilds a rotated session's DOCUMENT alongside the
-    conversation — the rebuilt session renders it on /pdf."""
+    """Restore rebuilds a rotated session's live A4 artifact alongside the
+    conversation — the previewer keeps its versioned states."""
+    from tests.test_compose_agent import GOOD_HTML as _H
     document = {
-        "template": "notice",
-        "title": "Notice — Parent Meeting",
-        "school_name": "Govt High School Hyderabad",
-        "date_line": "26 March 2026",
-        "to_line": "All parents are informed that",
-        "subject_line": "Subject: Parent-teacher meeting on 30 March",
-        "salutation": "",
-        "body": ["A parent-teacher meeting will be held on 30 March at 10 am."],
-        "bullets": ["Bring the student's diary"],
-        "closing": "",
-        "signature_name": "The Headmaster",
-        "signature_role": "",
-        "cc_line": "",
+        "kind": "html",
+        "doc_id": "doc_1",
+        "template": "tpl_letter_official",
+        "title": "Leave Application",
         "language": "english",
+        "html": _H,
+        "versions": [{"v": 1, "note": "created", "origin": "author", "at": "2026-01-01T00:00:00+00:00", "html": _H}],
+        "current": 1,
+        "pages": 1,
     }
     res = client.post(
         "/api/compose",
@@ -1106,18 +1114,18 @@ def test_api_restore_carries_document(client, fake_agent):
             "restore": {
                 "history": [{"role": "assistant", "text": "Hi!"}],
                 "document": document,
-                "title": "Notice",
+                "title": "Leave Application",
             },
         },
         headers={"x-institution-id": "inst-compose"},
     )
     assert res.status_code == 201, res.text
     body = res.json()
-    assert body["document"]["template"] == "notice"
-    assert body["document"]["title"].startswith("Notice")
+    assert body["document"]["kind"] == "html"
+    assert body["document"]["doc_id"] == "doc_1"
+    # the html artifact prints from the A4 preview, not from the server
     pdf = client.get(f"/api/compose/{body['id']}/pdf", headers={"x-institution-id": "inst-compose"})
-    assert pdf.status_code == 200
-    assert pdf.content[:4] == b"%PDF"
+    assert pdf.status_code == 409
 
 
 def test_api_auto_title_from_first_message(client, fake_agent):
@@ -1135,20 +1143,20 @@ def test_api_auto_title_from_first_message(client, fake_agent):
     assert body["title"].startswith("Class 5 Sindhi paper with 20 MCQs")
 
 
-def test_api_auto_title_header_label_takes_precedence(client, fake_agent):
-    """FIX-3 precedence: when the agent composes a paper with a header, the
-    header label (exam title) wins over the teacher-message prefix."""
+def test_api_auto_title_artifact_label_takes_precedence(client, fake_agent):
+    """Title precedence: when the author engine lands a document, the
+    artifact's own title wins over the teacher-message prefix."""
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "Here it is ✓"},
     ]
     body = client.post(
         "/api/compose",
-        json={"first_message": "just make a nice paper for me quickly please", "mode": "instant"},
+        json={"first_message": "just make a nice letter for me quickly please", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
-    assert body["paper"] is not None
-    assert body["title"] == GOOD_PAPER["header"]["exam_title"]  # ساليانو امتحان ۲۰۲۶
+    assert body["document"] is not None
+    assert body["title"] == "Leave Application"
 
 
 def test_api_auto_title_on_message_turn(client, fake_agent):
@@ -1303,9 +1311,9 @@ def test_api_legacy_instant_and_interview_modes_kept(client, fake_agent):
     assert body["mode"] == "instant"
     assert body["messages"][0]["text"].startswith("Hi! I'm your paper companion")
     assert fake_agent["agent_systems"] == []  # static greeting, no agent call
-    # instant + first_message composes immediately via the agent
+    # instant + first_message authors immediately via the agent
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "Here it is ✓"},
     ]
     body2 = client.post(
@@ -1314,7 +1322,7 @@ def test_api_legacy_instant_and_interview_modes_kept(client, fake_agent):
         headers={"x-institution-id": "inst-compose"},
     ).json()
     assert body2["mode"] == "instant"
-    assert body2["paper"] is not None  # composed on the very first message
+    assert body2["document"] is not None  # authored on the very first message
     assert body2["messages"][-1]["meta"]["mode"] == "instant"
     assert "MODE NOTE — INSTANT" in fake_agent["agent_systems"][-1]
     # interview greeting still the interrogation opener
@@ -1401,7 +1409,7 @@ def test_api_restore_rebuilds_and_runs_pending_turn(client, fake_agent):
     runs the pending turn in the SAME request: history preserved, paper
     replaced by the agent's fresh composition, language/title kept."""
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "Made it harder — 25 questions now."},
     ]
     payload = _restore_payload()
@@ -1426,10 +1434,12 @@ def test_api_restore_rebuilds_and_runs_pending_turn(client, fake_agent):
     assert "Make a Class 5 Sindhi paper: 20 MCQs." in seen  # seeded history
     assert "Make the questions harder" in seen  # the pending teacher turn
     assert "ساليانو امتحان ۲۰۲۶" in seen  # the restored paper block
-    # state restored
+    # state restored — the legacy paper was CONVERTED to the live A4 artifact
     assert body["language"] == "sindhi"
     assert body["title"] == "ساليانو امتحان ۲۰۲۶"
-    assert body["paper"] is not None
+    assert body["paper"] is None
+    assert body["document"] is not None
+    assert body["document"]["kind"] == "html" and body["document"]["doc_id"] == "doc_1"
     # the restored intake survived the turn (the scripted essentials merged
     # over it deterministically — answered fields are never lost)
     assert body["intake"]["class_or_grade"] == "5"
@@ -1687,48 +1697,50 @@ def _pdf_data_url(payload: bytes) -> str:
     return "data:application/pdf;base64," + base64.b64encode(payload).decode()
 
 
-def test_api_interrogation_gate_blocks_blind_compose(client, fake_agent):
-    """The user mandate at the API: 'make a paper' with NO essentials, NO
-    photo -> the gate blocks compose_paper server-side; the strong model is
-    NEVER called; the model's question reaches the teacher; no paper exists."""
+def test_api_template_gate_blocks_blind_create(client, fake_agent):
+    """THE STRICT UX FLOW, deterministic at the API: author_document(create)
+    with NO template picked is BLOCKED server-side; the carousel opens
+    anyway (templates_shown event); the blocked verdict rides back to the
+    model as the function response; nothing is authored."""
     fake_agent["script"] = [
-        {"calls": [{"name": "compose_paper", "args": {}}], "text": ""},
-        {"text": "Kis class ke liye hai, aur kitne marks? (Which class and how many marks?)"},
+        {"calls": [{"name": "author_document",
+                    "args": {"operation": "create", "instruction": "a cover page"}}],
+         "text": ""},
+        {"text": "Pehle design chun lein."},
     ]
     res = client.post(
         "/api/compose",
-        json={"first_message": "make me a paper", "mode": "chat"},
+        json={"first_message": "make me a cover page"},
         headers={"x-institution-id": "inst-gate"},
     )
-    assert res.status_code == 201, res.text
+    assert res.status_code == 201, res.text  # the session itself is fine
     body = res.json()
-    assert body["paper"] is None
-    assert fake_agent["compose_calls"] == 0  # the strong model was never burned
-    assert "Kis class" in body["messages"][-1]["text"]
-    # the blocked tool result reached the model as a function response
-    second = fake_agent["agent_contents"][1]
-    fn_parts = [p for p in second[2].parts if getattr(p, "function_response", None)]
-    assert fn_parts, "the gate verdict must ride back as a function response"
-    resp = fn_parts[0].function_response.response
-    assert resp["ok"] is False
-    assert resp["blocked_by_interrogation"] is True
-    assert "total_marks" in resp["missing_essentials"]
+    assert body["document"] is None
+    last_meta = body["messages"][-1]["meta"] or {}
+    evs = last_meta.get("tool_events") or []
+    assert any(e["type"] == "templates_shown" for e in evs)  # the carousel opened
+    # the blocked verdict rode back to the model
+    gen = fake_agent["agent_contents"][-1][-1].parts[0].function_response.response
+    assert gen["ok"] is False
+    assert gen["blocked_by_template_gate"] is True
 
 
-def test_api_interrogation_gate_releases_on_assumptions_ok(client, fake_agent):
-    """The escape hatch: compose_paper(assumptions_ok=true) — the impatient
-    teacher path — composes in the same turn."""
+def test_api_template_gate_releases_on_the_pick(client, fake_agent):
+    """The release: the teacher taps a template (the pick rides the turn) —
+    the SAME ask now authors."""
     fake_agent["script"] = [
-        {"calls": [{"name": "compose_paper", "args": {"assumptions_ok": True}}], "text": ""},
+        {"calls": [{"name": "author_document",
+                    "args": {"operation": "create", "instruction": "a cover page"}}],
+         "text": ""},
         {"text": "Here it is ✓"},
     ]
     body = client.post(
         "/api/compose",
-        json={"first_message": "bas bana do — just make it", "mode": "chat"},
+        json={"first_message": "make me a cover page", "template": "tpl_cover_classic"},
         headers={"x-institution-id": "inst-gate"},
     ).json()
-    assert body["paper"] is not None
-    assert fake_agent["compose_calls"] == 1
+    assert body["document"] is not None
+    assert fake_agent["author_calls"] == 1
 
 
 def test_api_pdf_files_ride_through_merge_and_download(client, fake_agent):
@@ -1786,9 +1798,9 @@ def test_api_extract_pages_split_and_watermark(client, fake_agent):
     """extract_pdf_pages with a range -> one extracted file; watermark_pdf
     with no attachment stamps the CURRENT artifact instead."""
     sid = client.post("/api/compose", json={"mode": "instant"}, headers={"x-institution-id": "inst-files"}).json()["id"]
-    # seed a paper so the artifact-watermark path has something to stamp
+    # seed the live document (instant mode skips the gate)
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "Here it is ✓"},
     ]
     client.post(
@@ -1822,20 +1834,26 @@ def test_api_extract_pages_split_and_watermark(client, fake_agent):
 
     assert len(PdfReader(_io.BytesIO(dl.content)).pages) == 1
 
-    # watermark the CURRENT artifact (no file attached) — the session's paper
+    # watermark an ATTACHED pdf (the html artifact refuses server-side
+    # stamping honestly — the watermark goes INTO the document by authoring)
     fake_agent["script"] = [
-        {"calls": [{"name": "watermark_pdf", "args": {"text": "Govt High School"}}], "text": ""},
+        {"calls": [{"name": "watermark_pdf",
+                    "args": {"text": "Govt High School",
+                             "file": "exam.pdf"}}], "text": ""},
         {"text": "Watermark laga diya ✓"},
     ]
     body2 = client.post(
         f"/api/compose/{sid}/messages",
-        json={"text": "is par school ka naam laga dein"},
+        json={
+            "text": "is par school ka naam laga dein",
+            "files": [{"name": "exam.pdf", "data_url": _pdf_data_url(_tiny_pdf(2))}],
+        },
         headers={"x-institution-id": "inst-files"},
     ).json()
     ready2 = [e for e in body2["messages"][-1]["meta"]["tool_events"] if e["type"] == "file_ready"]
     assert len(ready2) == 1
     assert ready2[0]["kind"] == "watermarked"
-    assert ready2[0]["filename"] == "watermarked-paper.pdf"
+    assert "watermarked" in ready2[0]["filename"]
     dl2 = client.get(f"/api/compose/files/{ready2[0]['file_id']}", headers={"x-institution-id": "inst-files"})
     assert dl2.status_code == 200
     assert dl2.content[:4] == b"%PDF"
@@ -1952,178 +1970,148 @@ def test_api_rejects_more_than_six_images(client):
     assert res.status_code == 422
 
 
-def test_api_select_version_swaps_main_deterministically(client, fake_agent):
-    """The paper-set tabs' 'Make main' — a REAL worker swap: the chosen
-    version becomes the session paper (what download/share render); no model
-    call involved; the set stays on the stored paper."""
-    v1 = json.loads(json.dumps(GOOD_PAPER))
-    v2 = json.loads(json.dumps(GOOD_PAPER))
-    v2["header"] = dict(v2.get("header") or {})
-    v2["header"]["exam_title"] = "VERSION TWO MARKER"
-    main = json.loads(json.dumps(GOOD_PAPER))
-    main["paper_set"] = [
-        {"category": "easy", "paper": v1},
-        {"category": "hard", "paper": v2},
-    ]
-    main["main_index"] = 0
-    fake_agent["compose_paper"] = main
+def test_api_select_version_swaps_live_version_deterministically(client, fake_agent):
+    """THE VERSION CHIPS (versioned states): author lands v1, an edit lands
+    v2; select_version(1) deterministically points the LIVE document back at
+    v1 — no model call, a real persisted mutation."""
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
-        {"text": "Dono versions tayyar hain ✓"},
-    ]
-    sid = client.post(
-        "/api/compose",
-        json={"first_message": "ڪلاس 5 جو سنڌي پرچو: 20 MCQs — ٻه نسخا", "mode": "instant"},
-        headers={"x-institution-id": "inst-compose"},
-    ).json()["id"]
-    res = client.post(
-        f"/api/compose/{sid}/select_version",
-        json={"version": 2},
-        headers={"x-institution-id": "inst-compose"},
-    )
-    assert res.status_code == 200, res.text
-    body = res.json()
-    assert body["paper"]["header"]["exam_title"] == "VERSION TWO MARKER"
-    assert body["paper"]["main_index"] == 1
-    assert len(body["paper"]["paper_set"]) == 2
-    # out of range -> 422; a session without a set -> 404
-    assert client.post(
-        f"/api/compose/{sid}/select_version", json={"version": 9},
-        headers={"x-institution-id": "inst-compose"},
-    ).status_code == 422
-    fake_agent["compose_paper"] = None
-    sid2 = client.post(
-        "/api/compose",
-        json={"first_message": "ڪلاس 5 جو سنڌي پرچو: 20 MCQs", "mode": "instant"},
-        headers={"x-institution-id": "inst-compose"},
-    ).json()["id"]
-    assert client.post(
-        f"/api/compose/{sid2}/select_version", json={"version": 1},
-        headers={"x-institution-id": "inst-compose"},
-    ).status_code == 404
-
-
-# ---------------------------------------------------------------------------
-# THE CONVERSATIONAL EDIT, END TO END AT THE API (user mandate: "make it
-# work and test until it is working") — the FULL loop the teacher runs:
-# chat create -> conversational edit -> the SESSION's paper really changed
-# and stays changed on a fresh GET. Plus the safety-net path and the
-# no-fake-change discipline through the real router.
-# ---------------------------------------------------------------------------
-
-def test_api_conversational_edit_round_trip(client, fake_agent):
-    """create -> edit_artifact(ops) -> the session's paper REALLY changed,
-    the response carries it, and a fresh GET proves it persisted."""
-    fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "Here it is ✓"},
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper", "mode": "instant"},
+        json={"first_message": "make a letter", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
-    before = client.get(
-        f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}
-    ).json()
-    assert "date_or_session" not in (before["paper"]["header"] or {})
 
-    # the engine answers with SURGICAL OPS — the worker mutates for real
-    fake_agent["edit_artifact"] = {
-        "mode": "ops",
-        "ops": [
-            {"op": "set_header", "field": "date_or_session",
-             "value": "25 March 2026"},
-            {"op": "edit_question", "match": "1", "marks": 2},
-        ],
-    }
+    from tests.test_compose_agent import GOOD_HTML as _H
+    fake_agent["author_html"] = _H.replace("Respected Sir,", "Respected Sir (v2),")
     fake_agent["script"] = [
-        {"calls": [{"name": "edit_artifact",
-                    "args": {"change_request": "date 25 March kar do aur pehle sawal ke marks 2 karo"}}],
+        {"calls": [{"name": "author_document",
+                    "args": {"operation": "edit", "instruction": "tone"}}], "text": ""},
+        {"text": "Ho gaya."},
+    ]
+    client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "tone naram"},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    live = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()
+    assert live["document"]["current"] == 2
+    assert "Respected Sir (v2)" in live["document"]["html"]
+
+    # tap the v1 chip -> the live document becomes v1 again
+    res = client.post(
+        f"/api/compose/{sid}/select_version",
+        json={"version": 1},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res.status_code == 200, res.text
+    swapped = res.json()["document"]
+    assert swapped["current"] == 1
+    assert "Respected Sir (v2)" not in swapped["html"]
+    # persisted
+    after = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()
+    assert after["document"]["current"] == 1
+    # out-of-range -> honest 422
+    res2 = client.post(
+        f"/api/compose/{sid}/select_version",
+        json={"version": 9},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res2.status_code == 422
+
+
+def test_api_conversational_edit_round_trip(client, fake_agent):
+    """The conversational edit through the REAL router: the lite model calls
+    author_document(edit) with the teacher's words; the author engine gets
+    the current HTML; the new version lands and persists."""
+    fake_agent["script"] = [
+        {"calls": AUTHOR_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
+    sid = client.post(
+        "/api/compose",
+        json={"first_message": "make a letter", "mode": "instant"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+
+    from tests.test_compose_agent import GOOD_HTML as _H
+    fake_agent["author_html"] = _H.replace("Respected Sir,", "Respected Sir (v2),")
+    fake_agent["script"] = [
+        {"calls": [{"name": "author_document",
+                    "args": {"operation": "edit", "instruction": "tone softer"}}],
          "text": ""},
-        {"text": "Date 25 March kar di hai aur marks bhi."},
+        {"text": "Tone naram kar di hai."},
     ]
     res = client.post(
         f"/api/compose/{sid}/messages",
-        json={"text": "date 25 March kar do aur pehle sawal ke marks 2 karo"},
+        json={"text": "tone thora naram kar do"},
         headers={"x-institution-id": "inst-compose"},
     )
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["paper"]["header"]["date_or_session"] == "25 March 2026"
-    # marks discipline held across the API boundary too
-    assert body["paper"]["header"]["total_marks"] == 21  # 19x1 + 2
-    # the event reports what REALLY applied (the truth the chip shows)
+    assert body["document"]["current"] == 2
+    assert "Respected Sir (v2)" in body["document"]["html"]
     events = body["messages"][-1]["meta"]["tool_events"]
-    edit_event = next(e for e in events if e["type"] == "paper_composed")
-    assert edit_event["edited"] is True and edit_event["path"] == "ops"
-    assert len(edit_event["applied"]) == 3  # header + marks + recompute
-    # PERSISTED: a fresh GET shows the edited paper, not the stale one
-    after = client.get(
-        f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}
-    ).json()
-    assert after["paper"]["header"]["date_or_session"] == "25 March 2026"
-    assert after["paper"]["header"]["total_marks"] == 21
+    edit_event = next(e for e in events if e["type"] == "document_edited")
+    assert edit_event["version"] == 2
+    # PERSISTED: a fresh GET shows the new version
+    after = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()
+    assert after["document"]["current"] == 2
 
 
 def test_api_conversational_edit_safety_net_round_trip(client, fake_agent):
     """FOUND LIVE: the lite model answers the edit with ZERO tool calls and
-    claims it in words. Through the REAL router, the net runs the pipeline
-    on the teacher's own words — the session's paper really moves."""
+    claims it in words. Through the REAL router, the net runs the author
+    round on the teacher's own words — the document really moves."""
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "Here it is ✓"},
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper", "mode": "instant"},
+        json={"first_message": "make a letter", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
-    fake_agent["edit_artifact"] = {
-        "mode": "ops",
-        "ops": [{"op": "set_header", "field": "date_or_session",
-                 "value": "1 April 2026"}],
-    }
+
+    from tests.test_compose_agent import GOOD_HTML as _H
+    fake_agent["author_html"] = _H.replace("Leave Application", "Leave Application (fixed)")
     fake_agent["script"] = [
-        {"text": "Date change kar diya hai ✓ — 1 April 2026."},  # NO tool call
+        {"text": "Date change kar diya hai ✓ — done."},  # NO tool call
     ]
     res = client.post(
         f"/api/compose/{sid}/messages",
-        json={"text": "please change the exam date to 1 April 2026"},
+        json={"text": "please change the date to 1 April 2026"},
         headers={"x-institution-id": "inst-compose"},
     )
     assert res.status_code == 200, res.text
-    assert res.json()["paper"]["header"]["date_or_session"] == "1 April 2026"
-    events = res.json()["messages"][-1]["meta"]["tool_events"]
-    assert any(
-        e["type"] == "paper_composed" and e.get("inferred") for e in events
-    )
-    after = client.get(
-        f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}
-    ).json()
-    assert after["paper"]["header"]["date_or_session"] == "1 April 2026"
+    body = res.json()
+    assert body["document"]["current"] == 2
+    events = body["messages"][-1]["meta"]["tool_events"]
+    assert any(e["type"] == "document_edited" and e.get("inferred") for e in events)
+    after = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}).json()
+    assert after["document"]["current"] == 2
 
 
 def test_api_conversational_edit_no_change_is_honest(client, fake_agent):
-    """The engine returns the artifact unchanged — the session's paper is
-    NEVER overwritten with a fake success and the turn stays clean."""
+    """The author engine fails the claimed change — the false "done" is
+    MARKED false (author_failed event), the live document is untouched."""
     fake_agent["script"] = [
-        {"calls": COMPOSE_STEP, "text": ""},
+        {"calls": AUTHOR_STEP, "text": ""},
         {"text": "Here it is ✓"},
     ]
     sid = client.post(
         "/api/compose",
-        json={"first_message": "make a paper", "mode": "instant"},
+        json={"first_message": "make a letter", "mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
     stored = client.get(
         f"/api/compose/{sid}", headers={"x-institution-id": "inst-compose"}
-    ).json()["paper"]
-    fake_agent["edit_artifact"] = stored  # identity answer
+    ).json()["document"]
+    fake_agent["author_html"] = ""  # the author fails (honest empty)
     fake_agent["script"] = [
-        {"calls": [{"name": "edit_artifact",
-                    "args": {"change_request": "make it harder"}}], "text": ""},
-        {"text": "Maaf kijiye — change nahi hua, dobara kehein."},
+        {"text": "Kar diya ✓ — done."},  # claims success, no tool call
     ]
     res = client.post(
         f"/api/compose/{sid}/messages",
@@ -2132,11 +2120,143 @@ def test_api_conversational_edit_no_change_is_honest(client, fake_agent):
     )
     assert res.status_code == 200, res.text
     body = res.json()
-    # two engine attempts (attempt + corrective retry), zero fake success
-    assert len(fake_agent["edit_retry_notes"]) == 2
-    assert "FAILED to change" in fake_agent["edit_retry_notes"][1]
-    assert body["paper"] == stored  # byte-for-byte the stored paper
+    assert json.dumps(body["document"], sort_keys=True) == json.dumps(stored, sort_keys=True)
     events = body["messages"][-1]["meta"]["tool_events"]
-    assert not any(
-        e["type"] == "paper_composed" and e.get("edited") for e in events
+    assert any(e["type"] == "author_failed" for e in events)
+
+
+# ---------------------------------------------------------------------------
+# THE TEMPLATE LIBRARY endpoint + THE VISION SELF-CORRECTION LOOP
+# ---------------------------------------------------------------------------
+
+def test_api_templates_endpoint(client):
+    """The carousel's data source: 8 visual templates, each with complete
+    self-contained A4 html (the thumbnail IS the document)."""
+    res = client.get("/api/compose/templates", headers={"x-institution-id": "inst-compose"})
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["version"] == 1
+    tpls = body["templates"]
+    assert len(tpls) == 8
+    ids = {t["id"] for t in tpls}
+    assert {
+        "tpl_cover_classic", "tpl_exam_standard", "tpl_worksheet_friendly",
+        "tpl_letter_official", "tpl_application_formal", "tpl_notice_bold",
+        "tpl_certificate_elegant", "tpl_invoice_minimal",
+    } == ids
+    for t in tpls:
+        assert t["html"].strip().lower().startswith("<!doctype html>")
+        assert "210mm" in t["html"] and "@page" in t["html"]
+        assert t["name"] and t["category"] and t["accent"]
+
+
+def _png_url(payload: bytes) -> str:
+    import base64 as _b
+    return "data:image/png;base64," + _b.b64encode(payload).decode()
+
+
+def _seed_document(client, fake_agent, monkeypatch):
+    """A session with a live html document (instant mode skips the gate)."""
+    fake_agent["script"] = [
+        {"calls": AUTHOR_STEP, "text": ""},
+        {"text": "Here it is ✓"},
+    ]
+    sid = client.post(
+        "/api/compose",
+        json={"first_message": "make a letter", "mode": "instant"},
+        headers={"x-institution-id": "inst-vision"},
+    ).json()["id"]
+    return sid
+
+
+def test_api_vision_qa_ready_verdict(client, fake_agent, monkeypatch):
+    """VLM says the rendering is clean -> verdict 'ready', no new version,
+    nothing persisted."""
+    from app.services import document_architect as arch
+
+    sid = _seed_document(client, fake_agent, monkeypatch)
+    monkeypatch.setattr(arch, "analyze_render", lambda *a, **k: {
+        "verdict": "ready", "issues": [], "fix_brief": ""
+    })
+    res = client.post(
+        f"/api/compose/{sid}/vision-qa",
+        json={"doc_id": "doc_1", "screenshots": [_png_url(b"fakepng")]},
+        headers={"x-institution-id": "inst-vision"},
     )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["verdict"] == "ready"
+    assert body["document"] is None
+    after = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-vision"}).json()
+    assert after["document"]["current"] == 1
+
+
+def test_api_vision_qa_fix_round(client, fake_agent, monkeypatch):
+    """VLM sees a defect -> the fix round rewrites the document as a NEW
+    version (origin vision_qa), persisted, with a vision_fixed event on the
+    transcript."""
+    from app.services import document_architect as arch
+    from tests.test_compose_agent import GOOD_HTML as _H
+
+    sid = _seed_document(client, fake_agent, monkeypatch)
+    monkeypatch.setattr(arch, "analyze_render", lambda *a, **k: {
+        "verdict": "fix_needed",
+        "issues": [{"severity": "high", "page": 1, "where": "question 7",
+                    "problem": "text cut off at the bottom"}],
+        "fix_brief": "move question 7 to a new page",
+    })
+    fixed = _H.replace("Leave Application", "Leave Application (healed)")
+    monkeypatch.setattr(arch, "author_document", lambda *a, **k: fixed)
+
+    res = client.post(
+        f"/api/compose/{sid}/vision-qa",
+        json={"doc_id": "doc_1", "screenshots": [_png_url(b"fakepng")]},
+        headers={"x-institution-id": "inst-vision"},
+    )
+    assert res.status_code == 200, res.text
+    body = res.json()
+    assert body["verdict"] == "fixed"
+    assert body["document"]["current"] == 2
+    assert body["document"]["versions"][-1]["origin"] == "vision_qa"
+    # persisted + the transcript carries the vision_fixed event
+    after = client.get(f"/api/compose/{sid}", headers={"x-institution-id": "inst-vision"}).json()
+    assert after["document"]["current"] == 2
+    vision_events = [
+        e for m in after["messages"] for e in ((m.get("meta") or {}).get("tool_events") or [])
+        if e.get("type") == "vision_fixed"
+    ]
+    assert vision_events and vision_events[-1]["issues"] == 1
+
+
+def test_api_vision_qa_guards(client, fake_agent, monkeypatch):
+    """Honest guards: no live document -> 404; a stale doc_id -> 409; an
+    unknown verdict (QA hiccup) stands down without touching the document."""
+    from app.services import document_architect as arch
+
+    sid = _seed_document(client, fake_agent, monkeypatch)
+    # no document at all
+    sid2 = client.post("/api/compose", json={}, headers={"x-institution-id": "inst-vision"}).json()["id"]
+    r404 = client.post(
+        f"/api/compose/{sid2}/vision-qa",
+        json={"doc_id": "doc_1", "screenshots": [_png_url(b"x")]},
+        headers={"x-institution-id": "inst-vision"},
+    )
+    assert r404.status_code == 404
+    # wrong doc id
+    r409 = client.post(
+        f"/api/compose/{sid}/vision-qa",
+        json={"doc_id": "doc_9", "screenshots": [_png_url(b"x")]},
+        headers={"x-institution-id": "inst-vision"},
+    )
+    assert r409.status_code == 409
+    # QA engine hiccup -> honest 'unknown', document untouched
+    def _boom(*a, **k):
+        raise RuntimeError("QA down")
+    monkeypatch.setattr(arch, "analyze_render", _boom)
+    ok = client.post(
+        f"/api/compose/{sid}/vision-qa",
+        json={"doc_id": "doc_1", "screenshots": [_png_url(b"x")]},
+        headers={"x-institution-id": "inst-vision"},
+    )
+    assert ok.status_code == 200
+    assert ok.json()["verdict"] == "unknown"

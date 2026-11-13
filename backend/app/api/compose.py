@@ -32,6 +32,7 @@ from app.schemas.compose import (
     ComposeSessionRename,
     ComposeSessionSummary,
     SelectVersionIn,
+    VisionQAIn,
 )
 from app.services.compose_engine import MAX_STORED_MESSAGES as _MAX_STORED  # restore seed cap
 from app.schemas.extraction import ExamPaperExtraction
@@ -41,7 +42,10 @@ from app.services.compose_engine import (
     INTERVIEW_GREETING,
     MAX_STORED_MESSAGES,
 )
-from app.services.compose_agent import run_agent_turn
+from app.services.compose_agent import run_agent_turn, _rotating, _get_or_build_client
+from app.services.gemini_provider import _ensure_sdk
+from app.services import document_architect as arch
+from app.services import templates_library
 from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
 from app.services import pdf_tools
 from app.services import voice as voice_service
@@ -112,6 +116,26 @@ def _collect_images(dto: Any) -> List[str]:
         if u and u not in urls:
             urls.append(u)
     return urls
+
+
+def _template_for(dto: Any) -> Tuple[str, str]:
+    """THE TEMPLATE PICK (the strict UX flow): resolve the tapped template's
+    complete HTML from the server-owned library. Unknown ids fall back to no
+    base — the author engine's own design judgment takes over. Returns
+    (base_html, base_id)."""
+    tid = str(getattr(dto, "template", None) or "").strip()
+    if not tid:
+        return "", ""
+    html, canonical = templates_library.template_html(tid)
+    if not html:
+        return "", ""
+    return html, canonical or tid
+
+
+def _ensure_sdk_types() -> Any:
+    """The SDK types module (the vision-qa endpoint builds image parts)."""
+    _genai, types = _ensure_sdk()
+    return types
 
 
 def _save_file_factory(db: Session, session: ComposeSession, institution_id: str):
@@ -387,6 +411,8 @@ def create_compose_session(
                 meta["images"] = turn_images
         if has_files:
             meta["file_names"] = [f["name"] for f in turn_files]
+        if getattr(dto, "template", None):
+            meta["template_selected"] = str(dto.template)[:80]
         _append(db, s, "teacher", first, meta or None)
         if not s.language and first:
             s.language = _sniff_language(first)
@@ -407,6 +433,8 @@ def create_compose_session(
                 chat_model=dto.model,
                 paper_model=dto.paper_model,
                 memory_index=dto.memory_index,
+                template_base_html=_template_for(dto)[0],
+                template_base_id=_template_for(dto)[1],
             )
         except ValueError:
             # Engine-side data-URL validation failure — friendly 422. A fresh
@@ -491,6 +519,18 @@ def list_compose_sessions(
     }
 
 
+@router.get("/templates")
+def list_templates():
+    """THE TEMPLATE LIBRARY (the strict UX flow, server-owned): the visual
+    template cards the carousel renders — metadata AND each template's
+    complete self-contained A4 HTML (the thumbnail is the real document the
+    teacher will get, and the author engine starts from exactly this base)."""
+    return {
+        "version": templates_library.CATALOG_VERSION,
+        "templates": templates_library.templates_catalog(),
+    }
+
+
 @router.get("/ping/engine")
 def compose_engine_ping(
     db: Session = Depends(get_db),
@@ -553,11 +593,21 @@ def select_paper_version(
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
 ):
-    """DETERMINISTIC paper-set version switch (the tabs' 'Make main') — no
-    model call. The chosen version BECOMES the session paper (what the PDF
-    renderer, download and share serve); the set and the pointer stay on the
-    stored paper. A real mutation by a real worker — never a model claim."""
+    """DETERMINISTIC version switch, no model call:
+    - html document (the Architect artifact): the chosen VERSIONED STATE
+      becomes the live document (the version chips' tap target);
+    - legacy paper set: the chosen tab becomes the session paper.
+    A real mutation by a real worker — never a model claim."""
     s = _get_session(db, institution_id, session_id)
+    doc = s.document_json if isinstance(s.document_json, dict) else None
+    if doc and doc.get("kind") == "html":
+        working = json.loads(json.dumps(doc))
+        if not arch.select_version(working, dto.version):
+            raise HTTPException(status_code=422, detail="Version out of range")
+        s.document_json = working
+        db.commit()
+        db.refresh(s)
+        return _to_out(s)
     paper = s.paper_json if isinstance(s.paper_json, dict) else {}
     paper_set = paper.get("paper_set")
     if not isinstance(paper_set, list) or len(paper_set) < 2:
@@ -600,21 +650,24 @@ def _stage_teacher_turn(
     text: str,
     turn_images: List[str],
     turn_files: List[Dict[str, Any]],
+    template_pick: Optional[str] = None,
 ) -> List[Dict[str, Any]]:
-    """Append the teacher message (+ attachment meta), sniff the language
-    once, and return the prior history for the agent. Shared by the sync and
-    streaming endpoints."""
+    """Append the teacher message (+ attachment meta + the TEMPLATE pick),
+    sniff the language once, and return the prior history for the agent.
+    Shared by the sync and streaming endpoints. The pick is stamped on the
+    teacher message meta — the deterministic TEMPLATE gate reads the
+    persisted transcript, never the model's word."""
     prior = list(s.messages or [])
-    if turn_images or turn_files:
-        # Photo/PDF turn: keep the teacher's text ("" when absent) and stamp
-        # the attachments on the teacher message so turns are auditable.
-        meta: Dict[str, Any] = {}
-        if turn_images:
-            meta["image_data_url"] = turn_images[0]
-            if len(turn_images) > 1:
-                meta["images"] = turn_images
-        if turn_files:
-            meta["file_names"] = [f["name"] for f in turn_files]
+    meta: Dict[str, Any] = {}
+    if turn_images:
+        meta["image_data_url"] = turn_images[0]
+        if len(turn_images) > 1:
+            meta["images"] = turn_images
+    if turn_files:
+        meta["file_names"] = [f["name"] for f in turn_files]
+    if template_pick:
+        meta["template_selected"] = template_pick[:80]
+    if meta:
         _append(db, s, "teacher", text, meta)
     else:
         _append(db, s, "teacher", text)
@@ -665,7 +718,7 @@ def send_compose_message(
     except ValueError as exc:
         # PDF attachment failed validation — nothing is persisted.
         raise HTTPException(status_code=422, detail=str(exc))
-    prior = _stage_teacher_turn(db, s, text, turn_images, turn_files)
+    prior = _stage_teacher_turn(db, s, text, turn_images, turn_files, dto.template)
     mode = _resolve_mode(s.mode)
     try:
         result = run_agent_turn(
@@ -684,6 +737,8 @@ def send_compose_message(
             paper_model=dto.paper_model,
             regenerate=dto.regenerate,
             memory_index=dto.memory_index,
+            template_base_html=_template_for(dto)[0],
+            template_base_id=_template_for(dto)[1],
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is
@@ -750,7 +805,7 @@ def send_compose_message_stream(
 
     def _worker() -> None:
         try:
-            prior = _stage_teacher_turn(db, s, text, turn_images, turn_files)
+            prior = _stage_teacher_turn(db, s, text, turn_images, turn_files, dto.template)
             mode = _resolve_mode(s.mode)
             try:
                 result = run_agent_turn(
@@ -770,6 +825,8 @@ def send_compose_message_stream(
                     paper_model=dto.paper_model,
                     regenerate=dto.regenerate,
                     memory_index=dto.memory_index,
+                    template_base_html=_template_for(dto)[0],
+                    template_base_id=_template_for(dto)[1],
                 )
             except ValueError:
                 events.put({
@@ -821,6 +878,107 @@ def send_compose_message_stream(
     )
 
 
+@router.post("/{session_id}/vision-qa")
+def vision_qa(
+    session_id: str,
+    dto: VisionQAIn,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    """THE VISION SELF-CORRECTION LOOP (user mandate: "Auto-QA via Vision ...
+    Self-Healing Layout"). The client rendered the A4 document, captured the
+    page(s), and sends the screenshots back; the VLM inspects the rendering
+    for text cutoffs, bad page breaks, overlapping elements, ugly alignment —
+    and a detected bug triggers ONE autonomous rewrite as a new version of
+    the SAME document, persisted and returned. The client hot-swaps the
+    preview; the teacher never had to complain.
+
+    Verdicts: "ready" (nothing to do), "fixed" (rewritten, new version),
+    "unknown" (QA engine hiccup — stand down honestly, never a fake
+    all-clear), "fix_failed" (a bug was seen but the rewrite failed)."""
+    s = _get_session(db, institution_id, session_id)
+    doc = s.document_json if isinstance(s.document_json, dict) else None
+    if not doc or doc.get("kind") != "html":
+        raise HTTPException(status_code=404, detail="No live A4 document on this session")
+    if str(doc.get("doc_id") or "") != dto.doc_id.strip():
+        raise HTTPException(status_code=409, detail="That document is not the live one anymore")
+
+    html = doc.get("html") or ""
+    spec = " ".join(
+        str(m.get("text") or "")
+        for m in (s.messages or [])[-6:]
+        if m.get("role") == "teacher"
+    )[:1200]
+
+    analysis: Dict[str, Any] = {"verdict": "unknown", "issues": [], "fix_brief": ""}
+    try:
+        analysis = _rotating(
+            _get_or_build_client,
+            lambda client: arch.analyze_render(
+                client, _ensure_sdk_types(), dto.screenshots, spec=spec, html=html,
+            ),
+        )
+    except Exception:  # noqa: BLE001 — QA hiccups never break the session
+        analysis = {"verdict": "unknown", "issues": [], "fix_brief": ""}
+
+    if analysis.get("verdict") != "fix_needed":
+        return {
+            "verdict": analysis.get("verdict") or "unknown",
+            "issues": analysis.get("issues") or [],
+            "document": None,
+            "version": doc.get("current"),
+        }
+
+    # SELF-HEALING: one autonomous rewrite with the VLM's findings as the
+    # instruction; the corrected document lands as a NEW versioned state.
+    instruction = arch.vision_fix_instruction(analysis.get("issues") or [], analysis.get("fix_brief") or "")
+    base_html, _base_id = templates_library.template_html(str(doc.get("template") or ""))
+    gen_language = doc.get("language") or s.language or "english"
+    try:
+        fixed_html = _rotating(
+            _get_or_build_client,
+            lambda client: arch.author_document(
+                client, _ensure_sdk_types(),
+                [],
+                instruction=instruction,
+                base_html=base_html or "",
+                current_html=html,
+                doc_id=str(doc.get("doc_id") or "doc_1"),
+                operation="edit",
+                language=gen_language,
+                weight="heavy",
+            ),
+        )
+    except Exception:  # noqa: BLE001
+        fixed_html = None
+    if not fixed_html or not arch.looks_like_html(fixed_html):
+        return {
+            "verdict": "fix_failed",
+            "issues": analysis.get("issues") or [],
+            "document": None,
+            "version": doc.get("current"),
+        }
+
+    working = json.loads(json.dumps(doc))
+    arch.append_version(working, fixed_html, note="vision QA auto-fix", origin="vision_qa")
+    working["language"] = doc.get("language") or ""
+    s.document_json = working
+    _append(db, s, "assistant", "", meta={"tool_events": [{
+        "type": "vision_fixed",
+        "doc_id": working.get("doc_id"),
+        "version": working.get("current"),
+        "issues": len(analysis.get("issues") or []),
+    }]})
+    db.commit()
+    db.refresh(s)
+    return {
+        "verdict": "fixed",
+        "issues": analysis.get("issues") or [],
+        "document": working,
+        "version": working.get("current"),
+    }
+
+
 @router.get("/{session_id}/pdf")
 def compose_session_pdf(
     session_id: str,
@@ -832,6 +990,17 @@ def compose_session_pdf(
     notice/certificate…) when one is live."""
     s = _get_session(db, institution_id, session_id)
     slug = re.sub(r"[^a-zA-Z0-9]+", "-", (s.title or "paper"))[:40].strip("-").lower() or "paper"
+    doc_now = s.document_json if isinstance(s.document_json, dict) else None
+    if doc_now and doc_now.get("kind") == "html":
+        # The Architect artifact prints from the EXACT A4 preview (true
+        # WYSIWYG — the client's print path renders the very same html with
+        # the same @page rules). Server-side re-rendering would be a SECOND
+        # engine and a fidelity risk; the honest answer points at the real
+        # pipeline.
+        raise HTTPException(
+            status_code=409,
+            detail="client_print: this document exports from the A4 preview itself (use the preview's print button)",
+        )
     with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
         path = tmp.name
     if s.document_json is not None:

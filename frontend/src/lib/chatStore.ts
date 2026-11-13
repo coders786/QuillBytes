@@ -1,9 +1,10 @@
 import type {
   ComposeMessageMeta,
   ComposeSessionState,
+  LiveDocument,
   SchoolDocument,
 } from "./api";
-import { sniffPaperLanguage } from "./api";
+import { isHtmlArtifact, sniffPaperLanguage } from "./api";
 import type { ExamPaperExtraction } from "./types";
 
 /**
@@ -47,7 +48,9 @@ export interface LocalChatRecord {
   updated_at: string | null;
   messages: LocalStoredMessage[];
   paper: ExamPaperExtraction | null;
-  document: SchoolDocument | null;
+  /** The live artifact — the legacy SchoolDocument JSON OR the Architect's
+   *  html A4 artifact (kind === "html", versioned states ride along). */
+  document: LiveDocument | null;
   intake: ComposeSessionState["intake"] | null;
   language: string | null;
 }
@@ -115,11 +118,12 @@ function paperQuestionCount(paper: ExamPaperExtraction | null): number {
   );
 }
 
-/** "20 questions · 50 marks" for a paper, the template name for a document
- *  — the one line the sidebar shows under the title. */
+/** "20 questions · 50 marks" for a paper, the document title for an A4
+ *  artifact, the template name for a legacy document — the one line the
+ *  sidebar shows under the title. */
 export function artifactLabelOf(
   paper: ExamPaperExtraction | null,
-  document: SchoolDocument | null
+  document: LiveDocument | null
 ): string {
   if (paper) {
     const n = paperQuestionCount(paper);
@@ -130,7 +134,10 @@ export function artifactLabelOf(
     return parts.join(" · ") || "paper";
   }
   if (document) {
-    return (document.template || "document").replace(/_/g, " ");
+    if (isHtmlArtifact(document)) {
+      return document.title || "A4 document";
+    }
+    return ((document as SchoolDocument).template || "document").replace(/_/g, " ");
   }
   return "";
 }
@@ -165,7 +172,7 @@ export interface MemoryArtifactSummary {
 
 export function artifactSummaryOf(
   paper: ExamPaperExtraction | null,
-  document: SchoolDocument | null
+  document: LiveDocument | null
 ): MemoryArtifactSummary | null {
   if (paper) {
     const header = paper.header || {};
@@ -186,13 +193,31 @@ export function artifactSummaryOf(
     };
   }
   if (document) {
+    if (isHtmlArtifact(document)) {
+      // THE ARCHITECT ARTIFACT: its searchable identity is the title (the
+      // <title> / first heading the engine wrote) + a text-only extract.
+      const text = (document.html || "")
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      return {
+        kind: "document",
+        title: String(document.title || "A4 document").slice(0, 160),
+        subject: "",
+        class_or_grade: "",
+        language: String(document.language || "").slice(0, 20),
+        topics_snippet: text.slice(0, 400),
+      };
+    }
+    const legacy = document as SchoolDocument;
     return {
       kind: "document",
-      title: String(document.title || document.template || "").slice(0, 160),
+      title: String(legacy.title || legacy.template || "").slice(0, 160),
       subject: "",
       class_or_grade: "",
-      language: String(document.language || "").slice(0, 20),
-      topics_snippet: (document.body || []).join(" · ").slice(0, 400),
+      language: String(legacy.language || "").slice(0, 20),
+      topics_snippet: (legacy.body || []).join(" · ").slice(0, 400),
     };
   }
   return null;
@@ -283,7 +308,23 @@ export function saveLocalChat(s: ComposeSessionState): void {
     updated_at: s.updated_at ?? null,
     messages,
     paper: s.paper ?? null,
-    document: s.document ?? null,
+    // The html artifact's VERSION HISTORY is bounded for localStorage: the
+    // current version always rides in full; older versions keep their last
+    // three (the previewer still shows the chips; deeper history lives
+    // server-side for the session's life).
+    document: (() => {
+      const d = s.document ?? null;
+      if (d && isHtmlArtifact(d) && Array.isArray(d.versions) && d.versions.length > 4) {
+        const keep = d.versions.slice(-3);
+        return {
+          ...d,
+          versions: d.versions.map((v) =>
+            keep.includes(v) ? v : { ...v, html: "" }
+          ),
+        } as typeof d;
+      }
+      return d;
+    })(),
     intake: s.intake ?? null,
     language: s.language ?? null,
   };

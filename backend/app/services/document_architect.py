@@ -1,0 +1,502 @@
+"""THE AUTONOMOUS DOCUMENT ARCHITECT — full-HTML A4 authoring + Vision QA.
+
+User mandate (the de-skilling pivot): the AI gets COMPLETE read/write control
+over the document's HTML and CSS. The restricted skills that poked individual
+variables (compose_paper / edit_artifact / set_layout / add_questions / ...)
+are deprecated. Every creation AND every edit outputs the COMPLETE,
+self-contained HTML document inside a <document_artifact id="doc_N"> tag —
+layouts, fonts, columns, colors, languages change freely on the fly, and a
+brand-new document can be initialized mid-chat (doc_2, doc_3, ...) without
+losing the conversation.
+
+A4 DISCIPLINE (true WYSIWYG): every document is styled for a strict A4 page —
+210mm x 297mm sheets, `@page { size: A4; margin: 0; }`, explicit
+`page-break-after: always` between sheets. The on-screen preview renders the
+SAME html the print pipeline prints, so the preview and the PDF match 1:1 —
+no more raw responsive HTML that breaks on export.
+
+VISION SELF-CORRECTION LOOP (user mandate): once the HTML lands and renders,
+the client screenshots the rendered A4 page(s) and sends them back; the VLM
+inspects its own output for text cutoffs, bad page breaks, overlapping
+elements, ugly alignment — and autonomously rewrites the HTML when something
+looks wrong, BEFORE the teacher ever has to ask.
+
+SMART MODELING: the author engine runs on gemini-3.5-flash with a dynamic
+thinking band — English asks think LOW (fast loadout, the cursive/cover-page
+mandate), heavy English asks think MEDIUM, Sindhi/Urdu keep their floor.
+The chat loop itself stays on the lite model; authoring is the one place
+where the strong engine earns its latency.
+"""
+import json
+import re
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from app.services.compose_engine import PAPER_MODEL
+
+DOCUMENT_MODEL = PAPER_MODEL  # gemini-3.5-flash — the author engine
+MAX_DOCUMENT_TOKENS = 32_000  # a complete multi-page A4 html needs headroom
+MAX_VERSIONS = 8  # versioned states kept per document artifact
+
+# Language thinking floors — mirrored from the agent (kept local: the agent
+# imports this module, so a back-import would be circular).
+LANGUAGE_THINKING_FLOOR: Dict[str, str] = {
+    "english": "low",
+    "urdu": "medium",
+    "sindhi": "medium",
+}
+LEGACY_LANGUAGE_THINKING_BUDGET: Dict[str, int] = {
+    "english": 512,
+    "urdu": 4096,
+    "sindhi": 4096,
+}
+ENGLISH_HEAVY_LEVEL = "medium"
+ENGLISH_HEAVY_BUDGET = 4096
+DEFAULT_LANGUAGE = "english"
+
+# A complete artifact tag: <document_artifact id="doc_2"> ... </document_artifact>
+ARTIFACT_TAG_RE = re.compile(
+    r"<document_artifact\b([^>]*)>(.*?)</document_artifact>", re.S | re.I
+)
+ARTIFACT_OPEN_RE = re.compile(r"<document_artifact\b[^>]*>", re.I)
+ARTIFACT_CLOSE_RE = re.compile(r"</document_artifact>", re.I)
+SHOW_TEMPLATES_RE = re.compile(r"<show_templates\b([^>]*)\s*/?>", re.I)
+CODE_FENCE_RE = re.compile(r"^\s*```[a-zA-Z]*\s*|\s*```\s*$")
+DOCTYPE_RE = re.compile(r"<!doctype html>", re.I)
+
+TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S | re.I)
+H1_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.S | re.I)
+PAGE_DIV_RE = re.compile(r"class\s*=\s*[\"'][^\"']*\bpage\b[^\"']*[\"']", re.I)
+
+_AUTHOR_SYSTEM_PROMPT: Optional[str] = None
+
+
+def _normalize_language(raw: Optional[str]) -> str:
+    lang = (raw or "").strip().lower()
+    return lang if lang in LANGUAGE_THINKING_FLOOR else DEFAULT_LANGUAGE
+
+
+def thinking_config_for(
+    types: Any, is_legacy: bool, language: Optional[str], weight: Optional[str] = None
+) -> Any:
+    """The author engine's smart thinking band (the 'smart modeling and
+    thinking' mandate): English thinks LOW so the loadout stays fast (a heavy
+    ask — a long brief, a big document — thinks MEDIUM); Sindhi/Urdu keep
+    their medium floor. Legacy (2.5) models speak budgets, current speak
+    levels."""
+    lang = _normalize_language(language)
+    heavy = weight == "heavy"
+    if is_legacy:
+        budget = LEGACY_LANGUAGE_THINKING_BUDGET[lang]
+        if lang == "english" and heavy:
+            budget = ENGLISH_HEAVY_BUDGET
+        return types.ThinkingConfig(thinking_budget=budget, include_thoughts=False)
+    level = LANGUAGE_THINKING_FLOOR[lang]
+    if lang == "english" and heavy:
+        level = ENGLISH_HEAVY_LEVEL
+    return types.ThinkingConfig(thinking_level=level, include_thoughts=False)
+
+
+def _author_system_prompt() -> str:
+    """The Document Architect's constitution. Built once."""
+    global _AUTHOR_SYSTEM_PROMPT
+    if _AUTHOR_SYSTEM_PROMPT is not None:
+        return _AUTHOR_SYSTEM_PROMPT
+    from app.services.compose_agent import _HONORIFIC_RULE
+
+    _AUTHOR_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full control over HTML/CSS and
+Vision capabilities. Your job is to create, format, translate, and visually debug A4
+documents for school teachers: exam papers, tests, worksheets, cover pages, letters,
+applications, notices, certificates, invoices — anything a school prints.
+
+### YOUR CORE RULES:
+1. NO PARTIAL UPDATES: Whenever you create or edit a document, you have full control.
+   Do not rely on external formatting skills. Output the complete, valid, self-contained
+   HTML and CSS inside a `<document_artifact id="doc_N">` tag (N = the doc id you were
+   given — keep it for edits, increment only when told to start a NEW document).
+2. STRICT A4 FORMATTING: All HTML you write must be styled specifically for an A4 page:
+   every page is `<div class="page"> ... </div>` with
+   `width: 210mm; min-height: 297mm; box-sizing: border-box; padding: 12mm 14mm;`
+   Put ALL styling in one `<style>` block inside the document — no external CSS, no
+   external images, no JavaScript. Ensure proper padding, print-friendly fonts, and
+   explicit page breaks (`page-break-after: always;` on every .page except the last)
+   whenever content exceeds one page. Never let content overflow a sheet: move it to
+   the next .page yourself.
+3. TYPOGRAPHY THAT PRINTS TRUE: font stacks that exist on real machines —
+   Latin: Georgia / 'Times New Roman' / Arial / 'Courier New';
+   Sindhi/Urdu (RTL): 'Noto Naskh Arabic', 'Lateef', 'Urdu Typesetting', serif with
+   `direction: rtl;` on the content. Eastern digits (۰۱۲۳۴۵۶۷۸۹) on Sindhi/Urdu
+   documents, Western digits on English. Line-height generous for Naskh scripts.
+4. HONEST CONTENT: fill every placeholder with the real details from the conversation;
+   invent nothing factual (names, dates, marks). Marks arithmetic must add up.
+   Exam questions come with NO answers. Print economy: target one A4 page, hard cap 3.
+
+{_HONORIFIC_RULE}
+
+You receive: the base template HTML (when one was picked), the current document HTML
+(when editing), and the instruction. Reply with the COMPLETE document — from
+`<!DOCTYPE html>` to `</html>` — inside the artifact tag, and NOTHING else.
+Your words alone never change a document: the artifact tag IS the document."""
+    return _AUTHOR_SYSTEM_PROMPT
+
+
+# ---------------------------------------------------------------------------
+# Artifact helpers — the versioned multi-document state
+# ---------------------------------------------------------------------------
+
+def sanitize_document_html(raw: str) -> str:
+    """Clean one author output into pure document HTML: strip code fences,
+    strip artifact tag wrappers if the model wrapped anyway, trim to the
+    document itself."""
+    if not raw:
+        return ""
+    text = raw.strip()
+    text = CODE_FENCE_RE.sub("", text)
+    # An artifact tag riding the author output is protocol noise here.
+    m = ARTIFACT_TAG_RE.search(text)
+    if m:
+        text = m.group(2)
+    text = ARTIFACT_OPEN_RE.sub("", text)
+    text = ARTIFACT_CLOSE_RE.sub("", text)
+    text = text.strip()
+    # Keep only from the doctype / <html / first tag onward.
+    dm = re.search(r"<!DOCTYPE|<html\b|<body\b|<div\b|<section\b", text, re.I)
+    if dm and dm.start() > 0:
+        text = text[dm.start():]
+    return text.strip()
+
+
+def extract_artifacts(text: str) -> List[Tuple[str, str]]:
+    """Every complete <document_artifact id="...">...</document_artifact> in a
+    chat reply, as (doc_id, html) pairs — the lite model occasionally authors
+    directly; the protocol accepts it."""
+    out: List[Tuple[str, str]] = []
+    for m in ARTIFACT_TAG_RE.finditer(text or ""):
+        attrs = m.group(1) or ""
+        html = sanitize_document_html(m.group(2) or "")
+        idm = re.search(r"id\s*=\s*[\"']?([\w-]+)", attrs)
+        if html:
+            out.append(((idm.group(1) if idm else "") or "doc_auto", html))
+    return out
+
+
+def strip_artifact_tags(text: str) -> str:
+    """Remove artifact/show_templates tags from a reply so the teacher never
+    sees raw protocol."""
+    text = ARTIFACT_TAG_RE.sub("", text or "")
+    text = ARTIFACT_OPEN_RE.sub("", text)
+    text = ARTIFACT_CLOSE_RE.sub("", text)
+    text = SHOW_TEMPLATES_RE.sub("", text)
+    return re.sub(r"\n{3,}", "\n\n", text).strip()
+
+
+def extract_show_templates(text: str) -> Optional[str]:
+    """The category of the first <show_templates category="..."/> trigger."""
+    m = SHOW_TEMPLATES_RE.search(text or "")
+    if not m:
+        return None
+    cat = re.search(r"category\s*=\s*[\"']([^\"']+)", m.group(1) or "")
+    return (cat.group(1) if cat else "general").strip() or "general"
+
+
+def document_title(html: str, fallback: str = "Document") -> str:
+    m = TITLE_RE.search(html or "")
+    if m and m.group(1).strip():
+        return re.sub(r"\s+", " ", m.group(1)).strip()[:120]
+    m = H1_RE.search(html or "")
+    if m:
+        inner = re.sub(r"<[^>]+>", " ", m.group(1))
+        inner = re.sub(r"\s+", " ", inner).strip()
+        if inner:
+            return inner[:120]
+    return fallback
+
+
+def count_pages(html: str) -> int:
+    return max(1, len(PAGE_DIV_RE.findall(html or "")))
+
+
+def looks_like_html(raw: str) -> bool:
+    return bool(raw) and bool(re.search(r"<html\b|<!doctype|<body\b|<div\b|<style\b", raw[:4000], re.I))
+
+
+def new_document_artifact(
+    doc_id: str,
+    html: str,
+    template: Optional[str] = None,
+    note: str = "created",
+    origin: str = "author",
+) -> Dict[str, Any]:
+    """A fresh artifact state: doc_1, doc_2 ... each with its own versioned
+    history (the previewer's version chips)."""
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    return {
+        "kind": "html",
+        "doc_id": doc_id or "doc_1",
+        "template": template or "",
+        "title": document_title(html),
+        "language": "",  # stamped by the agent from the conversation
+        "html": html,
+        "versions": [
+            {"v": 1, "note": note[:160], "origin": origin, "at": now, "html": html}
+        ],
+        "current": 1,
+        "pages": count_pages(html),
+    }
+
+
+def append_version(artifact: Dict[str, Any], html: str, note: str, origin: str = "author") -> Dict[str, Any]:
+    """A NEW versioned state of the SAME document — full rewrite, never a
+    patch. Mutates and returns the artifact dict (callers deep-copy first)."""
+    if not isinstance(artifact, dict) or artifact.get("kind") != "html":
+        return artifact
+    versions = list(artifact.get("versions") or [])
+    next_v = (int(artifact.get("current") or len(versions) or 1)) + 1
+    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    versions.append({
+        "v": next_v, "note": (note or "edited")[:160], "origin": origin, "at": now, "html": html,
+    })
+    artifact["versions"] = versions[-MAX_VERSIONS:]
+    artifact["current"] = next_v
+    artifact["html"] = html
+    artifact["pages"] = count_pages(html)
+    artifact["title"] = document_title(html, artifact.get("title") or "Document")
+    return artifact
+
+
+def select_version(artifact: Dict[str, Any], version: int) -> bool:
+    """Point the artifact at one of its stored versions (the version chips)."""
+    if not isinstance(artifact, dict) or artifact.get("kind") != "html":
+        return False
+    for entry in artifact.get("versions") or []:
+        try:
+            if int(entry.get("v")) == int(version):
+                artifact["current"] = int(version)
+                artifact["html"] = entry.get("html") or artifact.get("html") or ""
+                artifact["pages"] = count_pages(artifact["html"])
+                return True
+        except (TypeError, ValueError):
+            continue
+    return False
+
+
+def next_doc_id(existing: Optional[Dict[str, Any]]) -> str:
+    """doc_1, doc_2, ... — a brand-new document inside the SAME chat."""
+    if not existing or existing.get("kind") != "html":
+        return "doc_1"
+    m = re.match(r"doc_(\d+)", str(existing.get("doc_id") or "doc_1"))
+    return f"doc_{(int(m.group(1)) if m else 0) + 1}"
+
+
+def compact_view(artifact: Optional[Dict[str, Any]], chars: int = 1800) -> str:
+    """The chat loop's EYES on the current document: its title, template,
+    version count and a text-only extract — never the full HTML (the lite
+    orchestrator reasons about WHAT to do; the author engine owns the code)."""
+    if not artifact or artifact.get("kind") != "html":
+        return ""
+    text = re.sub(r"<style.*?</style>", " ", artifact.get("html") or "", flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = re.sub(r"\s+", " ", text).strip()
+    return (
+        f"[on screen: {artifact.get('doc_id')} v{artifact.get('current')} — "
+        f"{artifact.get('title') or 'Document'}"
+        + (f", template {artifact.get('template')}" if artifact.get("template") else "")
+        + f", {artifact.get('pages') or 1} A4 page(s)] {text[:chars]}"
+    )
+
+
+# ---------------------------------------------------------------------------
+# The author call — one strong-model round, complete HTML out
+# ---------------------------------------------------------------------------
+
+def author_document(
+    client: Any,
+    types: Any,
+    conversation_contents: Any,
+    instruction: str,
+    base_html: str = "",
+    current_html: str = "",
+    doc_id: str = "doc_1",
+    operation: str = "create",
+    language: Optional[str] = None,
+    weight: str = "light",
+    model: Optional[str] = None,
+) -> Optional[str]:
+    """THE DE-SKILLED AUTHOR: one call on gemini-3.5-flash that outputs the
+    COMPLETE self-contained A4 HTML for the document. `base_html` is the
+    picked template's full HTML (the style base); `current_html` is the live
+    document on an edit (full read/write — the model rewrites ALL of it).
+    Returns the sanitized HTML, or None on failure (the tool result reports
+    it honestly). One corrective retry on garbage."""
+    is_legacy = DOCUMENT_MODEL.startswith("gemini-2.5")
+    thinking = thinking_config_for(types, is_legacy, language, weight)
+    gen_model = model or DOCUMENT_MODEL
+
+    blocks: List[str] = []
+    if base_html:
+        blocks.append(
+            "BASE TEMPLATE (the picked visual design — keep its layout language and "
+            "accent styling unless the instruction changes them):\n" + base_html
+        )
+    if current_html:
+        blocks.append(
+            "CURRENT DOCUMENT (full read/write — you rewrite the COMPLETE html, "
+            "preserving what the instruction does not change):\n" + current_html
+        )
+    blocks.append(
+        f"INSTRUCTION (operation: {operation}, doc id: {doc_id}):\n{instruction}"
+    )
+    contents_out = list(conversation_contents or []) + [
+        types.Content(role="user", parts=[types.Part.from_text(text="\n\n".join(blocks))])
+    ]
+    config = types.GenerateContentConfig(
+        temperature=0.55,
+        max_output_tokens=MAX_DOCUMENT_TOKENS,
+        thinking_config=thinking,
+        system_instruction=_author_system_prompt(),
+    )
+
+    def _pull(resp: Any) -> str:
+        raw = (getattr(resp, "text", "") or "").strip()
+        if ARTIFACT_TAG_RE.search(raw):
+            m = ARTIFACT_TAG_RE.search(raw)
+            return sanitize_document_html(m.group(2) or "")
+        return sanitize_document_html(raw)
+
+    response = client.models.generate_content(model=gen_model, contents=contents_out, config=config)
+    html = _pull(response)
+    if looks_like_html(html):
+        return html
+    if not html:
+        return None
+    # One corrective retry — the model answered in prose instead of HTML.
+    retry = list(contents_out) + [types.Content(role="user", parts=[types.Part.from_text(
+        text="SYSTEM NOTE: your previous reply was not a complete HTML document. Resend ONLY "
+             "the complete `<!DOCTYPE html> ... </html>` document inside the artifact tag."
+    )])]
+    try:
+        response2 = client.models.generate_content(model=gen_model, contents=retry, config=config)
+    except Exception:  # noqa: BLE001 — the honest None path
+        return None
+    html2 = _pull(response2)
+    return html2 if looks_like_html(html2) else None
+
+
+# ---------------------------------------------------------------------------
+# THE VISION SELF-CORRECTION LOOP
+# ---------------------------------------------------------------------------
+
+VISION_QA_SYSTEM = """You are the Vision QA inspector inside the Autonomous Document Architect.
+You receive screenshot(s) of an A4 document (210mm x 297mm) that an AI just wrote in HTML,
+rendered exactly as it will print. Inspect the rendering like a print proof-reader:
+
+- text cut off / overflowing the page bottom or sides
+- a page break splitting a question, a heading, a signature block or a table row badly
+- overlapping elements (dots of one line colliding with the next line, floated boxes over text)
+- ugly alignment: ragged columns, uneven margins, orphaned headings at a page bottom
+- unreadable contrast (light text on light background), broken RTL for Sindhi/Urdu
+- empty or near-empty stray pages
+
+Reply with ONLY a JSON object, no prose, no fences:
+{"verdict": "ready" | "fix_needed",
+ "issues": [{"severity": "high" | "medium" | "low", "page": <1-based page number>, "where": "short location", "problem": "what is wrong"}],
+ "fix_brief": "one tight paragraph of what a rewrite must change (empty when ready)"}
+
+Be strict about real print defects (overflow, overlap, cut text) — but do NOT invent
+problems in a clean document. A tidy, complete, readable sheet is "ready"."""
+
+
+def analyze_render(
+    client: Any,
+    types: Any,
+    screenshots: List[str],
+    spec: str = "",
+    html: str = "",
+    model: Optional[str] = None,
+) -> Dict[str, Any]:
+    """VLM QA round: the rendered A4 page(s) go back to the model's EYES.
+    Returns {verdict, issues, fix_brief}; on engine failure returns an honest
+    'unknown' verdict (the loop then stands down — never a fake all-clear)."""
+    from app.services.compose_agent import _decode_data_url
+
+    parts: List[Any] = []
+    for url in (screenshots or [])[:4]:
+        try:
+            data, mime = _decode_data_url(url)
+        except Exception:  # noqa: BLE001 — one bad shot must not kill the QA
+            continue
+        parts.append(types.Part.from_bytes(data=data, mime_type=mime))
+    if not parts:
+        return {"verdict": "unknown", "issues": [], "fix_brief": ""}
+    note = "The document's HTML is attached below for reference." if html else ""
+    user = (
+        f"Document spec from the conversation: {spec[:1200]}\n{note}\n"
+        "Inspect the attached rendered page(s) and reply with the JSON verdict."
+    )
+    contents = [
+        types.Content(role="user", parts=[*parts, types.Part.from_text(text=user)]),
+    ]
+    config = types.GenerateContentConfig(
+        temperature=0.2,
+        max_output_tokens=4_000,
+        system_instruction=VISION_QA_SYSTEM,
+        response_mime_type="application/json",
+    )
+    try:
+        resp = client.models.generate_content(
+            model=model or DOCUMENT_MODEL, contents=contents, config=config
+        )
+        raw = (getattr(resp, "text", "") or "").strip()
+        blob = re.sub(r"^\s*```[a-zA-Z]*|```\s*$", "", raw).strip()
+        data = __import__("json").loads(blob)
+        verdict = str(data.get("verdict") or "unknown").lower()
+        if verdict not in ("ready", "fix_needed", "unknown"):
+            verdict = "unknown"
+        issues = data.get("issues") if isinstance(data.get("issues"), list) else []
+        return {
+            "verdict": verdict,
+            "issues": issues[:8],
+            "fix_brief": str(data.get("fix_brief") or "")[:800],
+        }
+    except Exception:  # noqa: BLE001 — QA must never break the turn
+        return {"verdict": "unknown", "issues": [], "fix_brief": ""}
+
+
+def vision_fix_instruction(issues: List[Dict[str, Any]], fix_brief: str) -> str:
+    """Turn the VLM's findings into the rewrite instruction the author gets."""
+    lines: List[str] = []
+    for i, issue in enumerate(issues or [], 1):
+        where = str(issue.get("where") or "").strip()
+        problem = str(issue.get("problem") or "").strip()
+        page = issue.get("page")
+        loc = f" (page {page})" if page else ""
+        if problem:
+            lines.append(f"{i}.{loc} {where + ': ' if where else ''}{problem}")
+    brief = (fix_brief or "").strip()
+    head = (
+        "VISION QA caught visual defects in the document you just wrote. "
+        "Rewrite the COMPLETE HTML fixing every one of them:"
+    )
+    return head + ("\n" + "\n".join(lines) if lines else "") + (f"\n\nSummary: {brief}" if brief else "")
+
+
+__all__ = [
+    "DOCUMENT_MODEL",
+    "MAX_VERSIONS",
+    "ARTIFACT_TAG_RE",
+    "analyze_render",
+    "append_version",
+    "author_document",
+    "compact_view",
+    "count_pages",
+    "document_title",
+    "extract_artifacts",
+    "extract_show_templates",
+    "looks_like_html",
+    "new_document_artifact",
+    "next_doc_id",
+    "sanitize_document_html",
+    "select_version",
+    "strip_artifact_tags",
+    "vision_fix_instruction",
+]
