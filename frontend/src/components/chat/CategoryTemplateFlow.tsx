@@ -9,6 +9,7 @@ import {
   LayoutGrid,
   Loader2,
   Sparkles,
+  X,
 } from "lucide-react";
 import type { TemplateDef } from "@/lib/api";
 import { triggerGuidancePop } from "@/lib/guidance";
@@ -88,6 +89,9 @@ export default function CategoryTemplateFlow({
   onOpenQuestions,
 }: CategoryTemplateFlowProps) {
   const [cat, setCat] = useState<string | null>(null);
+  /** The close button (user mandate: every card must close) — collapses the
+   *  picker into a slim chip so the chat never feels trapped in a step. */
+  const [collapsed, setCollapsed] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stage2Ref = useRef<HTMLDivElement | null>(null);
   const pulsedRef = useRef(false);
@@ -139,6 +143,22 @@ export default function CategoryTemplateFlow({
     );
   }
 
+  // COLLAPSED — the closed state: a slim, quiet chip that reopens the
+  // picker on tap. The step never traps the chat.
+  if (collapsed) {
+    return (
+      <button
+        onClick={() => setCollapsed(false)}
+        disabled={busy}
+        className="mt-2 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-500 hover:text-zinc-900 hover:border-zinc-500 text-[12px] font-bold transition disabled:opacity-60"
+        title="Open the document designs again"
+      >
+        <LayoutGrid className="w-3.5 h-3.5" />
+        Choose a design
+      </button>
+    );
+  }
+
   return (
     <div
       ref={rootRef}
@@ -147,9 +167,18 @@ export default function CategoryTemplateFlow({
       {/* ---------------- STAGE 1 — the document categories ---------------- */}
       <div className="flex items-center gap-2 px-3.5 pt-3 pb-1.5">
         <LayoutGrid className="w-4 h-4 text-zinc-400 shrink-0" />
-        <p className="text-[13px] font-bold text-zinc-800">
+        <p className="text-[13px] font-bold text-zinc-800 flex-1 min-w-0">
           Step 1 · What do you want to make?
         </p>
+        <button
+          onClick={() => setCollapsed(true)}
+          disabled={busy}
+          className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-50"
+          title="Close this — reopen it any time"
+          aria-label="Close the design picker"
+        >
+          <X className="w-4 h-4" />
+        </button>
       </div>
       <div className="px-3.5 pb-3.5">
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">

@@ -16,6 +16,7 @@ import {
   RefreshCw,
   Send,
   ShieldAlert,
+  SlidersHorizontal,
   X,
 } from "lucide-react";
 import CameraOverlay from "@/components/camera/CameraOverlay";
@@ -330,6 +331,9 @@ export default function ChatPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
+  // The brains popover — the model pickers live in ONE quiet corner of the
+  // header instead of a permanent row above the composer (declutter).
+  const [brainsOpen, setBrainsOpen] = useState(false);
   // VOICE MODE (user mandate: the mascot-led Urdu interrogation) — the
   // full-screen conversation with Golu's talking face.
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -1822,7 +1826,7 @@ export default function ChatPage() {
       )}
 
       {/* The conversation column */}
-      <div className="flex-1 flex flex-col min-w-0">
+      <div className="flex-1 flex flex-col min-w-0 relative">
         <header className="h-12 shrink-0 flex items-center gap-2 px-2 sm:px-4 bg-white border-b border-zinc-200">
           <button
             onClick={() => setSidebarOpen(true)}
@@ -1864,6 +1868,23 @@ export default function ChatPage() {
             <FolderOpen className="w-3.5 h-3.5" />
             <span className="hidden xs:inline sm:inline">Saved</span>
           </button>
+
+          {/* THE BRAINS POPOVER — both model pickers in one quiet button
+              instead of a permanent select row above the composer. */}
+          <button
+            onClick={() => setBrainsOpen((v) => !v)}
+            aria-expanded={brainsOpen}
+            aria-haspopup="dialog"
+            className={`h-9 w-9 rounded-lg border flex items-center justify-center transition ${
+              brainsOpen
+                ? "border-zinc-900 bg-zinc-900 text-white"
+                : "border-zinc-300 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+            }`}
+            title="Model & paper engine — the brains"
+            aria-label="Choose the chat model and the paper engine"
+          >
+            <SlidersHorizontal className="w-4 h-4" />
+          </button>
           {hasArtifact && (
             <button
               onClick={() => (htmlArtifact ? setPreviewOpen(true) : setPaperOpen(true))}
@@ -1882,6 +1903,75 @@ export default function ChatPage() {
             <Plus className="w-3.5 h-3.5" />
             <span className="hidden sm:inline">New</span>
           </button>
+
+          {/* The popover itself — anchored under the header, closed by the
+              backdrop tap or a second tap on the sliders. */}
+          {brainsOpen && (
+            <>
+              <button
+                className="fixed inset-0 z-40 cursor-default"
+                onClick={() => setBrainsOpen(false)}
+                aria-label="Close the model picker"
+                tabIndex={-1}
+              />
+              <div
+                role="dialog"
+                aria-label="Model and paper engine"
+                className="absolute right-2 top-[52px] z-50 w-[290px] rounded-2xl border border-zinc-200 bg-white shadow-2xl p-3.5 space-y-3 animate-pop-in"
+              >
+                <p className="text-[11px] font-bold uppercase tracking-wide text-zinc-400">
+                  The brains
+                </p>
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-zinc-500 pb-1">
+                    Chat model — talks
+                  </span>
+                  <select
+                    value={chatModel}
+                    onChange={(e) => {
+                      setChatModelState(e.target.value);
+                      setChatModel(e.target.value);
+                    }}
+                    disabled={sending}
+                    className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+                    aria-label="Chat model — the brain the AI thinks with"
+                    title="The brain the chat AI thinks with"
+                  >
+                    {CHAT_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} — {m.desc}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block">
+                  <span className="block text-[11px] font-semibold text-zinc-500 pb-1">
+                    Paper engine — writes
+                  </span>
+                  <select
+                    value={paperModel}
+                    onChange={(e) => {
+                      setPaperModelState(e.target.value);
+                      setPaperModel(e.target.value);
+                    }}
+                    disabled={sending}
+                    className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+                    aria-label="Paper engine — the brain that writes and edits the papers and documents"
+                    title="The brain that writes and edits papers & documents"
+                  >
+                    {PAPER_MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label} — {m.desc}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                <p className="text-[10px] text-zinc-400 leading-snug">
+                  Model talks to you · Paper writes your document.
+                </p>
+              </div>
+            </>
+          )}
         </header>
 
         {/* Transcript */}
@@ -1948,7 +2038,7 @@ export default function ChatPage() {
                 return (
                   <div
                     key={i}
-                    className={`flex flex-col animate-fade-up ${
+                    className={`group flex flex-col animate-fade-up ${
                       m.role === "teacher" ? "items-end" : "items-start"
                     }`}
                   >
@@ -1978,8 +2068,14 @@ export default function ChatPage() {
                     )}
 
                     {/* Copy (prompt/reply) — user mandate: a copy button on
-                        every message; works on teacher and assistant turns. */}
-                    {m.text && <CopyButton text={m.text} className="mt-1 px-1" />}
+                        every message; quiet until the row is visited so the
+                        transcript stays clean. */}
+                    {m.text && (
+                      <CopyButton
+                        text={m.text}
+                        className="mt-1 px-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-50 transition-opacity"
+                      />
+                    )}
 
                     {imgs.length > 0 && (
                       // Teacher photo turn — one thumbnail, or a grid when
@@ -2376,63 +2472,9 @@ export default function ChatPage() {
           )}
         </main>
 
-        {/* Composer dock */}
+        {/* Composer dock — one row, nothing that doesn't earn its place. */}
         <footer className="shrink-0 bg-zinc-100 px-3 sm:px-4 pb-3 pt-1.5">
           <div className="max-w-2xl mx-auto space-y-1.5">
-            {/* Model select (user mandate: "add a model select feature here")
-                — the ORCHESTRATOR's brain, persisted on the device; the rail
-                above shows what the chosen brain does with its skills. */}
-            <div className="flex items-center justify-between gap-2 px-1">
-              <div className="flex items-center gap-3 min-w-0">
-                <label className="inline-flex items-center gap-1.5">
-                  <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
-                    Model
-                  </span>
-                  <select
-                    value={chatModel}
-                    onChange={(e) => {
-                      setChatModelState(e.target.value);
-                      setChatModel(e.target.value);
-                    }}
-                    disabled={sending}
-                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-                    aria-label="Chat model — the brain the AI thinks with"
-                    title="The brain the chat AI thinks with"
-                  >
-                    {CHAT_MODELS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label} — {m.desc}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="inline-flex items-center gap-1.5">
-                  <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
-                    Paper
-                  </span>
-                  <select
-                    value={paperModel}
-                    onChange={(e) => {
-                      setPaperModelState(e.target.value);
-                      setPaperModel(e.target.value);
-                    }}
-                    disabled={sending}
-                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-                    aria-label="Paper engine — the brain that writes and edits the papers and documents"
-                    title="The brain that writes and edits papers & documents (model select for the paper engine)"
-                  >
-                    {PAPER_MODELS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label} — {m.desc}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              </div>
-              <p className="hidden lg:block text-[10px] text-zinc-400 truncate text-right">
-                Model = talks · Paper = writes
-              </p>
-            </div>
             {pendingFiles.length > 0 && (
               // The attachment tray — photos AND PDFs wait here; NOTHING is
               // sent until the teacher presses Send (user mandate).
@@ -2567,11 +2609,6 @@ export default function ChatPage() {
               dictation={dictation}
               hasAttachments={pendingFiles.length > 0}
             />
-
-            <p className="text-center text-[10px] text-zinc-400">
-              The AI holds every tool — many photos & PDFs at once (merge · split · watermark),
-              papers, letters, checking, sharing — just ask.
-            </p>
           </div>
         </footer>
       </div>
@@ -2624,7 +2661,7 @@ export default function ChatPage() {
             <div className="h-14 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
               <button
                 onClick={() => setPreviewOpen(false)}
-                className="w-11 h-11 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                className="w-11 h-11 rounded-lg border border-zinc-200 flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 hover:border-zinc-400 transition"
                 title="Back to the chat"
                 aria-label="Close the inspector"
               >
@@ -2847,7 +2884,7 @@ export default function ChatPage() {
             <div className="h-14 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
               <button
                 onClick={() => setSavedViewer(null)}
-                className="w-11 h-11 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                className="w-11 h-11 rounded-lg border border-zinc-200 flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 hover:border-zinc-400 transition"
                 title="Back to the list"
                 aria-label="Close the saved document viewer"
               >
@@ -2872,36 +2909,36 @@ export default function ChatPage() {
               <button
                 onClick={() => void savedShare()}
                 disabled={savedBusy}
-                className="flex-1 min-w-0 h-12 rounded-xl bg-green-600 hover:bg-green-700 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition disabled:opacity-50"
+                className="flex-1 min-w-0 h-11 rounded-xl bg-green-600 hover:bg-green-700 text-white text-[13.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
                 title="Share this PDF on WhatsApp / send the file"
               >
                 {savedBusy ? (
-                  <span className="w-4.5 h-4.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                  <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
                 ) : (
-                  <MessageCircle className="w-5 h-5" />
+                  <MessageCircle className="w-4 h-4" />
                 )}
-                Share on WhatsApp
+                WhatsApp
               </button>
               <button
                 onClick={() => void savedPicture()}
                 disabled={savedBusy}
-                className="flex-1 min-w-0 h-12 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
                 title="Save as Picture (To Gallery)"
               >
                 {savedBusy ? (
-                  <span className="w-4.5 h-4.5 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+                  <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
                 ) : (
-                  <ImageDown className="w-4.5 h-4.5" />
+                  <ImageDown className="w-4 h-4" />
                 )}
-                Save as Picture
+                <span className="hidden sm:inline">Picture</span>
               </button>
               <button
                 onClick={() => void savedDownload()}
                 disabled={savedBusy}
-                className="shrink-0 h-12 px-3.5 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+                className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
                 title="Download the PDF again"
               >
-                <FileDown className="w-4.5 h-4.5" />
+                <FileDown className="w-4 h-4" />
                 <span className="hidden sm:inline">PDF</span>
               </button>
             </div>

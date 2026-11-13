@@ -184,63 +184,63 @@ export default function DocumentCard({
         ) : null}
       </div>
 
-      {/* Guided action bar — one thumb, no hunting. The GREEN share button is
-          the hero: teachers find their file through WhatsApp, not Downloads. */}
-      <div className="p-3.5 pt-2 space-y-2">
-        <button
-          id={`doccard-primary-${docId}`}
-          onClick={onOpen}
-          disabled={busy}
-          className="w-full h-14 rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
-        >
-          <Eye className="w-5 h-5" />
-          Tap to Open Full A4 PDF
-        </button>
-        <button
-          id={`doccard-share-${docId}`}
-          onClick={onShare}
-          disabled={busy || shareBusy}
-          className="w-full h-14 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[16px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
-          title="Send the real PDF file to WhatsApp, Email or any app on your phone"
-        >
-          {shareBusy ? (
-            <span className="w-5 h-5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-          ) : (
-            <MessageCircle className="w-5 h-5" />
-          )}
-          Share on WhatsApp / Send File
-        </button>
-        <div className="grid grid-cols-2 gap-2">
+      {/* Guided action bar — two quiet rows, one thumb, no hunting. The
+          GREEN share button is the hero: teachers find their file through
+          WhatsApp, not Downloads. The picture/PDF pair stays small and calm
+          — professional, never shouting. */}
+      <div className="p-3 pt-2 space-y-1.5">
+        <div className="flex gap-2">
+          <button
+            id={`doccard-primary-${docId}`}
+            onClick={onOpen}
+            disabled={busy}
+            className="flex-1 min-w-0 h-12 rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[14px] font-bold flex items-center justify-center gap-1.5 transition shadow-sm disabled:opacity-50"
+          >
+            <Eye className="w-4 h-4 shrink-0" />
+            <span className="truncate">Open Full A4</span>
+          </button>
+          <button
+            id={`doccard-share-${docId}`}
+            onClick={onShare}
+            disabled={busy || shareBusy}
+            className="flex-1 min-w-0 h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14px] font-bold flex items-center justify-center gap-1.5 transition shadow-sm disabled:opacity-50"
+            title="Send the real PDF file to WhatsApp, Email or any app on your phone"
+          >
+            {shareBusy ? (
+              <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
+            ) : (
+              <MessageCircle className="w-4 h-4 shrink-0" />
+            )}
+            <span className="truncate">WhatsApp</span>
+          </button>
+        </div>
+        <div className="flex gap-2">
           <button
             id={`doccard-pic-${docId}`}
             onClick={onSavePicture}
             disabled={busy || saveBusy}
-            className="w-full h-14 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[14px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-2 transition disabled:opacity-50"
+            className="flex-1 min-w-0 h-10 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             title="Turn the document into a picture and save it to your phone's gallery"
           >
             {saveBusy ? (
-              <span className="w-5 h-5 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+              <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
-              <ImageDown className="w-5 h-5" />
+              <ImageDown className="w-4 h-4 shrink-0" />
             )}
-            Save as Picture
-            <span className="hidden sm:inline text-zinc-400 font-semibold">(To Gallery)</span>
+            <span className="truncate">Save as Picture</span>
           </button>
           <button
             onClick={onDownload}
             disabled={busy || downloadBusy}
-            className="w-full h-14 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[14px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-2 transition disabled:opacity-50"
+            className="flex-1 min-w-0 h-10 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             title="Instant Download PDF — the exact A4 sheets you see"
           >
             {downloadBusy ? (
-              <span className="w-5 h-5 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+              <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
-              <FileDown className="w-5 h-5" />
+              <FileDown className="w-4 h-4 shrink-0" />
             )}
-            <span className="sm:hidden">Download PDF</span>
-            <span className="hidden sm:inline">
-              Instant Download <span className="text-zinc-400 font-semibold">PDF</span>
-            </span>
+            <span className="truncate">Download PDF</span>
           </button>
         </div>
       </div>
