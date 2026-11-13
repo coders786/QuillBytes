@@ -1,0 +1,371 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  CalendarDays,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
+  Loader2,
+  SkipForward,
+  Sparkles,
+  X,
+} from "lucide-react";
+import type { TemplateDef } from "@/lib/api";
+import { triggerGuidancePop } from "@/lib/guidance";
+
+/**
+ * TemplateQuestionModal — THE POP-UP QUESTION FLOW (the spec's Step 2).
+ *
+ * Picking a template opens THIS pop-up and the AI asks for the details ONE
+ * question at a time: answer → Next → the next question. Nothing is sent
+ * to the AI until every question is answered — or the teacher taps the
+ * secondary "Generate Now with Current Info" to skip the rest.
+ *
+ * While the engine builds the document the modal stays put with an honest
+ * progress state; the moment it lands, the page morphs this card into the
+ * glowing line that merges into the chat (see lib/morph.ts).
+ */
+
+export interface ModalQuestion {
+  id: string;
+  label: string;
+  placeholder: string;
+  type: string; // text | date
+  required: boolean;
+}
+
+interface TemplateQuestionModalProps {
+  open: boolean;
+  template: TemplateDef | null;
+  questions: ModalQuestion[];
+  busy?: boolean;
+  /** The live working phrase (the engine's honest status). */
+  statusPhrase?: string | null;
+  /** One shot: the composed answers message (the pick rides separately). */
+  onSubmit: (answersText: string) => void;
+  onClose: () => void;
+  /** The page grabs this card for the morph animation. */
+  cardRef?: React.MutableRefObject<HTMLDivElement | null>;
+}
+
+function todayISO(): string {
+  const d = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+function prettyDate(iso: string): string {
+  try {
+    const [y, m, dd] = iso.split("-").map(Number);
+    const d = new Date(y, (m || 1) - 1, dd || 1);
+    return d.toLocaleDateString(undefined, { day: "numeric", month: "long", year: "numeric" });
+  } catch {
+    return iso;
+  }
+}
+
+export default function TemplateQuestionModal({
+  open,
+  template,
+  questions,
+  busy = false,
+  statusPhrase,
+  onSubmit,
+  onClose,
+  cardRef,
+}: TemplateQuestionModalProps) {
+  const [step, setStep] = useState(0);
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [skipped, setSkipped] = useState<Record<string, boolean>>({});
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const resetRef = useRef<string>("");
+
+  // A new template reopens the flow fresh; the same template keeps answers.
+  useEffect(() => {
+    const key = template?.id || "";
+    if (open && resetRef.current !== key) {
+      resetRef.current = key;
+      setStep(0);
+      setValues({});
+      setSkipped({});
+    }
+  }, [open, template?.id]);
+
+  const q = questions[step] || null;
+  const val = q ? values[q.id] || "" : "";
+  const answeredAll = useMemo(
+    () => questions.every((qq) => !!skipped[qq.id] || !!(values[qq.id] || "").trim()),
+    [questions, values, skipped]
+  );
+
+  // Focus + preselect the input when the step changes.
+  useEffect(() => {
+    if (!open || busy) return;
+    const t = window.setTimeout(() => inputRef.current?.focus({ preventScroll: true }), 180);
+    return () => window.clearTimeout(t);
+  }, [open, step, busy]);
+
+  const setAnswer = (id: string, v: string) => setValues((p) => ({ ...p, [id]: v }));
+  const skipField = (id: string) => {
+    setSkipped((p) => ({ ...p, [id]: true }));
+    setValues((p) => ({ ...p, [id]: p[id] || "" }));
+    setStep((s) => Math.min(s + 1, Math.max(0, questions.length - 1)));
+  };
+
+  const composeMessage = (): string => {
+    const lines: string[] = [`Selected template: ${template?.name || template?.id || ""}`];
+    lines.push(`Category: ${template?.category || ""}`);
+    if (questions.length) lines.push("Details:");
+    for (const qq of questions) {
+      const v = (values[qq.id] || "").trim();
+      if (skipped[qq.id] && !v) {
+        lines.push(`- ${qq.label}: (skipped)`);
+        continue;
+      }
+      if (!v) {
+        lines.push(`- ${qq.label}: (not answered)`);
+        continue;
+      }
+      const shown = qq.type === "date" ? prettyDate(v) : v;
+      lines.push(`- ${qq.label}: ${shown}`);
+    }
+    return lines.join("\n");
+  };
+
+  const next = () => {
+    if (!q) return;
+    if (q.required && !val.trim() && !skipped[q.id]) {
+      const el = document.getElementById(`tq-field-${q.id}`);
+      triggerGuidancePop(el, `"${q.label}" is needed`, "amber", {
+        badgeId: `sd-badge-tq-${q.id}`,
+        badgeMs: 2400,
+      });
+      return;
+    }
+    if (step < questions.length - 1) {
+      setStep(step + 1);
+    } else {
+      onSubmit(composeMessage());
+    }
+  };
+
+  const back = () => setStep((s) => Math.max(0, s - 1));
+  const generateNow = () => onSubmit(composeMessage());
+
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && !busy) onClose();
+      if (e.key === "Enter" && document.activeElement === inputRef.current) {
+        e.preventDefault();
+        next();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, busy, step, q, val]);
+
+  if (!open || !template) return null;
+
+  const generating = busy;
+
+  return (
+    <div
+      className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4"
+      role="dialog"
+      aria-modal="true"
+      aria-label={`Answer a few questions for the ${template.name} design`}
+    >
+      <button
+        className="absolute inset-0 bg-black/40 backdrop-blur-[2px] animate-fade-in"
+        onClick={() => !generating && onClose()}
+        aria-label="Close the questions"
+        tabIndex={-1}
+      />
+      <div
+        ref={cardRef}
+        className="relative w-full sm:max-w-md bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden animate-slide-up-card"
+      >
+        {/* Header — the picked design, tiny preview + progress */}
+        <div className="flex items-center gap-3 px-4 pt-4 pb-3 border-b border-zinc-100">
+          <div
+            className="shrink-0 rounded-lg overflow-hidden border border-zinc-200 bg-zinc-100"
+            style={{ width: 44, height: Math.round((44 * 1123) / 794) }}
+          >
+            <iframe
+              title={`Picked design: ${template.name}`}
+              srcDoc={template.html}
+              sandbox="allow-same-origin"
+              scrolling="no"
+              tabIndex={-1}
+              aria-hidden="true"
+              style={{
+                width: "794px",
+                height: "1123px",
+                border: "0",
+                transform: "scale(0.0554)",
+                transformOrigin: "top left",
+                pointerEvents: "none",
+                display: "block",
+              }}
+            />
+          </div>
+          <div className="min-w-0 flex-1">
+            <p className="text-[15px] font-bold text-zinc-900 truncate leading-tight">
+              {template.name}
+            </p>
+            <p className="text-[11px] text-zinc-400 font-semibold">
+              {generating
+                ? "Building your document…"
+                : questions.length
+                ? `Question ${Math.min(step + 1, questions.length)} of ${questions.length}`
+                : "Ready to build"}
+            </p>
+          </div>
+          <button
+            onClick={() => !generating && onClose()}
+            disabled={generating}
+            className="shrink-0 w-11 h-11 rounded-xl flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40"
+            title="Close — your answers here are kept"
+            aria-label="Close the questions"
+          >
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+
+        {/* Progress bar */}
+        <div className="h-1 bg-zinc-100">
+          <div
+            className="h-full bg-zinc-900 transition-all duration-300"
+            style={{
+              width: questions.length
+                ? `${Math.round(((generating ? questions.length : step) / questions.length) * 100)}%`
+                : "100%",
+            }}
+          />
+        </div>
+
+        {/* Body */}
+        {!generating && q && (
+          <div className="px-4 pt-4 pb-2">
+            <div id={`tq-field-${q.id}`} className="rounded-xl">
+              <label
+                htmlFor="tq-input"
+                className="flex items-center gap-1.5 text-[17px] font-bold text-zinc-900 pb-1.5 leading-snug"
+              >
+                {q.label}
+                {q.required ? (
+                  <span className="text-red-500">*</span>
+                ) : (
+                  <span className="text-[10px] font-semibold text-zinc-400 uppercase">optional</span>
+                )}
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  id="tq-input"
+                  ref={inputRef}
+                  type={q.type === "date" ? "date" : "text"}
+                  value={val}
+                  disabled={generating}
+                  onChange={(e) => {
+                    setAnswer(q.id, e.target.value);
+                    if (skipped[q.id]) setSkipped((p) => ({ ...p, [q.id]: false }));
+                  }}
+                  placeholder={q.placeholder}
+                  autoComplete="off"
+                  className="flex-1 min-w-0 h-[52px] rounded-xl border-2 border-zinc-300 bg-white px-3.5 text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
+                />
+                {q.type === "date" && !val && (
+                  <button
+                    type="button"
+                    onClick={() => setAnswer(q.id, todayISO())}
+                    className="shrink-0 h-[52px] px-3 rounded-xl border-2 border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-[13px] font-bold text-zinc-700 flex items-center gap-1.5 transition"
+                  >
+                    <CalendarDays className="w-4 h-4" />
+                    Today's Date
+                  </button>
+                )}
+                {!q.required && (
+                  <button
+                    type="button"
+                    onClick={() => skipField(q.id)}
+                    className="shrink-0 h-[52px] px-3 rounded-xl border-2 border-dashed border-zinc-300 bg-white hover:bg-zinc-50 text-[13px] font-bold text-zinc-500 flex items-center gap-1 transition"
+                    title="Skip this — you will never get stuck on an optional field"
+                  >
+                    <SkipForward className="w-4 h-4" />
+                    Skip
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* The generating state — honest progress while the engine writes */}
+        {generating && (
+          <div className="px-4 py-7 flex flex-col items-center text-center">
+            <span className="w-9 h-9 border-[3px] border-zinc-200 border-t-zinc-900 rounded-full animate-spin" />
+            <p className="mt-3 text-[15px] font-bold text-zinc-900">
+              {statusPhrase || "Writing your document…"}
+            </p>
+            <p className="mt-1 text-[12px] text-zinc-400 leading-snug max-w-[260px]">
+              Aik minute — your A4 document is being built and checked.
+            </p>
+          </div>
+        )}
+
+        {/* Footer — navigation + the skip-all valve */}
+        <div className="px-4 pb-4 pt-3 space-y-2">
+          {!generating && questions.length > 0 && (
+            <div className="flex items-center gap-2">
+              {step > 0 && (
+                <button
+                  onClick={back}
+                  className="shrink-0 h-[52px] px-4 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 text-[14px] font-bold text-zinc-600 flex items-center gap-1 transition"
+                >
+                  <ChevronLeft className="w-4 h-4" />
+                  Back
+                </button>
+              )}
+              <button
+                onClick={next}
+                className="flex-1 min-w-0 h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-bold flex items-center justify-center gap-2 transition shadow-sm"
+              >
+                {step < questions.length - 1 ? (
+                  <>
+                    Next
+                    <ChevronRight className="w-4.5 h-4.5" />
+                  </>
+                ) : (
+                  <>
+                    <Sparkles className="w-5 h-5" />
+                    Generate Document ✨
+                  </>
+                )}
+              </button>
+            </div>
+          )}
+          {!generating && (
+            <button
+              onClick={generateNow}
+              disabled={answeredAll && questions.length > 0}
+              className={`w-full h-11 rounded-xl text-[13.5px] font-bold flex items-center justify-center gap-1.5 transition ${
+                answeredAll
+                  ? "bg-emerald-50 border-2 border-emerald-300 text-emerald-700 cursor-default"
+                  : "border border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-50 hover:border-zinc-400"
+              }`}
+              title="Skip the remaining questions and build with whatever is filled"
+            >
+              <CheckCircle2 className="w-4 h-4" />
+              {answeredAll
+                ? "All answers in — press Generate ✨"
+                : "Generate Now with Current Info"}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

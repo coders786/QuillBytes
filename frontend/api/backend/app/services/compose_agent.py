@@ -1484,6 +1484,9 @@ def _execute_tool(
             "pages": doc.get("pages") or 1,
             "summary": str(state.get("_author_instruction") or "")[:150],
             "origin": "author",
+            # MADE-BY-AI TIMESTAMP (user mandate): the date + time the doc was
+            # produced rides the landing event — the card prints it forever.
+            "ts": datetime.now(timezone.utc).isoformat(),
         }
         state["document"] = doc
         state["paper"] = None  # ONE live artifact slot: the html document
@@ -2470,6 +2473,7 @@ def run_agent_turn(
                 "version": 1, "title": artifact["title"],
                 "template": artifact["template"], "pages": artifact["pages"],
                 "summary": "Hand-authored document", "origin": "direct",
+                "ts": datetime.now(timezone.utc).isoformat(),
             })
             _emit_paper_snapshot(progress, state)
         reply = arch.strip_artifact_tags(reply)
@@ -2558,6 +2562,7 @@ def run_agent_turn(
                 "summary": user_text[:150],
                 "origin": "net",
                 "inferred": True,
+                "ts": datetime.now(timezone.utc).isoformat(),
             })
             _emit_paper_snapshot(progress, state)
         elif reply and _CLAIM_NET_RE.search(reply):

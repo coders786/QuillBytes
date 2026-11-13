@@ -1,22 +1,23 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Download, Eye } from "lucide-react";
+import { Eye, FileDown, ImageDown, MessageCircle } from "lucide-react";
 import { triggerGuidancePop } from "@/lib/guidance";
 
 /**
  * DocumentCard — THE INLINE A4 DOCUMENT CARD (the de-skilled architect's
- * artifact living IN the chat stream).
+ * artifact living IN the chat stream, always inside the CURRENT chat).
  *
  * - Live Mini-A4 Thumbnail: page 1 of the ACTUAL compiled A4 html, rendered
  *   in a real iframe scaled down, locked to the 1:1.414 A4 aspect — exact
  *   margins, headers and page breaks, never a placeholder icon.
  * - Version & Change Badge: "Doc #1 • Version 3" + the one-line
- *   summary_of_changes.
- * - Guided Action Bar: the full-width primary [Tap to Open Full A4 PDF] —
- *   flash-highlighted on arrival for 500ms — above the secondary
- *   [Instant Download PDF]. Both 56px tall: the whole card runs on one
- *   thumb.
+ *   summary_of_changes + THE MADE-BY-AI DATE & TIME (user mandate).
+ * - Guided Action Bar: [Tap to Open Full A4 PDF] primary, then the big
+ *   GREEN [Share on WhatsApp / Send File] (the real PDF file through the
+ *   system share sheet) and [Save as Picture (To Gallery)] — both soft-glow
+ *   right after arrival so the teacher's eyes land exactly there — and the
+ *   [Instant Download PDF] as the desktop fallback. All 56px: one thumb.
  */
 
 const A4_W = 794; // 210mm at 96dpi
@@ -28,13 +29,33 @@ interface DocumentCardProps {
   title: string;
   summary?: string;
   pages?: number;
+  /** ISO timestamp the AI made this version (rides the landing event). */
+  madeAt?: string;
   /** The complete html — page 1 renders live inside the card. */
   html: string;
   busy?: boolean;
-  /** Just landed this turn — pop in, flash emerald, badge the tap target. */
+  /** Just landed this turn — pop in, flash emerald, glow the share/save. */
   justArrived?: boolean;
   onOpen: () => void;
   onDownload: () => void;
+  /** THE PRIMARY SHARE — the real PDF file into WhatsApp / Email / apps. */
+  onShare: () => void;
+  /** "Save as Picture (To Gallery)" — high-res JPG through the share sheet. */
+  onSavePicture: () => void;
+  shareBusy?: boolean;
+  saveBusy?: boolean;
+  downloadBusy?: boolean;
+}
+
+function madeLabel(iso: string | undefined): string {
+  const d = iso ? new Date(iso) : null;
+  if (!d || isNaN(d.getTime())) return "";
+  return d.toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    hour: "numeric",
+    minute: "2-digit",
+  });
 }
 
 export default function DocumentCard({
@@ -43,19 +64,26 @@ export default function DocumentCard({
   title,
   summary,
   pages,
+  madeAt,
   html,
   busy = false,
   justArrived = false,
   onOpen,
   onDownload,
+  onShare,
+  onSavePicture,
+  shareBusy = false,
+  saveBusy = false,
+  downloadBusy = false,
 }: DocumentCardProps) {
   const rootRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const framedRef = useRef(false);
 
   // THE ARRIVAL (the Highlight & Pop system): the card pops (250ms), the
-  // action bar flashes emerald for 500ms, and the pill badge points at the
-  // primary button.
+  // action bar flashes emerald for 500ms, the pill badge points at the
+  // primary button, and the SHARE button glows softly for ~5s — the next
+  // tap should never be a guess.
   useEffect(() => {
     if (!justArrived || framedRef.current) return;
     framedRef.current = true;
@@ -65,6 +93,9 @@ export default function DocumentCard({
         badgeId: `sd-badge-doc-${docId}`,
         badgeMs: 3200,
       });
+      const share = document.getElementById(`doccard-share-${docId}`);
+      share?.classList.add("sd-glow-soft");
+      window.setTimeout(() => share?.classList.remove("sd-glow-soft"), 5200);
     }, 350);
     return () => window.clearTimeout(t);
   }, [justArrived, docId]);
@@ -84,6 +115,8 @@ export default function DocumentCard({
     return () => ro.disconnect();
   }, []);
 
+  const made = madeLabel(madeAt);
+
   return (
     <div
       ref={rootRef}
@@ -91,13 +124,18 @@ export default function DocumentCard({
       data-doc-card={docId}
     >
       {/* Version & change badge row */}
-      <div className="flex items-center gap-2 px-3.5 pt-3 pb-2">
+      <div className="flex items-center gap-2 px-3.5 pt-3 pb-2 flex-wrap">
         <span className="shrink-0 rounded-full bg-zinc-900 text-white text-[11px] font-bold px-2.5 py-1">
           Doc #{docId.replace(/^doc_/, "") || "1"} • Version {version}
         </span>
         {typeof pages === "number" && pages > 0 && (
           <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10px] font-bold px-2 py-1">
             A4 · {pages} page{pages === 1 ? "" : "s"}
+          </span>
+        )}
+        {made && (
+          <span className="shrink-0 rounded-full bg-zinc-50 border border-zinc-200 text-zinc-400 text-[10px] font-bold px-2 py-1">
+            Made by AI · {made}
           </span>
         )}
       </div>
@@ -146,7 +184,8 @@ export default function DocumentCard({
         ) : null}
       </div>
 
-      {/* Guided action bar — one thumb, no hunting */}
+      {/* Guided action bar — one thumb, no hunting. The GREEN share button is
+          the hero: teachers find their file through WhatsApp, not Downloads. */}
       <div className="p-3.5 pt-2 space-y-2">
         <button
           id={`doccard-primary-${docId}`}
@@ -158,13 +197,52 @@ export default function DocumentCard({
           Tap to Open Full A4 PDF
         </button>
         <button
-          onClick={onDownload}
-          disabled={busy}
-          className="w-full h-14 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[16px] font-bold flex items-center justify-center gap-2 transition disabled:opacity-50"
+          id={`doccard-share-${docId}`}
+          onClick={onShare}
+          disabled={busy || shareBusy}
+          className="w-full h-14 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[16px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
+          title="Send the real PDF file to WhatsApp, Email or any app on your phone"
         >
-          <Download className="w-5 h-5" />
-          Instant Download PDF
+          {shareBusy ? (
+            <span className="w-5 h-5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+          ) : (
+            <MessageCircle className="w-5 h-5" />
+          )}
+          Share on WhatsApp / Send File
         </button>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            id={`doccard-pic-${docId}`}
+            onClick={onSavePicture}
+            disabled={busy || saveBusy}
+            className="w-full h-14 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[14px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-2 transition disabled:opacity-50"
+            title="Turn the document into a picture and save it to your phone's gallery"
+          >
+            {saveBusy ? (
+              <span className="w-5 h-5 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+            ) : (
+              <ImageDown className="w-5 h-5" />
+            )}
+            Save as Picture
+            <span className="hidden sm:inline text-zinc-400 font-semibold">(To Gallery)</span>
+          </button>
+          <button
+            onClick={onDownload}
+            disabled={busy || downloadBusy}
+            className="w-full h-14 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[14px] font-bold flex flex-col sm:flex-row items-center justify-center gap-0.5 sm:gap-2 transition disabled:opacity-50"
+            title="Instant Download PDF — the exact A4 sheets you see"
+          >
+            {downloadBusy ? (
+              <span className="w-5 h-5 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+            ) : (
+              <FileDown className="w-5 h-5" />
+            )}
+            <span className="sm:hidden">Download PDF</span>
+            <span className="hidden sm:inline">
+              Instant Download <span className="text-zinc-400 font-semibold">PDF</span>
+            </span>
+          </button>
+        </div>
       </div>
     </div>
   );

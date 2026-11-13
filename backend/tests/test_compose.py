@@ -2130,20 +2130,36 @@ def test_api_conversational_edit_no_change_is_honest(client, fake_agent):
 # ---------------------------------------------------------------------------
 
 def test_api_templates_endpoint(client):
-    """The carousel's data source: 8 visual templates, each with complete
-    self-contained A4 html (the thumbnail IS the document)."""
+    """The carousel's data source: 9 categories x 4 templates = 36 visual
+    templates, each with complete self-contained A4 html (the thumbnail IS
+    the document), and every category owns EXACTLY its 4 designs."""
     res = client.get("/api/compose/templates", headers={"x-institution-id": "inst-compose"})
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["version"] == 1
+    assert body["version"] == 2
+    cats = body["categories"]
+    assert len(cats) == 9
+    cat_ids = {c["id"] for c in cats}
+    assert {"application", "exam", "letter", "worksheet", "notice",
+            "certificate", "cover", "invoice", "general"} == cat_ids
+    for c in cats:
+        assert c["label"]
     tpls = body["templates"]
-    assert len(tpls) == 8
+    assert len(tpls) == 36
     ids = {t["id"] for t in tpls}
     assert {
         "tpl_cover_classic", "tpl_exam_standard", "tpl_worksheet_friendly",
         "tpl_letter_official", "tpl_application_formal", "tpl_notice_bold",
         "tpl_certificate_elegant", "tpl_invoice_minimal",
-    } == ids
+        # the spec's own application example set (role/tone/order variants)
+        "tpl_application_corporate", "tpl_application_casual",
+        "tpl_application_detailed",
+    } <= ids
+    # EVERY category has EXACTLY 4 templates, and nothing leaks across.
+    from collections import Counter
+    per_cat = Counter(t["category"] for t in tpls)
+    assert all(per_cat[c["id"]] == 4 for c in cats)
+    assert set(per_cat.keys()) == cat_ids
     for t in tpls:
         assert t["html"].strip().lower().startswith("<!doctype html>")
         assert "210mm" in t["html"] and "@page" in t["html"]

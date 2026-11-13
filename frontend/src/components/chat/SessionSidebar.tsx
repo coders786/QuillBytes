@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Check, FileText, Loader2, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import { Check, FileText, FolderOpen, Loader2, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import type { ComposeSessionSummary } from "@/lib/api";
 
 /**
@@ -11,6 +11,10 @@ import type { ComposeSessionSummary } from "@/lib/api";
  * and what was made (the device library's labels); a search box filters
  * the memories (user mandate: "local storage for retaining memories and
  * past chats"). Rename/delete inline. Muted monochrome.
+ *
+ * THE DRAWER (user mandate): a big obvious Close (X) at the very top —
+ * the drawer must never trap the teacher — and the "📁 My Saved
+ * Documents" safety net lives one tap from every chat.
  */
 
 function relativeWhen(iso: string | null | undefined): string {
@@ -38,6 +42,9 @@ export default function SessionSidebar({
   onSelect,
   onRename,
   onDelete,
+  onClose,
+  onOpenSavedDocs,
+  savedDocsCount = 0,
 }: {
   sessions: ComposeSessionSummary[];
   activeId: string | null;
@@ -46,6 +53,11 @@ export default function SessionSidebar({
   onSelect: (id: string) => void;
   onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
+  /** The drawer's big obvious X (mobile) — the rail never traps anyone. */
+  onClose?: () => void;
+  /** "📁 My Saved Documents" — the re-open/re-share safety net. */
+  onOpenSavedDocs?: () => void;
+  savedDocsCount?: number;
 }) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -85,6 +97,22 @@ export default function SessionSidebar({
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
       <div className="p-3 space-y-2">
+        {/* THE BIG OBVIOUS X (the drawer's close) + the shelf header. */}
+        {onClose && (
+          <div className="flex items-center justify-between pb-0.5">
+            <p className="text-[11px] font-bold uppercase tracking-wide text-zinc-400">
+              Your chats
+            </p>
+            <button
+              onClick={onClose}
+              className="w-11 h-11 rounded-xl border-2 border-zinc-300 bg-white flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:border-zinc-500 hover:bg-zinc-100 transition"
+              title="Close this menu"
+              aria-label="Close the chat history menu"
+            >
+              <X className="w-5.5 h-5.5" strokeWidth={2.5} />
+            </button>
+          </div>
+        )}
         <button
           onClick={onNew}
           className="w-full h-11 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition"
@@ -92,6 +120,21 @@ export default function SessionSidebar({
           <Plus className="w-4 h-4" />
           New paper
         </button>
+        {onOpenSavedDocs && (
+          <button
+            onClick={onOpenSavedDocs}
+            className="w-full h-12 px-3 rounded-xl border-2 border-zinc-900 bg-white hover:bg-zinc-50 text-zinc-900 font-bold text-[14px] flex items-center justify-center gap-2 transition shadow-sm"
+            title="Every document you ever made — open, re-share, re-download"
+          >
+            <FolderOpen className="w-4.5 h-4.5" />
+            📁 My Saved Documents
+            {savedDocsCount > 0 && (
+              <span className="ml-1 rounded-full bg-zinc-900 text-white text-[10px] font-bold px-1.5 py-0.5">
+                {savedDocsCount}
+              </span>
+            )}
+          </button>
+        )}
         {sessions.length > 3 && (
           <div className="relative">
             <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />

@@ -16,6 +16,7 @@ from fastapi.responses import FileResponse, Response, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from typing import Any, Dict, List, Optional, Tuple
+from datetime import datetime, timezone
 import json
 import queue
 import re
@@ -521,12 +522,14 @@ def list_compose_sessions(
 
 @router.get("/templates")
 def list_templates():
-    """THE TEMPLATE LIBRARY (the strict UX flow, server-owned): the visual
-    template cards the carousel renders — metadata AND each template's
-    complete self-contained A4 HTML (the thumbnail is the real document the
-    teacher will get, and the author engine starts from exactly this base)."""
+    """THE TEMPLATE LIBRARY (the strict UX flow, server-owned): the DOCUMENT
+    CATEGORIES (Stage 1) plus the visual template cards (Stage 2) — metadata
+    AND each template's complete self-contained A4 HTML (the thumbnail is the
+    real document the teacher will get, and the author engine starts from
+    exactly this base). A category pick surfaces ONLY its own 4 templates."""
     return {
         "version": templates_library.CATALOG_VERSION,
+        "categories": templates_library.categories(),
         "templates": templates_library.templates_catalog(),
     }
 
@@ -969,6 +972,7 @@ def vision_qa(
         "version": working.get("current"),
         "issues": len(analysis.get("issues") or []),
         "summary": "Vision QA auto-fixed the layout (" + str(len(analysis.get("issues") or [])) + " issue" + ("s" if len(analysis.get("issues") or []) != 1 else "") + ")",
+        "ts": datetime.now(timezone.utc).isoformat(),
     }]})
     db.commit()
     db.refresh(s)

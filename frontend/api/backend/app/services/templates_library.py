@@ -1,11 +1,15 @@
 """THE TEMPLATE LIBRARY — the visual designs the new-document flow starts from.
 
-User mandate (the strict UX flow): before the AI generates a document, the UI
-renders a horizontal carousel of VISUAL template cards; the teacher taps one
-and its full HTML/CSS becomes the base the author engine builds on. The
-library is SERVER-OWNED (one source of truth): GET /api/compose/templates
-serves it, the carousel thumbnails render the same HTML the document will
-use, and every author call receives the picked template's complete HTML.
+User mandate (the strict UX flow, TWO STAGES): before the AI generates a
+document, the UI first renders the DOCUMENT CATEGORIES (Application, Exam
+Paper, Letter, ...) and, once a category is tapped, shows the 4 TEMPLATES
+that belong ONLY to that category. A template is a VARIATION IN FORMATTING,
+LAYOUT/ORDERING, TONE (casual vs formal) and USER ROLE (student vs employee)
+— never a different category. The teacher taps one and its full HTML/CSS
+becomes the base the author engine builds on. The library is SERVER-OWNED
+(one source of truth): GET /api/compose/templates serves the catalog AND the
+canonical category list, the thumbnails render the same HTML the document
+will use, and every author call receives the picked template's complete HTML.
 
 Every template is a SELF-CONTAINED A4 document: strict 210mm x 297mm sheets,
 `@page { size: A4; margin: 0; }`, explicit page breaks — the preview and the
@@ -16,7 +20,63 @@ Sindhi/Urdu.
 """
 from typing import Any, Dict, List, Optional, Tuple
 
-CATALOG_VERSION = 1
+CATALOG_VERSION = 2
+
+# THE DOCUMENT CATEGORIES (STAGE 1 of the flow) — the canonical, ordered
+# list the category grid renders. Each category owns EXACTLY 4 templates
+# (STAGE 2); a category pick must never surface another category's designs.
+CATEGORIES: List[Dict[str, str]] = [
+    {
+        "id": "application",
+        "label": "Application",
+        "blurb": "Leave, resign, request — to a principal or an HR office",
+    },
+    {
+        "id": "exam",
+        "label": "Exam Paper",
+        "blurb": "Class tests and term exams with marks and sections",
+    },
+    {
+        "id": "letter",
+        "label": "Letter",
+        "blurb": "Official school letters on a letterhead",
+    },
+    {
+        "id": "worksheet",
+        "label": "Worksheet",
+        "blurb": "Practice sheets, fill-in-the-blanks, activities",
+    },
+    {
+        "id": "notice",
+        "label": "Notice",
+        "blurb": "Announcements for parents, staff or the notice board",
+    },
+    {
+        "id": "certificate",
+        "label": "Certificate",
+        "blurb": "Appreciation and participation awards",
+    },
+    {
+        "id": "cover",
+        "label": "Cover Page",
+        "blurb": "Project and assignment cover sheets",
+    },
+    {
+        "id": "invoice",
+        "label": "Invoice / Bill",
+        "blurb": "Fee bills, receipts and payment records",
+    },
+    {
+        "id": "general",
+        "label": "Other / General",
+        "blurb": "Any other A4 document — clean starting points",
+    },
+]
+
+
+def categories() -> List[Dict[str, str]]:
+    """The ordered category list (Stage 1 of the guided flow)."""
+    return [dict(c) for c in CATEGORIES]
 
 
 def _page_css(accent: str, bg: str, font: str, extra: str = "") -> str:
@@ -501,6 +561,1285 @@ _register(
 )
 
 
+# ---------------------------------------------------------------------------
+# APPLICATION — variations 2..4 (the spec's own example set: the pick shows
+# ONLY applications: role/tone/ordering change, never the category)
+# ---------------------------------------------------------------------------
+_register(
+    "tpl_application_corporate",
+    "Application — Employee · Corporate",
+    "application",
+    "Professional layout for HR / Boss: To-block with designation & employee ID, subject, formal body.",
+    "#134e4a",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Employee Application</title><style>
+""" + _page_css(
+    "#134e4a", "#fff", "'Helvetica Neue', Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 16mm 18mm; }
+    .to { font-size: 11.5pt; line-height: 1.65; font-family: Georgia, 'Times New Roman', serif; }
+    .to .org { font-weight: bold; }
+    .meta { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 5mm; color: #333; }
+    .subject { margin-top: 6mm; font-size: 11.5pt; font-weight: bold;
+               border-left: 2mm solid #134e4a; padding-left: 3.5mm; }
+    .salute { margin-top: 5.5mm; font-size: 11.5pt; }
+    .body p { font-size: 11.5pt; line-height: 1.85; margin-top: 3mm; text-align: justify;
+              font-family: Georgia, 'Times New Roman', serif; }
+    .sign { margin-top: 11mm; font-size: 11pt; line-height: 1.8; }
+    .sign .nm { margin-top: 8mm; border-top: 0.7pt solid #134e4a; display: inline-block;
+                padding-top: 1.4mm; min-width: 52mm; }
+    .rtl { direction: rtl; text-align: right; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="to">
+    To,<br><span class="org">[The HR Manager / Designation]</span><br>
+    [Company / Organization Name]<br>[Office address, City]
+  </div>
+  <div class="meta"><span>Date: [DD-MM-YYYY]</span><span>Employee ID: [EMP-___]</span></div>
+  <div class="subject">Subject: [Request stated in one line — e.g. Leave / Resignation]</div>
+  <div class="salute">Dear Sir / Madam,</div>
+  <div class="body">
+    <p>[I am writing to formally (state the request). Mention your department and role here.]</p>
+    <p>[Supporting paragraph — dates involved, handover plan or circumstances.]</p>
+  </div>
+  <div class="sign">
+    Sincerely,<br>
+    [Employee Name]<br>[Designation — Department]<br>
+    <span class="nm">Signature</span>
+  </div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_application_casual",
+    "Application — Casual · Semi-Formal",
+    "application",
+    "Short and direct: a quick request to a team lead or supervisor, no heavy ceremony.",
+    "#b45309",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Short Request</title><style>
+""" + _page_css(
+    "#b45309", "#fff", "'Trebuchet MS', 'Segoe UI', Arial, sans-serif",
+    """
+    .page { padding: 18mm 20mm; }
+    .chip { display: inline-block; background: #fdf3e3; color: #b45309; font-weight: bold;
+            font-size: 9.5pt; letter-spacing: 1mm; text-transform: uppercase;
+            padding: 1.6mm 4mm; border-radius: 3mm; }
+    .to { margin-top: 5mm; font-size: 11.5pt; }
+    .date { font-size: 10.5pt; color: #555; margin-top: 3mm; }
+    .body p { font-size: 12pt; line-height: 1.9; margin-top: 4.5mm; }
+    .body .ask { font-weight: bold; }
+    .thanks { margin-top: 5mm; font-size: 11.5pt; }
+    .sign { margin-top: 10mm; font-size: 11.5pt; line-height: 1.7; }
+    .rtl { direction: rtl; text-align: right; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="chip">Request Note</div>
+  <div class="to">To: [Team Lead / Supervisor's name]</div>
+  <div class="date">Date: [DD-MM-YYYY]</div>
+  <div class="body">
+    <p>Dear [Name],</p>
+    <p><span class="ask">[State the ask in one line]</span> — [one or two short
+    lines with the reason and the exact date or day].</p>
+    <p>[Optional line — cover plan: who handles what while you are away.]</p>
+  </div>
+  <div class="thanks">Thanks for understanding.</div>
+  <div class="sign">[Your name]<br>[Your role]</div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_application_detailed",
+    "Application — Detailed · Structured",
+    "application",
+    "Structured application with bullet-point reasons and an attachments section.",
+    "#3f6212",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Detailed Application</title><style>
+""" + _page_css(
+    "#3f6212", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 15mm 17mm; }
+    .to { font-size: 11.5pt; line-height: 1.6; }
+    .to .org { font-weight: bold; }
+    .meta { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 4.5mm; color: #333; }
+    .subject { margin-top: 5.5mm; font-size: 11.5pt; font-weight: bold;
+               text-decoration: underline; text-underline-offset: 1.2mm; }
+    .salute { margin-top: 4.5mm; font-size: 11.5pt; }
+    .body p { font-size: 11.5pt; line-height: 1.8; margin-top: 3mm; text-align: justify; }
+    .h { font-size: 11.5pt; font-weight: bold; margin-top: 5mm; color: #3f6212; }
+    .points { margin: 2mm 0 0 7mm; }
+    .points li { font-size: 11.5pt; line-height: 1.75; margin-top: 1.8mm; }
+    .encl { margin-top: 5mm; border: 0.8pt dashed #3f6212; border-radius: 2mm;
+            padding: 3.5mm 4.5mm; font-size: 10.5pt; line-height: 1.7; }
+    .encl .t { font-weight: bold; }
+    .sign { margin-top: 9mm; font-size: 11.5pt; line-height: 1.8; }
+    .sign .nm { margin-top: 8mm; border-top: 0.6pt solid #444; display: inline-block;
+                padding-top: 1.2mm; min-width: 50mm; }
+    .rtl { direction: rtl; text-align: right; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="to">
+    To,<br><span class="org">[The Principal / Designation]</span><br>
+    [Institution Name]<br>[Town]
+  </div>
+  <div class="meta"><span>Date: [DD-MM-YYYY]</span><span>Ref: [Application for ___]</span></div>
+  <div class="subject">Subject: [Formal request stated in one line]</div>
+  <div class="salute">Respected Sir / Madam,</div>
+  <div class="body">
+    <p>[Most respectfully, I (name, class / post) wish to (the request). One
+    opening paragraph in two sentences.]</p>
+  </div>
+  <div class="h">My reasons:</div>
+  <ul class="points">
+    <li>[Reason one — the strongest, with dates.]</li>
+    <li>[Reason two — supporting circumstance.]</li>
+    <li>[Reason three — any commitment or assurance.]</li>
+  </ul>
+  <div class="h">What I attach:</div>
+  <div class="encl"><span class="t">Attachments:</span> [1. Document] &middot; [2. Document] &middot; [3. Document]</div>
+  <div class="sign">
+    Your obedient student / sincerely,<br>
+    Name: [Full Name] &nbsp;&middot;&nbsp; Contact: [phone]<br>
+    <span class="nm">Signature</span>
+  </div>
+</div>
+</body></html>""",
+)
+
+# ---------------------------------------------------------------------------
+# EXAM — variations 2..4
+# ---------------------------------------------------------------------------
+_register(
+    "tpl_exam_twocolumn",
+    "Exam Paper — Two-Column",
+    "exam",
+    "Compact two-column objective paper: more questions per page, sans-serif.",
+    "#713f12",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Exam — Two Columns</title><style>
+""" + _page_css(
+    "#713f12", "#fff", "'Helvetica Neue', Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 12mm 13mm; }
+    .head { text-align: center; border-bottom: 1.4pt solid #222; padding-bottom: 2.6mm; }
+    .school { font-size: 15pt; font-weight: bold; }
+    .exam-title { font-size: 10.5pt; margin-top: 1.2mm; }
+    .strip { display: flex; justify-content: space-between; font-size: 10pt; margin-top: 2.4mm; }
+    .cols { column-count: 2; column-gap: 7mm; column-rule: 0.4pt solid #ddd; margin-top: 4mm; }
+    .q { break-inside: avoid; font-size: 10.5pt; line-height: 1.55; margin-bottom: 3.4mm; }
+    .q .no { font-weight: bold; color: #713f12; }
+    .opts { margin-top: 0.8mm; display: flex; flex-wrap: wrap; gap: 0 4mm; }
+    .opts span { white-space: nowrap; font-size: 10pt; }
+    .fill { border-bottom: 0.5pt dotted #888; display: inline-block; min-width: 22mm; }
+    .sec-h { font-size: 10.5pt; font-weight: bold; background: #f5f0e6; padding: 1.4mm 2.4mm;
+             margin-bottom: 2.6mm; break-inside: avoid; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="head">
+    <div class="school">[School Name]</div>
+    <div class="exam-title">[First Term Examination 2026 &mdash; Subject]</div>
+    <div class="strip"><span>Class: [Class]</span><span>Marks: [25]</span><span>Time: [40 min]</span></div>
+  </div>
+  <div class="cols">
+    <div class="sec-h">Q1 &mdash; Fill in the blanks [5]</div>
+    <div class="q"><span class="no">1.</span> [Sentence with <span class="fill">&nbsp;</span> blank.]</div>
+    <div class="q"><span class="no">2.</span> [Sentence with <span class="fill">&nbsp;</span> blank.]</div>
+    <div class="sec-h">Q2 &mdash; Choose the correct answer [5]</div>
+    <div class="q"><span class="no">3.</span> [Question?]
+      <div class="opts"><span>a) [opt]</span><span>b) [opt]</span><span>c) [opt]</span></div></div>
+    <div class="q"><span class="no">4.</span> [Question?]
+      <div class="opts"><span>a) [opt]</span><span>b) [opt]</span><span>c) [opt]</span></div></div>
+    <div class="sec-h">Q3 &mdash; True / False [5]</div>
+    <div class="q"><span class="no">5.</span> [Statement.] ( <span class="fill">&nbsp;</span> )</div>
+    <div class="q"><span class="no">6.</span> [Statement.] ( <span class="fill">&nbsp;</span> )</div>
+  </div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_exam_mcq",
+    "Exam Paper — MCQ / Objective",
+    "exam",
+    "MCQ sheet with circled option letters — an answer-grid style for objective tests.",
+    "#166534",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Objective Exam</title><style>
+""" + _page_css(
+    "#166534", "#fff", "'Helvetica Neue', Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 13mm 15mm; }
+    .head { text-align: center; border-bottom: 1.4pt solid #166534; padding-bottom: 2.6mm; }
+    .school { font-size: 15pt; font-weight: bold; color: #166534; }
+    .exam-title { font-size: 10.5pt; margin-top: 1.2mm; }
+    .strip { display: flex; justify-content: space-between; font-size: 10pt; margin-top: 2.4mm; }
+    .q { font-size: 11pt; line-height: 1.6; margin-top: 4.4mm; break-inside: avoid; }
+    .q .no { font-weight: bold; color: #166534; margin-right: 1.6mm; }
+    .opts { display: flex; gap: 6mm; margin-top: 1.6mm; flex-wrap: wrap; }
+    .opt { display: inline-flex; align-items: center; gap: 1.8mm; font-size: 10.5pt; }
+    .bub { width: 5.2mm; height: 5.2mm; border: 0.9pt solid #166534; border-radius: 50%;
+           display: inline-flex; align-items: center; justify-content: center; font-size: 8.5pt; }
+    .note { margin-top: 6mm; font-size: 9.5pt; color: #555; border-top: 0.5pt solid #ddd; padding-top: 2.4mm; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="head">
+    <div class="school">[School Name]</div>
+    <div class="exam-title">[Objective Test &mdash; Subject]</div>
+    <div class="strip"><span>Class: [Class]</span><span>Marks: [10]</span><span>Time: [15 min]</span></div>
+  </div>
+  <div class="q"><span class="no">1.</span> [Question text goes here?]
+    <div class="opts">
+      <span class="opt"><span class="bub">a</span> [opt]</span>
+      <span class="opt"><span class="bub">b</span> [opt]</span>
+      <span class="opt"><span class="bub">c</span> [opt]</span>
+      <span class="opt"><span class="bub">d</span> [opt]</span>
+    </div>
+  </div>
+  <div class="q"><span class="no">2.</span> [Question text goes here?]
+    <div class="opts">
+      <span class="opt"><span class="bub">a</span> [opt]</span>
+      <span class="opt"><span class="bub">b</span> [opt]</span>
+      <span class="opt"><span class="bub">c</span> [opt]</span>
+      <span class="opt"><span class="bub">d</span> [opt]</span>
+    </div>
+  </div>
+  <div class="note">Attempt all questions. Shade or circle ONE option for each. Over-cutting cancels the answer.</div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_exam_notebook",
+    "Exam Paper — Long Answer",
+    "exam",
+    "Long-answer format: few questions with generous ruled answer space under each.",
+    "#9a3412",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Exam — Long Answers</title><style>
+""" + _page_css(
+    "#9a3412", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 13mm 15mm; }
+    .head { text-align: center; border-bottom: 1.6pt solid #222; padding-bottom: 3mm; }
+    .school { font-size: 16pt; font-weight: bold; }
+    .exam-title { font-size: 11pt; margin-top: 1.4mm; }
+    .strip { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 2.6mm; }
+    .q { margin-top: 5.5mm; break-inside: avoid; }
+    .q .line { display: flex; gap: 3mm; font-size: 11.5pt; font-weight: bold; }
+    .q .marks { margin-left: auto; color: #9a3412; }
+    .ruled { margin-top: 2.6mm; }
+    .ruled .r { border-bottom: 0.5pt solid #bbb; height: 8.2mm; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="head">
+    <div class="school">[School Name]</div>
+    <div class="exam-title">[Half-Yearly Examination &mdash; Subject]</div>
+    <div class="strip"><span>Class: [Class]</span><span>Marks: [30]</span><span>Time: [2 Hours]</span></div>
+  </div>
+  <div class="q">
+    <div class="line"><span>Q1.</span> [Long question — describe / explain / compare.] <span class="marks">[10]</span></div>
+    <div class="ruled"><div class="r"></div><div class="r"></div><div class="r"></div><div class="r"></div><div class="r"></div></div>
+  </div>
+  <div class="q">
+    <div class="line"><span>Q2.</span> [Long question — give reasons with examples.] <span class="marks">[10]</span></div>
+    <div class="ruled"><div class="r"></div><div class="r"></div><div class="r"></div><div class="r"></div><div class="r"></div></div>
+  </div>
+</div>
+</body></html>""",
+)
+
+# ---------------------------------------------------------------------------
+# LETTER — variations 2..4
+# ---------------------------------------------------------------------------
+_register(
+    "tpl_letter_business",
+    "Letter — Business Block",
+    "letter",
+    "Modern block-format business letter: left-aligned, sender block on top, sans-serif.",
+    "#0f766e",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Business Letter</title><style>
+""" + _page_css(
+    "#0f766e", "#fff", "'Helvetica Neue', Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 15mm 17mm; }
+    .sender { font-size: 12pt; font-weight: bold; color: #0f766e; }
+    .sender .ln { font-size: 9.5pt; color: #555; font-weight: normal; margin-top: 1mm; line-height: 1.55; }
+    .rule { height: 1.2mm; background: #0f766e; margin-top: 3.5mm; }
+    .row { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 6mm; }
+    .recv { margin-top: 6mm; font-size: 11pt; line-height: 1.65; }
+    .recv .org { font-weight: bold; }
+    .subject { margin-top: 5.5mm; font-size: 11pt; font-weight: bold; }
+    .body p { font-size: 11pt; line-height: 1.8; margin-top: 3.4mm; }
+    .close { margin-top: 9mm; font-size: 11pt; line-height: 1.8; }
+    .close .sig { margin-top: 7mm; border-top: 0.7pt solid #0f766e; display: inline-block;
+                  padding-top: 1.4mm; min-width: 50mm; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="sender">[School / Company Name]
+    <div class="ln">[Street address] &middot; [City] &middot; Phone: [number] &middot; Email: [email]</div>
+  </div>
+  <div class="rule"></div>
+  <div class="row"><span>Ref: [___]</span><span>Date: [DD-MM-YYYY]</span></div>
+  <div class="recv">
+    [Recipient name]<br><span class="org">[Designation — Organization]</span><br>[Address line]
+  </div>
+  <div class="subject">Subject: [Subject in one line]</div>
+  <div class="body">
+    <p>Dear [Name],</p>
+    <p>[Opening paragraph — the purpose, stated in the first line.]</p>
+    <p>[Supporting paragraph — facts, dates, numbers.]</p>
+    <p>[Closing paragraph — the expected action and thanks.]</p>
+  </div>
+  <div class="close">
+    Sincerely,<br>
+    <span class="sig">[Name — Designation]</span>
+  </div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_letter_personal",
+    "Letter — Personal · Semi-Formal",
+    "letter",
+    "A warm semi-formal letter: simple greeting, flowing body, light signature.",
+    "#92400e",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Personal Letter</title><style>
+""" + _page_css(
+    "#92400e", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 18mm 20mm; }
+    .date { font-size: 11pt; font-style: italic; color: #555; }
+    .salute { margin-top: 6mm; font-size: 12.5pt; }
+    .body p { font-size: 12pt; line-height: 1.95; margin-top: 4mm; text-align: justify; }
+    .close { margin-top: 10mm; font-size: 12pt; line-height: 1.8; font-style: italic; }
+    .close .nm { margin-top: 6mm; font-style: normal; font-weight: bold; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="date">[Day], [DD Month YYYY]</div>
+  <div class="salute">Dear [Name],</div>
+  <div class="body">
+    <p>[Warm opening — I hope you are well. One line of context.]</p>
+    <p>[The main message — written the way you would say it, kindly and plainly.]</p>
+    <p>[A closing line — regards to the family, an invitation, or thanks.]</p>
+  </div>
+  <div class="close">
+    With warm regards,<br>
+    <span class="nm">[Your name]</span>
+  </div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_letter_detailed",
+    "Letter — Detailed + Enclosures",
+    "letter",
+    "Formal letter with numbered points, CC line and an Enclosures section.",
+    "#3f3f46",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Detailed Official Letter</title><style>
+""" + _page_css(
+    "#3f3f46", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 14mm 16mm; }
+    .lh { text-align: center; border-bottom: 2.2pt double #3f3f46; padding-bottom: 3.6mm; }
+    .lh .name { font-size: 15pt; font-weight: bold; letter-spacing: 0.4mm; }
+    .lh .addr { font-size: 9.5pt; color: #555; margin-top: 1.2mm; }
+    .refrow { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 5mm; }
+    .subject { margin-top: 5.5mm; font-size: 11.5pt; font-weight: bold;
+               text-decoration: underline; text-underline-offset: 1.2mm; }
+    .salute { margin-top: 4.5mm; font-size: 11.5pt; }
+    .body p { font-size: 11.5pt; line-height: 1.8; margin-top: 3mm; text-align: justify; }
+    .points { margin: 2.5mm 0 0 8mm; }
+    .points li { font-size: 11.5pt; line-height: 1.75; margin-top: 1.8mm; }
+    .close { margin-top: 8mm; font-size: 11.5pt; }
+    .close .sig { margin-top: 11mm; border-top: 0.7pt solid #333; display: inline-block;
+                  padding-top: 1.4mm; font-size: 10.5pt; min-width: 52mm; }
+    .tail { margin-top: 7mm; font-size: 10.5pt; line-height: 1.75; border-top: 0.4pt solid #ccc; padding-top: 2.6mm; }
+    .tail .t { font-weight: bold; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="lh">
+    <div class="name">[School Name]</div>
+    <div class="addr">[Address line] &middot; Phone: [number]</div>
+  </div>
+  <div class="refrow"><span>Ref No: [___]</span><span>Date: [DD-MM-YYYY]</span></div>
+  <div class="subject">Subject: [Subject of the letter]</div>
+  <div class="salute">Dear Sir / Madam,</div>
+  <div class="body">
+    <p>[Opening — the purpose and the background, in two sentences.]</p>
+    <p>[Before going further, these specific points are placed on record:]</p>
+  </div>
+  <ol class="points">
+    <li>[Point one — the fact, with its date or number.]</li>
+    <li>[Point two — the request or the decision needed.]</li>
+    <li>[Point three — the timeline offered.]</li>
+  </ol>
+  <div class="close">
+    Yours faithfully,
+    <div><span class="sig">[Name — Designation]</span></div>
+  </div>
+  <div class="tail">
+    <div><span class="t">CC:</span> [Office / person]</div>
+    <div><span class="t">Encl:</span> [1. Attachment] &middot; [2. Attachment]</div>
+  </div>
+</div>
+</body></html>""",
+)
+
+# ---------------------------------------------------------------------------
+# WORKSHEET — variations 2..4
+# ---------------------------------------------------------------------------
+_register(
+    "tpl_worksheet_minimal",
+    "Worksheet — Minimal Practice",
+    "worksheet",
+    "Clean ink-saving practice sheet: strong headers, dotted answer lines.",
+    "#18181b",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Practice Worksheet</title><style>
+""" + _page_css(
+    "#18181b", "#fff", "Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 13mm 15mm; }
+    .top { display: flex; justify-content: space-between; align-items: baseline;
+           border-bottom: 1.6pt solid #18181b; padding-bottom: 3mm; }
+    .title { font-size: 16pt; font-weight: bold; }
+    .sub { font-size: 10pt; color: #555; }
+    .namebar { display: flex; gap: 8mm; margin-top: 3.5mm; font-size: 10.5pt; }
+    .namebar .fill { flex: 1; border-bottom: 0.6pt solid #999; }
+    .sec { margin-top: 5mm; }
+    .sec-h { font-size: 11.5pt; font-weight: bold; border-left: 2mm solid #18181b; padding-left: 3mm; }
+    .q { font-size: 11pt; margin: 3.2mm 0; line-height: 1.7; }
+    .dot { border-bottom: 0.6pt dotted #999; display: inline-block; min-width: 46mm; }
+    .ans { border-bottom: 0.6pt dotted #999; height: 8mm; margin-top: 1.5mm; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="top"><div class="title">[Worksheet Title]</div><div class="sub">[Class] &middot; [Subject]</div></div>
+  <div class="namebar"><span>Name: <span class="fill">&nbsp;</span></span>
+    <span>Roll No: <span class="fill">&nbsp;</span></span><span>Date: <span class="fill">&nbsp;</span></span></div>
+  <div class="sec">
+    <div class="sec-h">A &mdash; Solve</div>
+    <div class="q">a) [Question or sum.]</div>
+    <div class="q">b) [Question or sum.]</div>
+  </div>
+  <div class="sec">
+    <div class="sec-h">B &mdash; Write</div>
+    <div class="q">[Prompt asking for a written answer.]</div>
+    <div class="ans"></div><div class="ans"></div>
+  </div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_worksheet_boxed",
+    "Worksheet — Activity Boxes",
+    "worksheet",
+    "Activity cards in soft rounded boxes — match, count and draw tasks for young classes.",
+    "#9d174d",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Activity Worksheet</title><style>
+""" + _page_css(
+    "#9d174d", "#fff", "'Trebuchet MS', 'Segoe UI', Arial, sans-serif",
+    """
+    .page { padding: 12mm 13mm; }
+    .top { display: flex; justify-content: space-between; align-items: flex-end;
+           border-bottom: 1.2pt dashed #9d174d; padding-bottom: 2.6mm; }
+    .title { font-size: 16pt; font-weight: bold; color: #9d174d; }
+    .sub { font-size: 10pt; color: #666; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4.5mm; margin-top: 5mm; }
+    .card { border: 1pt solid #9d174d; border-radius: 4mm; padding: 4mm 4.5mm; break-inside: avoid; }
+    .card .h { font-size: 11pt; font-weight: bold; color: #9d174d; }
+    .card .q { font-size: 10.5pt; margin-top: 2mm; line-height: 1.65; }
+    .box { border: 0.8pt solid #ccc; border-radius: 2mm; height: 24mm; margin-top: 2mm; }
+    .dot { border-bottom: 0.6pt dotted #aaa; display: inline-block; min-width: 30mm; }
+    .namebar { margin-top: 3.5mm; font-size: 10.5pt; display: flex; gap: 8mm; }
+    .namebar .fill { flex: 1; border-bottom: 0.6pt dotted #999; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="top"><div class="title">[Activity Title]</div><div class="sub">[Class] &middot; [School Name]</div></div>
+  <div class="namebar"><span>Name: <span class="fill">&nbsp;</span></span><span>Date: <span class="fill">&nbsp;</span></span></div>
+  <div class="grid">
+    <div class="card"><div class="h">1 &mdash; Count and write</div>
+      <div class="q">[Counting prompt with <span class="dot">&nbsp;</span> answer.]</div></div>
+    <div class="card"><div class="h">2 &mdash; Match the pairs</div>
+      <div class="q">A) [item] &mdash; <span class="dot">&nbsp;</span><br>B) [item] &mdash; <span class="dot">&nbsp;</span></div></div>
+    <div class="card"><div class="h">3 &mdash; Draw it</div><div class="box"></div></div>
+    <div class="card"><div class="h">4 &mdash; Circle the odd one</div>
+      <div class="q">[item] &middot; [item] &middot; [item] &middot; [item]</div></div>
+  </div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_worksheet_homework",
+    "Worksheet — Homework Slip",
+    "worksheet",
+    "A compact homework diary slip: today's tasks, due tomorrow, parent sign line.",
+    "#065f46",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Homework Slip</title><style>
+""" + _page_css(
+    "#065f46", "#fff", "'Trebuchet MS', 'Segoe UI', Arial, sans-serif",
+    """
+    .page { padding: 14mm 16mm; }
+    .slip { border: 1.4pt solid #065f46; border-radius: 4mm; padding: 6mm 7mm; }
+    .head { display: flex; justify-content: space-between; align-items: center;
+            background: #065f46; color: #fff; border-radius: 2.5mm; padding: 2.6mm 4mm; }
+    .head .t { font-size: 13pt; font-weight: bold; }
+    .head .d { font-size: 10pt; }
+    .namebar { display: flex; gap: 8mm; margin-top: 4mm; font-size: 10.5pt; }
+    .namebar .fill { flex: 1; border-bottom: 0.6pt dotted #999; }
+    .task { margin-top: 4.4mm; border-bottom: 0.5pt dashed #ccc; padding-bottom: 3mm; break-inside: avoid; }
+    .task .sub { font-size: 11pt; font-weight: bold; color: #065f46; }
+    .task .what { font-size: 10.5pt; margin-top: 1.2mm; line-height: 1.65; }
+    .signrow { display: flex; justify-content: space-between; margin-top: 8mm; font-size: 10.5pt; }
+    .signrow .s { border-top: 0.6pt solid #555; padding-top: 1.2mm; width: 52mm; text-align: center; }
+""") + """
+</style></head><body>
+<div class="page"><div class="slip">
+  <div class="head"><span class="t">Homework Diary</span><span class="d">Date: [DD-MM-YYYY]</span></div>
+  <div class="namebar"><span>Student: <span class="fill">&nbsp;</span></span>
+    <span>Class: <span class="fill">&nbsp;</span></span></div>
+  <div class="task"><div class="sub">[Subject 1]</div>
+    <div class="what">[The task — page, exercise numbers, what to learn.]</div></div>
+  <div class="task"><div class="sub">[Subject 2]</div>
+    <div class="what">[The task — page, exercise numbers, what to learn.]</div></div>
+  <div class="task"><div class="sub">[Subject 3]</div>
+    <div class="what">[The task — page, exercise numbers, what to learn.]</div></div>
+  <div class="signrow"><span class="s">Parent's signature</span><span class="s">Teacher's signature</span></div>
+</div></div>
+</body></html>""",
+)
+
+# ---------------------------------------------------------------------------
+# NOTICE — variations 2..4
+# ---------------------------------------------------------------------------
+_register(
+    "tpl_notice_board",
+    "Notice — Notice Board",
+    "notice",
+    "The classic pinned notice: REF + date row, TO THE STUDENTS addressing, serif body.",
+    "#7c2d12",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Notice Board</title><style>
+""" + _page_css(
+    "#7c2d12", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 14mm 16mm; }
+    .head { text-align: center; }
+    .org { font-size: 14pt; font-weight: bold; }
+    .org-sub { font-size: 9.5pt; color: #555; margin-top: 1mm; }
+    .mast { text-align: center; font-size: 19pt; letter-spacing: 4mm; font-weight: bold;
+            color: #7c2d12; margin-top: 4mm; text-decoration: underline; text-underline-offset: 1.6mm; }
+    .row { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 5mm;
+           border-bottom: 0.7pt solid #222; padding-bottom: 2.4mm; }
+    .to { margin-top: 5mm; font-size: 11.5pt; font-weight: bold; }
+    .body p { font-size: 11.5pt; line-height: 1.9; margin-top: 3.6mm; text-align: justify; }
+    .points { margin: 3mm 0 0 7mm; }
+    .points li { font-size: 11.5pt; line-height: 1.8; margin-top: 1.8mm; }
+    .auth { margin-top: 11mm; text-align: right; font-size: 10.5pt; }
+    .auth .nm { border-top: 0.7pt solid #333; display: inline-block; padding-top: 1.4mm;
+                margin-top: 10mm; min-width: 50mm; font-weight: bold; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="head">
+    <div class="org">[School Name]</div>
+    <div class="org-sub">[Address line]</div>
+    <div class="mast">NOTICE</div>
+  </div>
+  <div class="row"><span>Ref No: [___]</span><span>Date: [DD-MM-YYYY]</span></div>
+  <div class="to">To: [All students / All parents / Staff]</div>
+  <div class="body">
+    <p>[This is for the information of all concerned that (the announcement, plainly).]</p>
+  </div>
+  <ul class="points">
+    <li>[Date, time and place — the exact details.]</li>
+    <li>[What the reader must do or bring.]</li>
+  </ul>
+  <div class="auth">[Designation]<div class="nm">[Name &amp; signature]</div></div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_notice_circular",
+    "Notice — Circular / Memo",
+    "notice",
+    "Internal memo: TO / FROM / SUBJECT table, numbered paragraphs, initials block.",
+    "#3f3f46",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Internal Circular</title><style>
+""" + _page_css(
+    "#3f3f46", "#fff", "'Helvetica Neue', Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 14mm 16mm; }
+    .head { display: flex; justify-content: space-between; align-items: center;
+            border-bottom: 1.6pt solid #3f3f46; padding-bottom: 3mm; }
+    .org { font-size: 13pt; font-weight: bold; color: #3f3f46; }
+    .tag { font-size: 11pt; font-weight: bold; letter-spacing: 2mm; color: #fff;
+           background: #3f3f46; padding: 1.6mm 5mm; border-radius: 1.5mm; }
+    table.meta { width: 100%; border-collapse: collapse; margin-top: 5mm; font-size: 10.5pt; }
+    .meta td { border: 0.6pt solid #ccc; padding: 2.4mm 3mm; }
+    .meta .k { width: 32mm; font-weight: bold; background: #f4f4f5; }
+    .para { margin-top: 5mm; font-size: 11pt; line-height: 1.8; text-align: justify; }
+    .para .no { font-weight: bold; margin-right: 1.6mm; }
+    .init { margin-top: 10mm; display: flex; justify-content: space-between; font-size: 10.5pt; }
+    .init .s { border-top: 0.6pt solid #555; padding-top: 1.2mm; width: 46mm; text-align: center; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="head"><span class="org">[School / Office Name]</span><span class="tag">CIRCULAR</span></div>
+  <table class="meta">
+    <tr><td class="k">No.</td><td>[Circular number] &nbsp;&middot;&nbsp; Date: [DD-MM-YYYY]</td></tr>
+    <tr><td class="k">To</td><td>[All teaching staff / Heads of departments]</td></tr>
+    <tr><td class="k">From</td><td>[The Principal's office]</td></tr>
+    <tr><td class="k">Subject</td><td>[Subject of the circular]</td></tr>
+  </table>
+  <div class="para"><span class="no">1.</span> [First paragraph — the decision or the information.]</div>
+  <div class="para"><span class="no">2.</span> [Second paragraph — what every recipient must do, with dates.]</div>
+  <div class="para"><span class="no">3.</span> [Third paragraph — who to contact for questions.]</div>
+  <div class="init"><span class="s">Copy: [Office file]</span><span class="s">[Name — Designation]</span></div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_notice_event",
+    "Notice — Event Announcement",
+    "notice",
+    "A poster-style announcement: big centered headline, highlight chips, RSVP line.",
+    "#9f1239",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Event Notice</title><style>
+""" + _page_css(
+    "#9f1239", "#fff", "'Trebuchet MS', 'Segoe UI', Arial, sans-serif",
+    """
+    .page { padding: 12mm; display: flex; }
+    .wrap { flex: 1; border: 2pt solid #9f1239; border-radius: 5mm; padding: 9mm 10mm;
+            display: flex; flex-direction: column; text-align: center; }
+    .org { font-size: 12pt; font-weight: bold; color: #9f1239; letter-spacing: 0.8mm; text-transform: uppercase; }
+    .mega { font-size: 27pt; font-weight: bold; color: #9f1239; line-height: 1.2; margin-top: 7mm; }
+    .chips { display: flex; justify-content: center; gap: 4mm; margin-top: 7mm; flex-wrap: wrap; }
+    .chip { border: 1pt solid #9f1239; color: #9f1239; font-weight: bold; font-size: 11pt;
+            border-radius: 999px; padding: 2.2mm 6mm; }
+    .desc { margin-top: 8mm; font-size: 12pt; line-height: 1.85; color: #333;
+            font-family: Georgia, 'Times New Roman', serif; }
+    .foot { margin-top: auto; font-size: 10.5pt; color: #555; border-top: 0.6pt dashed #9f1239; padding-top: 4mm; }
+""") + """
+</style></head><body>
+<div class="page"><div class="wrap">
+  <div class="org">[School Name] presents</div>
+  <div class="mega">[THE EVENT NAME]</div>
+  <div class="chips">
+    <span class="chip">[DD Month YYYY]</span>
+    <span class="chip">[10:00 AM]</span>
+    <span class="chip">[Main Hall]</span>
+  </div>
+  <div class="desc">[Two or three warm lines about the event — what it is, who it is
+  for, and why everyone should come.]</div>
+  <div class="foot">[RSVP / contact line] &middot; [Organizer name &amp; designation]</div>
+</div></div>
+</body></html>""",
+)
+
+# ---------------------------------------------------------------------------
+# CERTIFICATE — variations 2..4
+# ---------------------------------------------------------------------------
+_register(
+    "tpl_certificate_modern",
+    "Certificate — Modern Minimal",
+    "certificate",
+    "Clean modern award: huge type, thin rules, generous white space.",
+    "#18181b",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Modern Certificate</title><style>
+""" + _page_css(
+    "#18181b", "#fff", "'Helvetica Neue', Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 16mm 18mm; display: flex; }
+    .wrap { flex: 1; border-top: 1.6mm solid #18181b; border-bottom: 1.6mm solid #18181b;
+            padding: 12mm 8mm; display: flex; flex-direction: column; text-align: center; }
+    .brand { font-size: 11pt; letter-spacing: 2.4mm; text-transform: uppercase; color: #555; }
+    h1 { font-size: 34pt; font-weight: 200; letter-spacing: 3mm; margin-top: 9mm; }
+    .lead { font-size: 11.5pt; color: #666; margin-top: 9mm; }
+    .name { font-size: 28pt; font-weight: bold; margin-top: 7mm; }
+    .rule { width: 30mm; height: 0.7mm; background: #18181b; margin: 5mm auto 0; }
+    .reason { font-size: 11.5pt; line-height: 1.8; margin-top: 6mm; color: #444; max-width: 130mm; align-self: center; }
+    .row { margin-top: auto; display: flex; justify-content: space-between; font-size: 10.5pt; }
+    .row .s { border-top: 0.6pt solid #999; padding-top: 1.4mm; width: 44mm; }
+""") + """
+</style></head><body>
+<div class="page"><div class="wrap">
+  <div class="brand">[Organization Name]</div>
+  <h1>CERTIFICATE</h1>
+  <div class="lead">presented to</div>
+  <div class="name">[Full Name]</div>
+  <div class="rule"></div>
+  <div class="reason">for [the achievement in one clean sentence], on [date].</div>
+  <div class="row"><span class="s">[Signature — Head]</span><span class="s">Date</span></div>
+</div></div>
+</body></html>""",
+)
+
+_register(
+    "tpl_certificate_academic",
+    "Certificate — Academic Seal",
+    "certificate",
+    "Academic honor certificate: crest, formal wording, two signatures and a seal ring.",
+    "#78350f",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Academic Certificate</title><style>
+""" + _page_css(
+    "#78350f", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 13mm 15mm; display: flex; }
+    .frame { flex: 1; border: 1.8pt solid #78350f; padding: 10mm 12mm; text-align: center;
+             display: flex; flex-direction: column; position: relative; }
+    .crest { font-size: 24pt; color: #78350f; }
+    .inst { font-size: 14pt; font-weight: bold; margin-top: 2mm; }
+    .inst-sub { font-size: 9.5pt; color: #666; margin-top: 1mm; }
+    h1 { font-size: 22pt; letter-spacing: 2mm; margin-top: 7mm; font-weight: bold; color: #78350f; }
+    .body { font-size: 11.5pt; line-height: 1.9; margin-top: 7mm; }
+    .name { font-size: 24pt; font-style: italic; margin-top: 5mm; color: #78350f; }
+    .seal { position: absolute; right: 12mm; bottom: 34mm; width: 26mm; height: 26mm;
+            border: 1.2pt solid #78350f; border-radius: 50%; display: flex; align-items: center;
+            justify-content: center; font-size: 8pt; color: #78350f; text-align: center; padding: 2mm; }
+    .row { margin-top: auto; display: flex; justify-content: space-between; font-size: 10.5pt; }
+    .row .s { border-top: 0.7pt solid #555; padding-top: 1.4mm; width: 46mm; }
+""") + """
+</style></head><body>
+<div class="page"><div class="frame">
+  <div class="crest">&#10047;</div>
+  <div class="inst">[Institution Name]</div>
+  <div class="inst-sub">[Department / Faculty line]</div>
+  <h1>CERTIFICATE OF MERIT</h1>
+  <div class="body">This is to certify that<br>
+    <span class="name">[Student Name]</span><br>
+    of [Class / Program] has [earned the honor — one formal sentence],
+    and is awarded this certificate in recognition thereof.</div>
+  <div class="seal">OFFICIAL<br>SEAL</div>
+  <div class="row"><span class="s">[Controller of Exams]</span><span class="s">[Principal]</span></div>
+</div></div>
+</body></html>""",
+)
+
+_register(
+    "tpl_certificate_primary",
+    "Certificate — Primary Kids",
+    "certificate",
+    "A bright participation award for young children: friendly rounded frame, star chips.",
+    "#ea580c",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Kids Certificate</title><style>
+""" + _page_css(
+    "#ea580c", "#fff", "'Trebuchet MS', 'Segoe UI', Arial, sans-serif",
+    """
+    .page { padding: 12mm; display: flex; }
+    .wrap { flex: 1; border: 2.4pt dashed #ea580c; border-radius: 7mm; padding: 10mm 12mm;
+            text-align: center; display: flex; flex-direction: column; background: #fff7ed; }
+    .star { font-size: 26pt; color: #ea580c; letter-spacing: 4mm; }
+    .brand { font-size: 12pt; font-weight: bold; color: #ea580c; margin-top: 2mm; }
+    h1 { font-size: 26pt; margin-top: 5mm; color: #9a3412; }
+    .lead { font-size: 12pt; margin-top: 5mm; color: #555; }
+    .name { font-size: 26pt; font-weight: bold; color: #9a3412; margin-top: 5mm;
+            border-bottom: 0.9pt solid #ea580c; display: inline-block; padding: 0 10mm 1.5mm; }
+    .reason { font-size: 12pt; line-height: 1.8; margin-top: 6mm; }
+    .chips { display: flex; justify-content: center; gap: 4mm; margin-top: 6mm; }
+    .chip { background: #ffedd5; color: #9a3412; font-weight: bold; font-size: 10.5pt;
+            border-radius: 999px; padding: 1.8mm 5mm; }
+    .row { margin-top: auto; display: flex; justify-content: space-between; font-size: 10.5pt; }
+    .row .s { border-top: 0.7pt solid #ea580c; padding-top: 1.4mm; width: 42mm; }
+""") + """
+</style></head><body>
+<div class="page"><div class="wrap">
+  <div class="star">&#9733; &#9733; &#9733;</div>
+  <div class="brand">[School Name]</div>
+  <h1>STAR OF THE CLASS</h1>
+  <div class="lead">proudly given to</div>
+  <div><span class="name">[Child's Name]</span></div>
+  <div class="reason">for [what they did — one happy sentence], on [date].</div>
+  <div class="chips">
+    <span class="chip">Well done!</span><span class="chip">Keep it up!</span>
+  </div>
+  <div class="row"><span class="s">[Teacher's name]</span><span class="s">[Class]</span></div>
+</div></div>
+</body></html>""",
+)
+
+# ---------------------------------------------------------------------------
+# COVER — variations 2..4
+# ---------------------------------------------------------------------------
+_register(
+    "tpl_cover_modern",
+    "Cover Page — Modern Minimal",
+    "cover",
+    "Modern cover: oversized title, small meta stack at the bottom, ink-saving.",
+    "#18181b",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Modern Cover</title><style>
+""" + _page_css(
+    "#18181b", "#fff", "'Helvetica Neue', Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 18mm 20mm; display: flex; flex-direction: column; }
+    .kicker { font-size: 10pt; letter-spacing: 2.2mm; text-transform: uppercase; color: #666; }
+    h1 { font-size: 40pt; font-weight: 800; line-height: 1.15; margin-top: 8mm; }
+    .sub { font-size: 13pt; color: #444; margin-top: 4mm; }
+    .meta { margin-top: auto; border-top: 0.8mm solid #18181b; padding-top: 6mm;
+            display: grid; grid-template-columns: 1fr 1fr; gap: 3mm 10mm; font-size: 11.5pt; }
+    .meta .k { color: #777; font-size: 9.5pt; text-transform: uppercase; letter-spacing: 0.8mm; }
+    .meta .v { font-weight: bold; margin-top: 0.8mm; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="kicker">[Subject] &middot; [Session]</div>
+  <h1>[Project Title<br>Goes Right Here]</h1>
+  <div class="sub">[A one-line subtitle — what the report is about.]</div>
+  <div class="meta">
+    <div><div class="k">Student</div><div class="v">[Name]</div></div>
+    <div><div class="k">Class / Roll</div><div class="v">[Class — Roll No]</div></div>
+    <div><div class="k">School</div><div class="v">[School Name]</div></div>
+    <div><div class="k">Teacher</div><div class="v">[Teacher Name]</div></div>
+  </div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_cover_band",
+    "Cover Page — Color Band",
+    "cover",
+    "Confident cover: a solid color band carries the title, meta rows below.",
+    "#115e59",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Color Band Cover</title><style>
+""" + _page_css(
+    "#115e59", "#fff", "'Trebuchet MS', 'Segoe UI', Arial, sans-serif",
+    """
+    .page { padding: 0; display: flex; flex-direction: column; }
+    .band { background: #115e59; color: #fff; padding: 16mm 18mm 12mm; }
+    .band .kicker { font-size: 10pt; letter-spacing: 1.8mm; text-transform: uppercase; opacity: 0.8; }
+    .band h1 { font-size: 30pt; line-height: 1.25; margin-top: 5mm; }
+    .band .sub { font-size: 12pt; opacity: 0.85; margin-top: 3mm; }
+    .body-wrap { flex: 1; padding: 12mm 18mm; }
+    .meta { font-size: 12pt; }
+    .meta-row { display: flex; justify-content: space-between; border-bottom: 0.4pt solid #ccc;
+                padding: 3mm 1mm; }
+    .meta-row .k { color: #555; }
+    .meta-row .v { font-weight: bold; }
+    .foot { padding: 0 18mm 14mm; font-size: 10pt; color: #666; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="band">
+    <div class="kicker">[School Name]</div>
+    <h1>[Assignment / Project Title]</h1>
+    <div class="sub">[Subject] &middot; [Session or year]</div>
+  </div>
+  <div class="body-wrap">
+    <div class="meta">
+      <div class="meta-row"><span class="k">Submitted by</span><span class="v">[Student Name]</span></div>
+      <div class="meta-row"><span class="k">Class &amp; Section</span><span class="v">[Class]</span></div>
+      <div class="meta-row"><span class="k">Roll No.</span><span class="v">[Roll]</span></div>
+      <div class="meta-row"><span class="k">Submitted to</span><span class="v">[Teacher Name]</span></div>
+    </div>
+  </div>
+  <div class="foot">[City] &middot; [Contact line]</div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_cover_academic",
+    "Cover Page — Academic",
+    "cover",
+    "University-style cover: department block, supervisor row, declaration line.",
+    "#3f3f46",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Academic Cover</title><style>
+""" + _page_css(
+    "#3f3f46", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 16mm 19mm; display: flex; flex-direction: column; text-align: center; }
+    .inst { font-size: 15pt; font-weight: bold; letter-spacing: 0.4mm; }
+    .dept { font-size: 11pt; color: #555; margin-top: 1.6mm; }
+    .rule { width: 40mm; height: 0.7mm; background: #3f3f46; margin: 5mm auto 0; }
+    .kicker { margin-top: 12mm; font-size: 10.5pt; letter-spacing: 2mm; text-transform: uppercase; color: #666; }
+    h1 { font-size: 24pt; line-height: 1.3; margin-top: 4mm; }
+    .by { margin-top: 10mm; font-size: 12pt; }
+    .by b { font-size: 14pt; }
+    .sup { margin-top: 12mm; display: flex; justify-content: space-around; font-size: 11pt; text-align: center; }
+    .sup .who { line-height: 1.6; }
+    .sup .k { font-size: 9.5pt; color: #777; text-transform: uppercase; letter-spacing: 0.8mm; }
+    .foot { margin-top: auto; font-size: 10.5pt; color: #555; border-top: 0.5pt solid #999; padding-top: 3mm; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div>
+    <div class="inst">[Institution Name]</div>
+    <div class="dept">[Department of ___]</div>
+    <div class="rule"></div>
+  </div>
+  <div>
+    <div class="kicker">A Report Submitted in Partial Fulfilment</div>
+    <h1>[Title of the Academic Work]</h1>
+    <div class="by">by<br><b>[Student Full Name]</b><br>Roll No: [___] &middot; Class: [___]</div>
+    <div class="sup">
+      <div class="who"><div class="k">Supervised by</div>[Teacher Name]</div>
+      <div class="who"><div class="k">Session</div>[2025 &ndash; 2026]</div>
+    </div>
+  </div>
+  <div class="foot">[Month Year] &middot; [City]</div>
+</div>
+</body></html>""",
+)
+
+# ---------------------------------------------------------------------------
+# INVOICE — variations 2..4
+# ---------------------------------------------------------------------------
+_register(
+    "tpl_invoice_tax",
+    "Invoice — Formal Tax Invoice",
+    "invoice",
+    "Tax invoice: invoice-meta grid, subtotal / tax / discount rows, amount in words.",
+    "#166534",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Tax Invoice</title><style>
+""" + _page_css(
+    "#166534", "#fff", "'Helvetica Neue', Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 13mm 15mm; }
+    .top { display: flex; justify-content: space-between; align-items: flex-start;
+           border-bottom: 1.6mm solid #166534; padding-bottom: 4mm; }
+    .seller .nm { font-size: 16pt; font-weight: bold; color: #166534; }
+    .seller .ln { font-size: 9.5pt; color: #555; line-height: 1.55; margin-top: 1mm; }
+    .inv { text-align: right; }
+    .inv .word { font-size: 20pt; font-weight: bold; color: #166534; letter-spacing: 1mm; }
+    .inv .no { font-size: 10pt; color: #555; margin-top: 1.2mm; }
+    table.meta { width: 100%; border-collapse: collapse; margin-top: 5mm; font-size: 10pt; }
+    .meta td { border: 0.6pt solid #d1d5db; padding: 2.2mm 3mm; }
+    .meta .k { font-weight: bold; background: #f0fdf4; width: 34mm; }
+    table.items { width: 100%; border-collapse: collapse; margin-top: 6mm; }
+    .items th { font-size: 9pt; text-transform: uppercase; letter-spacing: 0.6mm; color: #444;
+                background: #f0fdf4; border: 0.6pt solid #d1d5db; padding: 2.4mm 2mm; text-align: left; }
+    .items td { font-size: 10.5pt; padding: 2.8mm 2mm; border: 0.5pt solid #e5e7eb; }
+    .items .r { text-align: right; }
+    .totals { margin-top: 5mm; margin-left: auto; width: 82mm; font-size: 10.5pt; }
+    .totals .t { display: flex; justify-content: space-between; padding: 1.8mm 2mm; }
+    .totals .grand { border-top: 1.2pt solid #166534; font-weight: bold; font-size: 12pt; margin-top: 1.4mm; padding-top: 2.4mm; color: #166534; }
+    .words { margin-top: 4mm; font-size: 9.5pt; color: #444; font-style: italic; }
+    .sign { margin-top: 12mm; text-align: right; font-size: 10.5pt; }
+    .sign .s { border-top: 0.7pt solid #333; display: inline-block; padding-top: 1.4mm; min-width: 50mm; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="top">
+    <div class="seller">
+      <div class="nm">[Business / School Name]</div>
+      <div class="ln">[Address] &middot; Phone: [number]<br>NTN / Reg: [number]</div>
+    </div>
+    <div class="inv">
+      <div class="word">TAX INVOICE</div>
+      <div class="no">No: [INV-___] &middot; Date: [DD-MM-YYYY]</div>
+    </div>
+  </div>
+  <table class="meta">
+    <tr><td class="k">Bill To</td><td>[Client name &amp; address]</td></tr>
+    <tr><td class="k">For</td><td>[Fee month / service period]</td></tr>
+  </table>
+  <table class="items">
+    <tr><th>#</th><th>Description</th><th class="r">Qty</th><th class="r">Rate</th><th class="r">Amount</th></tr>
+    <tr><td>1</td><td>[Item / fee description]</td><td class="r">[1]</td><td class="r">[2,000]</td><td class="r">[2,000]</td></tr>
+  </table>
+  <div class="totals">
+    <div class="t"><span>Subtotal</span><span>[2,000]</span></div>
+    <div class="t"><span>Tax ([0]%)</span><span>[0]</span></div>
+    <div class="t grand"><span>Total Payable</span><span>[2,000]</span></div>
+  </div>
+  <div class="words">Amount in words: [two thousand rupees only].</div>
+  <div class="sign"><span class="s">Authorised signature</span></div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_invoice_detailed",
+    "Invoice — Detailed Items",
+    "invoice",
+    "Itemized billing with a description column, per-item notes and a payment-terms block.",
+    "#854d0e",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Detailed Invoice</title><style>
+""" + _page_css(
+    "#854d0e", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 13mm 15mm; }
+    .head { display: flex; justify-content: space-between; align-items: flex-start; }
+    .nm { font-size: 17pt; font-weight: bold; color: #854d0e; }
+    .ln { font-size: 9.5pt; color: #555; margin-top: 1mm; line-height: 1.6; }
+    .invno { text-align: right; font-size: 10.5pt; line-height: 1.7; }
+    .invno b { font-size: 13pt; color: #854d0e; }
+    .party { margin-top: 6mm; font-size: 10.5pt; }
+    .party b { font-size: 11.5pt; }
+    table.items { width: 100%; border-collapse: collapse; margin-top: 6mm; }
+    .items th { font-size: 9pt; text-transform: uppercase; letter-spacing: 0.6mm; color: #854d0e;
+                border-bottom: 1.2pt solid #854d0e; padding: 2.4mm 2mm; text-align: left; }
+    .items td { font-size: 10.5pt; padding: 3mm 2mm; border-bottom: 0.4pt solid #e7e5e4; vertical-align: top; }
+    .items .d { color: #555; font-size: 9.5pt; margin-top: 0.8mm; }
+    .items .r { text-align: right; }
+    .totals { margin-top: 5mm; margin-left: auto; width: 74mm; font-size: 11pt; }
+    .totals .t { display: flex; justify-content: space-between; padding: 1.8mm 2mm; }
+    .totals .grand { border-top: 1.2pt solid #854d0e; font-weight: bold; font-size: 12.5pt; padding-top: 2.4mm; }
+    .terms { margin-top: 8mm; border: 0.8pt dashed #854d0e; border-radius: 2mm;
+             padding: 3.5mm 4.5mm; font-size: 10pt; line-height: 1.7; }
+    .terms .t { font-weight: bold; color: #854d0e; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="head">
+    <div>
+      <div class="nm">[Business Name]</div>
+      <div class="ln">[Address line]<br>Phone: [number] &middot; Email: [email]</div>
+    </div>
+    <div class="invno"><b>INVOICE</b><br>No: [INV-___]<br>Date: [DD-MM-YYYY]<br>Due: [DD-MM-YYYY]</div>
+  </div>
+  <div class="party">Billed to: <b>[Client Name]</b> &middot; [Class / account reference]</div>
+  <table class="items">
+    <tr><th>#</th><th>Item &amp; description</th><th class="r" style="width:16mm">Qty</th>
+        <th class="r" style="width:22mm">Rate</th><th class="r" style="width:26mm">Amount</th></tr>
+    <tr><td>1</td><td>[Item name]<div class="d">[One line describing what was provided.]</div></td>
+        <td class="r">[1]</td><td class="r">[1,500]</td><td class="r">[1,500]</td></tr>
+    <tr><td>2</td><td>[Item name]<div class="d">[One line describing what was provided.]</div></td>
+        <td class="r">[2]</td><td class="r">[400]</td><td class="r">[800]</td></tr>
+  </table>
+  <div class="totals">
+    <div class="t"><span>Subtotal</span><span>[2,300]</span></div>
+    <div class="t grand"><span>Total</span><span>[2,300]</span></div>
+  </div>
+  <div class="terms"><span class="t">Payment terms:</span> [due within 7 days &middot; bank
+    account or cash at the office]. Late payments may carry a [___] fee.</div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_invoice_receipt",
+    "Invoice — Payment Receipt",
+    "invoice",
+    "A simple money-received receipt: received-from block, amount box, two signatures.",
+    "#065f46",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Payment Receipt</title><style>
+""" + _page_css(
+    "#065f46", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 14mm 16mm; }
+    .mast { display: flex; justify-content: space-between; align-items: center;
+            border-bottom: 1.6mm solid #065f46; padding-bottom: 4mm; }
+    .org { font-size: 16pt; font-weight: bold; color: #065f46; }
+    .org-sub { font-size: 9.5pt; color: #555; margin-top: 1mm; }
+    .rword { font-size: 20pt; font-weight: bold; color: #065f46; letter-spacing: 2mm; }
+    .no { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 4mm; }
+    .grid { display: grid; grid-template-columns: 26mm 1fr; row-gap: 0; margin-top: 6mm; font-size: 11.5pt; }
+    .grid .k { color: #555; padding: 2.8mm 0; border-bottom: 0.4pt dotted #bbb; }
+    .grid .v { font-weight: bold; padding: 2.8mm 0; border-bottom: 0.4pt dotted #bbb; }
+    .amtbox { margin-top: 7mm; border: 1.2pt solid #065f46; border-radius: 2.5mm;
+              padding: 4mm 6mm; display: flex; justify-content: space-between; align-items: center; }
+    .amtbox .k { font-size: 11pt; font-weight: bold; color: #065f46; }
+    .amtbox .v { font-size: 17pt; font-weight: bold; }
+    .words { margin-top: 3mm; font-size: 10.5pt; font-style: italic; color: #444; }
+    .sign { margin-top: 14mm; display: flex; justify-content: space-between; font-size: 10.5pt; }
+    .sign .s { border-top: 0.7pt solid #333; padding-top: 1.4mm; width: 50mm; text-align: center; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="mast">
+    <div><div class="org">[School / Business Name]</div><div class="org-sub">[Address line]</div></div>
+    <div class="rword">RECEIPT</div>
+  </div>
+  <div class="no"><span>Receipt No: [RC-___]</span><span>Date: [DD-MM-YYYY]</span></div>
+  <div class="grid">
+    <div class="k">Received from</div><div class="v">[Payer's full name]</div>
+    <div class="k">Toward</div><div class="v">[Fee / item the money is for]</div>
+    <div class="k">Class / Account</div><div class="v">[Class or account no.]</div>
+    <div class="k">Payment mode</div><div class="v">[Cash / Bank transfer / JazzCash]</div>
+  </div>
+  <div class="amtbox"><span class="k">Amount Received</span><span class="v">Rs. [5,000]</span></div>
+  <div class="words">Rupees [five thousand only].</div>
+  <div class="sign"><span class="s">Received by</span><span class="s">Payer's signature</span></div>
+</div>
+</body></html>""",
+)
+
+# ---------------------------------------------------------------------------
+# GENERAL — 4 clean starting points for "Other / General"
+# ---------------------------------------------------------------------------
+_register(
+    "tpl_general_clean",
+    "Document — Clean Minimal",
+    "general",
+    "A clean minimal A4 sheet: strong title, airy body — fits almost any request.",
+    "#18181b",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Document</title><style>
+""" + _page_css(
+    "#18181b", "#fff", "Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 16mm 18mm; }
+    .kicker { font-size: 10pt; letter-spacing: 1.8mm; text-transform: uppercase; color: #777; }
+    h1 { font-size: 24pt; margin-top: 3mm; }
+    .rule { width: 34mm; height: 0.8mm; background: #18181b; margin-top: 3mm; }
+    .body p { font-size: 11.5pt; line-height: 1.9; margin-top: 4mm; text-align: justify; }
+    .meta { margin-top: 8mm; font-size: 10.5pt; color: #555; display: flex; justify-content: space-between; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="kicker">[Document type]</div>
+  <h1>[Document Title]</h1>
+  <div class="rule"></div>
+  <div class="body">
+    <p>[First paragraph — the main content, written plainly.]</p>
+    <p>[Second paragraph — the details.]</p>
+  </div>
+  <div class="meta"><span>[Name]</span><span>Date: [DD-MM-YYYY]</span></div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_general_serif",
+    "Document — Formal Serif",
+    "general",
+    "A formal serif document with a centered masthead — official tone for any purpose.",
+    "#44403c",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Formal Document</title><style>
+""" + _page_css(
+    "#44403c", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 16mm 19mm; }
+    .mast { text-align: center; border-bottom: 1.8pt double #44403c; padding-bottom: 4mm; }
+    .org { font-size: 14pt; font-weight: bold; letter-spacing: 0.4mm; }
+    .doc-type { font-size: 10.5pt; letter-spacing: 2mm; text-transform: uppercase; color: #666; margin-top: 1.6mm; }
+    h1 { text-align: center; font-size: 17pt; margin-top: 7mm; text-decoration: underline; text-underline-offset: 1.4mm; }
+    .body p { font-size: 11.5pt; line-height: 1.95; margin-top: 4.4mm; text-align: justify; }
+    .meta { margin-top: 10mm; display: flex; justify-content: space-between; font-size: 10.5pt; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="mast">
+    <div class="org">[School / Organization Name]</div>
+    <div class="doc-type">[Record / Certificate / Statement]</div>
+  </div>
+  <h1>[Document Title]</h1>
+  <div class="body">
+    <p>[The formal body — the facts, written respectfully and in order.]</p>
+    <p>[Second paragraph — supporting details, names and dates.]</p>
+  </div>
+  <div class="meta"><span>Ref: [___]</span><span>Date: [DD-MM-YYYY]</span></div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_general_accent",
+    "Document — Modern Accent",
+    "general",
+    "A modern sheet with a colored header band and tidy content blocks.",
+    "#0f766e",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Accent Document</title><style>
+""" + _page_css(
+    "#0f766e", "#fff", "'Trebuchet MS', 'Segoe UI', Arial, sans-serif",
+    """
+    .page { padding: 0; }
+    .band { background: #0f766e; color: #fff; padding: 9mm 16mm; }
+    .band .t { font-size: 20pt; font-weight: bold; }
+    .band .s { font-size: 10.5pt; opacity: 0.85; margin-top: 1.4mm; }
+    .content { padding: 8mm 16mm; }
+    .block { margin-top: 5mm; }
+    .block .h { font-size: 12pt; font-weight: bold; color: #0f766e;
+                border-left: 1.6mm solid #0f766e; padding-left: 3mm; }
+    .block p { font-size: 11pt; line-height: 1.8; margin-top: 2.2mm; text-align: justify; }
+    .meta { margin-top: 9mm; border-top: 0.4pt solid #ccc; padding-top: 3mm;
+            display: flex; justify-content: space-between; font-size: 10pt; color: #555; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="band">
+    <div class="t">[Document Title]</div>
+    <div class="s">[Organization] &middot; [Date]</div>
+  </div>
+  <div class="content">
+    <div class="block"><div class="h">[Section one]</div>
+      <p>[The content of the first section.]</p></div>
+    <div class="block"><div class="h">[Section two]</div>
+      <p>[The content of the second section.]</p></div>
+    <div class="meta"><span>[Name / Designation]</span><span>Page 1 of 1</span></div>
+  </div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_general_twocol",
+    "Document — Two-Column",
+    "general",
+    "A two-column A4 layout — lists, comparisons or dense notes side by side.",
+    "#92400e",
+    """<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8"><title>Two-Column Document</title><style>
+""" + _page_css(
+    "#92400e", "#fff", "'Helvetica Neue', Arial, 'Segoe UI', sans-serif",
+    """
+    .page { padding: 13mm 15mm; }
+    .head { border-bottom: 1.6pt solid #92400e; padding-bottom: 3mm; }
+    h1 { font-size: 18pt; color: #92400e; }
+    .sub { font-size: 10.5pt; color: #555; margin-top: 1mm; }
+    .cols { column-count: 2; column-gap: 8mm; column-rule: 0.4pt solid #ddd; margin-top: 5mm; }
+    .item { break-inside: avoid; margin-bottom: 4.5mm; }
+    .item .h { font-size: 11pt; font-weight: bold; color: #92400e; }
+    .item p { font-size: 10pt; line-height: 1.7; margin-top: 1.2mm; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="head">
+    <h1>[Document Title]</h1>
+    <div class="sub">[Subtitle or date line]</div>
+  </div>
+  <div class="cols">
+    <div class="item"><div class="h">[Point one]</div><p>[Its text.]</p></div>
+    <div class="item"><div class="h">[Point two]</div><p>[Its text.]</p></div>
+    <div class="item"><div class="h">[Point three]</div><p>[Its text.]</p></div>
+    <div class="item"><div class="h">[Point four]</div><p>[Its text.]</p></div>
+    <div class="item"><div class="h">[Point five]</div><p>[Its text.]</p></div>
+    <div class="item"><div class="h">[Point six]</div><p>[Its text.]</p></div>
+  </div>
+</div>
+</body></html>""",
+)
+
+
 def templates_catalog() -> List[Dict[str, Any]]:
     """The full catalog — metadata AND the complete html (the carousel
     thumbnails render the same document the teacher will get)."""
@@ -635,6 +1974,7 @@ def default_questions(category: str) -> List[Dict[str, Any]]:
 
 __all__ = [
     "CATALOG_VERSION",
+    "categories",
     "default_questions",
     "template_html",
     "template_ids",

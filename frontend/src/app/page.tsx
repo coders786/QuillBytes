@@ -2,10 +2,15 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Bell,
   Download,
+  FileDown,
   FileText,
+  FolderOpen,
+  ImageDown,
   Loader2,
   Menu,
+  MessageCircle,
   Mic,
   Plus,
   RefreshCw,
@@ -16,22 +21,31 @@ import {
 import CameraOverlay from "@/components/camera/CameraOverlay";
 import A4Preview, { type A4PreviewHandle } from "@/components/chat/A4Preview";
 import A4CaptureHost, { type A4CaptureHandle } from "@/components/chat/A4CaptureHost";
+import CategoryTemplateFlow from "@/components/chat/CategoryTemplateFlow";
 import Composer from "@/components/chat/Composer";
 import CopyButton from "@/components/chat/CopyButton";
 import DocumentCard from "@/components/chat/DocumentCard";
 import EssentialsFlow from "@/components/chat/EssentialsFlow";
 import Mascot from "@/components/chat/Mascot";
-import OnboardingFlow, { type OnboardingQuestion } from "@/components/chat/OnboardingFlow";
 import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
+import SavedDocsPanel, {
+  collectSavedDocs,
+  type SavedDocRow,
+} from "@/components/chat/SavedDocsPanel";
 import SessionSidebar from "@/components/chat/SessionSidebar";
 import SkillRail, { type SkillRow } from "@/components/chat/SkillRail";
 import TemplateCarousel from "@/components/chat/TemplateCarousel";
+import TemplateQuestionModal, {
+  type ModalQuestion,
+} from "@/components/chat/TemplateQuestionModal";
 import ToolEventChips from "@/components/chat/ToolEventChips";
 import VoiceMode from "@/components/chat/VoiceMode";
 import { triggerGuidancePop } from "@/lib/guidance";
-import { downloadA4PdfFromShots } from "@/lib/instantPdf";
+import { buildA4PdfBlob, a4FileName, downloadA4PdfFromShots } from "@/lib/instantPdf";
+import { alarmDocReady, requestNotifyPermission } from "@/lib/notify";
+import { morphModalToChat } from "@/lib/morph";
 import { useDictation } from "@/hooks/useDictation";
 import {
   buildMemoryIndex,
@@ -50,6 +64,7 @@ import {
   composeTurnBody,
   createComposeSession,
   deleteComposeSession,
+  fetchComposeCategories,
   fetchComposeSession,
   fetchComposeTemplates,
   fetchHealth,
@@ -74,6 +89,7 @@ import {
   streamComposeTurn,
   StreamTurnError,
   type BackendHealth,
+  type ComposeCategory,
   type ComposeFilePayload,
   type ComposeToolEvent,
   type ComposeMode,
@@ -88,7 +104,13 @@ import {
 } from "@/lib/api";
 import type { ExamPaperExtraction } from "@/lib/types";
 import { fileToJpegDataUrl } from "@/lib/imageDownscale";
-import { downloadComposeFile, downloadComposePdf, shareComposePdf } from "@/lib/delivery";
+import {
+  downloadComposeFile,
+  downloadComposePdf,
+  saveImageToGallery,
+  shareComposePdf,
+  shareFile,
+} from "@/lib/delivery";
 
 /**
  * SonarDocs — THE CHAT IS THE APP.
@@ -342,13 +364,39 @@ export default function ChatPage() {
   // document lands, then it is consumed.
   const [templates, setTemplates] = useState<TemplateDef[]>([]);
   const [pickedTemplateId, setPickedTemplateId] = useState<string | null>(null);
+  // THE CATEGORY GRID (Stage 1 of the fixed flow — a category pick may ONLY
+  // surface its own 4 templates): the canonical list from the server.
+  const [categories, setCategories] = useState<ComposeCategory[]>([]);
+  // THE POP-UP QUESTION MODAL (Stage 3): the picked template's details asked
+  // ONE question at a time; nothing generates until it's done (or the
+  // teacher taps "Generate Now with Current Info").
+  const [questionModal, setQuestionModal] = useState<{
+    template: TemplateDef;
+    questions: ModalQuestion[];
+  } | null>(null);
+  const modalCardRef = useRef<HTMLDivElement | null>(null);
+  // THE IN-APP NOTIFICATION (the doc-ready toast + the native one when the
+  // tab is hidden) — the spec's two channels on every landing.
+  const [toast, setToast] = useState<string | null>(null);
+  // "MY SAVED DOCUMENTS" (the safety net): the panel + the full-screen
+  // viewer for any past document on this device.
+  const [savedOpen, setSavedOpen] = useState(false);
+  const [savedViewer, setSavedViewer] = useState<SavedDocRow | null>(null);
+  const savedCaptureRef = useRef<A4CaptureHandle | null>(null);
+  const savedPreviewRef = useRef<A4PreviewHandle | null>(null);
+  // The share/save busy states (the card buttons and the inspector bar).
+  const [shareBusy, setShareBusy] = useState(false);
+  const [savePicBusy, setSavePicBusy] = useState(false);
+  const [savedBusy, setSavedBusy] = useState(false);
+  // THE FRIENDLY TIP (user mandate: the big pop-up when a doc opens).
+  const [inspectorTip, setInspectorTip] = useState(false);
   // The carousel mid-stream (the templates event arrives before the final).
   const [liveTemplates, setLiveTemplates] = useState<string | null>(null);
   // THE GUIDED ONBOARDING mid-stream (the onboarding event carries the
   // at-most-7 questions before the final verdict pins them on the message).
   const [liveOnboarding, setLiveOnboarding] = useState<{
     category: string;
-    questions: OnboardingQuestion[];
+    questions: ModalQuestion[];
   } | null>(null);
   // THE INSTANT PDF EXPORT — busy while the sheets capture + bind.
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -375,7 +423,8 @@ export default function ChatPage() {
     setPaperModelState(getPaperModel());
   }, []);
 
-  // THE TEMPLATE LIBRARY fetch (once per app open; cached in memory).
+  // THE TEMPLATE LIBRARY + CATEGORY GRID fetch (once per app open; cached
+  // in memory — one request warms both).
   useEffect(() => {
     let alive = true;
     fetchComposeTemplates()
@@ -386,10 +435,24 @@ export default function ChatPage() {
         /* the carousel shows its loading-honest state; a later turn retries
            through fetchComposeTemplates' cache miss */
       });
+    fetchComposeCategories()
+      .then((c) => {
+        if (alive) setCategories(c);
+      })
+      .catch(() => {
+        /* the flow falls back to its built-in category list */
+      });
     return () => {
       alive = false;
     };
   }, []);
+
+  // The in-app doc-ready toast leaves the stage on its own.
+  useEffect(() => {
+    if (!toast) return;
+    const t = window.setTimeout(() => setToast(null), 4200);
+    return () => window.clearTimeout(t);
+  }, [toast]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -562,6 +625,30 @@ export default function ChatPage() {
     [paper, session?.language]
   );
 
+  // THE FRIENDLY TIP rides the inspector's first open of each document —
+  // once per doc (a small flag on the device), never a nag.
+  useEffect(() => {
+    if (!previewOpen || !htmlArtifact) {
+      setInspectorTip(false);
+      return;
+    }
+    const key = `sd_tip_seen_${htmlArtifact.doc_id}_${htmlArtifact.current}`;
+    let seen = false;
+    try {
+      seen = window.localStorage.getItem(key) === "1";
+    } catch {
+      seen = false;
+    }
+    if (!seen) {
+      setInspectorTip(true);
+      try {
+        window.localStorage.setItem(key, "1");
+      } catch {
+        /* private mode — the tip just shows each open */
+      }
+    }
+  }, [previewOpen, htmlArtifact]);
+
   // ---- Voice ---------------------------------------------------------------
 
   const dictation = useDictation(
@@ -675,7 +762,10 @@ export default function ChatPage() {
       raw: string,
       files?: PendingAttachment[],
       opts?: { regenerate?: boolean; template?: string | null }
-    ) => {
+    ): Promise<string | null> => {
+      // Resolves with the landed artifact key ("doc_1:3") when THIS turn
+      // produced a document version — the modal's morph + the doc-ready
+      // alarm both key off it. Null = nothing landed (plain chat, error).
       const text = raw.trim();
       const turnFiles = files && files.length ? files.slice(0, MAX_ATTACHMENTS) : undefined;
       // Split the tray: photos ride the images list, PDFs ride files.
@@ -684,11 +774,11 @@ export default function ChatPage() {
         .filter((f) => f.kind === "pdf")
         .map((f) => ({ name: f.name, data_url: f.data_url }));
       const isRegenerate = Boolean(opts?.regenerate);
-      if (sending) return;
+      if (sending) return null;
       // A REGENERATE carries no words by definition (the retry button) —
       // the empty-payload guard releases for it; the backend makes text
       // optional on a regenerate turn.
-      if (!text && !images.length && !pdfs.length && !isRegenerate) return;
+      if (!text && !images.length && !pdfs.length && !isRegenerate) return null;
       // UNIQUE CHAT NAMING (user mandate): the FIRST teacher message of a
       // chat names it — their own words + a date-time stamp, deduped
       // against the whole library. Applied after the turn lands.
@@ -752,6 +842,16 @@ export default function ChatPage() {
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
+              // THE SAME-CHAT PROMISE (user mandate: never a new chat per
+              // document): the restore is the SAME chat on a new instance —
+              // the rotated id's rows go away so the shelf shows one chat,
+              // not two.
+              try {
+                deleteLocalChat(session.id);
+                forgetSession(session.id);
+              } catch {
+                /* best-effort cleanup */
+              }
               void refreshSessions();
             } else if (e instanceof StreamTurnError) {
               // The server SAW this turn (real status or mid-stream death) —
@@ -811,6 +911,12 @@ export default function ChatPage() {
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
+              try {
+                deleteLocalChat(fresh.id);
+                forgetSession(fresh.id);
+              } catch {
+                /* best-effort cleanup */
+              }
             } else if (e instanceof StreamTurnError) {
               throw e;
             } else {
@@ -830,6 +936,7 @@ export default function ChatPage() {
           }
           void refreshSessions();
         }
+        let landedKey: string | null = null;
         if (next) {
           setSession(next);
           // THE LIBRARY SAVE (user mandate: local storage for memories and
@@ -839,9 +946,15 @@ export default function ChatPage() {
             // THE PICK IS CONSUMED + the vision QA loop arms for this
             // version (the effect below screenshots the rendered A4).
             justLandedRef.current = `${next.document.doc_id}:${next.document.current}`;
+            landedKey = justLandedRef.current;
             setPickedTemplateId(null);
             setLiveTemplates(null);
             setLiveOnboarding(null);
+            // THE DOC-READY ALARM (the spec's two channels): tab hidden →
+            // the NATIVE notification; tab visible → the in-app chime (the
+            // toast rides the card below).
+            setToast("✅ Your document is ready — tap the card to open it");
+            alarmDocReady(() => setPreviewOpen(true));
           }
           // The live onboarding handed over to the persisted message anchor.
           setLiveOnboarding(null);
@@ -864,6 +977,7 @@ export default function ChatPage() {
             void refreshSessions();
           }
         }
+        return landedKey;
       } catch (e) {
         if (userCancelRef.current) {
           // USER CANCEL (user mandate: "add a cancel and select different
@@ -879,6 +993,7 @@ export default function ChatPage() {
           setFailedSend({ text, files: turnFiles });
           setError(friendlyError(e));
         }
+        return null;
       } finally {
         setSending(false);
         setOptimistic(null);
@@ -909,13 +1024,6 @@ export default function ChatPage() {
     [sending, send]
   );
 
-  /** The guided onboarding card's pick: LOCK the design only (checkmark +
-   *  scroll to Step 2) — the form's Generate tap sends pick + answers as
-   *  one turn. Nothing auto-sends. */
-  const pickTemplateQuiet = useCallback((t: TemplateDef) => {
-    setPickedTemplateId(t.id);
-  }, []);
-
   /** THE INSTANT PDF EXPORT (the spec's [⬇️ Instant Download PDF]): the
    *  sheets come off the SAME capture engine the preview renders — one
    *  engine, zero drift — and bind into a real A4 .pdf client-side. If the
@@ -940,6 +1048,118 @@ export default function ChatPage() {
       setPdfBusy(false);
     }
   }, [htmlArtifact, session?.title]);
+
+  /** THE PRIMARY SHARE (the spec's big green [Share on WhatsApp / Send
+   *  File]): the REAL PDF file — built from the same A4 sheets the preview
+   *  renders — rides the system share sheet into WhatsApp, Email or any
+   *  local app in one tap. Never a bare link, never a hidden download. */
+  const instantShare = useCallback(async () => {
+    if (!htmlArtifact) return;
+    const title = htmlArtifact.title || session?.title || "document";
+    setShareBusy(true);
+    try {
+      const shots =
+        (await captureRef.current?.capturePages(2)) ||
+        (await previewRef.current?.capturePages(2)) ||
+        [];
+      const blob = buildA4PdfBlob(shots, title);
+      const file = new File([blob], a4FileName(title), { type: "application/pdf" });
+      const how = await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
+      if (how === "downloaded") {
+        setToast("PDF downloaded — now open WhatsApp and attach it.");
+      }
+    } catch {
+      setError("Sharing didn't go through — try again in a moment.");
+    } finally {
+      setShareBusy(false);
+    }
+  }, [htmlArtifact, session?.title]);
+
+  /** "SAVE AS PICTURE (TO GALLERY)" (user mandate: teachers know the
+   *  Gallery, not the file manager): the A4 pages become high-resolution
+   *  JPGs and the system share sheet opens — on a phone, Photos/Gallery
+   *  saves them straight to the camera roll. */
+  const instantSavePicture = useCallback(async () => {
+    if (!htmlArtifact) return;
+    const title = htmlArtifact.title || session?.title || "document";
+    setSavePicBusy(true);
+    try {
+      const shots =
+        (await captureRef.current?.capturePages(2)) ||
+        (await previewRef.current?.capturePages(2)) ||
+        [];
+      const how = await saveImageToGallery(shots, title);
+      if (how === "downloaded") {
+        setToast("Picture saved to your downloads — check your gallery.");
+      } else {
+        setToast("Picture ready — pick Photos/Gallery to save it there.");
+      }
+    } catch {
+      setError("The picture didn't come through — try again in a moment.");
+    } finally {
+      setSavePicBusy(false);
+    }
+  }, [htmlArtifact, session?.title]);
+
+  // ---- The SAVED DOCUMENTS viewer handlers (re-share an old doc) ----------
+
+  const savedShare = useCallback(async () => {
+    if (!savedViewer) return;
+    const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
+    setSavedBusy(true);
+    try {
+      const shots =
+        (await savedCaptureRef.current?.capturePages(2)) ||
+        (await savedPreviewRef.current?.capturePages(2)) ||
+        [];
+      const blob = buildA4PdfBlob(shots, title);
+      const file = new File([blob], a4FileName(title), { type: "application/pdf" });
+      await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
+    } catch {
+      setError("Sharing didn't go through — try again in a moment.");
+    } finally {
+      setSavedBusy(false);
+    }
+  }, [savedViewer]);
+
+  const savedPicture = useCallback(async () => {
+    if (!savedViewer) return;
+    const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
+    setSavedBusy(true);
+    try {
+      const shots =
+        (await savedCaptureRef.current?.capturePages(2)) ||
+        (await savedPreviewRef.current?.capturePages(2)) ||
+        [];
+      const how = await saveImageToGallery(shots, title);
+      setToast(
+        how === "downloaded"
+          ? "Picture saved to your downloads — check your gallery."
+          : "Picture ready — pick Photos/Gallery to save it there."
+      );
+    } catch {
+      setError("The picture didn't come through — try again in a moment.");
+    } finally {
+      setSavedBusy(false);
+    }
+  }, [savedViewer]);
+
+  const savedDownload = useCallback(async () => {
+    if (!savedViewer) return;
+    const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
+    setSavedBusy(true);
+    try {
+      const shots =
+        (await savedCaptureRef.current?.capturePages(2)) ||
+        (await savedPreviewRef.current?.capturePages(2)) ||
+        [];
+      await downloadA4PdfFromShots(shots, title);
+    } catch {
+      setError("The PDF didn't come through — try again in a moment.");
+    } finally {
+      setSavedBusy(false);
+    }
+  }, [savedViewer]);
 
   // ---- THE VISION SELF-CORRECTION LOOP (the client half) --------------------
 
@@ -1270,7 +1490,7 @@ export default function ChatPage() {
   const onboardingAnchor = useMemo<{
     index: number;
     category: string;
-    questions: OnboardingQuestion[];
+    questions: ModalQuestion[];
   } | null>(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
@@ -1315,6 +1535,64 @@ export default function ChatPage() {
   }, [messages]);
 
   const lastMessage = messages.length ? messages[messages.length - 1] : null;
+
+  // ---- THE POP-UP QUESTION FLOW (the spec's Step 2) -------------------------
+
+  /** The ACTIVE onboarding (live mid-stream beats the persisted anchor) —
+   *  where the modal's questions come from. */
+  const activeOnboarding: { category: string; questions: ModalQuestion[] } | null =
+    liveOnboarding
+      ? { category: liveOnboarding.category, questions: liveOnboarding.questions }
+      : onboardingAnchor
+      ? { category: onboardingAnchor.category, questions: onboardingAnchor.questions }
+      : null;
+
+  /** A template was tapped in the guided flow: THE POP-UP OPENS and the AI
+   *  asks ONE question at a time. Nothing is generated yet — strict rule. */
+  const openQuestionModal = useCallback(
+    (t: TemplateDef) => {
+      if (sending) return;
+      setPickedTemplateId(t.id);
+      setQuestionModal({
+        template: t,
+        questions: activeOnboarding?.questions || [],
+      });
+    },
+    [sending, activeOnboarding]
+  );
+
+  /** The modal's Generate: the pick + ALL answers leave as ONE turn. The
+   *  modal flips to its honest generating state and stays put; when the
+   *  document lands, the card MORPHS (glow → line → merge) into the new
+   *  chat message. Notification permission rides this user gesture. */
+  const submitQuestions = useCallback(
+    (answersText: string) => {
+      if (!questionModal || sending) return;
+      void requestNotifyPermission(); // asked once, from this gesture
+      void send(answersText, undefined, { template: questionModal.template.id }).then(
+        (landed) => {
+          if (!landed) {
+            setQuestionModal(null); // nothing landed — the chat shows the error
+            return;
+          }
+          // Let the document card paint, then run THE MORPH: glow → line →
+          // merge into the new AI message holding the document.
+          window.setTimeout(() => {
+            const cards = window.document.querySelectorAll<HTMLElement>("[data-doc-card]");
+            const target = cards.length ? cards[cards.length - 1] : null;
+            void morphModalToChat(modalCardRef.current, target).then(() =>
+              setQuestionModal(null)
+            );
+          }, 520);
+        }
+      );
+    },
+    [questionModal, sending, send]
+  );
+
+  /** The modal closed without generating — the picked design stays locked
+   *  so reopening the flow keeps the teacher's place. */
+  const closeQuestionModal = useCallback(() => setQuestionModal(null), []);
 
   /** The engine flagged its own last reply as failed → offer a retry that
    *  resends the teacher's last payload (words AND photo). */
@@ -1394,7 +1672,21 @@ export default function ChatPage() {
     );
   }, []);
 
-  const sidebarBody = (
+  // The sidebar body variants: the desktop rail has no close; the MOBILE
+  // DRAWER carries the big obvious X (the menu must never trap anyone).
+  // The device library's saved-document count (the sidebar badge) —
+  // refreshed when the session moves or the panel opens.
+  const savedDocsCount = useMemo(() => {
+    if (typeof window === "undefined") return 0;
+    try {
+      return collectSavedDocs().length;
+    } catch {
+      return 0;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [session?.document, savedOpen, messages.length]);
+
+  const railSidebar = (
     <SessionSidebar
       sessions={sessions}
       activeId={session?.id ?? null}
@@ -1403,6 +1695,28 @@ export default function ChatPage() {
       onSelect={(id) => void selectSession(id)}
       onRename={(id, t) => void renameSession(id, t)}
       onDelete={(id) => void deleteSession(id)}
+      onOpenSavedDocs={() => {
+        setSavedOpen(true);
+        setSidebarOpen(false);
+      }}
+      savedDocsCount={savedDocsCount}
+    />
+  );
+  const drawerSidebar = (
+    <SessionSidebar
+      sessions={sessions}
+      activeId={session?.id ?? null}
+      loading={sessionsLoading}
+      onNew={newPaper}
+      onSelect={(id) => void selectSession(id)}
+      onRename={(id, t) => void renameSession(id, t)}
+      onDelete={(id) => void deleteSession(id)}
+      onClose={() => setSidebarOpen(false)}
+      onOpenSavedDocs={() => {
+        setSavedOpen(true);
+        setSidebarOpen(false);
+      }}
+      savedDocsCount={savedDocsCount}
     />
   );
 
@@ -1446,6 +1760,34 @@ export default function ChatPage() {
           <Send className="w-5 h-5" />
         )}
       </button>
+      {/* The teacher-friendly share pair (user mandate): the real PDF file
+          through the system share sheet + the picture-to-gallery path. */}
+      <button
+        onClick={() => void instantShare()}
+        disabled={sending || shareBusy}
+        className="shrink-0 h-12 w-12 rounded-xl bg-green-600 hover:bg-green-700 text-white flex items-center justify-center transition disabled:opacity-50"
+        title="Share on WhatsApp / Send File — the real PDF, one tap"
+        aria-label="Share on WhatsApp or send the file"
+      >
+        {shareBusy ? (
+          <span className="w-4.5 h-4.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+        ) : (
+          <MessageCircle className="w-5 h-5" />
+        )}
+      </button>
+      <button
+        onClick={() => void instantSavePicture()}
+        disabled={sending || savePicBusy}
+        className="shrink-0 h-12 w-12 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 flex items-center justify-center transition disabled:opacity-50"
+        title="Save as Picture (To Gallery)"
+        aria-label="Save the document as a picture to your gallery"
+      >
+        {savePicBusy ? (
+          <span className="w-4.5 h-4.5 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+        ) : (
+          <ImageDown className="w-5 h-5" />
+        )}
+      </button>
       <button
         onClick={() => void instantDownload()}
         disabled={pdfBusy || sending}
@@ -1462,7 +1804,7 @@ export default function ChatPage() {
     <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-hidden">
       {/* Desktop rail */}
       <aside className="hidden lg:block w-72 shrink-0 border-r border-zinc-200 bg-white">
-        {sidebarBody}
+        {railSidebar}
       </aside>
 
       {/* Mobile drawer */}
@@ -1474,7 +1816,7 @@ export default function ChatPage() {
             aria-label="Close chat history"
           />
           <div className="absolute left-0 top-0 bottom-0 w-72 shadow-2xl animate-slide-in-left">
-            {sidebarBody}
+            {drawerSidebar}
           </div>
         </div>
       )}
@@ -1511,6 +1853,17 @@ export default function ChatPage() {
 
           <div className="flex-1" />
 
+          {/* MY SAVED DOCUMENTS at the top of the mobile screen (user
+              mandate: the safety net lives in the header too). */}
+          <button
+            onClick={() => setSavedOpen(true)}
+            className="h-9 pl-2.5 pr-3 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-xs font-bold flex items-center gap-1.5 transition"
+            title="My Saved Documents — every doc you ever made, re-open and re-share"
+            aria-label="Open My Saved Documents"
+          >
+            <FolderOpen className="w-3.5 h-3.5" />
+            <span className="hidden xs:inline sm:inline">Saved</span>
+          </button>
           {hasArtifact && (
             <button
               onClick={() => (htmlArtifact ? setPreviewOpen(true) : setPaperOpen(true))}
@@ -1786,11 +2139,17 @@ export default function ChatPage() {
                                   title={String(ev.title || live?.title || session?.title || "Your document")}
                                   summary={typeof ev.summary === "string" ? ev.summary : undefined}
                                   pages={typeof ev.pages === "number" ? ev.pages : undefined}
+                                  madeAt={typeof ev.ts === "string" ? ev.ts : undefined}
                                   html={vHtml}
                                   busy={sending}
                                   justArrived={justArrived}
                                   onOpen={() => setPreviewOpen(true)}
                                   onDownload={() => void instantDownload()}
+                                  onShare={() => void instantShare()}
+                                  onSavePicture={() => void instantSavePicture()}
+                                  shareBusy={shareBusy}
+                                  saveBusy={savePicBusy}
+                                  downloadBusy={pdfBusy}
                                 />
                                 {/* THE VISION STATUS BADGES (the spec's Section
                                     5): the self-correction loop's live progress
@@ -1867,22 +2226,23 @@ export default function ChatPage() {
                           </div>
                         ))}
 
-                    {/* THE GUIDED ONBOARDING CARD (Step 1 + Step 2 of the
-                        strict UX flow, one card): the template carousel and
-                        the at-most-7 question form. Closes when the flow
-                        produced its document. */}
+                    {/* THE GUIDED FLOW CARD (Step 1 + Step 2 of the FIXED
+                        flow, one card): the CATEGORY grid first — then ONLY
+                        the picked category's 4 templates; a tap opens the
+                        pop-up question modal. Closes when the flow produced
+                        its document. */}
                     {m.role === "assistant" &&
                       onboardingAnchor &&
                       i === onboardingAnchor.index &&
                       i > docLandedIndex &&
-                      templates.length > 0 && (
-                        <OnboardingFlow
+                      !questionModal && (
+                        <CategoryTemplateFlow
                           templates={templates}
-                          questions={onboardingAnchor.questions}
-                          pickedId={pickedTemplateId}
+                          categories={categories}
+                          detectedCategory={onboardingAnchor.category}
+                          pickedTemplateId={pickedTemplateId}
                           busy={sending}
-                          onPick={pickTemplateQuiet}
-                          onSubmit={(txt) => void send(txt, undefined, { template: pickedTemplateId })}
+                          onOpenQuestions={openQuestionModal}
                         />
                       )}
 
@@ -1909,17 +2269,17 @@ export default function ChatPage() {
                 );
               })}
 
-              {/* The LIVE GUIDED ONBOARDING (the onboarding event arrived
+              {/* The LIVE GUIDED FLOW (the onboarding event arrived
                   mid-stream, before the final verdict pins it onto the
                   message meta). */}
-              {sending && liveOnboarding && (
-                <OnboardingFlow
+              {sending && liveOnboarding && !questionModal && (
+                <CategoryTemplateFlow
                   templates={templates}
-                  questions={liveOnboarding.questions}
-                  pickedId={pickedTemplateId}
+                  categories={categories}
+                  detectedCategory={liveOnboarding.category}
+                  pickedTemplateId={pickedTemplateId}
                   busy={sending}
-                  onPick={pickTemplateQuiet}
-                  onSubmit={(txt) => void send(txt, undefined, { template: pickedTemplateId })}
+                  onOpenQuestions={openQuestionModal}
                 />
               )}
 
@@ -2276,6 +2636,35 @@ export default function ChatPage() {
               <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
                 Doc #{String(htmlArtifact.doc_id).replace(/^doc_/, "")} • v{htmlArtifact.current}
               </span>
+              {/* THE TEACHER-FRIENDLY SHARE PAIR (user mandate): WhatsApp
+                  first, picture second, PDF last — the big green button is
+                  the one the eyes go to. */}
+              <button
+                onClick={() => void instantShare()}
+                disabled={sending || shareBusy}
+                className="shrink-0 h-10 px-3 rounded-lg bg-green-600 hover:bg-green-700 text-white text-[12px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+                title="Share on WhatsApp / Send File — the real PDF"
+              >
+                {shareBusy ? (
+                  <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                ) : (
+                  <MessageCircle className="w-4 h-4" />
+                )}
+                WhatsApp
+              </button>
+              <button
+                onClick={() => void instantSavePicture()}
+                disabled={sending || savePicBusy}
+                className="shrink-0 h-10 px-3 rounded-lg border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[12px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+                title="Save as Picture (To Gallery)"
+              >
+                {savePicBusy ? (
+                  <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+                ) : (
+                  <ImageDown className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">Picture</span>
+              </button>
               <button
                 onClick={() => void instantDownload()}
                 disabled={pdfBusy || sending}
@@ -2292,6 +2681,30 @@ export default function ChatPage() {
             </div>
             <div className="relative flex-1 min-h-0 flex flex-col">
               <VisionPill state={vision.state} issues={vision.issues} />
+              {/* THE BIG FRIENDLY TIP (user mandate) — shown once per
+                  document the first time it opens. */}
+              {inspectorTip && (
+                <div
+                  role="status"
+                  className="absolute z-30 left-1/2 -translate-x-1/2 top-2 w-[92%] max-w-md rounded-2xl border-2 border-emerald-300 bg-emerald-50 shadow-lg px-4 py-3 animate-pop-in"
+                >
+                  <div className="flex items-start gap-2.5">
+                    <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                    <p className="flex-1 min-w-0 text-[14px] font-bold text-emerald-900 leading-snug">
+                      Document Opened! Tip: Click 'Share on WhatsApp' if you
+                      want to find this easily later.
+                    </p>
+                    <button
+                      onClick={() => setInspectorTip(false)}
+                      className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-emerald-500 hover:text-emerald-800 hover:bg-emerald-100 transition"
+                      title="Got it"
+                      aria-label="Dismiss the tip"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
               {sending && (
                 <div
                   className="absolute inset-0 z-20 bg-white/60 animate-pulse flex items-center justify-center pointer-events-none"
@@ -2374,6 +2787,125 @@ export default function ChatPage() {
           >
             Cancel
           </button>
+        </div>
+      )}
+
+      {/* THE IN-APP NOTIFICATION (the spec's channel 2): a sleek toast when
+          the app is being looked at; the NATIVE notification handled the
+          hidden-tab case in the landing block. */}
+      {toast && (
+        <div
+          role="status"
+          aria-live="polite"
+          className="fixed top-3 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-2 max-w-[92vw] px-4 py-2.5 rounded-full bg-zinc-900/92 text-white text-[13px] font-bold shadow-xl animate-pop-in"
+        >
+          <Bell className="w-4 h-4 shrink-0 text-emerald-300" />
+          <span className="min-w-0 truncate">{toast}</span>
+        </div>
+      )}
+
+      {/* THE POP-UP QUESTION MODAL (the spec's Step 2): ONE question at a
+          time; "Generate Now with Current Info" is the skip valve; when the
+          document lands this card MORPHS into the glowing line that merges
+          into the chat (lib/morph.ts). */}
+      <TemplateQuestionModal
+        open={!!questionModal}
+        template={questionModal?.template || null}
+        questions={questionModal?.questions || []}
+        busy={sending}
+        statusPhrase={sending ? workingPhrase(false) : null}
+        cardRef={modalCardRef}
+        onSubmit={submitQuestions}
+        onClose={closeQuestionModal}
+      />
+
+      {/* MY SAVED DOCUMENTS — the panel and the full viewer (view / re-share
+          / re-download any past document, no file manager involved). */}
+      <SavedDocsPanel
+        open={savedOpen}
+        onClose={() => setSavedOpen(false)}
+        onOpenDoc={(row) => {
+          setSavedViewer(row);
+          setSavedOpen(false);
+        }}
+        onShare={(row) => {
+          setSavedViewer(row);
+          setSavedOpen(false);
+          window.setTimeout(() => void savedShare(), 600);
+        }}
+      />
+      {savedViewer && (
+        <A4CaptureHost ref={savedCaptureRef} artifact={savedViewer.artifact} />
+      )}
+      {savedViewer && (
+        <div
+          className="fixed inset-0 z-[65] bg-zinc-200/97 backdrop-blur-sm flex flex-col items-center"
+          role="dialog"
+          aria-label="Saved document viewer"
+        >
+          <div className="w-full lg:max-w-[820px] lg:my-3 lg:rounded-2xl lg:overflow-hidden lg:shadow-2xl h-full flex flex-col bg-zinc-200">
+            <div className="h-14 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
+              <button
+                onClick={() => setSavedViewer(null)}
+                className="w-11 h-11 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                title="Back to the list"
+                aria-label="Close the saved document viewer"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <span className="text-[15px] font-bold text-zinc-900 truncate min-w-0 flex-1">
+                {savedViewer.artifact.title || savedViewer.chatTitle || "Document"}
+              </span>
+              <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
+                Doc #{String(savedViewer.artifact.doc_id).replace(/^doc_/, "")} • v
+                {savedViewer.artifact.current}
+              </span>
+            </div>
+            <div className="flex-1 min-h-0 flex flex-col">
+              <A4Preview
+                ref={savedPreviewRef}
+                artifact={savedViewer.artifact}
+                busy={false}
+              />
+            </div>
+            <div className="shrink-0 bg-white border-t border-zinc-200 px-3 py-2.5 flex items-center gap-2">
+              <button
+                onClick={() => void savedShare()}
+                disabled={savedBusy}
+                className="flex-1 min-w-0 h-12 rounded-xl bg-green-600 hover:bg-green-700 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition disabled:opacity-50"
+                title="Share this PDF on WhatsApp / send the file"
+              >
+                {savedBusy ? (
+                  <span className="w-4.5 h-4.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+                ) : (
+                  <MessageCircle className="w-5 h-5" />
+                )}
+                Share on WhatsApp
+              </button>
+              <button
+                onClick={() => void savedPicture()}
+                disabled={savedBusy}
+                className="flex-1 min-w-0 h-12 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                title="Save as Picture (To Gallery)"
+              >
+                {savedBusy ? (
+                  <span className="w-4.5 h-4.5 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+                ) : (
+                  <ImageDown className="w-4.5 h-4.5" />
+                )}
+                Save as Picture
+              </button>
+              <button
+                onClick={() => void savedDownload()}
+                disabled={savedBusy}
+                className="shrink-0 h-12 px-3.5 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+                title="Download the PDF again"
+              >
+                <FileDown className="w-4.5 h-4.5" />
+                <span className="hidden sm:inline">PDF</span>
+              </button>
+            </div>
+          </div>
         </div>
       )}
     </div>

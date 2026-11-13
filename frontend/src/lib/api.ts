@@ -1540,6 +1540,19 @@ export async function streamComposeTurn(
         }
       }
     }
+    // THE FLUSH (found live in the sandbox): a final line without its
+    // trailing newline (a proxy or a re-chunked body can strip it) must
+    // still count — the last event IS the verdict.
+    const tailLine = buf.trim();
+    if (tailLine) {
+      try {
+        const ev = JSON.parse(tailLine) as SkillEvent;
+        if (ev.type === "final" && ev.session) finalSession = ev.session;
+        onEvent(ev);
+      } catch {
+        /* a torn tail — the timeout verdict below stands */
+      }
+    }
     if (!finalSession) {
       throw new StreamTurnError("The turn ended without a result", {
         engine: true,
@@ -1634,6 +1647,53 @@ export async function transcribeAudio(dataUrl: string, language: string): Promis
 // ---------------------------------------------------------------------------
 
 let templatesCache: TemplateDef[] | null = null;
+let categoriesCache: ComposeCategory[] | null = null;
+
+/** A DOCUMENT CATEGORY (Stage 1 of the fixed flow) — the grid the teacher
+ *  picks from before any template is shown. */
+export interface ComposeCategory {
+  id: string;
+  label: string;
+  blurb?: string;
+}
+
+/** The client-side fallback (matches the server's canonical order) — used
+ *  when an older backend hasn't learned categories yet. */
+const FALLBACK_CATEGORIES: ComposeCategory[] = [
+  { id: "application", label: "Application", blurb: "Leave, resign, request — to a principal or an HR office" },
+  { id: "exam", label: "Exam Paper", blurb: "Class tests and term exams with marks and sections" },
+  { id: "letter", label: "Letter", blurb: "Official school letters on a letterhead" },
+  { id: "worksheet", label: "Worksheet", blurb: "Practice sheets, fill-in-the-blanks, activities" },
+  { id: "notice", label: "Notice", blurb: "Announcements for parents, staff or the notice board" },
+  { id: "certificate", label: "Certificate", blurb: "Appreciation and participation awards" },
+  { id: "cover", label: "Cover Page", blurb: "Project and assignment cover sheets" },
+  { id: "invoice", label: "Invoice / Bill", blurb: "Fee bills, receipts and payment records" },
+  { id: "general", label: "Other / General", blurb: "Any other A4 document — clean starting points" },
+];
+
+/** The categories catalog (GET /compose/templates) — the canonical, ordered
+ *  Stage-1 list. Falls back to the built-in set, and (worst case) to the
+ *  distinct categories found in the templates themselves. */
+export async function fetchComposeCategories(): Promise<ComposeCategory[]> {
+  if (categoriesCache && categoriesCache.length) return categoriesCache;
+  try {
+    await fetchComposeTemplates(); // warms both caches in one request
+  } catch {
+    /* the fallback below still gives a usable grid */
+  }
+  if (categoriesCache && categoriesCache.length) return categoriesCache;
+  if (templatesCache && templatesCache.length) {
+    const seen: ComposeCategory[] = [];
+    for (const t of templatesCache) {
+      if (!seen.some((c) => c.id === t.category)) {
+        const fb = FALLBACK_CATEGORIES.find((c) => c.id === t.category);
+        seen.push(fb || { id: t.category, label: t.category, blurb: "4 designs" });
+      }
+    }
+    return seen;
+  }
+  return FALLBACK_CATEGORIES;
+}
 
 /** The server-owned visual template catalog (GET /compose/templates) —
  *  metadata AND each template's complete A4 html: the carousel thumbnail
@@ -1644,8 +1704,15 @@ export async function fetchComposeTemplates(): Promise<TemplateDef[]> {
   const res = await queuedFetch(`${API_BASE}/compose/templates`, {
     headers: getHeaders(),
   });
-  const body = await composeJson<{ version: number; templates: TemplateDef[] }>(res);
+  const body = await composeJson<{
+    version: number;
+    categories?: ComposeCategory[];
+    templates: TemplateDef[];
+  }>(res);
   templatesCache = Array.isArray(body.templates) ? body.templates : [];
+  categoriesCache = Array.isArray(body.categories) && body.categories.length
+    ? body.categories
+    : null;
   return templatesCache;
 }
 

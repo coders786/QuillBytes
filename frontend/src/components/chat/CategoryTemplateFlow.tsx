@@ -1,0 +1,271 @@
+"use client";
+
+import { useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  BadgeCheck,
+  Check,
+  FileText,
+  LayoutGrid,
+  Loader2,
+  Sparkles,
+} from "lucide-react";
+import type { TemplateDef } from "@/lib/api";
+import { triggerGuidancePop } from "@/lib/guidance";
+
+/**
+ * CategoryTemplateFlow — STEP 1 + STEP 2 OF THE FIXED UX FLOW.
+ *
+ * THE CRITICAL FIX (user mandate): Document Categories and Templates are
+ * SEPARATE things.
+ *   Stage 1 — the teacher picks a DOCUMENT CATEGORY (Application, Exam
+ *             Paper, Letter...). The category the AI detected from their
+ *             words wears a "Recommended" badge.
+ *   Stage 2 — the ONLY the picked category's 4 TEMPLATES appear. A template
+ *             is a variation in formatting / layout / tone (casual vs
+ *             formal) / user role (student vs employee) — NEVER a different
+ *             category. Tapping "Application" can never surface an exam
+ *             paper again.
+ * Tapping a template opens the pop-up question modal (parent-driven).
+ */
+
+const A4_W = 794;
+const CARD_W = 176; // the template card width
+const THUMB_SCALE = CARD_W / A4_W;
+
+export interface CategoryDef {
+  id: string;
+  label: string;
+  blurb?: string;
+}
+
+interface CategoryTemplateFlowProps {
+  templates: TemplateDef[];
+  categories: CategoryDef[];
+  /** The category the AI detected from the teacher's words (Recommended). */
+  detectedCategory: string;
+  pickedTemplateId: string | null;
+  busy?: boolean;
+  onPickCategory?: (catId: string) => void;
+  /** Template tapped → the question modal opens. */
+  onOpenQuestions: (t: TemplateDef) => void;
+}
+
+function TemplateThumb({ html, title }: { html: string; title: string }) {
+  return (
+    <div
+      className="relative w-full overflow-hidden rounded-t-[14px] bg-zinc-100"
+      style={{ height: Math.round(1123 * THUMB_SCALE * 0.78) }}
+    >
+      <iframe
+        title={`Template preview: ${title}`}
+        srcDoc={html}
+        sandbox="allow-same-origin"
+        scrolling="no"
+        tabIndex={-1}
+        aria-hidden="true"
+        style={{
+          width: `${A4_W}px`,
+          height: `${Math.round(1123 * 0.78)}px`,
+          border: "0",
+          transform: `scale(${THUMB_SCALE})`,
+          transformOrigin: "top left",
+          pointerEvents: "none",
+          display: "block",
+        }}
+      />
+    </div>
+  );
+}
+
+export default function CategoryTemplateFlow({
+  templates,
+  categories,
+  detectedCategory,
+  pickedTemplateId,
+  busy = false,
+  onPickCategory,
+  onOpenQuestions,
+}: CategoryTemplateFlowProps) {
+  const [cat, setCat] = useState<string | null>(null);
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  const stage2Ref = useRef<HTMLDivElement | null>(null);
+  const pulsedRef = useRef(false);
+  const autoScrolledRef = useRef(false);
+
+  // The arrival pulse: the category grid flashes with the Step 1 badge.
+  useEffect(() => {
+    if (pulsedRef.current) return;
+    pulsedRef.current = true;
+    const t = window.setTimeout(() => {
+      triggerGuidancePop(rootRef.current, "Step 1: Choose a document type", "blue", {
+        badgeId: "sd-badge-flow-step1",
+        badgeMs: 3000,
+      });
+    }, 300);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Only the picked category's templates — the whole point of the fix.
+  const catTemplates = useMemo(
+    () => templates.filter((t) => t.category === cat),
+    [templates, cat]
+  );
+
+  const pickCategory = (id: string) => {
+    if (busy) return;
+    setCat(id);
+    onPickCategory?.(id);
+    window.setTimeout(() => {
+      if (stage2Ref.current) {
+        triggerGuidancePop(stage2Ref.current, "Step 2: Tap a design", "blue", {
+          badgeId: "sd-badge-flow-step2",
+          badgeMs: 2600,
+        });
+      }
+    }, 200);
+  };
+
+  const pickedTemplate = templates.find((t) => t.id === pickedTemplateId) || null;
+  const catLabel = categories.find((c) => c.id === cat)?.label || cat;
+
+  if (!templates.length || !categories.length) {
+    return (
+      <div className="mt-2 w-full max-w-full rounded-2xl border border-zinc-200 bg-white px-3.5 py-3 flex items-center gap-2 text-xs text-zinc-500 shadow-sm animate-pop-in">
+        <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+        Loading the document designs…
+      </div>
+    );
+  }
+
+  return (
+    <div
+      ref={rootRef}
+      className="mt-2 w-full max-w-full rounded-2xl border-2 border-zinc-300 bg-white shadow-md overflow-hidden animate-pop-in"
+    >
+      {/* ---------------- STAGE 1 — the document categories ---------------- */}
+      <div className="flex items-center gap-2 px-3.5 pt-3 pb-1.5">
+        <LayoutGrid className="w-4 h-4 text-zinc-400 shrink-0" />
+        <p className="text-[13px] font-bold text-zinc-800">
+          Step 1 · What do you want to make?
+        </p>
+      </div>
+      <div className="px-3.5 pb-3.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+          {categories.map((c) => {
+            const recommended = c.id === detectedCategory;
+            const active = cat === c.id;
+            return (
+              <button
+                key={c.id}
+                role="option"
+                aria-selected={active}
+                disabled={busy}
+                onClick={() => pickCategory(c.id)}
+                className={`relative min-h-[64px] rounded-xl border-2 px-2.5 py-2 text-left transition disabled:opacity-60 ${
+                  active
+                    ? "border-zinc-900 bg-zinc-900 text-white shadow-md"
+                    : recommended
+                    ? "border-emerald-400 bg-emerald-50/60 hover:border-emerald-500 text-zinc-900 shadow-sm"
+                    : "border-zinc-200 bg-white hover:border-zinc-500 hover:shadow-sm text-zinc-900"
+                }`}
+              >
+                {recommended && !active && (
+                  <span className="absolute -top-2 right-1.5 rounded-full bg-emerald-600 text-white text-[9px] font-bold px-1.5 py-0.5 shadow-sm">
+                    Recommended
+                  </span>
+                )}
+                <span className="flex items-center gap-1.5">
+                  <FileText className={`w-4 h-4 shrink-0 ${active ? "text-white" : "text-zinc-400"}`} />
+                  <span className="text-[14px] font-bold leading-tight">{c.label}</span>
+                </span>
+                <span
+                  className={`mt-0.5 block text-[10.5px] leading-snug ${
+                    active ? "text-zinc-300" : "text-zinc-400"
+                  } line-clamp-2`}
+                >
+                  {c.blurb || "4 designs"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* ---------------- STAGE 2 — ONLY this category's 4 templates ------- */}
+      {cat && (
+        <div ref={stage2Ref} className="border-t-2 border-dashed border-zinc-200 px-3.5 py-3">
+          <div className="flex items-center gap-2 pb-2.5">
+            <button
+              onClick={() => setCat(null)}
+              disabled={busy}
+              className="shrink-0 h-8 w-8 rounded-lg border border-zinc-300 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 flex items-center justify-center transition disabled:opacity-50"
+              title="Back to all document types"
+              aria-label="Back to all document types"
+            >
+              <ArrowLeft className="w-4 h-4" />
+            </button>
+            <p className="text-[13px] font-bold text-zinc-800">
+              {catLabel} · pick a design
+            </p>
+            {pickedTemplate && (
+              <span className="ml-auto inline-flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                <BadgeCheck className="w-3.5 h-3.5" /> locked
+              </span>
+            )}
+          </div>
+
+          <div
+            className="flex gap-2.5 overflow-x-auto pb-1 sd-chat-scroll"
+            role="listbox"
+            aria-label={`${catLabel} designs — tap one`}
+          >
+            {catTemplates.map((t) => {
+              const picked = pickedTemplateId === t.id;
+              return (
+                <button
+                  key={t.id}
+                  role="option"
+                  aria-selected={picked}
+                  disabled={busy}
+                  onClick={() => onOpenQuestions(t)}
+                  title={t.description}
+                  className={`group shrink-0 text-left rounded-2xl border-2 transition disabled:opacity-60 ${
+                    picked
+                      ? "border-zinc-900 shadow-lg"
+                      : "border-zinc-200 hover:border-zinc-500 hover:shadow-sm"
+                  }`}
+                  style={{ width: CARD_W }}
+                >
+                  <div className="relative">
+                    <TemplateThumb html={t.html} title={t.name} />
+                    {picked && (
+                      <span className="absolute top-1.5 right-1.5 w-7 h-7 rounded-full bg-zinc-900 text-white flex items-center justify-center shadow-md">
+                        <Check className="w-4 h-4" strokeWidth={3} />
+                      </span>
+                    )}
+                  </div>
+                  <div className="px-2.5 py-2">
+                    <p className="text-[13px] font-bold text-zinc-900 leading-tight truncate">
+                      {t.name}
+                    </p>
+                    <p className="text-[10px] text-zinc-400 leading-snug line-clamp-2 pt-0.5">
+                      {t.description}
+                    </p>
+                  </div>
+                  <div className="px-2.5 pb-2.5">
+                    <span className="flex items-center justify-center gap-1.5 w-full h-9 rounded-xl bg-zinc-900 text-white text-[12px] font-bold">
+                      <Sparkles className="w-3.5 h-3.5" />
+                      Use this design
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
