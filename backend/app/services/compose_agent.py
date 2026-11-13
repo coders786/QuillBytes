@@ -2079,6 +2079,128 @@ def _extract_function_calls(response: Any) -> List[Tuple[str, Dict[str, Any]]]:
 
 
 # ---------------------------------------------------------------------------
+# THE PSEUDO-CALL NET (found live on a teacher's phone): the lite brain
+# sometimes speaks its tool call as TEXT instead of using the native
+# function-call channel — the teacher reads raw machine junk like
+#   <call:default_api:save_intake{fields:{class_or_grade:Class 6-8,...}}>
+# right in the chat bubble. The net: PARSE the pseudo-syntax out of the
+# reply, APPLY what it meant (save_intake lands for real), and SCRUB every
+# fragment from anything a human ever sees.
+# ---------------------------------------------------------------------------
+
+_PSEUDO_CALL_OPEN_RE = re.compile(r"<call:(?:default_api:)?([A-Za-z_][A-Za-z0-9_]*)\s*\{")
+_PSEUDO_CALL_RESIDUE_RE = re.compile(r"</?call:[^>\n]{0,400}>?|</call>")
+
+
+def _parse_pseudo_args(body: str) -> Dict[str, Any]:
+    """Tolerant parser for the pseudo-JSON the model leaks — unquoted keys,
+    unquoted values: `fields:{class:Class 6-8,subject:Math}`. Returns a dict
+    of str values (nested `{...}` becomes a dict). Anything it cannot trust
+    it simply keeps as text — the executor re-validates anyway."""
+    body = (body or "").strip()
+    if not body:
+        return {}
+    out: Dict[str, Any] = {}
+    i, n = 0, len(body)
+    while i < n:
+        # next key
+        colon = body.find(":", i)
+        if colon < 0:
+            break
+        key = body[i:colon].strip().strip(",{}").strip()
+        j = colon + 1
+        while j < n and body[j] in " \t":
+            j += 1
+        if j >= n:
+            break
+        if body[j] == "{":
+            depth, k = 1, j + 1
+            while k < n and depth:
+                if body[k] == "{":
+                    depth += 1
+                elif body[k] == "}":
+                    depth -= 1
+                k += 1
+            raw = body[j + 1 : k - 1] if not depth else body[j + 1 : k]
+            out[key] = _parse_pseudo_args(raw)
+            i = k if not depth else n
+        else:
+            # raw value runs to the next top-level comma
+            depth, k = 0, j
+            while k < n:
+                ch = body[k]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    if depth == 0:
+                        break
+                    depth -= 1
+                elif ch == "," and depth == 0:
+                    break
+                k += 1
+            out[key] = body[j:k].strip().strip('"').strip()
+            i = k + 1
+    return {k: v for k, v in out.items() if k}
+
+
+def _extract_pseudo_calls(text: str) -> List[Dict[str, Any]]:
+    """Find every `<call:NAME{...}>` fragment in a reply. Returns dicts with
+    the tool name, the parsed args (best effort), and the span to scrub."""
+    found: List[Dict[str, Any]] = []
+    if not text or "<call:" not in text:
+        return found
+    for m in _PSEUDO_CALL_OPEN_RE.finditer(text):
+        name = m.group(1)
+        start = m.start()
+        body_start = m.end()  # just after '{'
+        depth, k = 1, body_start
+        while k < len(text) and depth:
+            if text[k] == "{":
+                depth += 1
+            elif text[k] == "}":
+                depth -= 1
+            k += 1
+        if depth:  # unbalanced — scrub to the end of the line at least
+            end = min(len(text), text.find(">", body_start) + 1 or len(text))
+            body = text[body_start:]
+        else:
+            end = k
+            body = text[body_start : k - 1]
+            # swallow the trailing '>' of `<call:...{...}>` if present
+            if end < len(text) and text[end] == ">":
+                end += 1
+        args = _parse_pseudo_args(body) if name == TOOL_SAVE_INTAKE else {}
+        found.append({"name": name, "args": args, "start": start, "end": end})
+    return found
+
+
+def _strip_pseudo_calls(text: Optional[str]) -> str:
+    """Remove every `<call:...>` fragment (and residue) from a reply — the
+    teacher never reads machine junk."""
+    if not text or "<call:" not in text:
+        return text or ""
+    spans = [(c["start"], c["end"]) for c in _extract_pseudo_calls(text)]
+    clean = text
+    for start, end in sorted(spans, reverse=True):
+        clean = clean[:start] + clean[end:]
+    clean = _PSEUDO_CALL_RESIDUE_RE.sub(" ", clean)
+    clean = re.sub(r"[ \t]{2,}", " ", clean)
+    clean = re.sub(r"\n{3,}", "\n\n", clean)
+    return clean.strip()
+
+
+def _apply_recovered_pseudo_calls(text: str, state: Dict[str, Any]) -> None:
+    """Land what the leaked pseudo-calls MEANT — today that is save_intake,
+    the common leak — straight into the turn state, without a model
+    round-trip (no function-response bookkeeping, no protocol risk)."""
+    for c in _extract_pseudo_calls(text):
+        if c["name"] == TOOL_SAVE_INTAKE and isinstance(c["args"], dict) and c["args"]:
+            fields = c["args"].get("fields") if isinstance(c["args"].get("fields"), dict) else c["args"]
+            if fields:
+                _execute_tool(TOOL_SAVE_INTAKE, {"fields": fields}, state)
+
+
+# ---------------------------------------------------------------------------
 # agent turn — the public entry point
 # ---------------------------------------------------------------------------
 
@@ -2196,6 +2318,14 @@ def run_agent_turn(
         )
         calls = _extract_function_calls(response)
 
+        # THE PSEUDO-CALL NET (see the net's header comment): whatever the
+        # model leaked as text gets landed (save_intake) and scrubbed, so
+        # the teacher only ever sees clean words.
+        raw_text = getattr(response, "text", "") or ""
+        if "<call:" in raw_text:
+            _apply_recovered_pseudo_calls(raw_text, state)
+        clean_text = _strip_pseudo_calls(raw_text)
+
         # THE LIBRARY NET (found live in production, twice): the lite model
         # answers "show the paper I made 1 year ago" with open_camera — the
         # old habit. When the teacher's words plainly ask to SEE a paper they
@@ -2256,7 +2386,7 @@ def run_agent_turn(
             })
 
         if not calls:
-            reply = (getattr(response, "text", "") or "").strip() or None
+            reply = clean_text.strip() or None
             break
 
         function_call_count += len(calls)
@@ -2436,7 +2566,10 @@ def run_agent_turn(
     # The lite model may speak the protocol directly in its final text:
     # the <guided_onboarding> block, <show_templates/> (legacy),
     # <status_pop> badges, and hand-authored <document_artifact> tags.
+    # (Raw <call:...> fragments were already scrubbed in the loop — this is
+    # the last-line net before the words reach a human.)
     if reply:
+        reply = _strip_pseudo_calls(reply)
         onboarding = arch.extract_guided_onboarding(reply)
         if onboarding and onboarding.get("questions"):
             existing_ob = next(

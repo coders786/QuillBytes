@@ -47,7 +47,7 @@ const ASK_TYPE: Omit<Ask, "answer"> = {
     "Exam paper",
     "Test / quiz",
     "Worksheet",
-    "Rebuild my old paper",
+    "Rebuild old paper",
     "Leave application",
     "Letter",
     "Notes / summary",
