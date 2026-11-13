@@ -1,0 +1,502 @@
+  1570→                  : [];
+  1571→                const composedEvent = (m.meta?.tool_events || []).find(
+  1572→                  (e) => e.type === "paper_composed"
+  1573→                );
+  1574→                const panels: { data: PanelData; variant: "details" | "interrogate" }[] =
+  1575→                  (m.meta?.tool_events || [])
+  1576→                    .filter(
+  1577→                      (e) =>
+  1578→                        (e.type === "asked_details" || e.type === "interrogated") &&
+  1579→                        e.panel?.questions?.length
+  1580→                    )
+  1581→                    .map((e) => ({
+  1582→                      data: e.panel as PanelData,
+  1583→                      variant:
+  1584→                        // The interrogate variant for the MANDATORY
+  1585→                        // pre-creation interrogation — and for ANY panel
+  1586→                        // before an artifact exists (nothing made yet, so
+  1587→                        // the panel IS the interrogation, whatever legacy
+  1588→                        // name an old session's event carries).
+  1589→                        e.type === "interrogated" || !hasArtifact
+  1590→                          ? ("interrogate" as const)
+  1591→                          : ("details" as const),
+  1592→                    }));
+  1593→                const stamp = m.role === "assistant" ? metaStamp(m.meta) : null;
+  1594→                const isLast = i === messages.length - 1;
+  1595→                return (
+  1596→                  <div
+  1597→                    key={i}
+  1598→                    className={`flex flex-col animate-fade-up ${
+  1599→                      m.role === "teacher" ? "items-end" : "items-start"
+  1600→                    }`}
+  1601→                  >
+  1602→                    {m.role === "assistant" && (
+  1603→                      // The face on every reply — Golu speaks here.
+  1604→                      <div className="flex items-center gap-1.5 mb-0.5">
+  1605→                        <Mascot
+  1606→                          state={isLast && sending ? "thinking" : "idle"}
+  1607→                          size={22}
+  1608→                          label="Golu"
+  1609→                        />
+  1610→                        <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
+  1611→                          Golu
+  1612→                        </span>
+  1613→                      </div>
+  1614→                    )}
+  1615→                    {m.text && (
+  1616→                      <div
+  1617→                        className={
+  1618→                          m.role === "teacher"
+  1619→                            ? "max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+  1620→                            : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+  1621→                        }
+  1622→                      >
+  1623→                        {m.text}
+  1624→                      </div>
+  1625→                    )}
+  1626→
+  1627→                    {/* Copy (prompt/reply) — user mandate: a copy button on
+  1628→                        every message; works on teacher and assistant turns. */}
+  1629→                    {m.text && <CopyButton text={m.text} className="mt-1 px-1" />}
+  1630→
+  1631→                    {imgs.length > 0 && (
+  1632→                      // Teacher photo turn — one thumbnail, or a grid when
+  1633→                      // several photos rode the same message.
+  1634→                      <div
+  1635→                        className={`mt-1.5 flex flex-wrap gap-1.5 ${
+  1636→                          imgs.length === 1 ? "" : "max-w-[85%]"
+  1637→                        }`}
+  1638→                      >
+  1639→                        {imgs.map((u, ui) => (
+  1640→                          <img
+  1641→                            key={ui}
+  1642→                            src={u}
+  1643→                            alt={`Photo you sent (${ui + 1})`}
+  1644→                            className={
+  1645→                              imgs.length === 1
+  1646→                                ? "max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+  1647→                                : "w-24 h-24 object-cover rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+  1648→                            }
+  1649→                            onClick={() => window.open(u, "_blank", "noopener")}
+  1650→                          />
+  1651→                        ))}
+  1652→                      </div>
+  1653→                    )}
+  1654→
+  1655→                    {m.role === "teacher" &&
+  1656→                      Array.isArray(m.meta?.file_names) &&
+  1657→                      (m.meta?.file_names as string[]).length > 0 && (
+  1658→                        // Teacher PDF attachments — muted chips under the bubble.
+  1659→                        <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+  1660→                          {(m.meta?.file_names as string[]).map((n, fi) => (
+  1661→                            <span
+  1662→                              key={fi}
+  1663→                              className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+  1664→                            >
+  1665→                              <FileText className="w-3 h-3 shrink-0" />
+  1666→                              <span className="truncate">{n}</span>
+  1667→                            </span>
+  1668→                          ))}
+  1669→                        </div>
+  1670→                      )}
+  1671→
+  1672→                    {m.role === "assistant" && (
+  1673→                      <div className="px-1">
+  1674→                        <ToolEventChips
+  1675→                          meta={m.meta ?? {}}
+  1676→                          busy={sending}
+  1677→                          onDownloadPdf={() => {
+  1678→                            if (!session) return;
+  1679→                            // THE INSTANT DOWNLOAD (the spec's Section 3):
+  1680→                            // the html artifact binds into a real A4 .pdf
+  1681→                            // from the same sheets the preview renders —
+  1682→                            // one engine, zero drift, no print dialog.
+  1683→                            if (htmlArtifact) {
+  1684→                              void instantDownload();
+  1685→                              return;
+  1686→                            }
+  1687→                            downloadComposePdf(session.id, session.title || "paper").catch(() =>
+  1688→                              setError("The PDF didn't come through — try again in a moment.")
+  1689→                            );
+  1690→                          }}
+  1691→                          onShare={() => {
+  1692→                            if (!session) return;
+  1693→                            shareComposePdf(session.id, session.title || "paper").catch(() =>
+  1694→                              setError("Sharing didn't go through — try again in a moment.")
+  1695→                            );
+  1696→                          }}
+  1697→                          onDownloadFile={handleDownloadFile}
+  1698→                        />
+  1699→                      </div>
+  1700→                    )}
+  1701→
+  1702→                    {/* The interrogation panel — pops up as part of the AI's
+  1703→                        message; cards fill locally, nothing auto-sends. The
+  1704→                        interrogate variant is the MANDATORY pre-creation
+  1705→                        interrogation (user mandate) with the AI's personalized
+  1706→                        intro. */}
+  1707→                    {m.role === "assistant" &&
+  1708→                      panels.map((p, pi) => (
+  1709→                        <QuestionPanel
+  1710→                          key={`panel-${pi}`}
+  1711→                          panel={p.data}
+  1712→                          variant={p.variant}
+  1713→                          busy={sending}
+  1714→                          onSubmit={(txt) => void send(txt)}
+  1715→                        />
+  1716→                      ))}
+  1717→
+  1718→                    {/* THE LIBRARY CARD (user mandate: a past paper shows on
+  1719→                        screen from any chat) — recall_paper's match, with
+  1720→                        the full artifact one tap away on this device. */}
+  1721→                    {m.role === "assistant" &&
+  1722→                      (m.meta?.tool_events || [])
+  1723→                        .filter((e) => e.type === "recalled")
+  1724→                        .map((ev, ri) => (
+  1725→                          <RecalledPaperCard
+  1726→                            key={`recalled-${i}-${ri}`}
+  1727→                            event={ev as ComposeToolEvent & { type: "recalled" }}
+  1728→                            busy={sending}
+  1729→                            onOpen={openRecalledChat}
+  1730→                          />
+  1731→                        ))}
+  1732→
+  1733→                    {/* The paper card — the artifact the agent just created,
+  1734→                        surfaced inside the conversation. */}
+  1735→                    {composedEvent && paper && (
+  1736→                      <button
+  1737→                        onClick={() => setPaperOpen(true)}
+  1738→                        className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm group"
+  1739→                      >
+  1740→                        <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+  1741→                          <FileText className="w-5 h-5" />
+  1742→                        </span>
+  1743→                        <span className="min-w-0">
+  1744→                          <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
+  1745→                            {paper.header?.exam_title || paper.header?.subject_name || session?.title || "Your paper"}
+  1746→                          </span>
+  1747→                          <span className="block text-[11px] text-zinc-500 font-medium">
+  1748→                            {typeof composedEvent.questions === "number"
+  1749→                              ? `${composedEvent.questions} questions · tap to open`
+  1750→                              : "Tap to open the paper"}
+  1751→                          </span>
+  1752→                        </span>
+  1753→                      </button>
+  1754→                    )}
+  1755→
+  1756→                    {/* THE INLINE A4 DOCUMENT CARD (the de-skilled pivot,
+  1757→                        the spec's Section 3): the document the Architect
+  1758→                        just wrote — a live mini-A4 thumbnail of the REAL
+  1759→                        compiled page 1, the version + change badge, and the
+  1760→                        guided action bar. History events whose html has
+  1761→                        rotated away fall back to the compact chip. */}
+  1762→                    {m.role === "assistant" &&
+  1763→                      (m.meta?.tool_events || [])
+  1764→                        .filter(
+  1765→                          (e) =>
+  1766→                            (e.type === "document_created" || e.type === "document_edited" ||
+  1767→                              e.type === "vision_fixed") &&
+  1768→                            typeof e.doc_id === "string"
+  1769→                        )
+  1770→                        .map((ev, di) => {
+  1771→                          const live =
+  1772→                            htmlArtifact && ev.doc_id === htmlArtifact.doc_id ? htmlArtifact : null;
+  1773→                          const vHtml = live
+  1774→                            ? ev.version === live.current
+  1775→                              ? live.html
+  1776→                              : (live.versions || []).find((vv) => vv.v === ev.version)?.html || live.html
+  1777→                            : "";
+  1778→                          const evKey = `${ev.doc_id}:${ev.version}`;
+  1779→                          const justArrived = justLandedRef.current === evKey && i === messages.length - 1;
+  1780→                          if (vHtml) {
+  1781→                            return (
+  1782→                              <Fragment key={`doc-${di}`}>
+  1783→                                <DocumentCard
+  1784→                                  docId={String(ev.doc_id)}
+  1785→                                  version={typeof ev.version === "number" ? ev.version : live?.current || 1}
+  1786→                                  title={String(ev.title || live?.title || session?.title || "Your document")}
+  1787→                                  summary={typeof ev.summary === "string" ? ev.summary : undefined}
+  1788→                                  pages={typeof ev.pages === "number" ? ev.pages : undefined}
+  1789→                                  html={vHtml}
+  1790→                                  busy={sending}
+  1791→                                  justArrived={justArrived}
+  1792→                                  onOpen={() => setPreviewOpen(true)}
+  1793→                                  onDownload={() => void instantDownload()}
+  1794→                                />
+  1795→                                {/* THE VISION STATUS BADGES (the spec's Section
+  1796→                                    5): the self-correction loop's live progress
+  1797→                                    rides the newest card — amber while it works,
+  1798→                                    emerald when verified. */}
+  1799→                                {i === messages.length - 1 && vision.state !== "idle" && (
+  1800→                                  <div
+  1801→                                    role="status"
+  1802→                                    aria-live="polite"
+  1803→                                    className={`mt-2 inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-[13px] font-bold shadow-sm animate-pop-in ${
+  1804→                                      vision.state === "checking"
+  1805→                                        ? "bg-amber-50 border-amber-300 text-amber-800"
+  1806→                                        : vision.state === "fixed"
+  1807→                                        ? "bg-emerald-50 border-emerald-400 text-emerald-800"
+  1808→                                        : vision.state === "ready"
+  1809→                                        ? "bg-emerald-50 border-emerald-400 text-emerald-800"
+  1810→                                        : "bg-amber-50 border-amber-300 text-amber-800"
+  1811→                                    }`}
+  1812→                                  >
+  1813→                                    {(vision.state === "checking" || vision.state === "failed") && (
+  1814→                                      <span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin shrink-0" />
+  1815→                                    )}
+  1816→                                    {vision.state === "checking"
+  1817→                                      ? "AI is checking the A4 layout…"
+  1818→                                      : vision.state === "fixed"
+  1819→                                      ? `✅ AI spotted ${vision.issues || 1} layout issue${(vision.issues || 1) === 1 ? "" : "s"} — auto-fixed ✓ Layout verified to fit A4.`
+  1820→                                      : vision.state === "ready"
+  1821→                                      ? "✅ Layout verified & formatted to fit A4."
+  1822→                                      : "AI couldn't fully auto-fix the layout — tell AI what to change below the PDF."}
+  1823→                                  </div>
+  1824→                                )}
+  1825→                              </Fragment>
+  1826→                            );
+  1827→                          }
+  1828→                          return (
+  1829→                            <button
+  1830→                              key={`doc-${di}`}
+  1831→                              onClick={() => setPreviewOpen(true)}
+  1832→                              className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm"
+  1833→                            >
+  1834→                              <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+  1835→                                <FileText className="w-5 h-5" />
+  1836→                              </span>
+  1837→                              <span className="min-w-0">
+  1838→                                <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
+  1839→                                  {(ev.title as string) || htmlArtifact?.title || session?.title || "Your document"}
+  1840→                                </span>
+  1841→                                <span className="block text-[11px] text-zinc-500 font-medium">
+  1842→                                  Doc #{String(ev.doc_id).replace(/^doc_/, "")} • Version {typeof ev.version === "number" ? ev.version : 1}
+  1843→                                  {typeof ev.pages === "number" ? ` · ${ev.pages} page${ev.pages === 1 ? "" : "s"}` : ""}
+  1844→                                  {" · tap to open"}
+  1845→                                </span>
+  1846→                              </span>
+  1847→                            </button>
+  1848→                          );
+  1849→                        })}
+  1850→
+  1851→                    {/* The model's own <status_pop> badges (the vision-loop
+  1852→                        protocol) — small progress chips under the reply. */}
+  1853→                    {m.role === "assistant" &&
+  1854→                      (m.meta?.tool_events || [])
+  1855→                        .filter((e) => e.type === "status_pop")
+  1856→                        .map((ev, pi) => (
+  1857→                          <div
+  1858→                            key={`pop-${pi}`}
+  1859→                            role="status"
+  1860→                            className={`mt-2 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-bold animate-pop-in ${
+  1861→                              ev.pop_type === "ready"
+  1862→                                ? "bg-emerald-50 border-emerald-400 text-emerald-800"
+  1863→                                : "bg-amber-50 border-amber-300 text-amber-800"
+  1864→                            }`}
+  1865→                          >
+  1866→                            {String(ev.text || "")}
+  1867→                          </div>
+  1868→                        ))}
+  1869→
+  1870→                    {/* THE GUIDED ONBOARDING CARD (Step 1 + Step 2 of the
+  1871→                        strict UX flow, one card): the template carousel and
+  1872→                        the at-most-7 question form. Closes when the flow
+  1873→                        produced its document. */}
+  1874→                    {m.role === "assistant" &&
+  1875→                      onboardingAnchor &&
+  1876→                      i === onboardingAnchor.index &&
+  1877→                      i > docLandedIndex &&
+  1878→                      templates.length > 0 && (
+  1879→                        <OnboardingFlow
+  1880→                          templates={templates}
+  1881→                          questions={onboardingAnchor.questions}
+  1882→                          pickedId={pickedTemplateId}
+  1883→                          busy={sending}
+  1884→                          onPick={pickTemplateQuiet}
+  1885→                          onSubmit={(txt) => void send(txt, undefined, { template: pickedTemplateId })}
+  1886→                        />
+  1887→                      )}
+  1888→
+  1889→                    {/* THE LEGACY CAROUSEL (old sessions' templates_shown
+  1890→                        events — kept so no past chat loses its flow). */}
+  1891→                    {m.role === "assistant" &&
+  1892→                      !onboardingAnchor &&
+  1893→                      i === templatesAnchorIndex &&
+  1894→                      i > docLandedIndex &&
+  1895→                      pickedTemplateId === null &&
+  1896→                      templates.length > 0 && (
+  1897→                        <TemplateCarousel
+  1898→                          templates={templates}
+  1899→                          pickedId={pickedTemplateId}
+  1900→                          busy={sending}
+  1901→                          onPick={pickTemplate}
+  1902→                        />
+  1903→                      )}
+  1904→
+  1905→                    {stamp && isLast && (
+  1906→                      <span className="px-1 mt-0.5 text-[10px] text-zinc-400 font-medium">{stamp}</span>
+  1907→                    )}
+  1908→                  </div>
+  1909→                );
+  1910→              })}
+  1911→
+  1912→              {/* The LIVE GUIDED ONBOARDING (the onboarding event arrived
+  1913→                  mid-stream, before the final verdict pins it onto the
+  1914→                  message meta). */}
+  1915→              {sending && liveOnboarding && (
+  1916→                <OnboardingFlow
+  1917→                  templates={templates}
+  1918→                  questions={liveOnboarding.questions}
+  1919→                  pickedId={pickedTemplateId}
+  1920→                  busy={sending}
+  1921→                  onPick={pickTemplateQuiet}
+  1922→                  onSubmit={(txt) => void send(txt, undefined, { template: pickedTemplateId })}
+  1923→                />
+  1924→              )}
+  1925→
+  1926→              {/* The LIVE legacy carousel (the old templates event arrived
+  1927→                  mid-stream). */}
+  1928→              {sending && !liveOnboarding && liveTemplates && pickedTemplateId === null && (
+  1929→                <TemplateCarousel
+  1930→                  templates={templates}
+  1931→                  pickedId={pickedTemplateId}
+  1932→                  busy={sending}
+  1933→                  onPick={pickTemplate}
+  1934→                />
+  1935→              )}
+  1936→
+  1937→              {/* The REGENERATE chip (user mandate: "a little retry option
+  1938→                  for a fully generated answer") — one tap remakes the
+  1939→                  artifact on screen as a fresh alternative; the previous
+  1940→                  version stays in the version tabs. */}
+  1941→              {canRegenerate && (
+  1942→                <div className="flex px-1">
+  1943→                  <button
+  1944→                    onClick={regenerateLast}
+  1945→                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-zinc-500 hover:text-zinc-900 text-[12px] font-bold transition"
+  1946→                    title="Make a fresh alternative with the same details — the old version stays in the tabs"
+  1947→                  >
+  1948→                    <RefreshCw className="w-3.5 h-3.5" />
+  1949→                    Dobarah banayein · Regenerate
+  1950→                  </button>
+  1951→                </div>
+  1952→              )}
+  1953→
+  1954→              {/* Optimistic teacher bubble while the engine thinks — the
+  1955→                  LIVE skill rail (user mandate) rides under it when the
+  1956→                  stream reports skills; the plain phrase is the fallback. */}
+  1957→              {(optimistic || optimisticImage || optimisticFiles) && (
+  1958→                <div className="flex flex-col items-end animate-fade-up">
+  1959→                  {optimistic && (
+  1960→                    <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-4 py-3 text-[16px] leading-relaxed shadow-sm">
+  1961→                      {optimistic}
+  1962→                    </div>
+  1963→                  )}
+  1964→                  {optimisticFiles && optimisticFiles.length > 0 && (
+  1965→                    <div className="mt-1.5 flex flex-wrap gap-1 justify-end">
+  1966→                      {optimisticFiles.map((n, fi) => (
+  1967→                        <span
+  1968→                          key={fi}
+  1969→                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+  1970→                        >
+  1971→                          <FileText className="w-3 h-3 shrink-0" />
+  1972→                          <span className="truncate">{n}</span>
+  1973→                        </span>
+  1974→                      ))}
+  1975→                    </div>
+  1976→                  )}
+  1977→                  {optimisticImage && (
+  1978→                    <img
+  1979→                      src={optimisticImage}
+  1980→                      alt="Photo you are sending"
+  1981→                      className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm"
+  1982→                    />
+  1983→                  )}
+  1984→                  {/* The rail (or the plain phrase) and the CANCEL sit side
+  1985→                      by side — cancel must be reachable in every state. */}
+  1986→                  <div className="w-full flex items-start justify-between gap-2">
+  1987→                    <div className="min-w-0 flex-1">
+  1988→                      {skillRows.length > 0 || skillPhase ? (
+  1989→                        <SkillRail
+  1990→                          rows={skillRows}
+  1991→                          phase={skillPhase}
+  1992→                          elapsed={elapsed}
+  1993→                          etaText={workingPhrase(Boolean(optimisticImage))}
+  1994→                        />
+  1995→                      ) : (
+  1996→                        <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
+  1997→                          <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
+  1998→                          <span className="min-w-0 truncate">
+  1999→                            {workingPhrase(Boolean(optimisticImage))}
+  2000→                            {elapsed > 0 ? ` · ${elapsed}s` : ""}
+  2001→                          </span>
+  2002→                        </div>
+  2003→                      )}
+  2004→                    </div>
+  2005→                    <button
+  2006→                      onClick={cancelSend}
+  2007→                      className="mt-2 shrink-0 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-red-400 hover:text-red-700 text-[12px] font-bold transition"
+  2008→                      title="Cancel this turn — then pick a different model and send again"
+  2009→                    >
+  2010→                      Cancel · روکیں
+  2011→                    </button>
+  2012→                  </div>
+  2013→                </div>
+  2014→              )}
+  2015→            </div>
+  2016→          )}
+  2017→        </main>
+  2018→
+  2019→        {/* Composer dock */}
+  2020→        <footer className="shrink-0 bg-zinc-100 px-3 sm:px-4 pb-3 pt-1.5">
+  2021→          <div className="max-w-2xl mx-auto space-y-1.5">
+  2022→            {/* Model select (user mandate: "add a model select feature here")
+  2023→                — the ORCHESTRATOR's brain, persisted on the device; the rail
+  2024→                above shows what the chosen brain does with its skills. */}
+  2025→            <div className="flex items-center justify-between gap-2 px-1">
+  2026→              <div className="flex items-center gap-3 min-w-0">
+  2027→                <label className="inline-flex items-center gap-1.5">
+  2028→                  <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+  2029→                    Model
+  2030→                  </span>
+  2031→                  <select
+  2032→                    value={chatModel}
+  2033→                    onChange={(e) => {
+  2034→                      setChatModelState(e.target.value);
+  2035→                      setChatModel(e.target.value);
+  2036→                    }}
+  2037→                    disabled={sending}
+  2038→                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+  2039→                    aria-label="Chat model — the brain the AI thinks with"
+  2040→                    title="The brain the chat AI thinks with"
+  2041→                  >
+  2042→                    {CHAT_MODELS.map((m) => (
+  2043→                      <option key={m.id} value={m.id}>
+  2044→                        {m.label} — {m.desc}
+  2045→                      </option>
+  2046→                    ))}
+  2047→                  </select>
+  2048→                </label>
+  2049→                <label className="inline-flex items-center gap-1.5">
+  2050→                  <span className="hidden sm:inline text-[10px] font-semibold uppercase tracking-wide text-zinc-400">
+  2051→                    Paper
+  2052→                  </span>
+  2053→                  <select
+  2054→                    value={paperModel}
+  2055→                    onChange={(e) => {
+  2056→                      setPaperModelState(e.target.value);
+  2057→                      setPaperModel(e.target.value);
+  2058→                    }}
+  2059→                    disabled={sending}
+  2060→                    className="h-8 rounded-lg border border-zinc-200 bg-white px-2 text-[11px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+  2061→                    aria-label="Paper engine — the brain that writes and edits the papers and documents"
+  2062→                    title="The brain that writes and edits papers & documents (model select for the paper engine)"
+  2063→                  >
+  2064→                    {PAPER_MODELS.map((m) => (
+  2065→                      <option key={m.id} value={m.id}>
+  2066→                        {m.label} — {m.desc}
+  2067→                      </option>
+  2068→                    ))}
+  2069→                  </select>
+
+[showing lines 1570-2069 of 2382; use offset=2070 with limit to continue reading]
