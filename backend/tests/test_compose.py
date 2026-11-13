@@ -1309,7 +1309,7 @@ def test_api_legacy_instant_and_interview_modes_kept(client, fake_agent):
         headers={"x-institution-id": "inst-compose"},
     ).json()
     assert body["mode"] == "instant"
-    assert body["messages"][0]["text"].startswith("Hi! I'm Golu, your document companion")
+    assert body["messages"][0]["text"].startswith("Hi! I'm Golu — tell me what to make")
     assert fake_agent["agent_systems"] == []  # static greeting, no agent call
     # instant + first_message authors immediately via the agent
     fake_agent["script"] = [

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Check, FileText, FolderOpen, Loader2, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import type { ComposeSessionSummary } from "@/lib/api";
 
@@ -16,6 +16,12 @@ import type { ComposeSessionSummary } from "@/lib/api";
  * column with a single primary action (New chat), the library as a quiet
  * row — never a competing slab — and no emoji in the chrome. Icons carry
  * meaning; words carry warmth; nothing shouts.
+ *
+ * THE NEW BRAIN (phone-first declutter pass): the model pickers ("the
+ * brains") moved OUT of the phone header — three buttons up there wrestled
+ * for thumb space with the menu and the title. They live here, in the
+ * quiet footer, through the `brains` slot; the header keeps only what a
+ * phone thumb needs: menu, identity, Saved, New.
  */
 
 function relativeWhen(iso: string | null | undefined): string {
@@ -46,6 +52,7 @@ export default function SessionSidebar({
   onClose,
   onOpenSavedDocs,
   savedDocsCount = 0,
+  brains,
 }: {
   sessions: ComposeSessionSummary[];
   activeId: string | null;
@@ -59,6 +66,9 @@ export default function SessionSidebar({
   /** "My Saved Documents" — the re-open/re-share safety net. */
   onOpenSavedDocs?: () => void;
   savedDocsCount?: number;
+  /** The model pickers ("the brains") — rendered in the quiet footer,
+   *  one calm home for settings on every screen size. */
+  brains?: ReactNode;
 }) {
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
@@ -173,11 +183,11 @@ export default function SessionSidebar({
           </div>
         ) : sessions.length === 0 ? (
           <p className="px-3 py-8 text-xs text-zinc-400 text-center leading-relaxed">
-            Your chats will appear here — one chat is one paper.
+            Your chats will appear here — one chat is one document.
           </p>
         ) : filtered.length === 0 ? (
           <p className="px-3 py-8 text-xs text-zinc-400 text-center leading-relaxed">
-            Kuch nahi mila — koi aur lafz try karein.
+            Nothing found — try a different word.
           </p>
         ) : (
           <ul className="space-y-px">
@@ -314,9 +324,17 @@ export default function SessionSidebar({
         )}
       </div>
 
-      <div className="px-4 py-3 border-t border-zinc-100">
+      {/* The brains — the model pickers' one calm home (see the header
+          comment). Renders nothing when the slot is empty. */}
+      {brains && (
+        <div className="px-3 pb-1 border-t border-zinc-100 pt-3">
+          {brains}
+        </div>
+      )}
+
+      <div className="px-4 py-3">
         <p className="text-[10.5px] text-zinc-400 leading-relaxed">
-          One chat = one paper. Everything happens by talking.
+          One chat = one document. Everything happens by talking.
         </p>
       </div>
     </div>

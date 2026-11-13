@@ -17,7 +17,6 @@ import {
   RefreshCw,
   Send,
   ShieldAlert,
-  SlidersHorizontal,
   X,
 } from "lucide-react";
 import CameraOverlay from "@/components/camera/CameraOverlay";
@@ -332,9 +331,6 @@ export default function ChatPage() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
-  // The brains popover — the model pickers live in ONE quiet corner of the
-  // header instead of a permanent row above the composer (declutter).
-  const [brainsOpen, setBrainsOpen] = useState(false);
   // VOICE MODE (user mandate: the mascot-led Urdu interrogation) — the
   // full-screen conversation with Golu's talking face.
   const [voiceOpen, setVoiceOpen] = useState(false);
@@ -509,13 +505,13 @@ export default function ChatPage() {
       const tail = left > 0 ? ` · ~${left}s left` : "";
       const over = elapsed > eta + 60 ? " · taking longer than usual…" : "";
       if (photo) {
-        if (elapsed < 12) return `Reading your photo · photo parh rahe hain…${tail}`;
-        if (elapsed < 35) return `Understanding it · samajh raha hoon…${tail}`;
-        return `Writing it out — a full page takes a couple of minutes · likha ja raha hai…${tail}${over}`;
+        if (elapsed < 12) return `Reading your photo…${tail}`;
+        if (elapsed < 35) return `Understanding it…${tail}`;
+        return `Writing it out — a full page takes a couple of minutes…${tail}${over}`;
       }
-      if (elapsed < 10) return `Thinking · soch raha hoon…${tail}`;
-      if (elapsed < 30) return `Gathering the details · details jama kar raha hoon…${tail}`;
-      return `Writing your document · likha ja raha hai…${tail}${over}`;
+      if (elapsed < 10) return `Thinking…${tail}`;
+      if (elapsed < 30) return `Gathering the details…${tail}`;
+      return `Writing your document…${tail}${over}`;
     },
     [elapsed]
   );
@@ -1325,7 +1321,7 @@ export default function ChatPage() {
         }
         forgetSession(id);
         void refreshSessions();
-        setError("That chat is gone — its storage rotated. Start a new paper.");
+        setError("That chat is gone — its storage rotated. Start a new chat.");
       }
     },
     [session?.id, setUrlSession, refreshSessions]
@@ -1695,6 +1691,64 @@ export default function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [session?.document, savedOpen, messages.length, sidebarCountReady]);
 
+  // THE BRAINS PANEL — the two model pickers, ONE calm home in the sidebar
+  // footer (rail + drawer). The phone header no longer wrestles with a
+  // third button; settings live where settings belong.
+  const brainsPanel = (
+    <div className="space-y-2.5">
+      <p className="text-[11px] font-bold uppercase tracking-wide text-zinc-400">
+        The brains
+      </p>
+      <label className="block">
+        <span className="block text-[11px] font-semibold text-zinc-500 pb-1">
+          Chat model — talks
+        </span>
+        <select
+          value={chatModel}
+          onChange={(e) => {
+            setChatModelState(e.target.value);
+            setChatModel(e.target.value);
+          }}
+          disabled={sending}
+          className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+          aria-label="Chat model — the brain the AI thinks with"
+          title="The brain the chat AI thinks with"
+        >
+          {CHAT_MODELS.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label} — {m.desc}
+            </option>
+          ))}
+        </select>
+      </label>
+      <label className="block">
+        <span className="block text-[11px] font-semibold text-zinc-500 pb-1">
+          Paper engine — writes
+        </span>
+        <select
+          value={paperModel}
+          onChange={(e) => {
+            setPaperModelState(e.target.value);
+            setPaperModel(e.target.value);
+          }}
+          disabled={sending}
+          className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+          aria-label="Paper engine — the brain that writes and edits the papers and documents"
+          title="The brain that writes and edits papers & documents"
+        >
+          {PAPER_MODELS.map((m) => (
+            <option key={m.id} value={m.id}>
+              {m.label} — {m.desc}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p className="text-[10px] text-zinc-400 leading-snug">
+        Model talks to you · Paper writes your document.
+      </p>
+    </div>
+  );
+
   const railSidebar = (
     <SessionSidebar
       sessions={sessions}
@@ -1709,6 +1763,7 @@ export default function ChatPage() {
         setSidebarOpen(false);
       }}
       savedDocsCount={savedDocsCount}
+      brains={brainsPanel}
     />
   );
   const drawerSidebar = (
@@ -1726,6 +1781,7 @@ export default function ChatPage() {
         setSidebarOpen(false);
       }}
       savedDocsCount={savedDocsCount}
+      brains={brainsPanel}
     />
   );
 
@@ -1888,120 +1944,27 @@ export default function ChatPage() {
           <div className="flex-1" />
 
           {/* MY SAVED DOCUMENTS at the top of the mobile screen (user
-              mandate: the safety net lives in the header too). */}
+              mandate: the safety net lives in the header too). Icon-only on
+              a phone — the label breathes on wider screens. */}
           <button
             onClick={() => setSavedOpen(true)}
-            className="h-9 pl-2.5 pr-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition"
+            className="w-9 h-9 sm:w-auto sm:h-9 sm:pl-2.5 sm:pr-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition"
             title="My Saved Documents — every doc you ever made, re-open and re-share"
             aria-label="Open My Saved Documents"
           >
-            <FolderOpen className="w-3.5 h-3.5" />
-            <span className="hidden xs:inline sm:inline">Saved</span>
+            <FolderOpen className="w-4 h-4" />
+            <span className="hidden sm:inline">Saved</span>
           </button>
 
-          {/* THE BRAINS POPOVER — both model pickers in one quiet button
-              instead of a permanent select row above the composer. */}
-          <button
-            onClick={() => setBrainsOpen((v) => !v)}
-            aria-expanded={brainsOpen}
-            aria-haspopup="dialog"
-            className={`h-9 w-9 rounded-lg border flex items-center justify-center transition ${
-              brainsOpen
-                ? "border-zinc-900 bg-zinc-900 text-white"
-                : "border-zinc-300 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
-            }`}
-            title="Model & paper engine — the brains"
-            aria-label="Choose the chat model and the paper engine"
-          >
-            <SlidersHorizontal className="w-4 h-4" />
-          </button>
-          {hasArtifact && (
-            <button
-              onClick={() => (htmlArtifact ? setPreviewOpen(true) : setPaperOpen(true))}
-              className="hidden sm:flex h-9 px-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold items-center gap-1.5 transition"
-              title={document ? "Open the current document" : "Open the current paper"}
-            >
-              <FileText className="w-3.5 h-3.5" />
-              {document ? (htmlArtifact ? "A4 Preview" : "Document") : "Paper"}
-            </button>
-          )}
           <button
             onClick={newPaper}
-            className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center gap-1.5 transition"
-            title="Start a new paper"
+            className="h-9 w-9 sm:w-auto sm:px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition"
+            title="Start a new chat"
+            aria-label="Start a new chat"
           >
-            <Plus className="w-3.5 h-3.5" />
+            <Plus className="w-4 h-4" />
             <span className="hidden sm:inline">New</span>
           </button>
-
-          {/* The popover itself — anchored under the header, closed by the
-              backdrop tap or a second tap on the sliders. */}
-          {brainsOpen && (
-            <>
-              <button
-                className="fixed inset-0 z-40 cursor-default"
-                onClick={() => setBrainsOpen(false)}
-                aria-label="Close the model picker"
-                tabIndex={-1}
-              />
-              <div
-                role="dialog"
-                aria-label="Model and paper engine"
-                className="absolute right-2 top-[52px] z-50 w-[290px] rounded-2xl border border-zinc-200 bg-white shadow-2xl p-3.5 space-y-3 animate-pop-in"
-              >
-                <p className="text-[11px] font-bold uppercase tracking-wide text-zinc-400">
-                  The brains
-                </p>
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-zinc-500 pb-1">
-                    Chat model — talks
-                  </span>
-                  <select
-                    value={chatModel}
-                    onChange={(e) => {
-                      setChatModelState(e.target.value);
-                      setChatModel(e.target.value);
-                    }}
-                    disabled={sending}
-                    className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-                    aria-label="Chat model — the brain the AI thinks with"
-                    title="The brain the chat AI thinks with"
-                  >
-                    {CHAT_MODELS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label} — {m.desc}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <label className="block">
-                  <span className="block text-[11px] font-semibold text-zinc-500 pb-1">
-                    Paper engine — writes
-                  </span>
-                  <select
-                    value={paperModel}
-                    onChange={(e) => {
-                      setPaperModelState(e.target.value);
-                      setPaperModel(e.target.value);
-                    }}
-                    disabled={sending}
-                    className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-                    aria-label="Paper engine — the brain that writes and edits the papers and documents"
-                    title="The brain that writes and edits papers & documents"
-                  >
-                    {PAPER_MODELS.map((m) => (
-                      <option key={m.id} value={m.id}>
-                        {m.label} — {m.desc}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <p className="text-[10px] text-zinc-400 leading-snug">
-                  Model talks to you · Paper writes your document.
-                </p>
-              </div>
-            </>
-          )}
         </header>
 
         {/* Transcript */}
@@ -2010,11 +1973,11 @@ export default function ChatPage() {
             <div className="min-h-full flex flex-col items-center justify-center px-4 py-8">
               <Mascot state="idle" size={72} label="Golu, your docs companion" />
               <h2 className="mt-3 text-xl sm:text-2xl font-bold text-zinc-900 text-center">
-                Chat your docs into existence.
+                What are we making today?
               </h2>
               <p className="mt-2 text-sm text-zinc-500 text-center max-w-md leading-relaxed">
-                Just say what you need — I'll ask for the rest, build it, check it, and hand you
-                the print-ready PDF. Nothing to learn.
+                Tell Golu what you need — a paper, an application, a letter — and it comes
+                back print-ready. Nothing to learn.
               </p>
 
               {/* The essentials pop-ups (user mandate: in chat, without voice,
@@ -2023,13 +1986,15 @@ export default function ChatPage() {
                 <EssentialsFlow onCompose={handleEssentialsCompose} />
               </div>
 
+              {/* The voice door — a calm outlined step, not a shout. One
+                  plain line: what it does, nothing about engines. */}
               <button
                 onClick={() => setVoiceOpen(true)}
-                className="mt-6 h-12 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-2 transition shadow-sm max-w-full"
-                title="Talk to Golu in Urdu — the voice interrogation"
+                className="mt-6 h-11 px-5 rounded-xl border border-zinc-300 bg-white hover:border-zinc-500 hover:bg-zinc-50 text-zinc-800 text-sm font-bold flex items-center gap-2 transition shadow-sm max-w-full"
+                title="Talk to Golu — speak, and he writes"
               >
                 <Mic className="w-4 h-4 shrink-0" />
-                <span className="truncate">Bol kar banao · Urdu voice</span>
+                <span className="truncate">Prefer to talk? Speak to Golu</span>
               </button>
             </div>
           ) : (
@@ -2493,7 +2458,7 @@ export default function ChatPage() {
                       className="mt-2 shrink-0 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-red-400 hover:text-red-700 text-[12px] font-bold transition"
                       title="Cancel this turn — then pick a different model and send again"
                     >
-                      Cancel · روکیں
+                      Cancel
                     </button>
                   </div>
                 </div>
@@ -2610,7 +2575,7 @@ export default function ChatPage() {
                 className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
               >
                 <Plus className="w-4 h-4" />
-                Start a new paper
+                Start a new chat
               </button>
             )}
 
@@ -2619,12 +2584,12 @@ export default function ChatPage() {
                 {dictation.listening ? (
                   <>
                     <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                    Recording · bol rahe hain… {dictation.elapsed}s (tap the mic to send)
+                    Recording… {dictation.elapsed}s — tap the mic again to send
                   </>
                 ) : (
                   <>
                     <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin" />
-                    Sun raha hoon… (listening)
+                    Listening…
                   </>
                 )}
               </p>

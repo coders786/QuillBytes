@@ -11,10 +11,18 @@ import Mascot from "@/components/chat/Mascot";
  *
  * Every question IS an assistant message — Golu's face, the Golu label, the
  * white bubble, right in the empty chat — and the first ask is the direct,
- * commanding one (user mandate): "بولیے — کیا بنانا ہے؟" (What do you want
- * to make?). No salam, no self-introduction, no paper-maker identity; the
- * questions talk DOCS in general — papers, tests, worksheets, applications,
- * letters, notes, PDFs — never one exam paper.
+ * friendly one: "What should we make today?" No salam, no self-introduction;
+ * the questions talk DOCS in general — papers, tests, worksheets,
+ * applications, letters, notes, PDFs — never one exam paper.
+ *
+ * THE NEW BRAIN (phone-first copy pass): ONE clean English line leads, ONE
+ * small Roman-Urdu helper sits under it. Urdu Arabic script is GONE from the
+ * screen copy — phone fonts mangle Nastaliq into broken shapes (user report:
+ * "broken text") — while Latin-script Roman Urdu keeps the warmth. No "·"
+ * separators, no duplicated bilingual walls: two short lines, then taps.
+ *
+ * THE CHIPS: a tidy 2-column grid of equal cells — a ragged flex-wrap of
+ * nine different-width pills read as clutter on a phone (user report).
  *
  * NOTHING auto-sends (the house rule): taps only grow the conversation; the
  * finished draft lands in the composer and Send stays the teacher's decision.
@@ -22,7 +30,7 @@ import Mascot from "@/components/chat/Mascot";
 
 interface Ask {
   key: string;
-  ur: string;
+  title: string;
   hint: string;
   chips?: string[];
   withInput?: boolean;
@@ -33,8 +41,8 @@ interface Ask {
 
 const ASK_TYPE: Omit<Ask, "answer"> = {
   key: "type",
-  ur: "بولیے — کیا بنانا ہے؟",
-  hint: "Boliye — kya banana hai? · What do you want to make?",
+  title: "What should we make today?",
+  hint: "Paper, application, letter — bata dein",
   chips: [
     "Exam paper",
     "Test / quiz",
@@ -50,15 +58,15 @@ const ASK_TYPE: Omit<Ask, "answer"> = {
 
 const ASK_CLASS: Omit<Ask, "answer"> = {
   key: "class",
-  ur: "کس کلاس کے لیے؟",
-  hint: "Kis class ke liye? · Which class is it for?",
+  title: "Which class is it for?",
+  hint: "Kis class ke liye hai?",
   chips: ["Class 1–5", "Class 6–8", "Class 9–10", "Class 11–12", "College", "Type my own"],
 };
 
 const ASK_SUBJECT: Omit<Ask, "answer"> = {
   key: "subject",
-  ur: "کون سا مضمون؟",
-  hint: "Konsa subject? · Which subject?",
+  title: "Which subject?",
+  hint: "Konsa subject?",
   chips: [
     "Sindhi",
     "Urdu",
@@ -74,10 +82,10 @@ const ASK_SUBJECT: Omit<Ask, "answer"> = {
 
 const ASK_TOPIC: Omit<Ask, "answer"> = {
   key: "topic",
-  ur: "کس بارے میں لکھوں؟",
-  hint: "Kis baare mein likhoon? · What should it say?",
+  title: "What should it say?",
+  hint: "Short likh dein — main baqi sambhal lunga",
   withInput: true,
-  inputPlaceholder: "Likhein… (type here)",
+  inputPlaceholder: "Type here… (likhein)",
 };
 
 /** Where each doc type leads next. */
@@ -109,10 +117,10 @@ function composeTopicText(type: string, topic: string): string {
   return `Write my leave application — ${topic}.`;
 }
 
-const DONE_FREE_UR = "نیچے لکھیں — میں سن رہا ہوں۔";
-const DONE_FREE_HINT = "Type below — I'm listening.";
-const DONE_UR = "تیار — کمپوزر میں لکھ دیا ہے۔ کچھ اور شامل کریں یا بھیج دیں۔";
-const DONE_HINT = "Ready — it's in the composer. Add anything or press Send.";
+const DONE_FREE_TITLE = "Type below — I'm listening.";
+const DONE_FREE_HINT = "Neeche likhein, main bana dunga.";
+const DONE_TITLE = "Ready — I've written it below.";
+const DONE_HINT = "Add anything you like, then press Send.";
 
 export default function EssentialsFlow({
   onCompose,
@@ -124,7 +132,7 @@ export default function EssentialsFlow({
   const [asks, setAsks] = useState<Ask[]>([{ ...ASK_TYPE }]);
   const [customFor, setCustomFor] = useState<string | null>(null);
   const [typed, setTyped] = useState("");
-  const [done, setDone] = useState<{ ur: string; hint: string; draft: string } | null>(null);
+  const [done, setDone] = useState<{ title: string; hint: string; draft: string } | null>(null);
 
   /** Mark the last ask answered and push the next one (or finish). */
   const answer = (value: string) => {
@@ -165,7 +173,7 @@ export default function EssentialsFlow({
   /** End the flow: show the done message and hand the draft to the composer. */
   const finish = (draft: string | null) => {
     setDone({
-      ur: draft === null ? DONE_FREE_UR : DONE_UR,
+      title: draft === null ? DONE_FREE_TITLE : DONE_TITLE,
       hint: draft === null ? DONE_FREE_HINT : DONE_HINT,
       draft: draft || "",
     });
@@ -179,15 +187,17 @@ export default function EssentialsFlow({
     setDone(null);
   };
 
+  /** ONE tidy cell of the chip grid — equal width, equal height, taps
+   *  comfortably on a phone (44px target). */
   const chip = (label: string, filled: boolean, onClick: () => void) => (
     <button
       key={label}
       type="button"
       onClick={onClick}
-      className={`h-9 px-3.5 rounded-full text-[13px] font-semibold border transition ${
+      className={`min-h-10 h-10 px-3 rounded-xl text-[13px] font-semibold border transition truncate ${
         filled
           ? "bg-zinc-900 text-white border-zinc-900"
-          : "bg-white text-zinc-700 border-zinc-300 hover:border-zinc-900 hover:text-zinc-900"
+          : "bg-white text-zinc-700 border-zinc-200 hover:border-zinc-900 hover:text-zinc-900 active:scale-[0.98]"
       }`}
     >
       {label}
@@ -208,20 +218,18 @@ export default function EssentialsFlow({
                 Golu
               </span>
             </div>
-            <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 shadow-sm">
-              <p dir="rtl" className="text-[15px] font-bold text-zinc-900 leading-relaxed">
-                {a.ur}
-              </p>
-              <p className="mt-0.5 text-[11px] text-zinc-400">{a.hint}</p>
+            <div className="max-w-full w-full sm:w-auto bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-4 py-3 shadow-sm">
+              <p className="text-[16px] font-bold text-zinc-900 leading-snug">{a.title}</p>
+              <p className="mt-0.5 text-[12px] text-zinc-400 leading-snug">{a.hint}</p>
 
               {a.answer && (
-                <span className="mt-2 inline-flex h-8 px-3 rounded-full text-[12px] font-semibold items-center bg-zinc-900 text-white border border-zinc-900">
-                  {a.answer}
+                <span className="mt-2.5 inline-flex max-w-full h-9 px-3 rounded-xl text-[12.5px] font-semibold items-center bg-zinc-900 text-white border border-zinc-900">
+                  <span className="truncate">{a.answer}</span>
                 </span>
               )}
 
               {!a.answer && a.chips && !showInput && (
-                <div className="mt-2.5 flex flex-wrap gap-1.5">
+                <div className="mt-3 grid grid-cols-2 gap-1.5 w-full sm:w-[340px]">
                   {a.chips.map((c) =>
                     chip(
                       c,
@@ -236,7 +244,7 @@ export default function EssentialsFlow({
 
               {!a.answer && showInput && (
                 <form
-                  className="mt-2.5 flex items-center gap-1.5"
+                  className="mt-3 flex items-center gap-1.5"
                   onSubmit={(e) => {
                     e.preventDefault();
                     if (typed.trim()) answer(typed.trim());
@@ -247,14 +255,14 @@ export default function EssentialsFlow({
                     value={typed}
                     onChange={(e) => setTyped(e.target.value)}
                     maxLength={120}
-                    placeholder={a.inputPlaceholder || "Likhein… (type here)"}
-                    className="flex-1 min-w-0 h-9 px-3 rounded-xl border border-zinc-300 bg-white text-[14px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10"
+                    placeholder={a.inputPlaceholder || "Type here… (likhein)"}
+                    className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-zinc-300 bg-white text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10"
                     aria-label={a.hint}
                   />
                   <button
                     type="submit"
                     disabled={!typed.trim()}
-                    className="w-9 h-9 shrink-0 rounded-xl flex items-center justify-center bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-30 transition"
+                    className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-30 transition"
                     title="Next"
                     aria-label="Next question"
                   >
@@ -275,18 +283,16 @@ export default function EssentialsFlow({
               Golu
             </span>
           </div>
-          <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 shadow-sm">
-            <p dir="rtl" className="text-[15px] font-bold text-zinc-900 leading-relaxed">
-              {done.ur}
-            </p>
-            <p className="mt-0.5 text-[11px] text-zinc-400">{done.hint}</p>
+          <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-4 py-3 shadow-sm">
+            <p className="text-[16px] font-bold text-zinc-900 leading-snug">{done.title}</p>
+            <p className="mt-0.5 text-[12px] text-zinc-400 leading-snug">{done.hint}</p>
             <button
               type="button"
               onClick={restart}
               className="mt-2.5 inline-flex items-center gap-1 text-[11px] font-bold text-zinc-400 hover:text-zinc-900 transition"
             >
               <RotateCcw className="w-3 h-3" />
-              Shuru se — start over
+              Start over
             </button>
           </div>
         </div>

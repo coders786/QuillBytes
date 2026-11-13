@@ -88,8 +88,8 @@ export default function QuestionPanel({
         </span>
         <p className="text-[13px] font-bold text-zinc-900 leading-tight">
           {variant === "interrogate"
-            ? "Banane se pehle ek nazar · Quick check before I make it"
-            : "Chand tafseelat chahiye · A few details needed"}
+            ? "Quick check before I make it"
+            : "A few details, please"}
         </p>
       </div>
 
@@ -142,7 +142,7 @@ export default function QuestionPanel({
                   disabled={busy}
                   maxLength={200}
                   className="w-full h-10 px-3 rounded-xl border border-zinc-300 bg-white text-[14px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10 transition disabled:opacity-50"
-                  placeholder="Likhein… (type here)"
+                  placeholder="Type here… (likhein)"
                   aria-label={q.label}
                 />
               )}
@@ -166,14 +166,14 @@ export default function QuestionPanel({
           ) : (
             <SendHorizontal className="w-4 h-4" />
           )}
-          Send answers · جواب بھیجیں
+          Send answers
           <span className="text-white/60 font-semibold">
             {answeredCount}/{questions.length}
           </span>
         </button>
         <p className="mt-1.5 text-center text-[10px] text-zinc-400">
           {variant === "interrogate"
-            ? "Jawab do — Golu foran banayega. (Answer these — I'll make it right after.)"
+            ? "Answer these — I'll make it right after."
             : "Select freely — nothing is sent until you press the button."}
         </p>
       </div>

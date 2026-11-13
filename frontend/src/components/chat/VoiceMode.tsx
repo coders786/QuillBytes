@@ -8,25 +8,33 @@ import { blobToDataUrl, useVoiceRecorder } from "@/hooks/useVoiceRecorder";
 import { transcribeAudio, type ComposeSessionState } from "@/lib/api";
 
 /**
- * VoiceMode — "Golu se baat" (talk to the pet): the MASCOT-led Urdu
- * interrogation (user mandate: "a mascot or something as a face with lipsync
- * and talking back and forth in Urdu as interrogation").
+ * VoiceMode — "talk to Golu": the MASCOT-led voice interrogation (user
+ * mandate: "a mascot or something as a face with lipsync and talking back
+ * and forth in Urdu as interrogation").
  *
  * Before an artifact exists the mascot runs a short scripted interrogation —
  * one question at a time, SPOKEN in Urdu (Gemini TTS + lipsync), answered by
  * voice (Gemini ASR) or typing — then composes through the normal chat
  * pipeline (the whole agentic engine, live preview and skills still work).
  * No salam, no self-introduction, no paper-maker identity (user mandate:
- * "just ask what do you want to make") — the FIRST line is the direct ask:
- * "بولیے — کیا بنانا ہے؟" and every question talks DOCS in general, never
- * one exam paper. After the artifact lands, the overlay becomes a hands-free
- * conversation: the mascot speaks every reply, the mic sends every spoken edit.
+ * "just ask what do you want to make") — the FIRST line is the direct ask
+ * and every question talks DOCS in general, never one exam paper. After the
+ * artifact lands, the overlay becomes a hands-free conversation: the mascot
+ * speaks every reply, the mic sends every spoken edit.
+ *
+ * THE NEW BRAIN (phone-first copy pass): what the mascot SPEAKS stays Urdu
+ * (the TTS payload), but what the SCREEN shows leads with a clean
+ * English/Roman line — the Urdu script sits under it, small and muted, as
+ * the transcript of the voice. Nastaliq at headline size is what read as
+ * "broken text" on the phone.
  */
 
 interface Question {
   id: string;
+  /** What Golu SAYS — the Urdu TTS payload. */
   ur: string;
-  roman: string;
+  /** What the SCREEN shows — one clean line, English with the Roman echo. */
+  display: string;
 }
 
 /** The interrogation is DOCS-GENERIC (user mandate: "just ask what do you
@@ -36,25 +44,25 @@ const QUESTIONS: Question[] = [
   {
     id: "doc_request",
     ur: "بولیے — کیا بنانا ہے؟",
-    roman: "Boliye — kya banana hai?",
+    display: "What should we make? — Boliye, kya banana hai?",
   },
   {
     id: "doc_for",
     ur: "کس کے لیے — کون سی کلاس؟",
-    roman: "Kis ke liye — kaun si class?",
+    display: "Who is it for? Kis ke liye hai?",
   },
   {
     id: "doc_details",
     ur: "اور کیا ضروری ہے؟",
-    roman: "Aur kya zaroori hai?",
+    display: "Anything else it needs? Aur kya zaroori hai?",
   },
 ];
 
 const CONFIRM_UR = "سب مل گیا۔ بنا دوں؟";
-const CONFIRM_ROMAN = "Sab mil gaya. Bana doon?";
+const CONFIRM_DISPLAY = "All noted. Shall I make it?";
 
 const DONE_UR = "ہو گیا — آپ کا کام تیار ہے۔ کوئی تبدیلی چاہیے تو بتائیں۔";
-const DONE_ROMAN = "Ho gaya — aap ka kaam tayyar hai. Koi tabdeeli chahiye to batayein.";
+const DONE_DISPLAY = "Done — your document is ready. Tell me any change.";
 
 const SENDING_UR = "لکھا جا رہا ہے — ایک منٹ دیجیے۔";
 
@@ -175,7 +183,7 @@ export default function VoiceMode({
       const dataUrl = await blobToDataUrl(blob);
       const text = await transcribeAudio(dataUrl, lang);
       if (!text.trim()) {
-        setNotice("Kuch sunai nahi diya — dobara bol dein (nothing was heard)");
+        setNotice("Nothing was heard — bol dein dobara (say it again)");
         return;
       }
       if (phase === "ask") {
@@ -194,7 +202,7 @@ export default function VoiceMode({
       setNotice(
         e instanceof Error && e.message
           ? e.message
-          : "Voice hiccup — thori dair baad koshish karein",
+          : "Voice hiccup — please try again in a moment",
       );
     } finally {
       setTranscribing(false);
@@ -248,10 +256,10 @@ export default function VoiceMode({
       <header className="h-14 shrink-0 flex items-center gap-2 px-3 border-b border-zinc-200">
         <div className="min-w-0 flex-1">
           <h2 className="font-bold text-[15px] text-zinc-900 truncate">
-            Golu se baat — voice mode
+            Talk to Golu
           </h2>
           <p className="text-[11px] text-zinc-400 truncate">
-            boliye kya banana hai — tell Golu what to make
+            Speak — Urdu, Roman Urdu or English
           </p>
         </div>
         <button
@@ -283,19 +291,23 @@ export default function VoiceMode({
 
         {phase === "ask" && (
           <div className="mt-5 w-full max-w-md text-center">
-            <p dir="rtl" className="text-xl sm:text-2xl font-bold text-zinc-900 leading-relaxed">
+            <p className="text-lg sm:text-xl font-bold text-zinc-900 leading-relaxed">
+              {q.display}
+            </p>
+            <p dir="rtl" className="mt-1.5 text-sm text-zinc-400 leading-relaxed">
               {q.ur}
             </p>
-            <p className="mt-2 text-sm text-zinc-500">{q.roman}</p>
           </div>
         )}
 
         {phase === "confirm" && (
           <div className="mt-5 w-full max-w-md text-center">
-            <p dir="rtl" className="text-xl sm:text-2xl font-bold text-zinc-900 leading-relaxed">
+            <p className="text-lg sm:text-xl font-bold text-zinc-900 leading-relaxed">
+              {CONFIRM_DISPLAY}
+            </p>
+            <p dir="rtl" className="mt-1.5 text-sm text-zinc-400 leading-relaxed">
               {CONFIRM_UR}
             </p>
-            <p className="mt-2 text-sm text-zinc-500">{CONFIRM_ROMAN}</p>
             {answerList.length > 0 && (
               <div className="mt-4 flex flex-wrap justify-center gap-1.5">
                 {answerList.map((x) => (
@@ -314,7 +326,7 @@ export default function VoiceMode({
                 disabled={sending}
                 className="h-12 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold disabled:opacity-50 transition"
               >
-                Haan — bana do
+                Yes — make it
               </button>
               <button
                 onClick={() => {
@@ -324,7 +336,7 @@ export default function VoiceMode({
                 disabled={sending}
                 className="h-12 px-5 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-700 text-sm font-bold disabled:opacity-50 transition"
               >
-                Dobara poochein (ask again)
+                Ask again
               </button>
             </div>
           </div>
@@ -333,17 +345,21 @@ export default function VoiceMode({
         {phase === "chat" && (
           <div className="mt-5 w-full max-w-md text-center">
             <p
-              dir={lang === "english" ? "ltr" : "rtl"}
+              dir={lastReply ? (lang === "english" ? "ltr" : "rtl") : "ltr"}
               className="text-lg sm:text-xl font-bold text-zinc-900 leading-relaxed whitespace-pre-wrap"
             >
-              {lastReply || DONE_UR}
+              {lastReply || DONE_DISPLAY}
             </p>
-            {!lastReply && <p className="mt-2 text-sm text-zinc-500">{DONE_ROMAN}</p>}
+            {!lastReply && (
+              <p dir="rtl" className="mt-1.5 text-sm text-zinc-400 leading-relaxed">
+                {DONE_UR}
+              </p>
+            )}
             {hasArtifact && (
               <p className="mt-3 text-xs text-zinc-400">
                 {sending
-                  ? "Working · kaam ho raha hai…"
-                  : "Boliye — har tabdeeli awaaz se ho sakti hai (speak any change)"}
+                  ? "Working…"
+                  : "Speak any change — I'm listening."}
               </p>
             )}
           </div>
@@ -370,11 +386,11 @@ export default function VoiceMode({
         {/* The live status line */}
         <p className="mt-4 h-5 text-xs text-zinc-500" aria-live="polite">
           {recorder.recording
-            ? `Recording · bol rahe hain… ${recorder.elapsed}s`
+            ? `Recording… ${recorder.elapsed}s`
             : transcribing
-            ? "Sun raha hoon… (listening)"
+            ? "Listening…"
             : sending
-            ? "Paper tayyar ho raha hai…"
+            ? "Making it…"
             : notice || ""}
         </p>
         {notice && !recorder.recording && !transcribing && !sending && (
@@ -406,8 +422,8 @@ export default function VoiceMode({
               }`}
               title={
                 recorder.recording
-                  ? "Stop and send — rok kar bhejein"
-                  : "Boliye — press to speak"
+                  ? "Stop and send"
+                  : "Press to speak"
               }
               aria-label={
                 recorder.recording ? "Stop recording and send" : "Start speaking"
@@ -436,8 +452,8 @@ export default function VoiceMode({
               onChange={(e) => setTyped(e.target.value)}
               placeholder={
                 phase === "ask"
-                  ? "Ya type kar dein… (or type your answer)"
-                  : "Ya type kar dein… (or type your message)"
+                  ? "Or type your answer…"
+                  : "Or type your message…"
               }
               className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white px-3.5 text-[15px] placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10"
               aria-label="Typed answer"
@@ -467,7 +483,7 @@ export default function VoiceMode({
                 }}
                 className="h-10 px-4 rounded-xl text-xs font-bold text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
               >
-                Skip — chhor dein
+                Skip
               </button>
               <button
                 onClick={() => {
@@ -477,7 +493,7 @@ export default function VoiceMode({
                 }}
                 className="h-10 px-4 rounded-xl text-xs font-bold text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
               >
-                Bas bana do — just make it
+                Just make it
               </button>
             </div>
           )}

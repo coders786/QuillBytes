@@ -46,8 +46,10 @@ const SKILL_LABELS: Record<string, { en: string; ur: string }> = {
 };
 
 function skillLabel(skill: string): string {
+  // THE NEW BRAIN (phone-first copy): one clean English label per skill —
+  // the doubled "English · Roman Urdu" string was noise in a 280px rail.
   const meta = SKILL_LABELS[skill];
-  if (meta) return `${meta.en} · ${meta.ur}`;
+  if (meta) return meta.en;
   return skill.replace(/_/g, " ");
 }
 
@@ -111,9 +113,7 @@ export default function SkillRail({
         <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-zinc-800 animate-pulse" />
         <span className="min-w-0 truncate">
           {etaText ||
-            (phase === "thinking"
-              ? "Thinking · soch raha hoon…"
-              : "Working · kaam ho raha hai…")}
+            (phase === "thinking" ? "Thinking…" : "Working…")}
           {elapsed > 0 ? ` · ${elapsed}s` : ""}
         </span>
       </div>

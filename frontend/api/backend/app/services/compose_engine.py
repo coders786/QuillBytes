@@ -94,31 +94,31 @@ INTAKE_FIELDS = (
 )
 
 GREETING = (
-    "Hi! I'm Golu, your document companion. Tell me what you need — for example: "
-    "\"Class 5 Sindhi paper, 20 MCQs, 50 marks\" — and I'll compose it right away. "
-    "After that we just keep chatting to refine it. (English, Roman Urdu, Sindhi or "
-    "Urdu — I reply the way you talk.)"
+    "Hi! I'm Golu — tell me what to make. Example: 'Class 5 Sindhi paper, 20 MCQs, "
+    "50 marks' — I'll compose it, then we refine by just chatting. Type in English, "
+    "Roman Urdu, Sindhi or Urdu — I reply your way."
 )
 
 # Interview mode: the greeting IS the first interrogation question — no
-# model call is spent on it. Static, bilingual, asks for class first and
-# tells the teacher they can dump everything at once. One phone-friendly
-# breath, not a paragraph.
+# model call is spent on it. Static, one clean English line with the Roman
+# echo, asks for class first and tells the teacher they can dump everything
+# at once. One phone-friendly breath, not a paragraph.
 INTERVIEW_GREETING = (
-    "Hi! I'm Golu. Main chhote chhote sawal poochun ga taake cheez bilkul theek bane — "
-    "pehla sawal: kis class ke liye hai? (Sab pata hai? Sab kuch ek hi message mein likh dein — "
-    "main foran bana dunga.)"
+    "Hi, I'm Golu — I'll ask a few small questions so it comes out just right. "
+    "First one: which class is it for? (Already know it all? Send everything in "
+    "one message and I'll make it right away.)"
 )
 
-# Chat mode (engine v2 default): the front door. Warm, human, bilingual
-# Roman Urdu + English (user mandate), zero mode/engine words — it must
-# read like a familiar colleague, and fit on a phone screen in two short
-# lines. It names what the app ACTUALLY makes (documents of every kind),
-# and offers the two doors in: typing, or a photo of something existing.
+# Chat mode (engine v2 default): the front door. Warm, human, one clean
+# English line with a touch of Roman Urdu (the phone-first copy pass — no
+# Urdu script on screen, it renders broken on phone fonts), zero mode/engine
+# words — it must read like a familiar colleague, and fit on a phone screen
+# in two short lines. It names what the app ACTUALLY makes (documents of
+# every kind), and offers the two doors in: typing, or a photo of something
+# existing.
 CHAT_GREETING = (
-    "Assalam-o-alaikum! Main Golu hoon — boliye, kya banana hai? "
-    "An application, paper, letter, notes — likh dein, ya purani cheez ki photo bhej dein, "
-    "main dekh kar bana dunga."
+    "Hi, I'm Golu — kya banana hai? An application, a paper, a letter, notes — "
+    "type it below, or send a photo of the old one and I'll rebuild it clean."
 )
 
 _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate):
