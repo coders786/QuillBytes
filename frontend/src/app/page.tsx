@@ -509,13 +509,13 @@ export default function ChatPage() {
       const tail = left > 0 ? ` · ~${left}s left` : "";
       const over = elapsed > eta + 60 ? " · taking longer than usual…" : "";
       if (photo) {
-        if (elapsed < 12) return `Reading your photo · aap ki photo parh rahe hain…${tail}`;
-        if (elapsed < 35) return `Understanding the paper · paper samajh raha hoon…${tail}`;
-        return `Writing your paper — a full page takes a couple of minutes · paper likha ja raha hai…${tail}${over}`;
+        if (elapsed < 12) return `Reading your photo · photo parh rahe hain…${tail}`;
+        if (elapsed < 35) return `Understanding it · samajh raha hoon…${tail}`;
+        return `Writing it out — a full page takes a couple of minutes · likha ja raha hai…${tail}${over}`;
       }
       if (elapsed < 10) return `Thinking · soch raha hoon…${tail}`;
       if (elapsed < 30) return `Gathering the details · details jama kar raha hoon…${tail}`;
-      return `Writing your paper · paper likha ja raha hai…${tail}${over}`;
+      return `Writing your document · likha ja raha hai…${tail}${over}`;
     },
     [elapsed]
   );
@@ -1740,8 +1740,12 @@ export default function ChatPage() {
     void send(t);
   }, [inspectorInput, sending, htmlArtifact, send]);
 
-  const inspectorBar = htmlArtifact ? (
-    <div className="shrink-0 bg-white border-t border-zinc-200 px-2.5 py-2 flex items-center gap-2">
+  /** The inspector's bottom bar comes in two shapes: FULL (the desktop
+   *  side pane — input + the share trio, the only place it lives there)
+   *  and COMPACT (the full-screen overlay — the header already carries
+   *  the trio; a second copy under the page is pure noise on a phone). */
+  const inspectorEditRow = htmlArtifact ? (
+    <div className="flex items-center gap-2">
       <input
         value={inspectorInput}
         onChange={(e) => setInspectorInput(e.target.value)}
@@ -1754,12 +1758,12 @@ export default function ChatPage() {
         disabled={sending}
         placeholder="Tell AI what to change…"
         aria-label="Tell AI what to change on this document"
-        className="flex-1 min-w-0 h-12 rounded-xl border border-zinc-300 bg-white px-3.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
+        className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white px-3.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
       />
       <button
         onClick={submitInspectorEdit}
         disabled={sending || !inspectorInput.trim()}
-        className="shrink-0 w-12 h-12 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white flex items-center justify-center transition disabled:opacity-40"
+        className="shrink-0 w-11 h-11 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white flex items-center justify-center transition disabled:opacity-40"
         title="Send the change to the AI"
         aria-label="Send the change to the AI"
       >
@@ -1769,43 +1773,64 @@ export default function ChatPage() {
           <Send className="w-5 h-5" />
         )}
       </button>
-      {/* The teacher-friendly share pair (user mandate): the real PDF file
-          through the system share sheet + the picture-to-gallery path. */}
+    </div>
+  ) : null;
+
+  const inspectorShareRow = htmlArtifact ? (
+    /* The teacher-friendly share trio (user mandate): the real PDF file
+        through the system share sheet, the picture-to-gallery path, and
+        the instant PDF download. Equal thirds on a phone. */
+    <div className="flex items-center gap-2">
       <button
         onClick={() => void instantShare()}
         disabled={sending || shareBusy}
-        className="shrink-0 h-12 w-12 rounded-xl bg-green-600 hover:bg-green-700 text-white flex items-center justify-center transition disabled:opacity-50"
+        className="flex-1 min-w-0 h-11 rounded-xl bg-green-600 hover:bg-green-700 text-white text-[13px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
         title="Share on WhatsApp / Send File — the real PDF, one tap"
-        aria-label="Share on WhatsApp or send the file"
       >
         {shareBusy ? (
-          <span className="w-4.5 h-4.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+          <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
         ) : (
-          <MessageCircle className="w-5 h-5" />
+          <MessageCircle className="w-4 h-4 shrink-0" />
         )}
+        <span className="truncate">WhatsApp</span>
       </button>
       <button
         onClick={() => void instantSavePicture()}
         disabled={sending || savePicBusy}
-        className="shrink-0 h-12 w-12 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 flex items-center justify-center transition disabled:opacity-50"
+        className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
         title="Save as Picture (To Gallery)"
-        aria-label="Save the document as a picture to your gallery"
       >
         {savePicBusy ? (
-          <span className="w-4.5 h-4.5 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+          <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
         ) : (
-          <ImageDown className="w-5 h-5" />
+          <ImageDown className="w-4 h-4 shrink-0" />
         )}
+        <span className="truncate">Gallery</span>
       </button>
       <button
         onClick={() => void instantDownload()}
         disabled={pdfBusy || sending}
-        className="shrink-0 h-12 px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[14px] font-semibold flex items-center gap-1.5 transition disabled:opacity-50"
+        className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
         title="Instant Download PDF — the exact A4 sheets you see"
       >
-        {pdfBusy ? <Loader2 className="w-4.5 h-4.5 animate-spin" /> : <Download className="w-4.5 h-4.5" />}
-        <span className="hidden sm:inline">Download PDF</span>
+        {pdfBusy ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
+        <span className="truncate">PDF</span>
       </button>
+    </div>
+  ) : null;
+
+  const inspectorBar = htmlArtifact ? (
+    <div className="shrink-0 bg-white border-t border-zinc-200 px-2.5 py-2 space-y-2">
+      {inspectorEditRow}
+      {inspectorShareRow}
+    </div>
+  ) : null;
+
+  /** The overlay's slim bar — edit input only (the header holds the share
+   *  trio; duplicating it here crowds a phone for nothing). */
+  const inspectorBarCompact = htmlArtifact ? (
+    <div className="shrink-0 bg-white border-t border-zinc-200 px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      {inspectorEditRow}
     </div>
   ) : null;
 
@@ -1982,14 +2007,14 @@ export default function ChatPage() {
         {/* Transcript */}
         <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
           {empty ? (
-            <div className="min-h-full flex flex-col items-center justify-center px-4 py-10">
-              <Mascot state="idle" size={92} label="Golu, your docs companion" />
-              <h2 className="mt-4 text-xl sm:text-2xl font-bold text-zinc-900 text-center">
+            <div className="min-h-full flex flex-col items-center justify-center px-4 py-8">
+              <Mascot state="idle" size={72} label="Golu, your docs companion" />
+              <h2 className="mt-3 text-xl sm:text-2xl font-bold text-zinc-900 text-center">
                 Chat your docs into existence.
               </h2>
               <p className="mt-2 text-sm text-zinc-500 text-center max-w-md leading-relaxed">
-                Just talk — the AI asks for what it needs, builds and checks the document, and
-                hands you the PDF. Nothing else to learn.
+                Just say what you need — I'll ask for the rest, build it, check it, and hand you
+                the print-ready PDF. Nothing to learn.
               </p>
 
               {/* The essentials pop-ups (user mandate: in chat, without voice,
@@ -2000,11 +2025,11 @@ export default function ChatPage() {
 
               <button
                 onClick={() => setVoiceOpen(true)}
-                className="mt-7 h-12 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-2 transition shadow-sm"
+                className="mt-6 h-12 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-2 transition shadow-sm max-w-full"
                 title="Talk to Golu in Urdu — the voice interrogation"
               >
-                <Mic className="w-4 h-4" />
-                Bol kar banao — Golu se Urdu mein baat karein
+                <Mic className="w-4 h-4 shrink-0" />
+                <span className="truncate">Bol kar banao · Urdu voice</span>
               </button>
             </div>
           ) : (
@@ -2477,8 +2502,12 @@ export default function ChatPage() {
           )}
         </main>
 
-        {/* Composer dock — one row, nothing that doesn't earn its place. */}
-        <footer className="shrink-0 bg-zinc-100 px-3 sm:px-4 pb-3 pt-1.5">
+        {/* Composer dock — one row, nothing that doesn't earn its place.
+            MOBILE FIX: the bottom padding honors the safe-area inset so the
+            iPhone home indicator never sits on top of the input. */}
+        <footer
+          className="shrink-0 bg-zinc-100 px-3 sm:px-4 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+        >
           <div className="max-w-2xl mx-auto space-y-1.5">
             {pendingFiles.length > 0 && (
               // The attachment tray — photos AND PDFs wait here; NOTHING is
@@ -2664,72 +2693,80 @@ export default function ChatPage() {
           aria-label="Full A4 PDF inspector"
         >
           <div className="w-full lg:max-w-[820px] lg:my-3 lg:rounded-2xl lg:overflow-hidden lg:shadow-2xl h-full flex flex-col bg-zinc-200">
-            <div className="h-14 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
-              <button
-                onClick={() => setPreviewOpen(false)}
-                className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-                title="Back to the chat"
-                aria-label="Close the inspector"
-              >
-                <X className="w-5 h-5" />
-              </button>
-              <span className="text-[15px] font-bold text-zinc-900 truncate min-w-0 flex-1">
-                {htmlArtifact.title || "Document"}
-              </span>
-              <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
-                Doc #{String(htmlArtifact.doc_id).replace(/^doc_/, "")} • v{htmlArtifact.current}
-              </span>
-              {/* THE TEACHER-FRIENDLY SHARE PAIR (user mandate): WhatsApp
-                  first, picture second, PDF last — the big green button is
-                  the one the eyes go to. */}
-              <button
-                onClick={() => void instantShare()}
-                disabled={sending || shareBusy}
-                className="shrink-0 h-10 px-3 rounded-lg bg-green-600 hover:bg-green-700 text-white text-[12px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
-                title="Share on WhatsApp / Send File — the real PDF"
-              >
-                {shareBusy ? (
-                  <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-                ) : (
-                  <MessageCircle className="w-4 h-4" />
-                )}
-                WhatsApp
-              </button>
-              <button
-                onClick={() => void instantSavePicture()}
-                disabled={sending || savePicBusy}
-                className="shrink-0 h-10 px-3 rounded-lg border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[12px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
-                title="Save as Picture (To Gallery)"
-              >
-                {savePicBusy ? (
-                  <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
-                ) : (
-                  <ImageDown className="w-4 h-4" />
-                )}
-                <span className="hidden sm:inline">Picture</span>
-              </button>
-              <button
-                onClick={() => void instantDownload()}
-                disabled={pdfBusy || sending}
-                className="shrink-0 h-10 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-[12px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
-                title="Download the PDF — the exact sheets you see"
-              >
-                {pdfBusy ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  <Download className="w-4 h-4" />
-                )}
-                PDF
-              </button>
+            {/* MOBILE FIX: the header wraps into two calm rows on a phone —
+                identity up top, the share trio below at full tap width —
+                instead of five elements wrestling inside one 56px bar. */}
+            <div className="shrink-0 bg-white border-b border-zinc-200">
+              <div className="flex items-center gap-2 px-3 h-12">
+                <button
+                  onClick={() => setPreviewOpen(false)}
+                  className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                  title="Back to the chat"
+                  aria-label="Close the inspector"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+                <span className="text-[15px] font-bold text-zinc-900 truncate min-w-0 flex-1">
+                  {htmlArtifact.title || "Document"}
+                </span>
+                <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
+                  Doc #{String(htmlArtifact.doc_id).replace(/^doc_/, "")} • v{htmlArtifact.current}
+                </span>
+              </div>
+              {/* THE TEACHER-FRIENDLY SHARE TRIO (user mandate): WhatsApp
+                  first — the big green button is the one the eyes go to. */}
+              <div className="flex items-center gap-2 px-3 pb-2.5">
+                <button
+                  onClick={() => void instantShare()}
+                  disabled={sending || shareBusy}
+                  className="flex-1 min-w-0 h-10 rounded-lg bg-green-600 hover:bg-green-700 text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                  title="Share on WhatsApp / Send File — the real PDF"
+                >
+                  {shareBusy ? (
+                    <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
+                  ) : (
+                    <MessageCircle className="w-4 h-4 shrink-0" />
+                  )}
+                  <span className="truncate">WhatsApp</span>
+                </button>
+                <button
+                  onClick={() => void instantSavePicture()}
+                  disabled={sending || savePicBusy}
+                  className="flex-1 min-w-0 h-10 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                  title="Save as Picture (To Gallery)"
+                >
+                  {savePicBusy ? (
+                    <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
+                  ) : (
+                    <ImageDown className="w-4 h-4 shrink-0" />
+                  )}
+                  <span className="truncate">Gallery</span>
+                </button>
+                <button
+                  onClick={() => void instantDownload()}
+                  disabled={pdfBusy || sending}
+                  className="flex-1 min-w-0 h-10 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                  title="Download the PDF — the exact sheets you see"
+                >
+                  {pdfBusy ? (
+                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                  ) : (
+                    <Download className="w-4 h-4 shrink-0" />
+                  )}
+                  <span className="truncate">PDF</span>
+                </button>
+              </div>
             </div>
             <div className="relative flex-1 min-h-0 flex flex-col">
               <VisionPill state={vision.state} issues={vision.issues} />
               {/* THE BIG FRIENDLY TIP (user mandate) — shown once per
-                  document the first time it opens. */}
+                  document the first time it opens. Positioned without any
+                  transform (a transform here fought the pop-in animation
+                  and slid the banner half off the phone screen). */}
               {inspectorTip && (
                 <div
                   role="status"
-                  className="absolute z-30 left-1/2 -translate-x-1/2 top-2 w-[92%] max-w-md rounded-2xl border-2 border-emerald-300 bg-emerald-50 shadow-lg px-4 py-3 animate-pop-in"
+                  className="absolute z-30 inset-x-2 mx-auto top-2 max-w-md rounded-2xl border-2 border-emerald-300 bg-emerald-50 shadow-lg px-4 py-3 animate-pop-in"
                 >
                   <div className="flex items-start gap-2.5">
                     <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
@@ -2775,7 +2812,7 @@ export default function ChatPage() {
                 }}
               />
             </div>
-            {inspectorBar}
+            {inspectorBarCompact}
           </div>
         </div>
       )}

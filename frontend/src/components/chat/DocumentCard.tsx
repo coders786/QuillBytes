@@ -227,7 +227,7 @@ export default function DocumentCard({
             ) : (
               <ImageDown className="w-4 h-4 shrink-0" />
             )}
-            <span className="truncate">Save Picture</span>
+            <span className="truncate">To Gallery</span>
           </button>
           <button
             onClick={onDownload}
@@ -240,7 +240,7 @@ export default function DocumentCard({
             ) : (
               <FileDown className="w-4 h-4 shrink-0" />
             )}
-            <span className="truncate">Download PDF</span>
+            <span className="truncate">Get PDF</span>
           </button>
         </div>
       </div>

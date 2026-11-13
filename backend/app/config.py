@@ -60,6 +60,15 @@ class Settings(BaseSettings):
 
 settings = Settings()
 
+# Ambient-environment guard: sandboxes and other tooling sometimes export a
+# DATABASE_URL (e.g. file:/... for an unrelated app) that pydantic-settings
+# would faithfully ingest and SQLAlchemy would choke on. A file: URL is never
+# a valid SQLAlchemy URL, so it is NEVER ours — sanitize it to the local
+# SQLite default. A proper env var set for THIS app always starts with
+# sqlite:///, postgresql+asyncpg:// or postgres://.
+if settings.DATABASE_URL.startswith("file:") or settings.DATABASE_URL.strip() == "":
+    settings.DATABASE_URL = "sqlite:///./sonardocs.db"
+
 # Ensure storage directories exist
 os.makedirs(settings.STORAGE_DIR, exist_ok=True)
 os.makedirs(settings.GENERATED_PDF_DIR, exist_ok=True)

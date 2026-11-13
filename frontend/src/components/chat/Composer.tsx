@@ -1,6 +1,6 @@
 "use client";
 
-import { useRef } from "react";
+import { useEffect, useRef } from "react";
 import { Camera, ImagePlus, Loader2, Mic, Send, Square } from "lucide-react";
 import type { UseDictation } from "@/hooks/useDictation";
 
@@ -11,6 +11,12 @@ import type { UseDictation } from "@/hooks/useDictation";
  * the send arrow the moment the teacher types or attaches. Enter sends;
  * Shift+Enter breaks a line. The camera button inverts to solid black when
  * the agent asks for a photo. Muted monochrome throughout.
+ *
+ * MOBILE FIX (found live on a phone): the box grew only on real typing
+ * (onInput) — text placed programmatically (the essentials prefill, voice
+ * transcription) left the textarea at its one-line height and CLIPPED the
+ * words mid-line. The height now reacts to the VALUE itself, whatever put
+ * it there, and the placeholder is short enough to never wrap on a phone.
  */
 export default function Composer({
   value,
@@ -36,9 +42,20 @@ export default function Composer({
   /** Pending PDF attachments — an attachment alone is sendable. */
   hasAttachments?: boolean;
 }) {
+  const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const galleryRef = useRef<HTMLInputElement | null>(null);
   const typing = value.trim().length > 0 || !!hasAttachments;
   const canSend = !disabled && !sending && typing;
+
+  /** THE GROW-WITH-CONTENT EFFECT — runs whenever the value changes, from
+   *  any source (keystroke, prefill, dictation). One line at rest; grows to
+   *  the content up to the cap; shrinks back when the message clears. */
+  useEffect(() => {
+    const el = textareaRef.current;
+    if (!el) return;
+    el.style.height = "auto";
+    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+  }, [value]);
 
   /** The ONE trailing control: mic when idle, stop while recording, send
    *  the moment there is something to send. The mic NEVER lingers under
@@ -51,6 +68,7 @@ export default function Composer({
       <div className="flex-1 min-w-0 flex items-end rounded-[22px] border border-zinc-300 bg-white focus-within:border-zinc-500 focus-within:ring-2 focus-within:ring-zinc-900/10 transition sd-prompt">
         <textarea
           id="composer-input"
+          ref={textareaRef}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
@@ -60,13 +78,8 @@ export default function Composer({
             }
           }}
           rows={1}
-          placeholder="Boliye — kya banana hai…"
-          className="flex-1 min-w-0 resize-none bg-transparent pl-4 pr-1 py-3.5 text-[16px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-40 min-h-[52px]"
-          onInput={(e) => {
-            const el = e.currentTarget;
-            el.style.height = "auto";
-            el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-          }}
+          placeholder="Kya banana hai?"
+          className="flex-1 min-w-0 resize-none bg-transparent pl-4 pr-1 py-3.5 text-[16px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[140px] overflow-y-auto"
           aria-label="Message the paper companion"
         />
 
