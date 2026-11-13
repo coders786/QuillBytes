@@ -1680,16 +1680,20 @@ export default function ChatPage() {
   // The sidebar body variants: the desktop rail has no close; the MOBILE
   // DRAWER carries the big obvious X (the menu must never trap anyone).
   // The device library's saved-document count (the sidebar badge) —
-  // refreshed when the session moves or the panel opens.
+  // refreshed when the session moves or the panel opens. The count reads
+  // localStorage, which the server can't see: it renders only AFTER mount
+  // so hydration sees the exact same HTML the server sent (React #418).
+  const [sidebarCountReady, setSidebarCountReady] = useState(false);
+  useEffect(() => setSidebarCountReady(true), []);
   const savedDocsCount = useMemo(() => {
-    if (typeof window === "undefined") return 0;
+    if (!sidebarCountReady) return 0;
     try {
       return collectSavedDocs().length;
     } catch {
       return 0;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.document, savedOpen, messages.length]);
+  }, [session?.document, savedOpen, messages.length, sidebarCountReady]);
 
   const railSidebar = (
     <SessionSidebar
