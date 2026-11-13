@@ -233,10 +233,11 @@ function friendlyError(e: unknown): string {
  */
 function displayAssistantText(t: string): string {
   if (!t || !t.includes("<call:")) return t;
-  return t
-    .replace(/<call:[\s\S]*?>|<\/call>/g, " ")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim();
+  let out = t.replace(/<call:[\s\S]*?>|<\/call>/g, " ");
+  // Unterminated fragment (truncated storage) — cut from <call: to the end.
+  const i = out.indexOf("<call:");
+  if (i >= 0) out = out.slice(0, i);
+  return out.replace(/[ \t]{2,}/g, " ").trim();
 }
 
 function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {

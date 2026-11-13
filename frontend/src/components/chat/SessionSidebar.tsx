@@ -31,10 +31,11 @@ import type { ComposeSessionSummary } from "@/lib/api";
  */
 function cleanSnippet(s: string | null | undefined): string {
   if (!s || !s.includes("<call:")) return s || "";
-  return s
-    .replace(/<call:[\s\S]*?>|<\/call>/g, " ")
-    .replace(/[ \t]{2,}/g, " ")
-    .trim();
+  let out = s.replace(/<call:[\s\S]*?>|<\/call>/g, " ");
+  // Unterminated fragment (truncated storage) — cut from <call: to the end.
+  const i = out.indexOf("<call:");
+  if (i >= 0) out = out.slice(0, i);
+  return out.replace(/[ \t]{2,}/g, " ").trim();
 }
 
 function relativeWhen(iso: string | null | undefined): string {
