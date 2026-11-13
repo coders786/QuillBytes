@@ -24,6 +24,19 @@ import type { ComposeSessionSummary } from "@/lib/api";
  * phone thumb needs: menu, identity, Saved, New.
  */
 
+/**
+ * cleanSnippet — old chat summaries may carry the lite brain's leaked
+ * pseudo tool-call text ("<call:default_api:...>"). The display never
+ * shows machine junk, whatever the stored snippet says.
+ */
+function cleanSnippet(s: string | null | undefined): string {
+  if (!s || !s.includes("<call:")) return s || "";
+  return s
+    .replace(/<call:[\s\S]*?>|<\/call>/g, " ")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
 function relativeWhen(iso: string | null | undefined): string {
   if (!iso) return "";
   const d = new Date(iso);
@@ -268,7 +281,7 @@ export default function SessionSidebar({
                           )}
                           {s.last_snippet && (
                             <span className="block truncate text-[11px] text-zinc-400 leading-snug mt-px">
-                              {s.last_snippet}
+                              {cleanSnippet(s.last_snippet)}
                             </span>
                           )}
                         </span>
