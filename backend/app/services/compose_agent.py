@@ -85,6 +85,7 @@ import os
 import re
 import tempfile
 import time
+from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.services.compose_engine import (
@@ -151,6 +152,15 @@ TOOL_ASK_DETAILS = "ask_details"
 TOOL_INTERROGATE = "interrogate"
 TOOL_RUN_BATCH = "run_batch_ocr"
 TOOL_COMPOSE_PAPER_SET = "compose_paper_set"
+
+# THE LIBRARY SKILL (user mandate: "local storage for retaining memories and
+# past chats and add a skill when someone in another chat asks about a past
+# paper they made 1 year ago e.g. so use the skill for showing that paper on
+# the screen"): searches the DEVICE-LOCAL chat library (the client keeps
+# every past chat in localStorage and sends a compact index each turn) and
+# surfaces the matched old paper as a card the teacher can open on screen —
+# from ANY chat, even a year later. Deterministic: zero engine calls.
+TOOL_RECALL_PAPER = "recall_paper"
 
 # THE SURGICAL WAVE (user mandate: "give the AI more tools and more
 # intelligence"): five focused skills for the most common paper asks. Four
@@ -501,6 +511,15 @@ YOUR TOOLS — and when to use them:
    — "is paper ko Urdu mein bana do", "translate it to English / Sindhi".
    Pass the target language. The engine rewrites every question in that
    language; the teacher's layout and version tabs ride along untouched.
+22. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved
+   on this device. When they ask about a paper or document they made
+   BEFORE — "show the paper I made 1 year ago", "mera purana paper
+   dikhao", "woh Class 6 ka test nikalo" — call it with their words as the
+   query and the time they named as the period. The matched paper pops up
+   on their screen as a card they can open. Found or not, the tool result
+   is the truth — never invent a past paper. When they want an old paper
+   REMADE, its details are already known: pre-fill the interrogation cards
+   with them instead of asking again.
 
 THE ORCHESTRATOR RULE — WORKERS DO THE WORK, RESULTS ARE THE TRUTH (hard
 user mandate — found live: the model claimed a layout change that never
@@ -579,6 +598,13 @@ with create_document.
 FREE CHAT: if the teacher is just talking (greeting, question about you, anything
 unrelated to papers), simply talk back warmly in 1-3 sentences. Do not call tools,
 do not steer them into making a paper.
+
+THE LIBRARY (local memory, user mandate): every chat on this device is kept on the
+device itself — months or years later. When the teacher refers to ANYTHING they made
+in a past chat ("pichle saal ka paper", "the test from December", "my old letter"),
+{TOOL_RECALL_PAPER} is how you reach it: the search runs on their saved library and
+the match shows on their screen. A found paper is reusable material — open it,
+remake it, or export it — and its details count as KNOWN for the interrogation.
 
 PRINT ECONOMY (the teacher prints the paper and pays for every page):
 - MCQ-first by default; options 1-5 words; questions as short as meaning allows.
@@ -1260,6 +1286,37 @@ def _build_tools(types: Any) -> List[Any]:
                     required=["language"],
                 ),
             ),
+            types.FunctionDeclaration(
+                name=TOOL_RECALL_PAPER,
+                description=(
+                    "Search the teacher's own LIBRARY — the past chats saved "
+                    "on this device — for a paper or document they made "
+                    "before, even a year ago ('show the paper I made last "
+                    "year', 'mera purana paper dikhao', 'woh Class 6 ka test "
+                    "nikalo'). The matched paper shows up on their screen as "
+                    "a card they can open. Pass the teacher's words as query "
+                    "and the time they named as period. Also use it when "
+                    "they want to reuse or remake an old paper."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "query": types.Schema(
+                            type=t.STRING,
+                            description="What to find, in the teacher's own "
+                            "words — subject, class, topic, exam type "
+                            "('Class 5 Sindhi test', 'annual exam science').",
+                        ),
+                        "period": types.Schema(
+                            type=t.STRING,
+                            description="When it was made, when the teacher "
+                            "named a time — '1 year ago', 'last month', "
+                            "'3 weeks ago', '2024'. Omit for all time.",
+                        ),
+                    },
+                    required=["query"],
+                ),
+            ),
         ]),
     ]
 
@@ -1652,6 +1709,7 @@ def _structured_compose_call(
     contents: Any,
     language: Optional[str] = None,
     model: Optional[str] = None,
+    weight: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """The compose_paper power: a second model call pinned to JSON output
     (response_mime_type=application/json). The paper's exact shape is spelled
@@ -1675,9 +1733,10 @@ def _structured_compose_call(
     # model's internal deadline (found live: medium thinking + 24k cap on
     # 3.7-flash blew straight past it; the whole turn hung).
     # LANGUAGE FLOORS (user mandate) ride on top: a Sindhi paper thinks
-    # atleast medium, english low, urdu in between — the deadline stays
-    # guarded by the turn clock, not by starving the harder languages.
-    compose_thinking = language_thinking_config(types, is_legacy, language)
+    # atleast medium, english low-to-medium (the band: a heavy ask thinks
+    # medium), urdu in between — the deadline stays guarded by the turn
+    # clock, not by starving the harder languages.
+    compose_thinking = language_thinking_config(types, is_legacy, language, weight)
     gen_model = model or PAPER_MODEL  # the teacher's paper-engine pick
     config = types.GenerateContentConfig(
         temperature=0.55,
@@ -1797,11 +1856,16 @@ def _structured_edit_call(
         + "Respond with the ops or rewrite JSON now."
     )
     # THINKING FLOOR (user mandate): the language being EDITED decides the
-    # engine's thinking — a Sindhi paper edit thinks medium, english low.
+    # engine's thinking — a Sindhi paper edit thinks medium, english in the
+    # low-to-medium band (a long change request or a big paper thinks medium).
     return _structured_json_call(
         client, types, system, user,
         language=_artifact_language(current_artifact),
         model=model,
+        weight=ask_weight_english(
+            text=change_request or "",
+            artifact=None if is_document else current_artifact,
+        ),
     )
 
 
@@ -2022,6 +2086,7 @@ def _structured_add_questions_call(
         client, types, system, user,
         language=_artifact_language(current_artifact),
         model=model,
+        weight=ask_weight_english(artifact=current_artifact),
     )
 
 
@@ -2051,6 +2116,7 @@ def _structured_translate_call(
     )
     return _structured_json_call(
         client, types, system, user, language=language, model=model,
+        weight=ask_weight_english(artifact=current_artifact),
     )
 
 
@@ -2096,41 +2162,65 @@ def _structured_document_call(
     )
     # THINKING FLOOR: the document follows the teacher's language — a
     # Sindhi/Urdu-script conversation (or an explicit language word) thinks
-    # harder than a Latin-script one.
+    # harder than a Latin-script one. ENGLISH BAND (user mandate): a long
+    # details brief rides the band's medium top; a short letter/application
+    # stays low so the loadout stays fast.
     return _structured_json_call(
         client, types, system, user, conversation_contents,
         language=_texts_language([_contents_texts(conversation_contents), details, template]),
         model=model,
+        weight=ask_weight_english(text=details or ""),
     )
 
 
 # ---------------------------------------------------------------------------
-# LANGUAGE-AWARE THINKING FLOORS (user mandate, verbatim): "use medium
-# thinking atleast for sindhi and low for english and use low to medium for
-# urdu" — every paper/document ENGINE call thinks to the floor of the
-# language it is about to WRITE. Sindhi script is the hardest to generate
-# (weakest model coverage — it gets atleast medium, never lower). English is
-# the cheapest — low. Urdu rides the low-to-medium band: level-speaking (3.x)
-# models take "medium" (band top, quality-first — budgets on modern models
-# could not be live-probed from the build sandbox, so only PROVEN knobs are
-# used); budget-speaking (2.5) models take 4096 — truly between english's
-# 1024 and sindhi's 8192. The CHAT loop is deliberately untouched: its
-# standing medium mandate keeps tool-calling reliable in every language.
+# LANGUAGE-AWARE THINKING FLOORS (user mandates, verbatim):
+#   "use medium thinking atleast for sindhi and low for english and use low
+#    to medium for urdu"
+#   "for english cursive use a 3.5 flash with low to medium thinking and
+#    application so loadout stays fast"
+# Every paper/document ENGINE call thinks to the floor of the language it is
+# about to WRITE. Sindhi script is the hardest to generate (weakest model
+# coverage — it gets atleast medium, never lower). URDU rides the low-to-
+# medium band: level-speaking (3.x) models take "medium" (band top, quality-
+# first — budgets on modern models could not be live-probed from the build
+# sandbox, so only PROVEN knobs are used); budget-speaking (2.5) models take
+# 4096 — truly between english's 1024 and sindhi's 8192.
+# ENGLISH (the newer mandate) is now a LOW-TO-MEDIUM BAND, not a flat low:
+# a LIGHT ask — a short paper, a short letter/application — thinks LOW so
+# the loadout stays fast on the pinned gemini-3.5-flash engine; a HEAVY ask
+# (15+ questions, 60+ marks, a long topics brief or change request) thinks
+# MEDIUM. The band pick is DETERMINISTIC (ask_weight_english) — zero added
+# latency — and covers papers AND application/letter documents alike. The
+# CHAT loop is deliberately untouched: its standing medium mandate keeps
+# tool-calling reliable in every language.
 # ---------------------------------------------------------------------------
 _SINDHI_WORD_RE = re.compile(r"\bsindhi\b|سنڌي", re.IGNORECASE)
 _URDU_WORD_RE = re.compile(r"\burdu\b|اردو", re.IGNORECASE)
 
 LANGUAGE_THINKING_FLOOR: Dict[str, str] = {
     "sindhi": "medium",  # atleast medium — hard floor (user mandate)
-    "english": "low",
+    "english": "low",    # band floor — heavy asks ride medium (user mandate)
     "urdu": "medium",    # low-to-medium band — level models take band top
 }
 LEGACY_LANGUAGE_THINKING_BUDGET: Dict[str, int] = {
     "sindhi": 8192,
-    "english": 1024,  # the proven low anchor
+    "english": 1024,  # the proven low anchor (band floor)
     "urdu": 4096,     # truly between low and medium
 }
+# The ENGLISH BAND's heavy end (user mandate: "low to medium thinking ... so
+# loadout stays fast") — light stays at the floor above.
+ENGLISH_HEAVY_LEVEL = "medium"
+ENGLISH_HEAVY_BUDGET = 4096  # the proven urdu anchor — truly low-to-medium
 DEFAULT_LANGUAGE = "english"
+
+
+# THE BAND'S SCALES (deterministic, zero latency): a paper of 15+ questions
+# or 60+ marks, or any ask whose words run past this many characters, is a
+# HEAVY english call; everything else stays light and fast.
+ENGLISH_HEAVY_QUESTIONS = 15
+ENGLISH_HEAVY_MARKS = 60
+ENGLISH_HEAVY_TEXT_CHARS = 240
 
 
 def _normalize_language(raw: Optional[str]) -> str:
@@ -2143,15 +2233,67 @@ def thinking_floor_for_language(language: Optional[str]) -> str:
     return LANGUAGE_THINKING_FLOOR[_normalize_language(language)]
 
 
-def language_thinking_config(types: Any, is_legacy: bool, language: Optional[str]) -> Any:
+def ask_weight_english(
+    intake: Optional[Dict[str, Any]] = None,
+    text: str = "",
+    artifact: Optional[Dict[str, Any]] = None,
+) -> str:
+    """The deterministic low-to-medium BAND pick for ENGLISH engine calls
+    (user mandate: \"for english ... use a 3.5 flash with low to medium
+    thinking and application so loadout stays fast\"). A LIGHT ask — a short
+    paper, a short letter/application — thinks LOW so the loadout stays fast
+    on the pinned gemini-3.5-flash engine; a HEAVY one (15+ questions, 60+
+    marks, a long topics brief or change request, or editing a big paper)
+    thinks MEDIUM. Sindhi/Urdu never read this — their floors are absolute.
+    Zero added latency: pure arithmetic, no model, no I/O."""
+    def _paper_question_count(a: Optional[Dict[str, Any]]) -> int:
+        try:
+            return sum(len(s.get("items") or []) for s in ((a or {}).get("sections") or []))
+        except (AttributeError, TypeError):
+            return 0
+
+    def _header_marks(a: Optional[Dict[str, Any]]) -> int:
+        try:
+            marks = ((a or {}).get("header") or {}).get("total_marks")
+            return int(marks) if marks else 0
+        except (AttributeError, TypeError, ValueError):
+            return 0
+
+    def _intake_int(d: Optional[Dict[str, Any]], key: str) -> int:
+        try:
+            return int((d or {}).get(key) or 0)
+        except (TypeError, ValueError):
+            return 0
+
+    if (
+        _intake_int(intake, "question_count") >= ENGLISH_HEAVY_QUESTIONS
+        or _intake_int(intake, "total_marks") >= ENGLISH_HEAVY_MARKS
+        or _paper_question_count(artifact) >= ENGLISH_HEAVY_QUESTIONS
+        or _header_marks(artifact) >= ENGLISH_HEAVY_MARKS
+        or len((text or "").strip()) > ENGLISH_HEAVY_TEXT_CHARS
+    ):
+        return "heavy"
+    return "light"
+
+
+def language_thinking_config(
+    types: Any, is_legacy: bool, language: Optional[str], weight: Optional[str] = None
+) -> Any:
     """The ThinkingConfig for an engine call: legacy (2.5) models speak
-    budgets, current models speak levels — the language floor picks both."""
+    budgets, current models speak levels — the language floor picks both.
+    `weight` ('light' | 'heavy' from ask_weight_english) only moves the
+    ENGLISH band's top end; sindhi/urdu keep their mandate floors."""
+    lang = _normalize_language(language)
+    heavy = weight == "heavy"
     if is_legacy:
-        budget = LEGACY_LANGUAGE_THINKING_BUDGET[_normalize_language(language)]
+        budget = LEGACY_LANGUAGE_THINKING_BUDGET[lang]
+        if lang == "english" and heavy:
+            budget = ENGLISH_HEAVY_BUDGET
         return types.ThinkingConfig(thinking_budget=budget, include_thoughts=False)
-    return types.ThinkingConfig(
-        thinking_level=thinking_floor_for_language(language), include_thoughts=False
-    )
+    level = thinking_floor_for_language(lang)
+    if lang == "english" and heavy:
+        level = ENGLISH_HEAVY_LEVEL
+    return types.ThinkingConfig(thinking_level=level, include_thoughts=False)
 
 
 def _contents_texts(contents: Any) -> List[str]:
@@ -2213,13 +2355,14 @@ def _structured_json_call(
     conversation_contents: Any = None,
     language: Optional[str] = None,
     model: Optional[str] = None,
+    weight: Optional[str] = None,
 ) -> Optional[Dict[str, Any]]:
     """One strong-model call pinned to JSON output with the language-aware
     thinking floors (user mandate) + one corrective retry.
     `conversation_contents` (optional) replaces the plain user turn so
     photos/history ride along."""
     is_legacy = PAPER_MODEL.startswith("gemini-2.5")
-    thinking = language_thinking_config(types, is_legacy, language)
+    thinking = language_thinking_config(types, is_legacy, language, weight)
     gen_model = model or PAPER_MODEL  # the teacher's paper-engine pick
     config = types.GenerateContentConfig(
         temperature=0.35,
@@ -2492,6 +2635,255 @@ def _batch_read_page(
     return (getattr(response, "text", "") or "").strip()
 
 
+# ---------------------------------------------------------------------------
+# THE TEACHER'S LIBRARY — the device-local memory the recall skill searches
+# (user mandate: "local storage for retaining memories and past chats and
+# add a skill when someone in another chat asks about a past paper they made
+# 1 year ago e.g. so use the skill for showing that paper on the screen").
+# The CLIENT owns the storage (localStorage, per device — the chats survive
+# even when a server instance rotates): every turn carries a compact MEMORY
+# INDEX of the chats saved on this device — title, time, the first ask, and
+# the artifact's summary. recall_paper searches it DETERMINISTICALLY (smart
+# modeling: a real scorer, zero engine calls, so the search can never hang a
+# turn and the lite brain can never hallucinate a hit); the matched card
+# lands on the teacher's screen and the FULL artifact is pulled from the
+# device by chat_id. A paper made a year ago is showable from any chat.
+# ---------------------------------------------------------------------------
+
+MEMORY_INDEX_MAX_ENTRIES = 40
+
+
+def _sanitize_memory_index(raw: Any) -> List[Dict[str, Any]]:
+    """The client's library index, normalized. Junk entries drop, strings
+    are bounded, the roster is capped — the engine only ever reasons over a
+    small, clean roster no matter what the wire carried."""
+    if not isinstance(raw, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in raw[:MEMORY_INDEX_MAX_ENTRIES]:
+        if not isinstance(item, dict):
+            continue
+        cid = str(item.get("id") or "").strip()[:80]
+        if not cid:
+            continue
+        entry: Dict[str, Any] = {"id": cid}
+        for key, cap in (
+            ("title", 160), ("first_ask", 240), ("created_at", 40), ("updated_at", 40),
+        ):
+            val = item.get(key)
+            if isinstance(val, (str, int, float)) and str(val).strip():
+                entry[key] = str(val).strip()[:cap]
+        art = item.get("artifact")
+        if isinstance(art, dict):
+            clean_art: Dict[str, Any] = {}
+            for key, cap in (
+                ("kind", 20), ("title", 160), ("subject", 80),
+                ("class_or_grade", 40), ("language", 20), ("topics_snippet", 400),
+            ):
+                val = art.get(key)
+                if isinstance(val, (str, int, float)) and str(val).strip():
+                    clean_art[key] = str(val).strip()[:cap]
+            for key in ("questions", "total_marks"):
+                val = art.get(key)
+                if isinstance(val, (int, float)) and not isinstance(val, bool):
+                    clean_art[key] = int(val)
+            if clean_art:
+                entry["artifact"] = clean_art
+        out.append(entry)
+    return out
+
+
+# THE TIME READER — a teacher's phrase ("1 year ago", "last month", "2024",
+# "3 hafte pehle") becomes a [from, to] epoch window. English AND the
+# Roman-Urdu units teachers actually type (saal = year, mahina/mahine =
+# month, hafta = week). A bare 4-digit year means that calendar year.
+_PERIOD_NUM_RE = re.compile(r"(\d+)\s*(day|week|month|year|hafta|mahina|mahine|saal|sal)", re.IGNORECASE)
+_BARE_YEAR_RE = re.compile(r"\b(20\d{2})\b")
+_UNIT_SPAN_SECONDS = {
+    "day": 86_400.0,
+    "week": 7 * 86_400.0,
+    "hafta": 7 * 86_400.0,
+    "month": 30 * 86_400.0,
+    "mahina": 30 * 86_400.0,
+    "mahine": 30 * 86_400.0,
+    "year": 365 * 86_400.0,
+    "saal": 365 * 86_400.0,
+    "sal": 365 * 86_400.0,
+}
+
+
+def _period_window(period: str, now: Optional[float] = None) -> Optional[Tuple[float, float]]:
+    """The time phrase's window, or None when nothing time-shaped was said."""
+    phrase = (period or "").strip().lower()
+    if not phrase:
+        return None
+    now = now if now is not None else time.time()
+    day = 86_400.0
+    year_match = _BARE_YEAR_RE.search(phrase)
+    if year_match:
+        y = int(year_match.group(1))
+        try:
+            start = datetime(y, 1, 1, tzinfo=timezone.utc).timestamp()
+            end = datetime(y + 1, 1, 1, tzinfo=timezone.utc).timestamp()
+        except ValueError:  # pragma: no cover — 20xx never hits this
+            return None
+        return (start, min(end, now + day))
+    if any(w in phrase for w in ("today", "aaj")):
+        return (now - day, now + 60)
+    if any(w in phrase for w in ("yesterday", "kal")):
+        return (now - 2 * day, now)
+    num_match = _PERIOD_NUM_RE.search(phrase)
+    if num_match:
+        n = int(num_match.group(1))
+        span = _UNIT_SPAN_SECONDS.get(num_match.group(2).lower())
+        if span:
+            # A quarter-unit of slack: "1 year ago" must still catch a chat
+            # made 13 months back (the chat's clock, not the calendar's).
+            return (now - (n + 0.25) * span, now + 60)
+    if "last month" in phrase or "month ago" in phrase:
+        return (now - 35 * day, now + 60)
+    if "last week" in phrase or "week ago" in phrase:
+        return (now - 8.5 * day, now + 60)
+    if "last year" in phrase or "year ago" in phrase:
+        return (now - 400 * day, now + 60)
+    return None
+
+
+# THE WORD READER — recall tokens drop the grammar noise (English AND the
+# Roman-Urdu glue: ka/ki/ke/ko, banao/dikhao/dein...) so "Class 5 ka Sindhi
+# paper dikhao" searches for class 5 + sindhi. Short number tokens stay:
+# "5" in "class 5" is the whole point; full years are the period's job.
+_RECALL_STOPWORDS = frozenset(
+    """
+    a an the of for in on at to is are was were do does did my me mine your
+    you i we our us it its this that these those and or but if then than so
+    as about with from into over under again here there when where why how
+    all any both each few more most other some such no nor not only own same
+    too very can will just should now be been being have has had he she they
+    them their his her him what which who whom
+    paper pappers chahiye banao bana banaye banayen banai dikhao dikha
+    dekhao dekh dein dena karo kar ke ka ki ko kya hai hain tha thi ho aur
+    ek aik woh wo jo mujhe mera meri hamara purana purani old previous last
+    make made show find search want need please give nikalo nikal wala wali
+    """.split()
+)
+
+
+def _recall_tokens(text: str) -> List[str]:
+    """The searchable words of a query — lowercase, grammar noise dropped."""
+    tokens = re.findall(r"[\w\u0600-\u06FF]+", (text or "").lower())
+    keep: List[str] = []
+    for tok in tokens:
+        if tok.isdigit():
+            if len(tok) <= 2:  # class numbers, marks — but not years
+                keep.append(tok)
+            continue
+        if len(tok) >= 2 and tok not in _RECALL_STOPWORDS:
+            keep.append(tok)
+    return keep
+
+
+def _library_entry_time(entry: Dict[str, Any]) -> float:
+    """The chat's recency anchor — created_at parsed leniently (ISO from
+    the client; anything unparseable sinks to 0 and sorts last)."""
+    raw = str(entry.get("created_at") or entry.get("updated_at") or "")
+    try:
+        parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.timestamp()
+    except (ValueError, TypeError):
+        return 0.0
+
+
+def _library_entry_text(entry: Dict[str, Any]) -> str:
+    art = entry.get("artifact") or {}
+    return " ".join(
+        str(entry.get(k) or "") for k in ("title", "first_ask")
+    ) + " " + " ".join(
+        str(art.get(k) or "") for k in ("title", "subject", "class_or_grade", "topics_snippet")
+    )
+
+
+def _library_entry_strong_text(entry: Dict[str, Any]) -> str:
+    """The fields a hit WEIGHTS most — the artifact's own identity."""
+    art = entry.get("artifact") or {}
+    return " ".join(
+        str(art.get(k) or "") for k in ("title", "subject", "class_or_grade")
+    )
+
+
+def recall_paper_from_library(
+    index: List[Dict[str, Any]],
+    query: str,
+    period: str = "",
+    now: Optional[float] = None,
+) -> Dict[str, Any]:
+    """THE SMART MATCHER (user mandate: "use smart modeling and thinking"):
+    a deterministic scorer over the device library. Time window first (SOFT:
+    an empty window never kills a strong keyword match — the chat's clock
+    drifts from the teacher's memory); then token hits weighted by where
+    they land (the artifact's subject/class beats prose); recency as the
+    tiebreak. Zero engine calls, zero hallucination: what comes back is
+    what the teacher actually made."""
+    entries = [e for e in (index or []) if isinstance(e, dict) and e.get("id")]
+    now = now if now is not None else time.time()
+    if not entries:
+        return {"found": False, "match": None, "alternates": [], "score": 0, "reason": "empty library"}
+
+    window = _period_window(period, now=now)
+    query_tokens = _recall_tokens(query)
+
+    def score_of(entry: Dict[str, Any]) -> int:
+        text = _library_entry_text(entry).lower()
+        strong = _library_entry_strong_text(entry).lower()
+        score = 0
+        for tok in query_tokens:
+            if tok in strong:
+                score += 3
+            elif tok in text:
+                score += 2
+        return score
+
+    def in_window(entry: Dict[str, Any]) -> bool:
+        return bool(window) and window[0] <= _library_entry_time(entry) <= window[1]
+
+    # THE RANK: keyword strength first (a STRONG match the teacher described
+    # beats the clock — memory of "1 year" is fuzzier than memory of "Class 5
+    # Sindhi"), then the time window, then recency. A window that matched
+    # nothing still searches the whole library (the soft fallback).
+    scored = sorted(
+        entries,
+        key=lambda e: (-score_of(e), 0 if in_window(e) else 1, -_library_entry_time(e)),
+    )
+    best = scored[0]
+    best_score = score_of(best)
+    query_has_tokens = bool(query_tokens)
+
+    if query_has_tokens and best_score <= 0:
+        return {
+            "found": False, "match": None, "alternates": [], "score": 0,
+            "reason": "no keyword match", "period_missed": bool(window),
+        }
+    alternates = [
+        {
+            "id": e.get("id"),
+            "title": e.get("title"),
+            "created_at": e.get("created_at"),
+            "artifact": e.get("artifact"),
+        }
+        for e in scored[1:4]
+        if score_of(e) > 0 or not query_has_tokens
+    ]
+    return {
+        "found": True,
+        "match": best,
+        "score": best_score,
+        "alternates": alternates,
+        "period_missed": bool(window) and not in_window(best),
+    }
+
+
 def _execute_tool(
     name: str,
     args: Dict[str, Any],
@@ -2560,6 +2952,76 @@ def _execute_tool(
                 "what they asked for), then STOP. Do NOT call compose_paper / "
                 "create_document until the answers arrive as the next message — "
                 "then save_intake every answer and compose in that same turn."
+            ),
+        }
+
+    if name == TOOL_RECALL_PAPER:
+        # THE LIBRARY SKILL (user mandate): search the device-local chat
+        # library the teacher's client sent with this turn. Deterministic —
+        # zero engine calls — so the search is instant and can never invent
+        # a paper. The matched chat lands on the teacher's screen as a
+        # library card; the FULL artifact is pulled from the device by
+        # chat_id (the card renders it — Open puts the old paper on screen).
+        index = state.get("_memory_index") or []
+        query = str((args or {}).get("query") or "").strip()[:300]
+        period = str((args or {}).get("period") or "").strip()[:60]
+        if not index:
+            state["tool_events"].append({
+                "type": "recalled", "found": False, "query": query,
+                "empty_library": True,
+            })
+            return True, {
+                "found": False,
+                "note": (
+                    "This device's library is empty — no past chats are saved on it "
+                    "yet. Say that plainly and offer to make a fresh one."
+                ),
+            }
+        result = recall_paper_from_library(index, query, period)
+        match = result.get("match")
+        if result.get("found") and isinstance(match, dict):
+            art = match.get("artifact") or {}
+            state["tool_events"].append({
+                "type": "recalled",
+                "found": True,
+                "query": query,
+                "chat_id": match.get("id"),
+                "chat_title": match.get("title"),
+                "created_at": match.get("created_at"),
+                "artifact": art or None,
+                "alternates": result.get("alternates") or [],
+                "period_missed": bool(result.get("period_missed")),
+            })
+            label = art.get("title") or match.get("title") or "the old paper"
+            return True, {
+                "found": True,
+                "chat_title": match.get("title"),
+                "created_at": match.get("created_at"),
+                "artifact_summary": art or None,
+                "alternates": len(result.get("alternates") or []),
+                "note": (
+                    "The match just popped up on the teacher's screen as a library card "
+                    f"with '{label}' ready to open — do NOT re-describe its content. "
+                    "Confirm in ONE short warm sentence (name the paper and when it was "
+                    "made"
+                    + (
+                        "; mention honestly that its date does not exactly match the time "
+                        "they said"
+                        if result.get("period_missed")
+                        else ""
+                    )
+                    + "). If they want it remade or changed, its details are KNOWN — "
+                    "pre-fill the interrogation cards with them instead of asking again."
+                ),
+            }
+        state["tool_events"].append({
+            "type": "recalled", "found": False, "query": query, "period": period,
+        })
+        return True, {
+            "found": False,
+            "note": (
+                "Nothing in the device library matches that ask. Say so plainly — "
+                "never invent a past paper — and offer to make a fresh one."
             ),
         }
 
@@ -3796,6 +4258,7 @@ def run_agent_turn(
     chat_model: Optional[str] = None,
     paper_model: Optional[str] = None,
     regenerate: bool = False,
+    memory_index: Optional[List[Dict[str, Any]]] = None,
 ) -> Dict[str, Any]:
     """One teacher turn through the agentic loop.
 
@@ -3825,6 +4288,12 @@ def run_agent_turn(
     of the last artifact — the mandatory-interrogation gate releases (it
     already ran for this artifact) and a system note steers the engine to
     re-run the creation skill for a genuinely different take.
+
+    `memory_index` is the device-local LIBRARY the client sends each turn
+    (user mandate: "local storage for retaining memories and past chats") —
+    the compact roster of the chats saved on this device. The recall_paper
+    skill searches it deterministically; the full artifacts stay on the
+    device and are pulled by chat_id when the teacher opens a match.
 
     Returns {reply, paper|None, document|None, changed, intake, tool_events,
     meta} — the outer shape the API contract has always had; meta now
@@ -3928,6 +4397,9 @@ def run_agent_turn(
         "_add_items": None,
         "_translate_candidate": None,
         "_translate_language": None,
+        # THE DEVICE LIBRARY (user mandate: local memories + past chats) —
+        # the recall_paper skill's search space this turn.
+        "_memory_index": _sanitize_memory_index(memory_index),
     }
     function_call_count = 0
     reply: Optional[str] = None
@@ -3964,8 +4436,9 @@ def run_agent_turn(
             compose_args = next(
                 (args for name, args in calls if name == TOOL_COMPOSE_PAPER), {}
             )
+            projected = _projected_intake(state, calls)
             verdict = _compose_gate(
-                _projected_intake(state, calls),
+                projected,
                 mode,
                 image_processed,
                 compose_args,
@@ -3983,12 +4456,19 @@ def run_agent_turn(
                 state["_compose_blocked"] = verdict
             else:
                 compose_context = list(contents)  # everything the agent has seen
+                gen_language = _generation_language(state, compose_context)
                 candidate = _rotating(
                     _get_or_build_client,
                     lambda client: _structured_compose_call(
                         client, types, compose_context,
-                        language=_generation_language(state, compose_context),
+                        language=gen_language,
                         model=paper_model_used,
+                        # ENGLISH BAND (user mandate): the ask's size picks
+                        # low vs medium thinking — short papers stay fast.
+                        weight=ask_weight_english(
+                            intake=projected, text=user_text,
+                            artifact=state.get("session_paper"),
+                        ),
                     ),
                 )
                 # LOOK SURVIVES RECOMPOSE (found live in production: the lite
@@ -4016,8 +4496,9 @@ def run_agent_turn(
             set_args = next(
                 (args for name, args in calls if name == TOOL_COMPOSE_PAPER_SET), {}
             )
+            set_projected = _projected_intake(state, calls)
             verdict = _compose_gate(
-                _projected_intake(state, calls),
+                set_projected,
                 mode,
                 image_processed,
                 set_args,
@@ -4034,6 +4515,10 @@ def run_agent_turn(
                 categories = _sanitize_set_categories(set_args.get("categories"))
                 set_context = list(contents)
                 gen_language = _generation_language(state, set_context)
+                set_weight = ask_weight_english(
+                    intake=set_projected, text=user_text,
+                    artifact=state.get("session_paper"),
+                )
                 set_entries: List[Dict[str, Any]] = []
                 for cat in categories:
                     _emit_progress(progress, {
@@ -4057,6 +4542,7 @@ def run_agent_turn(
                             client, types, cc,
                             language=gen_language,
                             model=paper_model_used,
+                            weight=set_weight,
                         ),
                     )
                     normalized = _normalize_paper_candidate(cand)

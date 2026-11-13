@@ -669,58 +669,38 @@ export async function downloadBatchHtml(batchId: string): Promise<void> {
 // learns, and composes. Sessions live on the serving instance.
 // ---------------------------------------------------------------------------
 
-/** Extra structured data the composer can attach to a chat message. */
-export interface ComposeMessageMeta {
-  /** Photo the teacher sent (downscaled JPEG data URL), rendered inline.
-   *  Multi-photo turns also carry `images` — the full list in order. */
-  image_data_url?: string;
-  /** ALL photos of a multi-photo turn (attach tray) — image_data_url
-   *  duplicates the first for the older render paths. */
-  images?: string[];
-  /** Assistant hint: invite the teacher to send a photo (camera chip).
-   *  Set by the agent's open_camera tool call. */
-  suggest_camera?: boolean;
-  /** The engine failed to process this turn — the UI offers a retry. */
-  engine_error?: boolean;
-  /** Agentic engine (native function calling): the model itself opened the
-   *  camera, saved intake facts, and/or composed the paper this turn. */
-  function_calling?: boolean;
-  /** How many tool calls the agent made this turn. */
-  function_calls?: number;
-  /** Server-side tool events in order: camera_opened / intake_saved /
-   *  paper_composed / pdf_ready / share_requested / paper_checked /
-   *  memory_lookup / memory_saved / file_ready / layout_changed /
-   *  asked_details — every skill surfaces here; delivery events render
-   *  one-tap download / share actions, asked_details renders the
-   *  interactive question panel. */
-  tool_events?: Array<{
-    type:
-      | "camera_opened"
-      | "intake_saved"
-      | "paper_composed"
-      | "document_created"
-      | "document_edited"
-      | "pdf_ready"
-      | "share_requested"
-      | "paper_checked"
-      | "memory_lookup"
-      | "memory_saved"
-      | "file_ready"
-      | "layout_changed"
-      | "asked_details"
-      | "interrogated"
-      | "paper_set_composed"
-      | "batch_read"
-      | "edit_failed"
-      | "questions_added"
-      | "questions_removed"
-      | "header_changed"
-      | "questions_shuffled"
-      | "paper_translated";
-    reason?: string;
-    fields?: Record<string, string>;
-    questions?: number;
-    total_marks?: number;
+/** One server-side tool event — every skill the agent ran this turn,
+ *  surfaced in order. Defined standalone so the recalled card and the
+ *  chips can name the exact shape. */
+export interface ComposeToolEvent {
+  type:
+    | "camera_opened"
+    | "intake_saved"
+    | "paper_composed"
+    | "document_created"
+    | "document_edited"
+    | "pdf_ready"
+    | "share_requested"
+    | "paper_checked"
+    | "memory_lookup"
+    | "memory_saved"
+    | "file_ready"
+    | "layout_changed"
+    | "asked_details"
+    | "interrogated"
+    | "paper_set_composed"
+    | "batch_read"
+    | "edit_failed"
+    | "questions_added"
+    | "questions_removed"
+    | "header_changed"
+    | "questions_shuffled"
+    | "paper_translated"
+    | "recalled";
+  reason?: string;
+  fields?: Record<string, string>;
+  questions?: number;
+  total_marks?: number;
     issues?: number;
     count?: number;
     title?: string;
@@ -767,7 +747,65 @@ export interface ComposeMessageMeta {
     panel?: PanelData;
     /** batch_read — pages that actually read (out of `pages` attached). */
     read?: number;
-  }>;
+    /** recalled — THE LIBRARY (user mandate: a past paper shows on screen
+     *  from any chat). The card pulls the FULL artifact from this device's
+     *  localStorage by chat_id; `artifact` is only the search summary. */
+    found?: boolean;
+    chat_id?: string;
+    chat_title?: string;
+    created_at?: string;
+    artifact?: RecalledArtifactSummary | null;
+    alternates?: Array<{
+      id?: string;
+      title?: string;
+      created_at?: string;
+      artifact?: RecalledArtifactSummary;
+    }>;
+    /** The teacher named a time the match's date doesn't exactly fit — the
+     *  card says so honestly. */
+    period_missed?: boolean;
+    /** The device sent no library at all (nothing saved yet). */
+    empty_library?: boolean;
+  /** Forward-compatible: the engine may attach other fields. */
+  [key: string]: unknown;
+}
+
+/** The recalled artifact's SEARCH summary — metadata only; the full
+ *  artifact is pulled from the device's localStorage by chat_id. */
+export interface RecalledArtifactSummary {
+  kind?: string;
+  title?: string;
+  subject?: string;
+  class_or_grade?: string;
+  language?: string;
+  questions?: number;
+  total_marks?: number;
+  topics_snippet?: string;
+}
+
+/** Extra structured data the composer can attach to a chat message. */
+export interface ComposeMessageMeta {
+  /** Photo the teacher sent (downscaled JPEG data URL), rendered inline.
+   *  Multi-photo turns also carry `images` — the full list in order. */
+  image_data_url?: string;
+  /** ALL photos of a multi-photo turn (attach tray) — image_data_url
+   *  duplicates the first for the older render paths. */
+  images?: string[];
+  /** Assistant hint: invite the teacher to send a photo (camera chip).
+   *  Set by the agent's open_camera tool call. */
+  suggest_camera?: boolean;
+  /** The engine failed to process this turn — the UI offers a retry. */
+  engine_error?: boolean;
+  /** Agentic engine (native function calling): the model itself opened the
+   *  camera, saved intake facts, and/or composed the paper this turn. */
+  function_calling?: boolean;
+  /** How many tool calls the agent made this turn. */
+  function_calls?: number;
+  /** Server-side tool events in order — every skill surfaces here;
+   *  delivery events render one-tap download / share actions,
+   *  interrogated renders the interactive question panel, recalled renders
+   *  the LIBRARY card. */
+  tool_events?: ComposeToolEvent[];
   /** Forward-compatible: the engine may attach other fields. */
   [key: string]: unknown;
 }
@@ -991,14 +1029,18 @@ export function paperModelLabel(id: string): string {
  *  image_data_url (the single-camera contract). `regenerate` is the RETRY
  *  button (user mandate: a retry option for a fully generated answer) — the
  *  backend re-runs the creation skill for a fresh alternative of the last
- *  artifact and releases the mandatory-interrogation gate for it. */
+ *  artifact and releases the mandatory-interrogation gate for it.
+ *  `memoryIndex` is THE DEVICE LIBRARY (user mandate: local memories + past
+ *  chats) — the compact roster the recall_paper skill searches; the full
+ *  artifacts stay in localStorage and are pulled by chat_id on open. */
 export function composeTurnBody(
   text: string,
   images?: string[],
   files?: ComposeFilePayload[],
   model?: string,
   paperModel?: string,
-  regenerate?: boolean
+  regenerate?: boolean,
+  memoryIndex?: Array<Record<string, unknown>>
 ): Record<string, unknown> {
   const hasImages = !!images && images.length > 0;
   const hasFiles = !!files && files.length > 0;
@@ -1018,6 +1060,7 @@ export function composeTurnBody(
     ...(model ? { model } : {}),
     ...(paperModel ? { paper_model: paperModel } : {}),
     ...(regenerate ? { regenerate: true } : {}),
+    ...(memoryIndex && memoryIndex.length ? { memory_index: memoryIndex } : {}),
   };
   return withModels;
 }
@@ -1109,7 +1152,8 @@ export async function createComposeSession(
   files?: ComposeFilePayload[],
   images?: string[],
   model?: string,
-  paperModel?: string
+  paperModel?: string,
+  memoryIndex?: Array<Record<string, unknown>>
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(`${API_BASE}/compose`, {
     method: "POST",
@@ -1123,6 +1167,7 @@ export async function createComposeSession(
       ...(files && files.length ? { files } : {}),
       ...(model ? { model } : {}),
       ...(paperModel ? { paper_model: paperModel } : {}),
+      ...(memoryIndex && memoryIndex.length ? { memory_index: memoryIndex } : {}),
     }),
   });
   return composeJson<ComposeSessionState>(res);
@@ -1146,7 +1191,9 @@ export async function fetchComposeSession(
   return composeJson<ComposeSessionState>(res);
 }
 
-/** One row of the sidebar's chat list (GET /api/compose). */
+/** One row of the sidebar's chat list — the server rows (GET /api/compose)
+ *  and the device library rows share this shape; the library adds the
+ *  snippet + artifact label the server list does not carry. */
 export interface ComposeSessionSummary {
   id: string;
   title: string;
@@ -1154,6 +1201,12 @@ export interface ComposeSessionSummary {
   has_paper: boolean;
   created_at: string | null;
   updated_at: string | null;
+  /** Device-library extras (absent on server rows): the sidebar shows them
+   *  under the title — the last words spoken and what was made. */
+  last_snippet?: string;
+  artifact_label?: string;
+  /** True when the row came from this device's library. */
+  local?: boolean;
 }
 
 /** List every compose session for this device, newest activity first.
@@ -1220,16 +1273,24 @@ export function listLocalSessions(): ComposeSessionSummary[] {
   return readRegistry();
 }
 
-/** Server rows win on conflict; registry-only rows (this device, another
- *  instance) are kept so the chat stays one tap away. */
+/** Server rows give freshness; the DEVICE LIBRARY rows give the unique
+ *  local titles + snippets (the mandate: unique naming, local memory).
+ *  On conflict the local row's title wins — the teacher named this chat.
+ *  The merge sorts by last activity — a year-old chat never hides just
+ *  because the server forgot it. */
 export function mergeSessionLists(
   server: ComposeSessionSummary[],
   local: ComposeSessionSummary[]
 ): ComposeSessionSummary[] {
   const byId = new Map<string, ComposeSessionSummary>();
-  for (const s of local) byId.set(s.id, s);
-  for (const s of server) byId.set(s.id, s);
-  return [...byId.values()];
+  for (const s of server) byId.set(s.id, { ...s, local: false });
+  for (const l of local) {
+    const existing = byId.get(l.id);
+    byId.set(l.id, existing ? { ...existing, ...l, local: true } : { ...l, local: true });
+  }
+  const recency = (s: ComposeSessionSummary) =>
+    new Date(s.updated_at || s.created_at || 0).getTime() || 0;
+  return [...byId.values()].sort((a, b) => recency(b) - recency(a));
 }
 
 /** Derive a sidebar row from a full session payload (after create/send/
@@ -1271,7 +1332,8 @@ export async function sendComposeMessage(
   model?: string,
   paperModel?: string,
   signal?: AbortSignal,
-  regenerate?: boolean
+  regenerate?: boolean,
+  memoryIndex?: Array<Record<string, unknown>>
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(
     `${API_BASE}/compose/${sessionId}/messages`,
@@ -1279,7 +1341,7 @@ export async function sendComposeMessage(
       method: "POST",
       headers: getHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(
-        composeTurnBody(text, images, files, model, paperModel, regenerate)
+        composeTurnBody(text, images, files, model, paperModel, regenerate, memoryIndex)
       ),
     },
     signal

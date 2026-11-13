@@ -65,7 +65,7 @@ def _patch_agent(monkeypatch, steps, compose_result="paper", edit_result=None, d
             text=step.get("text", ""),
         )
 
-    def _fake_compose(client, types, contents, language=None, model=None):
+    def _fake_compose(client, types, contents, language=None, model=None, **kwargs):
         recorded["compose_calls"] += 1
         recorded.setdefault("compose_languages", []).append(language)
         recorded.setdefault("compose_models", []).append(model)
@@ -75,7 +75,7 @@ def _patch_agent(monkeypatch, steps, compose_result="paper", edit_result=None, d
             return None
         return json.loads(json.dumps(compose_result))
 
-    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None, retry_note=""):
+    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None, retry_note="", **kwargs):
         recorded["edit_calls"] += 1
         recorded["edit_requests"].append({
             "artifact": json.loads(json.dumps(current_artifact)),
@@ -88,7 +88,7 @@ def _patch_agent(monkeypatch, steps, compose_result="paper", edit_result=None, d
             return None
         return json.loads(json.dumps(edit_result))
 
-    def _fake_document(client, types, contents, template, details, model=None):
+    def _fake_document(client, types, contents, template, details, model=None, **kwargs):
         recorded["document_calls"] += 1
         recorded["document_requests"].append({"template": template, "details": details})
         if document_result is None:
@@ -112,23 +112,26 @@ def _png_data_url(payload: bytes) -> str:
 # tool declarations + roster
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_twenty_two_functions():
+def test_tools_declare_exactly_twenty_three_functions():
     """Wave 4 + the pdf-manipulation wave + the ORCHESTRATOR wave + the
     INTERROGATION-PANEL wave + the MODEL-SELECT/BATCH wave + the PAPER-SET
-    wave + the SURGICAL wave + the MANDATORY-INTERROGATION wave: the agent
-    holds EVERY tool — capture, bookkeeping, composition, editing
-    (edit_artifact), template documents (create_document), delivery
-    (export/share), quality (check), the school's memory (lookup / remember),
-    the PDF skills (merge / extract / watermark), the layout worker
-    (set_layout), the BATCH reader (the multi-page pipeline as a chat skill,
-    not a UI), the PAPER SET (many papers, divided into categories, in ONE
-    gated call), the five SURGICAL skills (add_questions / remove_questions /
-    set_header / shuffle_questions / translate_paper) and the MANDATORY
-    INTERROGATION skill (interrogate — the AI-personalized gate the agent
-    MUST run before making any document). The old ask_details tool is GONE
-    from the wire: interrogate is the ONE card skill, so the lite model can
-    never route the pre-creation interrogation to the legacy habit
-    (found live in production)."""
+    wave + the SURGICAL wave + the MANDATORY-INTERROGATION wave + THE
+    LIBRARY wave: the agent holds EVERY tool — capture, bookkeeping,
+    composition, editing (edit_artifact), template documents
+    (create_document), delivery (export/share), quality (check), the
+    school's memory (lookup / remember), the PDF skills (merge / extract /
+    watermark), the layout worker (set_layout), the BATCH reader (the
+    multi-page pipeline as a chat skill, not a UI), the PAPER SET (many
+    papers, divided into categories, in ONE gated call), the five SURGICAL
+    skills (add_questions / remove_questions / set_header /
+    shuffle_questions / translate_paper), the MANDATORY INTERROGATION skill
+    (interrogate — the AI-personalized gate the agent MUST run before making
+    any document) and the LIBRARY skill (recall_paper — the device-local
+    memory the teacher's past chats live in; "show the paper I made 1 year
+    ago" finds it and puts it on screen from any chat). The old ask_details
+    tool is GONE from the wire: interrogate is the ONE card skill, so the
+    lite model can never route the pre-creation interrogation to the legacy
+    habit (found live in production)."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
@@ -143,8 +146,14 @@ def test_tools_declare_exactly_twenty_two_functions():
         "set_layout", "interrogate", "run_batch_ocr",
         "add_questions", "remove_questions", "set_header",
         "shuffle_questions", "translate_paper",
+        "recall_paper",
     }
     by_name = {d.name: d for d in decls}
+    # recall_paper's wire contract: the query is required, the period is
+    # optional ("all time" is a valid search) — the smart matcher owns the
+    # rest deterministically.
+    assert set(by_name["recall_paper"].parameters.required) == {"query"}
+    assert set(by_name["recall_paper"].parameters.properties.keys()) == {"query", "period"}
     # The surgical wire contracts: add needs the request, translate needs
     # the language, set_header exposes exactly the editable roster.
     assert set(by_name["add_questions"].parameters.required) == {"request"}
@@ -2217,7 +2226,7 @@ def test_agent_edit_rejected_ops_feed_the_corrective_retry(monkeypatch):
     ]
 
     def _fake_edit(client, types, current_artifact, is_document, change_request,
-                   focus, model=None, retry_note=""):
+                   focus, model=None, retry_note="", **kwargs):
         rec["edit_calls"] += 1
         rec["retry_notes"].append(retry_note)
         return queue.pop(0)
@@ -2705,7 +2714,7 @@ def test_add_questions_appends_renumbers_and_retotals(monkeypatch):
     total for real."""
     recorded = {"calls": 0, "requests": []}
 
-    def _fake_add(client, types, artifact, request, count_hint=None, model=None):
+    def _fake_add(client, types, artifact, request, count_hint=None, model=None, **kwargs):
         recorded["calls"] += 1
         recorded["requests"].append({
             "request": request,
@@ -2872,7 +2881,7 @@ def test_translate_paper_rides_layout_and_versions(monkeypatch):
     along (a translation must never reset the look or the set)."""
     recorded = {"calls": 0, "languages": []}
 
-    def _fake_translate(client, types, artifact, language, model=None):
+    def _fake_translate(client, types, artifact, language, model=None, **kwargs):
         recorded["calls"] += 1
         recorded["languages"].append(language)
         out = json.loads(json.dumps(artifact))
@@ -2961,3 +2970,218 @@ def test_sanitize_new_items_bounds_and_cleans():
     assert items[1]["assigned_marks"] == 3
     assert ca._sanitize_new_items(None) == []
     assert ca._sanitize_new_items({"questions": [{"text": "ok"}]})[0]["question_text_verbatim"] == "ok"
+
+
+# ---------------------------------------------------------------------------
+# THE LIBRARY SKILL (recall_paper) — the device-local memory
+# (user mandate: "local storage for retaining memories and past chats and
+# add a skill when someone in another chat asks about a past paper they made
+# 1 year ago e.g. so use the skill for showing that paper on the screen")
+# ---------------------------------------------------------------------------
+
+def _library_entry(eid, title, created_at, subject=None, klass=None, first_ask="", kind="paper", questions=None):
+    art = {"kind": kind, "title": title}
+    if subject:
+        art["subject"] = subject
+    if klass:
+        art["class_or_grade"] = klass
+    if questions is not None:
+        art["questions"] = questions
+    return {
+        "id": eid, "title": title, "created_at": created_at,
+        "first_ask": first_ask, "artifact": art,
+    }
+
+
+def test_sanitize_memory_index_bounds_the_wire():
+    """The client's library roster is capped, junk entries drop, strings are
+    bounded — the engine reasons over a small clean roster, never the wire."""
+    big = "x" * 500
+    raw = [
+        {"id": f"chat-{i}", "title": big, "first_ask": big, "created_at": "2024-03-01T10:00:00Z",
+         "artifact": {"kind": "paper", "title": big, "subject": "Sindhi", "questions": 12, "total_marks": 50.7}}
+        for i in range(60)
+    ] + ["junk", {}, {"title": "no id"}, None]
+    cleaned = ca._sanitize_memory_index(raw)
+    assert len(cleaned) == ca.MEMORY_INDEX_MAX_ENTRIES
+    first = cleaned[0]
+    assert first["title"] == "x" * 160
+    assert first["first_ask"] == "x" * 240
+    assert first["artifact"]["subject"] == "Sindhi"
+    assert first["artifact"]["questions"] == 12
+    assert first["artifact"]["total_marks"] == 50
+    assert ca._sanitize_memory_index(None) == []
+    assert ca._sanitize_memory_index("nope") == []
+
+
+def test_recall_time_reader_parses_teacher_phrases():
+    """'1 year ago', 'last month', '3 hafte pehle', a bare year — the window
+    reader speaks English AND the Roman-Urdu units teachers type."""
+    now = 1_800_000_000.0
+    day = 86_400.0
+    # A year window with slack — 13 months back still lands inside it.
+    lo, hi = ca._period_window("1 year ago", now=now)
+    assert hi >= now
+    assert now - lo >= 365 * day
+    assert now - lo <= 470 * day  # (n + 0.25) slack — the chat's clock drifts
+    # Numeric Roman Urdu.
+    lo3, _ = ca._period_window("3 mahine pehle", now=now)
+    assert 85 * day <= now - lo3 <= 100 * day
+    lo4, _ = ca._period_window("2 haftay", now=now)  # number regex hits 'hafta' family
+    assert lo4 is None or 7 * day <= now - lo4 <= 30 * day
+    # A bare year = the calendar year.
+    lo_y, hi_y = ca._period_window("2024", now=now)
+    assert lo_y <= ca.datetime(2024, 12, 31, tzinfo=ca.timezone.utc).timestamp() <= hi_y
+    # Today / yesterday.
+    lo_t, hi_t = ca._period_window("today", now=now)
+    assert now - day <= lo_t and hi_t >= now
+    # No time shaped at all.
+    assert ca._period_window("somewhere", now=now) is None
+    assert ca._period_window("", now=now) is None
+
+
+def test_recall_tokens_drop_the_grammar_noise():
+    """'Class 5 ka Sindhi paper dikhao' searches class 5 + sindhi — the
+    glue words go, short class numbers stay, years go (the period owns them)."""
+    toks = ca._recall_tokens("Class 5 ka Sindhi paper dikhao 2024")
+    assert "class" in toks and "5" in toks and "sindhi" in toks
+    assert "ka" not in toks and "paper" not in toks and "dikhao" not in toks
+    assert "2024" not in toks
+
+
+def test_recall_search_matches_keywords_then_time():
+    """THE SMART MATCHER (user mandate: 'use smart modeling and thinking'):
+    keyword hits beat recency, the period window filters softly, and the
+    artifact's own fields outweigh prose."""
+    now = 1_800_000_000.0
+    yr = 365 * 86_400.0
+    index = [
+        _library_entry("recent-geo", "Geography worksheet", "2026-11-01T09:00:00+00:00",
+                       subject="Geography", klass="Class 7", first_ask="make a geography worksheet"),
+        _library_entry("old-sindhi", "Class 5 Sindhi test", "2024-11-01T09:00:00+00:00",
+                       subject="Sindhi", klass="Class 5", first_ask="class 5 ka sindhi test banao 20 mcqs",
+                       questions=20),
+        _library_entry("mid-english", "English annual exam", "2025-06-15T09:00:00+00:00",
+                       subject="English", klass="Class 8"),
+    ]
+    # The year-old Sindhi paper is found from a year away, keywords win.
+    out = ca.recall_paper_from_library(index, "Class 5 ka Sindhi test dikhao", "1 year ago", now=now)
+    assert out["found"] is True
+    assert out["match"]["id"] == "old-sindhi"
+    assert out["match"]["artifact"]["subject"] == "Sindhi"
+    # Without a period the strongest keyword match still wins.
+    out2 = ca.recall_paper_from_library(index, "sindhi class 5", "", now=now)
+    assert out2["match"]["id"] == "old-sindhi"
+    # A nonsense query finds nothing — no invented hits.
+    out3 = ca.recall_paper_from_library(index, "zoology amphibians", "", now=now)
+    assert out3["found"] is False and out3["match"] is None
+    # Empty query = recency pick (the model is told to pass words, but the
+    # matcher still behaves).
+    out4 = ca.recall_paper_from_library(index, "", "", now=now)
+    assert out4["found"] is True and out4["match"]["id"] == "recent-geo"
+    # The empty index reports honestly.
+    out5 = ca.recall_paper_from_library([], "anything", "")
+    assert out5["found"] is False and out5["reason"] == "empty library"
+
+
+def test_recall_executor_emits_the_library_card():
+    """The executor: a found match lands the 'recalled' event with the
+    chat_id + artifact summary the client resolves on screen; an empty or
+    unmatched library stays honest (found=False, never a made-up paper)."""
+    index = [
+        _library_entry("old-1", "Class 6 Science annual", "2024-05-10T08:00:00+00:00",
+                       subject="Science", klass="Class 6", questions=25, kind="paper"),
+    ]
+    state = {"tool_events": [], "_memory_index": ca._sanitize_memory_index(index)}
+    ok, payload = ca._execute_tool(ca.TOOL_RECALL_PAPER, {"query": "science class 6 ka paper", "period": "1 year ago"}, state)
+    assert ok is True and payload["found"] is True
+    ev = state["tool_events"][-1]
+    assert ev["type"] == "recalled" and ev["found"] is True
+    assert ev["chat_id"] == "old-1"
+    assert ev["chat_title"] == "Class 6 Science annual"
+    assert ev["artifact"]["subject"] == "Science"
+
+    # Nothing matches — honest miss, event says so.
+    state2 = {"tool_events": [], "_memory_index": ca._sanitize_memory_index(index)}
+    ok2, payload2 = ca._execute_tool(ca.TOOL_RECALL_PAPER, {"query": "history mughal era"}, state2)
+    assert ok2 is True and payload2["found"] is False
+    assert state2["tool_events"][-1]["type"] == "recalled"
+    assert state2["tool_events"][-1]["found"] is False
+
+    # Empty library — the honest empty note.
+    state3 = {"tool_events": [], "_memory_index": []}
+    ok3, payload3 = ca._execute_tool(ca.TOOL_RECALL_PAPER, {"query": "anything"}, state3)
+    assert ok3 is True and payload3["found"] is False
+    assert state3["tool_events"][-1]["empty_library"] is True
+
+
+def test_agent_turn_carries_the_memory_index_into_state(monkeypatch):
+    """run_agent_turn accepts memory_index and the executor sees it — the
+    client's library rides every turn (the recall skill's search space)."""
+    _patch_agent(monkeypatch, [{"text": "Library khali hai abhi."}])
+    index = [_library_entry("x-1", "Some paper", "2024-01-01T00:00:00+00:00")]
+    result = ca.run_agent_turn(None, [], "mera purana paper dikhao", memory_index=index)
+    assert result["reply"] == "Library khali hai abhi."
+    # Direct state check: the sanitized index reaches the executor's hands.
+    state = {"tool_events": [], "_memory_index": ca._sanitize_memory_index(index)}
+    ok, payload = ca._execute_tool(ca.TOOL_RECALL_PAPER, {"query": "some paper"}, state)
+    assert ok is True and payload["found"] is True
+
+
+# ---------------------------------------------------------------------------
+# THE ENGLISH BAND (user mandate: "for english cursive use a 3.5 flash with
+# low to medium thinking and application so loadout stays fast") — light
+# asks think low, heavy asks think medium; sindhi/urdu floors never move.
+# ---------------------------------------------------------------------------
+
+def test_english_band_weight_picks_light_or_heavy():
+    """The deterministic band pick: a short paper / short letter stays LOW,
+    a 15+ question or 60+ mark ask (or a long brief) rides MEDIUM."""
+    assert ca.ask_weight_english(None, "a short class test") == "light"
+    assert ca.ask_weight_english({"question_count": 10, "total_marks": 30}) == "light"
+    assert ca.ask_weight_english({"question_count": 20}) == "heavy"
+    assert ca.ask_weight_english({"total_marks": 75}) == "heavy"
+    assert ca.ask_weight_english(None, "x" * 300) == "heavy"
+    # GOOD_PAPER is a 20-question paper — the heavy end is the TRUTH here.
+    assert ca.ask_weight_english(None, "", artifact=GOOD_PAPER) == "heavy"
+    # A genuinely small paper stays light (the fast loadout the mandate asks for).
+    small_paper = {
+        "header": {"total_marks": 10},
+        "sections": [{"section_title": "A", "items": [
+            {"question_text_verbatim": f"Q{i}", "options": [], "assigned_marks": 2}
+            for i in range(5)
+        ]}],
+    }
+    assert ca.ask_weight_english(None, "", artifact=small_paper) == "light"
+    # A big stored paper is heavy on its own (edits of it think medium).
+    big_paper = json.loads(json.dumps(GOOD_PAPER))
+    big_paper["sections"] = [
+        {"section_title": "A", "section_instructions": None,
+         "items": [{"question_text_verbatim": f"Q{i}", "options": [], "assigned_marks": 2} for i in range(16)]}
+    ]
+    assert ca.ask_weight_english(None, "", artifact=big_paper) == "heavy"
+
+
+def _level(cfg) -> str:
+    """The SDK speaks a ThinkingLevel enum — read it as plain uppercase."""
+    return str(getattr(cfg.thinking_level, "value", cfg.thinking_level)).upper()
+
+
+def test_english_band_thinking_config_levels():
+    """language_thinking_config honours the band for english and never moves
+    the sindhi/urdu mandate floors."""
+    _genai, types = ca._ensure_sdk()
+    light = ca.language_thinking_config(types, False, "english", "light")
+    heavy = ca.language_thinking_config(types, False, "english", "heavy")
+    assert _level(light) == "LOW"
+    assert _level(heavy) == str(ca.ENGLISH_HEAVY_LEVEL).upper() == "MEDIUM"
+    # No weight = the floor (light) — every existing call site keeps working.
+    assert _level(ca.language_thinking_config(types, False, "english")) == "LOW"
+    # Sindhi/Urdu: the mandate floors hold under any weight.
+    assert _level(ca.language_thinking_config(types, False, "sindhi", "light")) == "MEDIUM"
+    assert _level(ca.language_thinking_config(types, False, "sindhi", "heavy")) == "MEDIUM"
+    assert _level(ca.language_thinking_config(types, False, "urdu", "heavy")) == "MEDIUM"
+    # Legacy (2.5) budgets: english light 1024, heavy 4096, sindhi 8192.
+    assert ca.language_thinking_config(types, True, "english", "light").thinking_budget == 1024
+    assert ca.language_thinking_config(types, True, "english", "heavy").thinking_budget == ca.ENGLISH_HEAVY_BUDGET
+    assert ca.language_thinking_config(types, True, "sindhi", "heavy").thinking_budget == 8192

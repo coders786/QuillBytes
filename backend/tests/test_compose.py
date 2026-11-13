@@ -181,7 +181,7 @@ def fake_agent(monkeypatch):
             text=step.get("text", ""),
         )
 
-    def _fake_compose(client, types, contents, language=None, model=None):
+    def _fake_compose(client, types, contents, language=None, model=None, **kwargs):
         recorded["compose_calls"] += 1
         recorded["compose_contents"].append(contents)
         recorded.setdefault("compose_languages", []).append(language)
@@ -190,13 +190,13 @@ def fake_agent(monkeypatch):
             return json.loads(json.dumps(recorded["compose_paper"]))
         return json.loads(json.dumps(GOOD_PAPER))
 
-    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None, retry_note=""):
+    def _fake_edit(client, types, current_artifact, is_document, change_request, focus, model=None, retry_note="", **kwargs):
         recorded.setdefault("edit_retry_notes", []).append(retry_note)
         if recorded["edit_artifact"] is not None:
             return json.loads(json.dumps(recorded["edit_artifact"]))
         return json.loads(json.dumps(current_artifact))  # identity edit
 
-    def _fake_document(client, types, contents, template, details, model=None):
+    def _fake_document(client, types, contents, template, details, model=None, **kwargs):
         if recorded["create_document"] is not None:
             return json.loads(json.dumps(recorded["create_document"]))
         return {

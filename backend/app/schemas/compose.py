@@ -82,6 +82,10 @@ class ComposeSessionRestore(BaseModel):
 
 
 class ComposeSessionCreate(BaseModel):
+    """Create a chat session with the greeting; optionally compose the first
+    draft immediately when `first_message` is present (one round trip for the
+    teacher's very first action)."""
+
     first_message: Optional[str] = Field(
         default=None,
         description="Optional first teacher message — when present the engine composes immediately and the session returns with the first draft",
@@ -109,6 +113,14 @@ class ComposeSessionCreate(BaseModel):
         "several per turn (the attach tray; the camera path keeps image_data_url)",
     )
     title: Optional[str] = None
+    memory_index: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        max_length=40,
+        description="THE DEVICE LIBRARY (user mandate: local memories + past chats) — the "
+        "compact roster of the chats saved on this device (id, title, time, first ask, "
+        "artifact summary). The recall_paper skill searches it deterministically; the "
+        "full artifacts stay on the device and are pulled by chat_id when a match opens.",
+    )
     model: Optional[str] = Field(
         default=None,
         description="The teacher's model-select pick for the chat ORCHESTRATOR "
@@ -180,6 +192,14 @@ class ComposeMessageIn(BaseModel):
         "of the last artifact with the same requirements. Releases the "
         "mandatory-interrogation gate (it already ran for this artifact) and "
         "makes the text field optional (the retry may carry no words).",
+    )
+    memory_index: Optional[List[Dict[str, Any]]] = Field(
+        default=None,
+        max_length=40,
+        description="THE DEVICE LIBRARY (user mandate: local memories + past chats) — the "
+        "compact roster of the chats saved on this device. recall_paper searches it; "
+        "the full artifacts stay on the device and ride back by chat_id when a "
+        "matched paper is opened on screen.",
     )
 
     @model_validator(mode="after")

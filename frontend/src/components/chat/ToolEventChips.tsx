@@ -147,6 +147,15 @@ export default function ToolEventChips({
           chip = `✓ Shuffled — ${typeof ev.shuffled === "number" ? ev.shuffled : ""} questions, new order`;
         } else if (ev.type === "paper_translated") {
           chip = `✓ Translated to ${ev.language || "the target language"}`;
+        } else if (ev.type === "recalled") {
+          // THE LIBRARY (user mandate: a past paper shows on screen from any
+          // chat) — the card itself renders as the RecalledPaperCard; this
+          // chip marks the skill in the activity trail, honest on a miss.
+          chip = ev.found
+            ? `🗂 Library — mil gaya${ev.chat_title ? `: ${ev.chat_title.slice(0, 40)}` : ""}`
+            : ev.empty_library
+              ? "🗂 Library — abhi khali hai (empty)"
+              : "🗂 Library — kuch nahi mila (no match)";
         }
         if (!chip) return null;
         return (

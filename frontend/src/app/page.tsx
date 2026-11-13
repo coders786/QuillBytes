@@ -18,11 +18,21 @@ import EssentialsFlow from "@/components/chat/EssentialsFlow";
 import Mascot from "@/components/chat/Mascot";
 import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
+import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
 import SessionSidebar from "@/components/chat/SessionSidebar";
 import SkillRail, { type SkillRow } from "@/components/chat/SkillRail";
 import ToolEventChips from "@/components/chat/ToolEventChips";
 import VoiceMode from "@/components/chat/VoiceMode";
 import { useDictation } from "@/hooks/useDictation";
+import {
+  buildMemoryIndex,
+  deleteLocalChat,
+  deriveUniqueChatTitle,
+  listLocalChats,
+  loadLocalChat,
+  renameLocalChat,
+  saveLocalChat,
+} from "@/lib/chatStore";
 import {
   CHAT_MODELS,
   DEFAULT_CHAT_MODEL,
@@ -52,6 +62,8 @@ import {
   StreamTurnError,
   type BackendHealth,
   type ComposeFilePayload,
+  type ComposeToolEvent,
+  type ComposeMode,
   type ComposeRestorePayload,
   type ComposeSessionState,
   type ComposeSessionSummary,
@@ -253,6 +265,11 @@ export default function ChatPage() {
   // their progress and current status) — fed by the streaming turn.
   const [skillRows, setSkillRows] = useState<SkillRow[]>([]);
   const [skillPhase, setSkillPhase] = useState<string | null>(null);
+  // THE LIBRARY VIEW (user mandate: a past paper shows on screen from any
+  // chat) — the recalled artifact renders in its own slide-over, the chat
+  // underneath stays untouched.
+  const [recallView, setRecallView] = useState<ComposeSessionState | null>(null);
+  const [recallPages, setRecallPages] = useState(1);
 
   useEffect(() => {
     setChatModelState(getChatModel());
@@ -333,11 +350,29 @@ export default function ChatPage() {
   // ---- Sessions list -------------------------------------------------------
 
   const refreshSessions = useCallback(async () => {
+    // THE DEVICE LIBRARY is the shelf's spine (user mandate: local storage
+    // for past chats) — its rows carry the unique names, the last words and
+    // what was made; the server freshens the timestamps when it can.
+    const libraryRows: ComposeSessionSummary[] = listLocalChats().map((r) => ({
+      id: r.id,
+      title: r.title,
+      mode: r.mode,
+      has_paper: r.has_paper,
+      created_at: r.created_at,
+      updated_at: r.updated_at,
+      last_snippet: r.last_snippet,
+      artifact_label: r.artifact_label,
+      local: true,
+    }));
+    // The LIBRARY rows go LAST on purpose: the merge spreads later rows over
+    // earlier ones, and the library's unique names + snippets must beat the
+    // old summary registry's stale "New paper" rows.
+    const locals = [...listLocalSessions(), ...libraryRows];
     try {
       const server = await listComposeSessions();
-      setSessions(mergeSessionLists(server, listLocalSessions()));
+      setSessions(mergeSessionLists(server, locals));
     } catch {
-      setSessions(listLocalSessions()); // offline / instance rotated — registry keeps chats reachable
+      setSessions(mergeSessionLists([], locals)); // offline / instance rotated — the library keeps chats reachable
     } finally {
       setSessionsLoading(false);
     }
@@ -359,10 +394,28 @@ export default function ChatPage() {
     fetchComposeSession(sid)
       .then((s) => {
         setSession(s);
+        saveLocalChat(s);
         rememberSession(sessionSummaryOf(s));
         void refreshSessions();
       })
       .catch(() => {
+        // Deep link to a rotated session — the device library reopens it.
+        const rec = loadLocalChat(sid);
+        if (rec) {
+          setSession({
+            id: rec.id,
+            title: rec.title,
+            language: rec.language || "sindhi",
+            mode: (rec.mode as ComposeMode) || "chat",
+            paper: rec.paper,
+            document: rec.document,
+            intake: rec.intake ?? undefined,
+            messages: rec.messages,
+            created_at: rec.created_at ?? undefined,
+            updated_at: rec.updated_at ?? undefined,
+          });
+          return;
+        }
         forgetSession(sid);
         void refreshSessions();
       });
@@ -484,6 +537,15 @@ export default function ChatPage() {
       // the empty-payload guard releases for it; the backend makes text
       // optional on a regenerate turn.
       if (!text && !images.length && !pdfs.length && !isRegenerate) return;
+      // UNIQUE CHAT NAMING (user mandate): the FIRST teacher message of a
+      // chat names it — their own words + a date-time stamp, deduped
+      // against the whole library. Applied after the turn lands.
+      const hadTeacherMessages =
+        (session?.messages || []).some((m) => m.role === "teacher") || isRegenerate;
+      // THE DEVICE LIBRARY rides every turn (user mandate: local memories
+      // + past chats) — the recall_paper skill's search space; the CURRENT
+      // chat is excluded so yesterday's words can't shadow today's.
+      const memoryIndex = buildMemoryIndex(session?.id ?? null);
       setError(null);
       setFailedSend(null);
       setInput("");
@@ -504,7 +566,8 @@ export default function ChatPage() {
         pdfs.length ? pdfs : undefined,
         chatModel,
         paperModel,
-        isRegenerate
+        isRegenerate,
+        memoryIndex
       );
       try {
         let next: ComposeSessionState | null = null;
@@ -515,8 +578,9 @@ export default function ChatPage() {
           } catch (e) {
             if (isSessionGoneError(e)) {
               // The serving instance rotated mid-chat (per-instance storage).
-              // The client holds the whole transcript — rebuild the session on
-              // the new instance and run the pending turn in the SAME request.
+              // The client holds the whole transcript (the library kept it) —
+              // rebuild the session on the new instance and run the pending
+              // turn in the SAME request.
               next = await createComposeSession(
                 text || undefined,
                 session.mode || "chat",
@@ -525,7 +589,8 @@ export default function ChatPage() {
                 pdfs.length ? pdfs : undefined,
                 images.length > 1 ? images.slice(1) : undefined,
                 chatModel,
-                paperModel
+                paperModel,
+                memoryIndex
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
@@ -545,7 +610,8 @@ export default function ChatPage() {
                 chatModel,
                 paperModel,
                 aborter.signal,
-                isRegenerate
+                isRegenerate,
+                memoryIndex
               );
             }
           }
@@ -564,6 +630,7 @@ export default function ChatPage() {
             paperModel
           );
           rememberSession(sessionSummaryOf(fresh));
+          saveLocalChat(fresh); // the library row exists from the first tap
           setUrlSession(fresh.id);
           try {
             next = await streamComposeTurn(fresh.id, body, applySkillEvent, aborter.signal);
@@ -579,7 +646,8 @@ export default function ChatPage() {
                 pdfs.length ? pdfs : undefined,
                 images.length > 1 ? images.slice(1) : undefined,
                 chatModel,
-                paperModel
+                paperModel,
+                memoryIndex
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
@@ -594,13 +662,37 @@ export default function ChatPage() {
                 chatModel,
                 paperModel,
                 aborter.signal,
-                isRegenerate
+                isRegenerate,
+                memoryIndex
               );
             }
           }
           void refreshSessions();
         }
-        setSession(next);
+        if (next) {
+          setSession(next);
+          // THE LIBRARY SAVE (user mandate: local storage for memories and
+          // past chats) — every landed turn is on the device from now on.
+          saveLocalChat(next);
+          if (!hadTeacherMessages && text) {
+            // UNIQUE NAMING: name the chat from the teacher's own words +
+            // the clock, deduped library-wide; the server's copy follows
+            // best-effort (rotation can't take the name away).
+            const uniqueTitle = deriveUniqueChatTitle(
+              text,
+              listLocalChats().map((c) => c.title)
+            );
+            renameLocalChat(next.id, uniqueTitle);
+            renameComposeSession(next.id, uniqueTitle)
+              .then((renamed) => {
+                rememberSession(sessionSummaryOf(renamed));
+                setSession((prev) => (prev && prev.id === renamed.id ? renamed : prev));
+                void refreshSessions(); // the shelf shows the final name
+              })
+              .catch(() => undefined);
+            void refreshSessions();
+          }
+        }
       } catch (e) {
         if (userCancelRef.current) {
           // USER CANCEL (user mandate: "add a cancel and select different
@@ -630,6 +722,33 @@ export default function ChatPage() {
 
   // ---- Session actions -----------------------------------------------------
 
+  /** THE LIBRARY OPEN (user mandate: a past paper shows on screen from any
+   *  chat) — the full record comes off THIS DEVICE, so a paper made a year
+   *  ago opens in its own slide-over no matter what the server holds. */
+  const openRecalledChat = useCallback((chatId: string) => {
+    const rec = loadLocalChat(chatId);
+    if (!rec) {
+      setError(
+        "That paper isn't on this device anymore — the library record was cleared. " +
+          "(Woh paper is device par nahi raha — library se hat gaya.)"
+      );
+      return;
+    }
+    setRecallView({
+      id: rec.id,
+      title: rec.title,
+      language: rec.language || "sindhi",
+      mode: (rec.mode as ComposeMode) || "chat",
+      paper: rec.paper,
+      document: rec.document,
+      intake: rec.intake ?? undefined,
+      messages: rec.messages,
+      created_at: rec.created_at ?? undefined,
+      updated_at: rec.updated_at ?? undefined,
+    });
+    setRecallPages(1);
+  }, []);
+
   const newPaper = useCallback(() => {
     setSession(null);
     setPaperOpen(false);
@@ -653,9 +772,30 @@ export default function ChatPage() {
       try {
         const s = await fetchComposeSession(id);
         setSession(s);
+        saveLocalChat(s); // refresh the device library copy
         rememberSession(sessionSummaryOf(s));
         setUrlSession(id);
       } catch {
+        // THE LOCAL REOPEN (user mandate: local storage retains past chats):
+        // the server instance rotated, but this device kept the whole chat —
+        // reopen it from the library instead of dead-ending.
+        const rec = loadLocalChat(id);
+        if (rec) {
+          setSession({
+            id: rec.id,
+            title: rec.title,
+            language: rec.language || "sindhi",
+            mode: (rec.mode as ComposeMode) || "chat",
+            paper: rec.paper,
+            document: rec.document,
+            intake: rec.intake ?? undefined,
+            messages: rec.messages,
+            created_at: rec.created_at ?? undefined,
+            updated_at: rec.updated_at ?? undefined,
+          });
+          setUrlSession(id);
+          return;
+        }
         forgetSession(id);
         void refreshSessions();
         setError("That chat is gone — its storage rotated. Start a new paper.");
@@ -666,14 +806,17 @@ export default function ChatPage() {
 
   const renameSession = useCallback(
     async (id: string, title: string) => {
+      // THE LIBRARY FIRST: the unique name lives on the device — a server
+      // rotation can never take it back (user mandate: unique naming).
+      renameLocalChat(id, title);
       try {
         const s = await renameComposeSession(id, title);
         rememberSession(sessionSummaryOf(s));
         if (session?.id === id) setSession((prev) => (prev && prev.id === id ? s : prev));
-        void refreshSessions();
       } catch {
-        void refreshSessions();
+        /* the local name stands */
       }
+      void refreshSessions();
     },
     [session?.id, refreshSessions]
   );
@@ -682,6 +825,7 @@ export default function ChatPage() {
     async (id: string) => {
       deleteComposeSession(id).catch(() => undefined);
       forgetSession(id);
+      deleteLocalChat(id); // gone from the device library too
       if (session?.id === id) {
         setSession(null);
         setUrlSession(null);
@@ -1150,6 +1294,21 @@ export default function ChatPage() {
                         />
                       ))}
 
+                    {/* THE LIBRARY CARD (user mandate: a past paper shows on
+                        screen from any chat) — recall_paper's match, with
+                        the full artifact one tap away on this device. */}
+                    {m.role === "assistant" &&
+                      (m.meta?.tool_events || [])
+                        .filter((e) => e.type === "recalled")
+                        .map((ev, ri) => (
+                          <RecalledPaperCard
+                            key={`recalled-${i}-${ri}`}
+                            event={ev as ComposeToolEvent & { type: "recalled" }}
+                            busy={sending}
+                            onOpen={openRecalledChat}
+                          />
+                        ))}
+
                     {/* The paper card — the artifact the agent just created,
                         surfaced inside the conversation. */}
                     {composedEvent && paper && (
@@ -1476,6 +1635,15 @@ export default function ChatPage() {
         onSend={(text) => void send(text)}
         lang={lang}
       />
+      {recallView && (
+        <PaperSheet
+          session={recallView}
+          composing={false}
+          pages={recallPages}
+          onPagesChange={setRecallPages}
+          onClose={() => setRecallView(null)}
+        />
+      )}
       {paperOpen && session && hasArtifact && (
         <PaperSheet
           session={session}

@@ -1,14 +1,35 @@
 "use client";
 
-import { useEffect, useState } from "react";
-import { Check, FileText, Loader2, Pencil, Plus, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useState } from "react";
+import { Check, FileText, Loader2, Pencil, Plus, Search, Trash2, X } from "lucide-react";
 import type { ComposeSessionSummary } from "@/lib/api";
 
 /**
- * SessionSidebar — the chat history. Desktop: permanent left rail.
- * Mobile: rendered inside a drawer by the parent. One chat = one paper.
- * Rename/delete inline. Muted monochrome.
+ * SessionSidebar — the chat history AND the library shelf. Desktop:
+ * permanent left rail. Mobile: rendered inside a drawer by the parent.
+ * One chat = one paper. Every row shows its unique title, when it moved,
+ * and what was made (the device library's labels); a search box filters
+ * the memories (user mandate: "local storage for retaining memories and
+ * past chats"). Rename/delete inline. Muted monochrome.
  */
+
+function relativeWhen(iso: string | null | undefined): string {
+  if (!iso) return "";
+  const d = new Date(iso);
+  if (isNaN(d.getTime())) return "";
+  const diff = Date.now() - d.getTime();
+  const mins = Math.floor(diff / 60_000);
+  if (mins < 1) return "just now";
+  if (mins < 60) return `${mins}m ago`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours}h ago`;
+  const days = Math.floor(hours / 24);
+  if (days < 7) return `${days}d ago`;
+  const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return `${d.getDate()} ${months[d.getMonth()]}${sameYear ? "" : " " + d.getFullYear()}`;
+}
+
 export default function SessionSidebar({
   sessions,
   activeId,
@@ -29,12 +50,23 @@ export default function SessionSidebar({
   const [renamingId, setRenamingId] = useState<string | null>(null);
   const [draft, setDraft] = useState("");
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
+  const [query, setQuery] = useState("");
 
   // Leave rename/confirm mode whenever the list changes underneath us.
   useEffect(() => {
     if (renamingId && !sessions.some((s) => s.id === renamingId)) setRenamingId(null);
     if (confirmingId && !sessions.some((s) => s.id === confirmingId)) setConfirmingId(null);
   }, [sessions, renamingId, confirmingId]);
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return sessions;
+    return sessions.filter((s) =>
+      [s.title, s.last_snippet, s.artifact_label]
+        .filter(Boolean)
+        .some((v) => String(v).toLowerCase().includes(q))
+    );
+  }, [sessions, query]);
 
   function beginRename(s: ComposeSessionSummary) {
     setConfirmingId(null);
@@ -52,7 +84,7 @@ export default function SessionSidebar({
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
-      <div className="p-3">
+      <div className="p-3 space-y-2">
         <button
           onClick={onNew}
           className="w-full h-11 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white font-semibold text-sm flex items-center justify-center gap-2 transition"
@@ -60,6 +92,28 @@ export default function SessionSidebar({
           <Plus className="w-4 h-4" />
           New paper
         </button>
+        {sessions.length > 3 && (
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-zinc-400" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Search your chats…"
+              aria-label="Search your saved chats"
+              className="w-full h-9 pl-8 pr-7 rounded-lg border border-zinc-200 bg-zinc-50 text-[13px] text-zinc-700 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:bg-white transition"
+            />
+            {query && (
+              <button
+                onClick={() => setQuery("")}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                title="Clear search"
+                aria-label="Clear search"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-2 pb-3">
@@ -71,10 +125,15 @@ export default function SessionSidebar({
           <p className="px-3 py-8 text-xs text-zinc-400 text-center leading-relaxed">
             Your chats will appear here — one chat is one paper.
           </p>
+        ) : filtered.length === 0 ? (
+          <p className="px-3 py-8 text-xs text-zinc-400 text-center leading-relaxed">
+            Kuch nahi mila — koi aur lafz try karein.
+          </p>
         ) : (
           <ul className="space-y-0.5">
-            {sessions.map((s) => {
+            {filtered.map((s) => {
               const active = s.id === activeId;
+              const when = relativeWhen(s.updated_at || s.created_at);
               return (
                 <li key={s.id}>
                   {renamingId === s.id ? (
@@ -115,26 +174,38 @@ export default function SessionSidebar({
                     </div>
                   ) : (
                     <div
-                      className={`group flex items-center gap-1 px-2 py-2 rounded-lg transition ${
+                      className={`group flex items-start gap-1 px-2 py-2 rounded-lg transition ${
                         active ? "bg-zinc-100" : "hover:bg-zinc-50"
                       }`}
                     >
                       <button
                         onClick={() => onSelect(s.id)}
-                        className="flex-1 min-w-0 flex items-center gap-2 text-left"
+                        className="flex-1 min-w-0 flex items-start gap-2 text-left"
                         title={s.title}
                       >
                         <FileText
-                          className={`w-4 h-4 shrink-0 ${
+                          className={`w-4 h-4 shrink-0 mt-0.5 ${
                             s.has_paper ? "text-zinc-800" : "text-zinc-300"
                           }`}
                         />
-                        <span
-                          className={`truncate text-sm ${
-                            active ? "font-semibold text-zinc-900" : "text-zinc-600"
-                          }`}
-                        >
-                          {s.title}
+                        <span className="min-w-0 flex-1">
+                          <span
+                            className={`block truncate text-sm leading-snug ${
+                              active ? "font-semibold text-zinc-900" : "text-zinc-600"
+                            }`}
+                          >
+                            {s.title}
+                          </span>
+                          {(when || s.artifact_label) && (
+                            <span className="block truncate text-[10px] text-zinc-400 leading-snug mt-0.5">
+                              {[when, s.artifact_label].filter(Boolean).join(" · ")}
+                            </span>
+                          )}
+                          {s.last_snippet && (
+                            <span className="block truncate text-[11px] text-zinc-400 leading-snug mt-0.5">
+                              {s.last_snippet}
+                            </span>
+                          )}
                         </span>
                       </button>
                       {confirmingId === s.id ? (
