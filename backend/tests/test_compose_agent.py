@@ -3185,3 +3185,72 @@ def test_english_band_thinking_config_levels():
     assert ca.language_thinking_config(types, True, "english", "light").thinking_budget == 1024
     assert ca.language_thinking_config(types, True, "english", "heavy").thinking_budget == ca.ENGLISH_HEAVY_BUDGET
     assert ca.language_thinking_config(types, True, "sindhi", "heavy").thinking_budget == 8192
+
+
+# ---------------------------------------------------------------------------
+# THE LIBRARY NET (found live in production, twice): the lite model answers
+# "show the paper I made 1 year ago" with open_camera — the net makes the
+# library skill run DETERMINISTICALLY so the words on screen become TRUE.
+# ---------------------------------------------------------------------------
+
+def test_library_net_forces_recall_over_camera(monkeypatch):
+    """A SEE-ask over the library: the model's open_camera call is dropped,
+    recall_paper runs, and the recalled card event lands — no photo invite
+    can bury a paper the device actually has."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_OPEN_CAMERA, "args": {"reason": "rebuild last year's paper"}}],
+         "text": ""},
+        {"text": "Yeh raha aap ka purana paper."},
+    ])
+    index = [_library_entry("old-9", "Class 6 Science Annual", "2025-11-13T10:30:00+00:00",
+                            subject="Science", klass="Class 6", questions=10)]
+    result = ca.run_agent_turn(
+        None, [], "show the paper I made 1 year ago — the Class 6 science one",
+        memory_index=index,
+    )
+    events = result["tool_events"]
+    types_seen = [e["type"] for e in events]
+    assert "recalled" in types_seen
+    assert "camera_opened" not in types_seen  # the wrong path never ran
+    rec = next(e for e in events if e["type"] == "recalled")
+    assert rec["found"] is True and rec["chat_id"] == "old-9"
+
+
+def test_library_net_answers_empty_library_honestly(monkeypatch):
+    """A SEE-ask with an empty device library still runs the skill — the
+    honest 'nothing saved yet' answer replaces the camera invite."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_OPEN_CAMERA, "args": {}}], "text": ""},
+        {"text": "Library khali hai."},
+    ])
+    result = ca.run_agent_turn(
+        None, [], "mera purana paper dikhao", memory_index=[],
+    )
+    rec = next(e for e in result["tool_events"] if e["type"] == "recalled")
+    assert rec["found"] is False and rec["empty_library"] is True
+
+
+def test_library_net_stays_quiet_on_other_asks(monkeypatch):
+    """No see-verb / no past marker -> the net never hijacks the turn: a
+    plain make-ask keeps whatever the model chose (the camera included)."""
+    _patch_agent(monkeypatch, [
+        {"calls": [{"name": ca.TOOL_OPEN_CAMERA, "args": {}}], "text": ""},
+        {"text": "Photo bhej dein."},
+    ])
+    index = [_library_entry("x", "Some paper", "2025-11-13T10:30:00+00:00")]
+    result = ca.run_agent_turn(None, [], "make a paper like this one please", memory_index=index)
+    types_seen = [e["type"] for e in result["tool_events"]]
+    assert "recalled" not in types_seen
+    assert "camera_opened" in types_seen  # the model's own choice stands
+
+
+def test_library_ask_words_triggers_on_teacher_phrases():
+    """The trigger speaks the live phrases: English and Roman Urdu."""
+    assert ca._library_ask_words("show the paper I made 1 year ago")
+    assert ca._library_ask_words("mera purana paper dikhao")
+    assert ca._library_ask_words("woh test nikalo jo pichle mahine bana tha")
+    assert ca._library_ask_words("find my old exam")
+    # Make-asks and plain questions never trigger it.
+    assert not ca._library_ask_words("make a new paper about plants")
+    assert not ca._library_ask_words("what can you do?")
+    assert not ca._library_ask_words("change the class to 7")

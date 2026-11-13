@@ -703,7 +703,7 @@ def _build_tools(types: Any) -> List[Any]:
                         "reason": types.Schema(
                             type=t.STRING,
                             description="Why you need the photo, one short phrase "
-                            "(e.g. 'so I can rebuild last year's paper').",
+                            "(e.g. 'so I can rebuild the printed sheet you have').",
                         ),
                     },
                     required=[],
@@ -2896,6 +2896,29 @@ def recall_paper_from_library(
     }
 
 
+def _library_ask_words(text: str) -> bool:
+    """The teacher's words plainly ask to SEE a paper they made before —
+    a show/find verb + an artifact noun + an oldness/time marker (English
+    and the Roman-Urdu teachers actually type). The LIBRARY NET's trigger."""
+    t = (text or "").lower()
+    return bool(
+        re.search(
+            r"\b(show|find|open|see|bring|get|dikha|dikhao|dekhao|dekha|nikal|nikalo|lao|mila)\b",
+            t,
+        )
+        and re.search(
+            r"\b(paper|papers|test|tests|exam|exams|letter|letters|worksheet|worksheets|"
+            r"document|documents|quiz|quizzes|mcq|mcqs)\b",
+            t,
+        )
+        and re.search(
+            r"\b(old|previous|last|purana|purani|purane|pichla|pichle|pichhli|year|month|"
+            r"week|saal|sal|mahina|mahine|hafta|pehle|ago|20\d\d)\b",
+            t,
+        )
+    )
+
+
 def _execute_tool(
     name: str,
     args: Dict[str, Any],
@@ -4424,6 +4447,32 @@ def run_agent_turn(
             ),
         )
         calls = _extract_function_calls(response)
+
+        # THE LIBRARY NET (found live in production, twice): the lite model
+        # answers "show the paper I made 1 year ago" with open_camera — the
+        # old habit that predates the library skill, and prompt words alone
+        # did not move it. When the teacher's words plainly ask to SEE a
+        # paper they made before, the device library is on this turn, no
+        # photo arrived, and the model neither called recall_paper nor
+        # started an interrogation, the LIBRARY runs DETERMINISTICALLY: the
+        # camera call is dropped, recall_paper is injected, and the card
+        # lands on the teacher's screen — the words on their screen become
+        # TRUE (the same discipline as the interrogation gate and the
+        # honesty nets).
+        if (
+            state.get("_memory_index") is not None  # the library runs even when EMPTY — an honest "nothing saved" beats a wrong camera invite
+            and not image_processed
+            and user_text
+            and _library_ask_words(user_text)
+            and not any(n == TOOL_RECALL_PAPER for n, _ in calls)
+            and not any(n in (TOOL_INTERROGATE, TOOL_ASK_DETAILS) for n, _ in calls)
+            and not any(e.get("type") == "recalled" for e in state["tool_events"])
+        ):
+            kept = [(n, a) for n, a in calls if n != TOOL_OPEN_CAMERA]
+            kept.append((TOOL_RECALL_PAPER, {"query": user_text[:300]}))
+            calls = kept
+            state["_recall_inferred"] = True
+
         if not calls:
             reply = (getattr(response, "text", "") or "").strip() or None
             break
