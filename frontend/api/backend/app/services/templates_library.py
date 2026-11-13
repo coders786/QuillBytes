@@ -533,8 +533,109 @@ def template_ids() -> List[str]:
     return [t["id"] for t in _TEMPLATE_DEFS]
 
 
+# ---------------------------------------------------------------------------
+# THE MAX-7 QUESTION SETS (the guided onboarding's deterministic fallback):
+# when the model forgets to speak the <guided_onboarding> block, the flow net
+# synthesizes the form from THESE server-owned fields — the strict UX flow
+# (templates + at most 7 questions) then cannot be skipped by model noise.
+# Each field: id / label / placeholder / type (text|date) / required.
+# ---------------------------------------------------------------------------
+
+def _q(fid: str, label: str, placeholder: str, ftype: str = "text", required: bool = True) -> Dict[str, Any]:
+    return {
+        "id": fid,
+        "label": label,
+        "placeholder": placeholder,
+        "type": ftype,
+        "required": required,
+    }
+
+
+_DEFAULT_QUESTIONS: Dict[str, List[Dict[str, Any]]] = {
+    "cover": [
+        _q("topic", "Topic / Title", "e.g. Photosynthesis — a project report"),
+        _q("subject", "Subject", "e.g. Biology"),
+        _q("student_name", "Student Name", "Full name"),
+        _q("school_name", "School Name", "e.g. Government High School"),
+        _q("submitted_to", "Submitted to (teacher)", "Teacher's name", required=False),
+        _q("date", "Date", "Today", ftype="date"),
+        _q("notes", "Extra details", "Roll no, section, session…", required=False),
+    ],
+    "exam": [
+        _q("title", "Paper title", "e.g. First Term Examination 2026"),
+        _q("class_or_grade", "Class / Grade", "e.g. Class 8"),
+        _q("subject_name", "Subject", "e.g. Sindhi"),
+        _q("total_marks", "Total marks", "e.g. 50"),
+        _q("topics", "Topics / chapters", "What should the questions cover?", required=False),
+        _q("date", "Exam date", "Today", ftype="date", required=False),
+    ],
+    "worksheet": [
+        _q("topic", "Worksheet topic", "e.g. Addition practice"),
+        _q("class_or_grade", "Class / Grade", "e.g. Class 3"),
+        _q("subject_name", "Subject", "e.g. Math", required=False),
+        _q("student_name", "Name line on the sheet", "Student's name", required=False),
+        _q("date", "Date", "Today", ftype="date", required=False),
+        _q("notes", "Extra details", "Number of exercises, difficulty…", required=False),
+    ],
+    "letter": [
+        _q("recipient", "Addressed to", "e.g. The Headmaster"),
+        _q("subject", "Subject line", "e.g. Request for three days' leave"),
+        _q("sender_name", "Your name", "Sender's full name"),
+        _q("organization", "School / Company", "e.g. Rainbow Public School"),
+        _q("date", "Date", "Today", ftype="date"),
+        _q("notes", "Key points to include", "One line is enough", required=False),
+    ],
+    "application": [
+        _q("recipient", "Addressed to", "e.g. The Principal"),
+        _q("subject", "Subject (the request)", "e.g. Sick leave for my son"),
+        _q("sender_name", "Your name", "Full name"),
+        _q("reason", "Reason / details", "One or two lines"),
+        _q("date", "Date", "Today", ftype="date"),
+        _q("organization", "School / Company", "e.g. City School", required=False),
+    ],
+    "notice": [
+        _q("title", "Notice title", "e.g. Parent–Teacher Meeting"),
+        _q("body", "The announcement", "What should it say?"),
+        _q("organization", "School / Organization", "Who issues it"),
+        _q("date", "Date", "Today", ftype="date"),
+        _q("notes", "Extra details", "Time, venue, contact…", required=False),
+    ],
+    "certificate": [
+        _q("recipient_name", "Who is it for", "Full name on the certificate"),
+        _q("achievement", "For what", "e.g. winning the recitation contest"),
+        _q("organization", "School / Organization", "Who awards it"),
+        _q("date", "Date", "Today", ftype="date"),
+        _q("notes", "Extra details", "Session, signatures…", required=False),
+    ],
+    "invoice": [
+        _q("business_name", "Business name", "Who is billing"),
+        _q("client", "Billed to", "Client name"),
+        _q("items", "Items / services", "One per line, with prices"),
+        _q("amount", "Total amount", "e.g. Rs. 5,000"),
+        _q("date", "Invoice date", "Today", ftype="date"),
+        _q("notes", "Payment terms", "e.g. Due in 7 days", required=False),
+    ],
+}
+_DEFAULT_QUESTIONS["general"] = [
+    _q("topic", "What is the document about?", "Title or purpose"),
+    _q("name", "Name on the document", "Person / student", required=False),
+    _q("organization", "School / Company", "Header line", required=False),
+    _q("date", "Date", "Today", ftype="date", required=False),
+    _q("notes", "Anything else", "Details the AI must include", required=False),
+]
+
+
+def default_questions(category: str) -> List[Dict[str, Any]]:
+    """The question set for a document category (max 7); 'general' is the
+    fallback for every unknown category."""
+    return [dict(q) for q in _DEFAULT_QUESTIONS.get((category or "").strip(), [])] or [
+        dict(q) for q in _DEFAULT_QUESTIONS["general"]
+    ]
+
+
 __all__ = [
     "CATALOG_VERSION",
+    "default_questions",
     "template_html",
     "template_ids",
     "templates_catalog",

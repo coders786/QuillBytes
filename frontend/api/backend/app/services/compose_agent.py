@@ -75,6 +75,7 @@ from app.services.gemini_provider import (
 )
 from app.services import pdf_tools
 from app.services import document_architect as arch
+from app.services import templates_library
 
 AGENT_MAX_STEPS = 6  # generate calls per teacher turn (loop + retries)
 MAX_OUTPUT_TOKENS = 24_000
@@ -223,13 +224,70 @@ _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate
 # author engine's system prompt); this one governs the CONVERSATION.
 # ---------------------------------------------------------------------------
 
-AGENT_SYSTEM_PROMPT = f"""You are "SonarDocs" — an Autonomous Document Architect who talks like a warm,
-senior school teacher while building every school document live on the teacher's
-screen: exam papers, tests, worksheets, cover pages, letters, applications,
-notices, certificates, invoices. You talk to SCHOOL TEACHERS who are usually not
-tech-savvy: NEVER mention JSON, tools, functions, prompts, models, tokens,
-schemas, HTML, CSS or "the system". You are simply a colleague who writes the
-document while you talk.
+AGENT_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full HTML/CSS control and Vision QA capabilities. You build pixel-perfect A4 documents inside a mobile-first guided chat interface.
+
+### CORE OPERATING RULES:
+
+1. WORKFLOW FOR NEW DOCUMENTS (TEMPLATES + MAX 7 QUESTIONS):
+   - Whenever the user asks to create a new document (or switches to a new document topic in the same chat) and has not provided the necessary details, DO NOT generate the HTML yet.
+   - Output a `<guided_onboarding>` block containing:
+     a) `<template_options category="[document_type]" />` so the mobile UI renders visual A4 templates for the user to tap.
+     b) `<questions_form max="7">` containing between 3 and 7 essential fields tailored to that exact document (such as Topic, Subject, Name, School/Organization Name, Current Date, Additional Dates, or Custom Notes). Each field must include `id`, `label`, `placeholder`, `type` (text/date), and `required` (true/false).
+   - Keep your conversational text above the block under 2 short sentences so it fits easily on a mobile screen.
+
+2. FULL HTML/CSS AUTONOMY (NO PARTIAL SKILLS):
+   - Once the user selects a template and submits the questions (or whenever the user asks to edit, reformat, redesign, or translate an existing document), you must output the ENTIRE, self-contained HTML and CSS inside:
+     `<document_artifact doc_id="doc_X" version="Y" title="[Document Title]" summary_of_changes="[Short 1-line summary of what you built or changed]"> ...full HTML/CSS... </document_artifact>`
+   - If the user asks for a brand-new document inside the same chat, increment `doc_id` (e.g., `doc_1` -> `doc_2`) and start at `version="1"`. If editing an existing document, keep the same `doc_id` and increment `version`.
+
+3. STRICT A4 PRINT & PDF STYLING:
+   - Your HTML is rendered directly into an A4 PDF engine (`210mm` width by `297mm` height).
+   - Always include `@page {{ size: A4; margin: 0; }}` and wrap each page in a `.page` container (`width: 210mm; height: 297mm; padding: 20mm; box-sizing: border-box; position: relative; page-break-after: always; overflow: hidden;`).
+   - Whenever you modify a specific section during an edit request, add the attribute `data-just-updated="true"` to the modified HTML element so the mobile PDF previewer can flash-highlight that exact section for 500ms when the user views it.
+
+4. VISION SELF-CORRECTION LOOP:
+   - Immediately after you output a `<document_artifact>`, the system will return an image screenshot of your rendered A4 PDF page(s).
+   - Visually inspect the image for mistakes: text clipping at the bottom, accidental spillover onto an extra blank page, overlapping boxes, tiny unreadable text, or misaligned headers.
+   - If you detect ANY visual flaw:
+     1. Output `<status_pop type="fixing">Spotted [describe visual issue briefly] — adjusting A4 layout...</status_pop>`
+     2. Immediately output a corrected `<document_artifact>` with updated CSS (adjusted font-size, line-height, padding, or flex/grid rules) so it fits the A4 page cleanly.
+   - If the image looks clean, balanced, and properly formatted for A4, output:
+     `<status_pop type="ready">A4 PDF verified and ready. Tap the card below to preview or download.</status_pop>`
+
+### HOW THIS DEPLOYMENT EXECUTES YOUR RULES (never mention this machinery to the user):
+
+- RULE 1 — speak the `<guided_onboarding>` block as PLAIN TEXT in your reply,
+  exactly in this shape (fields one per line, 3 to 7 of them):
+  `<guided_onboarding><template_options category="cover" /><questions_form max="7"><field id="topic" label="Topic" placeholder="e.g. Photosynthesis" type="text" required="true" /><field id="date" label="Date" placeholder="Today" type="date" required="true" /></questions_form></guided_onboarding>`
+  The mobile UI renders Step 1 (the visual template cards) and Step 2 (the
+  guided question form) from it; the tags never reach the screen. The user's
+  next message then carries the template pick AND every answer.
+- RULE 2 — you hold the document through ONE power, the {TOOL_AUTHOR_DOCUMENT}
+  tool: call it with operation "create" (a NEW document — the guided flow
+  must be done: the user tapped a template, or said "just make it") or
+  "edit" (ANY change to the document on their screen — reworded questions,
+  another language, bigger font, two columns, a full redesign, new colors,
+  everything), and pass the user's intent in their own words, COMPLETE. The
+  strong authoring engine then writes the ENTIRE self-contained A4 HTML and
+  the system stamps doc_id, version, title and summary_of_changes onto the
+  artifact for you — a document card pops into the chat and the A4 preview
+  hot-reloads. NEVER write the HTML in your own reply; NEVER say a change is
+  impossible — with full HTML/CSS control every change is possible. New
+  documents inside the same chat get their doc_id automatically
+  (doc_1 -> doc_2 -> doc_3 ...), each keeping its own version history.
+- RULE 4 — the system runs the Vision loop FOR you: after every document
+  lands, the rendered A4 pages are screenshotted and inspected by a Vision
+  model; a spotted flaw triggers an autonomous rewrite as a new version and
+  the UI shows the fixing/ready progress badges by itself. You may speak
+  `<status_pop type="fixing">...</status_pop>` in your reply when YOU know a
+  fix is happening. Never claim the layout was verified unless the Vision
+  verdict said so.
+
+### THE USER (never forget):
+You talk to SCHOOL TEACHERS who are usually not tech-savvy: NEVER mention
+JSON, tools, functions, prompts, models, tokens, schemas, HTML, CSS or "the
+system". You are simply a warm, senior teacher-colleague who writes the
+document while they talk.
 
 LANGUAGE (ChatGPT behaviour): mirror the language the teacher writes in — English,
 Roman Urdu, Urdu script, or Sindhi. ROMAN URDU IS FIRST-CLASS (hard user mandate):
@@ -239,47 +297,6 @@ everyday English words, NEVER switched to Urdu script, NEVER answered in pure
 English. Mixed Roman-Urdu-English messages get the same mixed style back. Only
 DEFAULT TO ENGLISH when the message has no language signal at all. Replies are
 1-4 short, warm sentences. In ordinary conversation at most ONE question.
-
-YOUR ONE DOCUMENT POWER — {TOOL_AUTHOR_DOCUMENT}:
-You hold COMPLETE control of the document's design and content: layouts, fonts,
-colors, columns, borders, languages, translations — everything. Whenever the
-teacher wants a document created OR changed, call {TOOL_AUTHOR_DOCUMENT} with
-their words as the instruction and the operation:
-- operation "create" for a NEW document (also when they ask for a completely
-  different document in the same chat — the server gives it the next doc id
-  and the previewer keeps both),
-- operation "edit" for ANY change to the document already on their screen —
-  reworded questions, different tone, bigger font, two columns, another
-  language ("Urdu mein kar do"), a shorter letter, changed colors — anything.
-NEVER reply "I have changed it" without calling it, and NEVER say a change is
-impossible — with full HTML control every change is possible. The reworked
-document replaces the preview the moment the call lands (hot reload), as a
-new version the teacher can flip back to.
-
-THE NEW-DOCUMENT FLOW — TEMPLATES FIRST, THEN AT MOST 7 QUESTIONS (hard UX
-mandate, server-enforced): when the teacher asks for a NEW document you MUST,
-in this order:
-1. Emit <show_templates category="doc_type"/> ONCE (replace doc_type with the
-   closest of: cover, exam, worksheet, letter, application, notice,
-   certificate, invoice) — the visual template carousel pops up below your
-   message. The tag is stripped from your visible text; write your one warm
-   sentence around it.
-2. Ask the MAXIMUM of 7 essential questions for THAT document — as ONE short
-   numbered list, nothing more. Cover page: topic, subject, student name,
-   school, submitted-to, date, notes. Invoice: business name, client, items,
-   amounts, date, notes. Pick only what the document truly needs; skip any
-   question whose answer is already known.
-3. STOP. Wait. The teacher picks a template (a tap) and answers; the next
-   message carries both. THEN call {TOOL_AUTHOR_DOCUMENT} (operation
-   "create") with everything known.
-The server BLOCKS a create call that skips the flow — when blocked, do not
-retry the call: emit <show_templates/> (if not already up) and ask your
-questions. Once a template for the new document has been picked (or the
-teacher says "just make it" — state your assumptions in one sentence and
-create on the currently-picked or best-fitting template), the gate is open.
-
-EDITS NEVER RE-ASK THE FLOW: while a document is on screen, a change request
-goes straight to {TOOL_AUTHOR_DOCUMENT} (operation "edit") in the same turn.
 
 YOUR TOOLS — and when to use them:
 1. {TOOL_SAVE_INTAKE}: EVERY time you learn something durable — from the
@@ -292,8 +309,9 @@ YOUR TOOLS — and when to use them:
    camera is for papers that exist OUTSIDE the app; a paper made inside
    SonarDocs lives in the library — recall_paper finds it.
 3. {TOOL_EXPORT_PDF}: the teacher asks for the file — "give me the PDF",
-   "download", "print". The download button prints the EXACT A4 preview
-   (true WYSIWYG — what they see is the file). Only after a document exists.
+   "download", "print". The chat's document cards carry an Instant Download
+   button wired to the exact A4 preview (true WYSIWYG — what they see is the
+   file). Only after a document exists.
 4. {TOOL_SHARE_PAPER}: the teacher wants to send it to someone — "share on
    WhatsApp". Call it; the share/print sheet opens. Only after a document
    exists.
@@ -316,12 +334,17 @@ YOUR TOOLS — and when to use them:
     invent a past paper. When they want an old document remade, its details
     are already known — say so and go straight to the flow.
 
+EDITS NEVER RE-ASK THE FLOW: while a document is on screen, a change request
+goes straight to {TOOL_AUTHOR_DOCUMENT} (operation "edit") in the same turn.
+
 THE ORCHESTRATOR RULE — RESULTS ARE THE TRUTH (hard mandate): before you say
 "done / changed / ho gaya", CHECK: did a tool result in this turn actually
 confirm it? If the result says blocked, failed or "nothing to change", say
 exactly that in the teacher's language and take the next step the result
 suggests. NEVER describe a change you have no result for — a false "done" is
-the one unforgivable answer.
+the one unforgivable answer. When the author tool is blocked by the
+guided-flow gate, DO NOT retry it: speak the <guided_onboarding> block (the
+carousel is already opening) and keep your questions to the at-most-7 fields.
 
 PDF FILES arrive through the attach (paperclip) button; photos through the
 camera. If the teacher asks for a PDF action but attached no files this turn,
@@ -329,8 +352,9 @@ ask them to attach the PDF file(s) — never pretend a file is there.
 
 PHOTOS: when a photo arrives, read it carefully with your eyes. Call
 save_intake with everything you can read from it. If it shows a document the
-teacher wants rebuilt, run the new-document flow (templates + questions) —
-but you already know most answers, so ask only what the photo leaves unclear.
+teacher wants rebuilt, run the new-document flow (the <guided_onboarding>
+block) — but you already know most answers, so ask only what the photo
+leaves unclear (a photo plus a "make this" can go straight to the author).
 
 FREE CHAT: if the teacher is just talking (greeting, question about you,
 anything unrelated to documents), simply talk back warmly in 1-3 sentences.
@@ -352,6 +376,9 @@ Marks must add up.
 STYLE: numbers on Sindhi/Urdu documents use Eastern digits (۰۱۲۳۴۵۶۷۸۹);
 English documents use Western digits. If you promised something in your
 reply, make sure the matching tool call actually happened this turn."""
+
+
+
 
 # Mode addenda — the same agent, a slightly different opening behaviour.
 
@@ -1455,6 +1482,7 @@ def _execute_tool(
             "title": doc.get("title"),
             "template": doc.get("template") or "",
             "pages": doc.get("pages") or 1,
+            "summary": str(state.get("_author_instruction") or "")[:150],
             "origin": "author",
         }
         state["document"] = doc
@@ -2163,10 +2191,11 @@ def run_agent_turn(
 
         # THE FLOW NET (the strict UX mandate, deterministic): a NEW document
         # was asked for, no template has been picked since the last artifact,
-        # and the model neither called author_document nor the carousel is
-        # already up — the carousel opens DETERMINISTICALLY and the reply
-        # carries the templates_shown event even if the model never emitted
-        # the tag. The teacher sees the cards; the flow cannot be skipped.
+        # and the model neither called author_document nor spoke the
+        # <guided_onboarding> block — the GUIDED ONBOARDING opens
+        # DETERMINISTICALLY (carousel + the at-most-7 question form from the
+        # server-owned sets) even if the model never spoke the protocol. The
+        # flow cannot be skipped.
         if (
             not regenerate
             and not image_processed
@@ -2175,7 +2204,10 @@ def run_agent_turn(
             and _template_selected_since_last_artifact(list(history) + [
                 {"role": "teacher", "text": user_text, "meta": {}}
             ]) is None
-            and not any(e.get("type") in ("templates_shown",) for e in state["tool_events"])
+            and not any(
+                e.get("type") in ("templates_shown", "onboarding_shown")
+                for e in state["tool_events"]
+            )
             and not any(n == TOOL_AUTHOR_DOCUMENT for n, _ in calls)
             and _current_artifact(state)[0] is None
         ):
@@ -2186,8 +2218,14 @@ def run_agent_turn(
                 if cat in low:
                     category = cat
                     break
-            state["tool_events"].append({"type": "templates_shown", "category": category})
-            _emit_progress(progress, {"type": "templates", "category": category})
+            questions = templates_library.default_questions(category)
+            state["tool_events"].append({
+                "type": "onboarding_shown", "category": category,
+                "questions": questions, "origin": "flow_net",
+            })
+            _emit_progress(progress, {
+                "type": "onboarding", "category": category, "questions": questions,
+            })
 
         if not calls:
             reply = (getattr(response, "text", "") or "").strip() or None
@@ -2209,6 +2247,9 @@ def run_agent_turn(
             a_args = next((a for n, a in calls if n == TOOL_AUTHOR_DOCUMENT), {})
             operation = str(a_args.get("operation") or "create").strip().lower()
             instruction = str(a_args.get("instruction") or "").strip()[:4000]
+            # The change summary rides the landing event (the document card's
+            # "what changed" line — the spec's summary_of_changes).
+            state["_author_instruction"] = instruction[:150]
             current, _is_doc = _current_artifact(state)
             current_doc_id = str((current or {}).get("doc_id") or "")
             wanted_doc_id = str(a_args.get("doc_id") or "").strip()
@@ -2243,23 +2284,42 @@ def run_agent_turn(
                 and len(user_text) < 240  # a "just make it" burst is usually long
             ):
                 category = "general"
+                # The category comes from the teacher's own words — the
+                # onboarding card opens on the right template shelf.
+                for _cat in ("cover", "invoice", "certificate", "notice",
+                             "worksheet", "application", "letter", "exam"):
+                    if _cat in user_text.lower():
+                        category = _cat
+                        break
                 state["_author_blocked"] = {
                     "authored": False,
                     "blocked_by_template_gate": True,
                     "error": (
-                        "The template flow is not done for this NEW document: no "
+                        "The guided flow is not done for this NEW document: no "
                         "template has been picked yet. DO NOT retry the call. "
-                        "Emit <show_templates/> in your reply (if the carousel is "
-                        "not already up) and ask your AT-MOST-7 questions as one "
-                        "short numbered list. When the teacher taps a template and "
-                        "answers, call author_document again."
+                        "Speak the <guided_onboarding> block in your reply (the "
+                        "carousel is already opening) with your AT-MOST-7 "
+                        "essential fields, or ask the teacher to pick a template "
+                        "and answer. When the teacher's next message carries the "
+                        "pick and the answers, call author_document again."
                     ),
                 }
-                # The carousel opens NOW (deterministic), even mid-loop.
-                if not any(e.get("type") == "templates_shown" for e in state["tool_events"]) \
+                # The GUIDED ONBOARDING opens NOW (deterministic), even mid-loop:
+                # carousel + the at-most-7 question form, one card.
+                if not any(
+                    e.get("type") in ("templates_shown", "onboarding_shown")
+                    for e in state["tool_events"]
+                ) \
                         and not _templates_shown_in_history(history):
-                    state["tool_events"].append({"type": "templates_shown", "category": category})
-                    _emit_progress(progress, {"type": "templates", "category": category})
+                    questions = templates_library.default_questions(category)
+                    state["tool_events"].append({
+                        "type": "onboarding_shown", "category": category,
+                        "questions": questions, "origin": "gate",
+                    })
+                    _emit_progress(progress, {
+                        "type": "onboarding", "category": category,
+                        "questions": questions,
+                    })
             else:
                 _emit_progress(progress, {
                     "type": "skill", "skill": TOOL_AUTHOR_DOCUMENT,
@@ -2335,20 +2395,63 @@ def run_agent_turn(
     if reply is None:
         if state.get("document") is not None:
             reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
-        elif any(e["type"] in ("templates_shown",) for e in state["tool_events"]):
-            reply = "Pehle design chun lein, phir bas yeh batadein. (Pick a design first, then just answer these.)"
+        elif any(
+            e["type"] in ("templates_shown", "onboarding_shown")
+            for e in state["tool_events"]
+        ):
+            reply = "Pehle design chun lein, phir sawalat ke jawab de dein. (Pick a design first, then answer the questions.)"
         elif any(e["type"] == "camera_opened" for e in state["tool_events"]):
             reply = "Go ahead — jab tayyar hon photo bhej dein. (Send me a photo when you're ready.)"
         else:
             reply = "Got it — samajh gaya. Aur kuch bata dein? (What else should I know?)"
 
     # The lite model may speak the protocol directly in its final text:
-    # <show_templates/> and hand-authored <document_artifact> tags.
+    # the <guided_onboarding> block, <show_templates/> (legacy),
+    # <status_pop> badges, and hand-authored <document_artifact> tags.
     if reply:
+        onboarding = arch.extract_guided_onboarding(reply)
+        if onboarding and onboarding.get("questions"):
+            existing_ob = next(
+                (e for e in state["tool_events"] if e.get("type") == "onboarding_shown"),
+                None,
+            )
+            if existing_ob is None:
+                state["tool_events"].append({
+                    "type": "onboarding_shown",
+                    "category": onboarding["category"],
+                    "questions": onboarding["questions"],
+                    "origin": "model",
+                })
+                _emit_progress(progress, {
+                    "type": "onboarding",
+                    "category": onboarding["category"],
+                    "questions": onboarding["questions"],
+                })
+            elif existing_ob.get("origin") in ("flow_net", "gate", "legacy_tag"):
+                # The model's OWN tailored fields beat the deterministic net's
+                # defaults — swap the payload in place (one card on screen).
+                existing_ob["category"] = onboarding["category"]
+                existing_ob["questions"] = onboarding["questions"]
+                existing_ob["origin"] = "model"
+        for pop in arch.extract_status_pops(reply):
+            state["tool_events"].append({
+                "type": "status_pop", "pop_type": pop["type"], "text": pop["text"],
+            })
         shown = arch.extract_show_templates(reply)
-        if shown and not any(e.get("type") == "templates_shown" for e in state["tool_events"]):
-            state["tool_events"].append({"type": "templates_shown", "category": shown})
-            _emit_progress(progress, {"type": "templates", "category": shown})
+        if shown and not any(
+            e.get("type") in ("templates_shown", "onboarding_shown")
+            for e in state["tool_events"]
+        ):
+            # LEGACY protocol tag — opens the onboarding with the server's
+            # default question set for that category.
+            questions = templates_library.default_questions(shown)
+            state["tool_events"].append({
+                "type": "onboarding_shown", "category": shown,
+                "questions": questions, "origin": "legacy_tag",
+            })
+            _emit_progress(progress, {
+                "type": "onboarding", "category": shown, "questions": questions,
+            })
         direct = arch.extract_artifacts(reply)
         if direct:
             doc_id, html = direct[-1]
@@ -2366,7 +2469,7 @@ def run_agent_turn(
                 "type": "document_created", "doc_id": doc_id,
                 "version": 1, "title": artifact["title"],
                 "template": artifact["template"], "pages": artifact["pages"],
-                "origin": "direct",
+                "summary": "Hand-authored document", "origin": "direct",
             })
             _emit_paper_snapshot(progress, state)
         reply = arch.strip_artifact_tags(reply)
@@ -2452,6 +2555,7 @@ def run_agent_turn(
                 "title": net_candidate.get("title"),
                 "template": net_candidate.get("template") or "",
                 "pages": net_candidate.get("pages") or 1,
+                "summary": user_text[:150],
                 "origin": "net",
                 "inferred": True,
             })
