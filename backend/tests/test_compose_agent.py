@@ -328,7 +328,11 @@ def test_template_gate_blocks_create_without_a_pick_and_opens_the_carousel(monke
     assert result["changed"] is False
     assert result["document"] is None
     kinds = [e["type"] for e in result["tool_events"]]
-    assert "templates_shown" in kinds  # the carousel opened deterministically
+    assert "onboarding_shown" in kinds  # the guided onboarding opened deterministically
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["category"] == "cover"
+    assert 1 <= len(ob["questions"]) <= 7  # the MAX-7 mandate
+    assert all("id" in q and "label" in q and "required" in q for q in ob["questions"])
     assert rec["author_calls"] == 0  # the strong engine never burned
 
 
@@ -450,15 +454,121 @@ def test_direct_artifact_tag_in_reply_is_accepted_and_stripped(monkeypatch):
     assert result["tool_events"][-1]["origin"] == "direct"
 
 
-def test_show_templates_tag_in_reply_opens_the_carousel(monkeypatch):
+# ---------------------------------------------------------------------------
+# THE GUIDED ONBOARDING PROTOCOL (the strict UX block the model speaks)
+# ---------------------------------------------------------------------------
+
+def test_guided_onboarding_block_parses_into_the_structured_card():
+    reply = (
+        "Pehle design chun lein!"
+        "<guided_onboarding>"
+        '<template_options category="cover" />'
+        '<questions_form max="7">'
+        '<field id="topic" label="Topic" placeholder="e.g. Photosynthesis" type="text" required="true" />'
+        '<field id="school_name" label="School Name" placeholder="School" type="text" required="true" />'
+        '<field id="date" label="Date" placeholder="Today" type="date" required="true" />'
+        '<field id="notes" label="Notes" placeholder="Anything else" type="text" required="false" />'
+        "</questions_form>"
+        "</guided_onboarding>"
+    )
+    ob = arch.extract_guided_onboarding(reply)
+    assert ob is not None
+    assert ob["category"] == "cover"
+    assert len(ob["questions"]) == 4
+    q0 = ob["questions"][0]
+    assert q0["id"] == "topic" and q0["label"] == "Topic" and q0["required"] is True
+    assert q0["type"] == "text"
+    qd = [q for q in ob["questions"] if q["id"] == "date"][0]
+    assert qd["type"] == "date"
+    # the block never reaches the teacher's screen
+    assert "guided_onboarding" not in arch.strip_artifact_tags(reply)
+    assert "field id" not in arch.strip_artifact_tags(reply)
+
+
+def test_guided_onboarding_fields_capped_at_seven_and_types_coerced():
+    fields = "".join(
+        f'<field id="q{i}" label="Q{i}" type="number" required="maybe" />' for i in range(12)
+    )
+    ob = arch.extract_guided_onboarding(
+        f"<guided_onboarding><questions_form max=\"7\">{fields}</questions_form></guided_onboarding>"
+    )
+    assert ob is not None
+    assert len(ob["questions"]) == 7  # the HARD cap
+    assert all(q["type"] in ("text", "date") for q in ob["questions"])
+    assert all(q["required"] is False for q in ob["questions"])  # 'maybe' is not true
+
+
+def test_guided_onboarding_in_reply_lands_the_event_and_progress(monkeypatch):
+    reply = (
+        "Zaroor!"
+        "<guided_onboarding><template_options category=\"invoice\" />"
+        '<questions_form max="7"><field id="business_name" label="Business name" type="text" required="true" />'
+        '<field id="client" label="Billed to" type="text" required="true" />'
+        '<field id="items" label="Items" type="text" required="true" /></questions_form>'
+        "</guided_onboarding>"
+    )
+    _patch_agent(monkeypatch, [{"text": reply}])
+    result = ca.run_agent_turn(None, [], "make me an invoice")
+    kinds = [e["type"] for e in result["tool_events"]]
+    assert "onboarding_shown" in kinds
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["origin"] == "model"  # the MODEL spoke the block, not a net
+    assert ob["category"] == "invoice"
+    assert len(ob["questions"]) == 3
+    assert "guided_onboarding" not in result["reply"]  # protocol never shows
+
+
+def test_status_pops_parse_and_strip():
+    reply = (
+        'Working… <status_pop type="fixing">Spotted an overflow on Page 1 — adjusting A4 layout...</status_pop>'
+        '<status_pop type="ready">A4 PDF verified and ready.</status_pop>'
+    )
+    pops = arch.extract_status_pops(reply)
+    assert [p["type"] for p in pops] == ["fixing", "ready"]
+    assert "overflow on Page 1" in pops[0]["text"]
+    clean = arch.strip_artifact_tags(reply)
+    assert "status_pop" not in clean and "Working…" in clean
+
+
+def test_author_landing_event_carries_the_change_summary(monkeypatch):
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                        "args": {"operation": "create", "instruction": "a leave application for three days"}}],
+             "text": ""},
+            {"text": "Here it is."},
+        ],
+    )
+    picked_history = [
+        {"role": "teacher", "text": "make me a cover page", "meta": {"template_selected": "tpl_cover_classic"}},
+        {"role": "assistant", "text": "Pick a design", "meta": {"tool_events": [
+            {"type": "onboarding_shown", "category": "cover", "questions": []}
+        ]}},
+    ]
+    result = ca.run_agent_turn(
+        None, picked_history, "\"Cover — Classic\" chun li, bana do",
+        template_base_id="tpl_cover_classic", template_base_html=GOOD_HTML,
+    )
+    kinds = [e["type"] for e in result["tool_events"]]
+    assert "document_created" in kinds
+    ev = [e for e in result["tool_events"] if e["type"] == "document_created"][0]
+    assert ev.get("summary")  # the card's what-changed line
+    assert "leave application" in ev["summary"]
+
+
+def test_show_templates_tag_in_reply_opens_the_onboarding(monkeypatch):
+    """LEGACY protocol tag: <show_templates/> still opens the flow — as the
+    full guided onboarding with the server's default question set."""
     _patch_agent(monkeypatch, [
-        {"text": "Design chun lein <show_templates category=\"certificate\"/> aur yeh bataein: 1) kis ka naam?"},
+        {"text": "Design chun lein <show_templates category=\"certificate\"/> aur yeh bataein."},
     ])
     result = ca.run_agent_turn(None, [], "certificate banao")
     kinds = [e["type"] for e in result["tool_events"]]
-    assert "templates_shown" in kinds
-    cat = [e for e in result["tool_events"] if e["type"] == "templates_shown"][0]["category"]
-    assert cat == "certificate"
+    assert "onboarding_shown" in kinds
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["category"] == "certificate"
+    assert len(ob["questions"]) <= 7
     assert "show_templates" not in result["reply"]
 
 
@@ -471,7 +581,11 @@ def test_flow_net_opens_the_carousel_even_when_the_model_writes_prose_only(monke
     ])
     result = ca.run_agent_turn(None, [], "make me a school project cover page")
     kinds = [e["type"] for e in result["tool_events"]]
-    assert "templates_shown" in kinds
+    assert "onboarding_shown" in kinds
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["origin"] == "flow_net"
+    assert ob["category"] == "cover"
+    assert len(ob["questions"]) <= 7
 
 
 def test_regenerate_re_runs_the_author_without_the_gate(monkeypatch):
@@ -744,9 +858,15 @@ def test_agent_system_prompt_carries_the_architect_mandates(monkeypatch):
                  "set_layout", "interrogate", "add_questions",
                  "translate_paper", "check_paper"):
         assert gone not in p, f"restricted skill {gone} still in the prompt"
-    # the strict UX flow: templates first, MAX 7 questions, then create
-    assert "show_templates" in p
-    assert "MAXIMUM of 7" in p or "MAX 7" in p.upper() or "7 essential questions" in p
+    # the strict UX flow: the guided onboarding (templates + MAX 7 questions)
+    assert "guided_onboarding" in p and "template_options" in p and "questions_form" in p
+    assert "max=\"7\"" in p or "MAXIMUM of 7" in p or "7 essential fields" in p or "at-most-7" in p
+    # the artifact protocol: doc_id / version / summary_of_changes
+    assert "document_artifact" in p and "summary_of_changes" in p and "doc_id" in p
+    # the A4 print contract and the edit marker
+    assert "@page" in p and "data-just-updated" in p
+    # the vision loop protocol
+    assert "status_pop" in p and "VISION" in p.upper()
     # the language mandate + the truth mandate survive the pivot
     assert "ROMAN URDU" in p
     assert "unforgivable" in p

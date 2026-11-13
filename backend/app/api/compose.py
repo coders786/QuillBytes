@@ -968,6 +968,7 @@ def vision_qa(
         "doc_id": working.get("doc_id"),
         "version": working.get("current"),
         "issues": len(analysis.get("issues") or []),
+        "summary": "Vision QA auto-fixed the layout (" + str(len(analysis.get("issues") or [])) + " issue" + ("s" if len(analysis.get("issues") or []) != 1 else "") + ")",
     }]})
     db.commit()
     db.refresh(s)

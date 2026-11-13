@@ -1,0 +1,132 @@
+"use client";
+
+import {
+  forwardRef,
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import html2canvas from "html2canvas";
+import { buildPreviewDoc } from "@/components/chat/A4Preview";
+import type { DocumentArtifact } from "@/lib/api";
+
+/**
+ * A4CaptureHost — THE UNIFIED RENDERING ENGINE's capture half.
+ *
+ * The artifact renders HERE at exact A4 pixel geometry (794px x 1123px at
+ * 96dpi, unscaled) in a real iframe parked off-viewport — rendered, but
+ * never seen. The Vision QA loop screenshots THESE sheets and the instant
+ * PDF export prints from THESE sheets, so the thumbnail, the inspector,
+ * the QA screenshots and the downloaded file are all the SAME rendering —
+ * zero drift, and no dependency on which preview pane happens to be open
+ * (html2canvas returns blank on display:none, so the host is parked at
+ * left:-20000px instead — laid out, painted, invisible).
+ */
+
+export interface A4CaptureHandle {
+  /** Screenshot every rendered A4 sheet, in order. */
+  capturePages: (scale?: number) => Promise<string[]>;
+  /** How many .page sheets the current html renders into. */
+  pageCount: () => number;
+}
+
+interface A4CaptureHostProps {
+  artifact: DocumentArtifact | null;
+  ref?: React.Ref<A4CaptureHandle>;
+}
+
+const A4CaptureHost = forwardRef(function A4CaptureHost(
+  { artifact }: A4CaptureHostProps,
+  ref: React.Ref<A4CaptureHandle>
+) {
+  const frameRef = useRef<HTMLIFrameElement | null>(null);
+  const [ready, setReady] = useState(false);
+
+  const doc = useMemo(
+    () => (artifact ? buildPreviewDoc(artifact.html || "") : ""),
+    [artifact?.html, artifact?.doc_id, artifact?.current]
+  );
+
+  useEffect(() => {
+    setReady(false);
+  }, [doc]);
+
+  const handleLoad = useCallback(() => {
+    // Two frames after load, layout (late fonts, images) has settled enough
+    // for the QA round; capture callers wait on this flag.
+    setTimeout(() => setReady(true), 450);
+  }, []);
+
+  const capturePages = useCallback(async (scale = 1.2): Promise<string[]> => {
+    const idoc = frameRef.current?.contentDocument;
+    if (!idoc) return [];
+    const sheets = Array.from(idoc.querySelectorAll<HTMLElement>(".page"));
+    const targets = sheets.length ? sheets : [idoc.body];
+    const shots: string[] = [];
+    for (const el of targets.slice(0, 4)) {
+      const canvas = await html2canvas(el, {
+        scale,
+        useCORS: true,
+        backgroundColor: "#ffffff",
+        logging: false,
+        windowWidth: el.scrollWidth || 794,
+        windowHeight: el.scrollHeight || 1123,
+      });
+      shots.push(
+        scale >= 2
+          ? canvas.toDataURL("image/png")
+          : canvas.toDataURL("image/jpeg", 0.82)
+      );
+    }
+    return shots;
+  }, []);
+
+  const pageCount = useCallback((): number => {
+    const idoc = frameRef.current?.contentDocument;
+    if (!idoc) return 0;
+    return Math.max(1, idoc.querySelectorAll(".page").length);
+  }, []);
+
+  useImperativeHandle(ref, () => ({ capturePages, pageCount }), [
+    capturePages,
+    pageCount,
+  ]);
+
+  if (!artifact) return null;
+
+  return (
+    <div
+      aria-hidden="true"
+      style={{
+        position: "fixed",
+        top: 0,
+        left: "-20000px",
+        width: "794px",
+        height: "1300px",
+        overflow: "hidden",
+        pointerEvents: "none",
+        zIndex: -1,
+        opacity: ready ? 1 : 0.01,
+      }}
+    >
+      <iframe
+        ref={frameRef}
+        title="A4 capture engine — renders the exact sheets the PDF exports"
+        srcDoc={doc}
+        onLoad={handleLoad}
+        sandbox="allow-same-origin"
+        style={{
+          width: "794px",
+          minHeight: "1123px",
+          border: "0",
+          display: "block",
+        }}
+      />
+    </div>
+  );
+});
+
+export default A4CaptureHost;

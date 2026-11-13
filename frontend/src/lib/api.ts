@@ -694,6 +694,8 @@ export interface ComposeToolEvent {
     | "author_failed"
     | "vision_fixed"
     | "templates_shown"
+    | "onboarding_shown"
+    | "status_pop"
     | "questions_added"
     | "questions_removed"
     | "header_changed"
@@ -702,7 +704,12 @@ export interface ComposeToolEvent {
     | "recalled";
   reason?: string;
   fields?: Record<string, string>;
-  questions?: number;
+  /** legacy events — the question COUNT; onboarding_shown — the fields. */
+  questions?: number | Array<Record<string, unknown>>;
+  /** onboarding_shown — the document category; status_pop — fixing|ready. */
+  pop_type?: string;
+  /** the one-line change summary the document card shows. */
+  summary?: string;
   total_marks?: number;
     issues?: number;
     count?: number;
@@ -1431,7 +1438,7 @@ export async function sendComposeMessage(
  *  session; type=error carries a bilingual failure (engine=true means the
  *  turn already ran server-side — never silently re-send it). */
 export interface SkillEvent {
-  type: "status" | "skill" | "paper" | "final" | "error" | "templates";
+  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding";
   phase?: string;
   skill?: string;
   status?: "running" | "done" | "failed" | "blocked";
@@ -1446,10 +1453,14 @@ export interface SkillEvent {
    *  still building, paper.paper_set holds the categories finished so far. */
   paper?: ExamPaperExtraction | null;
   document?: LiveDocument | null;
-  /** templates events — the carousel opens NOW (deterministic flow net or
-   *  the model's <show_templates/> tag): the visual cards render under the
-   *  streaming reply. */
+  /** templates events — the LEGACY carousel trigger (old sessions); the
+   *  current protocol sends the onboarding event instead. */
   category?: string;
+  /** onboarding events — THE GUIDED ONBOARDING opens (the deterministic
+   *  flow net or the model's <guided_onboarding> block): the template
+   *  carousel + the at-most-7 question form render as one card under the
+   *  streaming reply. */
+  questions?: Array<Record<string, unknown>>;
   /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
   status_code?: number;
 }

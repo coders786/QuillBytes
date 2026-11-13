@@ -55,7 +55,7 @@ export default function Composer({
         type="button"
         onClick={() => galleryRef.current?.click()}
         disabled={sending || disabled}
-        className="w-11 h-11 shrink-0 rounded-xl flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
+        className="w-12 h-12 shrink-0 rounded-xl flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
         title="Attach a photo or PDF files"
         aria-label="Attach a photo or PDF files"
       >
@@ -67,7 +67,7 @@ export default function Composer({
         type="button"
         onClick={onOpenCamera}
         disabled={sending || disabled}
-        className={`w-11 h-11 shrink-0 rounded-xl flex items-center justify-center transition disabled:opacity-40 ${
+        className={`w-12 h-12 shrink-0 rounded-xl flex items-center justify-center transition disabled:opacity-40 ${
           suggestCamera
             ? "bg-zinc-900 text-white shadow-md animate-pulse-soft"
             : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
@@ -92,7 +92,7 @@ export default function Composer({
           }}
           rows={1}
           placeholder="Boliye — kya banana hai…"
-          className="w-full resize-none bg-transparent px-3.5 py-3 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-40"
+          className="w-full resize-none bg-transparent px-3.5 py-3.5 text-[16px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-40 min-h-[52px]"
           onInput={(e) => {
             const el = e.currentTarget;
             el.style.height = "auto";
@@ -109,7 +109,7 @@ export default function Composer({
           type="button"
           onClick={dictation.toggle}
           disabled={sending || disabled || dictation.busy}
-          className={`w-11 h-11 shrink-0 rounded-xl flex items-center justify-center transition disabled:opacity-40 ${
+          className={`w-12 h-12 shrink-0 rounded-xl flex items-center justify-center transition disabled:opacity-40 ${
             dictation.listening
               ? "bg-red-600 text-white shadow-md"
               : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
@@ -144,7 +144,7 @@ export default function Composer({
         type="button"
         onClick={onSend}
         disabled={!canSend}
-        className="w-11 h-11 shrink-0 rounded-xl flex items-center justify-center bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-30 transition shadow-sm"
+        className="w-12 h-12 shrink-0 rounded-xl flex items-center justify-center bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-30 transition shadow-sm"
         title="Send"
         aria-label="Send message"
       >

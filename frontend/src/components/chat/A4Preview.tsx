@@ -39,7 +39,10 @@ import type { DocumentArtifact } from "@/lib/api";
  */
 
 /** The frame CSS injected INSIDE the iframe: the preview chrome (gray
- *  backdrop, sheet shadows, sheet gap) that must NOT print. */
+ *  backdrop, sheet shadows, sheet gap) that must NOT print — plus the
+ *  data-just-updated flash contract: the blocks the AI just edited flash
+ *  with a soft amber highlight box for 600ms when the freshly edited
+ *  document opens (the spec's Visual Change Highlighting). */
 const FRAME_CSS = `
   html, body { margin: 0; padding: 0; background: #e4e4e7; }
   body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
@@ -55,6 +58,15 @@ const FRAME_CSS = `
       margin: 0 !important;
       box-shadow: none !important;
     }
+  }
+  @keyframes sd-just-updated-flash {
+    0% { background-color: #FEF3C7; box-shadow: 0 0 0 2.5px #f59e0b; }
+    60% { background-color: #FEF3C7; box-shadow: 0 0 0 2.5px #f59e0b; }
+    100% { background-color: transparent; box-shadow: 0 0 0 0 transparent; }
+  }
+  [data-just-updated="true"], [data-just-updated="True"], [data-just-updated] {
+    animation: sd-just-updated-flash 600ms ease-out 1 both;
+    border-radius: 2px;
   }
 `;
 
@@ -73,8 +85,10 @@ export function buildPreviewDoc(html: string): string {
 }
 
 export interface A4PreviewHandle {
-  /** Screenshot every rendered A4 sheet, in order (the vision QA input). */
-  capturePages: () => Promise<string[]>;
+  /** Screenshot every rendered A4 sheet, in order (the vision QA input).
+   *  `scale` bumps the capture resolution — 2 gives print-quality sheets
+   *  for the instant PDF export. */
+  capturePages: (scale?: number) => Promise<string[]>;
   /** Print the EXACT preview (the chat's Download-PDF button for the html
    *  artifact — what you see is the PDF). */
   print: () => void;
@@ -153,8 +167,9 @@ export default function A4Preview({
     frame.contentWindow.print();
   }, []);
 
-  // The vision QA loop's client half — screenshots of every sheet.
-  const capturePages = useCallback(async (): Promise<string[]> => {
+  // The vision QA loop's client half — screenshots of every sheet, at any
+  // capture scale (1.2 = the QA round; 2 = print-quality for the PDF).
+  const capturePages = useCallback(async (scale = 1.2): Promise<string[]> => {
     const frame = frameRef.current;
     const idoc = frame?.contentDocument;
     if (!idoc) return [];
@@ -163,14 +178,18 @@ export default function A4Preview({
     const shots: string[] = [];
     for (const el of targets.slice(0, 4)) {
       const canvas = await html2canvas(el, {
-        scale: 1.2,
+        scale,
         useCORS: true,
         backgroundColor: "#ffffff",
         logging: false,
         windowWidth: el.scrollWidth || 794,
         windowHeight: el.scrollHeight || 1123,
       });
-      shots.push(canvas.toDataURL("image/jpeg", 0.82));
+      shots.push(
+        scale >= 2
+          ? canvas.toDataURL("image/png")
+          : canvas.toDataURL("image/jpeg", 0.82)
+      );
     }
     return shots;
   }, []);

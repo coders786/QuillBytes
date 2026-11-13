@@ -1718,7 +1718,7 @@ def test_api_template_gate_blocks_blind_create(client, fake_agent):
     assert body["document"] is None
     last_meta = body["messages"][-1]["meta"] or {}
     evs = last_meta.get("tool_events") or []
-    assert any(e["type"] == "templates_shown" for e in evs)  # the carousel opened
+    assert any(e["type"] in ("templates_shown", "onboarding_shown") for e in evs)  # the guided onboarding opened
     # the blocked verdict rode back to the model
     gen = fake_agent["agent_contents"][-1][-1].parts[0].function_response.response
     assert gen["ok"] is False

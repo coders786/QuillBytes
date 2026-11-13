@@ -19,3 +19,6 @@ backend/storage/pdfs/
 backend/test_run.db
 backend/sonardocs.db
 dev.log
+backend/local_run.db
+backend/x.db
+frontend/src/app/page.tsx.bak

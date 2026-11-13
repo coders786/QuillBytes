@@ -1,22 +1,27 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  Download,
   FileText,
   Loader2,
   Menu,
   Mic,
   Plus,
   RefreshCw,
+  Send,
   ShieldAlert,
   X,
 } from "lucide-react";
 import CameraOverlay from "@/components/camera/CameraOverlay";
 import A4Preview, { type A4PreviewHandle } from "@/components/chat/A4Preview";
+import A4CaptureHost, { type A4CaptureHandle } from "@/components/chat/A4CaptureHost";
 import Composer from "@/components/chat/Composer";
 import CopyButton from "@/components/chat/CopyButton";
+import DocumentCard from "@/components/chat/DocumentCard";
 import EssentialsFlow from "@/components/chat/EssentialsFlow";
 import Mascot from "@/components/chat/Mascot";
+import OnboardingFlow, { type OnboardingQuestion } from "@/components/chat/OnboardingFlow";
 import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
@@ -25,6 +30,8 @@ import SkillRail, { type SkillRow } from "@/components/chat/SkillRail";
 import TemplateCarousel from "@/components/chat/TemplateCarousel";
 import ToolEventChips from "@/components/chat/ToolEventChips";
 import VoiceMode from "@/components/chat/VoiceMode";
+import { triggerGuidancePop } from "@/lib/guidance";
+import { downloadA4PdfFromShots } from "@/lib/instantPdf";
 import { useDictation } from "@/hooks/useDictation";
 import {
   buildMemoryIndex,
@@ -337,10 +344,26 @@ export default function ChatPage() {
   const [pickedTemplateId, setPickedTemplateId] = useState<string | null>(null);
   // The carousel mid-stream (the templates event arrives before the final).
   const [liveTemplates, setLiveTemplates] = useState<string | null>(null);
+  // THE GUIDED ONBOARDING mid-stream (the onboarding event carries the
+  // at-most-7 questions before the final verdict pins them on the message).
+  const [liveOnboarding, setLiveOnboarding] = useState<{
+    category: string;
+    questions: OnboardingQuestion[];
+  } | null>(null);
+  // THE INSTANT PDF EXPORT — busy while the sheets capture + bind.
+  const [pdfBusy, setPdfBusy] = useState(false);
+  // The inspector's quick-edit input ("Tell AI what to change...").
+  const [inspectorInput, setInspectorInput] = useState("");
   // THE A4 PREVIEW pane (true WYSIWYG): a fixed right column on desktop,
   // a full-screen sheet on mobile; the vision QA chip lives on it.
   const [previewOpen, setPreviewOpen] = useState(false);
   const previewRef = useRef<A4PreviewHandle | null>(null);
+  // THE CAPTURE ENGINE — the offscreen A4 renderer the vision QA and the
+  // instant PDF always use (independent of which pane is open).
+  const captureRef = useRef<A4CaptureHandle | null>(null);
+  // The vision QA chain guard: max 3 auto-fix rounds per document chain —
+  // after that the loop stands down honestly instead of looping forever.
+  const qaChainRef = useRef<{ docId: string; rounds: number } | null>(null);
   const [vision, setVision] = useState<{
     state: "idle" | "checking" | "ready" | "fixed" | "failed";
     issues?: number;
@@ -576,13 +599,31 @@ export default function ChatPage() {
         justLandedRef.current = `${ev.document.doc_id}:${ev.document.current}`;
         setPickedTemplateId(null); // the pick is consumed
         setLiveTemplates(null);
+        setLiveOnboarding(null); // the onboarding card closes — the document is here
       }
       return;
     }
     if (ev.type === "templates") {
-      // THE CAROUSEL OPENS (the deterministic flow net or the model's
-      // <show_templates/> tag): the visual cards render under the turn.
+      // LEGACY carousel trigger (old protocol) — kept for old sessions.
       setLiveTemplates(ev.category || "general");
+      return;
+    }
+    if (ev.type === "onboarding") {
+      // THE GUIDED ONBOARDING OPENS (the deterministic flow net or the
+      // model's <guided_onboarding> block): Step 1 + Step 2 render as one
+      // card under the streaming reply.
+      setLiveOnboarding({
+        category: ev.category || "general",
+        questions: (Array.isArray(ev.questions) ? ev.questions : [])
+          .slice(0, 7)
+          .map((q: Record<string, unknown>, i: number) => ({
+            id: String(q?.id || `q${i + 1}`),
+            label: String(q?.label || `Question ${i + 1}`),
+            placeholder: String(q?.placeholder || ""),
+            type: q?.type === "date" ? "date" : "text",
+            required: q?.required === true,
+          })),
+      });
       return;
     }
     if (ev.type === "final") return;
@@ -800,7 +841,10 @@ export default function ChatPage() {
             justLandedRef.current = `${next.document.doc_id}:${next.document.current}`;
             setPickedTemplateId(null);
             setLiveTemplates(null);
+            setLiveOnboarding(null);
           }
+          // The live onboarding handed over to the persisted message anchor.
+          setLiveOnboarding(null);
           if (!hadTeacherMessages && text) {
             // UNIQUE NAMING: name the chat from the teacher's own words +
             // the clock, deduped library-wide; the server's copy follows
@@ -865,12 +909,47 @@ export default function ChatPage() {
     [sending, send]
   );
 
+  /** The guided onboarding card's pick: LOCK the design only (checkmark +
+   *  scroll to Step 2) — the form's Generate tap sends pick + answers as
+   *  one turn. Nothing auto-sends. */
+  const pickTemplateQuiet = useCallback((t: TemplateDef) => {
+    setPickedTemplateId(t.id);
+  }, []);
+
+  /** THE INSTANT PDF EXPORT (the spec's [⬇️ Instant Download PDF]): the
+   *  sheets come off the SAME capture engine the preview renders — one
+   *  engine, zero drift — and bind into a real A4 .pdf client-side. If the
+   *  capture hiccups, the honest fallback prints the exact preview. */
+  const instantDownload = useCallback(async () => {
+    if (!htmlArtifact) return;
+    const title = htmlArtifact.title || session?.title || "document";
+    setPdfBusy(true);
+    try {
+      const shots =
+        (await captureRef.current?.capturePages(2)) ||
+        (await previewRef.current?.capturePages(2)) ||
+        [];
+      await downloadA4PdfFromShots(shots, title);
+    } catch {
+      try {
+        previewRef.current?.print();
+      } catch {
+        setError("The PDF didn't come through — try again in a moment.");
+      }
+    } finally {
+      setPdfBusy(false);
+    }
+  }, [htmlArtifact, session?.title]);
+
   // ---- THE VISION SELF-CORRECTION LOOP (the client half) --------------------
 
   /** When an artifact version lands (author/edit/regenerate/vision-fix),
-   *  screenshot the rendered A4 sheets and send them to the VLM; a caught
-   *  visual bug triggers the autonomous rewrite — the corrected artifact
-   *  hot-swaps into the preview. An honest stand-down on any hiccup. */
+   *  screenshot the rendered A4 sheets from the CAPTURE ENGINE and send
+   *  them to the VLM; a caught visual bug triggers the autonomous rewrite —
+   *  the corrected artifact hot-swaps into the preview. Runs no matter
+   *  which pane is open (the capture host renders offscreen). An honest
+   *  stand-down on any hiccup, and a 3-round chain cap so a pathological
+   *  document can never loop forever. */
   // The "clean" verdict is news for a moment, then it gets out of the way.
   useEffect(() => {
     if (vision.state !== "ready") return;
@@ -881,25 +960,33 @@ export default function ChatPage() {
   useEffect(() => {
     const doc = session?.document;
     if (!isHtmlArtifact(doc) || sending) return;
-    // Only the VISIBLE pane screenshots cleanly (html2canvas on a
-    // display:none iframe returns blank) — on mobile the preview sheet
-    // must be open.
-    if (typeof window !== "undefined" && window.innerWidth < 1024 && !previewOpen) return;
     const mark = `${doc.doc_id}:${doc.current}`;
     if (!justLandedRef.current || justLandedRef.current !== mark) return;
+    // THE CHAIN CAP: the auto-fix loop counts rounds per document; a
+    // different doc resets it, and 3 rounds stand down honestly.
+    const chain = qaChainRef.current;
+    const rounds = chain && chain.docId === doc.doc_id ? chain.rounds : 0;
+    if (rounds >= 3) {
+      setVision({ state: "failed" });
+      return;
+    }
     let cancelled = false;
     setVision({ state: "checking" });
     const run = async () => {
       try {
-        // Let the iframe finish laying out (late fonts, images).
-        await new Promise((r) => setTimeout(r, 700));
+        // Let the capture iframe finish laying out (late fonts, images).
+        await new Promise((r) => setTimeout(r, 900));
         if (cancelled) return;
-        const shots = await previewRef.current?.capturePages();
+        const shots =
+          (await captureRef.current?.capturePages(1.2)) ||
+          (await previewRef.current?.capturePages(1.2)) ||
+          [];
         if (cancelled) return;
         if (!shots || shots.length === 0) {
           setVision({ state: "idle" });
           return;
         }
+        qaChainRef.current = { docId: doc.doc_id, rounds: rounds + 1 };
         const res = await runVisionQA(session!.id, doc.doc_id, shots);
         if (cancelled) return;
         if (res.verdict === "fixed" && res.document) {
@@ -910,6 +997,15 @@ export default function ChatPage() {
             prev && prev.id === session!.id ? { ...prev, document: res.document ?? null } : prev
           );
           setVision({ state: "fixed", issues: res.issues?.length || 0 });
+          // The fixed card pops into the stream — point at it.
+          window.setTimeout(() => {
+            triggerGuidancePop(
+              window.document.querySelector(`[data-doc-card="${res.document?.doc_id}"]`),
+              "Auto-fixed ✓ — tap to view",
+              "emerald",
+              { badgeId: "sd-badge-vision-fixed", badgeMs: 2800 }
+            );
+          }, 500);
         } else if (res.verdict === "ready") {
           setVision({ state: "ready" });
         } else {
@@ -924,7 +1020,7 @@ export default function ChatPage() {
     return () => {
       cancelled = true;
     };
-  }, [session?.document, session?.id, sending, previewOpen]);
+  }, [session?.document, session?.id, sending]);
 
   // ---- Session actions -----------------------------------------------------
 
@@ -1169,6 +1265,55 @@ export default function ChatPage() {
     return -1;
   }, [messages]);
 
+  // THE GUIDED ONBOARDING anchor: the last assistant message whose meta
+  // carries the structured onboarding card (carousel + at-most-7 fields).
+  const onboardingAnchor = useMemo<{
+    index: number;
+    category: string;
+    questions: OnboardingQuestion[];
+  } | null>(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role !== "assistant") continue;
+      const ev = (m.meta?.tool_events || []).find(
+        (e) => e.type === "onboarding_shown" && Array.isArray(e.questions) && e.questions.length
+      );
+      if (ev) {
+        return {
+          index: i,
+          category: String(ev.category || "general"),
+          questions: (ev.questions as unknown as Record<string, unknown>[])
+            .slice(0, 7)
+            .map((q, qi) => ({
+              id: String(q?.id || `q${qi + 1}`),
+              label: String(q?.label || `Question ${qi + 1}`),
+              placeholder: String(q?.placeholder || ""),
+              type: q?.type === "date" ? "date" : "text",
+              required: q?.required === true,
+            })),
+        };
+      }
+    }
+    return null;
+  }, [messages]);
+
+  // The last message that landed a document — the onboarding card closes
+  // once the flow it started has produced its artifact.
+  const docLandedIndex = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (
+        m.role === "assistant" &&
+        (m.meta?.tool_events || []).some(
+          (e) => e.type === "document_created" || e.type === "document_edited"
+        )
+      ) {
+        return i;
+      }
+    }
+    return -1;
+  }, [messages]);
+
   const lastMessage = messages.length ? messages[messages.length - 1] : null;
 
   /** The engine flagged its own last reply as failed → offer a retry that
@@ -1260,6 +1405,58 @@ export default function ChatPage() {
       onDelete={(id) => void deleteSession(id)}
     />
   );
+
+  /** THE INSPECTOR'S PINNED BOTTOM BAR (spec Section 3B): "Tell AI what to
+   *  change..." + Download PDF. A submitted change runs the normal turn —
+   *  the sheet updates live (shimmer) and the fresh version flashes its
+   *  data-just-updated blocks inside the canvas. */
+  const submitInspectorEdit = useCallback(() => {
+    const t = inspectorInput.trim();
+    if (!t || sending || !htmlArtifact) return;
+    setInspectorInput("");
+    void send(t);
+  }, [inspectorInput, sending, htmlArtifact, send]);
+
+  const inspectorBar = htmlArtifact ? (
+    <div className="shrink-0 bg-white border-t border-zinc-200 px-2.5 py-2 flex items-center gap-2">
+      <input
+        value={inspectorInput}
+        onChange={(e) => setInspectorInput(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            submitInspectorEdit();
+          }
+        }}
+        disabled={sending}
+        placeholder="Tell AI what to change…"
+        aria-label="Tell AI what to change on this document"
+        className="flex-1 min-w-0 h-12 rounded-xl border-2 border-zinc-300 bg-white px-3.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
+      />
+      <button
+        onClick={submitInspectorEdit}
+        disabled={sending || !inspectorInput.trim()}
+        className="shrink-0 w-12 h-12 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white flex items-center justify-center transition disabled:opacity-40"
+        title="Send the change to the AI"
+        aria-label="Send the change to the AI"
+      >
+        {sending ? (
+          <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+        ) : (
+          <Send className="w-5 h-5" />
+        )}
+      </button>
+      <button
+        onClick={() => void instantDownload()}
+        disabled={pdfBusy || sending}
+        className="shrink-0 h-12 px-4 rounded-xl border-2 border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[14px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+        title="Instant Download PDF — the exact A4 sheets you see"
+      >
+        {pdfBusy ? <Loader2 className="w-4.5 h-4.5 animate-spin" /> : <Download className="w-4.5 h-4.5" />}
+        <span className="hidden sm:inline">Download PDF</span>
+      </button>
+    </div>
+  ) : null;
 
   return (
     <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-hidden">
@@ -1479,12 +1676,12 @@ export default function ChatPage() {
                           busy={sending}
                           onDownloadPdf={() => {
                             if (!session) return;
-                            // THE TRUE WYSIWYG PATH (the de-skilled pivot):
-                            // the html artifact's PDF IS the A4 preview —
-                            // print this very iframe; no second engine.
-                            if (previewRef.current && htmlArtifact) {
-                              previewRef.current.print();
-                              if (window.innerWidth < 1024) setPreviewOpen(true);
+                            // THE INSTANT DOWNLOAD (the spec's Section 3):
+                            // the html artifact binds into a real A4 .pdf
+                            // from the same sheets the preview renders —
+                            // one engine, zero drift, no print dialog.
+                            if (htmlArtifact) {
+                              void instantDownload();
                               return;
                             }
                             downloadComposePdf(session.id, session.title || "paper").catch(() =>
@@ -1556,43 +1753,145 @@ export default function ChatPage() {
                       </button>
                     )}
 
-                    {/* THE A4 ARTIFACT CARD (the de-skilled pivot): the
-                        document the Architect just wrote — one tap opens the
-                        true-WYSIWYG A4 preview pane. */}
+                    {/* THE INLINE A4 DOCUMENT CARD (the de-skilled pivot,
+                        the spec's Section 3): the document the Architect
+                        just wrote — a live mini-A4 thumbnail of the REAL
+                        compiled page 1, the version + change badge, and the
+                        guided action bar. History events whose html has
+                        rotated away fall back to the compact chip. */}
                     {m.role === "assistant" &&
                       (m.meta?.tool_events || [])
                         .filter(
                           (e) =>
-                            (e.type === "document_created" || e.type === "document_edited") &&
+                            (e.type === "document_created" || e.type === "document_edited" ||
+                              e.type === "vision_fixed") &&
                             typeof e.doc_id === "string"
                         )
-                        .map((ev, di) => (
-                          <button
-                            key={`doc-${di}`}
-                            onClick={() => setPreviewOpen(true)}
-                            className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm"
+                        .map((ev, di) => {
+                          const live =
+                            htmlArtifact && ev.doc_id === htmlArtifact.doc_id ? htmlArtifact : null;
+                          const vHtml = live
+                            ? ev.version === live.current
+                              ? live.html
+                              : (live.versions || []).find((vv) => vv.v === ev.version)?.html || live.html
+                            : "";
+                          const evKey = `${ev.doc_id}:${ev.version}`;
+                          const justArrived = justLandedRef.current === evKey && i === messages.length - 1;
+                          if (vHtml) {
+                            return (
+                              <Fragment key={`doc-${di}`}>
+                                <DocumentCard
+                                  docId={String(ev.doc_id)}
+                                  version={typeof ev.version === "number" ? ev.version : live?.current || 1}
+                                  title={String(ev.title || live?.title || session?.title || "Your document")}
+                                  summary={typeof ev.summary === "string" ? ev.summary : undefined}
+                                  pages={typeof ev.pages === "number" ? ev.pages : undefined}
+                                  html={vHtml}
+                                  busy={sending}
+                                  justArrived={justArrived}
+                                  onOpen={() => setPreviewOpen(true)}
+                                  onDownload={() => void instantDownload()}
+                                />
+                                {/* THE VISION STATUS BADGES (the spec's Section
+                                    5): the self-correction loop's live progress
+                                    rides the newest card — amber while it works,
+                                    emerald when verified. */}
+                                {i === messages.length - 1 && vision.state !== "idle" && (
+                                  <div
+                                    role="status"
+                                    aria-live="polite"
+                                    className={`mt-2 inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-[13px] font-bold shadow-sm animate-pop-in ${
+                                      vision.state === "checking"
+                                        ? "bg-amber-50 border-amber-300 text-amber-800"
+                                        : vision.state === "fixed"
+                                        ? "bg-emerald-50 border-emerald-400 text-emerald-800"
+                                        : vision.state === "ready"
+                                        ? "bg-emerald-50 border-emerald-400 text-emerald-800"
+                                        : "bg-amber-50 border-amber-300 text-amber-800"
+                                    }`}
+                                  >
+                                    {(vision.state === "checking" || vision.state === "failed") && (
+                                      <span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin shrink-0" />
+                                    )}
+                                    {vision.state === "checking"
+                                      ? "AI is checking the A4 layout…"
+                                      : vision.state === "fixed"
+                                      ? `✅ AI spotted ${vision.issues || 1} layout issue${(vision.issues || 1) === 1 ? "" : "s"} — auto-fixed ✓ Layout verified to fit A4.`
+                                      : vision.state === "ready"
+                                      ? "✅ Layout verified & formatted to fit A4."
+                                      : "AI couldn't fully auto-fix the layout — tell AI what to change below the PDF."}
+                                  </div>
+                                )}
+                              </Fragment>
+                            );
+                          }
+                          return (
+                            <button
+                              key={`doc-${di}`}
+                              onClick={() => setPreviewOpen(true)}
+                              className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm"
+                            >
+                              <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
+                                <FileText className="w-5 h-5" />
+                              </span>
+                              <span className="min-w-0">
+                                <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
+                                  {(ev.title as string) || htmlArtifact?.title || session?.title || "Your document"}
+                                </span>
+                                <span className="block text-[11px] text-zinc-500 font-medium">
+                                  Doc #{String(ev.doc_id).replace(/^doc_/, "")} • Version {typeof ev.version === "number" ? ev.version : 1}
+                                  {typeof ev.pages === "number" ? ` · ${ev.pages} page${ev.pages === 1 ? "" : "s"}` : ""}
+                                  {" · tap to open"}
+                                </span>
+                              </span>
+                            </button>
+                          );
+                        })}
+
+                    {/* The model's own <status_pop> badges (the vision-loop
+                        protocol) — small progress chips under the reply. */}
+                    {m.role === "assistant" &&
+                      (m.meta?.tool_events || [])
+                        .filter((e) => e.type === "status_pop")
+                        .map((ev, pi) => (
+                          <div
+                            key={`pop-${pi}`}
+                            role="status"
+                            className={`mt-2 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-bold animate-pop-in ${
+                              ev.pop_type === "ready"
+                                ? "bg-emerald-50 border-emerald-400 text-emerald-800"
+                                : "bg-amber-50 border-amber-300 text-amber-800"
+                            }`}
                           >
-                            <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
-                              <FileText className="w-5 h-5" />
-                            </span>
-                            <span className="min-w-0">
-                              <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
-                                {(ev.title as string) || htmlArtifact?.title || session?.title || "Your document"}
-                              </span>
-                              <span className="block text-[11px] text-zinc-500 font-medium">
-                                A4 document{typeof ev.version === "number" ? ` · v${ev.version}` : ""}
-                                {typeof ev.pages === "number" ? ` · ${ev.pages} page${ev.pages === 1 ? "" : "s"}` : ""}
-                                {" · tap to open"}
-                              </span>
-                            </span>
-                          </button>
+                            {String(ev.text || "")}
+                          </div>
                         ))}
 
-                    {/* THE TEMPLATE CAROUSEL (STEP 1 of the strict UX flow):
-                        the visual designs under the AI's message — the pick
-                        sets the base HTML/CSS the author engine builds on. */}
+                    {/* THE GUIDED ONBOARDING CARD (Step 1 + Step 2 of the
+                        strict UX flow, one card): the template carousel and
+                        the at-most-7 question form. Closes when the flow
+                        produced its document. */}
                     {m.role === "assistant" &&
+                      onboardingAnchor &&
+                      i === onboardingAnchor.index &&
+                      i > docLandedIndex &&
+                      templates.length > 0 && (
+                        <OnboardingFlow
+                          templates={templates}
+                          questions={onboardingAnchor.questions}
+                          pickedId={pickedTemplateId}
+                          busy={sending}
+                          onPick={pickTemplateQuiet}
+                          onSubmit={(txt) => void send(txt, undefined, { template: pickedTemplateId })}
+                        />
+                      )}
+
+                    {/* THE LEGACY CAROUSEL (old sessions' templates_shown
+                        events — kept so no past chat loses its flow). */}
+                    {m.role === "assistant" &&
+                      !onboardingAnchor &&
                       i === templatesAnchorIndex &&
+                      i > docLandedIndex &&
                       pickedTemplateId === null &&
                       templates.length > 0 && (
                         <TemplateCarousel
@@ -1610,9 +1909,23 @@ export default function ChatPage() {
                 );
               })}
 
-              {/* The LIVE carousel (the templates event arrived mid-stream,
-                  before the final verdict pins it onto the message meta). */}
-              {sending && liveTemplates && pickedTemplateId === null && (
+              {/* The LIVE GUIDED ONBOARDING (the onboarding event arrived
+                  mid-stream, before the final verdict pins it onto the
+                  message meta). */}
+              {sending && liveOnboarding && (
+                <OnboardingFlow
+                  templates={templates}
+                  questions={liveOnboarding.questions}
+                  pickedId={pickedTemplateId}
+                  busy={sending}
+                  onPick={pickTemplateQuiet}
+                  onSubmit={(txt) => void send(txt, undefined, { template: pickedTemplateId })}
+                />
+              )}
+
+              {/* The LIVE legacy carousel (the old templates event arrived
+                  mid-stream). */}
+              {sending && !liveOnboarding && liveTemplates && pickedTemplateId === null && (
                 <TemplateCarousel
                   templates={templates}
                   pickedId={pickedTemplateId}
@@ -1644,7 +1957,7 @@ export default function ChatPage() {
               {(optimistic || optimisticImage || optimisticFiles) && (
                 <div className="flex flex-col items-end animate-fade-up">
                   {optimistic && (
-                    <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed shadow-sm">
+                    <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-4 py-3 text-[16px] leading-relaxed shadow-sm">
                       {optimistic}
                     </div>
                   )}
@@ -1905,7 +2218,8 @@ export default function ChatPage() {
 
       {/* THE A4 PREVIEW PANE (desktop right column) — the strict 210mm x
           297mm WYSIWYG canvas, hot-reloaded on every author edit; the
-          vision QA chip rides its top. */}
+          vision QA chip rides its top; the pinned edit bar sits underneath
+          (the inspector's bottom bar, spec Section 3B). */}
       {htmlArtifact && (
         <aside
           className="hidden lg:flex w-[44%] xl:w-[42%] shrink-0 border-l border-zinc-300 flex-col min-h-0 relative"
@@ -1928,43 +2242,85 @@ export default function ChatPage() {
                 );
             }}
           />
+          {inspectorBar}
         </aside>
       )}
 
-      {/* THE A4 PREVIEW SHEET (mobile + tablet) — full-screen, the same
-          canvas; the chat stays underneath. */}
+      {/* THE CAPTURE ENGINE — the offscreen A4 renderer the vision QA and
+          the instant PDF always use, whatever is open on screen. */}
+      <A4CaptureHost ref={captureRef} artifact={htmlArtifact} />
+
+      {/* THE FULL-SCREEN A4 PDF INSPECTOR (spec Section 3B) — mobile sheet,
+          centered overlay on desktop: the same true-WYSIWYG canvas with the
+          pinned bottom bar ("Tell AI what to change..." + Download PDF) and
+          the regeneration shimmer while the AI rewrites live. */}
       {previewOpen && htmlArtifact && (
-        <div className="fixed inset-0 z-50 lg:hidden bg-zinc-200 flex flex-col" role="dialog" aria-label="A4 document preview">
-          <div className="h-12 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
-            <span className="text-sm font-bold text-zinc-900 truncate min-w-0 flex-1">
-              {htmlArtifact.title || "Document"}
-            </span>
-            <button
-              onClick={() => setPreviewOpen(false)}
-              className="w-10 h-10 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-              title="Back to the chat"
-              aria-label="Close the preview"
-            >
-              <X className="w-5 h-5" />
-            </button>
+        <div
+          className="fixed inset-0 z-50 bg-zinc-200/97 backdrop-blur-sm flex flex-col items-center"
+          role="dialog"
+          aria-label="Full A4 PDF inspector"
+        >
+          <div className="w-full lg:max-w-[820px] lg:my-3 lg:rounded-2xl lg:overflow-hidden lg:shadow-2xl h-full flex flex-col bg-zinc-200">
+            <div className="h-14 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
+              <button
+                onClick={() => setPreviewOpen(false)}
+                className="w-11 h-11 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                title="Back to the chat"
+                aria-label="Close the inspector"
+              >
+                <X className="w-5 h-5" />
+              </button>
+              <span className="text-[15px] font-bold text-zinc-900 truncate min-w-0 flex-1">
+                {htmlArtifact.title || "Document"}
+              </span>
+              <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
+                Doc #{String(htmlArtifact.doc_id).replace(/^doc_/, "")} • v{htmlArtifact.current}
+              </span>
+              <button
+                onClick={() => void instantDownload()}
+                disabled={pdfBusy || sending}
+                className="shrink-0 h-10 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-[12px] font-bold flex items-center gap-1.5 transition disabled:opacity-50"
+                title="Download the PDF — the exact sheets you see"
+              >
+                {pdfBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <Download className="w-4 h-4" />
+                )}
+                PDF
+              </button>
+            </div>
+            <div className="relative flex-1 min-h-0 flex flex-col">
+              <VisionPill state={vision.state} issues={vision.issues} />
+              {sending && (
+                <div
+                  className="absolute inset-0 z-20 bg-white/60 animate-pulse flex items-center justify-center pointer-events-none"
+                  aria-hidden="true"
+                >
+                  <span className="px-4 py-2 rounded-full bg-zinc-900/85 text-white text-[12px] font-bold">
+                    Redrawing the A4…
+                  </span>
+                </div>
+              )}
+              <A4Preview
+                ref={previewRef}
+                artifact={htmlArtifact}
+                busy={sending}
+                onVersionChange={(v) => {
+                  if (!session) return;
+                  selectDocumentVersion(session.id, v)
+                    .then((next) => {
+                      setSession(next);
+                      saveLocalChat(next);
+                    })
+                    .catch(() =>
+                      setError("That version didn't switch — try again in a moment.")
+                    );
+                }}
+              />
+            </div>
+            {inspectorBar}
           </div>
-          <VisionPill state={vision.state} issues={vision.issues} />
-          <A4Preview
-            ref={previewRef}
-            artifact={htmlArtifact}
-            busy={sending}
-            onVersionChange={(v) => {
-              if (!session) return;
-              selectDocumentVersion(session.id, v)
-                .then((next) => {
-                  setSession(next);
-                  saveLocalChat(next);
-                })
-                .catch(() =>
-                  setError("That version didn't switch — try again in a moment.")
-                );
-            }}
-          />
         </div>
       )}
 

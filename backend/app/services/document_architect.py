@@ -61,8 +61,25 @@ ARTIFACT_TAG_RE = re.compile(
 ARTIFACT_OPEN_RE = re.compile(r"<document_artifact\b[^>]*>", re.I)
 ARTIFACT_CLOSE_RE = re.compile(r"</document_artifact>", re.I)
 SHOW_TEMPLATES_RE = re.compile(r"<show_templates\b([^>]*)\s*/?>", re.I)
+# THE GUIDED ONBOARDING BLOCK (the strict UX-flow protocol): the model wraps
+# the template carousel trigger AND its at-most-7 questions in ONE block so
+# the mobile UI renders both steps as a single guided card.
+GUIDED_ONBOARDING_RE = re.compile(
+    r"<guided_onboarding\b[^>]*>(.*?)</guided_onboarding>", re.S | re.I
+)
+TEMPLATE_OPTIONS_RE = re.compile(r"<template_options\b([^>]*)\s*/?>", re.I)
+QUESTIONS_FORM_RE = re.compile(
+    r"<questions_form\b[^>]*>(.*?)</questions_form>", re.S | re.I
+)
+FIELD_TAG_RE = re.compile(r"<field\b([^>]*?)\s*/?>", re.I)
+# THE STATUS POP (the vision loop's progress, model-spoken or system-made):
+# <status_pop type="fixing|ready|...">message</status_pop>
+STATUS_POP_RE = re.compile(
+    r"<status_pop\b([^>]*)>(.*?)</status_pop>", re.S | re.I
+)
 CODE_FENCE_RE = re.compile(r"^\s*```[a-zA-Z]*\s*|\s*```\s*$")
 DOCTYPE_RE = re.compile(r"<!doctype html>", re.I)
+MAX_ONBOARDING_QUESTIONS = 7
 
 TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S | re.I)
 H1_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.S | re.I)
@@ -130,6 +147,11 @@ applications, notices, certificates, invoices — anything a school prints.
 4. HONEST CONTENT: fill every placeholder with the real details from the conversation;
    invent nothing factual (names, dates, marks). Marks arithmetic must add up.
    Exam questions come with NO answers. Print economy: target one A4 page, hard cap 3.
+5. THE CHANGE MARKER: whenever an instruction modifies specific parts of an
+   EXISTING document, stamp every element you touched with
+   `data-just-updated="true"` (exact attribute, lowercase) — the mobile PDF
+   previewer flash-highlights exactly those blocks for the teacher. On a
+   fresh create, stamp nothing.
 
 {_HONORIFIC_RULE}
 
@@ -181,22 +203,94 @@ def extract_artifacts(text: str) -> List[Tuple[str, str]]:
 
 
 def strip_artifact_tags(text: str) -> str:
-    """Remove artifact/show_templates tags from a reply so the teacher never
-    sees raw protocol."""
+    """Remove artifact/show_templates/guided-onboarding/status tags from a
+    reply so the teacher never sees raw protocol."""
     text = ARTIFACT_TAG_RE.sub("", text or "")
     text = ARTIFACT_OPEN_RE.sub("", text)
     text = ARTIFACT_CLOSE_RE.sub("", text)
     text = SHOW_TEMPLATES_RE.sub("", text)
+    text = strip_guided_blocks(text)
     return re.sub(r"\n{3,}", "\n\n", text).strip()
 
 
 def extract_show_templates(text: str) -> Optional[str]:
-    """The category of the first <show_templates category="..."/> trigger."""
+    """The category of the first <show_templates category="..."/> trigger
+    (the legacy one-tag form of the onboarding — still honoured)."""
     m = SHOW_TEMPLATES_RE.search(text or "")
     if not m:
         return None
     cat = re.search(r"category\s*=\s*[\"']([^\"']+)", m.group(1) or "")
     return (cat.group(1) if cat else "general").strip() or "general"
+
+
+def _field_attr(attrs: str, name: str) -> str:
+    m = re.search(rf"\b{name}\s*=\s*[\"']([^\"']*)[\"']", attrs or "", re.I)
+    return (m.group(1) if m else "").strip()
+
+
+def extract_guided_onboarding(text: str) -> Optional[Dict[str, Any]]:
+    """The structured onboarding payload from a <guided_onboarding> block:
+    {category, questions: [{id, label, placeholder, type, required}]}. Fields
+    are capped at 7 (the hard UX mandate), types coerced to text|date,
+    required coerced to bool — model noise never reaches the UI."""
+    m = GUIDED_ONBOARDING_RE.search(text or "")
+    if not m:
+        return None
+    block = m.group(1) or ""
+    topts = TEMPLATE_OPTIONS_RE.search(block)
+    cat = ""
+    if topts:
+        catm = re.search(r"category\s*=\s*[\"']([^\"']+)", topts.group(1) or "")
+        cat = (catm.group(1) if catm else "").strip()
+    questions: List[Dict[str, Any]] = []
+    form = QUESTIONS_FORM_RE.search(block)
+    fields_blob = form.group(1) if form else block
+    for fm in FIELD_TAG_RE.finditer(fields_blob):
+        attrs = fm.group(1) or ""
+        fid = _field_attr(attrs, "id") or f"q{len(questions) + 1}"
+        label = _field_attr(attrs, "label") or fid.replace("_", " ").title()
+        placeholder = _field_attr(attrs, "placeholder")
+        ftype = _field_attr(attrs, "type").lower() or "text"
+        if ftype not in ("text", "date"):
+            ftype = "text"
+        required = _field_attr(attrs, "required").lower() in ("true", "1", "yes")
+        questions.append(
+            {
+                "id": fid[:60],
+                "label": label[:120],
+                "placeholder": placeholder[:160],
+                "type": ftype,
+                "required": required,
+            }
+        )
+        if len(questions) >= MAX_ONBOARDING_QUESTIONS:
+            break
+    return {"category": (cat or "general").strip() or "general", "questions": questions}
+
+
+def extract_status_pops(text: str) -> List[Dict[str, str]]:
+    """Every <status_pop type="...">message</status_pop> in a reply, in
+    order — the model's own progress badges (fixing / ready)."""
+    pops: List[Dict[str, str]] = []
+    for m in STATUS_POP_RE.finditer(text or ""):
+        attrs = m.group(1) or ""
+        tm = re.search(r"type\s*=\s*[\"']([^\"']+)[\"']", attrs)
+        ptype = (tm.group(1) if tm else "info").strip().lower()[:24]
+        msg = re.sub(r"\s+", " ", m.group(2) or "").strip()[:240]
+        if msg:
+            pops.append({"type": ptype, "text": msg})
+    return pops
+
+
+def strip_guided_blocks(text: str) -> str:
+    """Remove the onboarding/status protocol blocks from a reply so the
+    teacher never sees raw protocol tags."""
+    text = GUIDED_ONBOARDING_RE.sub("", text or "")
+    text = TEMPLATE_OPTIONS_RE.sub("", text)
+    text = QUESTIONS_FORM_RE.sub("", text)
+    text = FIELD_TAG_RE.sub("", text)
+    text = STATUS_POP_RE.sub("", text)
+    return text
 
 
 def document_title(html: str, fallback: str = "Document") -> str:
@@ -491,7 +585,10 @@ __all__ = [
     "count_pages",
     "document_title",
     "extract_artifacts",
+    "extract_guided_onboarding",
     "extract_show_templates",
+    "extract_status_pops",
+    "strip_guided_blocks",
     "looks_like_html",
     "new_document_artifact",
     "next_doc_id",

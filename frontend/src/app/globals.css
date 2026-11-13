@@ -163,3 +163,78 @@
 .sd-prompt:focus-within {
   box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.1);
 }
+
+/* ---------------------------------------------------------------------------
+   THE HIGHLIGHT & POP GUIDANCE SYSTEM (the split-second visual guidance)
+   - sd-guidance-pop: the 250ms cubic-bezier scale pop (0.96 -> 1.03 -> 1.0)
+   - sd-guidance-flash: the 500ms border/background flash (the tint itself is
+     set inline by triggerGuidancePop: blue #EBF5FF / amber #FEF3C7 /
+     emerald #D1FAE5)
+   - sd-guidance-badge: the floating directional pill badge
+--------------------------------------------------------------------------- */
+@keyframes sd-guidance-pop-kf {
+  0% {
+    transform: scale(0.96);
+  }
+  55% {
+    transform: scale(1.03);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.sd-guidance-pop {
+  animation: sd-guidance-pop-kf 250ms cubic-bezier(0.34, 1.3, 0.5, 1) both;
+  border-radius: 14px;
+}
+.sd-guidance-flash {
+  transition: none;
+}
+.sd-guidance-badge {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 1.5px solid;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  animation: sd-badge-in 180ms cubic-bezier(0.34, 1.3, 0.5, 1) both;
+}
+@keyframes sd-badge-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-guidance-pop,
+  .sd-guidance-badge {
+    animation: none;
+  }
+}
+
+/* The A4 edit marker flash — [data-just-updated="true"] blocks inside the
+   preview iframe flash with a soft blue highlight box when the freshly
+   edited document opens (600ms, twice, then settles). Injected into the
+   iframe by A4Preview's frame CSS. */
+@keyframes sd-just-updated-kf {
+  0% {
+    background-color: #FEF3C7;
+    box-shadow: 0 0 0 2px #f59e0b;
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
