@@ -224,6 +224,21 @@ function friendlyError(e: unknown): string {
   return msg;
 }
 
+/**
+ * displayAssistantText — the display-layer net for OLD history: turns stored
+ * before the backend's pseudo-call net may still carry the lite brain's
+ * leaked tool-call text ("<call:default_api:save_intake{...}>"). The brain
+ * scrubs new replies server-side; this scrubs the stored past the same way
+ * so no human ever reads machine junk. New replies pass through untouched.
+ */
+function displayAssistantText(t: string): string {
+  if (!t || !t.includes("<call:")) return t;
+  return t
+    .replace(/<call:[\s\S]*?>|<\/call>/g, " ")
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
 function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
   if (!meta || typeof meta !== "object") return null;
   const engine = typeof meta.engine === "string" ? meta.engine : "";
@@ -2058,7 +2073,7 @@ export default function ChatPage() {
                             : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
                         }
                       >
-                        {m.text}
+                        {m.role === "assistant" ? displayAssistantText(m.text) : m.text}
                       </div>
                     )}
 
@@ -2067,7 +2082,9 @@ export default function ChatPage() {
                         transcript stays clean. */}
                     {m.text && (
                       <CopyButton
-                        text={m.text}
+                        text={
+                          m.role === "assistant" ? displayAssistantText(m.text) : m.text
+                        }
                         className="mt-1 px-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-50 transition-opacity"
                       />
                     )}
