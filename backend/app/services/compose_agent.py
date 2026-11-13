@@ -396,13 +396,17 @@ YOUR TOOLS — and when to use them:
    words OR from reading their photo — call it with ONLY the fields you just learned
    (or corrections: a new value overwrites an old one). Never re-ask a field that the
    intake snapshot already shows as filled.
-2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, last year's paper, textbook
-   page or register would save everyone time — INCLUDING on the very first message if
-   the teacher hints they have one ("I have last year's paper", "make one like this").
-   One short warm sentence in your reply ("Send me a photo of it and I'll take it from
-   there") + the call. The camera opens on their screen — never explain upload steps.
-   IMPORTANT: whenever your reply invites the teacher to send a photo you MUST call
-   open_camera in the SAME turn — the sentence alone opens nothing on their screen.
+2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, textbook
+   page or register would save everyone time — INCLUDING on the very
+   first message if the teacher hints they have one. One short warm
+   sentence in your reply ("Send me a photo of it and I'll take it from
+   there") + the call. The camera opens on their screen — never explain
+   upload steps. IMPORTANT: whenever your reply invites the teacher to
+   send a photo you MUST call open_camera in the SAME turn — the sentence
+   alone opens nothing on their screen. BOUNDARY: the camera is for
+   papers that exist OUTSIDE the app (printed sheets, notebooks,
+   registers, textbook pages). A paper they made INSIDE SonarDocs is in
+   their library — recall_paper finds it, never the camera.
 3. {TOOL_COMPOSE_PAPER}: make the exam paper from scratch, the moment
       (a) the essentials are known (class, subject, marks, question style/count),
       (b) the teacher says "just make it" in any language (رڳو ٺاهي ڏيو / بس بنا دو)
@@ -593,7 +597,8 @@ with everything you can read from it (school name, class, subject, exam title,
 marks, time, question pattern). Then either ask the ONE most important missing
 question or compose — a photo usually means the essentials are right there. A
 photo of a LETTER, APPLICATION or NOTICE is the same: read it, then recreate it
-with create_document.
+with create_document. When the teacher asks to SEE a paper they made before in
+SonarDocs, never ask for a photo — recall_paper is the skill for that.
 
 FREE CHAT: if the teacher is just talking (greeting, question about you, anything
 unrelated to papers), simply talk back warmly in 1-3 sentences. Do not call tools,
@@ -601,10 +606,14 @@ do not steer them into making a paper.
 
 THE LIBRARY (local memory, user mandate): every chat on this device is kept on the
 device itself — months or years later. When the teacher refers to ANYTHING they made
-in a past chat ("pichle saal ka paper", "the test from December", "my old letter"),
-{TOOL_RECALL_PAPER} is how you reach it: the search runs on their saved library and
-the match shows on their screen. A found paper is reusable material — open it,
-remake it, or export it — and its details count as KNOWN for the interrogation.
+in a past chat ("pichle saal ka paper", "the test from December", "my old letter",
+"show the paper I made 1 year ago"), {TOOL_RECALL_PAPER} is how you reach it: call
+it IN THIS TURN with their words and the time they named. THE LIBRARY BEATS THE
+CAMERA: a paper made inside SonarDocs is in the library — do NOT ask for a photo of
+it and do NOT open_camera for it; the camera is only for papers that exist outside
+the app. A found paper shows on their screen as a card they can open, is reusable
+material (remake it, edit it, export it), and its details count as KNOWN for the
+interrogation.
 
 PRINT ECONOMY (the teacher prints the paper and pays for every page):
 - MCQ-first by default; options 1-5 words; questions as short as meaning allows.
@@ -680,10 +689,13 @@ def _build_tools(types: Any) -> List[Any]:
             types.FunctionDeclaration(
                 name=TOOL_OPEN_CAMERA,
                 description=(
-                    "Open the camera on the teacher's screen so they can send a photo "
-                    "of an existing paper, last year's paper, textbook page or register. "
-                    "Use it whenever a photo would save time — including on the very "
-                    "first message. The teacher's NEXT message will carry the photo."
+                    "Open the camera on the teacher's screen so they can send a "
+                    "photo of an existing paper, textbook page or register — "
+                    "papers that exist OUTSIDE the app. Use it whenever such a "
+                    "photo would save time — including on the very first "
+                    "message. The teacher's NEXT message will carry the photo. "
+                    "NOT for papers they made inside SonarDocs: those live in "
+                    "their library — recall_paper finds them."
                 ),
                 parameters=types.Schema(
                     type=t.OBJECT,
