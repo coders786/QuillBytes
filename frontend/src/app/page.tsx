@@ -1889,7 +1889,7 @@ export default function ChatPage() {
           {hasArtifact && (
             <button
               onClick={() => (htmlArtifact ? setPreviewOpen(true) : setPaperOpen(true))}
-              className="h-9 px-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition"
+              className="hidden sm:flex h-9 px-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold items-center gap-1.5 transition"
               title={document ? "Open the current document" : "Open the current paper"}
             >
               <FileText className="w-3.5 h-3.5" />
