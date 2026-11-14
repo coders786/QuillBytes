@@ -31,6 +31,7 @@ import Mascot from "@/components/chat/Mascot";
 import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
+import { RetryCard, RetryChips, type RetryNotice } from "@/components/chat/RetryCard";
 import SavedDocsPanel, {
   collectSavedDocs,
   type SavedDocRow,
@@ -47,7 +48,7 @@ import ToolEventChips from "@/components/chat/ToolEventChips";
 import VoiceMode from "@/components/chat/VoiceMode";
 import { triggerGuidancePop } from "@/lib/guidance";
 import { buildA4PdfBlob, a4FileName, downloadA4PdfFromShots } from "@/lib/instantPdf";
-import { alarmDocReady, requestNotifyPermission } from "@/lib/notify";
+import { alarmDocReady, notifyRetry, requestNotifyPermission, startRetryTitlePulse, stopRetryTitlePulse } from "@/lib/notify";
 import { morphModalToChat } from "@/lib/morph";
 import { useDictation } from "@/hooks/useDictation";
 import {
@@ -76,12 +77,14 @@ import {
   getChatModel,
   getPaperModel,
   isHtmlArtifact,
+  isRetryableStatus,
   isSessionGoneError,
   listComposeSessions,
   listLocalSessions,
   mergeSessionLists,
   rememberSession,
   renameComposeSession,
+  RETRY_MAX_ATTEMPTS,
   runVisionQA,
   selectDocumentVersion,
   selectPaperVersion,
@@ -257,6 +260,23 @@ function friendlyError(e: unknown): string {
       "(Something went wrong — please send it again.)"
     );
   }
+  // THE MACHINE-JUNK NET (found live on a teacher's phone): a bilingual
+  // apology that trails a raw engine exception ("... dobara bhej dein.)
+  // [ClientError: 400 FAILED_PRECONDITION. {'error': ...}]") must show ONLY
+  // the words — the bracketed technical tail is the curated retry card's
+  // job (it badges the code), never the sentence's.
+  const cut = msg.search(/\s*\[(?:ClientError|ServerError|APIError|GoogleAPIError|DeadlineExceeded|GoogleAPICallError)[\s\S]*$/);
+  const wordsOnly = (cut >= 0 ? msg.slice(0, cut) : msg)
+    .replace(/\s*\{["'a-zA-Z_]*error[\s\S]*$/g, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  if (wordsOnly && wordsOnly !== msg) return wordsOnly;
+  if (/\b400\b|failed.?precondition|invalid|bad.?request|location.?not.?supported/.test(m)) {
+    return (
+      "Yeh message engine samajh nahi saka — thora badal kar bhejein. " +
+      "(The engine couldn't take that message — tweak it and send again.)"
+    );
+  }
   // Already human (backend bilingual copy etc.) — keep it.
   return msg;
 }
@@ -412,6 +432,18 @@ export default function ChatPage() {
   // their progress and current status) — fed by the streaming turn.
   const [skillRows, setSkillRows] = useState<SkillRow[]>([]);
   const [skillPhase, setSkillPhase] = useState<string | null>(null);
+  // THE LIVE ANSWER (user mandate: "the UX answering should be faster as
+  // possible"): the reply's own words stream into this draft bubble WHILE
+  // the turn runs — the teacher reads as the model writes.
+  const [liveDraft, setLiveDraft] = useState("");
+  // THE VISIBLE RETRY (user mandate: a curated, notified retry UI on every
+  // odd status code): the cards for the turn in flight, then the quiet
+  // chips that stay on the landed reply. `retryFailed` is the exhausted
+  // ride — the rose card with the thumb-reach Try Again.
+  const [turnRetries, setTurnRetries] = useState<RetryNotice[]>([]);
+  const [landedRetries, setLandedRetries] = useState<RetryNotice[]>([]);
+  const [retryFailed, setRetryFailed] = useState<RetryNotice | null>(null);
+  const turnRetrySeq = useRef(0);
   // THE LIBRARY VIEW (user mandate: a past paper shows on screen from any
   // chat) — the recalled artifact renders in its own slide-over, the chat
   // underneath stays untouched.
@@ -731,12 +763,80 @@ export default function ChatPage() {
 
   // ---- Send ----------------------------------------------------------------
 
+  /** THE VISIBLE RETRY — the in-chat half of the announcement: one curated
+   *  card per code, plus the OUTSIDE-THE-WEBSITE half (native notification
+   *  + tab-title pulse) so a teacher on another app still learns the ride
+   *  hit a bump and is self-healing. The ref mirrors the state so the turn's
+   *  final verdict can promote the cards into quiet chips on the reply. */
+  const turnRetriesRef = useRef<RetryNotice[]>([]);
+  const announceRetry = useCallback(
+    (code: number | undefined, attempt: number, max: number, label?: string) => {
+      const notice: RetryNotice = {
+        key: `retry-${++turnRetrySeq.current}-${Date.now()}`,
+        code,
+        attempt,
+        max,
+        label,
+      };
+      turnRetriesRef.current = [...turnRetriesRef.current, notice];
+      setTurnRetries(turnRetriesRef.current);
+      setLiveDraft(""); // the retry re-speaks the step — the draft restarts
+      notifyRetry(attempt, max, code);
+      startRetryTitlePulse(attempt, max, code);
+    },
+    []
+  );
+
+  /** THE LIVE ANSWER: the reply's words stream in as they are written.
+   *  A reset event clears the draft — a new agent step is speaking. */
+  const onToken = useCallback((text: string, reset: boolean) => {
+    setLiveDraft((prev) => (reset ? "" : prev + text));
+  }, []);
+
+  /** THE VISIBLE RETRY — the transport half. The stream itself answered
+   *  with an odd code (or died before it began): announce the code, wait a
+   *  beat, re-send. Bounded at 3 announced attempts. Engine verdicts
+   *  (engine=true) are the BACKEND's half — the server already announced
+   *  and retried inside the stream; re-sending here would duplicate the
+   *  staged turn. A rotated instance (404) belongs to the restore path. */
+  const withVisibleRetries = useCallback(
+    async <T,>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
+      let attempt = 0;
+      for (;;) {
+        try {
+          return await run();
+        } catch (e) {
+          if (userCancelRef.current) throw e;
+          if (e instanceof StreamTurnError && e.engine) throw e;
+          if (isSessionGoneError(e)) throw e;
+          const status = e instanceof StreamTurnError ? e.status : undefined;
+          if (!isRetryableStatus(status) || attempt >= RETRY_MAX_ATTEMPTS - 1) throw e;
+          attempt += 1;
+          announceRetry(status, attempt + 1, RETRY_MAX_ATTEMPTS, "Network");
+          await new Promise((r) => setTimeout(r, 900 * attempt));
+          if (signal?.aborted) throw e;
+        }
+      }
+    },
+    [announceRetry]
+  );
+
   /** Fold one live SkillEvent into the rail. Running rows update in place
    *  (the BATCH skill's per-page detail), done/failed/blocked closes the
    *  matching open row; an error carrying a session applies it (the
    *  apology turn is already persisted server-side). */
   const applySkillEvent = useCallback((ev: SkillEvent) => {
     if (ev.type === "status") {
+      if (ev.phase === "retry") {
+        // THE VISIBLE RETRY — the backend announced a code and is retrying.
+        announceRetry(
+          ev.status_code,
+          ev.attempt ?? 2,
+          ev.max_attempts ?? 3,
+          ev.label
+        );
+        return;
+      }
       setSkillPhase(ev.phase || null);
       return;
     }
@@ -822,7 +922,7 @@ export default function ChatPage() {
       }
       return rows.slice(-10);
     });
-  }, []);
+  }, [announceRetry]);
 
   const send = useCallback(
     async (
@@ -866,6 +966,14 @@ export default function ChatPage() {
       setOptimisticFiles(turnFiles ? turnFiles.map((f) => f.name) : null);
       setSkillRows([]);
       setSkillPhase("thinking");
+      // THE VISIBLE RETRY + THE LIVE ANSWER reset: a fresh turn gets fresh
+      // cards, an empty draft, and the quiet chips from the last reply go
+      // with it (they lived on that reply).
+      turnRetriesRef.current = [];
+      setTurnRetries([]);
+      setRetryFailed(null);
+      setLandedRetries([]);
+      setLiveDraft("");
       const aborter = new AbortController();
       sendAbortRef.current = aborter;
       userCancelRef.current = false;
@@ -887,8 +995,13 @@ export default function ChatPage() {
         let next: ComposeSessionState | null = null;
         if (session) {
           try {
-            // LIVE first (user mandate: skills, progress, status on screen).
-            next = await streamComposeTurn(session.id, body, applySkillEvent, aborter.signal);
+            // LIVE first (user mandate: skills, progress, status on screen)
+            // — now with the LIVE ANSWER (tokens) and the VISIBLE RETRY
+            // (the transport half) wrapped around it.
+            next = await withVisibleRetries(
+              () => streamComposeTurn(session.id, body, applySkillEvent, aborter.signal, onToken),
+              aborter.signal
+            );
           } catch (e) {
             if (isSessionGoneError(e)) {
               // The serving instance rotated mid-chat (per-instance storage).
@@ -959,7 +1072,10 @@ export default function ChatPage() {
           saveLocalChat(fresh); // the library row exists from the first tap
           setUrlSession(fresh.id);
           try {
-            next = await streamComposeTurn(fresh.id, body, applySkillEvent, aborter.signal);
+            next = await withVisibleRetries(
+              () => streamComposeTurn(fresh.id, body, applySkillEvent, aborter.signal, onToken),
+              aborter.signal
+            );
           } catch (e) {
             if (isSessionGoneError(e)) {
               // The fresh instance rotated before the turn landed —
@@ -1006,6 +1122,9 @@ export default function ChatPage() {
         let landedKey: string | null = null;
         if (next) {
           setSession(next);
+          // THE RIDE RECORD: any announced retries stay on the reply as quiet
+          // chips — the bumps happened, the words/document came anyway.
+          setLandedRetries(turnRetriesRef.current);
           // THE LIBRARY SAVE (user mandate: local storage for memories and
           // past chats) — every landed turn is on the device from now on.
           saveLocalChat(next);
@@ -1057,6 +1176,19 @@ export default function ChatPage() {
               "(You cancelled — pick a different model below and send again.)"
           );
         } else {
+          // THE VISIBLE RETRY's last word: the rose card with the verbatim
+          // code + the thumb-reach Try Again, right where the ride died —
+          // next to (not instead of) the honest banner below the composer.
+          const engine = e instanceof StreamTurnError && e.engine;
+          const code = e instanceof StreamTurnError ? (e.upstream ?? e.status) : undefined;
+          setRetryFailed({
+            key: `retry-fail-${Date.now()}`,
+            code,
+            attempt: RETRY_MAX_ATTEMPTS,
+            max: RETRY_MAX_ATTEMPTS,
+            label: engine ? (code ? "Gemini" : undefined) : "Network",
+            failed: true,
+          });
           setFailedSend({ text, files: turnFiles });
           setError(friendlyError(e));
         }
@@ -1068,9 +1200,11 @@ export default function ChatPage() {
         setOptimisticFiles(null);
         setSkillRows([]);
         setSkillPhase(null);
+        setLiveDraft(""); // the live answer became the landed reply (or the failure cards)
+        stopRetryTitlePulse(); // the tab title goes back to being a title
       }
     },
-    [session, sending, dictation, chatModel, paperModel, pickedTemplateId, applySkillEvent, setUrlSession, refreshSessions]
+    [session, sending, dictation, chatModel, paperModel, pickedTemplateId, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
   );
 
   // ---- The template pick (STEP 1 of the strict UX flow) ---------------------
@@ -2222,6 +2356,12 @@ export default function ChatPage() {
 
                     {m.role === "assistant" && (
                       <div className="px-1">
+                        {/* THE RIDE RECORD (the curated retry UI's quiet
+                            aftermath): the codes this reply rode through —
+                            honest chips, amber, only on the LAST reply. */}
+                        {isLast && !sending && landedRetries.length > 0 && (
+                          <RetryChips notices={landedRetries} />
+                        )}
                         <ToolEventChips
                           meta={m.meta ?? {}}
                           busy={sending}
@@ -2572,6 +2712,27 @@ export default function ChatPage() {
                   </div>
                 </div>
               )}
+
+              {/* THE LIVE ANSWER (user mandate: the answering UX as fast as
+                  possible): Golu's words render HERE, growing token by token
+                  while the turn is still working — never after the verdict. */}
+              {sending && liveDraft && (
+                <div className="flex flex-col items-start animate-fade-up">
+                  <div className="flex items-center gap-1.5 mb-0.5">
+                    <Mascot state="thinking" size={22} label="Golu" />
+                    <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
+                      Golu
+                    </span>
+                  </div>
+                  <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm">
+                    {liveDraft}
+                    <span
+                      className="inline-block w-[2px] h-4 ml-0.5 align-middle bg-zinc-700 animate-pulse"
+                      aria-hidden
+                    />
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </main>
@@ -2656,6 +2817,36 @@ export default function ChatPage() {
                 >
                   <X className="w-4 h-4" />
                 </button>
+              </div>
+            )}
+
+            {/* THE VISIBLE RETRY dock — one curated card per announced code,
+                and (if every attempt died) the rose card with the
+                thumb-reach Try Again. Lives ABOVE the composer in EVERY
+                screen state (empty hero, transcript, mid-turn): a retry
+                story that ends must stay readable, never vanish when the
+                optimistic bubble or the transcript unmounts (found live). */}
+            {(turnRetries.length > 0 || retryFailed) && (
+              <div className="flex flex-col items-stretch gap-1.5">
+                {turnRetries.map((n) => (
+                  <RetryCard key={n.key} notice={n} />
+                ))}
+                {retryFailed && (
+                  <RetryCard
+                    notice={retryFailed}
+                    onManualRetry={
+                      failedSend && (failedSend.text || failedSend.files?.length)
+                        ? () => {
+                            const f = failedSend;
+                            setRetryFailed(null);
+                            setError(null);
+                            setFailedSend(null);
+                            void send(f.text, f.files);
+                          }
+                        : undefined
+                    }
+                  />
+                )}
               </div>
             )}
 

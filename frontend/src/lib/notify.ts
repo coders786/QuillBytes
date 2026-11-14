@@ -116,3 +116,90 @@ export function alarmDocReady(onClick?: () => void): void {
     playReadyChime();
   }
 }
+
+// ---------------------------------------------------------------------------
+// THE RETRY ALARM (user mandate, 2026-11-15): "notify in the msg AND outside
+// the website… every and each time the system received a code send a msg and
+// retry." When the engine announces an odd status code (429/5xx/network),
+// the news travels OUTSIDE the page on two channels:
+// 1. A native browser notification (when permission exists) — a teacher on
+//    WhatsApp or another tab still learns the ride hit a bump and is
+//    self-healing. Permission is asked lazily (never an ambush).
+// 2. A tab-title pulse — "⚠ Retrying…" alternating with the real title, so
+//    even a pinned tab or a locked phone's tab switcher tells the story.
+// ---------------------------------------------------------------------------
+
+const RETRY_NOTIFY_TITLE = "Still on it — SonarDocs";
+
+export function notifyRetry(attempt: number, max: number, code?: number): void {
+  try {
+    if (typeof window === "undefined" || !("Notification" in window)) return;
+    if (Notification.permission === "default") {
+      // A courtesy ask at the first hiccup — some engines only grant from a
+      // gesture, and that is fine: the title pulse below needs no permission.
+      void Notification.requestPermission().catch(() => undefined);
+      return;
+    }
+    if (Notification.permission !== "granted") return;
+    const n = new Notification(RETRY_NOTIFY_TITLE, {
+      body: `Hiccup ${code ?? "network"} — retrying (attempt ${attempt} of ${max}). Your document is still coming.`,
+      tag: "sonardocs-retry", // replace, never stack
+      icon: "/mascot.png",
+      badge: "/mascot.png",
+    });
+    n.onclick = () => {
+      try {
+        window.focus();
+      } catch {
+        /* some engines forbid focus from a notification */
+      }
+      n.close();
+    };
+  } catch {
+    /* notifications are a courtesy — never a crash */
+  }
+}
+
+let titlePulseTimer: ReturnType<typeof setInterval> | null = null;
+let titlePulseOriginal: string | null = null;
+
+/** Pulse the tab title while a retry rides: the ONLY outside channel that
+ *  needs zero permission. `stopRetryTitlePulse()` restores the real title. */
+export function startRetryTitlePulse(attempt: number, max: number, code?: number): void {
+  try {
+    if (typeof document === "undefined") return;
+    if (titlePulseOriginal === null) titlePulseOriginal = document.title;
+    stopRetryTitlePulse(true);
+    const label = `\u26A0 ${code ?? "Network"} — retry ${attempt}/${max}`;
+    let flip = false;
+    titlePulseTimer = setInterval(() => {
+      try {
+        document.title = (flip = !flip)
+          ? `${label} · SonarDocs`
+          : titlePulseOriginal || "SonarDocs";
+      } catch {
+        /* the pulse is a courtesy — never a crash */
+      }
+    }, 1200);
+    document.title = `${label} · SonarDocs`;
+  } catch {
+    /* a courtesy — never a crash */
+  }
+}
+
+/** Stop the title pulse and restore the real title. `keepOriginal` skips
+ *  the restore (used internally when re-starting the pulse). */
+export function stopRetryTitlePulse(keepOriginal = false): void {
+  try {
+    if (titlePulseTimer !== null) {
+      clearInterval(titlePulseTimer);
+      titlePulseTimer = null;
+    }
+    if (!keepOriginal && titlePulseOriginal !== null && typeof document !== "undefined") {
+      document.title = titlePulseOriginal;
+      titlePulseOriginal = null;
+    }
+  } catch {
+    /* a courtesy — never a crash */
+  }
+}

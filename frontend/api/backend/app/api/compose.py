@@ -44,6 +44,7 @@ from app.services.compose_engine import (
     MAX_STORED_MESSAGES,
 )
 from app.services.compose_agent import run_agent_turn, _rotating, _get_or_build_client
+from app.services.dispatch import upstream_status_code
 from app.services.gemini_provider import _ensure_sdk
 from app.services import document_architect as arch
 from app.services import templates_library
@@ -848,13 +849,20 @@ def send_compose_message_stream(
                 return
             except Exception as exc:  # noqa: BLE001 — FIX-2 apology + honest error event
                 _apology_turn(db, s, text)
-                hint = " ".join(str(exc).split())[:160]
+                # THE SHORT TAG, not the raw exception (found live on a
+                # teacher's phone: the raw ClientError JSON leaked into the
+                # error bubble — machine junk where words should be). The
+                # verbatim code rides `status_code`/`upstream_status` for the
+                # curated retry card; the words stay bilingual and clean.
+                upstream = upstream_status_code(exc)
+                tag = f"[{exc.__class__.__name__}" + (f" {upstream}" if upstream else "") + "]"
                 events.put({
-                    "type": "error", "status_code": 503,
+                    "type": "error", "status_code": upstream or 503,
+                    "upstream_status": upstream,
                     "detail": (
                         "I hit a snag on my side — please send that again in a moment. "
-                        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)"
-                        + (f" [{exc.__class__.__name__}: {hint}]" if hint else "")
+                        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.) "
+                        + tag
                     ),
                 })
                 return

@@ -75,6 +75,13 @@ from app.services.gemini_provider import (
 from app.services import pdf_tools
 from app.services import document_architect as arch
 from app.services import templates_library
+from app.services.dispatch import (
+    DISPATCH_MAX_ATTEMPTS,
+    emit_retry_event,
+    is_retryable_status,
+    run_with_visible_retry,
+    upstream_status_code,
+)
 
 AGENT_MAX_STEPS = 6  # generate calls per teacher turn (loop + retries)
 MAX_OUTPUT_TOKENS = 24_000
@@ -1138,19 +1145,118 @@ def _build_user_content(
 
 
 # ---------------------------------------------------------------------------
-# model calls — ONE dispatch, never retried (user mandate, 2026-11-14:
-# "never retry on your own — remove the auto retry system when any kind of
-# status code received"). The key pool still decides WHICH key carries the
-# single call (the first one); no rotation, no second attempt, no backoff.
+# model calls — THE VISIBLE RETRY (user mandate, 2026-11-15): every odd
+# status code is ANNOUNCED on the live stream (the client renders the
+# curated retry card + fires the outside-the-website notification) and the
+# dispatch retries — see app/services/dispatch.py for the contract. The key
+# pool still decides WHICH key carries each attempt (the first one); there
+# is still no silent rotation, no silent anything.
 # ---------------------------------------------------------------------------
 
 def _rotating(client_builder: Any, fn) -> Any:
-    """Run `fn(client)` ONCE on the first pool key. Historical name kept for
-    the import surface; rotation is GONE: any failure — a 429/5xx status, a
-    timeout, a transport drop — raises straight through to the turn, which
-    surfaces it honestly. The HUMAN decides to re-send."""
+    """Build a client on the first pool key and run `fn(client)` once.
+    Historical name kept for the import surface; the retry policy lives in
+    dispatch.run_with_visible_retry (visible, bounded, announced)."""
     client = client_builder(_candidate_keys()[0], CALL_TIMEOUT_MS)
     return fn(client)
+
+
+class _LiveTokenScrubber:
+    """The live half of THE PSEUDO-CALL NET: text streams to the teacher's
+    screen the instant it arrives, but anything from `<call:` / `</call`
+    to its closing `>` is held back and never emitted — the same junk the
+    final reply scrubs, caught live. A trailing fragment that could still
+    become `<call:` is held one beat (it emits on the next feed or on
+    flush)."""
+
+    _OPENERS = ("<call:", "</call")
+
+    def __init__(self) -> None:
+        self._buf = ""
+        self._suppress = False
+
+    def feed(self, delta: str) -> str:
+        if not delta:
+            return ""
+        self._buf += delta
+        out: List[str] = []
+        while self._buf:
+            if self._suppress:
+                gt = self._buf.find(">")
+                if gt < 0:
+                    self._buf = ""  # still inside the junk — hold everything
+                    break
+                self._buf = self._buf[gt + 1:]
+                self._suppress = False
+                continue
+            hit = -1
+            hit_len = 0
+            for opener in self._OPENERS:
+                idx = self._buf.find(opener)
+                if idx >= 0 and (hit < 0 or idx < hit):
+                    hit = idx
+                    hit_len = len(opener)
+            if hit >= 0:
+                out.append(self._buf[:hit])
+                self._buf = self._buf[hit + hit_len:]
+                self._suppress = True
+                continue
+            # No full opener — hold back a tail that could BE one.
+            hold = 0
+            for need in range(min(len(self._OPENERS[0]), len(self._buf)), 0, -1):
+                tail = self._buf[-need:]
+                if any(o.startswith(tail) for o in self._OPENERS):
+                    hold = need
+                    break
+            emit_upto = len(self._buf) - hold
+            if emit_upto > 0:
+                out.append(self._buf[:emit_upto])
+                self._buf = self._buf[emit_upto:]
+            break
+        return "".join(out)
+
+    def flush(self) -> str:
+        """End of the response: whatever is still held is either plain text
+        (emit it) or an unterminated junk fragment (drop it)."""
+        if self._suppress:
+            self._buf = ""
+            return ""
+        tail, self._buf = self._buf, ""
+        return tail
+
+
+class _StreamedContent:
+    def __init__(self, parts: List[Any]) -> None:
+        self.parts = parts
+
+
+class _StreamedCandidate:
+    def __init__(self, parts: List[Any]) -> None:
+        self.content = _StreamedContent(parts)
+
+
+class _StreamedResponse:
+    """The accumulated shape of a streamed generate call: `.text` (every
+    visible text part, concatenated), `.function_calls`, and
+    `candidates[0].content.parts` holding the ORIGINAL chunk parts — the
+    thought signatures ride them and the follow-up request needs them."""
+
+    def __init__(self, parts: List[Any], text: str, calls: List[Any]) -> None:
+        self._parts = parts
+        self._text = text
+        self._calls = calls
+
+    @property
+    def text(self) -> str:
+        return self._text
+
+    @property
+    def function_calls(self) -> List[Any]:
+        return self._calls
+
+    @property
+    def candidates(self) -> List[_StreamedCandidate]:
+        return [_StreamedCandidate(self._parts)]
 
 
 def _agent_generate(
@@ -1161,11 +1267,18 @@ def _agent_generate(
     tools: List[Any],
     model: str = COMPOSER_MODEL,
     thinking_level: str = COMPOSER_THINKING,
+    on_token: Optional[Callable[[str], None]] = None,
 ) -> Any:
     """One agent generate call WITH the tools attached. Returns the raw
     response object so callers can read .function_calls and .text.
     `thinking_level` rides the smart-modeling route (medium-to-low on
-    Flash, medium-to-high on 3.6, the steady default on Flash-Lite)."""
+    Flash, medium-to-high on 3.6, the steady default on Flash-Lite).
+
+    THE LIVE ANSWER (user mandate, 2026-11-15: "the UX answering should be
+    faster as possible"): when `on_token` is set the reply STREAMS — every
+    visible text delta goes to the callback the moment the wire delivers it
+    (through the live pseudo-call scrubber), while the full response is
+    reconstructed for the agent loop."""
     is_legacy = model.startswith("gemini-2.5")
     level = thinking_level if thinking_level in ("low", "medium", "high") else COMPOSER_THINKING
     thinking = (
@@ -1181,11 +1294,39 @@ def _agent_generate(
         tools=tools,
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
-    return client.models.generate_content(
+    if on_token is None:
+        return client.models.generate_content(
+            model=model,
+            contents=contents,
+            config=config,
+        )
+    stream = client.models.generate_content_stream(
         model=model,
         contents=contents,
         config=config,
     )
+    parts: List[Any] = []
+    texts: List[str] = []
+    calls: List[Any] = []
+    scrubber = _LiveTokenScrubber()
+    for chunk in stream:
+        for candidate in getattr(chunk, "candidates", None) or []:
+            content = getattr(candidate, "content", None)
+            for part in getattr(content, "parts", None) or []:
+                parts.append(part)  # as-is — signatures survive
+                ptext = getattr(part, "text", None)
+                if ptext and not getattr(part, "thought", False):
+                    texts.append(ptext)
+                    live = scrubber.feed(ptext)
+                    if live:
+                        on_token(live)
+                fc = getattr(part, "function_call", None)
+                if fc is not None and getattr(fc, "name", None):
+                    calls.append(fc)
+    tail = scrubber.flush()
+    if tail:
+        on_token(tail)
+    return _StreamedResponse(parts, "".join(texts), calls)
 
 
 def _batch_read_page(
@@ -1546,7 +1687,15 @@ def _author_candidate(
             model=model,
         )
 
-    html = _rotating(_get_or_build_client, _call)
+    html = run_with_visible_retry(
+        lambda: _rotating(_get_or_build_client, _call),
+        # THE VISIBLE RETRY rides the author round too — a 429/5xx while the
+        # document is being written is announced on the stream (the curated
+        # card + the outside notification fire) and the round retries.
+        announce=lambda code, nxt, mx: emit_retry_event(
+            state.get("_progress"), "The author engine", code, nxt, mx
+        ),
+    )
     if not html or not arch.looks_like_html(html):
         return None, "the author engine could not produce a valid document"
     if is_new:
@@ -2653,12 +2802,31 @@ def run_agent_turn(
     function_call_count = 0
     reply: Optional[str] = None
 
+    # THE LIVE ANSWER (user mandate, 2026-11-15): the reply text streams to
+    # the wire token-by-token ({"type":"token"} events) through the same
+    # progress sink as the skills — the teacher reads the words AS the model
+    # writes them, never after the whole turn lands. Each agent-loop step
+    # resets the live draft (a step's preamble is not the final reply).
+    def _on_token(delta: str) -> None:
+        if delta:
+            _emit_progress(progress, {"type": "token", "text": delta})
+
+    streaming = callable(progress)
+
     for _step in range(AGENT_MAX_STEPS):
-        response = _rotating(
-            _get_or_build_client,
-            lambda client: _agent_generate(
-                client, types, contents, system, tools, model=chat_model_used,
-                thinking_level=chat_thinking,
+        if streaming:
+            _emit_progress(progress, {"type": "token", "reset": True})
+        response = run_with_visible_retry(
+            lambda: _rotating(
+                _get_or_build_client,
+                lambda client: _agent_generate(
+                    client, types, contents, system, tools, model=chat_model_used,
+                    thinking_level=chat_thinking,
+                    on_token=_on_token if streaming else None,
+                ),
+            ),
+            announce=lambda code, nxt, mx: emit_retry_event(
+                progress, "Gemini", code, nxt, mx
             ),
         )
         calls = _extract_function_calls(response)

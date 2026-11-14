@@ -1448,13 +1448,15 @@ export async function sendComposeMessage(
 // ---------------------------------------------------------------------------
 
 /** One live event of the streaming turn. type=status carries the coarse
- *  phase (thinking|working); type=skill carries one skill's live status
+ *  phase (thinking|working|retry); type=skill carries one skill's live status
  *  (running with detail — e.g. "page 2 of 5" — then done with summary, or
- *  failed/blocked with an honest reason); type=final carries the full
- *  session; type=error carries a bilingual failure (engine=true means the
- *  turn already ran server-side — never silently re-send it). */
+ *  failed/blocked with an honest reason); type=token carries one live slice
+ *  of the reply text (the answer renders AS the model writes it); type=final
+ *  carries the full session; type=error carries a bilingual failure
+ *  (engine=true means the turn already ran server-side — never silently
+ *  re-send it). */
 export interface SkillEvent {
-  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding";
+  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding" | "token";
   phase?: string;
   skill?: string;
   status?: "running" | "done" | "failed" | "blocked";
@@ -1489,30 +1491,63 @@ export interface SkillEvent {
   >;
   /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
   status_code?: number;
+  /** error events — the REAL upstream engine code (429/503/…) when one
+   *  surfaced; the client's curated retry/failure UI badges it verbatim. */
+  upstream_status?: number;
+  /** token events — one live slice of the reply (reset=true clears the
+   *  live draft: a new agent step is speaking). */
+  text?: string;
+  reset?: boolean;
+  /** status/phase=retry events — THE VISIBLE RETRY: the engine announced a
+   *  code (429/5xx/network) and is retrying; the client renders the curated
+   *  card in-chat AND fires the outside-the-website notification. */
+  attempt?: number;
+  max_attempts?: number;
+  label?: string;
 }
 
 /** An error from the streaming path. `status` set = the server answered
  *  with a real HTTP status (404 → the instance rotated; the caller's
  *  restore path handles it). `engine=true` = the turn already ran (or its
- *  apology was persisted) server-side — re-sending would duplicate it. */
+ *  apology was persisted) server-side — re-sending would duplicate it.
+ *  `upstream` = the REAL code the engine hit (429/503/…) for the badge. */
 export class StreamTurnError extends Error {
   status?: number;
   engine: boolean;
-  constructor(message: string, opts?: { status?: number; engine?: boolean }) {
+  upstream?: number;
+  constructor(message: string, opts?: { status?: number; engine?: boolean; upstream?: number }) {
     super(message);
     this.status = opts?.status;
     this.engine = opts?.engine ?? false;
+    this.upstream = opts?.upstream;
   }
+}
+
+// THE VISIBLE RETRY — the transport half (user mandate, 2026-11-15): when
+// the network itself fails (the stream POST answered with an odd code, or
+// died before it started), the client announces the code in-chat (curated
+// card) + outside the website (native notification + title pulse) and
+// re-sends — bounded, every attempt announced. Engine codes are the
+// BACKEND's half: the server announces + retries inside the stream.
+export const RETRY_MAX_ATTEMPTS = 3;
+const RETRYABLE_STATUSES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+
+/** undefined (a network death — no status at all) counts as retryable. */
+export function isRetryableStatus(status?: number): boolean {
+  return status === undefined || RETRYABLE_STATUSES.has(status);
 }
 
 /** Stream one teacher turn with LIVE skill events. Not on the FIFO queue —
  *  the stream IS the long call, and blocking the queue behind it would
- *  freeze every other request for the whole turn. */
+ *  freeze every other request for the whole turn. `onToken` receives the
+ *  reply text AS the model writes it (THE LIVE ANSWER — the answer bubble
+ *  grows on screen while the turn is still running). */
 export async function streamComposeTurn(
   sessionId: string,
   body: Record<string, unknown>,
   onEvent: (ev: SkillEvent) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  onToken?: (text: string, reset: boolean) => void
 ): Promise<ComposeSessionState> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), AGENT_TURN_TIMEOUT_MS);
@@ -1541,6 +1576,15 @@ export async function streamComposeTurn(
     const decoder = new TextDecoder();
     let buf = "";
     let finalSession: ComposeSessionState | null = null;
+    const handle = (ev: SkillEvent) => {
+      if (ev.type === "token") {
+        // THE LIVE ANSWER — never reaches the rail; the draft bubble eats it.
+        if (onToken) onToken(ev.text || "", ev.reset === true);
+        return;
+      }
+      if (ev.type === "final" && ev.session) finalSession = ev.session;
+      onEvent(ev);
+    };
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
@@ -1556,12 +1600,12 @@ export async function streamComposeTurn(
         } catch {
           continue; // a torn line — the next chunk re-syncs on the newline
         }
-        if (ev.type === "final" && ev.session) finalSession = ev.session;
-        onEvent(ev);
+        handle(ev);
         if (ev.type === "error") {
           throw new StreamTurnError(ev.detail || "The turn failed", {
             status: ev.status_code ?? 503,
             engine: true,
+            upstream: ev.upstream_status,
           });
         }
       }
@@ -1573,8 +1617,7 @@ export async function streamComposeTurn(
     if (tailLine) {
       try {
         const ev = JSON.parse(tailLine) as SkillEvent;
-        if (ev.type === "final" && ev.session) finalSession = ev.session;
-        onEvent(ev);
+        handle(ev);
       } catch {
         /* a torn tail — the timeout verdict below stands */
       }

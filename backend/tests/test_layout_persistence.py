@@ -56,7 +56,7 @@ def _script_agent(monkeypatch, steps, author_html=GOOD_HTML):
     def _fake_rotating(builder, fn):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium"):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None):
         step = steps.pop(0) if steps else {"text": "ok"}
         return _FakeResponse(
             calls=[_FakeCallLike(c["name"], c.get("args")) for c in step.get("calls", [])],
@@ -97,7 +97,7 @@ def test_document_persists_through_the_router(api, monkeypatch):
     def _fake_rotating(builder, fn):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium"):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None):
         step = steps.pop(0) if steps else {"text": "ok"}
         return _FakeResponse(
             calls=[_FakeCallLike(c["name"], c.get("args")) for c in step.get("calls", [])],

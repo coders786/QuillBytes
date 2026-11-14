@@ -1,13 +1,18 @@
 """
 GeminiDocumentProvider — extraction engine with FULL transparency streaming.
 
-NO AUTO-RETRY (user mandate, 2026-11-14): "never retry on your own — remove
-the auto retry system when any kind of status code received." One dispatch
-per request; a 429/5xx, a schema rejection, a timeout or a transport drop
-surfaces EXACTLY as it happened and ENDS the attempt. No backoff, no key
-rotation, no second engine after a Gemini failure. The HUMAN re-runs the
-page. (The corrective JSON repair is NOT a retry: it re-parses content the
-model already returned; nothing new is dispatched on a status code.)
+THE VISIBLE RETRY (user mandate, 2026-11-15, superseding the 2026-11-14
+no-retry rule): "add a very curated and notified and better UI for re trying
+when there is an odd status code returned but notify in the msg and outside
+the website and every and each time the system received a code send a msg
+and retry." A 429/5xx or a transport drop is ANNOUNCED on the ocr_stream
+(the console + the chat both show it) and the SAME dispatch retries —
+bounded, announced every time, never silent (app/services/dispatch.py). A
+hard truth (400/401/403/404/413/422) surfaces EXACTLY as it happened on the
+FIRST hit and ENDS the attempt. Still no key rotation, no second engine
+after a Gemini failure. (The corrective JSON repair is NOT a retry: it
+re-parses content the model already returned; nothing new is dispatched on
+a status code.)
 
 Two runtimes, both fully disclosed to the LiveOcrConsole via ocr_stream events:
 
@@ -54,6 +59,12 @@ from pydantic import BaseModel, ValidationError
 from app.config import settings
 from app.schemas.extraction import ExamPaperExtraction
 from app.services import ocr_stream, sandbox_exec
+from app.services.dispatch import (
+    DISPATCH_MAX_ATTEMPTS,
+    emit_retry_event,
+    is_retryable_status,
+    upstream_status_code,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1727,20 +1738,38 @@ class GeminiDocumentProvider:
         routed_note = f" (routed thinking={thinking_level_override})" if thinking_level_override else ""
         if self.api_key:
             self._emit(job_id, "status", stage="engine", message=f"Gemini {self.model_id} (thinking={thinking_level_override or self.thinking_level}{routed_note}, code_execution={self.enable_code_execution and not schema_mode})")
-            try:
-                payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline, cancel_check=cancel_check, thinking_level_override=thinking_level_override)
-                payload.execution_time_seconds = round(time.time() - started, 2)
-                return payload
-            except GeminiAuthError:
-                raise
-            except Exception as e:
-                # USER MANDATE (2026-11-14): never retry on our own and never
-                # silently switch engines after a failure — a 429/5xx, a
-                # timeout or any other status surfaces EXACTLY as it happened
-                # and the run ends. The HUMAN re-runs the page.
-                raise GeminiExtractionError(
-                    f"Gemini failed — no auto-retry, no silent fallback: {str(e)[:260]}"
-                ) from e
+            # THE VISIBLE RETRY (user mandate, 2026-11-15): every odd status
+            # code is announced on the stream and the SAME dispatch retries —
+            # bounded (3 attempts), announced every time, never silent. Hard
+            # truths (400/401/403/404/413/422) end the attempt on the first
+            # hit. No key rotation, no second engine.
+            last_exc: Optional[BaseException] = None
+            for attempt in range(1, DISPATCH_MAX_ATTEMPTS + 1):
+                if cancel_check is not None and cancel_check():
+                    raise BatchCancelled("user cancelled before a retry attempt")
+                try:
+                    payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline, cancel_check=cancel_check, thinking_level_override=thinking_level_override)
+                    payload.execution_time_seconds = round(time.time() - started, 2)
+                    return payload
+                except GeminiAuthError:
+                    raise
+                except Exception as e:  # noqa: BLE001 — every code is announced, then retried or raised
+                    last_exc = e
+                    code = upstream_status_code(e)
+                    if not is_retryable_status(code):
+                        raise GeminiExtractionError(
+                            f"Gemini failed — status {code} surfaced as it happened, no retry: {str(e)[:260]}"
+                        ) from e
+                    if attempt >= DISPATCH_MAX_ATTEMPTS:
+                        break
+                    emit_retry_event(
+                        lambda ev: self._emit(job_id, ev.get("type"), **{k: v for k, v in ev.items() if k != "type"}),
+                        "Gemini", code, attempt + 1, DISPATCH_MAX_ATTEMPTS,
+                    )
+                    time.sleep((1.0, 2.5)[min(attempt - 1, 1)])
+            raise GeminiExtractionError(
+                f"Gemini failed after {DISPATCH_MAX_ATTEMPTS} announced attempts — no silent fallback: {str(last_exc)[:260]}"
+            ) from last_exc
         # NO key configured: the local agentic VLM IS the engine (nothing
         # failed — this is the only runtime available; never a fallback).
         self._emit(job_id, "status", stage="engine", message="GEMINI_API_KEY not configured — running the local agentic VLM runtime")

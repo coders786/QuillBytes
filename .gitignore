@@ -27,3 +27,4 @@ frontend/src/app/page.tsx.bak
 .venv/
 venv/
 backend/.venv/
+backend/.svc/

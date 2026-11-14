@@ -100,14 +100,17 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
     def _fake_rotating(builder, fn):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium"):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None):
         recorded["agent_calls"] += 1
         recorded["agent_models"].append(model)
         recorded["agent_contents"].append(contents)
         step = queue.pop(0) if queue else (steps[-1] if steps else {"text": ""})
+        text = step.get("text", "")
+        if on_token is not None and text:
+            on_token(text)  # the live-answer contract: the reply text streams
         return _FakeResponse(
             calls=[_FakeCall(c["name"], c.get("args")) for c in step.get("calls", [])],
-            text=step.get("text", ""),
+            text=text,
         )
 
     def _fake_author(client, types, contents, instruction="", base_html="",
