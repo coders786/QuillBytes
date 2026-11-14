@@ -164,7 +164,7 @@ def fake_agent(monkeypatch):
     def _fake_rotating(builder, fn):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium"):
         if recorded["fail_generate"]:
             raise RuntimeError("agent exploded")
         recorded["agent_systems"].append(system)
@@ -653,9 +653,11 @@ def test_api_interview_turn_stores_intake_and_paper(client, fake_agent):
     assert fake_agent["author_requests"][-1]["base_html"] != ""  # the pick rode along
 
 
-def test_engine_rotates_keys_on_transient_errors(monkeypatch):
-    """503 UNAVAILABLE on key 1 -> the engine retries on key 2 and succeeds;
-    persistent errors (400) are NOT retried on other keys."""
+def test_engine_never_retries_on_transient_errors(monkeypatch):
+    """USER MANDATE (2026-11-14): "never retry on your own — remove the auto
+    retry system when any kind of status code received." A 503 on the ONE
+    dispatch raises straight through: no second key, no second call — the
+    teacher sees the honest error and re-sends themselves."""
     from app.services import compose_engine as ce
 
     captured_keys = []
@@ -671,14 +673,9 @@ def test_engine_rotates_keys_on_transient_errors(monkeypatch):
 
     def _flaky(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
         calls["n"] += 1
-        if len(captured_keys) == 1:
-            raise _FakeServerError(
-                "503 UNAVAILABLE. {'error': {'message': 'This model is currently "
-                "experiencing high demand.'}}"
-            )
-        return (
-            "Here's your paper ✓\n"
-            f"{PAPER_START}\n{json.dumps(GOOD_PAPER, ensure_ascii=False)}\n{PAPER_END}"
+        raise _FakeServerError(
+            "503 UNAVAILABLE. {'error': {'message': 'This model is currently "
+            "experiencing high demand.'}}"
         )
 
     monkeypatch.setattr(ce, "_call_model", _flaky)
@@ -686,13 +683,19 @@ def test_engine_rotates_keys_on_transient_errors(monkeypatch):
     monkeypatch.setattr(
         ce, "_candidate_keys", lambda: ["key-A", "key-B"]
     )
-    result = ce.run_compose_turn(None, [], "make it")
-    assert captured_keys == ["key-A", "key-B"]  # rotated once
-    assert calls["n"] == 2
-    assert result["changed"] is True
+    raised = False
+    try:
+        ce.run_compose_turn(None, [], "make it")
+    except _FakeServerError:
+        raised = True
+    assert raised
+    assert captured_keys == ["key-A"]  # the FIRST key only — zero rotation
+    assert calls["n"] == 1             # ONE dispatch — zero retries
 
 
 def test_engine_does_not_rotate_on_persistent_errors(monkeypatch):
+    """A persistent 400 raises on the FIRST key — and with retries gone,
+    NO key ever sees a second dispatch (same fail-fast contract)."""
     from app.services import compose_engine as ce
 
     captured_keys = []

@@ -100,7 +100,7 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
     def _fake_rotating(builder, fn):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium"):
         recorded["agent_calls"] += 1
         recorded["agent_models"].append(model)
         recorded["agent_contents"].append(contents)
@@ -199,8 +199,12 @@ def test_tools_declare_exactly_twelve_functions():
     assert set(by_name["recall_paper"].parameters.required) == {"query"}
     assert set(by_name["recall_paper"].parameters.properties.keys()) == {"query", "period"}
     # save_intake's schema carries every intake field (school_name included)
+    # PLUS the unconstrained `details` channel (user mandate: Gemini is NOT
+    # skill-constrained for extracting details — anything outside the nine
+    # canonical fields lands there instead of being dropped).
     fields_schema = by_name["save_intake"].parameters.properties["fields"]
-    assert set(fields_schema.properties.keys()) == set(ca.INTAKE_FIELDS)
+    assert set(fields_schema.properties.keys()) == set(ca.INTAKE_FIELDS) | {"details"}
+    assert fields_schema.properties["details"].type.name == "ARRAY"
     assert "school_name" in ca.INTAKE_FIELDS
     # remember_correction requires the pattern + accepted value
     assert set(by_name["remember_correction"].parameters.required) == {"key_pattern", "canonical_value"}

@@ -32,7 +32,6 @@ from app.services.compose_engine import (
     CALL_TIMEOUT_MS,
     COMPOSER_MODEL,
     _candidate_keys,
-    _is_transient_error,
 )
 from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
 
@@ -151,41 +150,37 @@ def synthesize_speech(text: str, language: str = "urdu") -> bytes:
         ),
     )
 
-    last_exc: Optional[Exception] = None
-    for api_key in _candidate_keys():
-        client = _get_or_build_client(api_key, CALL_TIMEOUT_MS)
+    # ONE dispatch on the first pool key — never retried (user mandate,
+    # 2026-11-14: no auto-retry on any status code; the teacher re-taps).
+    client = _get_or_build_client(_candidate_keys()[0], CALL_TIMEOUT_MS)
+    try:
+        response = client.models.generate_content(
+            model=TTS_MODEL, contents=prompt, config=config
+        )
+        # Read the inline audio part defensively across SDK versions.
+        inline = None
         try:
-            response = client.models.generate_content(
-                model=TTS_MODEL, contents=prompt, config=config
-            )
-            # Read the inline audio part defensively across SDK versions.
+            cand = (response.candidates or [])[0]
+            part = (cand.content.parts or [])[0]
+            inline = part.inline_data
+        except (AttributeError, IndexError, TypeError):
             inline = None
-            try:
-                cand = (response.candidates or [])[0]
-                part = (cand.content.parts or [])[0]
-                inline = part.inline_data
-            except (AttributeError, IndexError, TypeError):
-                inline = None
-            pcm = getattr(inline, "data", None) if inline is not None else None
-            if not pcm:
-                raise VoiceError("The voice engine returned no audio.")
-            wav = _pcm_to_wav(bytes(pcm))
-            # Cache discipline: bounded + fresh.
-            if len(_TTS_CACHE) >= _TTS_CACHE_MAX:
-                oldest = min(_TTS_CACHE.items(), key=lambda kv: kv[1][1])[0]
-                _TTS_CACHE.pop(oldest, None)
-            _TTS_CACHE[cache_key] = (wav, now)
-            return wav
-        except VoiceError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — classified below
-            if _is_transient_error(exc):
-                last_exc = exc
-                continue
-            raise VoiceError(
-                f"The voice engine is unreachable right now ({exc.__class__.__name__})."
-            ) from exc
-    raise VoiceError("The voice engine is busy — try again in a moment.")
+        pcm = getattr(inline, "data", None) if inline is not None else None
+        if not pcm:
+            raise VoiceError("The voice engine returned no audio.")
+        wav = _pcm_to_wav(bytes(pcm))
+        # Cache discipline: bounded + fresh.
+        if len(_TTS_CACHE) >= _TTS_CACHE_MAX:
+            oldest = min(_TTS_CACHE.items(), key=lambda kv: kv[1][1])[0]
+            _TTS_CACHE.pop(oldest, None)
+        _TTS_CACHE[cache_key] = (wav, now)
+        return wav
+    except VoiceError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — surfaced honestly, never retried
+        raise VoiceError(
+            f"The voice engine is unreachable right now ({exc.__class__.__name__})."
+        ) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -253,27 +248,23 @@ def transcribe_audio(data_url: str, language: str = "auto") -> str:
         ),
     ]
 
-    last_exc: Optional[Exception] = None
-    for api_key in _candidate_keys():
-        client = _get_or_build_client(api_key, CALL_TIMEOUT_MS)
-        try:
-            response = client.models.generate_content(
-                model=COMPOSER_MODEL, contents=contents
-            )
-            text = (getattr(response, "text", "") or "").strip()
-            if not text:
-                raise VoiceError("Nothing intelligible was recorded — try again.")
-            return text[:4_000]
-        except VoiceError:
-            raise
-        except Exception as exc:  # noqa: BLE001 — classified below
-            if _is_transient_error(exc):
-                last_exc = exc
-                continue
-            raise VoiceError(
-                f"The listening engine is unreachable right now ({exc.__class__.__name__})."
-            ) from exc
-    raise VoiceError("The listening engine is busy — try again in a moment.")
+    # ONE dispatch — never retried (user mandate: no auto-retry on any
+    # status code; the teacher re-taps the mic).
+    client = _get_or_build_client(_candidate_keys()[0], CALL_TIMEOUT_MS)
+    try:
+        response = client.models.generate_content(
+            model=COMPOSER_MODEL, contents=contents
+        )
+        text = (getattr(response, "text", "") or "").strip()
+        if not text:
+            raise VoiceError("Nothing intelligible was recorded — try again.")
+        return text[:4_000]
+    except VoiceError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — surfaced honestly, never retried
+        raise VoiceError(
+            f"The listening engine is unreachable right now ({exc.__class__.__name__})."
+        ) from exc
 
 
 def warm_voice_runtime() -> Dict[str, Any]:

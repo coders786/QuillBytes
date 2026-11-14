@@ -159,6 +159,20 @@ emerald) "Signed in — 3 chats and 2 papers are now on the cloud."
 
 ### 3.2 Personalized onboarding (what Golu shows & remembers)
 
+> **REVISION (2026-11-14, user mandate):** the standalone user-model service
+> route below is DEAD — "why is gemini 3.5 flash lite not capable of doing it
+> and extracting information? this really sucks." The model IS the profiler:
+> Gemini (Flash-Lite on plain talk) extracts details NATIVELY in the
+> conversation, and the `save_intake` tool is no longer a 9-field cage — a
+> free-form `details` channel takes every fact (names, reasons, dates,
+> recipients, designations, anything). `smart_route_chat_model` picks the
+> brain per message (Flash-Lite no-sources / Flash Urdu+English with sources
+> / Flash 3.6 for Sindhi, images, OCR). No separate profiling service, no
+> extra questions, and the server NEVER auto-retries a failed call.
+> What survives from this section: the one-tap confirm chip (point 1), the
+> profile-driven surfaces (point 5) and the "What Golu remembers" viewer
+> (point 6) — now fed by the model's own intake stream, not a side service.
+
 **Progressive profiling woven into the EXISTING flow** — zero new walls:
 
 1. **Ride the guided modal.** When the Application template asks "Student Name", Golu offers
@@ -171,9 +185,11 @@ emerald) "Signed in — 3 chats and 2 papers are now on the cloud."
 3. **Personality congruence** (Shumanov & Mende). Profile language drives Golu's voice per
    message: Urdu → warmer, Roman-Urdu hybrid, English → professional. The bilingual greeting
    system already ships; it becomes profile-driven instead of heuristic.
-4. **Real-time profiling** (HumAIne-style, lightweight): a server-side user-model updater derives
-   favoriteCategory, meanClassLevel, languageMix, activeSchool from history — no questions asked.
-   Powers smart chips: "Make another for Class 7?" / "Same school — Agha Khan Boys?"
+4. ~~**Real-time profiling** (HumAIne-style, lightweight): a server-side user-model updater derives~~
+   ~~favoriteCategory, meanClassLevel, languageMix, activeSchool from history — no questions asked.~~
+   **SUPERSEDED by native extraction (see the revision note above)**: the chat brain itself
+   derives and stores these as it talks — `save_intake(details=[...])` + the deterministic
+   category extractor. Powers smart chips: "Make another for Class 7?" / "Same school — Agha Khan Boys?"
 5. **Personalized surfaces** (concrete UI deltas):
    - Greeting: "Assalam-o-Alaikum, Miss Ayesha — kya banana hai aaj?" (once name known)
    - Composer placeholder personalization ("Kya banana hai, " + short name)

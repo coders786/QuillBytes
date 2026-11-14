@@ -87,18 +87,11 @@ function queuedFetch(
   return result;
 }
 
-/** queuedFetch + one retry for transient 404/empty reads (instance switch). */
-async function queuedFetchRetry(
-  input: RequestInfo | URL,
-  init?: RequestInit
-): Promise<Response> {
-  let res = await queuedFetch(input, init);
-  if (res.status === 404 || res.status === 502 || res.status === 503) {
-    await new Promise((r) => setTimeout(r, 900));
-    res = await queuedFetch(input, init);
-  }
-  return res;
-}
+// NO AUTO-RETRY (user mandate, 2026-11-14): "never retry on your own —
+// remove the auto retry system when any kind of status code received." The
+// old queuedFetchRetry re-sent 404/502/503 reads silently; it is GONE. Every
+// response surfaces exactly as the server returned it — the HUMAN retries.
+const queuedFetchRetry = queuedFetch;
 
 function getHeaders(customHeaders: Record<string, string> = {}) {
   return {
@@ -990,10 +983,13 @@ export interface ComposeFilePayload {
 }
 
 // ---------------------------------------------------------------------------
-// Model select (user mandate: "add a model select feature here") — the
-// teacher picks the chat ORCHESTRATOR's brain; the choice persists on the
-// device and rides EVERY turn (`model` field). Mirrors the backend's
-// compose_agent.CHAT_MODEL_REGISTRY (unknown ids fall back server-side).
+// Model select — SMART MODELING (user mandate, 2026-11-14): the default is
+// "auto" — the brain routes itself per message on the backend: NO sources ->
+// Flash-Lite; Urdu/English WITH sources -> Flash (thinking low/medium);
+// Sindhi WITH sources or an explicit OCR ask -> Flash 3.6 (thinking
+// medium/high). A teacher pick from THE BRAINS panel overrides the router.
+// Mirrors the backend's compose_agent.CHAT_MODEL_REGISTRY (unknown ids fall
+// back server-side).
 // ---------------------------------------------------------------------------
 
 export interface ChatModelOption {
@@ -1003,12 +999,16 @@ export interface ChatModelOption {
 }
 
 export const CHAT_MODELS: ChatModelOption[] = [
-  { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "fast & steady (default)" },
+  { id: "auto", label: "Smart", desc: "picks itself per message (default)" },
+  { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "fast & steady" },
   { id: "gemini-3.5-flash", label: "Flash", desc: "balanced" },
   { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "strongest" },
 ];
 
 export const DEFAULT_CHAT_MODEL = CHAT_MODELS[0].id;
+// The OLD seeded default (before smart modeling) — a stored value of this id
+// was almost never a deliberate pick, so it migrates to the Smart router.
+const LEGACY_DEFAULT_CHAT_MODEL = "gemini-3.5-flash-lite";
 
 const CHAT_MODEL_KEY = "sd_chat_model";
 
@@ -1017,6 +1017,11 @@ export function getChatModel(): string {
   if (typeof window === "undefined") return DEFAULT_CHAT_MODEL;
   try {
     const v = window.localStorage.getItem(CHAT_MODEL_KEY);
+    if (v === LEGACY_DEFAULT_CHAT_MODEL) {
+      // one-time migration: the old seed default becomes the Smart router
+      window.localStorage.setItem(CHAT_MODEL_KEY, DEFAULT_CHAT_MODEL);
+      return DEFAULT_CHAT_MODEL;
+    }
     return CHAT_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_CHAT_MODEL;
   } catch {
     return DEFAULT_CHAT_MODEL;

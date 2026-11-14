@@ -547,9 +547,9 @@ def compose_engine_ping(
     ),
 ):
     """Diagnostics: ONE minimal generate on the chat model through the same
-    rotating key pool the agent uses. Reports exactly what the wire does —
-    ok / error class / elapsed — so a live outage is distinguishable from a
-    code hang. No user data involved."""
+    single-dispatch key path the agent uses (never retried — user mandate).
+    Reports exactly what the wire does — ok / error class / elapsed — so a
+    live outage is distinguishable from a code hang. No user data involved."""
     import time as _t
     from app.services.compose_agent import (
         _rotating, _get_or_build_client, AGENT_PING, AGENT_PING_HEAVY,

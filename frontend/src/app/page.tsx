@@ -248,8 +248,12 @@ function metaStamp(meta: Record<string, unknown> | null | undefined): string | n
   const ms = typeof meta.elapsed_ms === "number" ? meta.elapsed_ms : 0;
   if (!engine) return null;
   // The model-select feature: the stamp shows the brain that RAN the turn.
+  // (Smart routing resolves "auto" server-side, so the engine id here is the
+  // concrete model that actually ran.)
   const label = engine.includes("3.7")
     ? "Gemini 3.7 Flash"
+    : engine.includes("3.6")
+    ? "Gemini 3.6 Flash"
     : engine.includes("flash-lite")
     ? "Gemini 3.5 Flash-Lite"
     : engine.includes("3.5")

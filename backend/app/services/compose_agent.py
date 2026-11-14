@@ -66,7 +66,6 @@ from app.services.compose_engine import (
     CALL_TIMEOUT_MS,
     MAX_HISTORY_TURNS,
     _decode_data_url,
-    _is_transient_error,
     _candidate_keys,
 )
 from app.services.gemini_provider import (
@@ -80,7 +79,12 @@ from app.services import templates_library
 AGENT_MAX_STEPS = 6  # generate calls per teacher turn (loop + retries)
 MAX_OUTPUT_TOKENS = 24_000
 
-# Intake checklist — the durable facts the author engine needs.
+# Intake checklist — the canonical facts the author engine structures.
+# NOT a cage (user mandate: "make the gemini not skill-constrained for
+# extracting details and taking details"): anything the teacher gives beyond
+# these nine lands in the free-form `details` list — names, reasons, dates,
+# recipients, designations, phone numbers, instructions — and rides the
+# intake snapshot into every later turn and the author engine.
 INTAKE_FIELDS = (
     "school_name",
     "class_or_grade",
@@ -92,6 +96,8 @@ INTAKE_FIELDS = (
     "question_count",
     "topics",
 )
+INTAKE_DETAILS_MAX = 30
+INTAKE_DETAIL_MAX_CHARS = 240
 
 TOOL_OPEN_CAMERA = "open_camera"
 TOOL_SAVE_INTAKE = "save_intake"
@@ -116,22 +122,76 @@ MAX_IMAGES_PER_TURN = 7
 MAX_BATCH_PAGES = MAX_IMAGES_PER_TURN
 
 # ---------------------------------------------------------------------------
-# CHAT MODEL REGISTRY — the model-select feature. The teacher picks the
-# ORCHESTRATOR's brain in the UI; the AUTHOR engine (the document writer)
-# stays on PAPER_MODEL with the smart thinking band — "smart modeling and
-# thinking": light asks think low so the loadout stays fast, heavy asks and
-# RTL scripts think more.
+# CHAT MODEL REGISTRY — smart modeling (user mandate, 2026-11-14): the
+# orchestrator's brain is ROUTED per message, not hand-picked. "auto" (the
+# default) sends: NO sources -> Flash-Lite; Urdu/English WITH sources ->
+# Flash (medium-to-low thinking); Sindhi WITH sources, or an explicit OCR
+# ask -> Flash 3.6 (medium-to-high thinking). An explicit teacher pick from
+# THE BRAINS panel still wins over the router.
 CHAT_MODEL_REGISTRY: Dict[str, str] = {
-    "gemini-3.5-flash-lite": "Flash-Lite — fast & steady (default)",
+    "auto": "Smart — picks itself per message (default)",
+    "gemini-3.5-flash-lite": "Flash-Lite — fast & steady",
     "gemini-3.5-flash": "Flash — balanced",
     "gemini-3.7-flash": "Flash 3.7 — strongest",
 }
-DEFAULT_CHAT_MODEL = COMPOSER_MODEL
+DEFAULT_CHAT_MODEL = "auto"
 
 
 def resolve_chat_model(raw: Optional[str]) -> str:
     """Validate the teacher's model pick; unknown/absent -> the default."""
     return raw if raw in CHAT_MODEL_REGISTRY else DEFAULT_CHAT_MODEL
+
+
+# "told to perform ocr" — the explicit heavy-vision ask (any language):
+# extract/transcribe/scan/type-out/solve-this-paper wording routes the turn
+# to the strongest vision brain with the deeper thinking band.
+_OCR_ASK_RE = re.compile(
+    r"\bocr\b|\bextract\b|\btranscrib\w*|\bscan\b|\bscanned\b|\bdigitiz|\bdigitis"
+    r"|\btype\s*(?:this|it|that|out|karo|kar\w*)\b|\bconvert\b"
+    r"|\bsolve\s*(?:this|the|my|it|all)\b|\bhal\s+karo\b"
+    r"|\bread\s*(?:this|the|my|it)\b|\bparh\w*\s*(?:karo|kar)\b"
+    r"|\bpaper\s*(?:padh|parh|type|scan)\w*\b",
+    re.IGNORECASE,
+)
+
+
+def smart_route_chat_model(
+    user_text: str,
+    history: Optional[List[Dict[str, Any]]] = None,
+    files: Optional[List[Dict[str, Any]]] = None,
+    images: Optional[List[str]] = None,
+    image_data_url: Optional[str] = None,
+) -> Tuple[str, str]:
+    """The smart-modeling router — (chat_model, thinking_level) for one turn.
+
+    User mandate (2026-11-14): "use smart modeling. gemini 3.5 flash lite for
+    no sources input, gemini 3.5 flash for urdu/english with inputs with
+    medium to low thinking, gemini 3.6 flash medium to high thinking for
+    sindhi input with image inputs or sources or told to perform ocr."
+
+    Deterministic, zero added latency: sources = attached files / photos this
+    turn; language = the conversation's own script; weight = text length,
+    photo count and attached PDFs. Plain talk (no sources) always rides the
+    cheap steady brain."""
+    has_sources = bool(files or images or image_data_url)
+    if not has_sources:
+        return "gemini-3.5-flash-lite", COMPOSER_THINKING
+    texts = [user_text or ""] + [
+        str(m.get("text") or "") for m in (history or [])[-6:]
+    ]
+    lang = _texts_language(texts)
+    ocr_ask = bool(_OCR_ASK_RE.search(user_text or ""))
+    heavy = (
+        len((user_text or "").strip()) > 220
+        or len(images or []) >= 3
+        or bool(files)
+    )
+    if lang == "sindhi" or ocr_ask:
+        # Sindhi script with sources, or an explicit OCR ask — the heavy
+        # vision brain, thinking medium-to-high.
+        return "gemini-3.6-flash", ("high" if heavy else "medium")
+    # Urdu / English with inputs — thinking medium-to-low.
+    return "gemini-3.5-flash", ("medium" if heavy else "low")
 
 
 PAPER_MODEL_REGISTRY: Dict[str, str] = {
@@ -472,6 +532,17 @@ def _build_tools(types: Any) -> List[Any]:
                 "A new non-null value overwrites a previous one."
             ),
         )
+    intake_props["details"] = types.Schema(
+        type=t.ARRAY,
+        items=types.Schema(type=t.STRING),
+        description=(
+            "ANY other facts you learned — one short string each, in the "
+            "teacher's own words: names, dates, reasons, recipients, "
+            "designations, sections, roll numbers, phone numbers, special "
+            "instructions, anything. NOTHING the teacher said may be dropped "
+            "for lacking a canonical field."
+        ),
+    )
     return [
         types.Tool(function_declarations=[
             types.FunctionDeclaration(
@@ -539,10 +610,12 @@ def _build_tools(types: Any) -> List[Any]:
             types.FunctionDeclaration(
                 name=TOOL_SAVE_INTAKE,
                 description=(
-                    "Record what you learned — from the teacher's message OR "
-                    "from reading their photo. Call it every time you learn or "
-                    "correct a fact. Fields not mentioned stay null; the server "
-                    "keeps previously-saved values."
+                    "Record EVERYTHING you learned — from the teacher's message "
+                    "OR from reading their photo. The nine canonical fields plus "
+                    "`details` for every other fact. Extract freely: no detail "
+                    "the teacher gave is ever out of your reach. Fields not "
+                    "mentioned stay null; the server keeps previously-saved "
+                    "values."
                 ),
                 parameters=types.Schema(
                     type=t.OBJECT,
@@ -749,26 +822,52 @@ def _normalize_field_value(v: Any) -> Optional[str]:
 
 def _merge_intake(stored: Optional[Dict[str, Any]], incoming: Optional[Dict[str, Any]]) -> Dict[str, Any]:
     """Deterministic merge: answered fields are never lost (a null never
-    erases), explicit values update, fields outside INTAKE_FIELDS are
-    ignored — except "ready", which is sticky once the author engine runs."""
+    erases), explicit values update. NOT a cage: anything outside the nine
+    canonical fields is TAKEN — an incoming `details` list merges (deduped,
+    capped) and stray scalar fields are folded into it as 'field: value'
+    strings — except "ready", which is sticky once the author engine runs."""
     merged: Dict[str, Any] = {f: None for f in INTAKE_FIELDS}
     merged["ready"] = False
+    details: List[str] = []
     for field in INTAKE_FIELDS:
         v = _normalize_field_value((stored or {}).get(field))
         if v:
             merged[field] = v
+    for d in (stored or {}).get("details") or []:
+        if isinstance(d, str) and d.strip():
+            details.append(d.strip()[:INTAKE_DETAIL_MAX_CHARS])
     if (stored or {}).get("ready"):
         merged["ready"] = True
     for field, v in (incoming or {}).items():
         if field == "ready":
             continue
-        if field not in INTAKE_FIELDS:
-            continue
         nv = _normalize_field_value(v)
+        if field == "details":
+            for d in v or []:
+                if isinstance(d, str) and d.strip():
+                    details.append(d.strip()[:INTAKE_DETAIL_MAX_CHARS])
+            continue
+        if field not in INTAKE_FIELDS:
+            # UNCONSTRAINED EXTRACTION (user mandate): a fact outside the
+            # canonical nine is still a fact — keep it, labelled.
+            if nv:
+                details.append(f"{field}: {str(nv)[:INTAKE_DETAIL_MAX_CHARS]}")
+            continue
         if nv:
             merged[field] = nv
     if (incoming or {}).get("ready"):
         merged["ready"] = True
+    seen: set = set()
+    deduped: List[str] = []
+    for d in details:
+        key = d.lower()
+        if key in seen:
+            continue
+        seen.add(key)
+        deduped.append(d)
+        if len(deduped) >= INTAKE_DETAILS_MAX:
+            break
+    merged["details"] = deduped
     return merged
 
 
@@ -1033,8 +1132,20 @@ def _build_user_content(
 
 
 # ---------------------------------------------------------------------------
-# model calls — key-pool rotation (transient errors only)
+# model calls — ONE dispatch, never retried (user mandate, 2026-11-14:
+# "never retry on your own — remove the auto retry system when any kind of
+# status code received"). The key pool still decides WHICH key carries the
+# single call (the first one); no rotation, no second attempt, no backoff.
 # ---------------------------------------------------------------------------
+
+def _rotating(client_builder: Any, fn) -> Any:
+    """Run `fn(client)` ONCE on the first pool key. Historical name kept for
+    the import surface; rotation is GONE: any failure — a 429/5xx status, a
+    timeout, a transport drop — raises straight through to the turn, which
+    surfaces it honestly. The HUMAN decides to re-send."""
+    client = client_builder(_candidate_keys()[0], CALL_TIMEOUT_MS)
+    return fn(client)
+
 
 def _agent_generate(
     client: Any,
@@ -1043,14 +1154,18 @@ def _agent_generate(
     system: str,
     tools: List[Any],
     model: str = COMPOSER_MODEL,
+    thinking_level: str = COMPOSER_THINKING,
 ) -> Any:
     """One agent generate call WITH the tools attached. Returns the raw
-    response object so callers can read .function_calls and .text."""
-    is_legacy = PAPER_MODEL.startswith("gemini-2.5")
+    response object so callers can read .function_calls and .text.
+    `thinking_level` rides the smart-modeling route (medium-to-low on
+    Flash, medium-to-high on 3.6, the steady default on Flash-Lite)."""
+    is_legacy = model.startswith("gemini-2.5")
+    level = thinking_level if thinking_level in ("low", "medium", "high") else COMPOSER_THINKING
     thinking = (
         types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
         if is_legacy
-        else types.ThinkingConfig(thinking_level=COMPOSER_THINKING, include_thoughts=False)
+        else types.ThinkingConfig(thinking_level=level, include_thoughts=False)
     )
     config = types.GenerateContentConfig(
         temperature=0.55,
@@ -1065,23 +1180,6 @@ def _agent_generate(
         contents=contents,
         config=config,
     )
-
-
-def _rotating(client_builder: Any, fn) -> Any:
-    """Run `fn(client)` across the key pool, rotating on TRANSIENT errors.
-    Persistent errors (auth/schema) raise immediately on the first key."""
-    last_exc: Optional[Exception] = None
-    for api_key in _candidate_keys():
-        client = client_builder(api_key, CALL_TIMEOUT_MS)
-        try:
-            return fn(client)
-        except Exception as exc:  # noqa: BLE001 — classified below
-            if _is_transient_error(exc):
-                last_exc = exc
-                continue
-            raise
-    assert last_exc is not None
-    raise last_exc
 
 
 def _batch_read_page(
@@ -2426,7 +2524,26 @@ def run_agent_turn(
     """
     t0 = time.time()
     mode = mode if mode in _MODE_ADDENDUM or mode == "chat" else "chat"
-    chat_model_used = resolve_chat_model(chat_model)
+    picked_chat_model = resolve_chat_model(chat_model)
+    if picked_chat_model == "auto":
+        # SMART MODELING (user mandate, 2026-11-14): the brain routes itself
+        # per message — Flash-Lite on plain talk, Flash (thinking low/medium)
+        # for Urdu/English with sources, Flash 3.6 (thinking medium/high) for
+        # Sindhi with sources or an explicit OCR ask.
+        chat_model_used, chat_thinking = smart_route_chat_model(
+            user_text, history, files, images, image_data_url
+        )
+        _emit_progress(progress, {
+            "type": "status",
+            "phase": "engine",
+            "message": (
+                f"Smart route: {chat_model_used} (thinking={chat_thinking}) — "
+                + ("sources on the turn" if (files or images or image_data_url) else "plain talk, no sources")
+            ),
+        })
+    else:
+        chat_model_used = picked_chat_model
+        chat_thinking = COMPOSER_THINKING
     paper_model_used = resolve_paper_model(paper_model)
     _emit_progress(progress, {"type": "status", "phase": "thinking"})
     system = AGENT_SYSTEM_PROMPT + (_MODE_ADDENDUM.get(mode) or "")
@@ -2502,7 +2619,8 @@ def run_agent_turn(
         response = _rotating(
             _get_or_build_client,
             lambda client: _agent_generate(
-                client, types, contents, system, tools, model=chat_model_used
+                client, types, contents, system, tools, model=chat_model_used,
+                thinking_level=chat_thinking,
             ),
         )
         calls = _extract_function_calls(response)
@@ -3019,7 +3137,8 @@ def run_agent_turn(
             "chat_model": chat_model_used,
             "paper_engine": paper_model_used,
             "paper_model": paper_model_used,
-            "thinking": COMPOSER_THINKING,
+            "thinking": chat_thinking,
+            "routed": resolve_chat_model(chat_model) == "auto",
             "function_calling": True,
             "mode": mode,
             "elapsed_ms": int((time.time() - t0) * 1000),

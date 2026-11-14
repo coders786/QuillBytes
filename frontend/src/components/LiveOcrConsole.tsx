@@ -484,7 +484,7 @@ export default function LiveOcrConsole({
         } catch {
           consecutiveErrors += 1;
           if (consecutiveErrors >= 3) {
-            setStreamNotice("pipeline stream unreachable — retrying…");
+            setStreamNotice("status poll hiccup — still watching the same run (no re-dispatch)");
           }
           continue;
         }
