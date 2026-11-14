@@ -168,7 +168,9 @@ emerald) "Signed in — 3 chats and 2 papers are now on the cloud."
 > recipients, designations, anything). `smart_route_chat_model` picks the
 > brain per message (Flash-Lite no-sources / Flash Urdu+English with sources
 > / Flash 3.6 for Sindhi, images, OCR). No separate profiling service, no
-> extra questions, and the server NEVER auto-retries a failed call.
+> extra questions. (2026-11-15 revision: a failed call is not a dead end —
+> THE VISIBLE RETRY announces every odd status code in-chat + outside the
+> website and retries, bounded; hard truths fail fast. See worklog #25.)
 > What survives from this section: the one-tap confirm chip (point 1), the
 > profile-driven surfaces (point 5) and the "What Golu remembers" viewer
 > (point 6) — now fed by the model's own intake stream, not a side service.
