@@ -770,8 +770,19 @@ export interface ComposeToolEvent {
     /** The device sent no library at all (nothing saved yet). */
     empty_library?: boolean;
     /** templates_shown — the visual template carousel opens under the AI's
-     *  message (the strict UX flow: templates first, then max-7 questions). */
+     *  message (the strict UX flow: templates first, then max-7 questions).
+     *  onboarding_shown — the detected category; "" = THE TYPE QUESTION
+     *  (the teacher's words named no type — the grid asks, no badge). */
     category?: string;
+    /** onboarding_shown — true when the teacher's OWN words named the type
+     *  (Step 1 skipped, the card opens on that category's shelf). */
+    category_locked?: boolean;
+    /** onboarding_shown — every category's intake-applied question set: the
+     *  ask-first card opens the picked type's questions from here. */
+    question_sets?: Record<
+      string,
+      { questions?: Array<Record<string, unknown>>; prefilled?: unknown[] }
+    >;
     /** document_created / document_edited (the Architect artifact) — the
      *  doc id, the version that just landed, its title and page count, and
      *  what produced it (author | direct | net | regenerate). */
@@ -1470,6 +1481,12 @@ export interface SkillEvent {
   questions?: Array<Record<string, unknown>>;
   category_locked?: boolean;
   prefilled?: Array<Record<string, unknown>>;
+  /** onboarding events — every category's intake-applied question set: the
+   *  ask-first card (empty category) opens the picked type's form from it. */
+  question_sets?: Record<
+    string,
+    { questions?: Array<Record<string, unknown>>; prefilled?: Array<Record<string, unknown>> }
+  >;
   /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
   status_code?: number;
 }
@@ -1657,6 +1674,26 @@ export async function transcribeAudio(dataUrl: string, language: string): Promis
 
 let templatesCache: TemplateDef[] | null = null;
 let categoriesCache: ComposeCategory[] | null = null;
+/** THE SERVER-OWNED QUESTION SETS (the /templates payload's `question_sets`):
+ *  category id → that category's default fields. The ask-first card opens
+ *  the picked type's questions from here — the client never invents fields. */
+let questionSetsCache: Record<string, TemplateQuestionSeed[]> | null = null;
+
+/** A raw question row exactly as the server ships it. */
+export interface TemplateQuestionSeed {
+  id: string;
+  label: string;
+  placeholder: string;
+  type: string; // text | date
+  required: boolean;
+}
+
+/** The picked category's default question set from the server catalog (null
+ *  when the catalog hasn't loaded or the category is unknown). */
+export function composeQuestionSet(categoryId: string): TemplateQuestionSeed[] | null {
+  if (!categoryId) return null;
+  return questionSetsCache?.[categoryId] || null;
+}
 
 /** A DOCUMENT CATEGORY (Stage 1 of the fixed flow) — the grid the teacher
  *  picks from before any template is shown. */
@@ -1717,11 +1754,16 @@ export async function fetchComposeTemplates(): Promise<TemplateDef[]> {
     version: number;
     categories?: ComposeCategory[];
     templates: TemplateDef[];
+    question_sets?: Record<string, TemplateQuestionSeed[]>;
   }>(res);
   templatesCache = Array.isArray(body.templates) ? body.templates : [];
   categoriesCache = Array.isArray(body.categories) && body.categories.length
     ? body.categories
     : null;
+  questionSetsCache =
+    body.question_sets && typeof body.question_sets === "object"
+      ? body.question_sets
+      : null;
   return templatesCache;
 }
 

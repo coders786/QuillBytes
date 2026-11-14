@@ -209,7 +209,9 @@ export default function CategoryTemplateFlow({
       <div className="px-3.5 pb-3.5">
         <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
           {categories.map((c) => {
-            const recommended = c.id === detectedCategory;
+            // THE TYPE QUESTION: a badge only when the teacher's OWN words
+            // named a type — an empty detection never pre-picks anything.
+            const recommended = !!detectedCategory && c.id === detectedCategory;
             const active = cat === c.id;
             return (
               <button

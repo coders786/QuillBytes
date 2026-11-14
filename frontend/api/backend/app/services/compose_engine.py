@@ -505,71 +505,38 @@ def _with_retry_note(contents: Any, note: str) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# engine turn — key pool with rotation on TRANSIENT upstream errors
+# engine turn — ONE dispatch, never retried (user mandate, 2026-11-14)
 # ---------------------------------------------------------------------------
-# The composer attaches no tools and uses no context caching, so unlike the
-# OCR pipeline (which binds to the primary key for cache affinity) it can
-# safely rotate through the key pool when a key's model tier is saturated
-# (503 UNAVAILABLE / 429 RESOURCE_EXHAUSTED / 5xx). Persistent errors
-# (400 FAILED_PRECONDITION, auth, schema) are NOT retried on other keys.
-
-_TRANSIENT_MARKERS = (
-    "unavailable", "resource_exhausted", "overloaded", "high demand", "rate limit", "quota",
-    # Gemini-side deadline storms (504 DEADLINE_EXCEEDED) are transient by
-    # definition — found live in production when the model service slowed
-    # down; without these markers the key pool never rotated and the turn
-    # died on the first 504.
-    "deadline", "504",
-)
-
+# "never retry on your own — remove the auto retry system when any kind of
+# status code received." One call on the first pool key; ANY failure — a
+# 429/5xx status, a 504, a transport drop — raises straight through and the
+# turn surfaces it honestly. The HUMAN decides to re-send.
 
 def _candidate_keys() -> List[str]:
     pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
     if pool:
         return pool
-    # no pool configured — single candidate, exactly the pre-rotation
-    # behaviour (an empty string reaches the client builder and the SDK
-    # raises its own auth error, which is persistent -> no rotation loop)
+    # no pool configured — single candidate: exactly the key the single
+    # dispatch uses (an empty string reaches the client builder and the SDK
+    # raises its own honest auth error)
     return [(settings.GEMINI_API_KEY or "").strip()]
 
 
-def _is_transient_error(exc: Exception) -> bool:
-    code = getattr(exc, "code", None)
-    if isinstance(code, int) and code in (429, 500, 502, 503, 504):
-        return True
-    msg = str(exc).lower()
-    return any(m in msg for m in _TRANSIENT_MARKERS)
-
-
-def _call_model_rotating(
+def _call_model_once(
     client_builder: Any,
     types: Any,
     contents: Any,
     system_instruction: str,
 ) -> Tuple[str, Any]:
-    """Try each pool key in order on transient errors. `contents` is the
-    already-shaped user content (a plain string, or the multimodal
-    [image_part, text] list on image turns). Returns (model_text,
-    client_that_worked) so the corrective retry reuses the working key.
-    Raises the last transient error if every key fails."""
-    last_exc: Optional[Exception] = None
-    started = time.monotonic()
-    for i, api_key in enumerate(_candidate_keys()):
-        # Same wall budget as the agent loop (compose_agent._rotating): a
-        # sustained storm must fail fast and honestly, not hang the turn.
-        if i > 0 and (time.monotonic() - started) > 100:
-            break
-        client = client_builder(api_key, CALL_TIMEOUT_MS)
-        try:
-            text = _call_model(client, types, contents, system_instruction=system_instruction)
-            return text, client
-        except Exception as exc:  # noqa: BLE001 — classified below
-            if _is_transient_error(exc):
-                last_exc = exc
-                continue
-            raise
-    assert last_exc is not None
-    raise last_exc
+    """ONE call on the first pool key — never retried (user mandate:
+    "never retry on your own"). `contents` is the already-shaped user
+    content (a plain string, or the multimodal [image_part, text] list on
+    image turns). Returns (model_text, client) so the corrective JSON
+    repair (a content pass, not a retry) reuses the same client. Any
+    status code / transport error raises straight through."""
+    client = client_builder(_candidate_keys()[0], CALL_TIMEOUT_MS)
+    text = _call_model(client, types, contents, system_instruction=system_instruction)
+    return text, client
 
 
 # ---------------------------------------------------------------------------
@@ -688,7 +655,7 @@ def run_compose_turn(
         ]
         image_processed = True
 
-    text, client = _call_model_rotating(_get_or_build_client, types, contents, system_prompt)
+    text, client = _call_model_once(_get_or_build_client, types, contents, system_prompt)
 
     # Intake block first — it is bookkeeping and must never leak into the
     # teacher-visible reply, whether or not a paper block follows it.

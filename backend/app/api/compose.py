@@ -535,6 +535,11 @@ def list_templates():
         "version": templates_library.CATALOG_VERSION,
         "categories": templates_library.categories(),
         "templates": templates_library.templates_catalog(),
+        # THE TYPE QUESTION (ask-first card): every category's default
+        # question set, server-owned — when the teacher's words did not name
+        # a type, the card asks the type FIRST and the picked category's
+        # questions open from this map (the client never invents fields).
+        "question_sets": templates_library.question_sets(),
     }
 
 

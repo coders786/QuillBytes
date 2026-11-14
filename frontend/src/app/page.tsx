@@ -64,6 +64,7 @@ import {
   DEFAULT_CHAT_MODEL,
   DEFAULT_PAPER_MODEL,
   PAPER_MODELS,
+  composeQuestionSet,
   composeTurnBody,
   createComposeSession,
   deleteComposeSession,
@@ -114,6 +115,40 @@ import {
   shareComposePdf,
   shareFile,
 } from "@/lib/delivery";
+
+/** THE ONBOARDING CARD SHAPES — the guided flow's live event and the
+ *  persisted message meta both map into these. */
+interface OnboardingQuestionSet {
+  questions: ModalQuestion[];
+  prefilled: PrefilledValue[];
+}
+
+function mapRawQuestions(raw: unknown): ModalQuestion[] {
+  return (Array.isArray(raw) ? raw : [])
+    .slice(0, 7)
+    .map((q: Record<string, unknown>, i: number) => ({
+      id: String(q?.id || `q${i + 1}`),
+      label: String(q?.label || `Question ${i + 1}`),
+      placeholder: String(q?.placeholder || ""),
+      type: q?.type === "date" ? "date" : "text",
+      required: q?.required === true,
+    }));
+}
+
+/** Map an onboarding event's question_sets payload: category id → that
+ *  category's intake-applied { questions, prefilled }. Defensive — net or
+ *  model noise never crashes the card. */
+function mapQuestionSets(raw: unknown): Record<string, OnboardingQuestionSet> {
+  const out: Record<string, OnboardingQuestionSet> = {};
+  if (!raw || typeof raw !== "object") return out;
+  for (const [cat, set] of Object.entries(raw as Record<string, unknown>)) {
+    const s = set as { questions?: unknown; prefilled?: unknown } | null;
+    const questions = mapRawQuestions(s?.questions);
+    if (!questions.length) continue;
+    out[cat] = { questions, prefilled: parsePrefilled(s?.prefilled) };
+  }
+  return out;
+}
 
 /**
  * SonarDocs — THE CHAT IS THE APP.
@@ -420,13 +455,17 @@ export default function ChatPage() {
   // at-most-7 questions before the final verdict pins them on the message).
   // categoryLocked: the teacher's own words named the document type
   // ("leave application") — Step 1 is skipped, the card opens on that
-  // category's shelf. prefilled: the details the teacher ALREADY gave —
-  // they ride the generated request without ever becoming questions.
+  // category's shelf. category "": THE TYPE QUESTION — the words named no
+  // type, the grid asks and NOTHING is pre-picked. prefilled: the details
+  // the teacher ALREADY gave — they ride the generated request without ever
+  // becoming questions. questionSets: every category's intake-applied set
+  // for the ask-first pick.
   const [liveOnboarding, setLiveOnboarding] = useState<{
     category: string;
     questions: ModalQuestion[];
     categoryLocked: boolean;
     prefilled: PrefilledValue[];
+    questionSets: Record<string, OnboardingQuestionSet>;
   } | null>(null);
   // THE INSTANT PDF EXPORT — busy while the sheets capture + bind.
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -730,19 +769,14 @@ export default function ChatPage() {
       // model's <guided_onboarding> block): Step 1 + Step 2 render as one
       // card under the streaming reply. Extraction-aware: an explicit
       // category arrives LOCKED and answered details arrive as prefills.
+      // An EMPTY category is THE TYPE QUESTION — the grid asks, nothing
+      // pre-picked, no detail questions until the teacher picks a type.
       setLiveOnboarding({
-        category: ev.category || "general",
+        category: String(ev.category || ""),
         categoryLocked: ev.category_locked === true,
-        questions: (Array.isArray(ev.questions) ? ev.questions : [])
-          .slice(0, 7)
-          .map((q: Record<string, unknown>, i: number) => ({
-            id: String(q?.id || `q${i + 1}`),
-            label: String(q?.label || `Question ${i + 1}`),
-            placeholder: String(q?.placeholder || ""),
-            type: q?.type === "date" ? "date" : "text",
-            required: q?.required === true,
-          })),
+        questions: mapRawQuestions(ev.questions),
         prefilled: parsePrefilled(ev.prefilled),
+        questionSets: mapQuestionSets(ev.question_sets),
       });
       return;
     }
@@ -1520,34 +1554,33 @@ export default function ChatPage() {
 
   // THE GUIDED ONBOARDING anchor: the last assistant message whose meta
   // carries the structured onboarding card (carousel + at-most-7 fields).
+  // THE TYPE QUESTION: an event with an EMPTY category and no questions is
+  // the ask-first card — it anchors too (the grid IS the question).
   const onboardingAnchor = useMemo<{
     index: number;
     category: string;
     questions: ModalQuestion[];
     categoryLocked: boolean;
     prefilled: PrefilledValue[];
+    questionSets: Record<string, OnboardingQuestionSet>;
   } | null>(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
       if (m.role !== "assistant") continue;
       const ev = (m.meta?.tool_events || []).find(
-        (e) => e.type === "onboarding_shown" && Array.isArray(e.questions) && e.questions.length
+        (e) =>
+          e.type === "onboarding_shown" &&
+          Array.isArray(e.questions) &&
+          (e.questions.length > 0 || !e.category)
       );
       if (ev) {
         return {
           index: i,
-          category: String(ev.category || "general"),
+          category: String(ev.category || ""),
           categoryLocked: ev.category_locked === true,
-          questions: (ev.questions as unknown as Record<string, unknown>[])
-            .slice(0, 7)
-            .map((q, qi) => ({
-              id: String(q?.id || `q${qi + 1}`),
-              label: String(q?.label || `Question ${qi + 1}`),
-              placeholder: String(q?.placeholder || ""),
-              type: q?.type === "date" ? "date" : "text",
-              required: q?.required === true,
-            })),
+          questions: mapRawQuestions(ev.questions),
           prefilled: parsePrefilled(ev.prefilled),
+          questionSets: mapQuestionSets(ev.question_sets),
         };
       }
     }
@@ -1582,12 +1615,14 @@ export default function ChatPage() {
     questions: ModalQuestion[];
     categoryLocked: boolean;
     prefilled: PrefilledValue[];
+    questionSets: Record<string, OnboardingQuestionSet>;
   } | null = liveOnboarding
     ? {
         category: liveOnboarding.category,
         questions: liveOnboarding.questions,
         categoryLocked: liveOnboarding.categoryLocked,
         prefilled: liveOnboarding.prefilled,
+        questionSets: liveOnboarding.questionSets,
       }
     : onboardingAnchor
     ? {
@@ -1595,20 +1630,39 @@ export default function ChatPage() {
         questions: onboardingAnchor.questions,
         categoryLocked: onboardingAnchor.categoryLocked,
         prefilled: onboardingAnchor.prefilled,
+        questionSets: onboardingAnchor.questionSets,
       }
     : null;
 
   /** A template was tapped in the guided flow: THE POP-UP OPENS and the AI
-   *  asks ONE question at a time. Nothing is generated yet — strict rule. */
+   *  asks ONE question at a time. Nothing is generated yet — strict rule.
+   *  THE TYPE QUESTION (ask-first card): the tapped template's OWN category
+   *  supplies the questions — from the card's intake-applied set when the
+   *  event carried one, else the server catalog's set. The teacher's picked
+   *  type is never asked with another category's fields. */
   const openQuestionModal = useCallback(
     (t: TemplateDef) => {
       if (sending) return;
       setPickedTemplateId(t.id);
-      setQuestionModal({
-        template: t,
-        questions: activeOnboarding?.questions || [],
-        prefilled: activeOnboarding?.prefilled || [],
-      });
+      const ob = activeOnboarding;
+      const set = ob?.questionSets?.[t.category];
+      const sameCat = !!ob && ob.category === t.category;
+      const serverSet = composeQuestionSet(t.category);
+      const questions = set?.questions?.length
+        ? set.questions
+        : sameCat && ob?.questions.length
+        ? ob.questions
+        : serverSet?.length
+        ? serverSet
+        : sameCat
+        ? ob?.questions || []
+        : [];
+      const prefilled = set
+        ? set.prefilled
+        : sameCat
+        ? ob?.prefilled || []
+        : [];
+      setQuestionModal({ template: t, questions, prefilled });
     },
     [sending, activeOnboarding]
   );

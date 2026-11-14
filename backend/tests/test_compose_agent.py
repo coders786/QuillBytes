@@ -982,7 +982,7 @@ def test_onboarding_payload_filters_answered_questions():
     """The application set ships 6 questions; with the reason given, the
     subject line AND the reason question are GONE from the visible steps
     and ride prefilled instead."""
-    p = ca._onboarding_payload(LEAVE_MSG, "general")
+    p = ca._onboarding_payload(LEAVE_MSG)
     assert p["category"] == "application"
     assert p["category_locked"] is True
     ids = [q["id"] for q in p["questions"]]
@@ -992,6 +992,132 @@ def test_onboarding_payload_filters_answered_questions():
     assert "reason" in pf and "subject" in pf
     for q in p["prefilled"]:
         assert q["value"]
+    # every category's intake-applied set rides along (the escape hatch)
+    assert set(p["question_sets"].keys()) == {
+        "application", "exam", "letter", "worksheet", "notice",
+        "certificate", "cover", "invoice", "general",
+    }
+
+
+def test_onboarding_payload_no_type_is_the_type_question():
+    """THE TYPE QUESTION (user mandate): when the teacher's words name NO
+    document type, the payload carries an EMPTY category and NO questions —
+    the grid asks, nothing pre-picked — plus every category's set ready for
+    the pick. The model's old 'general' auto-pick is dead."""
+    p = ca._onboarding_payload("mujhe aik document banani hai school ke liye")
+    assert p["category"] == ""
+    assert p["category_locked"] is False
+    assert p["questions"] == []
+    assert p["prefilled"] == []
+    assert set(p["question_sets"].keys()) == {
+        "application", "exam", "letter", "worksheet", "notice",
+        "certificate", "cover", "invoice", "general",
+    }
+    # each set is a real question list within the MAX-7 mandate
+    for cat, s in p["question_sets"].items():
+        assert 0 < len(s["questions"]) <= 7
+        assert all(q["id"] and q["label"] for q in s["questions"])
+    # the general set is the generic one (topic first)
+    assert p["question_sets"]["general"]["questions"][0]["id"] == "topic"
+
+
+def test_onboarding_payload_no_type_keeps_given_details_in_the_sets():
+    """The teacher gave the reason and the date in their words — the
+    ask-first card's per-category sets carry them as PREFILLS, so picking
+    'Application' never re-asks what was already said."""
+    p = ca._onboarding_payload(
+        "i can't come to school tomorrow because my son is sick"
+    )
+    assert p["category"] == ""
+    app = p["question_sets"]["application"]
+    pf_ids = {q["id"] for q in app["prefilled"]}
+    assert "reason" in pf_ids and "date" in pf_ids
+    q_ids = [q["id"] for q in app["questions"]]
+    assert "reason" not in q_ids and "date" not in q_ids
+    # and the same details prefill the Letter shelf too (the reason rides
+    # the letter's subject line — the category's own field mapping)
+    assert {"subject", "date"} <= {q["id"] for q in p["question_sets"]["letter"]["prefilled"]}
+    assert "sick" in next(q["value"] for q in p["question_sets"]["letter"]["prefilled"] if q["id"] == "subject")
+
+
+def test_flow_net_no_type_opens_the_type_question(monkeypatch):
+    """The flow net's ask-first state: a create ask with NO type named
+    opens the onboarding with an EMPTY category and ZERO questions — the
+    grid IS the question; the old 'general' recommendation is gone."""
+    _patch_agent(monkeypatch, [{"text": "Aur batayein, kya banana hai?"}])
+    result = ca.run_agent_turn(None, [], "i want a document for my school")
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["origin"] == "flow_net"
+    assert ob["category"] == ""
+    assert ob["category_locked"] is False
+    assert ob["questions"] == []
+    assert ob["question_sets"]["application"]["questions"]
+
+
+def test_model_block_no_type_is_stripped_to_the_type_question(monkeypatch):
+    """THE HARD RULE: the model guessed 'application' for a type the
+    teacher never named — the guess is STRIPPED, the card opens as the
+    type question (no category, no questions, no Recommended badge)."""
+    reply = (
+        "Zaroor!"
+        '<guided_onboarding><template_options category="application" />'
+        '<questions_form max="7">'
+        '<field id="reason" label="Reason" type="text" required="true" />'
+        '<field id="date" label="Date" type="date" required="true" />'
+        "</questions_form></guided_onboarding>"
+    )
+    _patch_agent(monkeypatch, [{"text": reply}])
+    result = ca.run_agent_turn(None, [], "mujhe kuch banana hai jaldi")
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["origin"] == "model"
+    assert ob["category"] == ""
+    assert ob["category_locked"] is False
+    assert ob["questions"] == []
+    assert ob["prefilled"] == []
+    # the per-category sets still ride (the pick opens the right form)
+    assert ob["question_sets"]["application"]["questions"]
+    assert "guided_onboarding" not in result["reply"]
+
+
+def test_model_block_right_shelf_zero_fields_gets_server_defaults(monkeypatch):
+    """The model named the right shelf but spoke no usable fields — the
+    server's default set for that category fills the form (never an empty
+    question modal)."""
+    reply = (
+        '<guided_onboarding><template_options category="invoice" />'
+        "</guided_onboarding>"
+    )
+    _patch_agent(monkeypatch, [{"text": reply}])
+    result = ca.run_agent_turn(None, [], "make me an invoice")
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["origin"] == "model"
+    assert ob["category"] == "invoice"
+    assert ob["category_locked"] is True
+    assert 0 < len(ob["questions"]) <= 7
+    assert any(q["id"] == "business_name" for q in ob["questions"])
+
+
+def test_model_block_wrong_shelf_value_prefills_are_dropped(monkeypatch):
+    """A wrong-shelf guess drops the model's tailored fields AND its
+    value-prefills — only the intake extractor's own findings survive."""
+    reply = (
+        '<guided_onboarding><template_options category="letter" />'
+        '<questions_form max="7">'
+        '<field id="recipient" label="Addressed to" type="text" required="true" value="Principal Sahab" />'
+        "</questions_form></guided_onboarding>"
+    )
+    _patch_agent(monkeypatch, [{"text": reply}])
+    result = ca.run_agent_turn(None, [], LEAVE_MSG)
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["category"] == "application"
+    assert ob["category_locked"] is True
+    # the server's application defaults, intake-filtered
+    ids = [q["id"] for q in ob["questions"]]
+    assert "recipient" in ids and "reason" not in ids and "subject" not in ids
+    pf = {p["id"]: p for p in ob["prefilled"]}
+    assert "reason" in pf and "subject" in pf
+    # the model's letter-flavored value prefill is gone
+    assert "Principal Sahab" not in json.dumps(ob["prefilled"])
 
 
 def test_flow_net_locks_category_and_skips_answered_questions(monkeypatch):

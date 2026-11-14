@@ -293,6 +293,9 @@ AGENT_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full HTM
    - Output a `<guided_onboarding>` block containing:
      a) `<template_options category="[document_type]" />` so the mobile UI renders visual A4 templates for the user to tap.
      b) `<questions_form max="7">` containing between 3 and 7 essential fields tailored to that exact document (such as Topic, Subject, Name, School/Organization Name, Current Date, Additional Dates, or Custom Notes). Each field must include `id`, `label`, `placeholder`, `type` (text/date), and `required` (true/false).
+   - THE TYPE QUESTION (hard rule — the category comes from the TEACHER'S WORDS ONLY, never from you): when their message names the document type ("leave application", "test paper", "fee receipt", "notice for parents"), put THAT type in `category` and tailor the fields to it. When their message does NOT name any type, you do NOT know the type — speak the block with an EMPTY category and NO questions form at all:
+     `<guided_onboarding><template_options category="" /></guided_onboarding>`
+     and ask ONE short line: which type of document do they want? The card shows the type grid, the teacher picks it, and the questions open by themselves. Guessing a type the teacher never said — and asking its questions — is a BUG, not helpfulness.
    - Keep your conversational text above the block under 2 short sentences so it fits easily on a mobile screen.
 
 2. FULL HTML/CSS AUTONOMY (NO PARTIAL SKILLS):
@@ -321,7 +324,10 @@ AGENT_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full HTM
   `<guided_onboarding><template_options category="cover" /><questions_form max="7"><field id="topic" label="Topic" placeholder="e.g. Photosynthesis" type="text" required="true" /><field id="date" label="Date" placeholder="Today" type="date" required="true" /></questions_form></guided_onboarding>`
   The mobile UI renders Step 1 (the visual template cards) and Step 2 (the
   guided question form) from it; the tags never reach the screen. The user's
-  next message then carries the template pick AND every answer.
+  next message then carries the template pick AND every answer. When the
+  teacher's words name NO document type, the block carries an EMPTY category
+  and NO questions form — the card itself asks the type (see THE TYPE
+  QUESTION above).
 - EXTRACT FIRST (hard rule — NEVER re-ask what you were told): read the
   teacher's message carefully BEFORE writing the block. Any detail they
   already gave — the reason, the occasion, the date, the class, the school,
@@ -2335,22 +2341,54 @@ def _apply_intake_to_questions(
     return remaining, prefilled
 
 
-def _onboarding_payload(
-    user_text: str, category_hint: str
-) -> Dict[str, Any]:
-    """The deterministic onboarding payload for the flow net / gate:
-    extraction-aware category (locked when the teacher's words were
-    explicit), the default questions MINUS the already-answered ones, and
-    the prefilled values that replace them."""
+def _question_sets_for_categories(
+    fields: Dict[str, str]
+) -> Dict[str, Dict[str, Any]]:
+    """EVERY category's question set with the teacher's already-given
+    details APPLIED — the ask-first card's ammunition: the teacher taps the
+    type and that category's questions open with the known answers already
+    prefilled, never re-asked."""
+    sets: Dict[str, Dict[str, Any]] = {}
+    for c in templates_library.categories():
+        cid = c["id"]
+        remaining, prefilled = _apply_intake_to_questions(
+            templates_library.default_questions(cid), fields, cid
+        )
+        sets[cid] = {"questions": remaining, "prefilled": prefilled}
+    return sets
+
+
+def _onboarding_payload(user_text: str) -> Dict[str, Any]:
+    """The deterministic onboarding payload for the flow net / gate —
+    THE TYPE QUESTION (user mandate): the teacher's words are the ONLY
+    source of the document category.
+
+    - Words NAME the type ("leave application") → the category is LOCKED,
+      the already-answered questions ride prefilled, nothing is asked twice.
+    - Words do NOT name any type → the card opens as THE TYPE QUESTION
+      itself: no guessed category, no Recommended badge, NO detail
+      questions yet — the grid IS the question ("What do you want to
+      make?"). Every category's intake-applied set rides along so the pick
+      opens the right questions with the given details already in."""
     ex = _intake_extract(user_text)
-    category = ex["category"] or category_hint or "general"
+    sets = _question_sets_for_categories(ex["fields"])
+    if not ex["explicit"]:
+        return {
+            "category": "",
+            "category_locked": False,
+            "questions": [],
+            "prefilled": [],
+            "question_sets": sets,
+        }
+    category = ex["category"] or "general"
     questions = templates_library.default_questions(category)
     questions, prefilled = _apply_intake_to_questions(questions, ex["fields"], category)
     return {
         "category": category,
-        "category_locked": ex["explicit"],
+        "category_locked": True,
         "questions": questions,
         "prefilled": prefilled,
+        "question_sets": sets,
     }
 
 
@@ -2679,15 +2717,18 @@ def run_agent_turn(
             # THE INTAKE EXTRACTOR (the "leave application is a LETTER?"
             # fix): the category and the already-given details come from
             # the teacher's own words — phrase-anchored, deterministic,
-            # locked when explicit. The card opens on the right shelf with
-            # the answered questions already gone.
-            payload = _onboarding_payload(user_text, "general")
+            # locked when explicit. When the words name NO type the card
+            # opens as THE TYPE QUESTION (empty category, no questions yet
+            # — the grid asks, the teacher picks). The card opens on the
+            # right shelf with the answered questions already gone.
+            payload = _onboarding_payload(user_text)
             state["tool_events"].append({
                 "type": "onboarding_shown",
                 "category": payload["category"],
                 "category_locked": payload["category_locked"],
                 "questions": payload["questions"],
                 "prefilled": payload["prefilled"],
+                "question_sets": payload["question_sets"],
                 "origin": "flow_net",
             })
             _emit_progress(progress, {
@@ -2696,6 +2737,7 @@ def run_agent_turn(
                 "category_locked": payload["category_locked"],
                 "questions": payload["questions"],
                 "prefilled": payload["prefilled"],
+                "question_sets": payload["question_sets"],
             })
 
         if not calls:
@@ -2756,8 +2798,9 @@ def run_agent_turn(
             ):
                 # THE INTAKE EXTRACTOR: phrase-anchored category from the
                 # teacher's own words (never the naive substring guess that
-                # put a leave application on the Letter shelf).
-                payload = _onboarding_payload(user_text, "general")
+                # put a leave application on the Letter shelf). No type in
+                # the words → the empty-category TYPE QUESTION payload.
+                payload = _onboarding_payload(user_text)
                 category = payload["category"]
                 state["_author_blocked"] = {
                     "authored": False,
@@ -2765,11 +2808,15 @@ def run_agent_turn(
                     "error": (
                         "The guided flow is not done for this NEW document: no "
                         "template has been picked yet. DO NOT retry the call. "
-                        "Speak the <guided_onboarding> block in your reply (the "
-                        "carousel is already opening) with your AT-MOST-7 "
-                        "essential fields, or ask the teacher to pick a template "
-                        "and answer. When the teacher's next message carries the "
-                        "pick and the answers, call author_document again."
+                        "Read the teacher's words FIRST: if they NAME the "
+                        "document type, speak the <guided_onboarding> block in "
+                        "your reply with that category and your AT-MOST-7 "
+                        "essential fields; if they name NO type, speak the block "
+                        "with an EMPTY category (category=\"\") and NO fields — "
+                        "the card asks the type, the teacher picks it. NEVER "
+                        "guess a type the words did not say. When the teacher's "
+                        "next message carries the pick and the answers, call "
+                        "author_document again."
                     ),
                 }
                 # The GUIDED ONBOARDING opens NOW (deterministic), even mid-loop:
@@ -2785,6 +2832,7 @@ def run_agent_turn(
                         "category_locked": payload["category_locked"],
                         "questions": payload["questions"],
                         "prefilled": payload["prefilled"],
+                        "question_sets": payload["question_sets"],
                         "origin": "gate",
                     })
                     _emit_progress(progress, {
@@ -2793,6 +2841,7 @@ def run_agent_turn(
                         "category_locked": payload["category_locked"],
                         "questions": payload["questions"],
                         "prefilled": payload["prefilled"],
+                        "question_sets": payload["question_sets"],
                     })
             else:
                 _emit_progress(progress, {
@@ -2887,29 +2936,55 @@ def run_agent_turn(
     if reply:
         reply = _strip_pseudo_calls(reply)
         onboarding = arch.extract_guided_onboarding(reply)
-        if onboarding and (onboarding.get("questions") or onboarding.get("prefilled")):
-            # THE INTAKE EXTRACTOR against the teacher's own words: the
-            # phrase-anchored category outranks the model's guess (the lite
-            # model live-classified a "leave application" as "letter"), and
-            # already-given details become prefilled values instead of
-            # repeated questions. The model's own value="..." fields (the
-            # EXTRACT FIRST prompt rule) join the same prefill list.
+        if onboarding is not None:
+            # THE TYPE QUESTION (user mandate) + the intake extractor
+            # against the teacher's own words: the phrase-anchored verdict
+            # outranks the model's guess (the lite model live-classified a
+            # "leave application" as "letter"), and already-given details
+            # become prefilled values instead of repeated questions.
+            #
+            # THE HARD RULE — the model NEVER supplies the category: when
+            # the teacher's words name the type, the extractor's category
+            # replaces the model's (and a wrong-guess field set is swapped
+            # for the server's defaults for the real category); when the
+            # words name NO type, the model's guess is STRIPPED — the card
+            # opens as the type question (no category, no questions) and
+            # the teacher picks. A guessed type the words never said is a
+            # BUG, not helpfulness.
             ex = _intake_extract(user_text)
-            category = onboarding["category"]
-            if ex["explicit"] and ex["category"] and ex["category"] != category:
+            sets = _question_sets_for_categories(ex["fields"])
+            if ex["explicit"] and ex["category"]:
                 category = ex["category"]
-            model_q = onboarding.get("questions") or []
-            value_prefilled = [q for q in model_q if (q.get("value") or "").strip()]
-            model_q = [q for q in model_q if not (q.get("value") or "").strip()]
-            model_q, ex_prefilled = _apply_intake_to_questions(
-                model_q, ex["fields"], category
-            )
-            prefilled = list(value_prefilled)
-            seen_ids = {p.get("id") for p in prefilled}
-            for p in ex_prefilled:
-                if p.get("id") not in seen_ids:
-                    prefilled.append(p)
-                    seen_ids.add(p.get("id"))
+                model_q = onboarding.get("questions") or []
+                value_prefilled = [q for q in model_q if (q.get("value") or "").strip()]
+                model_q = [q for q in model_q if not (q.get("value") or "").strip()]
+                wrong_shelf = onboarding.get("category") != category
+                if wrong_shelf:
+                    # Wrong shelf, wrong fields: everything the model
+                    # tailored belongs to a document the teacher did not
+                    # ask for — the server's default set for the REAL
+                    # category takes over (intake still strips the
+                    # answered ones).
+                    model_q = templates_library.default_questions(category)
+                    value_prefilled = []
+                elif not model_q:
+                    # The model named the right shelf but spoke no usable
+                    # fields — the server's defaults fill the form.
+                    model_q = templates_library.default_questions(category)
+                model_q, ex_prefilled = _apply_intake_to_questions(
+                    model_q, ex["fields"], category
+                )
+                prefilled = list(value_prefilled)
+                seen_ids = {p.get("id") for p in prefilled}
+                for p in ex_prefilled:
+                    if p.get("id") not in seen_ids:
+                        prefilled.append(p)
+                        seen_ids.add(p.get("id"))
+            else:
+                # NO type in the teacher's words: ask the type FIRST.
+                category = ""
+                model_q = []
+                prefilled = []
             existing_ob = next(
                 (e for e in state["tool_events"] if e.get("type") == "onboarding_shown"),
                 None,
@@ -2921,6 +2996,7 @@ def run_agent_turn(
                     "category_locked": ex["explicit"],
                     "questions": model_q,
                     "prefilled": prefilled,
+                    "question_sets": sets,
                     "origin": "model",
                 })
                 _emit_progress(progress, {
@@ -2929,15 +3005,18 @@ def run_agent_turn(
                     "category_locked": ex["explicit"],
                     "questions": model_q,
                     "prefilled": prefilled,
+                    "question_sets": sets,
                 })
             elif existing_ob.get("origin") in ("flow_net", "gate", "legacy_tag"):
                 # The model's OWN tailored fields beat the deterministic net's
                 # defaults — swap the payload in place (one card on screen).
                 # The extractor still outranks the model on the CATEGORY and
-                # filters out anything the teacher already answered.
+                # filters out anything the teacher already answered; with no
+                # type named the card stays the type question.
                 existing_ob["category"] = category
                 existing_ob["category_locked"] = ex["explicit"] or existing_ob.get("category_locked", False)
                 existing_ob["questions"] = model_q
+                existing_ob["question_sets"] = sets
                 merged_pf = list(existing_ob.get("prefilled") or [])
                 have = {p.get("id") for p in merged_pf}
                 for p in prefilled:
@@ -2951,6 +3030,7 @@ def run_agent_turn(
                     "category_locked": existing_ob["category_locked"],
                     "questions": model_q,
                     "prefilled": merged_pf,
+                    "question_sets": sets,
                 })
         for pop in arch.extract_status_pops(reply):
             state["tool_events"].append({
@@ -2963,14 +3043,17 @@ def run_agent_turn(
         ):
             # LEGACY protocol tag — opens the onboarding with the server's
             # default question set, still extraction-aware (the teacher's
-            # already-given details never become questions).
-            payload = _onboarding_payload(user_text, shown)
+            # already-given details never become questions). The spoken
+            # category is ONLY honored when the teacher's own words named
+            # the type — otherwise the card asks the type first.
+            payload = _onboarding_payload(user_text)
             state["tool_events"].append({
                 "type": "onboarding_shown",
                 "category": payload["category"],
                 "category_locked": payload["category_locked"],
                 "questions": payload["questions"],
                 "prefilled": payload["prefilled"],
+                "question_sets": payload["question_sets"],
                 "origin": "legacy_tag",
             })
             _emit_progress(progress, {
@@ -2979,6 +3062,7 @@ def run_agent_turn(
                 "category_locked": payload["category_locked"],
                 "questions": payload["questions"],
                 "prefilled": payload["prefilled"],
+                "question_sets": payload["question_sets"],
             })
         direct = arch.extract_artifacts(reply)
         if direct:
@@ -3117,12 +3201,22 @@ def run_agent_turn(
     # hain. Bas yeh chand details bata dein…" — is artificial filler that
     # eats context on every chat). When the guided flow opened THIS turn,
     # the visible words collapse to ONE short honest line; everything else
-    # lives in the card (templates + the remaining questions).
+    # lives in the card (templates + the remaining questions). THE TYPE
+    # QUESTION state (no type in the teacher's words) asks the type itself.
     if any(e.get("type") == "onboarding_shown" for e in state["tool_events"]):
+        ask_first = any(
+            e.get("type") == "onboarding_shown" and not e.get("category")
+            for e in state["tool_events"]
+        )
         reply = (
-            "Design chun lein — jo aap ne bataya wo note hai, baqi main poochh "
-            "lunga. (Pick a design — what you told me is noted; I'll ask only "
-            "what's missing.)"
+            "Kya banana hai? Card par se document ka type chun lein. "
+            "(What should I make? Pick the document type on the card.)"
+            if ask_first
+            else (
+                "Design chun lein — jo aap ne bataya wo note hai, baqi main poochh "
+                "lunga. (Pick a design — what you told me is noted; I'll ask only "
+                "what's missing.)"
+            )
         )
 
     return {

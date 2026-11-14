@@ -1972,10 +1972,18 @@ def default_questions(category: str) -> List[Dict[str, Any]]:
     ]
 
 
+def question_sets() -> Dict[str, List[Dict[str, Any]]]:
+    """EVERY category's default question set, keyed by category id — the
+    server-owned source for the ask-first card: the teacher taps the type
+    and THAT category's questions open (the client never invents fields)."""
+    return {c["id"]: default_questions(c["id"]) for c in categories()}
+
+
 __all__ = [
     "CATALOG_VERSION",
     "categories",
     "default_questions",
+    "question_sets",
     "template_html",
     "template_ids",
     "templates_catalog",

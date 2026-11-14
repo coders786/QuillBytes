@@ -1,6 +1,14 @@
 """
 GeminiDocumentProvider — extraction engine with FULL transparency streaming.
 
+NO AUTO-RETRY (user mandate, 2026-11-14): "never retry on your own — remove
+the auto retry system when any kind of status code received." One dispatch
+per request; a 429/5xx, a schema rejection, a timeout or a transport drop
+surfaces EXACTLY as it happened and ENDS the attempt. No backoff, no key
+rotation, no second engine after a Gemini failure. The HUMAN re-runs the
+page. (The corrective JSON repair is NOT a retry: it re-parses content the
+model already returned; nothing new is dispatched on a status code.)
+
 Two runtimes, both fully disclosed to the LiveOcrConsole via ocr_stream events:
 
 1. NATIVE GEMINI (when GEMINI_API_KEY is set):
@@ -13,10 +21,10 @@ Two runtimes, both fully disclosed to the LiveOcrConsole via ocr_stream events:
    travels inline on every request — no prompt caching (removed: it misbehaved
    in production).
    Streams thought summaries, the model's own executable python + execution
-   results, and any inline images (crops) the model's code saves. Geo-blocks /
-   quota errors surface honestly.
+   results, and any inline images (crops) the model's code saves.
 
-2. LOCAL AGENTIC FALLBACK (no key / Gemini failure / OCR_FALLBACK_ENABLED):
+2. LOCAL AGENTIC RUNTIME (only when NO key is configured — the local VLM is
+   then the ONLY engine, never a silent swap after a Gemini failure):
    the SAME agentic contract against the local VLM (ocr-service, glm-5v-turbo):
    the model itself writes ```python blocks, the app executes them in the
    sandbox (app/services/sandbox_exec.py — zero analysis logic), returns
@@ -34,7 +42,6 @@ import io
 import json
 import math
 import os
-import random
 import re
 import threading
 import logging
@@ -1718,7 +1725,6 @@ class GeminiDocumentProvider:
         self._emit(job_id, "status", stage="prompt", message=f"Master prompt loaded ({len(system_instruction)} chars) + task instructions ({mode_note})")
 
         routed_note = f" (routed thinking={thinking_level_override})" if thinking_level_override else ""
-        gemini_error: Optional[Exception] = None
         if self.api_key:
             self._emit(job_id, "status", stage="engine", message=f"Gemini {self.model_id} (thinking={thinking_level_override or self.thinking_level}{routed_note}, code_execution={self.enable_code_execution and not schema_mode})")
             try:
@@ -1728,21 +1734,20 @@ class GeminiDocumentProvider:
             except GeminiAuthError:
                 raise
             except Exception as e:
-                gemini_error = e
-                self._emit(job_id, "status", stage="engine", message=f"Gemini failed → local VLM fallback | reason: {str(e)[:220]}")
-        else:
-            self._emit(job_id, "status", stage="engine", message="GEMINI_API_KEY not configured — running the local agentic VLM fallback")
-
-        # A user cancellation requested while Gemini was failing must NOT be
-        # resurrected by the fallback path — stop before dispatching there.
+                # USER MANDATE (2026-11-14): never retry on our own and never
+                # silently switch engines after a failure — a 429/5xx, a
+                # timeout or any other status surfaces EXACTLY as it happened
+                # and the run ends. The HUMAN re-runs the page.
+                raise GeminiExtractionError(
+                    f"Gemini failed — no auto-retry, no silent fallback: {str(e)[:260]}"
+                ) from e
+        # NO key configured: the local agentic VLM IS the engine (nothing
+        # failed — this is the only runtime available; never a fallback).
+        self._emit(job_id, "status", stage="engine", message="GEMINI_API_KEY not configured — running the local agentic VLM runtime")
         if cancel_check is not None and cancel_check():
-            raise BatchCancelled("user cancelled before the local VLM fallback")
-
+            raise BatchCancelled("user cancelled before the local VLM run")
         if not settings.OCR_FALLBACK_ENABLED:
-            if gemini_error:
-                raise GeminiExtractionError(f"Gemini failed and fallback disabled: {gemini_error}")
             raise GeminiAuthError("GEMINI_API_KEY is not configured and fallback is disabled.")
-
         payload = self._extract_via_local_vlm(image_path, system_instruction, task_prompt, job_id=job_id)
         payload.execution_time_seconds = round(time.time() - started, 2)
         return payload
@@ -1880,74 +1885,70 @@ class GeminiDocumentProvider:
             ),
         )
 
-        last_err: Optional[Exception] = None
-        for attempt in range(2):
-            if cancel_check is not None and cancel_check():
-                raise BatchCancelled("user cancelled during the audit round")
-            r_now = _remaining()
-            if r_now is not None and r_now < 30.0:
-                self._emit(job_id, "status", stage="audit", message=f"Audit round skipped — budget ran out mid-dispatch ({int(max(0, r_now))}s left). First-pass result kept.")
-                return None, None
+        # ONE audit dispatch — never retried (user mandate: no auto-retry on
+        # any status code). An audit failure keeps the first-pass result.
+        if cancel_check is not None and cancel_check():
+            raise BatchCancelled("user cancelled before the audit round")
+        r_now = _remaining()
+        if r_now is not None and r_now < 30.0:
+            self._emit(job_id, "status", stage="audit", message=f"Audit round skipped — budget ran out mid-dispatch ({int(max(0, r_now))}s left). First-pass result kept.")
+            return None, None
+        try:
+            client = _get_or_build_client(self.api_key, 240000 if r_now is None else int(max(30.0, min(240.0, r_now - 20.0)) * 1000))
+            hb = self._start_ttft_heartbeat(job_id, "Audit round in flight — re-reading the page")
             try:
-                client = _get_or_build_client(self.api_key, 240000 if r_now is None else int(max(30.0, min(240.0, r_now - 20.0)) * 1000))
-                hb = self._start_ttft_heartbeat(job_id, f"Audit round in flight (attempt {attempt + 1}/2) — re-reading the page")
-                try:
-                    response = client.models.generate_content(
-                        model=self.model_id,
-                        contents=[
-                            types.Part.from_bytes(data=prepared_bytes, mime_type=_mime_for(prepared_bytes)),
-                            audit_prompt,
-                        ],
-                        config=_make_audit_config(),
-                    )
-                finally:
-                    if hb:
-                        hb.set()
-                text_out = (response.text or "").strip()
-                if not text_out:
-                    raise GeminiExtractionError("audit round returned no text")
-                usage = getattr(response, "usage_metadata", None)
-                if usage:
-                    self._emit(
-                        job_id,
-                        "usage",
-                        input_tokens=getattr(usage, "prompt_token_count", 0),
-                        output_tokens=getattr(usage, "candidates_token_count", 0),
-                        model=self.model_id,
-                        engine="gemini-audit",
-                    )
-                audit = _parse_audit_round_json(text_out)
-                if audit is None:
-                    raise GeminiExtractionError("audit reply carried no parsable ===AUDIT2=== object")
-                audited, summary = apply_audit_round(structured, audit, image_size=prepared_size)
-                for c in (audit.get("corrections") or [])[:10]:
-                    if isinstance(c, dict) and c.get("original") and c.get("original") != "(none)":
-                        self._emit(job_id, "correction", original=str(c.get("original"))[:120], corrected=str(c.get("corrected"))[:400], reason=str(c.get("reason") or "audit round")[:200], confidence=str(c.get("confidence") or "medium")[:12])
+                response = client.models.generate_content(
+                    model=self.model_id,
+                    contents=[
+                        types.Part.from_bytes(data=prepared_bytes, mime_type=_mime_for(prepared_bytes)),
+                        audit_prompt,
+                    ],
+                    config=_make_audit_config(),
+                )
+            finally:
+                if hb:
+                    hb.set()
+            text_out = (response.text or "").strip()
+            if not text_out:
+                raise GeminiExtractionError("audit round returned no text")
+            usage = getattr(response, "usage_metadata", None)
+            if usage:
                 self._emit(
                     job_id,
-                    "status",
-                    stage="audit",
-                    message=(
-                        f"Audit round complete — {summary.get('applied_corrections', 0)} self-correction(s), "
-                        f"article revised: {'yes' if summary.get('revised') else 'no'}"
-                        + (f" | findings: {'; '.join(summary['findings'][:3])}" if summary.get("findings") else "")
-                    ),
+                    "usage",
+                    input_tokens=getattr(usage, "prompt_token_count", 0),
+                    output_tokens=getattr(usage, "candidates_token_count", 0),
+                    model=self.model_id,
+                    engine="gemini-audit",
                 )
-                return audited, summary
-            except BatchCancelled:
-                raise
-            except EngineDeadlineExceeded:
-                raise
-            except Exception as e:
-                last_err = e
-                if attempt == 0:
-                    self._emit(job_id, "status", stage="audit", message=f"Audit round failed once ({str(e)[:140]}) — one retry")
-                    time.sleep(2.0)
-
-        # An audit failure must NEVER kill the page: the first-pass extraction
-        # stays valid. Honest event; the reviewer sees it in the console.
-        self._emit(job_id, "status", stage="audit", message=f"Audit round unavailable ({last_exception_str(last_err)}) — first-pass result kept; re-run OCR to retry the audit")
-        return None, None
+            audit = _parse_audit_round_json(text_out)
+            if audit is None:
+                raise GeminiExtractionError("audit reply carried no parsable ===AUDIT2=== object")
+            audited, summary = apply_audit_round(structured, audit, image_size=prepared_size)
+            for c in (audit.get("corrections") or [])[:10]:
+                if isinstance(c, dict) and c.get("original") and c.get("original") != "(none)":
+                    self._emit(job_id, "correction", original=str(c.get("original"))[:120], corrected=str(c.get("corrected"))[:400], reason=str(c.get("reason") or "audit round")[:200], confidence=str(c.get("confidence") or "medium")[:12])
+            self._emit(
+                job_id,
+                "status",
+                stage="audit",
+                message=(
+                    f"Audit round complete — {summary.get('applied_corrections', 0)} self-correction(s), "
+                    f"article revised: {'yes' if summary.get('revised') else 'no'}"
+                    + (f" | findings: {'; '.join(summary['findings'][:3])}" if summary.get("findings") else "")
+                ),
+            )
+            return audited, summary
+        except BatchCancelled:
+            raise
+        except EngineDeadlineExceeded:
+            raise
+        except Exception as e:
+            # An audit failure must NEVER kill the page: the first-pass
+            # extraction stays valid. Honest event, NO retry; the reviewer
+            # sees it in the console.
+            self._emit(job_id, "status", stage="audit", message=f"Audit round unavailable ({last_exception_str(e)}) — first-pass result kept; re-run OCR to retry the audit")
+            return None, None
 
     # ------------------------------------------------------------------
     # SMALL-AI THINKING ROUTER — a tiny flash-lite call judges page
@@ -2224,17 +2225,6 @@ class GeminiDocumentProvider:
         tell the user the honest cause — Google-side overload, not their
         document and not a hang."""
 
-        def _sleep_cancellable(total_s: float) -> None:
-            """Backoff sleep that reacts to a user cancel within ~1s instead
-            of making the user wait out the whole 503-backoff window."""
-            wake_at = time.time() + max(0.0, total_s)
-            while True:
-                _cancel_guard("the capacity backoff wait")
-                remain = wake_at - time.time()
-                if remain <= 0:
-                    return
-                time.sleep(min(1.0, remain))
-
         def _guard_dispatch(what: str, min_s: float) -> Optional[float]:
             """Raise the deadline signal when `min_s` seconds are no longer
             available; otherwise return the remaining budget. A user cancel
@@ -2400,7 +2390,6 @@ class GeminiDocumentProvider:
 
         input_tokens = 0
         output_tokens = 0
-        last_err: Optional[Exception] = None
 
         def _json_only_retry() -> str:
             """One corrective follow-up call: the previous answer lacked a
@@ -2471,23 +2460,26 @@ class GeminiDocumentProvider:
             return self.api_key
 
         def _client_for(attempt_idx: int, timeout_ms: int = 180000, announce: bool = True):
-            """Cached client per (key, timeout) with key-pool rotation —
-            transient 503/429s are often per-project velocity limits, so a
-            different key from the pool gets a different bucket. Clients are
-            pre-built at request time by warm_gemini_runtime(); a cache miss
-            here builds synchronously (only for keys outside the pool)."""
+            """The cached client for the SINGLE dispatch — always the first
+            pool key (no rotation: never retried, user mandate 2026-11-14).
+            Clients are pre-built at request time by warm_gemini_runtime(); a
+            cache miss here builds synchronously."""
             key = _key_for(attempt_idx)
             if announce and key != self.api_key:
-                self._emit(job_id, "status", stage="engine", message=f"Rotating Gemini API key (pool index {attempt_idx % len(self.key_pool) + 1}/{len(self.key_pool)})")
+                self._emit(job_id, "status", stage="engine", message=f"Using the pool's first Gemini API key ({len(self.key_pool)} configured — no rotation, single dispatch)")
             return _get_or_build_client(key, timeout_ms)
 
-        # 5 attempts with long transient-capacity backoff: Google's
-        # "high demand" 503s can last minutes; 3 quick retries over ~3s
-        # were not enough to ride them out (observed live on production).
-        for attempt in range(5):
+        # ONE dispatch — never retried (user mandate, 2026-11-14: "never
+        # retry on your own — remove the auto retry system when any kind of
+        # status code received"). The loop shape stays (a single pass, zero
+        # continuations) so the deep streaming code keeps its indentation;
+        # every retry path is gone: no backoff, no key rotation, no
+        # schema-flip re-dispatch, no non-streaming re-request. Any failure
+        # surfaces exactly as it happened and the HUMAN re-runs the page.
+        for attempt in range(1):
             text_parts: List[str] = []
             finish_reason = ""
-            _guard_dispatch(f"Gemini request {attempt + 1}/5", 30.0)
+            _guard_dispatch("the Gemini request", 30.0)
             try:
                 attempt_client = _client_for(attempt)
                 attempt_cached = cached_name if attempt == 0 else None  # cache lives on the primary key
@@ -2496,11 +2488,11 @@ class GeminiDocumentProvider:
                     job_id,
                     "status",
                     stage="engine",
-                    message=f"Request {attempt + 1}/5 dispatched to Gemini ({payload_kb:.0f} KB image inline{', cached system prompt' if attempt_cached else ''}) — waiting for first output",
+                    message=f"Request dispatched to Gemini ({payload_kb:.0f} KB image inline{', cached system prompt' if attempt_cached else ''}) — waiting for first output",
                 )
                 hb = self._start_ttft_heartbeat(
                     job_id,
-                    f"Request {attempt + 1}/5 sent — Gemini is reading the page + thinking (no output yet)",
+                    "Request sent — Gemini is reading the page + thinking (no output yet)",
                 )
                 try:
                     stream = attempt_client.models.generate_content_stream(
@@ -2569,36 +2561,17 @@ class GeminiDocumentProvider:
                 return self._finalize(raw_text, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=effective_thinking, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
             except GeminiExtractionError:
                 raise
-            except Exception as e:  # streaming may be unsupported → salvage or degrade to non-streaming
-                last_err = e
+            except Exception as e:
+                # NO auto-retry on ANY status code (user mandate, 2026-11-14):
+                # the error surfaces exactly as it happened and the attempt
+                # ends. The HUMAN re-runs the page.
                 msg = str(e)
-                # SCHEMA-FATAL FALLBACK: an API that rejects the schema itself
-                # (400 INVALID_ARGUMENT naming responseSchema/tools conflict)
-                # must not burn all 5 attempts — flip this run back to the
-                # proven free-form contract and retry the same attempt.
-                if schema_state["ok"]:
-                    low = msg.lower()
-                    if (
-                        ("schema" in low or "response_mime_type" in low)
-                        and ("400" in msg or "invalid_argument" in low or "invalid argument" in low)
-                    ):
-                        schema_state["ok"] = False
-                        self._emit(
-                            job_id,
-                            "status",
-                            stage="engine",
-                            message=f"Schema-constrained decoding rejected by the API ({msg[:140]}) — falling back to the free-form ===JSON=== contract",
-                        )
-                        continue
                 if "User location is not supported" in msg or "FAILED_PRECONDITION" in msg:
                     raise GeminiExtractionError(f"Gemini geo-block: {msg[:300]}") from e
-                # Transport salvage: if the stream died AFTER visible text was
-                # received (flaky proxy RST mid-stream — observed live on
-                # 2026-10-30 as SSL UNEXPECTED_EOF_WHILE_READING), the partial
-                # reply usually still carries the ===JSON=== tail (it is the
-                # last thing the model emits) or at worst a truncated one; the
-                # hardened parser + corrective retry repair both. Only degrade
-                # to a full non-streaming re-request when NOTHING arrived.
+                # Transport salvage is NOT a retry: text ALREADY received
+                # before the stream died is used as-is (zero new requests);
+                # the hardened parser + corrective JSON repair take it from
+                # here. Nothing arrived → honest failure, no re-request.
                 salvaged = "".join(text_parts).strip()
                 if salvaged:
                     self._emit(job_id, "status", stage="engine", message=f"Stream interrupted mid-reply ({msg[:90]}) — salvaging partial output ({len(salvaged)} chars) into the repair chain")
@@ -2606,114 +2579,10 @@ class GeminiDocumentProvider:
                     win_cached = attempt_cached
                     win_config = config
                     return self._finalize(salvaged, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=effective_thinking, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
-                storm["seen"] = True  # upstream refused the stream — capacity/transport storm
-                self._emit(job_id, "status", stage="engine", message=f"Streaming unavailable, retrying non-streaming ({msg[:120]})")
-                try:
-                    # Heavy runs (code-execution rounds + tens of thousands of
-                    # output tokens) routinely exceed 120s before the FIRST
-                    # byte of a non-streaming response — a 120s cap here
-                    # guarantees a proxy RST (SSL UNEXPECTED_EOF) instead of a
-                    # clean timeout, observed live 2026-10-30 on every key in
-                    # the pool. Non-streaming gets its own 240s client — but
-                    # on serverless the 240s wait must fit INSIDE the job
-                    # budget, otherwise Vercel kills the whole invocation
-                    # mid-wait (observed live 2026-11-02: 234s of 'first byte
-                    # pending' heartbeats, then a silent kill, no error event,
-                    # batch stuck 'extracting'). Bound the client timeout by
-                    # the remaining budget and refuse to start the call when
-                    # too little is left to plausibly succeed.
-                    r_ns = _guard_dispatch("the non-streaming re-request", 90.0)
-                    ns_timeout_ms = (
-                        240000
-                        if r_ns is None
-                        else int(max(30.0, min(240.0, r_ns - 25.0)) * 1000)
-                    )
-                    ns_client = _client_for(attempt, timeout_ms=ns_timeout_ms, announce=False)
-                    hb_ns = self._start_ttft_heartbeat(
-                        job_id,
-                        "Non-streaming request in flight — first byte pending (thoughts will surface on completion)",
-                    )
-                    try:
-                        response = ns_client.models.generate_content(
-                            model=self.model_id,
-                            contents=[
-                                types.Part.from_bytes(data=prepared_bytes, mime_type=_mime_for(prepared_bytes)),
-                                task_prompt,
-                            ],
-                            config=config,
-                        )
-                    finally:
-                        if hb_ns:
-                            hb_ns.set()
-                    usage = getattr(response, "usage_metadata", None)
-                    input_tokens = getattr(usage, "prompt_token_count", 0) if usage else 0
-                    output_tokens = getattr(usage, "candidates_token_count", 0) if usage else 0
-                    text_out = response.text or ""
-                    for part in (response.candidates[0].content.parts if (response.candidates and response.candidates[0].content) else []):
-                        if getattr(part, "thought", False) and getattr(part, "text", None):
-                            # include_thoughts=True also returns summaries here —
-                            # previously dropped, which made the fallback path
-                            # look like it NEVER thought. Surface them.
-                            self._emit(job_id, "thought", text=part.text[:2000])
-                        elif getattr(part, "inline_data", None) and part.inline_data.data:
-                            url = self._save_crop(job_id, part.inline_data.data, part.inline_data.mime_type or "image/png")
-                            if url:
-                                self._emit(job_id, "crop", url=url, label="gemini crop", source="sandbox")
-                    if not text_out:
-                        raise GeminiExtractionError("Gemini returned no content")
-                    win_client = attempt_client
-                    win_cached = attempt_cached
-                    win_config = config
-                    return self._finalize(text_out, model_id=self.model_id, prompt_version="sindhi_master_og+gemini", thinking=effective_thinking, in_tokens=input_tokens, out_tokens=output_tokens, engine="gemini", job_id=job_id, retry_fn=_json_only_retry, image_size=_prepared_size)
-                except GeminiExtractionError:
-                    raise
-                except Exception as e2:
-                    last_err = e2
-                    msg2 = str(e2)
-                    low2 = msg2.lower()
-                    transient = (
-                        "503" in msg2
-                        or "429" in msg2
-                        or "UNAVAILABLE" in msg2
-                        or "RESOURCE_EXHAUSTED" in msg2
-                        or "overload" in low2
-                        or "high demand" in low2
-                        # Transport-class failures ride the LONG backoff too —
-                        # under capacity load, proxies RST connections and the
-                        # SDK surfaces it as SSL EOF / read timeout rather
-                        # than a 5xx (observed live 2026-10-30).
-                        or "ssl" in low2
-                        or "eof" in low2
-                        or "timed out" in low2
-                        or "timeout" in low2
-                        or "connection reset" in low2
-                        or "internal server error" in low2
-                    )
-                    if transient:
-                        storm["seen"] = True  # any capacity/transport failure stamps the run
-                    if transient and attempt < 4:
-                        wait_s = 12 * (attempt + 1) + random.uniform(0.5, 2.0)
-                        r_b = _remaining()
-                        if r_b is not None:
-                            if r_b < 30.0:
-                                raise EngineDeadlineExceeded(
-                                    f"Engine job deadline reached ({int(max(0, r_b))}s left) while waiting out model capacity backoff"
-                                )
-                            wait_s = min(wait_s, max(1.0, r_b - 20.0))
-                        self._emit(
-                            job_id,
-                            "status",
-                            stage="engine",
-                            message=(
-                                f"Model capacity limit (503/429) — attempt {attempt + 1}/5 failed; "
-                                f"waiting {int(wait_s)}s before retrying"
-                            ),
-                        )
-                        _sleep_cancellable(wait_s)
-                    else:
-                        _sleep_cancellable((2 ** attempt) + random.uniform(0.1, 0.5))
-
-        raise GeminiExtractionError(f"Gemini failed after retries: {last_exception_str(last_err)}")
+                storm["seen"] = True  # upstream refused the stream — honest storm marker for deadline messages
+                raise GeminiExtractionError(
+                    f"Gemini failed — no auto-retry (status/error surfaced as-is): {last_exception_str(e)}"
+                ) from e
 
     # ------------------------------------------------------------------
     # RUNTIME 2 — local agentic VLM (model writes its own python)

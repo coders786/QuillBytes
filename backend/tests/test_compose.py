@@ -2180,6 +2180,14 @@ def test_api_templates_endpoint(client):
         assert t["html"].strip().lower().startswith("<!doctype html>")
         assert "210mm" in t["html"] and "@page" in t["html"]
         assert t["name"] and t["category"] and t["accent"]
+    # THE TYPE QUESTION: every category's server-owned question set rides
+    # the same payload (the ask-first card opens the picked type's form).
+    qs = body["question_sets"]
+    assert set(qs.keys()) == cat_ids
+    for cid, qlist in qs.items():
+        assert 0 < len(qlist) <= 7
+        assert all(q["id"] and q["label"] and q["type"] in ("text", "date") for q in qlist)
+    assert qs["general"][0]["id"] == "topic"
 
 
 def _png_url(payload: bytes) -> str:
