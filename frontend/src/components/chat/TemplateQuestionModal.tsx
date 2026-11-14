@@ -125,14 +125,22 @@ export default function TemplateQuestionModal({
   const [skipped, setSkipped] = useState<Record<string, boolean>>({});
   const inputRef = useRef<HTMLInputElement | null>(null);
   const resetRef = useRef<string>("");
+  /** Set when THIS open session ends with a submission — the next open
+   *  must start FRESH (a submitted flow's answers and step can never leak
+   *  into another chat's modal; found live in the cross-chat E2E). */
+  const submittedRef = useRef(false);
 
-  // A new template reopens the flow fresh; the same template keeps answers.
-  // THE PREFILL SEED (the "why are you asking what I just told you" fix):
-  // everything the teacher already said lands as a starting answer.
+  // THE FLOW SEED: a NEW open resets the walk — same template keeps the
+  // teacher's place only when the previous open was CLOSED mid-flow (the
+  // close button's promise: "your answers here are kept"). A SUBMITTED
+  // flow (the Generate press, any chat) always reopens fresh: step 0,
+  // the prefilled details seeded, nothing carried over.
   useEffect(() => {
+    if (!open) return;
     const key = template?.id || "";
-    if (open && resetRef.current !== key) {
+    if (resetRef.current !== key || submittedRef.current) {
       resetRef.current = key;
+      submittedRef.current = false;
       setStep(0);
       setSkipped({});
       const seeded: Record<string, string> = {};
@@ -206,12 +214,16 @@ export default function TemplateQuestionModal({
     if (step < questions.length - 1) {
       setStep(step + 1);
     } else {
+      submittedRef.current = true;
       onSubmit(composeMessage());
     }
   };
 
   const back = () => setStep((s) => Math.max(0, s - 1));
-  const generateNow = () => onSubmit(composeMessage());
+  const generateNow = () => {
+    submittedRef.current = true;
+    onSubmit(composeMessage());
+  };
 
   useEffect(() => {
     if (!open) return;
