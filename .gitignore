@@ -22,3 +22,8 @@ dev.log
 backend/local_run.db
 backend/x.db
 frontend/src/app/page.tsx.bak
+
+# Python virtual environments (never commit)
+.venv/
+venv/
+backend/.venv/
