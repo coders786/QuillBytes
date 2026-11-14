@@ -3180,6 +3180,59 @@ def run_agent_turn(
                 "detail": (net_err or "the change did not apply")[:160],
             })
 
+    # SAFETY NET — THE ANSWERS (the strict flow's last mile, found live in
+    # production 2026-11-14): the question modal's submit IS the teacher's
+    # order — the pick + every answer leave as ONE turn ("Selected template:
+    # … / Category: … / Details: …", the pick's id riding the request). The
+    # lite model answered that exact turn by RE-SPEAKING the onboarding
+    # block (a re-ask — the class of failure the teacher rage-reports)
+    # instead of calling author_document. When the order is on the wire and
+    # nothing was authored this turn, the DETERMINISTIC author round runs on
+    # the composed request itself: the picked design's HTML is the base, the
+    # answers are the spec. The flow's last mile cannot depend on the
+    # model's mood. (An author ENGINE failure stays honest — never retried.)
+    if (
+        state.get("_template_base_id")
+        and user_text
+        and "Selected template:" in user_text
+        and not any(e["type"] in _produced for e in state["tool_events"])
+        and not state.get("_author_candidate")
+        and not state.get("_author_failed")
+        and not state.get("_author_blocked")
+        and not any(e["type"] == "author_failed" for e in state["tool_events"])
+    ):
+        ans_current, _ = _current_artifact(state)
+        ans_doc_id = arch.next_doc_id(ans_current)
+        try:
+            ans_candidate, _ans_err = _author_candidate(
+                state, types, contents, "create", user_text[:4000], ans_doc_id,
+                paper_model_used, user_text,
+            )
+        except Exception as exc:  # noqa: BLE001 — engine failure is honest
+            ans_candidate = None
+        if ans_candidate is not None:
+            state["document"] = ans_candidate
+            state["paper"] = None
+            # THE FLOW IS DONE: the model's re-spoken onboarding card is
+            # stripped — the document replaces it on the screen.
+            state["tool_events"] = [
+                e for e in state["tool_events"] if e.get("type") != "onboarding_shown"
+            ]
+            state["tool_events"].append({
+                "type": "document_created",
+                "doc_id": ans_candidate.get("doc_id"),
+                "version": ans_candidate.get("current"),
+                "title": ans_candidate.get("title"),
+                "template": ans_candidate.get("template") or "",
+                "pages": ans_candidate.get("pages") or 1,
+                "summary": user_text[:150],
+                "origin": "net",
+                "inferred": True,
+                "ts": datetime.now(timezone.utc).isoformat(),
+            })
+            _emit_paper_snapshot(progress, state)
+            reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
+
     # The PATHOLOGICAL variant: the model DID call author_document, the
     # engine failed, the tool result said so — and the model STILL replied
     # "changed ✓". The tool result is the truth; the chip must mark the

@@ -1120,6 +1120,71 @@ def test_model_block_wrong_shelf_value_prefills_are_dropped(monkeypatch):
     assert "Principal Sahab" not in json.dumps(ob["prefilled"])
 
 
+def test_answers_net_lands_the_document_when_the_model_re_spoke_the_flow(monkeypatch):
+    """THE ANSWERS NET (found live 2026-11-14): the modal's submit carried
+    the pick + the answers, and the lite model answered that turn by
+    RE-SPEAKING the onboarding block instead of calling author_document —
+    a re-ask after the teacher had done everything. The deterministic net
+    runs the author round on the composed request itself, strips the
+    re-asked card, and lands the document."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"text": (
+            "Zaroor!"
+            '<guided_onboarding><template_options category="application" />'
+            "</guided_onboarding>"
+        )}],
+    )
+    composed = (
+        "Selected template: Application — Formal\nCategory: application\nDetails:\n"
+        "- Addressed to: The Principal (told in the first message)\n"
+        "- Subject (the request): leave for three days"
+    )
+    result = ca.run_agent_turn(
+        None, [], composed,
+        template_base_id="tpl_application_formal", template_base_html=GOOD_HTML,
+    )
+    assert rec["author_calls"] == 1  # the net ran the round the model skipped
+    kinds = [e["type"] for e in result["tool_events"]]
+    assert "document_created" in kinds
+    ev = [e for e in result["tool_events"] if e["type"] == "document_created"][0]
+    assert ev["origin"] == "net"
+    assert "onboarding_shown" not in kinds  # the re-asked card is GONE
+    assert result["document"] is not None
+    assert "Here's your document" in result["reply"]
+    # the author round created from the picked design's own HTML
+    assert rec["author_requests"][0]["base_html"] == GOOD_HTML
+    assert rec["author_requests"][0]["operation"] == "create"
+    assert rec["author_requests"][0]["instruction"].startswith("Selected template:")
+
+
+def test_answers_net_does_not_double_run_after_a_real_author(monkeypatch):
+    """When the model DID call author_document and the document landed, the
+    answers net stands down — one artifact, one round."""
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                        "args": {"operation": "create", "instruction": "the answers"}}],
+             "text": ""},
+            {"text": "Here it is."},
+        ],
+    )
+    composed = (
+        "Selected template: Application — Formal\nCategory: application\nDetails:\n"
+        "- Addressed to: The Principal (told in the first message)"
+    )
+    result = ca.run_agent_turn(
+        None, [], composed,
+        template_base_id="tpl_application_formal", template_base_html=GOOD_HTML,
+    )
+    assert rec["author_calls"] == 1  # the model's own round, no net double
+    kinds = [e["type"] for e in result["tool_events"]]
+    assert "document_created" in kinds
+    ev = [e for e in result["tool_events"] if e["type"] == "document_created"][0]
+    assert ev["origin"] != "net"
+
+
 def test_flow_net_locks_category_and_skips_answered_questions(monkeypatch):
     """The flow net's onboarding now carries the extraction: locked
     category + filtered questions + prefilled details."""
