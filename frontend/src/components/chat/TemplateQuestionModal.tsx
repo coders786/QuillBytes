@@ -35,10 +35,54 @@ export interface ModalQuestion {
   required: boolean;
 }
 
+/** A detail the teacher ALREADY gave in their own words (the intake
+ *  extractor pulled it out of the first message). It never becomes a
+ *  question — it rides straight into the generated request. */
+export interface PrefilledValue {
+  id: string;
+  label: string;
+  value: string;
+  type: string; // text | date
+}
+
+/** Parse the onboarding event's prefilled payload defensively — model or
+ *  net noise must never crash the modal. */
+export function parsePrefilled(raw: unknown): PrefilledValue[] {
+  if (!Array.isArray(raw)) return [];
+  const out: PrefilledValue[] = [];
+  for (const p of raw.slice(0, 7)) {
+    const value = String((p as Record<string, unknown>)?.value || "").trim();
+    if (!value) continue;
+    out.push({
+      id: String((p as Record<string, unknown>)?.id || `p${out.length + 1}`),
+      label: String((p as Record<string, unknown>)?.label || "Detail"),
+      value,
+      type: (p as Record<string, unknown>)?.type === "date" ? "date" : "text",
+    });
+  }
+  return out;
+}
+
+function resolveDateWord(v: string): string {
+  // The extractor ships "today" / "tomorrow" as words; a date input needs
+  // the real ISO day.
+  const low = v.trim().toLowerCase();
+  if (low === "today") return todayISO();
+  if (low === "tomorrow") {
+    const d = new Date();
+    d.setDate(d.getDate() + 1);
+    const pad = (n: number) => String(n).padStart(2, "0");
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  }
+  return v;
+}
+
 interface TemplateQuestionModalProps {
   open: boolean;
   template: TemplateDef | null;
   questions: ModalQuestion[];
+  /** Details the teacher already gave — preseeded as answers, never asked. */
+  prefilled?: PrefilledValue[];
   busy?: boolean;
   /** The live working phrase (the engine's honest status). */
   statusPhrase?: string | null;
@@ -69,6 +113,7 @@ export default function TemplateQuestionModal({
   open,
   template,
   questions,
+  prefilled = [],
   busy = false,
   statusPhrase,
   onSubmit,
@@ -82,14 +127,22 @@ export default function TemplateQuestionModal({
   const resetRef = useRef<string>("");
 
   // A new template reopens the flow fresh; the same template keeps answers.
+  // THE PREFILL SEED (the "why are you asking what I just told you" fix):
+  // everything the teacher already said lands as a starting answer.
   useEffect(() => {
     const key = template?.id || "";
     if (open && resetRef.current !== key) {
       resetRef.current = key;
       setStep(0);
-      setValues({});
       setSkipped({});
+      const seeded: Record<string, string> = {};
+      for (const p of prefilled) {
+        if (!p.value) continue;
+        seeded[p.id] = p.type === "date" ? resolveDateWord(p.value) : p.value;
+      }
+      setValues(seeded);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, template?.id]);
 
   const q = questions[step] || null;
@@ -116,7 +169,14 @@ export default function TemplateQuestionModal({
   const composeMessage = (): string => {
     const lines: string[] = [`Selected template: ${template?.name || template?.id || ""}`];
     lines.push(`Category: ${template?.category || ""}`);
-    if (questions.length) lines.push("Details:");
+    if (questions.length || prefilled.length) lines.push("Details:");
+    // The teacher's OWN words first — these were never questions.
+    for (const p of prefilled) {
+      const v = (values[p.id] || p.value || "").trim();
+      if (!v) continue;
+      const shown = p.type === "date" ? prettyDate(resolveDateWord(v)) : v;
+      lines.push(`- ${p.label}: ${shown} (told in the first message)`);
+    }
     for (const qq of questions) {
       const v = (values[qq.id] || "").trim();
       if (skipped[qq.id] && !v) {
@@ -220,7 +280,11 @@ export default function TemplateQuestionModal({
               {generating
                 ? "Building your document…"
                 : questions.length
-                ? `Question ${Math.min(step + 1, questions.length)} of ${questions.length}`
+                ? `Question ${Math.min(step + 1, questions.length)} of ${questions.length}${
+                    prefilled.length ? ` · ${prefilled.length} already noted` : ""
+                  }`
+                : prefilled.length
+                ? `${prefilled.length} details noted — ready to build`
                 : "Ready to build"}
             </p>
           </div>

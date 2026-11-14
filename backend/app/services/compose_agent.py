@@ -262,6 +262,21 @@ AGENT_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full HTM
   The mobile UI renders Step 1 (the visual template cards) and Step 2 (the
   guided question form) from it; the tags never reach the screen. The user's
   next message then carries the template pick AND every answer.
+- EXTRACT FIRST (hard rule — NEVER re-ask what you were told): read the
+  teacher's message carefully BEFORE writing the block. Any detail they
+  already gave — the reason, the occasion, the date, the class, the school,
+  the subject, the recipient — is KNOWN: put it in that field's tag as
+  value="..." (e.g. <field id="reason" label="Reason" value="attending a
+  family wedding" ... />) and the UI prefills it silently. Asking for
+  information the teacher already provided is a BUG, not thoroughness.
+- CATEGORY DISCIPLINE: a leave application, sick leave, resignation,
+  admission or job request is ALWAYS category="application" — NEVER
+  "letter". "Letter" is standalone official correspondence on a letterhead
+  only. Exam/question/test paper is category="exam".
+- WHEN THE BLOCK IS SPOKEN, your conversational text is AT MOST ONE short
+  line (the card does the talking). No "Bilkul, banate hain" warm-up
+  paragraphs, no restating what the user asked — the teacher already knows
+  what they asked; show them the fastest path through the card.
 - RULE 2 — you hold the document through ONE power, the {TOOL_AUTHOR_DOCUMENT}
   tool: call it with operation "create" (a NEW document — the guided flow
   must be done: the user tapped a template, or said "just make it") or
@@ -2067,6 +2082,180 @@ _FLOW_CREATE_RE = re.compile(
 )
 
 
+# ---------------------------------------------------------------------------
+# THE INTAKE EXTRACTOR (the "why is Flash-Lite re-asking what I just told
+# it" fix — user mandate, 2026-11-14 screenshots): a DETERMINISTIC first
+# pass over the teacher's words, run BEFORE the guided flow opens. It
+# finds the document category with PHRASE-ANCHORED rules ("leave
+# application" can never degrade to "letter" — the lite model did exactly
+# that live) and pulls out the details the teacher ALREADY gave (reason,
+# date, class, school, subject). The onboarding then opens with the
+# category LOCKED and those questions GONE — the modal only ever asks
+# what is actually missing.
+# ---------------------------------------------------------------------------
+
+# Ordered — the FIRST hit wins, specific phrases before generic words.
+_CATEGORY_PHRASES: List[Tuple[re.Pattern, str]] = [
+    # application: leave/resignation/admission/job — NEVER "letter" for these
+    (re.compile(
+        r"\bleave\s*(?:application|app|letter|chhutti)?\b"
+        r"|\bapplication\s*(?:for\s*)?(?:leave|leave?\s*application)?\b"
+        r"|\b(?:chhutti|chutti)\s*ki\s*application\b"
+        r"|\bresign(?:ation)?\b"
+        r"|\b(?:job|admission|school|college)\s+application\b"
+        r"|\bwrite\s+(?:an?\s+|my\s+)?application\b"
+        r"|\bmy\s+application\b"
+        r"|\bapplication\s+(?:likh|bana|chahiye)", re.I), "application"),
+    # exam papers
+    (re.compile(
+        r"\bexam\s*paper|\bquestion\s*paper|\btest\s*paper|\bterm\s*exam"
+        r"|\bclass\s*test|\bmid\s*term|\bfinal\s*term|\bannual\s*exam"
+        r"|\bmcqs?\b|\bquiz\b|\bpercha|\bpercho|\bpracho", re.I), "exam"),
+    (re.compile(r"\bworksheets?\b|\bpractice\s*sheet|\bfill\s*in\s*the\s*blank", re.I), "worksheet"),
+    (re.compile(r"\bnotices?\b", re.I), "notice"),
+    (re.compile(r"\bcertificates?\b|\baward\b", re.I), "certificate"),
+    (re.compile(r"\bcover\s*(?:page|sheet)\b|\btitle\s*page\b|\bcover\s+(?:for|of)\b", re.I), "cover"),
+    (re.compile(r"\binvoices?\b|\bfee\s*(?:bill|voucher|receipt)|\breceipts?\b|\bbills?\b", re.I), "invoice"),
+    # letter LAST among the specific words — a bare "letter" only counts when
+    # no application/exam phrase matched above.
+    (re.compile(r"\bletter(?:head)?s?\b", re.I), "letter"),
+    (re.compile(r"\bpaper\b|\bprsu\b", re.I), "exam"),
+]
+
+# The reason the teacher ALREADY stated: everything from the inability or
+# the cause marker to the end of the message is the "why".
+_INABILITY_RE = re.compile(
+    r"(i\s+(?:can(?:'?|')?t|cannot|am\s+unable|am\s+not\s+able|will\s+not\s+be\s+able)"
+    r"|we\s+(?:can(?:'?|')?t|cannot)|my\s+(?:son|daughter|child)\s+(?:can(?:'?|')?t|cannot))\s*.*",
+    re.IGNORECASE | re.DOTALL,
+)
+_CAUSE_RE = re.compile(
+    r"(?:because|becuase|becouse|due\s+to|coz|cuz|kyun\s*ke|kyunki|kyunke|"
+    r"as\s+i\s+(?:am|was|can|could|have|will)|reason\s*[:\-])\s*(.+)",
+    re.IGNORECASE | re.DOTALL,
+)
+_DATE_TODAY_RE = re.compile(r"\b(?:today|aaj)\b", re.I)
+_DATE_TOMORROW_RE = re.compile(r"\b(?:tomorrow|kal|aglay\s*din)\b", re.I)
+_DATE_VERBAL_RE = re.compile(
+    r"\b(?:\d{1,2}(?:st|nd|rd|th)?\s+)?(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*"
+    r"(?:\s+\d{1,2}(?:st|nd|rd|th)?)?(?:,?\s+\d{4})?\b", re.I)
+_CLASS_RE = re.compile(
+    r"\bclass\s*(\d{1,2})\b|\bgrade\s*(\d{1,2})\b|\b(?:class|grade)\s*"
+    r"(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b"
+    r"|\b(\d{1,2})(?:st|nd|rd|th)\s+class\b", re.I)
+_CLASS_WORDS = {"one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+                "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11, "twelve": 12}
+_SCHOOL_RE = re.compile(
+    r"\b((?:[A-Z][A-Za-z&.]*|of|the|for)(?:\s+(?:[A-Z][A-Za-z&.]*|of|the|for)){0,4}\s+"
+    r"(?:High\s+School|Public\s+School|School|College|Academy|Institute|Campus|School\s+System))\b")
+_SUBJECT_RE = re.compile(
+    r"\b(sindhi|urdu|english|maths?|mathematics|science|physics|chemistry|biology|"
+    r"islamiat|islamic\s+studies|history|geography|computer\s+science|sst|"
+    r"social\s+studies|pak\s+studies|drawing|arts?)\b", re.I)
+
+
+def _intake_extract(user_text: str) -> Dict[str, Any]:
+    """Deterministic first pass over the teacher's words: the category
+    (phrase-anchored + explicit flag) and the details already given.
+    {category, explicit, fields} — fields is {} when nothing was stated."""
+    text = (user_text or "").strip()
+    low = text.lower()
+    category = None
+    for pat, cat in _CATEGORY_PHRASES:
+        if pat.search(low):
+            category = cat
+            break
+    fields: Dict[str, str] = {}
+    m = _INABILITY_RE.search(text) or _CAUSE_RE.search(text)
+    if m:
+        reason = re.sub(r"\s+", " ", m.group(0)).strip(" \t\n-–—:;")
+        if len(reason) >= 12:
+            fields["reason"] = reason[:280]
+    if _DATE_TODAY_RE.search(low):
+        fields["date"] = "today"
+    elif _DATE_TOMORROW_RE.search(low):
+        fields["date"] = "tomorrow"
+    else:
+        dm = _DATE_VERBAL_RE.search(text)
+        if dm and (dm.group(0).strip().lower() not in ("may",)):
+            fields["date"] = dm.group(0).strip()[:40]
+    cm = _CLASS_RE.search(low)
+    if cm:
+        num = next((g for g in cm.groups() if g), "")
+        num = str(_CLASS_WORDS.get(num.lower(), num))
+        if num.isdigit() and 1 <= int(num) <= 12:
+            fields["class_or_grade"] = f"Class {num}"
+    sm = _SCHOOL_RE.search(text)
+    if sm:
+        fields["school"] = re.sub(r"\s+", " ", sm.group(1)).strip()[:60]
+    subj = _SUBJECT_RE.search(low)
+    if subj and category in ("exam", "worksheet", "cover", "general"):
+        fields["subject"] = subj.group(1).title()[:40]
+    return {"category": category, "explicit": category is not None, "fields": fields}
+
+
+def _apply_intake_to_questions(
+    questions: List[Dict[str, Any]], fields: Dict[str, str], category: str
+) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Split a question set against the extracted fields: questions the
+    teacher already answered are REMOVED from the visible steps and ride
+    `prefilled` instead (same shape + value) so the composed request still
+    carries them. The modal only ever asks what is missing."""
+    cat = (category or "").lower()
+    prefilled: List[Dict[str, Any]] = []
+    remaining: List[Dict[str, Any]] = []
+    for q in questions or []:
+        qid = (q.get("id") or "").lower()
+        label = (q.get("label") or "").lower()
+        value: Optional[str] = None
+        if "date" in fields and (q.get("type") == "date" or qid == "date" or "date" in label):
+            value = fields["date"]
+        elif "reason" in fields and (
+            qid in ("reason", "details", "body", "message", "content")
+            or "reason" in label or "detail" in label or "the request" in label
+            or (cat in ("application", "letter") and (qid == "subject" or label.startswith("subject")))
+        ):
+            value = fields["reason"]
+        elif "class_or_grade" in fields and (
+            qid in ("class_or_grade", "class", "grade") or "class" in label or "grade" in label
+        ):
+            value = fields["class_or_grade"]
+        elif "school" in fields and (
+            qid in ("school_name", "organization", "school", "company", "institution")
+            or "school" in label or "organization" in label
+            or "company" in label or "institution" in label
+        ):
+            value = fields["school"]
+        elif "subject" in fields and cat not in ("application", "letter") and (
+            qid in ("subject_name", "subject") or label.startswith("subject")
+        ):
+            value = fields["subject"]
+        if value:
+            prefilled.append({**q, "value": value})
+        else:
+            remaining.append(q)
+    return remaining, prefilled
+
+
+def _onboarding_payload(
+    user_text: str, category_hint: str
+) -> Dict[str, Any]:
+    """The deterministic onboarding payload for the flow net / gate:
+    extraction-aware category (locked when the teacher's words were
+    explicit), the default questions MINUS the already-answered ones, and
+    the prefilled values that replace them."""
+    ex = _intake_extract(user_text)
+    category = ex["category"] or category_hint or "general"
+    questions = templates_library.default_questions(category)
+    questions, prefilled = _apply_intake_to_questions(questions, ex["fields"], category)
+    return {
+        "category": category,
+        "category_locked": ex["explicit"],
+        "questions": questions,
+        "prefilled": prefilled,
+    }
+
+
 def _extract_function_calls(response: Any) -> List[Tuple[str, Dict[str, Any]]]:
     """Pull (name, args) pairs out of a response object. Defensive against
     both real SDK responses and test doubles."""
@@ -2369,20 +2558,26 @@ def run_agent_turn(
             and not any(n == TOOL_AUTHOR_DOCUMENT for n, _ in calls)
             and _current_artifact(state)[0] is None
         ):
-            category = "general"
-            low = user_text.lower()
-            for cat in ("cover", "invoice", "certificate", "notice", "worksheet",
-                        "application", "letter", "exam"):
-                if cat in low:
-                    category = cat
-                    break
-            questions = templates_library.default_questions(category)
+            # THE INTAKE EXTRACTOR (the "leave application is a LETTER?"
+            # fix): the category and the already-given details come from
+            # the teacher's own words — phrase-anchored, deterministic,
+            # locked when explicit. The card opens on the right shelf with
+            # the answered questions already gone.
+            payload = _onboarding_payload(user_text, "general")
             state["tool_events"].append({
-                "type": "onboarding_shown", "category": category,
-                "questions": questions, "origin": "flow_net",
+                "type": "onboarding_shown",
+                "category": payload["category"],
+                "category_locked": payload["category_locked"],
+                "questions": payload["questions"],
+                "prefilled": payload["prefilled"],
+                "origin": "flow_net",
             })
             _emit_progress(progress, {
-                "type": "onboarding", "category": category, "questions": questions,
+                "type": "onboarding",
+                "category": payload["category"],
+                "category_locked": payload["category_locked"],
+                "questions": payload["questions"],
+                "prefilled": payload["prefilled"],
             })
 
         if not calls:
@@ -2441,14 +2636,11 @@ def run_agent_turn(
                 and not image_processed  # the photo IS the spec
                 and len(user_text) < 240  # a "just make it" burst is usually long
             ):
-                category = "general"
-                # The category comes from the teacher's own words — the
-                # onboarding card opens on the right template shelf.
-                for _cat in ("cover", "invoice", "certificate", "notice",
-                             "worksheet", "application", "letter", "exam"):
-                    if _cat in user_text.lower():
-                        category = _cat
-                        break
+                # THE INTAKE EXTRACTOR: phrase-anchored category from the
+                # teacher's own words (never the naive substring guess that
+                # put a leave application on the Letter shelf).
+                payload = _onboarding_payload(user_text, "general")
+                category = payload["category"]
                 state["_author_blocked"] = {
                     "authored": False,
                     "blocked_by_template_gate": True,
@@ -2469,14 +2661,20 @@ def run_agent_turn(
                     for e in state["tool_events"]
                 ) \
                         and not _templates_shown_in_history(history):
-                    questions = templates_library.default_questions(category)
                     state["tool_events"].append({
-                        "type": "onboarding_shown", "category": category,
-                        "questions": questions, "origin": "gate",
+                        "type": "onboarding_shown",
+                        "category": payload["category"],
+                        "category_locked": payload["category_locked"],
+                        "questions": payload["questions"],
+                        "prefilled": payload["prefilled"],
+                        "origin": "gate",
                     })
                     _emit_progress(progress, {
-                        "type": "onboarding", "category": category,
-                        "questions": questions,
+                        "type": "onboarding",
+                        "category": payload["category"],
+                        "category_locked": payload["category_locked"],
+                        "questions": payload["questions"],
+                        "prefilled": payload["prefilled"],
                     })
             else:
                 _emit_progress(progress, {
@@ -2571,7 +2769,29 @@ def run_agent_turn(
     if reply:
         reply = _strip_pseudo_calls(reply)
         onboarding = arch.extract_guided_onboarding(reply)
-        if onboarding and onboarding.get("questions"):
+        if onboarding and (onboarding.get("questions") or onboarding.get("prefilled")):
+            # THE INTAKE EXTRACTOR against the teacher's own words: the
+            # phrase-anchored category outranks the model's guess (the lite
+            # model live-classified a "leave application" as "letter"), and
+            # already-given details become prefilled values instead of
+            # repeated questions. The model's own value="..." fields (the
+            # EXTRACT FIRST prompt rule) join the same prefill list.
+            ex = _intake_extract(user_text)
+            category = onboarding["category"]
+            if ex["explicit"] and ex["category"] and ex["category"] != category:
+                category = ex["category"]
+            model_q = onboarding.get("questions") or []
+            value_prefilled = [q for q in model_q if (q.get("value") or "").strip()]
+            model_q = [q for q in model_q if not (q.get("value") or "").strip()]
+            model_q, ex_prefilled = _apply_intake_to_questions(
+                model_q, ex["fields"], category
+            )
+            prefilled = list(value_prefilled)
+            seen_ids = {p.get("id") for p in prefilled}
+            for p in ex_prefilled:
+                if p.get("id") not in seen_ids:
+                    prefilled.append(p)
+                    seen_ids.add(p.get("id"))
             existing_ob = next(
                 (e for e in state["tool_events"] if e.get("type") == "onboarding_shown"),
                 None,
@@ -2579,21 +2799,41 @@ def run_agent_turn(
             if existing_ob is None:
                 state["tool_events"].append({
                     "type": "onboarding_shown",
-                    "category": onboarding["category"],
-                    "questions": onboarding["questions"],
+                    "category": category,
+                    "category_locked": ex["explicit"],
+                    "questions": model_q,
+                    "prefilled": prefilled,
                     "origin": "model",
                 })
                 _emit_progress(progress, {
                     "type": "onboarding",
-                    "category": onboarding["category"],
-                    "questions": onboarding["questions"],
+                    "category": category,
+                    "category_locked": ex["explicit"],
+                    "questions": model_q,
+                    "prefilled": prefilled,
                 })
             elif existing_ob.get("origin") in ("flow_net", "gate", "legacy_tag"):
                 # The model's OWN tailored fields beat the deterministic net's
                 # defaults — swap the payload in place (one card on screen).
-                existing_ob["category"] = onboarding["category"]
-                existing_ob["questions"] = onboarding["questions"]
+                # The extractor still outranks the model on the CATEGORY and
+                # filters out anything the teacher already answered.
+                existing_ob["category"] = category
+                existing_ob["category_locked"] = ex["explicit"] or existing_ob.get("category_locked", False)
+                existing_ob["questions"] = model_q
+                merged_pf = list(existing_ob.get("prefilled") or [])
+                have = {p.get("id") for p in merged_pf}
+                for p in prefilled:
+                    if p.get("id") not in have:
+                        merged_pf.append(p)
+                existing_ob["prefilled"] = merged_pf
                 existing_ob["origin"] = "model"
+                _emit_progress(progress, {
+                    "type": "onboarding",
+                    "category": category,
+                    "category_locked": existing_ob["category_locked"],
+                    "questions": model_q,
+                    "prefilled": merged_pf,
+                })
         for pop in arch.extract_status_pops(reply):
             state["tool_events"].append({
                 "type": "status_pop", "pop_type": pop["type"], "text": pop["text"],
@@ -2604,14 +2844,23 @@ def run_agent_turn(
             for e in state["tool_events"]
         ):
             # LEGACY protocol tag — opens the onboarding with the server's
-            # default question set for that category.
-            questions = templates_library.default_questions(shown)
+            # default question set, still extraction-aware (the teacher's
+            # already-given details never become questions).
+            payload = _onboarding_payload(user_text, shown)
             state["tool_events"].append({
-                "type": "onboarding_shown", "category": shown,
-                "questions": questions, "origin": "legacy_tag",
+                "type": "onboarding_shown",
+                "category": payload["category"],
+                "category_locked": payload["category_locked"],
+                "questions": payload["questions"],
+                "prefilled": payload["prefilled"],
+                "origin": "legacy_tag",
             })
             _emit_progress(progress, {
-                "type": "onboarding", "category": shown, "questions": questions,
+                "type": "onboarding",
+                "category": payload["category"],
+                "category_locked": payload["category_locked"],
+                "questions": payload["questions"],
+                "prefilled": payload["prefilled"],
             })
         direct = arch.extract_artifacts(reply)
         if direct:
@@ -2744,6 +2993,19 @@ def run_agent_turn(
             "type": "author_failed",
             "detail": str(state.get("_author_failed"))[:160],
         })
+
+    # THE CARD DOES THE TALKING (user mandate, 2026-11-14: the model's
+    # opener on the onboarding turn — "Bilkul, leave application banate
+    # hain. Bas yeh chand details bata dein…" — is artificial filler that
+    # eats context on every chat). When the guided flow opened THIS turn,
+    # the visible words collapse to ONE short honest line; everything else
+    # lives in the card (templates + the remaining questions).
+    if any(e.get("type") == "onboarding_shown" for e in state["tool_events"]):
+        reply = (
+            "Design chun lein — jo aap ne bataya wo note hai, baqi main poochh "
+            "lunga. (Pick a design — what you told me is noted; I'll ask only "
+            "what's missing.)"
+        )
 
     return {
         "reply": (reply or "").strip(),

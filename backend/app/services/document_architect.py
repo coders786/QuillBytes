@@ -230,9 +230,11 @@ def _field_attr(attrs: str, name: str) -> str:
 
 def extract_guided_onboarding(text: str) -> Optional[Dict[str, Any]]:
     """The structured onboarding payload from a <guided_onboarding> block:
-    {category, questions: [{id, label, placeholder, type, required}]}. Fields
-    are capped at 7 (the hard UX mandate), types coerced to text|date,
-    required coerced to bool — model noise never reaches the UI."""
+    {category, questions: [{id, label, placeholder, type, required, value?}]}.
+    Fields are capped at 7 (the hard UX mandate), types coerced to text|date,
+    required coerced to bool — model noise never reaches the UI. A field the
+    model marked value="..." (the EXTRACT FIRST rule: the teacher already
+    answered it) carries that value; the caller prefills/skips it."""
     m = GUIDED_ONBOARDING_RE.search(text or "")
     if not m:
         return None
@@ -254,15 +256,17 @@ def extract_guided_onboarding(text: str) -> Optional[Dict[str, Any]]:
         if ftype not in ("text", "date"):
             ftype = "text"
         required = _field_attr(attrs, "required").lower() in ("true", "1", "yes")
-        questions.append(
-            {
-                "id": fid[:60],
-                "label": label[:120],
-                "placeholder": placeholder[:160],
-                "type": ftype,
-                "required": required,
-            }
-        )
+        value = _field_attr(attrs, "value")[:280]
+        entry: Dict[str, Any] = {
+            "id": fid[:60],
+            "label": label[:120],
+            "placeholder": placeholder[:160],
+            "type": ftype,
+            "required": required,
+        }
+        if value:
+            entry["value"] = value
+        questions.append(entry)
         if len(questions) >= MAX_ONBOARDING_QUESTIONS:
             break
     return {"category": (cat or "general").strip() or "general", "questions": questions}

@@ -39,7 +39,9 @@ import SessionSidebar from "@/components/chat/SessionSidebar";
 import SkillRail, { type SkillRow } from "@/components/chat/SkillRail";
 import TemplateCarousel from "@/components/chat/TemplateCarousel";
 import TemplateQuestionModal, {
+  parsePrefilled,
   type ModalQuestion,
+  type PrefilledValue,
 } from "@/components/chat/TemplateQuestionModal";
 import ToolEventChips from "@/components/chat/ToolEventChips";
 import VoiceMode from "@/components/chat/VoiceMode";
@@ -390,6 +392,7 @@ export default function ChatPage() {
   const [questionModal, setQuestionModal] = useState<{
     template: TemplateDef;
     questions: ModalQuestion[];
+    prefilled: PrefilledValue[];
   } | null>(null);
   const modalCardRef = useRef<HTMLDivElement | null>(null);
   // THE IN-APP NOTIFICATION (the doc-ready toast + the native one when the
@@ -411,9 +414,15 @@ export default function ChatPage() {
   const [liveTemplates, setLiveTemplates] = useState<string | null>(null);
   // THE GUIDED ONBOARDING mid-stream (the onboarding event carries the
   // at-most-7 questions before the final verdict pins them on the message).
+  // categoryLocked: the teacher's own words named the document type
+  // ("leave application") — Step 1 is skipped, the card opens on that
+  // category's shelf. prefilled: the details the teacher ALREADY gave —
+  // they ride the generated request without ever becoming questions.
   const [liveOnboarding, setLiveOnboarding] = useState<{
     category: string;
     questions: ModalQuestion[];
+    categoryLocked: boolean;
+    prefilled: PrefilledValue[];
   } | null>(null);
   // THE INSTANT PDF EXPORT — busy while the sheets capture + bind.
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -715,9 +724,11 @@ export default function ChatPage() {
     if (ev.type === "onboarding") {
       // THE GUIDED ONBOARDING OPENS (the deterministic flow net or the
       // model's <guided_onboarding> block): Step 1 + Step 2 render as one
-      // card under the streaming reply.
+      // card under the streaming reply. Extraction-aware: an explicit
+      // category arrives LOCKED and answered details arrive as prefills.
       setLiveOnboarding({
         category: ev.category || "general",
+        categoryLocked: ev.category_locked === true,
         questions: (Array.isArray(ev.questions) ? ev.questions : [])
           .slice(0, 7)
           .map((q: Record<string, unknown>, i: number) => ({
@@ -727,6 +738,7 @@ export default function ChatPage() {
             type: q?.type === "date" ? "date" : "text",
             required: q?.required === true,
           })),
+        prefilled: parsePrefilled(ev.prefilled),
       });
       return;
     }
@@ -1508,6 +1520,8 @@ export default function ChatPage() {
     index: number;
     category: string;
     questions: ModalQuestion[];
+    categoryLocked: boolean;
+    prefilled: PrefilledValue[];
   } | null>(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
       const m = messages[i];
@@ -1519,6 +1533,7 @@ export default function ChatPage() {
         return {
           index: i,
           category: String(ev.category || "general"),
+          categoryLocked: ev.category_locked === true,
           questions: (ev.questions as unknown as Record<string, unknown>[])
             .slice(0, 7)
             .map((q, qi) => ({
@@ -1528,6 +1543,7 @@ export default function ChatPage() {
               type: q?.type === "date" ? "date" : "text",
               required: q?.required === true,
             })),
+          prefilled: parsePrefilled(ev.prefilled),
         };
       }
     }
@@ -1557,12 +1573,26 @@ export default function ChatPage() {
 
   /** The ACTIVE onboarding (live mid-stream beats the persisted anchor) —
    *  where the modal's questions come from. */
-  const activeOnboarding: { category: string; questions: ModalQuestion[] } | null =
-    liveOnboarding
-      ? { category: liveOnboarding.category, questions: liveOnboarding.questions }
-      : onboardingAnchor
-      ? { category: onboardingAnchor.category, questions: onboardingAnchor.questions }
-      : null;
+  const activeOnboarding: {
+    category: string;
+    questions: ModalQuestion[];
+    categoryLocked: boolean;
+    prefilled: PrefilledValue[];
+  } | null = liveOnboarding
+    ? {
+        category: liveOnboarding.category,
+        questions: liveOnboarding.questions,
+        categoryLocked: liveOnboarding.categoryLocked,
+        prefilled: liveOnboarding.prefilled,
+      }
+    : onboardingAnchor
+    ? {
+        category: onboardingAnchor.category,
+        questions: onboardingAnchor.questions,
+        categoryLocked: onboardingAnchor.categoryLocked,
+        prefilled: onboardingAnchor.prefilled,
+      }
+    : null;
 
   /** A template was tapped in the guided flow: THE POP-UP OPENS and the AI
    *  asks ONE question at a time. Nothing is generated yet — strict rule. */
@@ -1573,6 +1603,7 @@ export default function ChatPage() {
       setQuestionModal({
         template: t,
         questions: activeOnboarding?.questions || [],
+        prefilled: activeOnboarding?.prefilled || [],
       });
     },
     [sending, activeOnboarding]
@@ -2349,6 +2380,7 @@ export default function ChatPage() {
                           templates={templates}
                           categories={categories}
                           detectedCategory={onboardingAnchor.category}
+                          categoryLocked={onboardingAnchor.categoryLocked}
                           pickedTemplateId={pickedTemplateId}
                           busy={sending}
                           onOpenQuestions={openQuestionModal}
@@ -2386,6 +2418,7 @@ export default function ChatPage() {
                   templates={templates}
                   categories={categories}
                   detectedCategory={liveOnboarding.category}
+                  categoryLocked={liveOnboarding.categoryLocked}
                   pickedTemplateId={pickedTemplateId}
                   busy={sending}
                   onOpenQuestions={openQuestionModal}
@@ -2875,6 +2908,7 @@ export default function ChatPage() {
         open={!!questionModal}
         template={questionModal?.template || null}
         questions={questionModal?.questions || []}
+        prefilled={questionModal?.prefilled || []}
         busy={sending}
         statusPhrase={sending ? workingPhrase(false) : null}
         cardRef={modalCardRef}

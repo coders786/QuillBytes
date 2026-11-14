@@ -1459,8 +1459,12 @@ export interface SkillEvent {
   /** onboarding events — THE GUIDED ONBOARDING opens (the deterministic
    *  flow net or the model's <guided_onboarding> block): the template
    *  carousel + the at-most-7 question form render as one card under the
-   *  streaming reply. */
+   *  streaming reply. category_locked: the teacher's own words named the
+   *  document type — Step 1 is skipped. prefilled: the details they
+   *  ALREADY gave — never re-asked, they ride into the request. */
   questions?: Array<Record<string, unknown>>;
+  category_locked?: boolean;
+  prefilled?: Array<Record<string, unknown>>;
   /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
   status_code?: number;
 }

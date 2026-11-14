@@ -38,7 +38,6 @@ from app.services.compose_engine import (
     INTAKE_END,
     INTAKE_START,
     INTERVIEW_GREETING,
-    CHAT_GREETING,
     SUGGEST_CAMERA,
     _extract_intake,
     _merge_intake,
@@ -371,7 +370,7 @@ def test_api_create_with_first_message_composes(client, fake_agent):
     assert "<style" in doc["html"] and "210mm" in doc["html"]
     assert doc["current"] == 1 and len(doc["versions"]) == 1
     roles = [m["role"] for m in body["messages"]]
-    assert roles == ["assistant", "teacher", "assistant"]  # greeting, teacher, reply
+    assert roles == ["teacher", "assistant"]  # NO greeting seed (user mandate) — straight to work
     assert "تيار" in body["messages"][-1]["text"]
     meta = body["messages"][-1]["meta"]
     assert meta["function_calling"] is True
@@ -578,7 +577,8 @@ def test_api_create_interview_session_greeting_is_first_question(client, fake_en
     assert res.status_code == 201, res.text
     body = res.json()
     assert body["mode"] == "interview"
-    # static greeting — no model call spent on it
+    # static greeting — no model call spent on it (interview KEEPS its seed:
+    # there the greeting IS the first interrogation question)
     assert fake_engine["n"] == 0
     assert body["messages"] == [{"role": "assistant", "text": INTERVIEW_GREETING, "meta": None}]
     assert "class" in body["messages"][0]["text"].lower()  # asks class first
@@ -588,17 +588,18 @@ def test_api_create_interview_session_greeting_is_first_question(client, fake_en
 
 
 def test_api_create_without_mode_defaults_to_chat(client, fake_engine):
-    """Engine v2: absent mode -> "chat" (was "instant" pre-v2), and the
-    chat greeting is the new plain ChatGPT-like opener."""
+    """Engine v2: absent mode -> "chat". USER MANDATE (2026-11-14): NO
+    seeded greeting — the artificial 'Hi, I'm Golu…' opener is gone; a new
+    chat opens EMPTY (the home hero guides; the greeting ate context on
+    every chat for nothing)."""
     body = client.post(
         "/api/compose",
         json={},
         headers={"x-institution-id": "inst-compose"},
     ).json()
     assert body["mode"] == "chat"
-    assert body["messages"][0]["text"] == CHAT_GREETING
-    assert body["messages"][0]["text"] != INTERVIEW_GREETING
-    assert fake_engine["n"] == 0  # greeting is static — no model call spent
+    assert body["messages"] == []
+    assert fake_engine["n"] == 0  # nothing spent — the chat is simply empty
 
 
 def test_api_interview_turn_stores_intake_and_paper(client, fake_agent):
@@ -724,9 +725,10 @@ def test_api_rejects_unknown_mode_gracefully(client, fake_agent):
         json={"mode": "yolo"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
-    # engine v2: unknown mode falls back to "chat" (was "instant"), no 500
+    # engine v2: unknown mode falls back to "chat", no 500, and — the user
+    # mandate — NO seeded greeting: the chat opens empty.
     assert body["mode"] == "chat"
-    assert body["messages"][0]["text"] == CHAT_GREETING
+    assert body["messages"] == []
 
 
 # ---------------------------------------------------------------------------
@@ -759,14 +761,18 @@ def test_api_chat_free_turn_stores_intake_no_paper(client, fake_agent):
         json={},
         headers={"x-institution-id": "inst-compose"},
     ).json()["id"]
+    # A free-chat turn (no create ask — the flow net stays out of it; the
+    # create-ask path is the onboarding card's, see the agent tests).
     body = client.post(
         f"/api/compose/{sid}/messages",
-        json={"text": "I need a paper for class 5"},
+        json={"text": "my class 5 students are brilliant this year"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
     assert body["paper"] is None
     assert body["intake"]["class_or_grade"] == "5"
     assert body["intake"]["ready"] is False
+    # NO seeded greeting on a fresh chat (user mandate): teacher turn first.
+    assert body["messages"][0]["role"] == "teacher"
     last = body["messages"][-1]
     assert last["role"] == "assistant"
     assert INTAKE_START not in last["text"]
@@ -1298,19 +1304,19 @@ def test_api_photo_only_turn_accepted(client, fake_agent):
 
 
 def test_api_legacy_instant_and_interview_modes_kept(client, fake_agent):
-    """Legacy modes keep their stored behaviour: "instant" greets with the
-    original GREETING and composes without tracking; "interview" keeps the
-    interrogation greeting (already pinned above) — both stay sticky on
-    message turns. All of them run through the SAME agentic engine; mode
-    only shapes the opening behaviour."""
+    """Legacy modes keep their stored behaviour: "instant" seeds NO greeting
+    any more (the user mandate killed every artificial opener; instant still
+    authors on the very first message), "interview" keeps the interrogation
+    greeting (there it IS the first question). All of them run through the
+    SAME agentic engine; mode only shapes the opening behaviour."""
     body = client.post(
         "/api/compose",
         json={"mode": "instant"},
         headers={"x-institution-id": "inst-compose"},
     ).json()
     assert body["mode"] == "instant"
-    assert body["messages"][0]["text"].startswith("Hi! I'm Golu — tell me what to make")
-    assert fake_agent["agent_systems"] == []  # static greeting, no agent call
+    assert body["messages"] == []  # no artificial opener
+    assert fake_agent["agent_systems"] == []  # no agent call without a turn
     # instant + first_message authors immediately via the agent
     fake_agent["script"] = [
         {"calls": AUTHOR_STEP, "text": ""},
@@ -1501,8 +1507,9 @@ def test_api_restore_engine_failure_keeps_session_with_apology(client, fake_agen
 
 
 def test_api_restore_without_history_keeps_greeting(client, fake_agent):
-    """restore={} (no history) behaves like a fresh session: the greeting is
-    appended, no agent call without a pending turn."""
+    """restore={} (no history) behaves like a fresh session: chat mode seeds
+    NOTHING (user mandate — no greeting), no agent call without a pending
+    turn. Interview mode still seeds its interrogation question."""
     res = client.post(
         "/api/compose",
         json={"mode": "chat", "restore": {"history": []}},
@@ -1510,9 +1517,15 @@ def test_api_restore_without_history_keeps_greeting(client, fake_agent):
     )
     assert res.status_code == 201, res.text
     body = res.json()
-    assert body["messages"][0]["role"] == "assistant"
-    assert body["messages"][0]["text"] == CHAT_GREETING
+    assert body["messages"] == []
     assert fake_agent["agent_systems"] == []
+    res2 = client.post(
+        "/api/compose",
+        json={"mode": "interview", "restore": {"history": []}},
+        headers={"x-institution-id": "inst-compose"},
+    )
+    assert res2.status_code == 201, res2.text
+    assert res2.json()["messages"][0]["text"] == INTERVIEW_GREETING
 
 
 def test_api_restore_history_is_capped(client, fake_agent):

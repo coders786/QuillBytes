@@ -928,3 +928,133 @@ def test_contents_carry_the_compact_document_view(monkeypatch):
     blob = "\n".join(texts)
     assert "CURRENT DOCUMENT" in blob
     assert "<style" not in blob and "<!DOCTYPE" not in blob
+
+
+# ---------------------------------------------------------------------------
+# THE INTAKE EXTRACTOR (2026-11-14 user mandate): Flash-Lite must EXTRACT
+# what the teacher already said — never re-ask it, never put a "leave
+# application" on the Letter shelf.
+# ---------------------------------------------------------------------------
+
+LEAVE_MSG = (
+    "Write my leave application — i can't some to ptm becuase i am working "
+    "hard on my SaaS project which benefits the printing of school.."
+)
+
+
+def test_intake_extractor_leave_application_is_application_never_letter():
+    """THE EXACT LIVE FAILURE (screenshot 2026-11-14): the lite model
+    recommended "Letter" for a leave application. The phrase-anchored
+    extractor locks application."""
+    ex = ca._intake_extract(LEAVE_MSG)
+    assert ex["category"] == "application"
+    assert ex["explicit"] is True
+    # the reason the teacher ALREADY gave is extracted
+    assert "working hard on my SaaS project" in ex["fields"]["reason"]
+    assert "ptm" in ex["fields"]["reason"].lower()
+
+
+def test_intake_extractor_category_phrases():
+    assert ca._intake_extract("i need a resignation letter today")["category"] == "application"
+    assert ca._intake_extract("make me a class test paper for maths")["category"] == "exam"
+    assert ca._intake_extract("write a letter to the principal")["category"] == "letter"
+    assert ca._intake_extract("a fee receipt for Ahmed")["category"] == "invoice"
+    assert ca._intake_extract("hello how are you")["explicit"] is False
+    assert ca._intake_extract("hello how are you")["category"] is None
+
+
+def test_intake_extractor_fields():
+    ex = ca._intake_extract("leave application for tomorrow, class 7, Agha Khan Boys School")
+    assert ex["fields"]["date"] == "tomorrow"
+    assert ex["fields"]["class_or_grade"] == "Class 7"
+    assert "Agha Khan Boys School" in ex["fields"]["school"]
+    ex2 = ca._intake_extract("exam paper of sindhi for class 5, 20 mcqs, date 14 Nov")
+    assert ex2["fields"]["date"].lower().startswith("14 nov") or ex2["fields"]["date"].lower() in ("14 nov", "nov 14")
+    assert ex2["fields"]["class_or_grade"] == "Class 5"
+    assert ex2["fields"]["subject"] == "Sindhi"
+
+
+def test_onboarding_payload_filters_answered_questions():
+    """The application set ships 6 questions; with the reason given, the
+    subject line AND the reason question are GONE from the visible steps
+    and ride prefilled instead."""
+    p = ca._onboarding_payload(LEAVE_MSG, "general")
+    assert p["category"] == "application"
+    assert p["category_locked"] is True
+    ids = [q["id"] for q in p["questions"]]
+    assert "reason" not in ids and "subject" not in ids
+    assert "recipient" in ids and "sender_name" in ids
+    pf = {q["id"] for q in p["prefilled"]}
+    assert "reason" in pf and "subject" in pf
+    for q in p["prefilled"]:
+        assert q["value"]
+
+
+def test_flow_net_locks_category_and_skips_answered_questions(monkeypatch):
+    """The flow net's onboarding now carries the extraction: locked
+    category + filtered questions + prefilled details."""
+    _patch_agent(monkeypatch, [{"text": "ok"}])
+    result = ca.run_agent_turn(None, [], LEAVE_MSG)
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["origin"] == "flow_net"
+    assert ob["category"] == "application"
+    assert ob["category_locked"] is True
+    assert all(q["id"] not in ("reason", "subject") for q in ob["questions"])
+    assert any(p["id"] == "reason" for p in ob["prefilled"])
+    # THE CARD DOES THE TALKING: the filler opener is replaced by one line
+    assert "Bilkul" not in result["reply"]
+    assert len(result["reply"].splitlines()) <= 2
+
+
+def test_model_block_wrong_category_is_corrected_by_extractor(monkeypatch):
+    """The lite model live-classified a leave application as "letter" —
+    the extractor's phrase-anchored verdict OVERRIDES the model's guess,
+    and the already-given reason becomes a prefill, not a question."""
+    reply = (
+        "Bilkul, leave application banate hain."
+        '<guided_onboarding><template_options category="letter" />'
+        '<questions_form max="7">'
+        '<field id="recipient" label="Addressed to" type="text" required="true" />'
+        '<field id="subject" label="Subject (the request)" type="text" required="true" />'
+        '<field id="sender_name" label="Your name" type="text" required="true" />'
+        "</questions_form></guided_onboarding>"
+    )
+    _patch_agent(monkeypatch, [{"text": reply}])
+    result = ca.run_agent_turn(None, [], LEAVE_MSG)
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    assert ob["origin"] == "model"
+    assert ob["category"] == "application"  # corrected from "letter"
+    assert ob["category_locked"] is True
+    ids = [q["id"] for q in ob["questions"]]
+    assert "subject" not in ids  # the request was already stated
+    assert "recipient" in ids
+    assert any(p["id"] == "subject" and "SaaS" in p["value"] for p in ob["prefilled"])
+
+
+def test_model_value_fields_become_prefills(monkeypatch):
+    """The EXTRACT FIRST prompt rule: a field the model marked value="…"
+    (the teacher already answered it) never shows as a question."""
+    reply = (
+        '<guided_onboarding><template_options category="cover" />'
+        '<questions_form max="7">'
+        '<field id="topic" label="Topic" type="text" required="true" value="Photosynthesis project" />'
+        '<field id="date" label="Date" type="date" required="true" />'
+        "</questions_form></guided_onboarding>"
+    )
+    _patch_agent(monkeypatch, [{"text": reply}])
+    result = ca.run_agent_turn(None, [], "make my project cover page about photosynthesis")
+    ob = [e for e in result["tool_events"] if e["type"] == "onboarding_shown"][0]
+    ids = [q["id"] for q in ob["questions"]]
+    assert "topic" not in ids and "date" in ids
+    assert any(p["id"] == "topic" and p["value"] == "Photosynthesis project" for p in ob["prefilled"])
+
+
+def test_guided_onboarding_value_attr_parses():
+    reply = (
+        '<guided_onboarding><questions_form max="7">'
+        '<field id="reason" label="Reason" type="text" required="true" value="family wedding" />'
+        "</questions_form></guided_onboarding>"
+    )
+    ob = arch.extract_guided_onboarding(reply)
+    assert ob is not None
+    assert ob["questions"][0]["value"] == "family wedding"

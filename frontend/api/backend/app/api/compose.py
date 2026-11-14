@@ -192,11 +192,14 @@ def _paper_language(paper: Dict[str, Any], fallback: str) -> str:
 
 
 def _greeting_for(mode: str) -> str:
+    """The (rare) seeded first message. USER MANDATE (2026-11-14): the chat
+    and instant modes seed NOTHING — the artificial 'Hi, I'm Golu…' opener
+    was filler that ate context on every chat; the home hero + the guided
+    flow already do that job. Only interview mode keeps its seed, because
+    there the greeting IS the first interrogation question."""
     if mode == "interview":
         return INTERVIEW_GREETING
-    if mode == "instant":
-        return GREETING
-    return CHAT_GREETING
+    return ""
 
 
 def _to_out(s: ComposeSession) -> ComposeSessionOut:
@@ -381,8 +384,9 @@ def create_compose_session(
     # row an identity inside the open transaction (no commit yet) so the
     # failure path below can delete it again — no orphan "New paper" rows.
     db.flush()
-    if not restoring or not (dto.restore.history or []):
-        _append(db, s, "assistant", _greeting_for(mode))
+    greeting = _greeting_for(mode)
+    if greeting and (not restoring or not (dto.restore.history or [])):
+        _append(db, s, "assistant", greeting)
     if restoring:
         # The rebuilt session is durable NOW — a failing pending turn must
         # never lose the restored conversation (it would 404 again on the
