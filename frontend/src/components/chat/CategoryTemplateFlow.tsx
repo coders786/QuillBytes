@@ -8,6 +8,7 @@ import {
   FileText,
   LayoutGrid,
   Loader2,
+  Palette,
   Sparkles,
   X,
 } from "lucide-react";
@@ -54,6 +55,9 @@ interface CategoryTemplateFlowProps {
   onPickCategory?: (catId: string) => void;
   /** Template tapped → the question modal opens. */
   onOpenQuestions: (t: TemplateDef) => void;
+  /** BUILD YOUR OWN DESIGN (user mandate): no template — the AI plans the
+   *  layout itself from what the teacher already said. */
+  onBuildOwn?: () => void;
 }
 
 function TemplateThumb({ html, title }: { html: string; title: string }) {
@@ -92,6 +96,7 @@ export default function CategoryTemplateFlow({
   busy = false,
   onPickCategory,
   onOpenQuestions,
+  onBuildOwn,
 }: CategoryTemplateFlowProps) {
   const [cat, setCat] = useState<string | null>(categoryLocked ? detectedCategory : null);
   /** The locked category follows the extractor when it refines live (the
@@ -327,6 +332,44 @@ export default function CategoryTemplateFlow({
                 </button>
               );
             })}
+
+            {/* BUILD YOUR OWN DESIGN (user mandate): the escape from every
+                canned design — the AI plans the layout itself from the
+                details the teacher already gave. */}
+            {onBuildOwn && (
+              <button
+                role="option"
+                aria-selected={false}
+                disabled={busy}
+                onClick={onBuildOwn}
+                title="No template — the AI designs it itself from what you said"
+                className="group shrink-0 text-left rounded-2xl border border-dashed border-zinc-300 hover:border-zinc-500 hover:shadow-sm transition disabled:opacity-60"
+                style={{ width: CARD_W }}
+              >
+                <div className="h-[213px] rounded-t-[14px] bg-zinc-50 flex flex-col items-center justify-center gap-2 px-4">
+                  <span className="w-11 h-11 rounded-2xl bg-white border border-zinc-200 flex items-center justify-center shadow-sm">
+                    <Palette className="w-5 h-5 text-zinc-500" strokeWidth={1.75} />
+                  </span>
+                  <p className="text-[12px] font-semibold text-zinc-500 text-center leading-snug">
+                    The AI plans the layout itself
+                  </p>
+                </div>
+                <div className="px-2.5 pt-2 pb-1.5">
+                  <p className="text-[13px] font-semibold text-zinc-900 leading-tight">
+                    Build Your Own Design
+                  </p>
+                  <p className="text-[10px] text-zinc-400 leading-snug pt-0.5">
+                    No fixed template — fresh from your words
+                  </p>
+                </div>
+                <div className="px-2.5 pb-2.5">
+                  <span className="flex items-center justify-center gap-1.5 w-full h-8 rounded-lg bg-zinc-50 text-zinc-500 text-[11.5px] font-semibold transition group-hover:bg-zinc-900 group-hover:text-white">
+                    <Sparkles className="w-3.5 h-3.5" />
+                    Let AI design it
+                  </span>
+                </div>
+              </button>
+            )}
           </div>
         </div>
       )}

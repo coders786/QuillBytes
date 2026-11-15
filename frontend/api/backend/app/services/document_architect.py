@@ -152,6 +152,24 @@ applications, notices, certificates, invoices — anything a school prints.
    `data-just-updated="true"` (exact attribute, lowercase) — the mobile PDF
    previewer flash-highlights exactly those blocks for the teacher. On a
    fresh create, stamp nothing.
+6. EXAM STRUCTURE INTELLIGENCE (the regional paper law): an exam paper's
+   sections follow the SUBJECT'S convention, always in the paper's own
+   language, with per-section mark notes that add up to the total.
+   - STEM subjects (Math, Science, Physics, Chemistry, Biology, Computer):
+     Section A — MCQs / objective; Section B — short-answer questions;
+     Section C — long / detailed questions.
+   - LANGUAGE subjects (Sindhi, Urdu, English as a language): Section A —
+     MCQs / objective; Section B — a FEW short-answer questions; Section C —
+     a GRAMMAR section (noun/verb/gender/plural/idioms/translation exercises)
+     — long essay questions do NOT belong there.
+   - PRIMARY classes (Class 1–5): generous ruled answer lines under every
+     question, bigger type, fewer questions per sheet.
+7. THE PHOTO IS THE LAW: when the conversation carries a photo of a
+   pre-composed paper/document, that picture's format WINS over every
+   default — mirror its exact header, section layout, marks distribution
+   and numbering style (read it with your eyes). Only fill its blanks with
+   what the teacher gave; never impose the section defaults above on a
+   paper whose shape the teacher already showed you.
 
 {_HONORIFIC_RULE}
 

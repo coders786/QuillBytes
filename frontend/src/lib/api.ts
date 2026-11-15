@@ -1073,8 +1073,9 @@ export async function selectPaperVersion(
 // ---------------------------------------------------------------------------
 
 export const PAPER_MODELS: ChatModelOption[] = [
-  { id: "gemini-3.5-flash", label: "Paper 3.5", desc: "production default" },
-  { id: "gemini-3.6-flash", label: "Paper 3.6", desc: "flash 3.6" },
+  { id: "auto", label: "Smart", desc: "picks itself per turn (default)" },
+  { id: "gemini-3.5-flash", label: "Paper 3.5", desc: "fast, reliable" },
+  { id: "gemini-3.6-flash", label: "Paper 3.6", desc: "vision-strong" },
   { id: "gemini-3.7-flash", label: "Paper 3.7", desc: "strongest, slower" },
   { id: "gemini-3.8-flash", label: "Paper 3.8", desc: "newest" },
 ];

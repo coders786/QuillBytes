@@ -203,12 +203,18 @@ def smart_route_chat_model(
 
 
 PAPER_MODEL_REGISTRY: Dict[str, str] = {
-    "gemini-3.5-flash": "Author engine — the production default (fast, reliable)",
-    "gemini-3.6-flash": "Flash 3.6",
+    "auto": "Smart — routes itself per turn (default)",
+    "gemini-3.5-flash": "Author engine — fast, reliable",
+    "gemini-3.6-flash": "Flash 3.6 — vision-strong",
     "gemini-3.7-flash": "Flash 3.7 — strongest (slower on heavy documents)",
     "gemini-3.8-flash": "Flash 3.8 — newest",
 }
-DEFAULT_PAPER_MODEL = PAPER_MODEL
+# SMART MODELING FOR THE PAPER ENGINE (user mandate): "use Smart modeling for
+# paper vision and ocr and it's creation not just for chat model" — "auto"
+# routes: photos / PDFs / an OCR ask on the turn -> the vision-strong brain
+# (it must READ the sheet to rebuild its format); plain text -> the fast
+# production author. A teacher pick from THE BRAINS panel still wins.
+DEFAULT_PAPER_MODEL = "auto"
 
 
 def resolve_paper_model(raw: Optional[str]) -> str:
@@ -465,10 +471,16 @@ camera. If the teacher asks for a PDF action but attached no files this turn,
 ask them to attach the PDF file(s) — never pretend a file is there.
 
 PHOTOS: when a photo arrives, read it carefully with your eyes. Call
-save_intake with everything you can read from it. If it shows a document the
-teacher wants rebuilt, run the new-document flow (the <guided_onboarding>
-block) — but you already know most answers, so ask only what the photo
-leaves unclear (a photo plus a "make this" can go straight to the author).
+save_intake with everything you can read from it — school, class, subject,
+exam title, date, time, total marks, sections, question counts, names. THE
+FRICTION RULE (hard mandate): a fact the photo shows is a fact the teacher
+never types — extract it, remember it, and NEVER ask for it.
+PRE-COMPOSED PAPER PHOTO: if the photo is a ready-made paper or document,
+THAT picture is the design. Do NOT speak the <guided_onboarding> block and
+do NOT show templates — remember its exact format and call
+{TOOL_AUTHOR_DOCUMENT} directly to rebuild it in that shape, asking only
+what the photo and the conversation both leave unclear. (A photo plus a
+"make this" can go straight to the author.)
 
 FREE CHAT: if the teacher is just talking (greeting, question about you,
 anything unrelated to documents), simply talk back warmly in 1-3 sentences.
@@ -513,10 +525,17 @@ turn.""",
 }
 
 _IMAGE_TURN_NOTE = """The teacher sent a photo (attached). Read everything you can with
-your eyes, then call save_intake with what you recognized (school, class,
-subject, names, dates, marks). If the photo shows a document they want
-rebuilt, run the new-document flow: emit <show_templates/> and ask only what
-the photo leaves unclear."""
+your eyes, then call save_intake with EVERY key fact the photo carries — school,
+class, subject, exam title, date, time, total marks, sections, question counts,
+names. THE FRICTION RULE: whatever the photo shows is a fact the teacher never
+has to type — never ask for it.
+If the photo is a pre-composed paper or document: THAT picture is the design.
+Do NOT emit <show_templates/> and do NOT open the guided flow — remember its
+exact format (header, sections, marks distribution, numbering) and call
+author_document directly to rebuild it in that shape. Ask only what the photo
+and the conversation both leave unclear.
+If the photo shows something else they want remade (a handout, a page, a
+notice), the same rule holds: use its layout, no template card."""
 
 _REGENERATE_NOTE = (
     "SYSTEM NOTE (Regenerate): the teacher pressed REGENERATE on the document "
@@ -3107,6 +3126,23 @@ def run_agent_turn(
         chat_model_used = picked_chat_model
         chat_thinking = COMPOSER_THINKING
     paper_model_used = resolve_paper_model(paper_model)
+    if paper_model_used == "auto":
+        # THE PAPER ENGINE'S SMART ROUTE: vision work (photos, PDFs, an OCR
+        # ask) rides the vision-strong brain — it has to READ the sheet to
+        # rebuild its format and mine every key fact; plain text rides the
+        # fast production author. Zero added latency, deterministic.
+        paper_vision = bool(files or images or image_data_url) or bool(
+            _OCR_ASK_RE.search(user_text or "")
+        )
+        paper_model_used = "gemini-3.6-flash" if paper_vision else "gemini-3.5-flash"
+        _emit_progress(progress, {
+            "type": "status",
+            "phase": "engine",
+            "message": (
+                f"Paper route: {paper_model_used} — "
+                + ("vision on the turn (photo/PDF/OCR)" if paper_vision else "plain authoring")
+            ),
+        })
     _emit_progress(progress, {"type": "status", "phase": "thinking"})
     system = AGENT_SYSTEM_PROMPT + (_MODE_ADDENDUM.get(mode) or "")
     normalized_intake = _merge_intake(intake, None)

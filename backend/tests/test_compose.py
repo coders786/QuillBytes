@@ -2161,7 +2161,7 @@ def test_api_templates_endpoint(client):
     for c in cats:
         assert c["label"]
     tpls = body["templates"]
-    assert len(tpls) == 36
+    assert len(tpls) == 37
     ids = {t["id"] for t in tpls}
     assert {
         "tpl_cover_classic", "tpl_exam_standard", "tpl_worksheet_friendly",
@@ -2171,10 +2171,18 @@ def test_api_templates_endpoint(client):
         "tpl_application_corporate", "tpl_application_casual",
         "tpl_application_detailed",
     } <= ids
-    # EVERY category has EXACTLY 4 templates, and nothing leaks across.
+    # THE EXAM PAIR (user mandate: "for examination docs always remember add
+    # two kind of designs, question paper only and Q paper with answer lines
+    # for primary") — the exam shelf ALWAYS carries both kinds.
+    exam_names = {t["name"] for t in tpls if t["category"] == "exam"}
+    assert any("answer lines" in n.lower() for n in exam_names), exam_names
+    assert any("standard" in n.lower() or "question paper" in n.lower() for n in exam_names)
+    assert "tpl_exam_answerlines" in ids
+    # EVERY category owns its shelf (exam may carry the extra pair design),
+    # and nothing leaks across.
     from collections import Counter
     per_cat = Counter(t["category"] for t in tpls)
-    assert all(per_cat[c["id"]] == 4 for c in cats)
+    assert all(per_cat[c["id"]] >= 4 for c in cats)
     assert set(per_cat.keys()) == cat_ids
     for t in tpls:
         assert t["html"].strip().lower().startswith("<!doctype html>")

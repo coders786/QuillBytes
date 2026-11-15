@@ -1284,6 +1284,20 @@ export default function ChatPage() {
     [sending, send]
   );
 
+  /** BUILD YOUR OWN DESIGN (user mandate): the shelf's last tile — no
+   *  canned design. The pick clears so NO base template rides the turn and
+   *  the architect plans the layout itself from what the teacher already
+   *  said (the photo's format when one is attached — that is the law). */
+  const buildOwnDesign = useCallback(() => {
+    if (sending) return;
+    setPickedTemplateId(null);
+    void send(
+      "Build your own design — plan the layout yourself from what I already told you. Don't use any template.",
+      undefined,
+      { template: null }
+    );
+  }, [sending, send]);
+
   /** THE INSTANT PDF EXPORT (the spec's [⬇️ Instant Download PDF]): the
    *  sheets come off the SAME capture engine the preview renders — one
    *  engine, zero drift — and bind into a real A4 .pdf client-side. If the
@@ -2602,6 +2616,7 @@ export default function ChatPage() {
                           pickedTemplateId={pickedTemplateId}
                           busy={sending}
                           onOpenQuestions={openQuestionModal}
+                          onBuildOwn={buildOwnDesign}
                         />
                       )}
 
@@ -2640,6 +2655,7 @@ export default function ChatPage() {
                   pickedTemplateId={pickedTemplateId}
                   busy={sending}
                   onOpenQuestions={openQuestionModal}
+                  onBuildOwn={buildOwnDesign}
                 />
               )}
 

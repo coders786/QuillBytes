@@ -169,7 +169,7 @@ _register(
     "tpl_exam_standard",
     "Exam Paper — Standard",
     "exam",
-    "Board-style exam: header block, section instructions, numbered questions with marks.",
+    "Question paper only — board-style: header block, sections, numbered questions with marks.",
     "#7c2d12",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Examination Paper</title><style>
@@ -221,6 +221,70 @@ _register(
       <div class="body">[Question text goes here?]
         <div class="ansline"></div><div class="ansline"></div>
       </div><span class="marks">[4]</span></div>
+  </div>
+</div>
+</body></html>""",
+)
+
+_register(
+    "tpl_exam_answerlines",
+    "Q Paper + Answer Lines",
+    "exam",
+    "Question paper only, with ruled answer lines under every question — the primary-class design.",
+    "#155e75",
+    """<!DOCTYPE html>
+<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Examination Paper</title><style>
+""" + _page_css(
+    "#155e75", "#fff", "Georgia, 'Times New Roman', serif",
+    """
+    .page { padding: 13mm 15mm; }
+    .head { text-align: center; border-bottom: 1.6pt solid #155e75; padding-bottom: 3mm; }
+    .school { font-size: 15pt; font-weight: bold; letter-spacing: 0.3mm; }
+    .exam-title { font-size: 11.5pt; margin-top: 1.4mm; }
+    .head-meta { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 2.6mm; }
+    .strip { display: flex; justify-content: space-between; border: 0.8pt solid #155e75;
+             padding: 2mm 3mm; font-size: 10.5pt; margin-top: 3mm; }
+    .section { margin-top: 5mm; }
+    .sec-title { font-size: 11.5pt; font-weight: bold; background: #e0f2f7; color: #155e75;
+                 padding: 1.6mm 3mm; border-left: 1.6mm solid #155e75; }
+    .sec-note { font-size: 9.5pt; color: #555; margin: 1.4mm 0 2.4mm; font-style: italic; }
+    .q { margin-bottom: 3.4mm; font-size: 11pt; line-height: 1.55; }
+    .q .top { display: flex; gap: 2.6mm; }
+    .q .no { min-width: 7.5mm; font-weight: bold; }
+    .q .body { flex: 1; }
+    .q .marks { min-width: 12mm; text-align: right; color: #444; }
+    .opts { margin-top: 1mm; display: flex; flex-wrap: wrap; gap: 0 6mm; }
+    .opts span { white-space: nowrap; }
+    .ansline { border-bottom: 0.5pt dotted #666; height: 8.5mm; }
+    .rtl { direction: rtl; text-align: right; }
+""") + """
+</style></head><body>
+<div class="page">
+  <div class="head">
+    <div class="school">[School Name]</div>
+    <div class="exam-title">[First Term Examination 2026 &mdash; Subject]</div>
+    <div class="head-meta"><span>Class: [Class]</span><span>Time: [1 Hour]</span></div>
+  </div>
+  <div class="strip"><span>Total Marks: [25]</span><span>Date: [DD-MM-YYYY]</span></div>
+  <div class="section">
+    <div class="sec-title">Section A &mdash; Multiple Choice Questions</div>
+    <div class="sec-note">Tick (&#10003;) the right answer. Each carries [1] mark.</div>
+    <div class="q"><div class="top"><span class="no">1.</span>
+      <div class="body">[Question text goes here?]
+        <div class="opts"><span>a) [opt]</span><span>b) [opt]</span><span>c) [opt]</span><span>d) [opt]</span></div>
+      </div><span class="marks">[1]</span></div></div>
+    <div class="q"><div class="top"><span class="no">2.</span>
+      <div class="body">[Question text goes here?]</div><span class="marks">[1]</span></div></div>
+  </div>
+  <div class="section">
+    <div class="sec-title">Section B &mdash; Short Questions</div>
+    <div class="sec-note">Write your answers on the lines.</div>
+    <div class="q"><div class="top"><span class="no">3.</span>
+      <div class="body">[Question text goes here?]</div><span class="marks">[2]</span></div>
+      <div class="ansline"></div><div class="ansline"></div></div>
+    <div class="q"><div class="top"><span class="no">4.</span>
+      <div class="body">[Question text goes here?]</div><span class="marks">[3]</span></div>
+      <div class="ansline"></div><div class="ansline"></div><div class="ansline"></div></div>
   </div>
 </div>
 </body></html>""",
