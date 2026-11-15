@@ -360,10 +360,11 @@ export default function A4Preview({
         )}
       </div>
 
-      {/* The A4 canvas — a pure viewer; in mark mode, taps drop pins. */}
+      {/* The A4 canvas — a pure viewer; in mark mode the SHIELD below
+          catches taps (this wrapper must NOT also listen — one tap, one
+          pin; the shield is the single entry). */}
       <div
         ref={wrapRef}
-        onClick={handleCanvasClick}
         className={`flex-1 min-h-0 overflow-auto sd-chat-scroll px-2 py-3 ${
           markMode ? "cursor-crosshair select-none" : ""
         }`}
