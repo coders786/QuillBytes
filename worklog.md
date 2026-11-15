@@ -233,3 +233,47 @@ details — use gemini 3.5 flash lite for talking and short msg generating."
   layer was eating literal "[m" sequences; the real bytes were always
   "const [marks,". No corruption; tsc re-run without a pipe: exit 0.
 - Tests: frontend tsc clean; no backend change (no pytest, no sync).
+
+## #31 — 2026-11-16 · The floating voice — Golu drops from the sky, the box stays one line
+
+- USER MANDATE (screenshot: the empty composer rendered huge): "why is the
+  prompt box so big" + "add any time mic speak button, use a different and
+  unique icon" + "completely rework the speaker, don't transition to
+  another screen ever — for mic use a floating Golu taken from above to
+  below and slightly enlarged."
+- THE HEIGHT LAW (Composer): empty = EXACTLY one line — the inline
+  grow-height is now CLEARED whenever the value is empty, so no stale
+  measurement (font swap, transient prefill) can ever latch the 140px cap
+  onto an empty box; growth only with real content, cap lowered 140 -> 120.
+- THE ANY-TIME SPEAK MARK (GoluVoiceIcon): NOT a mic — Golu himself as an
+  icon (ink blob + two sound arcs), brand-new unique mark. It sits INSIDE
+  the composer on the LEFT, permanently: empty, typed, sending — always
+  thumb-reach. The old right-slot mic that vanished the moment you typed is
+  gone; the trailing slot is now ALWAYS send (black when ready, quiet coin
+  when not). Hero "Speak to Golu" wears the same mark.
+- THE FLOATING VOICE (VoiceGolu replaces VoiceMode, file deleted): tapping
+  speak ANYWHERE drops Golu out of the sky — translateY(-56vh) -> 0 over
+  740ms spring ease, landing right ABOVE the composer at scale 1.08
+  (slightly enlarged, 112px blob with listening rings). NO backdrop, NO
+  route, NO full-screen takeover — the chat stays visible and usable behind
+  him; the mic is an input method, not a mode. He listens (live seconds),
+  the words go to the backend's Gemini ASR and land in the composer as a
+  DRAFT (Send stays the teacher's decision), then he floats back up. The
+  Web Speech dictation path (useDictation) is fully retired — one recorder
+  (MediaRecorder) + one ASR round trip for every browser; errors are one
+  quiet line that leaves on its own; the 58s watchdog finishes long thoughts
+  before the recorder's silent 60s cap drops them.
+- THE FULL-SCREEN INTERROGATION IS GONE (superseded by this mandate): the
+  scripted 3-question TTS interview with its own header/footer/typed
+  fallback no longer exists; voice flows into the ONE composer and the
+  existing pipeline (type card, essentials, onboarding) takes it from there.
+- Tests: frontend tsc clean (real exit code, no pipe); no backend change.
+- ADDENDUM (found in the same ship's production E2E): the STREAMING draft
+  rendered the model's raw tokens — the teacher watched
+  "<guided_onboarding><template_options …/>" machine junk grow in the bubble
+  mid-turn. NEW draftDisplay net: the moment a machine block begins
+  (<guided_onboarding>, <show_templates/>, <status_pop>, <call:, skill
+  events) the human words are done — only the clean lead sentence renders
+  while streaming; the block still drives the real UI through its own event
+  path. The landed messages were already scrubbed; the live stream now is
+  too.

@@ -298,6 +298,25 @@ function displayAssistantText(t: string): string {
   return out.replace(/[ \t]{2,}/g, " ").trim();
 }
 
+/**
+ * draftDisplay — the SAME net for the LIVE stream (user mandate: "broken
+ * text" never shows, not even while Golu is still writing). The streaming
+ * draft carries the model's raw tokens: the moment a machine block begins
+ * (<guided_onboarding>, <show_templates/>, <status_pop>, <call:…, a
+ * <skill …> event) the human words are DONE — everything from that tag on
+ * is engine wiring, never prose. Only the clean lead sentence renders in
+ * the growing bubble; the block itself still drives the real UI (the type
+ * card, the shelf) through its own event path.
+ */
+function draftDisplay(t: string): string {
+  if (!t || t.indexOf("<") < 0) return t;
+  const cut = t.search(
+    /<(guided_onboarding|show_templates|status_pop|call:|skill_event|template_options|questions_form|guided_)[\s/>]/
+  );
+  const out = cut >= 0 ? t.slice(0, cut) : t;
+  return out.replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trimEnd();
+}
+
 function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
   if (!meta || typeof meta !== "object") return null;
   const engine = typeof meta.engine === "string" ? meta.engine : "";
@@ -2783,7 +2802,7 @@ export default function ChatPage() {
                     </span>
                   </div>
                   <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm">
-                    {liveDraft}
+                    {draftDisplay(liveDraft)}
                     <span
                       className="inline-block w-[2px] h-4 ml-0.5 align-middle bg-zinc-700 animate-pulse"
                       aria-hidden
