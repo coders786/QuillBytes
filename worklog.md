@@ -467,3 +467,34 @@ favicon all restored, node removed. Injected chat (?s=fxtest) → FX fired:
 mid-animation screenshot shows the ink circle half-drawn around Golu's
 bubble with the pop; settled state clean; the fullscreen inspector rides
 up over the chat with the share trio + true A4 inside.
+
+## #35 — 2026-11-15 · Golu travels — one mascot, never parked
+
+- THE MANDATE: "Golu should not live near the prompt bar all the time —
+  he should travel from the above and near the SonarDocs to above the
+  prompt bar; the mascot should also not be on the SonarDocs title,
+  because logically there is only one Golu — he travels and has a
+  presence."
+- THE ONE-GOLU RULE: every static stamp is gone — the header title face,
+  the face on every reply, the live-answer face and the EssentialsFlow
+  card faces (text labels stay). Exactly one Golu SVG per screen,
+  verified in E2E (header svgs back to 3, cel svgs 1).
+- THE RESERVED SEAT: the title keeps an empty w-6 slot where the old
+  stamp lived, so the header never shifts — when Golu visits the header
+  he lands exactly there, scaled to the seat.
+- THE JOURNEY (GoluCel v5): on load he snaps pre-paint to the sky above
+  the seat and FALLS onto it (950ms, overshoot landing), dwells ~2.4s
+  beside the title, then glides down an ARC to his post above the
+  composer — Y rides the outer node, X+scale an inner node on a
+  different easing, so the path curves instead of cutting a diagonal.
+  Transform-only end to end: compositor-driven, native refresh rate.
+- THE WANDER + THE SUMMONS: idle 26–40s and he hops back up to the
+  perch, keeps watch, glides home; voice waking, a working turn (he
+  hangs at his post THINKING — the old header cue moved into him) or a
+  typed line rushes him home in 600ms. A 260ms re-seat glide handles
+  viewport shifts while parked. prefers-reduced-motion: no travel —
+  he stays home, still.
+- Verified (tsc clean; agent-browser E2E, 1440x900 + 390x844): parked
+  exactly on the seat rect (24px beside the title), mid-fall captured
+  above the viewport (y=-92), home above the composer (108px), summon
+  flight after typing verified, zero page errors on both viewports.

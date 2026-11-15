@@ -28,7 +28,6 @@ import Composer from "@/components/chat/Composer";
 import CopyButton from "@/components/chat/CopyButton";
 import DocumentCard from "@/components/chat/DocumentCard";
 import EssentialsFlow from "@/components/chat/EssentialsFlow";
-import Mascot from "@/components/chat/Mascot";
 import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
@@ -690,6 +689,11 @@ export default function ChatPage() {
   }, [error]);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
+
+  /* THE RESERVED SEAT — the empty slot beside the SonarDocs title where
+      the one traveling Golu lands when he visits the header (user
+      mandate: only ONE Golu lives; he is never a stamp on the title). */
+  const goluSeatRef = useRef<HTMLSpanElement | null>(null);
 
   const scrollBottom = useCallback(() => {
     const el = scrollRef.current;
@@ -2347,12 +2351,11 @@ export default function ChatPage() {
               title takes the free space instead of fighting fixed neighbors,
               so it can never truncate to "SonarD..." on a narrow phone. */}
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            {/* The face of the app — Golu thinks while the engine works. */}
-            <Mascot
-              state={sending ? "thinking" : "idle"}
-              size={24}
-              label="Golu, the SonarDocs paper companion"
-            />
+            {/* THE RESERVED SEAT (one-Golu mandate): no mascot lives on
+                the title — the slot stays so the title never shifts.
+                When the traveling Golu visits the header he lands
+                exactly here, then moves on. */}
+            <span ref={goluSeatRef} aria-hidden className="w-6 h-6 shrink-0" />
             <div className="min-w-0">
               <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
                 SonarDocs
@@ -2471,13 +2474,10 @@ export default function ChatPage() {
                 const inner = (
                   <>
                     {m.role === "assistant" && (
-                      // The face on every reply — Golu speaks here.
-                      <div className="flex items-center gap-1.5 mb-0.5">
-                        <Mascot
-                          state={isLast && sending ? "thinking" : "idle"}
-                          size={20}
-                          label="Golu"
-                        />
+                      // WHO SPEAKS (one-Golu mandate): the name only — the
+                      // one living Golu is the traveler above the
+                      // composer, never a stamped face on every reply.
+                      <div className="flex items-center mb-0.5">
                         <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
                           Golu
                         </span>
@@ -2949,8 +2949,7 @@ export default function ChatPage() {
                   while the turn is still working — never after the verdict. */}
               {sending && liveDraft && (
                 <div className="flex flex-col items-start animate-fade-up">
-                  <div className="flex items-center gap-1.5 mb-0.5">
-                    <Mascot state="thinking" size={22} label="Golu" />
+                  <div className="flex items-center mb-0.5">
                     <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
                       Golu
                     </span>
@@ -3128,14 +3127,21 @@ export default function ChatPage() {
               hasAttachments={pendingFiles.length > 0}
             />
 
-            {/* THE FLOATING CEL GOLO (v4: 2D cel-shaded): always present —
-                resting small above the composer, tapping him opens the
-                hands-free session; he drops in from above, slightly
-                enlarged. Hand-inked flat tones with hard terminators, a
-                bold ink outline and an anime glint; tilt the phone and the
-                LIGHT sweeps across the ink, the terminator tracking the
-                room. No screen ever changes. */}
-            <GoluCel onWake={toggleVoice} />
+            {/* THE ONE TRAVELING GOLO (v5): exactly one Golu, and he is
+                never parked. He falls from above the screen onto his
+                reserved seat beside the SonarDocs title, dwells there,
+                then glides down an arc to his post above the composer —
+                the wake door. Idle, he hops back up now and then to keep
+                watch; voice, a working turn or a typed line summons him
+                home at once (thinking face while the engine works).
+                Transform-only motion — the compositor rides the native
+                refresh rate. Hand-inked cel tones, tilt sweeps the LIGHT. */}
+            <GoluCel
+              onWake={toggleVoice}
+              goluSeatRef={goluSeatRef}
+              busy={sending}
+              summoned={input.trim().length > 0}
+            />
           </div>
         </footer>
       </div>

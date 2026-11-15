@@ -15,14 +15,13 @@ import {
   Sparkles,
   type LucideIcon,
 } from "lucide-react";
-import Mascot from "@/components/chat/Mascot";
 
 /**
  * EssentialsFlow — the NO-VOICE interrogation (user mandate: "add in chat
  * without voice pop ups that asks about essentials and the pop ups must be
  * the msg of the AI shown like AI msg").
  *
- * Every question IS an assistant message — Golu's face, the Golu label, the
+ * Every question IS an assistant message — the Golu label, the
  * white bubble, right in the empty chat — and the first ask is the direct,
  * friendly one: "What should we make today?"
  *
@@ -261,9 +260,9 @@ export default function EssentialsFlow({
         const showInput = isLast && (a.withInput || customFor === a.key);
         return (
           <div key={a.key} className="flex flex-col items-start animate-fade-up">
-            {/* The AI-message face — identical to the transcript's replies */}
-            <div className="flex items-center gap-1.5 mb-0.5">
-              <Mascot state={isLast ? "talking" : "idle"} size={22} label="Golu" />
+            {/* WHO SPEAKS (one-Golu mandate): the name only — the one
+                living Golu is the traveler, never a stamped face. */}
+            <div className="flex items-center mb-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
                 Golu
               </span>
@@ -333,8 +332,7 @@ export default function EssentialsFlow({
 
       {done && (
         <div className="flex flex-col items-start animate-fade-up">
-          <div className="flex items-center gap-1.5 mb-0.5">
-            <Mascot state="idle" size={22} label="Golu" />
+          <div className="flex items-center mb-0.5">
             <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
               Golu
             </span>
