@@ -498,3 +498,37 @@ up over the chat with the share trio + true A4 inside.
   exactly on the seat rect (24px beside the title), mid-fall captured
   above the viewport (y=-92), home above the composer (108px), summon
   flight after typing verified, zero page errors on both viewports.
+
+## #36 — 2026-11-15 · The mic is the leash — Golu stays perched until the teacher speaks
+
+- THE MANDATE: "he doesn't need to glide down in 30 fps — instead he
+  should glide upon pressing of the mic button and remain on the title
+  until the button is pressed and released, and glide down in 90hz and
+  120 fps."
+- THE PERCH IS HOME (GoluCel v6): the timed glide-down after landing is
+  GONE, the 26–40s idle wander is GONE, the type/sending summons are
+  GONE. He falls onto his seat beside the SonarDocs title and STAYS —
+  zero autonomous motion. Nothing moves him but the teacher.
+- THE MIC IS THE LEASH: voice waking (the composer voice mark, the
+  hands-free chip, or tapping the perched Golu — all press+release) is
+  the ONE trigger: an arc glide down to his post above the composer,
+  where the hands-free session lives around him. Session ends cleanly →
+  he rides the same arc back up to the perch. A voice error keeps him
+  at the post (the error line must stay readable); when the error
+  clears he flies back up to the perch on his own.
+- THE 90/120HZ FIX (the real jank): the resting→live size breath was a
+  width/height TRANSITION — a main-thread layout animation running
+  under the glide. It is now a transform scale (origin center bottom —
+  he grows upward into the sky) on a promoted layer. Every move is
+  transform-only on two composited nodes (Y outer, X+scale inner,
+  different easings — a curve, not a diagonal): the flight rides the
+  display's native refresh rate end to end. The entrance drop keyframes
+  are gone too — the glide IS the arrival.
+- Verified (tsc clean; agent-browser E2E): perch held at t+2s AND
+  t+6.5s (no auto-glide), mic click captured mid-glide (w 56→105→108,
+  y 29→654→723), the error state pinned him at the post with the line
+  readable, the error-clear return flight captured mid-arc (x
+  640→333→304, y 62→-5→11) landing exactly on the seat rect — desktop
+  + mobile, zero page errors. (Headless has no mic device, so the
+  session stops with the friendly retry line — the return machinery is
+  the same goToSeat-up path a clean session end rides.)

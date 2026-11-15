@@ -14,30 +14,32 @@ import { useVoiceState, voiceAmplitude, type VoicePhase } from "@/lib/voice/stor
 /**
  * GoluCel — THE ONE TRAVELING CEL-SHADED MASCOT.
  *
- * USER MANDATE (v5): "Golu should not live near the prompt bar all the
- * time — he should travel from the above and near the SonarDocs to above
- * the prompt bar. The mascot should also not be ON the SonarDocs title,
- * because logically there is only one Golu — he travels and has a
- * presence."
+ * USER MANDATE (v6): "He doesn't need to glide down [on his own] — he
+ * should glide upon pressing of the mic button, and remain on the title
+ * until the button is pressed and released — and glide down in 90hz and
+ * 120 fps."
  *
- * So there is exactly ONE Golu on any screen, and he is never a stamp:
+ * So his HOME is the perch beside the SonarDocs title, and nothing moves
+ * him but the teacher:
  *
- *   - On load he FALLS from above the viewport onto his perch beside the
- *     SonarDocs title — his old seat, kept as a reserved empty slot so
- *     the title never shifts.
- *   - He dwells there a moment, then glides down an ARC to his post
- *     above the prompt bar (the wake door).
- *   - While the teacher is away from him (idle), he now and then hops
- *     back up to the title perch to keep watch, then returns.
- *   - The moment the app needs him — voice wakes, a turn is sending, a
- *     line is typed — he rushes home at once. While a turn works he
- *     hangs at his post, thinking.
+ *   - On load he FALLS from above the viewport onto the perch — and he
+ *     STAYS there. No timed glide-down, no idle wandering, no
+ *     autonomous motion. The perch is where he lives.
+ *   - THE MIC BUTTON (press + release — the composer's voice mark, the
+ *     hands-free chip, or tapping the perched Golu himself) is the one
+ *     trigger: he glides down an ARC to his post above the composer and
+ *     the hands-free session lives around him.
+ *   - When the session ends cleanly he glides back up to the perch. A
+ *     voice error keeps him at the post — the error line must be
+ *     readable.
  *
- * All travel is transform-only (compositor-driven: native refresh rate
- * on 60/90/120hz alike). Y rides the outer node, X and scale ride an
- * inner node on a DIFFERENT easing, so the flight draws a curve instead
- * of a diagonal; every landing overshoots a touch and settles — an ink
- * drop touching down. prefers-reduced-motion keeps him home, still.
+ * THE 90/120HZ CONTRACT: every move is transform-only on promoted
+ * layers — Y rides the outer node, X and scale an inner node on a
+ * different easing (a curve, not a diagonal) — compositor-driven, so
+ * the flight rides the display's native refresh rate. The old
+ * width/height size transition (a main-thread layout animation — the
+ * jank) is now a transform scale with a bottom origin: he grows
+ * upward, off the main thread, still butter on 90/120hz panels.
  *
  * The physical world still answers him, in 2D language: device tilt /
  * pointer sweep the LIGHT across the cel (lit zone, terminator, glint),
@@ -49,21 +51,11 @@ import { useVoiceState, voiceAmplitude, type VoicePhase } from "@/lib/voice/stor
  */
 
 const GOLO_CEL_CSS = `
-  @keyframes sd-golu-cel-drop {
-    0%   { transform: translateY(-32vh) scale(0.92); opacity: 0; }
-    22%  { opacity: 1; }
-    78%  { transform: translateY(4px) scale(1.05); opacity: 1; }
-    100% { transform: translateY(0) scale(1); opacity: 1; }
-  }
   @keyframes sd-golu-cel-fade-in {
     from { opacity: 0; transform: translateY(-6px); }
     to   { opacity: 1; transform: translateY(0); }
   }
-  .sd-golu-cel-drop { animation: sd-golu-cel-drop 760ms cubic-bezier(0.22, 1, 0.36, 1) both; }
   .sd-golu-cel-wake { animation: sd-golu-cel-fade-in 300ms ease-out both; }
-  @media (prefers-reduced-motion: reduce) {
-    .sd-golu-cel-drop { animation: sd-golu-cel-fade-in 220ms ease-out both; }
-  }
 `;
 
 /* The device tilt + pointer, shared into the light driver. */
@@ -119,7 +111,7 @@ const PHASE_LINE: Record<VoicePhase, string> = {
 
 /* THE FLIGHT PLAN — one state per move: duration plus per-axis easing.
    Y and X ride different curves so the path bends; the slight overshoot
-   at the end of Y is the ink-drop landing. */
+   at the end of Y is the ink-drop landing. Transform-only, end to end. */
 type Fly = {
   x: number;
   y: number;
@@ -133,43 +125,32 @@ type Fly = {
 const MOVES = {
   fall: { d: 950, ey: "cubic-bezier(0.42, 0.06, 0.30, 1.18)", ex: "cubic-bezier(0.55, 0.10, 0.35, 1.00)" },
   up: { d: 880, ey: "cubic-bezier(0.22, 0.80, 0.30, 1.10)", ex: "cubic-bezier(0.55, 0.08, 0.35, 1.00)" },
-  down: { d: 800, ey: "cubic-bezier(0.50, 0.06, 0.42, 1.12)", ex: "cubic-bezier(0.28, 0.75, 0.35, 1.00)" },
-  rush: { d: 600, ey: "cubic-bezier(0.45, 0.00, 0.28, 1.04)", ex: "cubic-bezier(0.30, 0.60, 0.30, 1.00)" },
+  down: { d: 760, ey: "cubic-bezier(0.50, 0.06, 0.36, 1.10)", ex: "cubic-bezier(0.30, 0.70, 0.30, 1.00)" },
   seat: { d: 260, ey: "cubic-bezier(0.30, 0.60, 0.30, 1.00)", ex: "cubic-bezier(0.30, 0.60, 0.30, 1.00)" },
 } as const;
 
 type MoveName = keyof typeof MOVES;
 
 const REST_SIZE = 108;
+const LIVE_SIZE = 176;
+const GOLO_LIVE_SCALE = LIVE_SIZE / REST_SIZE;
 
 /* SSR-safe layout effect: the journey snap must land before the first
    client paint (no one-frame flash of him at the composer). */
 const useIsoLayoutEffect = typeof window !== "undefined" ? useLayoutEffect : useEffect;
 
-/* How long he dwells on the title perch before gliding home. */
-const SEAT_DWELL_MS = 2400;
-/* How often the idle wanderer hops back up (26–40s). */
-const WANDER_EVERY_MS = 26000 + Math.random() * 14000;
-
 export default function GoluCel({
   onWake,
   goluSeatRef,
-  busy,
-  summoned,
 }: {
   /** Tapping the resting Golu opens the hands-free session. */
   onWake: () => void;
-  /** The reserved empty seat beside the SonarDocs title — his perch. */
+  /** The reserved empty seat beside the SonarDocs title — his perch, his home. */
   goluSeatRef: RefObject<HTMLSpanElement | null>;
-  /** A turn is working — Golu hangs at his post above the composer, thinking. */
-  busy: boolean;
-  /** The teacher typed — he comes home at once. */
-  summoned: boolean;
 }) {
   const { phase, heard, error, notedSeq } = useVoiceState();
   const active = phase !== "off";
   const [mounted, setMounted] = useState(false);
-  const [entrance, setEntrance] = useState(false);
   const [noted, setNoted] = useState(false);
   const leanRef = useRef<HTMLDivElement | null>(null);
 
@@ -182,15 +163,14 @@ export default function GoluCel({
     s: 1,
     op: 0,
     d: 0,
-    ey: MOVES.rush.ey,
-    ex: MOVES.rush.ex,
+    ey: MOVES.down.ey,
+    ex: MOVES.down.ex,
   });
   const flyRef = useRef(fly);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const spotRef = useRef<"home" | "seat">("home");
   const genRef = useRef(0);
   const timersRef = useRef<number[]>([]);
-  const [visitTick, setVisitTick] = useState(0);
 
   const put = useCallback((v: Partial<Fly>) => {
     flyRef.current = { ...flyRef.current, ...v };
@@ -261,24 +241,7 @@ export default function GoluCel({
     [clearTimers, homeCenter, put, seatTarget],
   );
 
-  /* THE IDLE WANDER — hop up to the title perch, keep watch a moment,
-     glide back down, then re-arm the schedule. */
-  const visit = useCallback(() => {
-    if (!goToSeat("up")) return;
-    const gen = genRef.current;
-    later(() => {
-      if (gen !== genRef.current) return;
-      goHome("down");
-      setVisitTick((t) => t + 1);
-    }, MOVES.up.d + SEAT_DWELL_MS);
-  }, [goHome, goToSeat, later]);
-
   useEffect(() => setMounted(true), []);
-
-  // THE ENTRANCE — when the session opens he drops in, slightly enlarged.
-  useEffect(() => {
-    if (active) setEntrance(true);
-  }, [active]);
 
   // THE NOTED WHISPER — a 1.6s non-interactive pill every time the silent
   // extractor quietly grows the document state. Zero-UI: no card, no
@@ -291,9 +254,9 @@ export default function GoluCel({
   }, [notedSeq]);
 
   /* THE JOURNEY IN — one-time: snap (pre-paint) to the sky above his
-     seat, then fall onto it, dwell beside the title, and glide down an
-     arc to his post above the composer. Reduced motion: he simply stays
-     home, visible, still. */
+     perch, then FALL onto it — and stay. That is the whole entrance;
+     nothing timers him off the perch ever again. Reduced motion: he
+     simply stays home, visible, still. */
   const startedRef = useRef(false);
   useIsoLayoutEffect(() => {
     if (startedRef.current) return;
@@ -310,7 +273,11 @@ export default function GoluCel({
     }
     const dx = seat.x - home.x;
     const dy = seat.y - home.y;
-    // 1) the sky above the seat — invisible, no transition.
+    // He is "at the perch" from the first frame — the snap and the fall
+    // are just the arrival. Marking it here (not in the rAF) keeps the
+    // mount-order race with the session effect impossible.
+    spotRef.current = "seat";
+    // 1) the sky above the perch — invisible, no transition.
     put({
       x: dx,
       y: dy - window.innerHeight * 0.62,
@@ -321,38 +288,28 @@ export default function GoluCel({
       ex: MOVES.fall.ex,
     });
     const gen = ++genRef.current;
-    // 2) two frames later, the fall onto the seat.
+    // 2) two frames later, the fall onto the perch. No follow-up move.
     requestAnimationFrame(() =>
       requestAnimationFrame(() => {
         if (gen !== genRef.current) return;
         put({ x: dx, y: dy, s: seat.s, op: 1, d: MOVES.fall.d, ey: MOVES.fall.ey, ex: MOVES.fall.ex });
-        spotRef.current = "seat";
-        // 3) dwell beside the SonarDocs title, then glide home.
-        later(() => {
-          if (gen !== genRef.current) return;
-          goHome("down");
-        }, MOVES.fall.d + SEAT_DWELL_MS);
       }),
     );
-  }, [goHome, homeCenter, later, put, seatTarget]);
+  }, [homeCenter, put, seatTarget]);
 
-  /* THE SUMMONS + THE WANDER SCHEDULE — when the app needs him (voice,
-     a working turn, a typed line) he rushes home; while idle he now and
-     then travels back up to the title perch to keep watch. */
+  /* THE MIC GLIDE — the session effect. The mic button pressed and
+     released (voice waking) is the ONLY thing that brings him down: an
+     arc glide to his post above the composer. When the session ends
+     cleanly he rides back up to the perch. A voice error keeps him at
+     the post so the error line stays readable. */
   useEffect(() => {
     if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
-    if (active || busy || summoned) {
-      if (spotRef.current !== "home") goHome("rush");
+    if (active) {
+      if (spotRef.current !== "home") goHome("down");
       return;
     }
-    const gen = genRef.current;
-    const id = window.setTimeout(() => {
-      if (gen !== genRef.current) return;
-      if (document.hidden) return;
-      visit();
-    }, WANDER_EVERY_MS);
-    return () => window.clearTimeout(id);
-  }, [active, busy, summoned, visitTick, goHome, visit]);
+    if (!error && spotRef.current !== "seat") goToSeat("up");
+  }, [active, error, goHome, goToSeat]);
 
   /* Re-seat on layout shifts while parked at the perch (viewport rotate,
      keyboard, font settle) — a gentle 260ms glide to the fresh spot. */
@@ -410,10 +367,10 @@ export default function GoluCel({
     return () => cancelAnimationFrame(rafId);
   }, [mounted]);
 
-  /* The mood: voice owns him live; a working turn gets his thinking
-     face (the old header cue moved into the one traveling Golu). */
-  const mood: MascotMood = active ? PHASE_MOOD[phase] : busy ? "thinking" : "idle";
-  const size = active ? 176 : 108;
+  /* The mood: voice owns him live. He grows for the session via a
+     transform scale (origin bottom — he grows upward into the sky),
+     never via width/height — layout animations are the jank. */
+  const mood: MascotMood = active ? PHASE_MOOD[phase] : "idle";
 
   return (
     <div
@@ -422,7 +379,7 @@ export default function GoluCel({
         active ? "bottom-[calc(100%+4px)]" : "bottom-[calc(100%-4px)]"
       }`}
       style={{
-        /* THE LONG AXIS — Y rides the outer node (fall / rise / drop). */
+        /* THE LONG AXIS — Y rides the outer node (fall / rise / glide). */
         transform: `translate3d(0px, ${fly.y.toFixed(2)}px, 0)`,
         transition: fly.d
           ? `transform ${fly.d}ms ${fly.ey}, opacity ${Math.min(280, fly.d)}ms ease-out`
@@ -444,26 +401,28 @@ export default function GoluCel({
           willChange: "transform",
         }}
       >
-        {/* THE FLOATING CEL — hand-inked Golu; only the CSS size breathes
-            between resting and live. */}
+        {/* THE FLOATING CEL — hand-inked Golu. The resting-to-live size
+            breath is a transform scale (origin center bottom): zero
+            layout work, compositor-smooth on 90/120hz panels. */}
         <div
-          className={`${entrance ? "sd-golu-cel-drop" : ""} relative`}
+          className="relative"
           style={{
-            width: size,
-            height: size,
-            transition:
-              "width 560ms cubic-bezier(0.22,1,0.36,1), height 560ms cubic-bezier(0.22,1,0.36,1)",
+            width: REST_SIZE,
+            height: REST_SIZE,
+            transformOrigin: "center bottom",
+            transform: `scale(${active ? GOLO_LIVE_SCALE : 1})`,
+            transition: "transform 560ms cubic-bezier(0.22,1,0.36,1)",
+            willChange: "transform",
           }}
-          onAnimationEnd={() => setEntrance(false)}
         >
           <div ref={leanRef} className="h-full w-full will-change-transform">
-            <Mascot state={mood} size={size} amplitudeRef={voiceAmplitude} label="Golu" />
+            <Mascot state={mood} size={REST_SIZE} amplitudeRef={voiceAmplitude} label="Golu" />
           </div>
 
           {/* The resting Golu is the wake button — the always-there door to
-              hands-free, wherever he is parked or perched. While live he is
-              pure presence (no accidental pokes; the composer's voice mark
-              ends the session). */}
+              hands-free, on the perch or at the post. While live he is
+              pure presence (no accidental pokes; the composer's voice
+              mark ends the session). */}
           {!active && (
             <button
               type="button"

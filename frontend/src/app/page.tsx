@@ -3127,21 +3127,18 @@ export default function ChatPage() {
               hasAttachments={pendingFiles.length > 0}
             />
 
-            {/* THE ONE TRAVELING GOLO (v5): exactly one Golu, and he is
-                never parked. He falls from above the screen onto his
-                reserved seat beside the SonarDocs title, dwells there,
-                then glides down an arc to his post above the composer —
-                the wake door. Idle, he hops back up now and then to keep
-                watch; voice, a working turn or a typed line summons him
-                home at once (thinking face while the engine works).
-                Transform-only motion — the compositor rides the native
-                refresh rate. Hand-inked cel tones, tilt sweeps the LIGHT. */}
-            <GoluCel
-              onWake={toggleVoice}
-              goluSeatRef={goluSeatRef}
-              busy={sending}
-              summoned={input.trim().length > 0}
-            />
+            {/* THE ONE TRAVELING GOLO (v6): his HOME is the reserved seat
+                beside the SonarDocs title — he falls there from above and
+                STAYS (no timed glide, no wandering). The MIC BUTTON,
+                pressed and released, is the only thing that moves him:
+                he glides down an arc to his post above the composer for
+                the hands-free session, and rides back up to the perch
+                when it ends. Transform-only motion on promoted layers —
+                the glide rides the display's native refresh rate
+                (90/120hz); the size breath is a bottom-origin scale, off
+                the main thread. Hand-inked cel tones, tilt sweeps the
+                LIGHT. */}
+            <GoluCel onWake={toggleVoice} goluSeatRef={goluSeatRef} />
           </div>
         </footer>
       </div>
