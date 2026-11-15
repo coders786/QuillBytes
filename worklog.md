@@ -164,3 +164,47 @@ details — use gemini 3.5 flash lite for talking and short msg generating."
   THE BRAINS, compact mobile header/input — no clipping, no congestion.
 - Code identical to the #27-verified build; this entry records the routine
   re-ship of the same commit. 364 backend tests green as of #27.
+
+## #29 — 2026-11-16 · The quiet shell + the vision-first brain, E2E-verified on production
+
+- THE QUIET SHELL (user mandate: "the left side is cluttered too much… no
+  close button… text cluttering…"): sidebar lost the wordmark row, the
+  snippet wall (rows are title + when), and the explainer footer; the
+  brains collapsed to two side-by-side short-label selects. EVERY surface
+  closes: the desktop rail has a real collapse button (slim strip keeps
+  New chat + Saved), the drawer keeps its X, and the A4 pane collapses to
+  a strip too. THE VIEWER, NOT AN ADJUSTER: the right pane's edit bar and
+  share trio are gone — it shows and sends the document; changes are
+  asked in the chat. THE MARKER: tap Mark, tap the sheet — numbered pins
+  ride the next chat message as anchors, then clear. THE QUIET EXIT:
+  vision pills, status pops and activity chips show once then leave
+  (chips ride the last reply only); hero says one line. RETERM: Send on
+  WhatsApp / Open / Gallery / PDF / Regenerate; one quiet meta line
+  "Doc 1 · v1 · Made by AI · Nov 15, 9:36 AM". iPHONE-LEVEL TYPE CARD:
+  inset-grouped 44px icon tiles, stable ids (fixed the mis-routed
+  "Rebuild" tile), no hint wall; full labels verified at 390×844.
+- THE VISION-FIRST BRAIN (user mandate): exam shelf ALWAYS carries the
+  pair — "Exam Paper — Standard" (question paper only) + the new
+  "Q Paper + Answer Lines" (primary, ruled lines under every question).
+  Architect constitution gained EXAM STRUCTURE INTELLIGENCE (STEM:
+  A-MCQs/B-short/C-long; language papers: grammar section replaces long
+  questions in C, B stays few short questions; primary = generous answer
+  lines) and THE PHOTO IS THE LAW (a pre-composed paper's picture
+  overrides every default). The photo-turn note now orders: extract every
+  key fact the photo carries (school, class, subject, marks, sections),
+  never ask for it, never open the template card, rebuild in ITS format.
+  SMART MODELING FOR THE PAPER ENGINE: "auto" (new default) routes
+  photos/PDFs/OCR asks to the vision-strong 3.6 brain, plain authoring to
+  the fast 3.5; teacher picks win. BUILD YOUR OWN DESIGN: the shelf's
+  last tile — no template rides the turn, the architect plans the layout.
+- Two marker bugs found by tapping on production and fixed: the
+  sandboxed sheet swallowed every click (the shield now rides above it,
+  sized to the VISIBLE sheet at any zoom) and one tap dropped two pins
+  (the wrapper double-fired — the shield is the single entry).
+- Production E2E (real Gemini): Exam→Class 9–10→Sindhi→Send → shelf with
+  the pair + Build Your Own → "Let AI design it" → a 2-page Sindhi paper
+  landed (MCQs + short sections, Eastern numerals, v2 via vision QA,
+  429s rode through as visible retry chips) → Mark dropped exactly one
+  pin → footer cue "1 mark — say what to change in the chat". Tests:
+  363 green (templates test updated to 37 + the pair asserted); the
+  provider auth test's live-API image rejection pre-exists on main.
