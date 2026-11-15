@@ -532,3 +532,84 @@ up over the chat with the share trio + true A4 inside.
   + mobile, zero page errors. (Headless has no mic device, so the
   session stops with the friendly retry line — the return machinery is
   the same goToSeat-up path a clean session end rides.)
+
+## #37 — 2026-11-15 · Nothing erects itself, nothing persists: the edge arrow, the honest marker, the self-clearing news
+
+THE MANDATE (2026-11-17): "The Doc marker system has some UX and UI logical
+errors that is not making any kind of sense and as i said why every
+notification fucking persists?? they don't should for long time. use an
+arrow for opening and closing the side chat panel and keep the arrow
+centered on middle right always keep the chat bar collapsed on every kind
+of device fix it's logical bugs of collapsing and erecting on all devices
+special mobile devices. plan this out completely using web searches."
+
+THE RESEARCH PASS (web_search, as ordered):
+- Toast lifetimes: HPE design system auto-dismisses at 8s; Canva defaults
+  5s (10s max); the accessibility guidance says 5s + reading time. Our 14s
+  error banner and forever-chips violated all of it.
+- Auto-opening overlays are the discouraged pattern (a panel that erects
+  itself interrupts the workflow); user-initiated open is the norm.
+- Annotation pins land "directly onto" the exact point tapped — a pin that
+  snaps to the horizontal center line is nonsense.
+- Collapsed rail is the standard sidebar pattern; a chevron/arrow carries
+  the state; every surface closes.
+
+THE EDGE ARROW (one toggle, one place): a small chevron tab pinned to the
+right edge at the exact vertical center (top-1/2, measured E2E at
+cy=400/800 desktop and 422/844 mobile — dead center), present on EVERY
+device for as long as a document exists. It sits ABOVE the open panel so
+it can never be lost behind it: closed, the chevron points left (pull the
+panel out); open, it points right (push it away). The old slim strip and
+the per-pane toggle buttons are gone. Escape closes too. The entrance is
+opacity-only — a transform animation there fought -translate-y-1/2 and
+left the arrow hanging 32px low (found live, fixed).
+
+THE ONE DOC PANEL: previewOpen + inspectorCollapsed are GONE — one
+docPaneOpen state drives every device, collapsed by DEFAULT everywhere,
+and it NEVER opens itself (the old code erected the sheet on every landing
+650ms after the doc arrived — even right after the teacher closed it).
+Desktop keeps the in-flow WYSIWYG column; mobile gets a right-side
+slide-over (max-w 560px, backdrop tap closes) instead of the full-screen
+takeover. The two mounts are mutually exclusive via matchMedia (exactly
+one A4Preview alive), and crossing the lg boundary now CLOSES the phone
+drawer instead of leaking it back when the window shrinks again — the old
+uninvited-return bug. The desktop history rail also starts COLLAPSED to
+its strip ("keep the chat bar collapsed on every kind of device").
+
+THE MARKER, REBUILT (the logical errors): the old pin always rendered at
+left: 50% — tap the top-right corner, the pin landed dead center — and its
+top was a percentage of the UNSCALED layout box while the click was
+measured in the scaled visual space, so pins drifted lower than the tap at
+any zoom below 100%. Now every tap converts into real sheet geometry
+(page box measured from the rendered .page elements): page number, %
+down THAT page, % across — the pin renders at layout-px × the live scale,
+EXACTLY under the finger (E2E: click at 72%/31% → pin center at
+72.1%/31.0%; mobile 68% → 68%). The anchor note the AI receives is now
+"Mark 1 — page 1, 62% down, 18% from the left" instead of the meaningless
+"% of the whole scroll". Labels renumber themselves in document order the
+moment one is removed (the old ids just grew: Mark 6 after a few rounds).
+Marking got a guide bar (what it does + live count + Done), the toolbar
+pen wears the pin count, the six-pin limit SPEAKS UP instead of silently
+dropping pins, and the mobile slide-over carries the full Mark tool (the
+old fullscreen sheet had none). The pins survive a FAILED send now — they
+clear the moment the turn LANDS, not when it leaves.
+
+THE SELF-CLEARING NEWS: the toast keeps its 4.2s (inside the research
+norm); the error banner 14s → 5.5s; the friendly tip 8s → 5s and its
+"seen" flag is written when the tip LEAVES, not when it opens (the
+on-open write let a re-run of its own effect read the fresh flag and kill
+the tip before it ever showed — found live); the landed retry chips fade
+after 7s (they used to ride the reply FOREVER); the rose failure card
+dismisses itself at 12s and hands the failed words back to an empty
+composer; the generic engine-error row leaves after 10s. Nothing on the
+screen outlives its moment anymore.
+
+Verified (tsc clean; agent-browser E2E, desktop 1280×800 + mobile 390×844,
+mock engine harness): landing shows no arrow and no panel with the rail
+collapsed; the arrow appears only when a document exists and the panel
+stays shut 2s+ after landing; arrow geometry dead-center both viewports;
+panel opens/closes by arrow, Escape, backdrop; tip shows once and leaves
+in 5s; toast gone at 4.2s; pin accuracy + renumbering + clear-on-land all
+measured; drawer auto-closes on breakpoint crossing and stays closed;
+zero page errors. (Also: the sandbox mock harness needed google-genai +
+sqlalchemy restored and **kwargs-tolerant stubs for the newer SDK.)

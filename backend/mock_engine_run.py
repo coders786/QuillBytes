@@ -48,7 +48,7 @@ def _resp(text: str) -> _StubResponse:
     return _StubResponse(text=text, candidates=[], function_calls=[])
 
 
-def _stub_agent_generate(client, types, contents, system, tools, model=ca.COMPOSER_MODEL):
+def _stub_agent_generate(client, types, contents, system, tools, model=ca.COMPOSER_MODEL, **kwargs):
     blob = ""
     try:
         for c in contents or []:
@@ -135,7 +135,7 @@ _AUTHOR_CALLS = {"n": 0}
 
 def _stub_author_document(client, types, conversation_contents, instruction, base_html="",
                           current_html="", doc_id="doc_1", operation="create",
-                          language=None, weight="light", model=None):
+                          language=None, weight="light", model=None, **kwargs):
     _AUTHOR_CALLS["n"] += 1
     blob = f"{instruction or ''}"
 
@@ -160,7 +160,7 @@ def _stub_author_document(client, types, conversation_contents, instruction, bas
 _VQA_CALLS = {"n": 0}
 
 
-def _stub_analyze_render(client, types, screenshots, spec="", html="", model=None):
+def _stub_analyze_render(client, types, screenshots, spec="", html="", model=None, **kwargs):
     _VQA_CALLS["n"] += 1
     if _VQA_CALLS["n"] == 1:
         # The FIRST QA round catches a flaw — the autonomous rewrite fires.

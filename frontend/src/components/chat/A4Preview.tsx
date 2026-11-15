@@ -10,9 +10,9 @@ import {
   type Ref,
 } from "react";
 import {
+  Check,
   Eye,
   Loader2,
-  PanelRightClose,
   PenLine,
   Printer,
   ZoomIn,
@@ -100,11 +100,23 @@ export interface A4PreviewHandle {
   print: () => void;
 }
 
-export interface A4Mark {
-  /** 1-based pin number. */
-  id: number;
-  /** Vertical position as a percentage of the full rendered content. */
-  pct: number;
+/** THE SPOT the teacher pinned, measured by the pane at tap time. */
+export interface MarkSpot {
+  /** 1-based page the pin lives on (measured from the real .page boxes). */
+  page: number;
+  /** Horizontal position within that page, 0-100 (% from the page's left edge). */
+  xPct: number;
+  /** Vertical position within that page, 0-100 (% from the page's top edge). */
+  yPct: number;
+  /** Absolute layout Y inside the iframe content (px) — the pin renders
+   *  exactly here at any zoom (× the current scale). */
+  topPx: number;
+}
+
+export interface A4Mark extends MarkSpot {
+  /** Stable React key (the pin's LABEL is always its document order —
+   *  remove one and the rest renumber themselves). */
+  key: number;
 }
 
 interface A4PreviewProps {
@@ -113,14 +125,14 @@ interface A4PreviewProps {
   busy?: boolean;
   /** Tap a version chip -> the parent runs select_version + refreshes. */
   onVersionChange?: (v: number) => void;
-  /** The pane can close (user mandate: every surface can close). */
-  onCollapse?: () => void;
-  /** THE MARKER — pins the teacher drops, anchored into the next message. */
+  /** THE MARKER — pins the teacher drops, anchored into the next message.
+   *  A pin lands EXACTLY where the teacher tapped (page + x + y measured
+   *  from the real sheet boxes), never snapped to a center line. */
   markMode?: boolean;
   marks?: A4Mark[];
   onToggleMarks?: () => void;
-  onAddMark?: (pct: number) => void;
-  onRemoveMark?: (id: number) => void;
+  onAddMark?: (spot: MarkSpot) => void;
+  onRemoveMark?: (key: number) => void;
   ref?: Ref<A4PreviewHandle>;
 }
 
@@ -128,7 +140,6 @@ export default function A4Preview({
   artifact,
   busy = false,
   onVersionChange,
-  onCollapse,
   markMode = false,
   marks = [],
   onToggleMarks,
@@ -147,6 +158,24 @@ export default function A4Preview({
   // marker's math needs layout*zoom to know where the VISIBLE sheet ends.
   const [frameH, setFrameH] = useState(1123);
   const switching = false;
+  // THE MARKER'S MAP: each rendered .page's box in iframe LAYOUT px, so a
+  // tap converts into (page, % down the page, % across the page) — anchors
+  // the AI can actually find, pins that stay put through zoom and re-fit.
+  const pageRectsRef = useRef<Array<{ top: number; left: number; width: number; height: number }>>([]);
+  const measurePages = useCallback((idoc: Document) => {
+    try {
+      pageRectsRef.current = Array.from(
+        idoc.querySelectorAll<HTMLElement>(".page")
+      ).map((p) => ({
+        top: p.offsetTop,
+        left: p.offsetLeft,
+        width: p.offsetWidth || 794,
+        height: p.offsetHeight || 1123,
+      }));
+    } catch {
+      pageRectsRef.current = [];
+    }
+  }, []);
 
   // Scale-to-fit: the A4 sheet is 794px wide at 96dpi (210mm); the pane's
   // content box decides the base scale, the zoom knob multiplies it.
@@ -171,10 +200,12 @@ export default function A4Preview({
     if (!frame) return;
     setReady(true);
     try {
+      // measurePages runs inside the block below (it needs the document).
       const idoc = frame.contentDocument;
       if (!idoc) return;
       const pages = idoc.querySelectorAll(".page");
       setPageCount(Math.max(1, pages.length));
+      measurePages(idoc);
       // The iframe grows with its content; the wrapper scrolls.
       const grow = () => {
         const h = idoc.body?.scrollHeight || 0;
@@ -182,6 +213,7 @@ export default function A4Preview({
           frame.style.height = `${h + 24}px`;
           setFrameH(h + 24);
         }
+        measurePages(idoc); // late fonts move the page boxes too
       };
       grow();
       setTimeout(grow, 250); // late fonts / images
@@ -245,22 +277,45 @@ export default function A4Preview({
 
   const versions = artifact.versions || [];
 
-  /** THE MARKER: a click on the shield in mark mode drops a pin at that
-   *  vertical position — a percentage of the VISIBLE sheet (layout height
-   *  × zoom), so the pin lands exactly where the teacher tapped, at any
-   *  zoom. */
+  /** THE MARKER (rebuilt): a tap on the shield converts into REAL sheet
+   *  coordinates — which page, how far down THAT page, how far across —
+   *  and the pin renders exactly at the tap point (layout px × the live
+   *  scale). No more center-snapping: the pin is where the finger was. */
   const handleCanvasClick = useCallback(
     (e: React.MouseEvent) => {
       if (!markMode || !onAddMark) return;
       const el = contentRef.current;
-      if (!el) return;
-      const visualH = frameH * scale;
-      if (visualH <= 0) return;
+      if (!el || scale <= 0) return;
+      const rects = pageRectsRef.current;
+      if (!rects.length) return;
       const rect = el.getBoundingClientRect();
-      const pct = Math.min(100, Math.max(0, ((e.clientY - rect.top) / visualH) * 100));
-      onAddMark(Math.round(pct * 10) / 10);
+      // Visual px -> iframe LAYOUT px (the iframe is transform-scaled).
+      const layoutX = (e.clientX - rect.left) / scale;
+      const layoutY = (e.clientY - rect.top) / scale;
+      let idx = rects.findIndex(
+        (r) => layoutY >= r.top && layoutY < r.top + r.height
+      );
+      if (idx === -1) idx = layoutY < rects[0].top ? 0 : rects.length - 1;
+      const r = rects[idx];
+      const clampPct = (v: number, lo: number, hi: number) =>
+        Math.round(Math.min(hi, Math.max(lo, v)) * 10) / 10;
+      const xPct = clampPct(((layoutX - r.left) / r.width) * 100, 3, 97);
+      const yPct = clampPct(((layoutY - r.top) / r.height) * 100, 2, 98);
+      onAddMark({
+        page: idx + 1,
+        xPct,
+        yPct,
+        topPx: Math.round(r.top + (yPct / 100) * r.height),
+      });
     },
-    [markMode, onAddMark, frameH, scale]
+    [markMode, onAddMark, scale]
+  );
+
+  // THE PIN LABELS: always sequential in document order (top-to-bottom,
+  // left-to-right) — remove pin 2 and 3 becomes 2, every time.
+  const orderedMarks = useMemo(
+    () => [...marks].sort((a, b) => a.topPx - b.topPx || a.xPct - b.xPct),
+    [marks]
   );
 
   return (
@@ -301,11 +356,12 @@ export default function A4Preview({
         )}
 
         {/* THE MARKER (user mandate): tap Mark, tap the sheet, pin the
-            spot — then ask in the chat; the pins ride the next message. */}
+            spot — then ask in the chat; the pins ride the next message.
+            The badge shows how many pins are waiting. */}
         {onToggleMarks && (
           <button
             onClick={onToggleMarks}
-            className={`w-7 h-7 rounded-md flex items-center justify-center transition ${
+            className={`relative w-7 h-7 rounded-md flex items-center justify-center transition ${
               markMode
                 ? "bg-zinc-900 text-white"
                 : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
@@ -315,6 +371,14 @@ export default function A4Preview({
             aria-pressed={markMode}
           >
             <PenLine className="w-4 h-4" />
+            {marks.length > 0 && (
+              <span
+                className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-red-500 text-white text-[9px] font-bold flex items-center justify-center"
+                aria-hidden
+              >
+                {marks.length}
+              </span>
+            )}
           </button>
         )}
         <button
@@ -348,17 +412,34 @@ export default function A4Preview({
           <Printer className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">PDF</span>
         </button>
-        {onCollapse && (
-          <button
-            onClick={onCollapse}
-            className="w-7 h-7 rounded-md flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="Hide this pane"
-            aria-label="Hide the document viewer"
-          >
-            <PanelRightClose className="w-4 h-4" />
-          </button>
-        )}
       </div>
+
+      {/* THE MARK-MODE GUIDE (the old mode was a silent icon): one calm
+          amber line that says exactly what marking is for, with the live
+          count and a thumb-reach Done. */}
+      {markMode && (
+        <div
+          className="shrink-0 flex items-center gap-2 px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11.5px] font-semibold text-amber-900"
+          role="status"
+        >
+          <PenLine className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+          <span className="min-w-0 flex-1">
+            Tap the sheet to pin a spot · tap a pin to remove it
+            {marks.length > 0
+              ? ` · ${marks.length} pin${marks.length === 1 ? "" : "s"} will ride your next message`
+              : ""}
+          </span>
+          <button
+            onClick={onToggleMarks}
+            className="shrink-0 h-7 px-2.5 rounded-md bg-amber-900 hover:bg-amber-800 text-white text-[11px] font-bold flex items-center gap-1 transition"
+            title="Done marking"
+            aria-label="Done marking"
+          >
+            <Check className="w-3.5 h-3.5" />
+            Done
+          </button>
+        </div>
+      )}
 
       {/* The A4 canvas — a pure viewer; in mark mode the SHIELD below
           catches taps (this wrapper must NOT also listen — one tap, one
@@ -409,13 +490,16 @@ export default function A4Preview({
               role="application"
             />
           )}
-          {/* The pins — counter-scaled so they stay crisp at any zoom. */}
-          {marks.map((mk) => (
+          {/* THE PINS — each one exactly where the teacher tapped: layout
+              px × the live scale (tracks zoom), horizontal % of the sheet.
+              Counter-scaled size keeps them crisp at any zoom; the LABEL is
+              the document order, renumbered the moment one is removed. */}
+          {orderedMarks.map((mk, i) => (
             <button
-              key={mk.id}
+              key={mk.key}
               onClick={(e) => {
                 e.stopPropagation();
-                if (markMode) onRemoveMark?.(mk.id);
+                if (markMode) onRemoveMark?.(mk.key);
               }}
               className={`absolute z-10 flex items-center justify-center rounded-full font-bold shadow-md transition ${
                 markMode
@@ -423,8 +507,8 @@ export default function A4Preview({
                   : "bg-red-500 text-white ring-2 ring-white"
               }`}
               style={{
-                top: `${mk.pct}%`,
-                left: "50%",
+                top: `${mk.topPx * scale}px`,
+                left: `${mk.xPct}%`,
                 width: `${22 / scale}px`,
                 height: `${22 / scale}px`,
                 fontSize: `${11 / scale}px`,
@@ -432,12 +516,12 @@ export default function A4Preview({
               }}
               title={
                 markMode
-                  ? `Mark ${mk.id} — tap to remove`
-                  : `Mark ${mk.id} at ${Math.round(mk.pct)}% from the top`
+                  ? `Mark ${i + 1} (page ${mk.page}) — tap to remove`
+                  : `Mark ${i + 1} — page ${mk.page}, ${Math.round(mk.yPct)}% down`
               }
-              aria-label={`Mark ${mk.id}${markMode ? " — tap to remove" : ""}`}
+              aria-label={`Mark ${i + 1}, page ${mk.page}${markMode ? " — tap to remove" : ""}`}
             >
-              {mk.id}
+              {i + 1}
             </button>
           ))}
         </div>
@@ -448,7 +532,7 @@ export default function A4Preview({
         <span>A4 · 210 × 297 mm</span>
         {marks.length > 0 && (
           <span className="text-red-600">
-            {marks.length} mark{marks.length === 1 ? "" : "s"} — say what to change in the chat
+            {marks.length} mark{marks.length === 1 ? "" : "s"} on page{marks.length === 1 ? ` ${orderedMarks[0]?.page}` : `s ${Array.from(new Set(orderedMarks.map((m) => m.page))).join(", ")}`} — say what to change in the chat
           </span>
         )}
       </div>

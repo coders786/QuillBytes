@@ -4,6 +4,8 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import {
   Bell,
   Camera,
+  ChevronLeft,
+  ChevronRight,
   Download,
   FileDown,
   FileText,
@@ -13,7 +15,6 @@ import {
   Menu,
   MessageCircle,
   PanelLeftOpen,
-  PanelRightOpen,
   Plus,
   RefreshCw,
   Send,
@@ -21,7 +22,11 @@ import {
   X,
 } from "lucide-react";
 import CameraOverlay from "@/components/camera/CameraOverlay";
-import A4Preview, { type A4PreviewHandle } from "@/components/chat/A4Preview";
+import A4Preview, {
+  type A4Mark,
+  type A4PreviewHandle,
+  type MarkSpot,
+} from "@/components/chat/A4Preview";
 import A4CaptureHost, { type A4CaptureHandle } from "@/components/chat/A4CaptureHost";
 import CategoryTemplateFlow from "@/components/chat/CategoryTemplateFlow";
 import Composer from "@/components/chat/Composer";
@@ -455,19 +460,36 @@ export default function ChatPage() {
     files?: PendingAttachment[];
   } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  // THE QUIET RAIL (user mandate): the desktop sidebar can collapse to a
-  // slim strip — and come back. Every surface can close.
-  const [railCollapsed, setRailCollapsed] = useState(false);
-  // THE VIEWER, NOT AN ADJUSTER (user mandate): the right pane can also
-  // collapse away entirely.
-  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  // THE QUIET RAIL (user mandate, 2026-11-17: "keep the chat bar collapsed
+  // on every kind of device"): the desktop history rail starts COLLAPSED
+  // to its slim strip — it never erects itself; opening it is the
+  // teacher's move, and every surface can still close.
+  const [railCollapsed, setRailCollapsed] = useState(true);
   // THE MARKER (user mandate: "add a marker feature when user wants to
-  // change"): the teacher pins spots on the A4 sheet; the NEXT chat message
-  // carries them as anchors and they clear. The sheet is never an editor —
-  // the chat is where changes are asked for.
-  const [marks, setMarks] = useState<{ id: number; pct: number }[]>([]);
+  // change"): the teacher pins spots on the A4 sheet; the NEXT chat
+  // message carries them as anchors. The sheet is never an editor — the
+  // chat is where changes are asked for.
+  const [marks, setMarks] = useState<A4Mark[]>([]);
+  // THE SELF-CLEARING NEWS (user mandate, 2026-11-17: "why every
+  // notification persists"): the generic engine-error retry row leaves
+  // the stage on its own — no banner outlives its moment.
+  const [retryRowGone, setRetryRowGone] = useState(false);
+  // The real viewport class (matchMedia, not a CSS guess): the desktop
+  // column and the mobile slide-over are mutually exclusive mounts, and
+  // crossing the lg boundary closes the phone drawer instead of leaking
+  // it back later (the old uninvited-return bug).
+  const [isWide, setIsWide] = useState(false);
   const [markMode, setMarkMode] = useState(false);
   const markIdRef = useRef(1);
+  // The pin keys riding the in-flight turn — they clear on LAND, not on
+  // send, so a failed send can no longer swallow the teacher's pins.
+  const pendingMarkKeysRef = useRef<number[]>([]);
+  // Live mirrors for the self-dismiss timers (the rose card restores the
+  // failed words into an empty composer with no effect-deps staleness).
+  const failedSendRef = useRef(failedSend);
+  failedSendRef.current = failedSend;
+  const inputRef = useRef(input);
+  inputRef.current = input;
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
   // THE FLOATING VOICE — OVERHAULED (mandates #1-#5): the old drop-in
@@ -564,9 +586,13 @@ export default function ChatPage() {
   } | null>(null);
   // THE INSTANT PDF EXPORT — busy while the sheets capture + bind.
   const [pdfBusy, setPdfBusy] = useState(false);
-  // THE A4 PREVIEW pane (true WYSIWYG): a fixed right column on desktop,
-  // a full-screen sheet on mobile; the vision QA chip lives on it.
-  const [previewOpen, setPreviewOpen] = useState(false);
+  // THE ONE DOC PANEL (user mandate, 2026-11-17): ONE state drives the
+  // document panel on EVERY device — collapsed by DEFAULT everywhere, and
+  // it NEVER opens itself (the old code erected the sheet on every
+  // landing, even right after the teacher closed it). The mid-right edge
+  // arrow is the single toggle; the teacher's own taps (a doc card, a
+  // notification) are the only other openers.
+  const [docPaneOpen, setDocPaneOpen] = useState(false);
   // THE ARRIVAL CHOREOGRAPHY (user mandate, 2026-11-16): when a doc or a
   // reply lands, the delivering message gets the monochrome circle + flash
   // + 0.5s pop, and a document then slides the inspector up from below.
@@ -582,10 +608,10 @@ export default function ChatPage() {
     (fx: { index: number; openDoc: boolean }) => {
       const seq = Date.now();
       setArrivalFx({ seq, index: fx.index, openDoc: fx.openDoc });
-      if (fx.openDoc) {
-        // The circle finishes drawing first — then the sheet slides up.
-        window.setTimeout(() => setPreviewOpen(true), 650);
-      }
+      // (2026-11-17) the sheet NO LONGER slides up by itself — the doc
+      // panel stays collapsed until the teacher opens it (the edge arrow,
+      // a doc card, or the notification tap). A panel that erected itself
+      // on every landing — even right after being closed — made no sense.
       window.setTimeout(() => {
         setArrivalFx((cur) => (cur && cur.seq === seq ? null : cur));
       }, 2000);
@@ -665,28 +691,90 @@ export default function ChatPage() {
     };
   }, []);
 
-  // The in-app doc-ready toast leaves the stage on its own.
+  // THE SELF-CLEARING NEWS (research pass: toasts live 4–8 seconds —
+  // nothing on this screen outlives its moment; the X stays for the
+  // impatient):
+  //   the toast        4.2s (kept — inside the norm)
+  //   the error banner  5.5s (was 14 — a wall of red that never left)
+  //   the friendly tip  5s   (was 8)
+  //   the landed chips  7s   (used to ride the reply FOREVER)
+  //   the rose card     12s  (+ the failed words return to the composer)
+  //   the retry row     10s
   useEffect(() => {
     if (!toast) return;
     const t = window.setTimeout(() => setToast(null), 4200);
     return () => window.clearTimeout(t);
   }, [toast]);
 
-  // THE FRIENDLY TIP also leaves on its own (user mandate: nothing on this
-  // screen persists forever) — the X stays for the impatient.
-  useEffect(() => {
-    if (!inspectorTip) return;
-    const t = window.setTimeout(() => setInspectorTip(false), 8000);
-    return () => window.clearTimeout(t);
-  }, [inspectorTip]);
-
-  // THE ERROR BANNER fades too — the rose retry card keeps the Try Again
-  // action reachable, so the explanation never needs to nag.
   useEffect(() => {
     if (!error) return;
-    const t = window.setTimeout(() => setError(null), 14000);
+    const t = window.setTimeout(() => setError(null), 5500);
     return () => window.clearTimeout(t);
   }, [error]);
+
+  // The quiet chips on the landed reply fade too — the ride healed, the
+  // story told itself, the amber leaves the transcript.
+  useEffect(() => {
+    if (!landedRetries.length) return;
+    const t = window.setTimeout(() => setLandedRetries([]), 7000);
+    return () => window.clearTimeout(t);
+  }, [landedRetries]);
+
+  // The rose card leaves on its own — and the failed words are not lost
+  // with it: an empty composer gets them back, ready to send or edit.
+  useEffect(() => {
+    if (!retryFailed) return;
+    const t = window.setTimeout(() => {
+      setRetryFailed(null);
+      const f = failedSendRef.current;
+      if (f?.text && !inputRef.current.trim()) setInput(f.text);
+    }, 12000);
+    return () => window.clearTimeout(t);
+  }, [retryFailed]);
+
+  // THE VIEWPORT TRUTH (matchMedia, not a resize guess): decides which
+  // doc panel mount exists, and closes the phone drawer the moment the
+  // window grows past lg — shrinking back can no longer resurrect it
+  // uninvited (the old erecting bug on mobile).
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const apply = () => {
+      setIsWide(mq.matches);
+      if (mq.matches) setSidebarOpen(false);
+    };
+    apply();
+    mq.addEventListener("change", apply);
+    return () => mq.removeEventListener("change", apply);
+  }, []);
+
+  // ESCAPE is a universal close: the doc panel, the phone drawer.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      setDocPaneOpen(false);
+      setSidebarOpen(false);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // THE MARKER's wiring — shared by both panel mounts (desktop column,
+  // mobile slide-over): the six-pin cap SPEAKS UP instead of dropping
+  // pins silently, and removal is by stable key.
+  const addMark = useCallback(
+    (spot: MarkSpot) => {
+      if (marks.length >= 6) {
+        setToast("Six marks ride one message — send them, then pin more.");
+        return;
+      }
+      setMarks((prev) => [...prev, { key: markIdRef.current++, ...spot }]);
+    },
+    [marks.length]
+  );
+
+  const removeMark = useCallback((key: number) => {
+    setMarks((prev) => prev.filter((mk) => mk.key !== key));
+  }, []);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
@@ -860,29 +948,44 @@ export default function ChatPage() {
     [paper, session?.language]
   );
 
-  // THE FRIENDLY TIP rides the inspector's first open of each document —
-  // once per doc (a small flag on the device), never a nag.
+  // THE FRIENDLY TIP rides the doc panel's first open of each document —
+  // once per doc, never a nag — and it leaves on its own in five seconds.
+  // The "seen" flag is written WHEN THE TIP LEAVES, not when it opens:
+  // a re-run of this effect (StrictMode, a session refresh) used to read
+  // its own just-written flag and cancel the tip before it ever showed.
+  const tipKeyRef = useRef<string>("");
   useEffect(() => {
-    if (!previewOpen || !htmlArtifact) {
+    if (!docPaneOpen || !htmlArtifact) {
       setInspectorTip(false);
       return;
     }
     const key = `sd_tip_seen_${htmlArtifact.doc_id}_${htmlArtifact.current}`;
+    tipKeyRef.current = key;
     let seen = false;
     try {
       seen = window.localStorage.getItem(key) === "1";
     } catch {
       seen = false;
     }
-    if (!seen) {
-      setInspectorTip(true);
-      try {
-        window.localStorage.setItem(key, "1");
-      } catch {
-        /* private mode — the tip just shows each open */
-      }
+    if (!seen) setInspectorTip(true);
+  }, [docPaneOpen, htmlArtifact]);
+
+  const dismissInspectorTip = useCallback(() => {
+    setInspectorTip(false);
+    try {
+      if (tipKeyRef.current) window.localStorage.setItem(tipKeyRef.current, "1");
+    } catch {
+      /* private mode — the tip just shows each open */
     }
-  }, [previewOpen, htmlArtifact]);
+  }, []);
+
+  // THE TIP LEAVES ON ITS OWN after five seconds — and leaving (by timer
+  // or by the X) is when the per-doc "seen" flag is written.
+  useEffect(() => {
+    if (!inspectorTip) return;
+    const t = window.setTimeout(() => dismissInspectorTip(), 5000);
+    return () => window.clearTimeout(t);
+  }, [inspectorTip, dismissInspectorTip]);
 
   // ---- Send ----------------------------------------------------------------
 
@@ -1071,14 +1174,25 @@ export default function ChatPage() {
       // sound later even while the tab is hidden — sticky activation does
       // the rest. No Notification permission involved.
       primeChimeAudio();
-      // THE MARKER (user mandate): pins the teacher dropped on the A4 sheet
-      // ride THIS turn as anchors, then clear. The sheet stays a viewer —
-      // the chat is where changes are asked for.
-      const markNote = marks.length
-        ? `\n\n(Marked spots on the document: ${marks
-            .map((mk) => `Mark ${mk.id} at ${Math.round(mk.pct)}% from the top`)
+      // THE MARKER (user mandate): pins the teacher dropped on the A4
+      // sheet ride THIS turn as anchors. Each anchor is REAL sheet
+      // geometry now — page number + % down THAT page + % across — so the
+      // AI can actually find the spot instead of guessing "% of the whole
+      // scroll" (the old anchor made no sense past page one).
+      const orderedMarks = [...marks].sort(
+        (a, b) => a.topPx - b.topPx || a.xPct - b.xPct
+      );
+      const markNote = orderedMarks.length
+        ? `\n\n(Marked spots on the document: ${orderedMarks
+            .map(
+              (mk, i) =>
+                `Mark ${i + 1} — page ${mk.page}, ${Math.round(mk.yPct)}% down, ${Math.round(mk.xPct)}% from the left`
+            )
             .join("; ")}.)`
         : "";
+      // The pins that ride THIS turn — remembered so they clear when the
+      // turn LANDS, not when it leaves.
+      pendingMarkKeysRef.current = orderedMarks.map((mk) => mk.key);
       const turnFiles = files && files.length ? files.slice(0, MAX_ATTACHMENTS) : undefined;
       // Split the tray: photos ride the images list, PDFs ride files.
       const images = (turnFiles || []).filter((f) => f.kind === "image").map((f) => f.data_url);
@@ -1104,11 +1218,8 @@ export default function ChatPage() {
       setFailedSend(null);
       setInput("");
       setPendingFiles([]);
-      // The pins did their job the moment the words leave — gone.
-      if (marks.length) {
-        setMarks([]);
-        setMarkMode(false);
-      }
+      // (The pins STAY on the sheet while the turn runs — a failed send
+      // used to swallow them; they clear the moment the turn lands.)
       setSending(true);
       setOptimistic(text || null);
       setOptimisticImage(images[0] ?? null);
@@ -1274,6 +1385,16 @@ export default function ChatPage() {
           // THE RIDE RECORD: any announced retries stay on the reply as quiet
           // chips — the bumps happened, the words/document came anyway.
           setLandedRetries(turnRetriesRef.current);
+          // THE MARKER'S QUIET EXIT: the pins that rode THIS turn leave the
+          // sheet the moment it lands (pins added mid-turn stay for the
+          // next message). A failed send cleared nothing — the anchors
+          // survive the hiccup and ride the retry.
+          if (pendingMarkKeysRef.current.length) {
+            const ridden = new Set(pendingMarkKeysRef.current);
+            pendingMarkKeysRef.current = [];
+            setMarks((prev) => prev.filter((mk) => !ridden.has(mk.key)));
+          }
+          setMarkMode(false);
           // THE LIBRARY SAVE (user mandate: local storage for memories and
           // past chats) — every landed turn is on the device from now on.
           saveLocalChat(next);
@@ -1309,7 +1430,7 @@ export default function ChatPage() {
           const wasHidden = announceLanded({
             isDoc: landedIsDoc,
             preview: landedReplyText,
-            onDocClick: () => setPreviewOpen(true),
+            onDocClick: () => setDocPaneOpen(true),
           });
           const arrival = { index: landedFxIndex, openDoc: landedIsDoc };
           if (wasHidden) {
@@ -1673,6 +1794,7 @@ export default function ChatPage() {
   const newPaper = useCallback(() => {
     setSession(null);
     setPaperOpen(false);
+    setDocPaneOpen(false); // a new chat starts with the doc panel collapsed
     setInput("");
     setError(null);
     setFailedSend(null);
@@ -2114,6 +2236,18 @@ export default function ChatPage() {
     }
     return null;
   }, [failedSend, engineError, messages]);
+
+  // The generic retry row is NEWS, not furniture: ten seconds, then it
+  // leaves the stage on its own (the words ride back with the rose card's
+  // exit, or the composer is one tap away).
+  useEffect(() => {
+    if (!retryPayload) {
+      setRetryRowGone(false);
+      return;
+    }
+    const t = window.setTimeout(() => setRetryRowGone(true), 10000);
+    return () => window.clearTimeout(t);
+  }, [retryPayload]);
 
   /** The agent invited a photo → the camera button inverts. */
   const suggestCamera =
@@ -2693,7 +2827,7 @@ export default function ChatPage() {
                                   html={vHtml}
                                   busy={sending}
                                   justArrived={justArrived}
-                                  onOpen={() => setPreviewOpen(true)}
+                                  onOpen={() => setDocPaneOpen(true)}
                                   onDownload={() => void instantDownload()}
                                   onShare={() => void instantShare()}
                                   onSavePicture={() => void instantSavePicture()}
@@ -2738,7 +2872,7 @@ export default function ChatPage() {
                           return (
                             <button
                               key={`doc-${di}`}
-                              onClick={() => setPreviewOpen(true)}
+                              onClick={() => setDocPaneOpen(true)}
                               className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm"
                             >
                               <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
@@ -3085,7 +3219,7 @@ export default function ChatPage() {
                 showing — the same Try-Again action must never render twice
                 (a failure used to stack three banners; one honest card
                 beats a wall of alarms). */}
-            {retryPayload && !retryFailed && (
+            {retryPayload && !retryFailed && !retryRowGone && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span className="flex-1 min-w-0 truncate">
@@ -3143,52 +3277,52 @@ export default function ChatPage() {
         </footer>
       </div>
 
-      {/* THE A4 PREVIEW PANE (desktop right column) — the strict 210mm x
-          297mm WYSIWYG canvas, hot-reloaded on every author edit; the vision
-          QA chip rides its top. THE VIEWER, NOT AN ADJUSTER (user mandate):
-          no edit bar lives here — the pane shows and sends the document;
-          changes are asked for in the chat. It can also collapse away to a
-          slim strip and come back. */}
-      {htmlArtifact && inspectorCollapsed && (
+      {/* THE ONE DOC PANEL — DESKTOP MOUNT (user mandate, 2026-11-17):
+          the strict 210mm x 297mm WYSIWYG column, opened ONLY by the
+          teacher — the mid-right edge arrow or a doc-card tap. Collapsed
+          by default on every device; it never erects itself. The old slim
+          strip and its dead chevron are gone — the edge arrow replaced
+          them (ONE toggle, ONE place). */}
+      {htmlArtifact && docPaneOpen && isWide && (
         <aside
-          className="hidden lg:flex w-12 shrink-0 border-l border-zinc-300 flex-col items-center pt-2.5 gap-1 bg-white"
-          aria-label="Show the document viewer"
-        >
-          <button
-            onClick={() => setInspectorCollapsed(false)}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="Show the document viewer"
-            aria-label="Show the document viewer"
-          >
-            <PanelRightOpen className="w-[18px] h-[18px]" />
-          </button>
-          <span className="mt-1 w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400">
-            <FileText className="w-4 h-4" />
-          </span>
-        </aside>
-      )}
-      {htmlArtifact && !inspectorCollapsed && (
-        <aside
-          className="hidden lg:flex w-[44%] xl:w-[42%] shrink-0 border-l border-zinc-300 flex-col min-h-0 relative"
+          className="flex w-[44%] xl:w-[42%] shrink-0 border-l border-zinc-300 flex-col min-h-0 relative animate-slide-in-right"
           aria-label="A4 document preview — exactly what prints"
         >
           <VisionPill state={vision.state} issues={vision.issues} />
+          {/* THE BIG FRIENDLY TIP — on the desktop column too (it used to
+              live only on the old overlay): shown once per document, gone
+              again in five seconds. */}
+          {inspectorTip && (
+            <div
+              role="status"
+              className="absolute z-30 inset-x-2 mx-auto top-2 max-w-md rounded-2xl border-2 border-emerald-300 bg-emerald-50 shadow-lg px-4 py-3 animate-pop-in"
+            >
+              <div className="flex items-start gap-2.5">
+                <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                <p className="flex-1 min-w-0 text-[14px] font-bold text-emerald-900 leading-snug">
+                  Document Opened! Tip: Click 'Share on WhatsApp' if you
+                  want to find this easily later.
+                </p>
+                <button
+                  onClick={dismissInspectorTip}
+                  className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-emerald-500 hover:text-emerald-800 hover:bg-emerald-100 transition"
+                  title="Got it"
+                  aria-label="Dismiss the tip"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
           <A4Preview
             ref={previewRef}
             artifact={htmlArtifact}
             busy={sending}
-            onCollapse={() => setInspectorCollapsed(true)}
             markMode={markMode}
             marks={marks}
             onToggleMarks={() => setMarkMode((v) => !v)}
-            onAddMark={(pct) =>
-              setMarks((prev) =>
-                prev.length >= 6
-                  ? prev
-                  : [...prev, { id: markIdRef.current++, pct }]
-              )
-            }
-            onRemoveMark={(id) => setMarks((prev) => prev.filter((mk) => mk.id !== id))}
+            onAddMark={addMark}
+            onRemoveMark={removeMark}
             onVersionChange={(v) => {
               if (!session) return;
               selectDocumentVersion(session.id, v)
@@ -3208,27 +3342,32 @@ export default function ChatPage() {
           the instant PDF always use, whatever is open on screen. */}
       <A4CaptureHost ref={captureRef} artifact={htmlArtifact} />
 
-      {/* THE FULL-SCREEN A4 PDF INSPECTOR (spec Section 3B) — mobile sheet,
-          centered overlay on desktop: the same true-WYSIWYG canvas with the
-          pinned bottom bar ("Tell AI what to change..." + Download PDF) and
-          the regeneration shimmer while the AI rewrites live. */}
-      {previewOpen && htmlArtifact && (
+      {/* THE ONE DOC PANEL — MOBILE MOUNT (the same panel as a right-side
+          slide-over — no more full-screen takeover): header + share trio +
+          the true A4 canvas with the Mark tool. Backdrop tap, the X, the
+          edge arrow and Escape all close it; the collapse/erect logic is
+          ONE state on every device now. */}
+      {htmlArtifact && docPaneOpen && !isWide && (
         <div
-          className="animate-sheet-up fixed inset-0 z-50 bg-zinc-200/97 backdrop-blur-sm flex flex-col items-center"
+          className="fixed inset-0 z-[55]"
           role="dialog"
-          aria-label="Full A4 PDF inspector"
+          aria-label="Document panel"
         >
-          <div className="w-full lg:max-w-[820px] lg:my-3 lg:rounded-2xl lg:overflow-hidden lg:shadow-2xl h-full flex flex-col bg-zinc-200">
-            {/* MOBILE FIX: the header wraps into two calm rows on a phone —
-                identity up top, the share trio below at full tap width —
-                instead of five elements wrestling inside one 56px bar. */}
+          <button
+            className="absolute inset-0 bg-black/35 animate-fade-in"
+            onClick={() => setDocPaneOpen(false)}
+            aria-label="Close the document panel"
+          />
+          <div className="absolute right-0 top-0 bottom-0 w-full max-w-[560px] bg-zinc-200 shadow-2xl animate-slide-in-right flex flex-col">
+            {/* The header wraps into two calm rows on a phone — identity
+                up top, the share trio below at full tap width. */}
             <div className="shrink-0 bg-white border-b border-zinc-200">
               <div className="flex items-center gap-2 px-3 h-12">
                 <button
-                  onClick={() => setPreviewOpen(false)}
+                  onClick={() => setDocPaneOpen(false)}
                   className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
                   title="Back to the chat"
-                  aria-label="Close the inspector"
+                  aria-label="Close the document panel"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -3286,9 +3425,10 @@ export default function ChatPage() {
             <div className="relative flex-1 min-h-0 flex flex-col">
               <VisionPill state={vision.state} issues={vision.issues} />
               {/* THE BIG FRIENDLY TIP (user mandate) — shown once per
-                  document the first time it opens. Positioned without any
-                  transform (a transform here fought the pop-in animation
-                  and slid the banner half off the phone screen). */}
+                  document the first time it opens, gone again in five
+                  seconds. Positioned without any transform (a transform
+                  here fought the pop-in animation and slid the banner
+                  half off the phone screen). */}
               {inspectorTip && (
                 <div
                   role="status"
@@ -3301,7 +3441,7 @@ export default function ChatPage() {
                       want to find this easily later.
                     </p>
                     <button
-                      onClick={() => setInspectorTip(false)}
+                      onClick={dismissInspectorTip}
                       className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-emerald-500 hover:text-emerald-800 hover:bg-emerald-100 transition"
                       title="Got it"
                       aria-label="Dismiss the tip"
@@ -3325,6 +3465,11 @@ export default function ChatPage() {
                 ref={previewRef}
                 artifact={htmlArtifact}
                 busy={sending}
+                markMode={markMode}
+                marks={marks}
+                onToggleMarks={() => setMarkMode((v) => !v)}
+                onAddMark={addMark}
+                onRemoveMark={removeMark}
                 onVersionChange={(v) => {
                   if (!session) return;
                   selectDocumentVersion(session.id, v)
@@ -3340,6 +3485,31 @@ export default function ChatPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* THE EDGE ARROW (user mandate, 2026-11-17: "use an arrow for
+          opening and closing the side chat panel and keep the arrow
+          centered on middle right always"): ONE toggle for the document
+          panel, pinned to the right edge at the vertical center, on EVERY
+          device for as long as a document exists. It sits ABOVE the open
+          panel, so it can never be lost behind it: closed, the chevron
+          points left (pull the panel out); open, it points right (push it
+          away). The old per-pane toggle buttons are gone — one arrow, one
+          place, always. */}
+      {htmlArtifact && (
+        <button
+          onClick={() => setDocPaneOpen((v) => !v)}
+          aria-expanded={docPaneOpen}
+          aria-label={docPaneOpen ? "Close the document panel" : "Open the document panel"}
+          title={docPaneOpen ? "Close the document panel" : "Open the document panel"}
+          className="fixed right-0 top-1/2 -translate-y-1/2 z-[56] h-16 w-7 rounded-l-xl border border-r-0 border-zinc-300 bg-white/95 shadow-lg flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-white transition animate-fade-in"
+        >
+          {docPaneOpen ? (
+            <ChevronRight className="w-4 h-4" />
+          ) : (
+            <ChevronLeft className="w-4 h-4" />
+          )}
+        </button>
       )}
 
       {/* Overlays */}
