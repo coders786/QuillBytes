@@ -46,7 +46,7 @@ import TemplateQuestionModal, {
   type PrefilledValue,
 } from "@/components/chat/TemplateQuestionModal";
 import ToolEventChips from "@/components/chat/ToolEventChips";
-import Golu3D, { requestTiltPermission } from "@/components/chat/Golu3D";
+import GoluCel, { requestTiltPermission } from "@/components/chat/GoluCel";
 import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
 import { useVoiceAgent, type VoicePanelQuestion } from "@/lib/voice/engine";
 import { triggerGuidancePop } from "@/lib/guidance";
@@ -1823,8 +1823,8 @@ export default function ChatPage() {
     },
   });
   const toggleVoice = useCallback(() => {
-    // The tilt permission rides the same gesture (iOS needs it) — the 3D
-    // Golu's real perspective tracking wakes with the voice.
+    // The tilt permission rides the same gesture (iOS needs it) — the cel
+    // Golu's light tracking (the terminator sweep) wakes with the voice.
     void requestTiltPermission();
     void voice.toggle();
   }, [voice]);
@@ -3026,12 +3026,14 @@ export default function ChatPage() {
               hasAttachments={pendingFiles.length > 0}
             />
 
-            {/* THE FLOATING 3D GOLO (overhaul mandate #1): always present —
+            {/* THE FLOATING CEL GOLO (v4: 2D cel-shaded): always present —
                 resting small above the composer, tapping him opens the
                 hands-free session; he drops in from above, slightly
-                enlarged, and obeys real perspective (tilt the phone and
-                you meet the top of his head). No screen ever changes. */}
-            <Golu3D onWake={toggleVoice} />
+                enlarged. Hand-inked flat tones with hard terminators, a
+                bold ink outline and an anime glint; tilt the phone and the
+                LIGHT sweeps across the ink, the terminator tracking the
+                room. No screen ever changes. */}
+            <GoluCel onWake={toggleVoice} />
           </div>
         </footer>
       </div>

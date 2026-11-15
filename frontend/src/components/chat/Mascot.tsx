@@ -4,45 +4,56 @@ import { useEffect, useId, useRef } from "react";
 import type { JSX, MutableRefObject } from "react";
 
 /**
- * Mascot — "Golu", the abstract zero-gravity blob (v3).
+ * Mascot — "Golu", the cel-shaded ink droplet (v4).
  *
- * USER MANDATE (v3 redesign): "remove every eye or any bio thing, just an
- * abstract shaping blob hovering in 0 gravity."
+ * USER MANDATE (v4): "render a 2D cel shaded golu."
  *
- * So there is NO face: no eyes, no mouth, no ears, no feet, no blush, no
- * ground shadow. One living droplet of ink that:
- *   - SHAPE-SHIFTS continuously — the silhouette is a closed Catmull-Rom
- *     spline over a radius field r(θ) = R·(1 + Σ harmonics drifting in time),
- *     recomputed every frame in one rAF loop (ref.setAttribute only — zero
- *     React re-renders per frame);
- *   - HOVERS in zero gravity — slow drift + faint rotation via CSS, no
- *     contact shadow, two tiny satellite droplets floating around it;
- *   - SPEAKS ABSTRACTLY — while state === "talking" the live audio amplitude
- *     (same amplitudeRef contract as before) is injected into the radius
- *     field as fast ripples, so the blob itself undulates with the voice.
+ * The v3 identity stands — no face, no feet, no shadow: one abstract living
+ * droplet of ink hovering in zero gravity — but the RENDER is now true
+ * cel shading (the anime/toon pipeline, drawn in flat SVG):
+ *   - THREE FLAT TONES with hard edges — a lit zone, a base zone and a
+ *     shadow zone clipped inside the silhouette. No gradients, no blur:
+ *     every boundary is a crisp terminator, the classic stepped toon look.
+ *   - BOLD INK OUTLINE — one uniform stroke around the body, over the
+ *     tone seams, like a hand-inked cels.
+ *   - A HARD SPECULAR — a solid white highlight blob + one sparkle dot,
+ *     the anime "glass glint", hard-edged.
+ *   - The silhouette still SHAPE-SHIFTS every frame (the v3 harmonic
+ *     radius field, unchanged) — the tone zones stay fixed to the light,
+ *     so the cel terminator sweeps across the form as he morphs, exactly
+ *     like a toon shader.
+ *   - celLight (exported ref): device tilt / pointer sweep the light
+ *     direction — the lit zone, shadow and glint all follow, so the flat
+ *     drawing answers the physical world without ever becoming 3D.
  *
- * Moods modulate the field, not the anatomy:
+ * Moods modulate the field, not the anatomy (v3 mandate preserved):
  *  - idle      calm morphing (energy 1)
  *  - listening wider + livelier morph + expanding zinc pulse rings
- *  - thinking  smaller + slower morph + thought dots
+ *  - thinking  smaller + slower morph + thought bubbles (now ink-outlined)
  *  - talking   voice-driven ripples + gentle scale pulse
  *
  * SSR-safe: the initial `d` is computed from a deterministic t=0 field, so
  * server and client render the identical first frame. Honors
- * prefers-reduced-motion (static blob, no drift).
+ * prefers-reduced-motion (static blob, no drift, no light sweep).
  *
  * All animation CSS lives in the embedded <style> tag (prefix "sd-mascot-").
  */
 
 export type MascotMood = "idle" | "listening" | "thinking" | "talking";
 
-/* Zinc monochrome ramp. */
+/** Light direction driver, -1 (left) .. 1 (right). Written by the floating
+ *  wrapper (device tilt + pointer parallax), read inside the rAF loop. */
+export const celLight: { current: number } = { current: 0 };
+
+/* The cel palette — one droplet of ink, four flat tones, no gradients. */
+const INK_OUTLINE = "#08080a";
+const TONE_SHADOW = "#0e0e11";
+const TONE_BASE = "#242429";
+const TONE_LIT = "#46464e";
+const TONE_SPEC = "#fafafc";
 const ZINC_200 = "#e4e4e7";
 const ZINC_300 = "#d4d4d8";
 const ZINC_400 = "#a1a1aa";
-const ZINC_700 = "#3f3f46";
-const ZINC_800 = "#27272a";
-const ZINC_900 = "#18181b";
 
 const MASCOT_CSS = `
   /* zero-gravity hover: slow drift + faint rotation, nothing to stand on */
@@ -82,7 +93,7 @@ const MASCOT_CSS = `
   }
   .sd-mascot-ring-2 { animation-delay: -0.95s; }
 
-  /* thinking: thought dots pulsing in sequence */
+  /* thinking: thought bubbles pulsing in sequence */
   @keyframes sd-mascot-dot {
     0%, 100% { transform: scale(0.72); opacity: 0.35; }
     50% { transform: scale(1.16); opacity: 1; }
@@ -176,24 +187,34 @@ export default function Mascot({
   /** sr-only description; the SVG itself is aria-hidden. */
   label?: string;
 }): JSX.Element {
-  const pathRef = useRef<SVGPathElement | null>(null);
-  const bodyGradId = `sd-golu-body-${useId().replace(/:/g, "")}`;
+  const bodyRef = useRef<SVGPathElement | null>(null);
+  const clipRef = useRef<SVGPathElement | null>(null);
+  const outlineRef = useRef<SVGPathElement | null>(null);
+  const litRef = useRef<SVGEllipseElement | null>(null);
+  const shadowRef = useRef<SVGEllipseElement | null>(null);
+  const specRef = useRef<SVGGElement | null>(null);
+  const clipId = `sd-golu-clip-${useId().replace(/:/g, "")}`;
 
-  /* The shape-shifting loop. One rAF per instance; recomputes the silhouette
-     every frame and writes it straight to the path's `d` attribute. The mood
-     only changes the field parameters — the blob is the animation. */
+  /* The cel-shading loop. One rAF per instance: recomputes the silhouette
+     every frame and writes the SAME `d` into the body, the clip and the ink
+     outline, then nudges the flat tone zones along celLight so the
+     terminator sweeps like a toon shader. setAttribute only — zero React
+     re-renders per frame. */
   useEffect(() => {
-    const path = pathRef.current;
-    if (!path) return;
+    const body = bodyRef.current;
+    const clip = clipRef.current;
+    const outline = outlineRef.current;
+    if (!body || !clip || !outline) return;
     if (
       typeof window !== "undefined" &&
       window.matchMedia("(prefers-reduced-motion: reduce)").matches
     ) {
-      return; // static blob for reduced motion
+      return; // static cel for reduced motion
     }
 
     let rafId = 0;
     let smoothedAmp = 0;
+    let smoothedLight = 0;
 
     const tick = (now: number) => {
       const { energy, speed } = MOOD_FIELD[state];
@@ -202,10 +223,28 @@ export default function Mascot({
       const amp = raw < 0 ? 0 : raw > 1 ? 1 : raw;
       smoothedAmp += (amp - smoothedAmp) * 0.3; // soften the ripples
 
-      path.setAttribute(
-        "d",
-        blobPath((now / 1000) * speed, energy, smoothedAmp),
+      const d = blobPath((now / 1000) * speed, energy, smoothedAmp);
+      body.setAttribute("d", d);
+      clip.setAttribute("d", d);
+      outline.setAttribute("d", d);
+
+      // The light answers the world: tilt/pointer sweep the terminator.
+      const l = celLight.current;
+      smoothedLight += (l - smoothedLight) * 0.08;
+      const lx = smoothedLight * 6.5;
+      litRef.current?.setAttribute(
+        "transform",
+        `translate(${lx.toFixed(2)} ${(smoothedLight * 2.2).toFixed(2)})`,
       );
+      shadowRef.current?.setAttribute(
+        "transform",
+        `translate(${(-smoothedLight * 4.5).toFixed(2)} ${(-smoothedLight * 1.6).toFixed(2)})`,
+      );
+      specRef.current?.setAttribute(
+        "transform",
+        `translate(${(lx * 0.8).toFixed(2)} ${(smoothedLight * 1.6).toFixed(2)})`,
+      );
+
       rafId = requestAnimationFrame(tick);
     };
 
@@ -227,11 +266,9 @@ export default function Mascot({
       >
         <style>{MASCOT_CSS}</style>
         <defs>
-          <radialGradient id={bodyGradId} cx="0.36" cy="0.28" r="0.95">
-            <stop offset="0" stopColor={ZINC_700} />
-            <stop offset="0.55" stopColor={ZINC_800} />
-            <stop offset="1" stopColor={ZINC_900} />
-          </radialGradient>
+          <clipPath id={clipId}>
+            <path ref={clipRef} d={INITIAL_D} />
+          </clipPath>
         </defs>
 
         {/* NO ground shadow — it floats. Listening: pulse rings behind it. */}
@@ -242,34 +279,67 @@ export default function Mascot({
           </g>
         )}
 
-        {/* satellite droplets — weightless company, far from the body */}
+        {/* satellite droplets — weightless company, now ink-outlined cels */}
         <circle
           className="sd-mascot-drift-a"
           cx={100}
           cy={33}
-          r={2.9}
-          fill={ZINC_400}
-          opacity={0.45}
+          r={3.1}
+          fill={ZINC_300}
+          stroke={INK_OUTLINE}
+          strokeWidth={1.3}
         />
         <circle
           className="sd-mascot-drift-b"
           cx={23}
           cy={86}
-          r={2.3}
-          fill={ZINC_300}
-          opacity={0.4}
+          r={2.5}
+          fill={ZINC_400}
+          stroke={INK_OUTLINE}
+          strokeWidth={1.2}
         />
 
         {/* zero-gravity drift wraps the morphing body */}
         <g className="sd-mascot-hover">
-          {/* the blob itself — one living shape, no anatomy */}
-          <path ref={pathRef} d={INITIAL_D} fill={`url(#${bodyGradId})`} />
+          {/* the base tone — one flat fill, the mid of the cel ramp */}
+          <path ref={bodyRef} d={INITIAL_D} fill={TONE_BASE} />
 
-          {/* thinking: abstract thought dots trailing up-right */}
+          {/* the flat tone zones — hard-edged, clipped inside the form.
+              Fixed to the light, not the body: as the blob morphs the
+              terminator sweeps across him, exactly like a toon shader. */}
+          <g clipPath={`url(#${clipId})`}>
+            <ellipse ref={litRef} cx={44} cy={37} rx={27} ry={25} fill={TONE_LIT} />
+            <ellipse ref={shadowRef} cx={81} cy={83} rx={25.5} ry={24} fill={TONE_SHADOW} />
+            {/* the hard specular — the anime glint, solid, no blur */}
+            <g ref={specRef}>
+              <ellipse
+                cx={45.5}
+                cy={36.5}
+                rx={6.2}
+                ry={9.2}
+                transform="rotate(-27 45.5 36.5)"
+                fill={TONE_SPEC}
+                opacity={0.95}
+              />
+              <circle cx={57.5} cy={27.5} r={1.7} fill={TONE_SPEC} opacity={0.9} />
+            </g>
+          </g>
+
+          {/* the ink outline — one bold hand-inked stroke over everything */}
+          <path
+            ref={outlineRef}
+            d={INITIAL_D}
+            fill="none"
+            stroke={INK_OUTLINE}
+            strokeWidth={2.75}
+            strokeLinejoin="round"
+          />
+
+          {/* thinking: ink-outlined thought bubbles trailing up-right */}
           {state === "thinking" && (
-            <g fill={ZINC_400}>
-              <circle className="sd-mascot-dot sd-mascot-dot-1" cx={99} cy={26} r={2.2} />
-              <circle className="sd-mascot-dot sd-mascot-dot-2" cx={106} cy={18} r={2.8} />
+            <g fill={ZINC_200} stroke={INK_OUTLINE} strokeWidth={1.2}>
+              <circle className="sd-mascot-dot sd-mascot-dot-1" cx={99} cy={26} r={2.4} />
+              <circle className="sd-mascot-dot sd-mascot-dot-2" cx={106} cy={18} r={2.9} />
               <circle className="sd-mascot-dot sd-mascot-dot-3" cx={113} cy={10.5} r={3.4} />
             </g>
           )}

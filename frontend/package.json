@@ -10,8 +10,6 @@
   },
   "dependencies": {
     "@google/genai": "^3.3.0",
-    "@react-three/fiber": "^9.8.2",
-    "@types/three": "^0.187.0",
     "clsx": "^2.1.1",
     "html2canvas": "^1.4.1",
     "jspdf": "^3.0.1",
@@ -19,8 +17,7 @@
     "next": "^15.1.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "tailwind-merge": "^2.5.5",
-    "three": "^0.187.0"
+    "tailwind-merge": "^2.5.5"
   },
   "devDependencies": {
     "@types/node": "^22.10.1",

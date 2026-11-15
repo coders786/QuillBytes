@@ -362,3 +362,51 @@ details — use gemini 3.5 flash lite for talking and short msg generating."
   mic (headless), worklet + TTS-through-DSP verified via in-page eval.
   Mic-dependent turns verified via the stub's converse contract + the
   production closed loop (speak -> wav -> transcribe round trip) after ship.
+
+## #33 — 2026-11-15 · Golu goes cel-shaded — the 3D orb becomes a hand-inked 2D cels drawing
+
+User verdict on the 3D spatial mascot: "render a 2D cel shaded golu."
+The WebGL orb (Golu3D + three/@react-three/fiber) is gone — the mandate is
+now pure 2D cel shading, and the whole page ships ~1.2MB of dependencies
+lighter for it.
+
+THE CEL PIPELINE (Mascot v4, same living silhouette):
+- The v3 harmonic radius field is untouched — Golu still shape-shifts
+  every frame over the same Catmull-Rom spline, still no face, no feet,
+  no ground shadow (the abstract droplet identity stands).
+- The RENDER is now true cel shading, drawn in flat SVG:
+  * THREE FLAT TONES — lit zone, base zone, shadow zone, clipped inside
+    the silhouette; every boundary a hard terminator, zero gradients.
+  * The tone zones stay FIXED TO THE LIGHT while the body morphs under
+    the clip — so the terminator sweeps across the form like a toon
+    shader as he wobbles.
+  * ONE BOLD INK OUTLINE — a uniform hand-inked stroke over the tone
+    seams (2.75px in the 120 viewBox).
+  * THE HARD SPECULAR — a solid white glint ellipse + sparkle dot, the
+    anime glass shine, hard-edged.
+  * Satellites and thought bubbles are now ink-outlined cels too.
+- celLight (exported ref): device tilt (same requestTiltPermission,
+  still riding the voice tap gesture) and desktop pointer sweep the
+  light direction — lit zone, shadow and glint slide across the ink,
+  and Golu leans up to 2.4deg toward the light. The flat drawing
+  answers the physical world without ever becoming 3D.
+
+THE FLOATING WRAPPER (GoluCel, replaces Golu3D):
+- Presence contract unchanged: always above the composer, 108px resting,
+  176px live; entrance drop from above slightly enlarged on session
+  open; wake tap opens hands-free; phase line / heard line / error line /
+  "Noted quietly" whisper all carried over verbatim.
+- VoicePhase -> mood mapping: starting rides thinking (boot dots),
+  hearing rides listening (rings + lively field), talking feeds the DSP
+  amplitude into the ripple field so the cel zones ride the voice.
+- No WebGL failure path needed anymore — SVG cannot lose context; the
+  SafeCanvas fallback layer is deleted outright.
+
+Cleanup: three + @react-three/fiber + @types/three removed from
+package.json; Golu3D.tsx deleted; page.tsx import/render/comments moved
+to GoluCel. tsc clean. E2E on the sandbox dev server (agent-browser):
+desktop 1440x900 and mobile 390x844 render the cel droplet above the
+one-line composer, wake tap opens the session (mic refused in headless
+shows the quiet error line — the wiring path), SVG carries exactly the
+three paths (clip, body, ink outline). Zoomed crops confirm the hard
+terminators and the glint read as proper cel shading at both sizes.
