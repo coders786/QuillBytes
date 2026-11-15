@@ -562,10 +562,6 @@ export default function ChatPage() {
     if (el) el.scrollTop = el.scrollHeight;
   }, []);
 
-  useEffect(() => {
-    scrollBottom();
-  }, [session, optimistic, optimisticImage, sending, scrollBottom]);
-
   // Live working status (user mandate): honest elapsed seconds + phase
   // phrases in Roman Urdu + English. A photo turn reads, understands, then
   // composes — the teacher sees exactly where the engine is instead of a
@@ -1896,6 +1892,14 @@ export default function ChatPage() {
 
   const sessionGone = !!error && error.toLowerCase().includes("not found on this server instance");
   const empty = messages.length === 0 && !sending && !optimistic;
+
+  useEffect(() => {
+    // THE HERO STAYS PUT (found live at narrow/zoomed widths): auto-scroll
+    // exists for the TRANSCRIPT; on the empty hero it yanked the intro line
+    // above the fold on load. Empty chat = top, always.
+    if (empty) return;
+    scrollBottom();
+  }, [empty, session, optimistic, optimisticImage, sending, scrollBottom]);
 
   const engineDot =
     !health || health.status === "unreachable"
