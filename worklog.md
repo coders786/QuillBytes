@@ -110,3 +110,44 @@ design cards both fit side-by-side, transcript compact, auto-scroll correct.
 Deploys: dpl_7aVXv3ox2HBJYD4mef6z562bWkex + 45ee8ef hero-scroll fix
 (sonar-docs-5i3h8p0ao) → sonar-docs.vercel.app.
 
+
+## #27 — 2026-11-16 · Never re-ask, never nag: the whole-conversation brain + the ride that ends
+
+User mandate: "my leave is already generated so why are you even showing me the
+error — find bugs and logical bugs everywhere this kind of UX irritator and fix
+them" + "make it intelligent enough to pop up only required and non submitted
+details — use gemini 3.5 flash lite for talking and short msg generating."
+
+- BUG 1 (screenshot live): the amber "503 — retrying" cards cleared only at the
+  START of the next send — a LANDED document kept the error card hanging under
+  it forever. Now the turn's finally folds the ride: healed = quiet chips on
+  the reply; dead = the one rose card; the generic retry row never stacks
+  under the rose card (one honest failure surface, not three banners).
+- BUG 2 (the earliest-msg complaint): the onboarding extractor read only the
+  CURRENT turn's words — name/school/reason stated in message one were
+  invisible and got re-asked in the pop. Now: _context_intake_fields reads
+  EVERY past teacher message + the saved intake (canonical + labelled
+  details); the current turn wins; a stale "today" never becomes the date.
+  Teacher-NAME + recipient extraction added (explicit announcements only —
+  "i am sick" is never a name). THE RATIONAL PASS: when questions would still
+  be asked, one cheap Flash-Lite strict-JSON read of the transcript (any
+  language) fills what the teacher already said — refusals dropped, nothing
+  invented, timeouts fall back to deterministic. A general pass arms every
+  shelf of the type grid; a question-keyed pass covers category specifics.
+- BUG 3 (the question ambush): the template gate fired on a hallucinated
+  author_document call — a "who is…?"/"where is…?" turn popped the school-name
+  form. THE QUESTION-SHIELD: the gate now requires the words to ask for a
+  document; questions sail past with no form.
+- BUG 4 (modal dead-end): with every question already answered the card
+  offered only a small "Generate Now with Current Info" link — the primary
+  Generate Document button now stands in when nothing is left to ask.
+- Production E2E (390×844, real Gemini, aliased dpl sonar-docs-l242zvocb…):
+  turn 1 "my name is Asma Bano… Green Valley School" → turn 2 "make my leave
+  application for tomorrow because my son is sick" → the card says "what you
+  told me is noted; I'll ask only what's missing" → modal "Question 1 of 1 ·
+  5 already noted" — ONLY "Addressed to" asked → Generate → the A4 lands with
+  every detail placed (letterhead, applicant line, principal, sick-leave
+  body, tomorrow's date) — zero retry cards, zero error banners. Flash-Lite
+  talked (4.4s) and authored (14.1s).
+- Tests: 7 new backend (name/recipient, whole-conversation fields, saved
+  intake, context payload, both rational passes) — 364 green; tsc clean.
