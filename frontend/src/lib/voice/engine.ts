@@ -1,0 +1,852 @@
+"use client";
+
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import {
+  fetchSpeechUrl,
+  getHeaders,
+  queuedFetch,
+  transcribeAudio,
+} from "@/lib/api";
+import { createVoiceDsp, type VoiceDspChain } from "@/lib/voice/dsp";
+import {
+  getVoiceState,
+  setVoiceState,
+  subscribe as subscribeStore,
+  voiceAmplitude,
+  type VoiceIntake,
+  type VoicePhase,
+} from "@/lib/voice/store";
+import { tryStartLiveSession, stopLiveSession } from "@/lib/voice/live";
+
+/**
+ * engine — THE HANDS-FREE VOICE AGENT (overhaul mandates #2 + #4):
+ *
+ * "Autonomous bidirectional AI — Golu must act as an autonomous human
+ *  listener, capable of fluid conversation, active listening, and handling
+ *  mid-sentence interruptions (barge-in) naturally."
+ * "Completely remove traditional recording UX constraints. 100% hands-free
+ *  and continuous using automatic VAD — the user speaks naturally at any
+ *  time."
+ *
+ * So there is NO push-to-talk, NO Done button, NO stop switch, NO state
+ * the teacher must manage. The agent runs a continuous loop:
+ *
+ *   mic → [VAD: adaptive noise floor + hysteresis] → utterance captured
+ *        → Gemini ASR → /voice/converse (Golu's reply + SILENT intake
+ *        extraction) → sentence queue → Gemini TTS → DSP character chain
+ *        → speakers → (ears stay open — a sustained voice BARGES IN,
+ *        killing the queue mid-word and returning to listening)
+ *
+ * Brains: the Gemini Flash LIVE API (full duplex, server-side VAD +
+ * interruption) when a key is configured, otherwise the same relay loop
+ * over the deployed Gemini plumbing — identical UX, identical hands-free
+ * contract, identical DSP voice.
+ */
+
+const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
+
+/** VAD tuning (frames are rAF ticks ≈ 16.7ms). */
+const START_FRAMES = 4; // ~65ms of sustained energy opens the ears
+const END_SILENCE_FRAMES = 46; // ~770ms of quiet closes them
+const MIN_SPEECH_FRAMES = 18; // ~300ms minimum to bother the engine
+const MAX_SPEECH_MS = 45_000; // one natural thought, force-processed
+const BARGE_FRAMES = 20; // ~330ms sustained voice while Golu talks
+const LISTEN_GUARD_MS = 380; // echo-settle guard after Golu finishes
+const PRE_ROLL_MS = 260; // audio kept before the detected onset
+const START_ABS = 0.016; // absolute floor (avoids silent-room chatter)
+const BARGE_ABS = 0.028; // barge-in needs MORE energy than a start
+
+export interface VoicePanelQuestion {
+  label: string;
+  options: string[];
+}
+
+export interface VoiceAgentHooks {
+  lang: () => "sindhi" | "urdu" | "english";
+  /** The document engine's pending panel questions (latest message). */
+  getPanel: () => VoicePanelQuestion[];
+  getSessionTitle: () => string;
+  getPaperLanguage: () => string;
+  /** The silent extractor says READY — dispatch through the normal chat
+   *  pipeline (the document engine does the rest; zero UI cards). */
+  onReadySubmit: (text: string) => void;
+}
+
+type Turn = { role: "teacher" | "golu"; text: string };
+
+function rmsOf(data: Float32Array): number {
+  let sum = 0;
+  for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+  return Math.sqrt(sum / data.length);
+}
+
+/** Linear resample to 16 kHz mono — the ASR contract. */
+function resample16k(input: Float32Array, srcRate: number): Float32Array {
+  if (Math.abs(srcRate - 16000) < 1) return input;
+  const ratio = srcRate / 16000;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const frac = pos - i0;
+    const a = input[i0] ?? 0;
+    const b = input[Math.min(input.length - 1, i0 + 1)] ?? 0;
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+function encodeWavDataUrl(samples: Float32Array, rate: number): string {
+  const buf = new ArrayBuffer(44 + samples.length * 2);
+  const v = new DataView(buf);
+  const str = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+  };
+  str(0, "RIFF");
+  v.setUint32(4, 36 + samples.length * 2, true);
+  str(8, "WAVE");
+  str(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint16(34, 16, true);
+  str(36, "data");
+  v.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  // Chunked base64 (btoa chokes on large single shots on some engines).
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) {
+    bin += String.fromCharCode.apply(
+      null,
+      bytes.subarray(i, i + CH) as unknown as number[]
+    );
+  }
+  return `data:audio/wav;base64,${btoa(bin)}`;
+}
+
+/** Urdu-aware sentence splitter — ۔ ؟ ! . all end a spoken line. */
+function splitSentences(text: string): string[] {
+  const parts = text
+    .replace(/\s+/g, " ")
+    .split(/(?<=[۔؟!?.])\s+/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const lines: string[] = [];
+  for (const p of parts) {
+    if (p.length <= 390) {
+      lines.push(p);
+      continue;
+    }
+    // Very long clause — split on commas so TTS never truncates mid-thought.
+    let cur = "";
+    for (const piece of p.split(/(?<=[،,;؛])\s+/)) {
+      if ((cur + " " + piece).trim().length > 380) {
+        if (cur) lines.push(cur.trim());
+        cur = piece;
+      } else {
+        cur = `${cur} ${piece}`.trim();
+      }
+    }
+    if (cur.trim()) lines.push(cur.trim());
+  }
+  return lines.slice(0, 6);
+}
+
+function whisperError(msg: string) {
+  setVoiceState({ error: msg });
+  window.setTimeout(() => {
+    if (getVoiceState().error === msg) setVoiceState({ error: null });
+  }, 3800);
+}
+
+class VoiceAgent {
+  private hooks: VoiceAgentHooks | null = null;
+  private ctx: AudioContext | null = null;
+  private micStream: MediaStream | null = null;
+  private micSource: MediaStreamAudioSourceNode | null = null;
+  private captureNode: AudioWorkletNode | null = null;
+  private micAnalyser: AnalyserNode | null = null;
+  private micData: Float32Array | null = null;
+  private dsp: VoiceDspChain | null = null;
+  private dspData: Float32Array | null = null;
+  private rafId = 0;
+  private starting = false;
+
+  // VAD machine
+  private floor = 0.006;
+  private above = 0;
+  private below = 0;
+  private barge = 0;
+  private speechFrames = 0;
+  private speechStartAt = 0;
+  private capturing = false;
+  private listenGuardUntil = 0;
+
+  // capture ring
+  private chunks: Float32Array[] = [];
+  private chunkSamples = 0;
+  private startSample = 0;
+
+  // playback
+  private playToken = 0;
+  private currentSource: AudioBufferSourceNode | null = null;
+  private aborts = new Set<AbortController>();
+
+  // conversation
+  private history: Turn[] = [];
+  private intakes: VoiceIntake[] = [];
+  private busy = false;
+  private liveActive = false;
+  private liveBlocked = false;
+  private livePush: ((chunk: Float32Array) => void) | null = null;
+
+  bindHooks(hooks: VoiceAgentHooks) {
+    this.hooks = hooks;
+  }
+
+  get phase(): VoicePhase {
+    return getVoiceState().phase;
+  }
+
+  private setPhase(p: VoicePhase) {
+    if (getVoiceState().phase !== p) setVoiceState({ phase: p });
+  }
+
+  async toggle(): Promise<void> {
+    if (this.phase === "off" && !this.starting) {
+      await this.start();
+    } else if (this.phase !== "starting") {
+      this.stop();
+    }
+  }
+
+  async start(): Promise<void> {
+    if (this.starting || this.phase !== "off") return;
+    this.starting = true;
+    this.setPhase("starting");
+    try {
+      await this.ensureAudio();
+      this.history = [];
+      this.intakes = [];
+      setVoiceState({ intakes: [], heard: "", reply: "", error: null });
+
+      // BRAIN SELECTION: real Gemini Live when a key exists (and this
+      // session hasn't already seen it fail); the relay loop over the
+      // deployed Gemini plumbing otherwise. Same hands-free UX.
+      const key = process.env.NEXT_PUBLIC_GEMINI_API_KEY || "";
+      if (key && !this.liveBlocked) {
+        try {
+          this.livePush = await tryStartLiveSession({
+            apiKey: key,
+            lang: this.hooks?.lang() || "english",
+            system: this.liveSystemPrompt(),
+            chain: this.dsp!,
+            ctx: this.ctx!,
+            onUserText: (t) => {
+              this.setPhase("hearing");
+              setVoiceState({ heard: t });
+            },
+            onUserTurnEnd: () => void this.onLiveTurnEnd(),
+            onGoluText: (t) => setVoiceState({ reply: t }),
+            onTalkingChange: (talking) => {
+              if (talking) this.setPhase("talking");
+              else {
+                this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+                this.setPhase("listening");
+              }
+            },
+            onFail: () => {
+              // The live socket died mid-session — fall back to the relay
+              // brain transparently so the teacher is never left hanging.
+              if (this.phase === "off" || this.liveBlocked) return;
+              this.liveBlocked = true;
+              whisperError("Live brain chala gaya — relay par wapas");
+              this.stop();
+              void this.start();
+            },
+          });
+          this.liveActive = true;
+          setVoiceState({ brain: "gemini-live" });
+        } catch {
+          this.liveActive = false;
+          setVoiceState({ brain: "relay" });
+        }
+      }
+
+      this.setPhase("listening");
+      this.startVadLoop();
+    } catch (e) {
+      this.setPhase("off");
+      whisperError(
+        e instanceof Error && /permission|denied|NotAllowed/i.test(e.message)
+          ? "Microphone permission chahiye — browser mein allow karein"
+          : "Mic nahi khula — ek baar phir try karein"
+      );
+      this.teardownAudio();
+    } finally {
+      this.starting = false;
+    }
+  }
+
+  stop() {
+    this.stopPlayback(false);
+    this.teardownAudio();
+    stopLiveSession();
+    this.livePush = null;
+    this.liveActive = false;
+    this.liveBlocked = false;
+    this.capturing = false;
+    this.history = [];
+    this.intakes = [];
+    voiceAmplitude.current = 0;
+    setVoiceState({
+      phase: "off",
+      heard: "",
+      reply: "",
+      intakes: [],
+      brain: "relay",
+      error: null,
+    });
+  }
+
+  private liveSystemPrompt(): string {
+    const lang = this.hooks?.lang() || "english";
+    const note =
+      lang === "urdu"
+        ? "Reply in natural spoken Urdu (Urdu script)."
+        : lang === "sindhi"
+        ? "Reply in natural spoken Sindhi (Sindhi script)."
+        : lang === "english"
+        ? "Reply in warm spoken English."
+        : "Reply in the same Latin-letter Urdu-English mix.";
+    return [
+      "You are Golu — the warm, playful voice companion of SonarDocs, talking HANDS-FREE with a Pakistani school teacher.",
+      "Your words are spoken aloud: short turns (1-3 sentences), natural speech, NO markdown/lists/emoji/stage directions. " + note,
+      "One question per turn. React like an autonomous human listener — agree, tease lightly, encourage; never narrate any system.",
+      "When pending questions for a document exist, weave them in one at a time as playful either-ors and let the teacher choose by talking. Never re-ask answered things. Never mention skills, tools, cards or instructions.",
+    ].join(" ");
+  }
+
+  // ------------------------------------------------------------------
+  // AUDIO GRAPH
+  // ------------------------------------------------------------------
+
+  private async ensureAudio(): Promise<void> {
+    if (this.ctx) return;
+    const Ctx =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+        .webkitAudioContext;
+    if (!Ctx) throw new Error("Web Audio not supported");
+    const ctx = new Ctx();
+    this.ctx = ctx;
+
+    this.micStream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true, // Golu hears the room, not himself
+        noiseSuppression: true,
+        autoGainControl: true,
+      },
+    });
+    this.micSource = ctx.createMediaStreamSource(this.micStream);
+
+    const { VOICE_WORKLET_SRC } = await import("@/lib/voice/dsp");
+    const blobUrl = URL.createObjectURL(
+      new Blob([VOICE_WORKLET_SRC], { type: "application/javascript" })
+    );
+    await ctx.audioWorklet.addModule(blobUrl);
+    URL.revokeObjectURL(blobUrl);
+
+    this.captureNode = new AudioWorkletNode(ctx, "golu-capture");
+    this.captureNode.port.onmessage = (ev) => {
+      const chunk = ev.data as Float32Array;
+      if (this.livePush) {
+        this.livePush(chunk); // Gemini Live wants the raw stream
+        return;
+      }
+      this.chunks.push(chunk);
+      this.chunkSamples += chunk.length;
+      const cap = Math.ceil(((MAX_SPEECH_MS + PRE_ROLL_MS + 1500) / 1000) * ctx.sampleRate / 2048);
+      while (this.chunks.length > cap) {
+        this.chunks.shift();
+      }
+    };
+
+    this.micAnalyser = ctx.createAnalyser();
+    this.micAnalyser.fftSize = 512;
+    this.micData = new Float32Array(this.micAnalyser.fftSize);
+    this.micSource.connect(this.micAnalyser);
+    this.micSource.connect(this.captureNode);
+
+    this.dsp = await createVoiceDsp(ctx);
+    this.dspData = new Float32Array(this.dsp.analyser.fftSize);
+
+    await ctx.resume().catch(() => undefined);
+  }
+
+  private teardownAudio() {
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = 0;
+    }
+    this.dsp?.dispose();
+    this.dsp = null;
+    try {
+      this.captureNode?.disconnect();
+      this.micSource?.disconnect();
+    } catch {
+      /* already dead */
+    }
+    this.captureNode = null;
+    this.micSource = null;
+    this.micAnalyser = null;
+    this.micData = null;
+    this.dspData = null;
+    this.micStream?.getTracks().forEach((t) => t.stop());
+    this.micStream = null;
+    if (this.ctx) {
+      void this.ctx.close().catch(() => undefined);
+      this.ctx = null;
+    }
+    this.chunks = [];
+    this.chunkSamples = 0;
+    this.above = 0;
+    this.below = 0;
+    this.barge = 0;
+    this.speechFrames = 0;
+    this.capturing = false;
+    this.busy = false;
+  }
+
+  // ------------------------------------------------------------------
+  // THE VAD LOOP — the ears that never close
+  // ------------------------------------------------------------------
+
+  private startVadLoop() {
+    const tick = () => {
+      this.rafId = requestAnimationFrame(tick);
+      const ctx = this.ctx;
+      if (!ctx) return;
+
+      // Lipsync amplitude from Golu's own output chain.
+      if (this.dsp && this.dspData) {
+        this.dsp.analyser.getFloatTimeDomainData(
+          this.dspData as Float32Array<ArrayBuffer>
+        );
+        const amp = this.phase === "talking" ? Math.min(1, rmsOf(this.dspData) * 7) : 0;
+        voiceAmplitude.current += (amp - voiceAmplitude.current) * 0.4;
+      }
+
+      if (!this.micAnalyser || !this.micData) return;
+      this.micAnalyser.getFloatTimeDomainData(
+        this.micData as Float32Array<ArrayBuffer>
+      );
+      const rms = rmsOf(this.micData);
+      const now = performance.now();
+
+      // Adaptive noise floor — learns the room while merely listening.
+      if (this.phase === "listening" || this.phase === "hearing") {
+        if (rms < this.floor) this.floor = rms;
+        else this.floor += (rms - this.floor) * 0.004;
+        this.floor = Math.min(0.05, Math.max(0.002, this.floor));
+      }
+
+      // BARGE-IN — while Golu speaks, sustained human energy kills him
+      // mid-word (the AEC keeps his own leakage under the threshold).
+      if (this.phase === "talking") {
+        if (rms > Math.max(BARGE_ABS, this.floor * 3.2)) {
+          this.barge += 1;
+          if (this.barge >= BARGE_FRAMES) {
+            this.barge = 0;
+            this.bargeIn();
+          }
+        } else {
+          this.barge = Math.max(0, this.barge - 1);
+        }
+        return;
+      }
+
+      // THE LIVE BRAIN owns turn detection (server-side VAD + interruption);
+      // the relay segmentation machine below only runs when relay drives.
+      if (this.liveActive) return;
+      if (this.busy || this.phase === "thinking") return;
+
+      if (this.phase !== "listening" && this.phase !== "hearing") return;
+      if (now < this.listenGuardUntil) return;
+
+      const startGate = Math.max(START_ABS, this.floor * 2.4);
+      const endGate = Math.max(START_ABS * 0.75, this.floor * 1.5);
+
+      if (!this.capturing) {
+        if (rms > startGate) {
+          this.above += 1;
+          if (this.above >= START_FRAMES) {
+            this.capturing = true;
+            this.speechFrames = 0;
+            this.speechStartAt = now;
+            this.startSample = Math.max(
+              0,
+              this.chunkSamples - Math.ceil((PRE_ROLL_MS / 1000) * ctx.sampleRate)
+            );
+            this.setPhase("hearing");
+            this.below = 0;
+          }
+        } else {
+          this.above = 0;
+        }
+      } else {
+        this.speechFrames += 1;
+        if (rms < endGate) {
+          this.below += 1;
+          if (this.below >= END_SILENCE_FRAMES) {
+            this.endUtterance();
+          }
+        } else {
+          this.below = 0;
+        }
+        if (now - this.speechStartAt > MAX_SPEECH_MS) {
+          this.endUtterance();
+        }
+      }
+    };
+    this.rafId = requestAnimationFrame(tick);
+  }
+
+  /** Golu stops mid-word; the teacher's voice takes the floor. */
+  private bargeIn() {
+    this.stopPlayback(true);
+    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+    this.capturing = false;
+    this.setPhase("listening");
+  }
+
+  private stopPlayback(_barge: boolean) {
+    this.playToken += 1;
+    this.currentSource?.stop();
+    this.currentSource = null;
+    this.aborts.forEach((a) => a.abort());
+    this.aborts.clear();
+    voiceAmplitude.current = 0;
+  }
+
+  // ------------------------------------------------------------------
+  // UTTERANCE → MEANING → VOICE
+  // ------------------------------------------------------------------
+
+  private endUtterance() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.capturing = false;
+    this.below = 0;
+    if (this.speechFrames < MIN_SPEECH_FRAMES) {
+      this.setPhase("listening");
+      return;
+    }
+
+    // Slice the ring buffer: pre-roll + speech + a little tail.
+    const endSample = this.chunkSamples;
+    const collected: Float32Array[] = [];
+    let pos = Math.max(0, this.chunkSamples - this.chunks.length * 2048);
+    for (const chunk of this.chunks) {
+      const cStart = pos;
+      const cEnd = pos + chunk.length;
+      pos = cEnd;
+      if (cEnd <= this.startSample || cStart >= endSample) continue;
+      const from = Math.max(0, this.startSample - cStart);
+      const to = Math.min(chunk.length, endSample - cStart);
+      if (to > from) collected.push(chunk.subarray(from, to));
+    }
+    this.setPhase("thinking");
+    void this.processUtterance(collected, ctx.sampleRate);
+  }
+
+  private async processUtterance(parts: Float32Array[], rate: number) {
+    const token = ++this.playToken;
+    try {
+      const total = parts.reduce((n, p) => n + p.length, 0);
+      if (total < rate * 0.22) {
+        this.setPhase("listening");
+        return;
+      }
+      const merged = new Float32Array(total);
+      let off = 0;
+      for (const p of parts) {
+        merged.set(p, off);
+        off += p.length;
+      }
+      const wav = encodeWavDataUrl(resample16k(merged, rate), 16000);
+
+      const text = (await transcribeAudio(wav, this.hooks?.lang() || "english")).trim();
+      if (token !== this.playToken || getVoiceState().phase === "off") return;
+      if (!text) {
+        this.setPhase("listening");
+        return;
+      }
+      setVoiceState({ heard: text });
+      this.history.push({ role: "teacher", text });
+      if (this.history.length > 12) this.history.shift();
+
+      await this.converseTurn(text, token);
+      if (token !== this.playToken || getVoiceState().phase === "off") return;
+    } catch (e) {
+      if (token !== this.playToken || getVoiceState().phase === "off") return;
+      whisperError(
+        e instanceof Error && e.message
+          ? e.message
+          : "Voice hiccup — thori der baad try karein"
+      );
+      this.setPhase("listening");
+    }
+  }
+
+  /** One conversation turn: Golu's reply + the SILENT extraction. */
+  private async converseTurn(utterance: string, token: number) {
+    const hooks = this.hooks;
+    const res = await queuedFetch(`${API_BASE}/compose/voice/converse`, {
+      method: "POST",
+      headers: getHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({
+        utterance,
+        history: this.history.slice(0, -1), // the utterance rides separately
+        language: hooks?.lang() || "english",
+        session_title: hooks?.getSessionTitle() || null,
+        paper_language: hooks?.getPaperLanguage() || null,
+        panel: hooks?.getPanel().length ? hooks.getPanel() : null,
+        intakes: this.intakes,
+      }),
+    });
+    if (!res.ok) {
+      throw new Error(
+        res.status === 503
+          ? "Golu ka dimagh busy hai — thori dair baad"
+          : `Golu couldn't answer (${res.status})`
+      );
+    }
+    const data = (await res.json()) as {
+      reply: string;
+      intakes: VoiceIntake[];
+      ready: boolean;
+      make_request: string | null;
+    };
+    if (token !== this.playToken || getVoiceState().phase === "off") return;
+
+    // SILENT STATE FILL — no cards, no prompts; the doc state just grows.
+    let changed = false;
+    for (const intake of data.intakes || []) {
+      const label = (intake.label || "").trim();
+      const value = (intake.value || "").trim();
+      if (!label || !value) continue;
+      const existing = this.intakes.findIndex(
+        (i) => i.label.toLowerCase() === label.toLowerCase()
+      );
+      if (existing >= 0) {
+        if (this.intakes[existing].value !== value) {
+          this.intakes[existing] = { label, value };
+          changed = true;
+        }
+      } else {
+        this.intakes.push({ label, value });
+        changed = true;
+      }
+    }
+    if (changed) {
+      setVoiceState({ intakes: [...this.intakes], notedSeq: getVoiceState().notedSeq + 1 });
+    }
+
+    if (data.ready && data.make_request && hooks) {
+      // THE INVISIBLE SUBMISSION — the same "Label: value" lines the
+      // question cards would have produced, sent through the normal
+      // pipeline. The teacher never broke the conversation.
+      const lines = this.intakes.map((i) => `${i.label}: ${i.value}`);
+      const text = [data.make_request, ...lines].join("\n");
+      this.intakes = [];
+      setVoiceState({ intakes: [], readySeq: getVoiceState().readySeq + 1 });
+      hooks.onReadySubmit(text);
+    }
+
+    this.history.push({ role: "golu", text: data.reply });
+    if (this.history.length > 12) this.history.shift();
+    setVoiceState({ reply: data.reply });
+    await this.speakReply(data.reply, token);
+  }
+
+  /** The live brain's turn ended → extraction only (Golu already spoke). */
+  private async onLiveTurnEnd() {
+    const heard = getVoiceState().heard;
+    if (!heard || this.busy) return;
+    const token = ++this.playToken;
+    this.busy = true;
+    try {
+      this.setPhase("thinking");
+      const hooks = this.hooks;
+      const res = await queuedFetch(`${API_BASE}/compose/voice/converse`, {
+        method: "POST",
+        headers: getHeaders({ "Content-Type": "application/json" }),
+        body: JSON.stringify({
+          utterance: heard,
+          history: this.history,
+          language: hooks?.lang() || "english",
+          session_title: hooks?.getSessionTitle() || null,
+          paper_language: hooks?.getPaperLanguage() || null,
+          panel: hooks?.getPanel().length ? hooks.getPanel() : null,
+          intakes: this.intakes,
+          skip_reply: true,
+        }),
+      });
+      if (res.ok && token === this.playToken) {
+        const data = (await res.json()) as {
+          intakes: VoiceIntake[];
+          ready: boolean;
+          make_request: string | null;
+        };
+        let changed = false;
+        for (const intake of data.intakes || []) {
+          const label = (intake.label || "").trim();
+          const value = (intake.value || "").trim();
+          if (!label || !value) continue;
+          const existing = this.intakes.findIndex(
+            (i) => i.label.toLowerCase() === label.toLowerCase()
+          );
+          if (existing >= 0) {
+            if (this.intakes[existing].value !== value) {
+              this.intakes[existing] = { label, value };
+              changed = true;
+            }
+          } else {
+            this.intakes.push({ label, value });
+            changed = true;
+          }
+        }
+        if (changed) {
+          setVoiceState({ intakes: [...this.intakes], notedSeq: getVoiceState().notedSeq + 1 });
+        }
+        if (data.ready && data.make_request && hooks) {
+          const lines = this.intakes.map((i) => `${i.label}: ${i.value}`);
+          const text = [data.make_request, ...lines].join("\n");
+          this.intakes = [];
+          setVoiceState({ intakes: [], readySeq: getVoiceState().readySeq + 1 });
+          hooks.onReadySubmit(text);
+        }
+      }
+      this.history.push({ role: "teacher", text: heard });
+      if (this.history.length > 12) this.history.shift();
+    } catch {
+      /* extraction is bookkeeping — the conversation never stops for it */
+    } finally {
+      this.busy = false;
+      if (token === this.playToken && getVoiceState().phase !== "off") {
+        this.listenGuardUntil = performance.now() + 200;
+        this.setPhase("listening");
+      }
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // GOLO SPEAKS — sentence queue through the character-voice DSP
+  // ------------------------------------------------------------------
+
+  private async speakReply(text: string, token: number) {
+    const ctx = this.ctx;
+    const dsp = this.dsp;
+    if (!ctx || !dsp) return;
+    const sentences = splitSentences(text);
+    if (!sentences.length) {
+      this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+      this.setPhase("listening");
+      return;
+    }
+
+    const decode = async (url: string): Promise<AudioBuffer | null> => {
+      try {
+        const blob = await (await fetch(url)).blob();
+        return await ctx.decodeAudioData(await blob.arrayBuffer());
+      } catch {
+        return null;
+      }
+    };
+
+    let idx = 0;
+    let next: AudioBuffer | null = null;
+    const fetchNext = async (): Promise<AudioBuffer | null> => {
+      if (idx >= sentences.length) return null;
+      const ac = new AbortController();
+      this.aborts.add(ac);
+      try {
+        const url = await fetchSpeechUrl(sentences[idx], this.hooks?.lang() || "english");
+        if (ac.signal.aborted) return null;
+        idx += 1;
+        return await decode(url);
+      } catch {
+        idx += 1;
+        return null;
+      } finally {
+        this.aborts.delete(ac);
+      }
+    };
+
+    next = await fetchNext();
+    this.setPhase("talking");
+
+    while (next && token === this.playToken && getVoiceState().phase !== "off") {
+      const buffer = next;
+      next = await fetchNext(); // prefetch the next line while this plays
+      if (token !== this.playToken || getVoiceState().phase === "off") return;
+      if (!buffer) continue;
+
+      await new Promise<void>((resolve) => {
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.connect(dsp.input);
+        src.onended = () => {
+          if (this.currentSource === src) this.currentSource = null;
+          resolve();
+        };
+        this.currentSource = src;
+        src.start();
+      });
+    }
+
+    if (token !== this.playToken || getVoiceState().phase === "off") return;
+    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+    this.setPhase("listening");
+  }
+}
+
+export const voiceAgent = new VoiceAgent();
+
+/** React binding — reads the store; hooks ride a ref into the agent. */
+export function useVoiceAgent(hooks: VoiceAgentHooks) {
+  const hooksRef = useRef(hooks);
+  hooksRef.current = hooks;
+  useEffect(() => {
+    voiceAgent.bindHooks({
+      lang: () => hooksRef.current.lang(),
+      getPanel: () => hooksRef.current.getPanel(),
+      getSessionTitle: () => hooksRef.current.getSessionTitle(),
+      getPaperLanguage: () => hooksRef.current.getPaperLanguage(),
+      onReadySubmit: (t) => hooksRef.current.onReadySubmit(t),
+    });
+  }, []);
+  const state = useSyncExternalStore(
+    subscribeStore,
+    getVoiceState,
+    getVoiceState
+  );
+  const toggle = useCallback(() => void voiceAgent.toggle(), []);
+  const stop = useCallback(() => voiceAgent.stop(), []);
+  return {
+    ...state,
+    active: state.phase !== "off",
+    toggle,
+    stop,
+  };
+}

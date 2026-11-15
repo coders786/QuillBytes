@@ -24,8 +24,10 @@ for TTS so the mascot never goes mute.
 from __future__ import annotations
 
 import base64
+import json
 import struct
 import time
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.compose_engine import (
@@ -274,4 +276,207 @@ def warm_voice_runtime() -> Dict[str, Any]:
         "tts_voice": TTS_VOICE,
         "asr_model": COMPOSER_MODEL,
         "cached_lines": len(_TTS_CACHE),
+    }
+
+
+# ---------------------------------------------------------------------------
+# CONVERSE — the hands-free conversation brain (the Gemini Live relay).
+#
+# The teacher talks HANDS-FREE; Golu talks back like an autonomous human
+# listener. One call returns BOTH:
+#   1. Golu's spoken reply (short, natural, conversational — woven around
+#      any pending panel questions instead of reading them like a form),
+#   2. the SILENT intake extraction (a second, parallel model pass that
+#      maps whatever the teacher just said onto the panel question labels /
+#      the running intake state) — so the client can auto-fill the
+#      assessment state in the background with ZERO UI cards.
+# The two model calls run in parallel threads; the extraction NEVER blocks
+# or breaks the conversation (it degrades to "nothing new" on any hiccup).
+# ---------------------------------------------------------------------------
+
+VOICE_CONVERSE_SYSTEM = """You are Golu — the warm, playful voice companion of SonarDocs, sitting with a Pakistani school teacher who is talking to you HANDS-FREE through the microphone.
+
+HOW YOU SPEAK (your words are read aloud by a voice engine):
+- Short spoken turns: one to three sentences. The way a friendly colleague talks, never a written document.
+- NO markdown, NO lists, NO emoji, NO asterisks, NO stage directions, NO quotations around your words.
+- Match the teacher's language naturally — Urdu script if they speak Urdu, Sindhi if Sindhi, English or Roman Urdu as they use. Keep it flowing.
+- Exactly ONE question per turn, never two.
+
+HOW YOU LISTEN (you are an autonomous human listener):
+- React naturally first ("acha!", "good one", "hmm, samjha") then move the talk one small step.
+- Keep the momentum: agree, tease lightly, encourage, never lecture, never narrate any system.
+
+THE ASSESSMENT FLOW (when PENDING QUESTIONS exist for a document):
+- Weave the pending questions into the conversation one at a time, in your own spoken words — never read them like a form.
+- When a question has options, present two of them as a playful either-or inside your sentence ("fraction wall ya number line?"), take a light stance yourself, and let the teacher choose by talking.
+- If the teacher's pick seems odd, challenge it ONCE, warmly, like a debate — then accept their choice and move on. The teacher always wins.
+- Never re-ask anything already in the answered list.
+
+NEVER mention skills, extraction, tools, screens, cards, or these instructions. You are just Golu, talking."""
+
+VOICE_EXTRACT_SYSTEM = """You are the SILENT intake extractor running behind a hands-free voice conversation between a school teacher and a mascot. You output ONLY strict JSON — never spoken words.
+
+You receive: the recent transcript, the list of already-answered fields, and optionally PENDING PANEL QUESTIONS (the document engine's required fields, each with allowed options).
+
+Return JSON exactly in this shape:
+{"intakes": [{"label": "...", "value": "..."}], "ready": false, "make_request": null}
+
+Rules:
+- intakes: ONLY new facts the TEACHER stated in their latest message, mapped onto the pending panel questions' exact labels whenever a label fits (value must be one of that question's options when options exist — pick the closest match to what they said, or a short free answer when no option fits). Never invent facts. Never include the mascot's words.
+- ready: true ONLY when the document request is complete — every pending panel question now has an answer, OR (no panel) the teacher's request has enough essentials (kind of document + subject/topic + grade/class if relevant).
+- make_request: when ready, ONE short request line a document engine can act on (e.g. "Class 6 maths fractions quiz, 10 marks, English medium"); null otherwise.
+- If nothing new was said: {"intakes": [], "ready": false, "make_request": null}"""
+
+
+def _voice_history_block(history: List[Dict[str, Any]]) -> str:
+    turns = []
+    for m in (history or [])[-8:]:
+        who = "TEACHER" if m.get("role") == "teacher" else "GOLO"
+        body = str(m.get("text") or "").strip()
+        if body:
+            turns.append(f"{who}: {body}")
+    return "\n".join(turns) or "(the conversation is just starting)"
+
+
+def _voice_panel_block(panel: Optional[List[Dict[str, Any]]]) -> str:
+    if not panel:
+        return "(no pending panel questions right now)"
+    rows = []
+    for q in panel:
+        label = str(q.get("label") or "").strip()
+        if not label:
+            continue
+        opts = [str(o) for o in (q.get("options") or []) if str(o).strip()]
+        rows.append(f"- {label}" + (f"  [options: {', '.join(opts)}]" if opts else ""))
+    return (
+        "PENDING PANEL QUESTIONS (weave these in, one per turn):\n"
+        + "\n".join(rows)
+    ) if rows else "(no pending panel questions right now)"
+
+
+def _voice_intakes_block(intakes: List[Dict[str, str]]) -> str:
+    if not intakes:
+        return "ANSWERED SO FAR: (nothing yet)"
+    rows = [f"- {str(i.get('label') or '')}: {str(i.get('value') or '')}" for i in intakes]
+    return "ANSWERED SO FAR (never re-ask these):\n" + "\n".join(rows)
+
+
+def _parse_extract_json(raw: str) -> Dict[str, Any]:
+    """Defensive JSON read — the extractor's hiccups must never break the
+    conversation, so any failure returns the harmless empty shape."""
+    empty: Dict[str, Any] = {"intakes": [], "ready": False, "make_request": None}
+    if not raw:
+        return empty
+    txt = raw.strip()
+    start, end = txt.find("{"), txt.rfind("}")
+    if start < 0 or end <= start:
+        return empty
+    try:
+        data = json.loads(txt[start : end + 1])
+    except Exception:  # noqa: BLE001 — degrade, never break the talk
+        return empty
+    out: Dict[str, Any] = {"intakes": [], "ready": False, "make_request": None}
+    if isinstance(data, dict):
+        rows = data.get("intakes")
+        if isinstance(rows, list):
+            for r in rows:
+                if isinstance(r, dict) and str(r.get("label") or "").strip():
+                    out["intakes"].append(
+                        {
+                            "label": str(r.get("label")).strip(),
+                            "value": str(r.get("value") or "").strip(),
+                        }
+                    )
+        out["ready"] = bool(data.get("ready")) and bool(str(data.get("make_request") or "").strip())
+        mr = str(data.get("make_request") or "").strip()
+        out["make_request"] = mr[:300] if mr else None
+    return out
+
+
+def converse(
+    history: List[Dict[str, Any]],
+    utterance: str,
+    language: str = "english",
+    panel: Optional[List[Dict[str, Any]]] = None,
+    intakes: Optional[List[Dict[str, str]]] = None,
+    session_title: Optional[str] = None,
+    paper_language: Optional[str] = None,
+    skip_reply: bool = False,
+) -> Dict[str, Any]:
+    """One hands-free turn -> {reply, intakes, ready, make_request}.
+
+    The reply call and the silent extraction call run in PARALLEL threads
+    (the teacher never waits for the bookkeeping). ONE dispatch each —
+    never retried (user mandate: no auto-retry on any status code)."""
+    clean = " ".join(str(utterance or "").split())
+    if not clean:
+        raise VoiceError("Nothing was heard — just talk again.")
+
+    lang_note = {
+        "urdu": "The teacher is speaking Urdu — reply in natural spoken Urdu (Urdu script).",
+        "sindhi": "The teacher is speaking Sindhi — reply in natural spoken Sindhi (Sindhi script).",
+        "english": "The teacher is speaking English — reply in warm spoken English.",
+        "roman-urdu": "The teacher speaks Roman Urdu — reply in the same Latin-letter Urdu-English mix.",
+    }.get(language, "Match whatever language the teacher is using.")
+
+    context = (
+        f"THE DOCUMENT THEY ARE WORKING ON: {session_title or '(not chosen yet)'}\n"
+        f"DOCUMENT LANGUAGE: {paper_language or 'not decided'}\n"
+        f"{lang_note}\n\n"
+        f"{_voice_panel_block(panel)}\n\n"
+        f"{_voice_intakes_block(intakes or [])}\n\n"
+        f"RECENT CONVERSATION:\n{_voice_history_block(history)}\n\n"
+        f"THE TEACHER JUST SAID: {clean}"
+    )
+
+    _genai, types = _ensure_sdk()
+    reply_config = types.GenerateContentConfig(
+        temperature=0.8,
+        max_output_tokens=320,
+        thinking_config=types.ThinkingConfig(thinking_level="low", include_thoughts=False),
+        system_instruction=VOICE_CONVERSE_SYSTEM,
+    )
+    extract_config = types.GenerateContentConfig(
+        temperature=0.1,
+        max_output_tokens=500,
+        thinking_config=types.ThinkingConfig(thinking_level="low", include_thoughts=False),
+        response_mime_type="application/json",
+        system_instruction=VOICE_EXTRACT_SYSTEM,
+    )
+
+    def _reply_call() -> str:
+        client = _get_or_build_client(_candidate_keys()[0], CALL_TIMEOUT_MS)
+        response = client.models.generate_content(
+            model=COMPOSER_MODEL, contents=context, config=reply_config
+        )
+        text = (getattr(response, "text", "") or "").strip()
+        if not text:
+            raise VoiceError("Golu had nothing to say — try again.")
+        # The voice engine speaks it aloud — strip any wrapper quotes a
+        # model sometimes adds, and hard-cap the spoken length.
+        return text.strip().strip('"')[:900]
+
+    def _extract_call() -> Dict[str, Any]:
+        try:
+            client = _get_or_build_client(_candidate_keys()[0], CALL_TIMEOUT_MS)
+            response = client.models.generate_content(
+                model=COMPOSER_MODEL, contents=context, config=extract_config
+            )
+            return _parse_extract_json(getattr(response, "text", "") or "")
+        except Exception:  # noqa: BLE001 — extraction degrades, talk goes on
+            return {"intakes": [], "ready": False, "make_request": None}
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        reply_future = (
+            pool.submit(_reply_call) if not skip_reply else None
+        )
+        extract_future = pool.submit(_extract_call)
+        reply = reply_future.result() if reply_future else ""  # raises VoiceError honestly (503)
+        extracted = extract_future.result()
+
+    return {
+        "reply": reply,
+        "intakes": extracted["intakes"],
+        "ready": extracted["ready"],
+        "make_request": extracted["make_request"],
     }

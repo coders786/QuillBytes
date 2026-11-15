@@ -277,3 +277,88 @@ details — use gemini 3.5 flash lite for talking and short msg generating."
   while streaming; the block still drives the real UI through its own event
   path. The landed messages were already scrubbed; the live stream now is
   too.
+
+## #32 — 2026-11-16 · The Golu overhaul — 3D spatial mascot + hands-free bidirectional voice + invisible skills
+
+- USER MANDATE (five requirements, quoted): (1) "Replace the flat 'Golu card'
+  UI with a floating 3D Golu mascot that obeys real-world spatial logic and
+  perspective... top-down camera angle must display the top of Golu's head
+  with realistic depth, rather than a flat billboard." (2) "Integrate the
+  Gemini Flash Live API for real-time low-latency back-and-forth voice — an
+  autonomous human listener handling mid-sentence interruptions (barge-in)."
+  (3) "Route the audio through a real-time DSP pipeline — heavier pitch shift
+  and formant adjustment — a unique recognizable character voice." (4)
+  "Completely remove recording UX constraints — no push-to-talk — 100%
+  hands-free continuous VAD." (5) "Frictionless background skills + invisible
+  MCQ extraction — no visual cards; extract key points in the background and
+  silently auto-fill; clarifications woven into the spoken conversation."
+- THE 3D GOLO (Golu3D.tsx, three.js + react-three-fiber, NEW deps): the flat
+  SVG Mascot card is GONE from the hero; Golu is now REAL GEOMETRY — an
+  icosphere (detail 20, ~4k verts) displaced EVERY FRAME by the same living
+  harmonic field (azimuth + polar harmonics, talk ripples riding the live
+  lipsync amplitude), normals recomputed on even frames. REAL PERSPECTIVE:
+  a spherical camera rig lerps with device tilt (beta -> elevation; tilt the
+  phone top-down and the camera rises OVER him — you meet the top of his
+  head with true foreshortening) + pointer parallax on desktop; iOS tilt
+  permission rides the voice tap (requestTiltPermission). Zero-gravity
+  identity kept: no face/feet/shadow; two satellites now orbit him in 3D;
+  listening = camera-facing expanding halos; thinking = climbing thought
+  dots; talking = voice-driven surface ripples. ONE WebGL canvas for the
+  page's life (no context churn); SafeCanvas error boundary falls back to
+  the 2D blob; the wake tap is an invisible circular button over the resting
+  orb. Entrance kept from #31: taken from above, dropped to below, slightly
+  enlarged (sd-golu3d-drop 760ms).
+- THE HANDS-FREE ENGINE (lib/voice/engine.ts, store.ts, dsp.ts, live.ts):
+  NO push-to-talk, NO Done button, NO states to manage. One tap = continuous
+  session; tap again ends it. Loop: AudioWorklet mic capture (2048-sample
+  frames) -> rAF energy VAD (adaptive noise floor, 65ms onset, 770ms
+  silence-end, 260ms pre-roll, 45s cap) -> linear resample 16k -> WAV ->
+  EXISTING /voice/transcribe (Gemini ASR) -> NEW /voice/converse -> sentence
+  splitter (Urdu-aware: ۔ ؟ ! .) -> EXISTING /voice/speak (Gemini Charon)
+  per sentence with prefetch -> decode -> DSP chain -> speakers -> ears stay
+  OPEN: sustained energy while he talks = BARGE-IN (330ms gate, 3.2x floor,
+  AEC on) kills the queue mid-word and returns to listening. The relay brain
+  runs entirely on the deployed Gemini plumbing; when NEXT_PUBLIC_GEMINI_API
+  _KEY exists the Gemini Flash LIVE path (lib/voice/live.ts, @google/genai
+  dynamic import — never in the main bundle) opens the true full-duplex
+  socket: server-side VAD, server interruption signal, input/output
+  transcriptions, PCM 24k down the same DSP chain; any live failure falls
+  back to the relay transparently.
+- THE CHARACTER VOICE (mandate #3): golu-pitch AudioWorklet — a granular
+  dual-tap delay-line pitch shifter (Jungle technique): two grains 180 apart
+  read the ring at ratio-shifted speed, sin^2 crossfade (constant power, no
+  tremolo/clicks); tape-style shift moves pitch AND formants together.
+  ratio 0.8 (~ -4 st) + biquad formant stack (highpass 72, chest lowshelf
+  190 +4.5dB, throat peaking 400 +2.5dB, highs -6dB @5.2k) + compressor =
+  the heavier, recognizable Golu voice. Verified in-browser: worklet
+  compiles + real production TTS decodes and plays through the chain.
+- THE SILENT SKILLS (mandate #5): NEW backend /compose/voice/converse
+  (voice.py converse() + compose.py route) — ONE call returns Golu's spoken
+  reply AND the silent intake extraction: two Gemini calls in PARALLEL
+  threads (reply = composer model, spoken-turn prompt; extractor = strict
+  JSON: intakes[] mapped onto the pending panel questions' exact labels,
+  ready + make_request). The document engine's pending panel questions ride
+  INTO the conversation context; QuestionPanel cards are SUPPRESSED while
+  the voice session lives (zero-UI); Golu weaves the options into speech as
+  playful either-ors (system prompt) and the extractor silently auto-fills
+  the state (client merge by label, "Noted quietly" 1.6s whisper pill is the
+  only trace). When the extractor says ready, the answers dispatch through
+  the NORMAL send() pipeline as the same "Label: value" lines the cards
+  would have produced — the document flows with zero clicks. skip_reply
+  flag serves the live path's extract-only turns.
+- COMPOSER: the speak mark is now the hands-free TOGGLE (solid black while
+  the session lives, aria-pressed), placeholder switches to "Type too —
+  Golu is listening"; box tightened (py-2.5, 15px text, 104px cap).
+  Hero: flat 48px Golu card removed (the 3D orb IS the mascot); the speak
+  door reads "Speak to Golu — hands-free" / "Golu is listening — just talk".
+- INFRA: three @0.187, @react-three/fiber @9.8.2, @types/three, @google/genai
+  added (frontend); api.ts queuedFetch/getHeaders exported for the engine;
+  VoiceGolu.tsx deleted (superseded); backend/app synced byte-identical to
+  frontend/api/backend (diff verified).
+- Tests: tsc exit 0 (no pipe); sandbox E2E with a local voice stub on :8000
+  (canned converse + production proxy for ASR/TTS): desktop + mobile (390px)
+  render clean with zero console/page errors, 3D orb shading + orbit
+  verified in screenshots, graceful "Mic nahi khula" quiet-exit on denied
+  mic (headless), worklet + TTS-through-DSP verified via in-page eval.
+  Mic-dependent turns verified via the stub's converse contract + the
+  production closed loop (speak -> wav -> transcribe round trip) after ship.

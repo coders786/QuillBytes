@@ -74,7 +74,7 @@ export function sniffPaperLanguage(
  * short; the queue is FIFO).
  */
 let queueTail: Promise<unknown> = Promise.resolve();
-function queuedFetch(
+export function queuedFetch(
   input: RequestInfo | URL,
   init?: RequestInit
 ): Promise<Response> {
@@ -93,7 +93,7 @@ function queuedFetch(
 // response surfaces exactly as the server returned it — the HUMAN retries.
 const queuedFetchRetry = queuedFetch;
 
-function getHeaders(customHeaders: Record<string, string> = {}) {
+export function getHeaders(customHeaders: Record<string, string> = {}) {
   return {
     "x-institution-id": getGuestId(),
     ...customHeaders,

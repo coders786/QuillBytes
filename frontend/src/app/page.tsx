@@ -46,8 +46,9 @@ import TemplateQuestionModal, {
   type PrefilledValue,
 } from "@/components/chat/TemplateQuestionModal";
 import ToolEventChips from "@/components/chat/ToolEventChips";
-import VoiceGolu from "@/components/chat/VoiceGolu";
+import Golu3D, { requestTiltPermission } from "@/components/chat/Golu3D";
 import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
+import { useVoiceAgent, type VoicePanelQuestion } from "@/lib/voice/engine";
 import { triggerGuidancePop } from "@/lib/guidance";
 import { buildA4PdfBlob, a4FileName, downloadA4PdfFromShots } from "@/lib/instantPdf";
 import { alarmDocReady, notifyRetry, requestNotifyPermission, startRetryTitlePulse, stopRetryTitlePulse } from "@/lib/notify";
@@ -469,18 +470,10 @@ export default function ChatPage() {
   const markIdRef = useRef(1);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
-  // THE FLOATING VOICE (user mandate: "don't transition to another screen
-  // ever — for mic use a floating Golu, taken from above to below and
-  // slightly enlarged"): speaking is an INPUT, not a mode. Tapping speak —
-  // from the composer's always-there voice mark or the hero's door — drops
-  // Golu above the composer; the words land as a draft. The key re-arms the
-  // drop animation on every open.
-  const [voiceGolu, setVoiceGolu] = useState(false);
-  const [voiceGoluKey, setVoiceGoluKey] = useState(0);
-  const openVoiceGolu = useCallback(() => {
-    setVoiceGoluKey((k) => k + 1);
-    setVoiceGolu(true);
-  }, []);
+  // THE FLOATING VOICE — OVERHAULED (mandates #1-#5): the old drop-in
+  // recording card is GONE. The hands-free agent (VAD → ASR → converse →
+  // TTS with barge-in) is wired right after `messages`/`send` below; the
+  // floating 3D Golu renders above the composer.
   /** The in-flight turn's abort handle (user mandate: a Cancel while the AI
    *  works + the chance to pick a different model and send again). */
   const sendAbortRef = useRef<AbortController | null>(null);
@@ -1788,6 +1781,53 @@ export default function ChatPage() {
   // ---- Derived view state ----------------------------------------------------
 
   const messages = session?.messages ?? [];
+
+  // THE HANDS-FREE VOICE — the overhaul's heart (mandates #2-#5):
+  // Golu is an autonomous listener now. The agent runs VAD → Gemini ASR →
+  // /voice/converse (Golu's spoken reply + the SILENT intake extraction)
+  // → TTS through the DSP character chain, with barge-in throughout. The
+  // document engine's pending panel questions ride INTO the conversation
+  // so Golu can weave them in verbally — and the visual question cards
+  // are suppressed while the voice session lives (zero-UI mandate). When
+  // the silent extractor declares the request complete, the answers
+  // dispatch through the NORMAL send() pipeline invisibly.
+  const latestPanelRef = useRef<VoicePanelQuestion[]>([]);
+  const latestPanel = useMemo<VoicePanelQuestion[]>(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role !== "assistant") continue;
+      const evs = (m.meta?.tool_events || []).filter(
+        (e) =>
+          (e.type === "asked_details" || e.type === "interrogated") &&
+          e.panel?.questions?.length
+      );
+      if (!evs.length) continue;
+      const panel = evs[evs.length - 1].panel as PanelData;
+      return (panel.questions || [])
+        .filter((q) => q && q.label)
+        .map((q) => ({ label: q.label, options: (q.options || []) as string[] }));
+    }
+    return [];
+  }, [messages]);
+  useEffect(() => {
+    latestPanelRef.current = latestPanel;
+  }, [latestPanel]);
+
+  const voice = useVoiceAgent({
+    lang: () => lang,
+    getPanel: () => latestPanelRef.current,
+    getSessionTitle: () => session?.title || "",
+    getPaperLanguage: () => lang,
+    onReadySubmit: (text) => {
+      void send(text);
+    },
+  });
+  const toggleVoice = useCallback(() => {
+    // The tilt permission rides the same gesture (iOS needs it) — the 3D
+    // Golu's real perspective tracking wakes with the voice.
+    void requestTiltPermission();
+    void voice.toggle();
+  }, [voice]);
   // The carousel's anchor: the LAST assistant message that opened the
   // template flow — the cards render under exactly that message.
   const templatesAnchorIndex = useMemo(() => {
@@ -2271,8 +2311,9 @@ export default function ChatPage() {
                 box and not showing") — margin-auto never clips, it scrolls. */
             <div className="min-h-full flex flex-col px-3 sm:px-4 py-5">
               <div className="my-auto flex flex-col items-center w-full">
-                <Mascot state="idle" size={48} label="Golu, your docs companion" />
-                <h2 className="mt-2.5 text-[17px] sm:text-xl font-bold text-zinc-900 text-center tracking-[-0.01em]">
+                {/* The flat Golu card is GONE (overhaul mandate #1) — the
+                    floating 3D Golu above the composer IS the mascot now. */}
+                <h2 className="text-[17px] sm:text-xl font-bold text-zinc-900 text-center tracking-[-0.01em]">
                   What are we making today?
                 </h2>
                 <p className="mt-1 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm">
@@ -2287,13 +2328,17 @@ export default function ChatPage() {
 
                 {/* The voice door — a calm outlined step, not a shout. One
                     plain line: what it does, nothing about engines. */}
+                {/* THE HANDS-FREE DOOR — one tap wakes Golu; no push-to-talk,
+                    no recording states: he listens continuously after this. */}
                 <button
-                  onClick={openVoiceGolu}
+                  onClick={toggleVoice}
                   className="mt-4 h-10 px-4 rounded-xl border border-zinc-300 bg-white hover:border-zinc-500 hover:bg-zinc-50 text-zinc-800 text-[13px] font-bold flex items-center gap-2 transition shadow-sm max-w-full"
-                  title="Speak — Golu writes it down right here"
+                  title={voice.active ? "Voice is on — tap to end the session" : "Speak hands-free — Golu listens and talks back"}
                 >
                   <GoluVoiceIcon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Speak to Golu</span>
+                  <span className="truncate">
+                    {voice.active ? "Golu is listening — just talk" : "Speak to Golu — hands-free"}
+                  </span>
                 </button>
               </div>
             </div>
@@ -2466,8 +2511,15 @@ export default function ChatPage() {
                         message; cards fill locally, nothing auto-sends. The
                         interrogate variant is the MANDATORY pre-creation
                         interrogation (user mandate) with the AI's personalized
-                        intro. */}
-                    {m.role === "assistant" &&
+                        intro.
+                        THE VOICE SESSION SUPPRESSES THE CARDS (overhaul
+                        mandate #5, zero-UI): while Golu lives hands-free,
+                        the pending questions ride INTO the spoken
+                        conversation instead — he weaves the options into
+                        speech, the silent extractor fills the state, and
+                        nothing ever asks the teacher to stop talking and
+                        click. */}
+                    {m.role === "assistant" && !voice.active &&
                       panels.map((p, pi) => (
                         <QuestionPanel
                           key={`panel-${pi}`}
@@ -2969,23 +3021,17 @@ export default function ChatPage() {
               suggestCamera={suggestCamera}
               onOpenCamera={() => setCameraOpen(true)}
               onAttach={(e) => void handleGalleryPick(e)}
-              onSpeak={openVoiceGolu}
+              onSpeak={toggleVoice}
+              voiceActive={voice.active}
               hasAttachments={pendingFiles.length > 0}
             />
 
-            {/* THE FLOATING VOICE — Golu drops from the sky to right here,
-                above the composer, slightly enlarged; the chat behind stays
-                untouched and usable (never a screen transition). */}
-            {voiceGolu && (
-              <VoiceGolu
-                key={voiceGoluKey}
-                lang={lang}
-                onTranscribed={(t) =>
-                  setInput((v) => (v ? `${v} ${t}`.trim() : t))
-                }
-                onClose={() => setVoiceGolu(false)}
-              />
-            )}
+            {/* THE FLOATING 3D GOLO (overhaul mandate #1): always present —
+                resting small above the composer, tapping him opens the
+                hands-free session; he drops in from above, slightly
+                enlarged, and obeys real perspective (tilt the phone and
+                you meet the top of his head). No screen ever changes. */}
+            <Golu3D onWake={toggleVoice} />
           </div>
         </footer>
       </div>

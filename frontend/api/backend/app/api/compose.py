@@ -299,6 +299,47 @@ class VoiceTranscribeIn(BaseModel):
     language: str = "auto"
 
 
+class VoiceConverseTurn(BaseModel):
+    role: str = "teacher"  # "teacher" | "golu"
+    text: str = ""
+
+
+class VoiceConversePanelQuestion(BaseModel):
+    label: str
+    options: List[str] = []
+
+
+class VoiceConverseIn(BaseModel):
+    utterance: str
+    history: List[VoiceConverseTurn] = []
+    language: str = "english"
+    session_title: Optional[str] = None
+    paper_language: Optional[str] = None
+    panel: Optional[List[VoiceConversePanelQuestion]] = None
+    intakes: List[Dict[str, str]] = []
+    skip_reply: bool = False
+
+
+@router.post("/voice/converse")
+def voice_converse(payload: VoiceConverseIn) -> Dict[str, Any]:
+    """One hands-free conversation turn. Golu's spoken reply + the SILENT
+    intake extraction (background auto-fill — no UI cards) in one call.
+    The teacher talks, Golu talks back; the document state fills itself."""
+    try:
+        return voice_service.converse(
+            history=[t.model_dump() for t in payload.history],
+            utterance=payload.utterance,
+            language=payload.language,
+            panel=[q.model_dump() for q in payload.panel] if payload.panel else None,
+            intakes=payload.intakes,
+            session_title=payload.session_title,
+            paper_language=payload.paper_language,
+            skip_reply=payload.skip_reply,
+        )
+    except voice_service.VoiceError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
+
+
 @router.post("/voice/speak")
 def voice_speak(payload: VoiceSpeakIn) -> Response:
     """One spoken line as audio/wav — the mascot's voice. Browsers that

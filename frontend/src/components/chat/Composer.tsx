@@ -12,17 +12,16 @@ import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
  * button inverts to solid black when the agent asks for a photo. Muted
  * monochrome throughout.
  *
- * THE SPEAK BUTTON THAT NEVER LEAVES (user mandate: "add any time mic speak
- * button, use a different and unique icon"): the Golu voice mark sits on the
- * LEFT of the text, permanently — empty or typed, sending or idle, the mic
- * is always thumb-reach away and opens the floating VoiceGolu (never a
- * screen transition). The old right-slot mic that vanished under the
- * teacher's fingers is gone.
+ * THE SPEAK TOGGLE (overhaul mandate #4 — hands-free): the Golu voice mark
+ * on the LEFT no longer opens a recording — it TOGGLES the continuous
+ * hands-free session. On = solid black (Golu is listening; speaking is
+ * just talking, VAD does the rest, barge-in included); tap again to end.
+ * No push-to-talk, no Done button, no states to manage.
  *
  * THE HEIGHT LAW (user mandate: "why is the prompt box so big"): the box is
  * ONE line whenever the value is empty — the inline grow-height is CLEARED,
  * never allowed to latch a stale measurement; it grows only with real
- * content, capped at 120px, and shrinks back the moment the message clears.
+ * content, capped, and shrinks back the moment the message clears.
  */
 
 export default function Composer({
@@ -36,6 +35,7 @@ export default function Composer({
   onSpeak,
   disabled,
   hasAttachments,
+  voiceActive,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -44,11 +44,13 @@ export default function Composer({
   suggestCamera: boolean;
   onOpenCamera: () => void;
   onAttach: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  /** Open the floating VoiceGolu — available at ANY time. */
+  /** Toggle the hands-free voice session — available at ANY time. */
   onSpeak: () => void;
   disabled?: boolean;
   /** Pending PDF attachments — an attachment alone is sendable. */
   hasAttachments?: boolean;
+  /** The hands-free session is live — the mark holds the line open. */
+  voiceActive?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const galleryRef = useRef<HTMLInputElement | null>(null);
@@ -73,16 +75,30 @@ export default function Composer({
 
   return (
     <div className="flex items-end gap-2">
-      <div className="flex-1 min-w-0 flex items-end rounded-[22px] border border-zinc-300 bg-white focus-within:border-zinc-500 focus-within:ring-2 focus-within:ring-zinc-900/10 transition sd-prompt">
-        {/* THE ANY-TIME SPEAK — Golu's own voice mark, permanently on the
-            left; tapping floats him down above this box (no screen change). */}
+      <div className="flex-1 min-w-0 flex items-end rounded-[20px] border border-zinc-300 bg-white focus-within:border-zinc-500 focus-within:ring-2 focus-within:ring-zinc-900/10 transition sd-prompt">
+        {/* THE HANDS-FREE TOGGLE — Golu's own voice mark, permanently on
+            the left; solid black while the session lives (he is listening
+            right now — talking is enough, barge-in included). */}
         <button
           type="button"
           onClick={onSpeak}
           disabled={disabled}
-          className="ml-1 self-center w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
-          title="Speak any time — Golu writes it down"
-          aria-label="Speak to Golu"
+          className={`ml-1 self-center w-9 h-9 shrink-0 rounded-full flex items-center justify-center transition disabled:opacity-40 ${
+            voiceActive
+              ? "bg-zinc-900 text-white shadow-sm"
+              : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+          }`}
+          title={
+            voiceActive
+              ? "Voice is on — tap to end the hands-free session"
+              : "Speak hands-free — Golu listens and talks back"
+          }
+          aria-label={
+            voiceActive
+              ? "End the hands-free voice session"
+              : "Start the hands-free voice session"
+          }
+          aria-pressed={voiceActive}
         >
           <GoluVoiceIcon className="w-[19px] h-[19px]" />
         </button>
@@ -99,8 +115,8 @@ export default function Composer({
             }
           }}
           rows={1}
-          placeholder="Kya banana hai?"
-          className="flex-1 min-w-0 resize-none bg-transparent pl-1.5 pr-1 py-3 text-[16px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[120px] overflow-y-auto"
+          placeholder={voiceActive ? "Type too — Golu is listening" : "Kya banana hai?"}
+          className="flex-1 min-w-0 resize-none bg-transparent pl-1.5 pr-1 py-2.5 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[104px] overflow-y-auto"
           aria-label="Message the paper companion"
         />
 
