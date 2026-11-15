@@ -188,13 +188,17 @@ export default function EssentialsFlow({
   };
 
   /** ONE tidy cell of the chip grid — equal width, equal height, taps
-   *  comfortably on a phone (44px target). */
+   *  comfortably on a phone. MOBILE SCALE (research pass): 36px tall with
+   *  12.5px labels (Material 3 chip = 32dp visual + spacing to touch), and
+   *  NO truncate — a chip that clips its word is a broken chip, so the
+   *  grid drops to one column below 340px where two columns can't honor
+   *  the full label. */
   const chip = (label: string, filled: boolean, onClick: () => void) => (
     <button
       key={label}
       type="button"
       onClick={onClick}
-      className={`min-h-10 h-10 px-3 rounded-xl text-[13px] font-semibold border transition truncate ${
+      className={`min-h-9 h-9 px-2.5 rounded-xl text-[12.5px] font-semibold border transition whitespace-nowrap text-center leading-none ${
         filled
           ? "bg-zinc-900 text-white border-zinc-900"
           : "bg-white text-zinc-700 border-zinc-200 hover:border-zinc-900 hover:text-zinc-900 active:scale-[0.98]"
@@ -205,7 +209,7 @@ export default function EssentialsFlow({
   );
 
   return (
-    <div className="w-full max-w-xl flex flex-col gap-4 text-left" aria-label="Golu's essentials questions">
+    <div className="w-full max-w-xl flex flex-col gap-3 text-left" aria-label="Golu's essentials questions">
       {asks.map((a, i) => {
         const isLast = i === asks.length - 1 && !done;
         const showInput = isLast && (a.withInput || customFor === a.key);
@@ -218,18 +222,18 @@ export default function EssentialsFlow({
                 Golu
               </span>
             </div>
-            <div className="max-w-full w-full sm:w-auto bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-4 py-3 shadow-sm">
-              <p className="text-[16px] font-bold text-zinc-900 leading-snug">{a.title}</p>
-              <p className="mt-0.5 text-[12px] text-zinc-400 leading-snug">{a.hint}</p>
+            <div className="max-w-full w-full sm:w-auto bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 shadow-sm">
+              <p className="text-[15px] font-bold text-zinc-900 leading-snug">{a.title}</p>
+              <p className="mt-0.5 text-[11.5px] text-zinc-400 leading-snug">{a.hint}</p>
 
               {a.answer && (
-                <span className="mt-2.5 inline-flex max-w-full h-9 px-3 rounded-xl text-[12.5px] font-semibold items-center bg-zinc-900 text-white border border-zinc-900">
+                <span className="mt-2 inline-flex max-w-full h-8 px-2.5 rounded-xl text-[12px] font-semibold items-center bg-zinc-900 text-white border border-zinc-900">
                   <span className="truncate">{a.answer}</span>
                 </span>
               )}
 
               {!a.answer && a.chips && !showInput && (
-                <div className="mt-3 grid grid-cols-2 gap-1.5 w-full sm:w-[340px]">
+                <div className="mt-2.5 grid grid-cols-1 min-[340px]:grid-cols-2 gap-1.5 w-full sm:w-[340px]">
                   {a.chips.map((c) =>
                     chip(
                       c,
@@ -256,7 +260,7 @@ export default function EssentialsFlow({
                     onChange={(e) => setTyped(e.target.value)}
                     maxLength={120}
                     placeholder={a.inputPlaceholder || "Type here… (likhein)"}
-                    className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-zinc-300 bg-white text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10"
+                    className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-zinc-300 bg-white text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10"
                     aria-label={a.hint}
                   />
                   <button
@@ -283,13 +287,13 @@ export default function EssentialsFlow({
               Golu
             </span>
           </div>
-          <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-4 py-3 shadow-sm">
-            <p className="text-[16px] font-bold text-zinc-900 leading-snug">{done.title}</p>
-            <p className="mt-0.5 text-[12px] text-zinc-400 leading-snug">{done.hint}</p>
+          <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 shadow-sm">
+            <p className="text-[15px] font-bold text-zinc-900 leading-snug">{done.title}</p>
+            <p className="mt-0.5 text-[11.5px] text-zinc-400 leading-snug">{done.hint}</p>
             <button
               type="button"
               onClick={restart}
-              className="mt-2.5 inline-flex items-center gap-1 text-[11px] font-bold text-zinc-400 hover:text-zinc-900 transition"
+              className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-zinc-400 hover:text-zinc-900 transition"
             >
               <RotateCcw className="w-3 h-3" />
               Start over

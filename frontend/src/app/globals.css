@@ -14,6 +14,16 @@
     --sd-ok: #059669;
   }
 
+  /* THE MOBILE SCALE LOCK — Android Chrome "font boosting" (text
+     autosizing) inflates wide text blocks up to ~1.8x on phones when it
+     decides a block "needs" it, which blew the layout past its boxes
+     (text out of the box, truncated chips, clipped hero). 100% means
+     NEVER inflate: the sizes below are the sizes every device renders. */
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
   body {
     background: var(--sd-bg);
     color: var(--sd-text);

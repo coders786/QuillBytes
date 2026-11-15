@@ -2152,46 +2152,47 @@ export default function ChatPage() {
 
       {/* The conversation column */}
       <div className="flex-1 flex flex-col min-w-0 relative">
-        <header className="h-12 shrink-0 flex items-center gap-2 px-2 sm:px-4 bg-white border-b border-zinc-200">
+        <header className="h-12 shrink-0 flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 bg-white border-b border-zinc-200">
           <button
             onClick={() => setSidebarOpen(true)}
-            className="lg:hidden w-10 h-10 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            className="lg:hidden w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
             title="Chat history"
             aria-label="Open chat history"
           >
-            <Menu className="w-5 h-5" />
+            <Menu className="w-[18px] h-[18px]" />
           </button>
 
-          <div className="flex items-center gap-2 min-w-0">
+          {/* MOBILE SCALE (research pass): the identity block flexes — the
+              title takes the free space instead of fighting fixed neighbors,
+              so it can never truncate to "SonarD..." on a narrow phone. */}
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
             {/* The face of the app — Golu thinks while the engine works. */}
             <Mascot
               state={sending ? "thinking" : "idle"}
-              size={30}
+              size={24}
               label="Golu, the SonarDocs paper companion"
             />
             <div className="min-w-0">
-              <h1 className="font-bold text-[15px] leading-tight text-zinc-900 truncate">
+              <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
                 SonarDocs
               </h1>
-              <p className="hidden sm:flex items-center gap-1.5 text-[11px] text-zinc-400 leading-tight">
+              <p className="hidden sm:flex items-center gap-1.5 text-[10.5px] text-zinc-400 leading-tight">
                 <span className={`w-1.5 h-1.5 rounded-full ${engineDot}`} title="Engine status" />
                 {session?.title ? session.title : "chat your docs into existence"}
               </p>
             </div>
           </div>
 
-          <div className="flex-1" />
-
           {/* MY SAVED DOCUMENTS at the top of the mobile screen (user
               mandate: the safety net lives in the header too). Icon-only on
               a phone — the label breathes on wider screens. */}
           <button
             onClick={() => setSavedOpen(true)}
-            className="w-9 h-9 sm:w-auto sm:h-9 sm:pl-2.5 sm:pr-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition"
+            className="w-9 h-9 sm:w-auto sm:pl-2.5 sm:pr-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition"
             title="My Saved Documents — every doc you ever made, re-open and re-share"
             aria-label="Open My Saved Documents"
           >
-            <FolderOpen className="w-4 h-4" />
+            <FolderOpen className="w-[17px] h-[17px]" />
             <span className="hidden sm:inline">Saved</span>
           </button>
 
@@ -2201,7 +2202,7 @@ export default function ChatPage() {
             title="Start a new chat"
             aria-label="Start a new chat"
           >
-            <Plus className="w-4 h-4" />
+            <Plus className="w-[17px] h-[17px]" />
             <span className="hidden sm:inline">New</span>
           </button>
         </header>
@@ -2209,35 +2210,42 @@ export default function ChatPage() {
         {/* Transcript */}
         <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
           {empty ? (
-            <div className="min-h-full flex flex-col items-center justify-center px-4 py-8">
-              <Mascot state="idle" size={72} label="Golu, your docs companion" />
-              <h2 className="mt-3 text-xl sm:text-2xl font-bold text-zinc-900 text-center">
-                What are we making today?
-              </h2>
-              <p className="mt-2 text-sm text-zinc-500 text-center max-w-md leading-relaxed">
-                Tell Golu what you need — a paper, an application, a letter — and it comes
-                back print-ready. Nothing to learn.
-              </p>
+            /* THE OVERFLOW-SAFE HERO — `my-auto` centers when there is room
+                and hands the overflow to the scroll when there isn't. The old
+                `justify-center` clipped the intro line off the TOP of the
+                screen on tall-content phones (found live: "text out of the
+                box and not showing") — margin-auto never clips, it scrolls. */
+            <div className="min-h-full flex flex-col px-3 sm:px-4 py-5">
+              <div className="my-auto flex flex-col items-center w-full">
+                <Mascot state="idle" size={48} label="Golu, your docs companion" />
+                <h2 className="mt-2.5 text-[17px] sm:text-xl font-bold text-zinc-900 text-center">
+                  What are we making today?
+                </h2>
+                <p className="mt-1.5 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm leading-relaxed">
+                  Tell Golu what you need — a paper, an application, a letter — and it comes
+                  back print-ready. Nothing to learn.
+                </p>
 
-              {/* The essentials pop-ups (user mandate: in chat, without voice,
-                  asking about the essentials — shown as AI messages). */}
-              <div className="mt-7 w-full flex justify-center">
-                <EssentialsFlow onCompose={handleEssentialsCompose} />
+                {/* The essentials pop-ups (user mandate: in chat, without voice,
+                    asking about the essentials — shown as AI messages). */}
+                <div className="mt-5 w-full flex justify-center">
+                  <EssentialsFlow onCompose={handleEssentialsCompose} />
+                </div>
+
+                {/* The voice door — a calm outlined step, not a shout. One
+                    plain line: what it does, nothing about engines. */}
+                <button
+                  onClick={() => setVoiceOpen(true)}
+                  className="mt-4 h-10 px-4 rounded-xl border border-zinc-300 bg-white hover:border-zinc-500 hover:bg-zinc-50 text-zinc-800 text-[13px] font-bold flex items-center gap-2 transition shadow-sm max-w-full"
+                  title="Talk to Golu — speak, and he writes"
+                >
+                  <Mic className="w-4 h-4 shrink-0" />
+                  <span className="truncate">Prefer to talk? Speak to Golu</span>
+                </button>
               </div>
-
-              {/* The voice door — a calm outlined step, not a shout. One
-                  plain line: what it does, nothing about engines. */}
-              <button
-                onClick={() => setVoiceOpen(true)}
-                className="mt-6 h-11 px-5 rounded-xl border border-zinc-300 bg-white hover:border-zinc-500 hover:bg-zinc-50 text-zinc-800 text-sm font-bold flex items-center gap-2 transition shadow-sm max-w-full"
-                title="Talk to Golu — speak, and he writes"
-              >
-                <Mic className="w-4 h-4 shrink-0" />
-                <span className="truncate">Prefer to talk? Speak to Golu</span>
-              </button>
             </div>
           ) : (
-            <div className="max-w-2xl mx-auto px-3 sm:px-4 py-4 space-y-4">
+            <div className="max-w-2xl mx-auto px-3 sm:px-4 py-3 space-y-3">
               {messages.map((m, i) => {
                 const img = typeof m.meta?.image_data_url === "string" ? m.meta.image_data_url : null;
                 const imgs: string[] = Array.isArray(m.meta?.images)
@@ -2281,7 +2289,7 @@ export default function ChatPage() {
                       <div className="flex items-center gap-1.5 mb-0.5">
                         <Mascot
                           state={isLast && sending ? "thinking" : "idle"}
-                          size={22}
+                          size={20}
                           label="Golu"
                         />
                         <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
@@ -2293,8 +2301,8 @@ export default function ChatPage() {
                       <div
                         className={
                           m.role === "teacher"
-                            ? "max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
-                            : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+                            ? "max-w-[88%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-3 py-2 text-[14px] sm:text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
+                            : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3 py-2 text-[14px] sm:text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
                         }
                       >
                         {m.role === "assistant" ? displayAssistantText(m.text) : m.text}
@@ -2328,8 +2336,8 @@ export default function ChatPage() {
                             alt={`Photo you sent (${ui + 1})`}
                             className={
                               imgs.length === 1
-                                ? "max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
-                                : "w-24 h-24 object-cover rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+                                ? "max-w-[60%] max-h-48 rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
+                                : "w-20 h-20 object-cover rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
                             }
                             onClick={() => window.open(u, "_blank", "noopener")}
                           />
@@ -2741,9 +2749,9 @@ export default function ChatPage() {
             MOBILE FIX: the bottom padding honors the safe-area inset so the
             iPhone home indicator never sits on top of the input. */}
         <footer
-          className="shrink-0 bg-zinc-100 px-3 sm:px-4 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))]"
+          className="shrink-0 bg-zinc-100 px-2.5 sm:px-4 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
         >
-          <div className="max-w-2xl mx-auto space-y-1.5">
+          <div className="max-w-2xl mx-auto space-y-1">
             {pendingFiles.length > 0 && (
               // The attachment tray — photos AND PDFs wait here; NOTHING is
               // sent until the teacher presses Send (user mandate).
@@ -2757,7 +2765,7 @@ export default function ChatPage() {
                       <img
                         src={f.data_url}
                         alt={`Attachment: ${f.name}`}
-                        className="w-14 h-14 object-cover"
+                        className="w-12 h-12 object-cover"
                       />
                       <button
                         onClick={() => setPendingFiles((prev) => prev.filter((_, pi) => pi !== fi))}
@@ -2804,7 +2812,7 @@ export default function ChatPage() {
               // The simple-language error banner (user mandate): WHAT went
               // wrong in plain Roman Urdu + English, dismissible.
               <div
-                className="flex items-center gap-2 px-3 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-800 text-[13px] font-medium"
+                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-[12.5px] font-medium"
                 role="alert"
               >
                 <ShieldAlert className="w-4 h-4 shrink-0" />

@@ -79,13 +79,13 @@ export default function Composer({
           }}
           rows={1}
           placeholder="Kya banana hai?"
-          className="flex-1 min-w-0 resize-none bg-transparent pl-4 pr-1 py-3.5 text-[16px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[140px] overflow-y-auto"
+          className="flex-1 min-w-0 resize-none bg-transparent pl-3.5 pr-1 py-3 text-[16px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[140px] overflow-y-auto"
           aria-label="Message the paper companion"
         />
 
         {/* The quiet tools, inside the shell — photos and PDFs without
             crowding the row (they only appear, never shout). */}
-        <div className="flex items-center shrink-0 pr-1.5 pb-1.5 gap-0.5">
+        <div className="flex items-center shrink-0 pr-1 pb-1 gap-0.5">
           <input
             ref={galleryRef}
             type="file"
@@ -99,17 +99,17 @@ export default function Composer({
             type="button"
             onClick={() => galleryRef.current?.click()}
             disabled={sending || disabled}
-            className="w-10 h-10 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
             title="Attach a photo or PDF files"
             aria-label="Attach a photo or PDF files"
           >
-            <ImagePlus className="w-[19px] h-[19px]" />
+            <ImagePlus className="w-[18px] h-[18px]" />
           </button>
           <button
             type="button"
             onClick={onOpenCamera}
             disabled={sending || disabled}
-            className={`w-10 h-10 rounded-full flex items-center justify-center transition disabled:opacity-40 ${
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition disabled:opacity-40 ${
               suggestCamera
                 ? "bg-zinc-900 text-white shadow-md animate-pulse-soft"
                 : "text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100"
@@ -117,17 +117,20 @@ export default function Composer({
             title={suggestCamera ? "The AI asked for a photo — open the camera" : "Take a photo"}
             aria-label="Take a photo"
           >
-            <Camera className="w-[19px] h-[19px]" />
+            <Camera className="w-[18px] h-[18px]" />
           </button>
         </div>
       </div>
 
-      {/* THE one action button — a calm swap, never a crowded row. */}
+      {/* THE one action button — a calm swap, never a crowded row.
+          MOBILE SCALE (research pass): 46px — inside the 40-48dp chat FAB
+          band (WhatsApp 48, Telegram 48); the old 52 read as a floating
+          island next to the slimmer input. */}
       <button
         type="button"
         onClick={showMic ? dictation.toggle : onSend}
         disabled={disabled || (sending && !showStop)}
-        className={`w-[52px] h-[52px] shrink-0 rounded-full flex items-center justify-center transition-all duration-200 ${
+        className={`w-[46px] h-[46px] shrink-0 rounded-full flex items-center justify-center transition-all duration-200 ${
           showMic
             ? dictation.listening
               ? "bg-red-600 text-white shadow-md"
