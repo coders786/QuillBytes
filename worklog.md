@@ -151,3 +151,16 @@ details — use gemini 3.5 flash lite for talking and short msg generating."
   talked (4.4s) and authored (14.1s).
 - Tests: 7 new backend (name/recipient, whole-conversation fields, saved
   intake, context payload, both rational passes) — 364 green; tsc clean.
+
+## #28 — 2026-11-16 · Shipped: main latest → production (dpl_8HbiUYjAGH1yrRYqwi41WZQGuX9F)
+
+- Direct upload deploy (deploy_vercel_v2.py, deploy action only — SECRET_KEY
+  untouched, no sessions broken) of main @ 39f5d6b. BUILDING→READY in 55s,
+  target production, aliased sonar-docs.vercel.app + sonar-docs-coders786s-
+  projects.vercel.app. GitHub main confirmed 0/0 with origin before shipping;
+  backend↔api byte-sync diff clean.
+- Production verified live: home 200 (0.58s), /api/health 200. Browser check
+  desktop + 390×844: hero, type grid, "Smart — picks itself per message" in
+  THE BRAINS, compact mobile header/input — no clipping, no congestion.
+- Code identical to the #27-verified build; this entry records the routine
+  re-ship of the same commit. 364 backend tests green as of #27.
