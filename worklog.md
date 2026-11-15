@@ -63,3 +63,50 @@ can" + "the UX anwering should be faster as possible."
   Flash-Lite answers in ~1-3s; retry cards verified live locally (backend
   kill → NET/500 cards → exhausted rose card → Try Again heals on a fresh
   turn; region-block 400 renders the clean bilingual apology + 400 badge).
+## #26 — THE TRUE SCALE (2026-11-15)
+
+User report (3 device screenshots — Pixel 9 412, iPhone 16 393, Galaxy A55 360):
+"UI in mobile is to congested and too big. research the appropriate sizes and
+scale and proportion for UI of mobile sites to make it even more dynamic and
+responsive. see some text is also out of the box and not showing."
+
+Root causes, proven:
+- No text-size-adjust lock: mobile Chrome font-boosting (text autosizing)
+  inflated wide blocks up to ~1.5-1.8x past their boxes → "SonarD..." title,
+  chips clipping mid-word, intro text pushed out of its box, composer past
+  the fold. In a clean renderer the page measured correct — the inflation
+  was environmental, so the fix must make the layout immune to it.
+- The empty hero used min-h-full + justify-center: when content ran taller
+  than the viewport, flexbox centered the overflow ABOVE the scroll origin —
+  the intro line was clipped at the top and unreachable (classic flex
+  centering overflow bug).
+- The mount scroll-to-bottom ran even on the EMPTY chat, landing the hero
+  scrolled past its own heading (scrollTop 273 at 280px).
+- Fixed 2-col chip grid + truncate: labels clipped to "Exam pa..." /
+  "Rebuild ..." whenever the effective layout width shrank.
+
+THE FIX (research-grounded — Material Design 3, Apple HIG, WCAG 2.2):
+- THE SCALE LOCK: html { -webkit-text-size-adjust: 100%; text-size-adjust:
+  100% } — font-boosting can no longer inflate anything; code sizes are the
+  on-screen sizes on every device.
+- THE OVERFLOW-SAFE HERO: justify-center replaced with the my-auto margin
+  pattern — centers when there is room, scrolls when there isn't, never
+  clips. Empty chat also no longer auto-scrolls (scroll effect gated on
+  !empty).
+- THE COMPACT PASS: header 48px with a flex-1 identity block (title 14px,
+  mascot 24 — cannot truncate); hero mascot 48 / heading 17px / intro 13px;
+  chips 36px tall, 12.5px labels, fluid grid (2-col >=340px, 1-col below),
+  truncate REMOVED — a chip that clips its word is a broken chip; composer
+  mic 46px (chat FAB band), slimmer input shell, 40px tools; transcript
+  bubbles 14px on phones, tighter padding; footer/error/tray tightened.
+  Inputs stay 16px (iOS focus-zoom guard); touch targets >=36px visual.
+
+Verification: tsc clean; agent-browser on production at 412x924 / 393x852 /
+360x800 / 280x640 (hostile) — zero truncation, zero clipped text, composer
+always in the fold, hero top visible at scrollTop 0 everywhere; full
+EssentialsFlow golden path lands the draft; real production send
+("Make me a short leave application...") → Flash-Lite 1.7s → Application
+design cards both fit side-by-side, transcript compact, auto-scroll correct.
+Deploys: dpl_7aVXv3ox2HBJYD4mef6z562bWkex + 45ee8ef hero-scroll fix
+(sonar-docs-5i3h8p0ao) → sonar-docs.vercel.app.
+
