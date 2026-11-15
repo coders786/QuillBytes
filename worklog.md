@@ -677,3 +677,21 @@ self-clears, mic pill + glow fire and self-clear, idle pill fires once
 errors. (E2E footgun twice bitten: the sandbox kills dev servers between
 calls AND a stale server on 3000 serves yesterday's code — start, wait, and
 probe in ONE call; fuser -k 3000 first.)
+
+PROD VERIFICATION (follow-up session, agent-browser on sonar-docs.vercel.app — the
+build was already live: all #38 markers found in the deployed page chunk):
+- PAINT-LEVEL OCCLUSION PROBE (the check earlier probes could not do): at bird-center,
+  document.elementFromPoint returns Golu's own wake button at 1280x800 / 390x844 /
+  360x740 — 48px/44px on the seat, zero opacity anomalies, zero console errors
+  (evidence: p38_verify_desktop/mobile390/mobile360.png). The user's "not appearing"
+  screenshots (19:24) PREDATE the 19:40 commit + deploy — they show the old 24px-speck
+  build; production today is the fixed one.
+- PROD DOC FLOW (mobile 390x844, real Gemini): "Write my leave application for one
+  day — I have fever." → extractor locked Application → Formal → 5 questions (Today
+  chip worked) → DocumentCard in 16.0s wearing the full vocabulary: green
+  WhatsApp-badge hero "WhatsApp par bhejein", helper "PDF print ke liye · Photo
+  gallery mein jayegi", badge row Kholein / Photo save / PDF save → a REAL PDF save
+  fired the self-clearing "Ho gaya! File Downloads folder / notification mein hai."
+  pill (captured in p38_prod_donepill.png) → A4 sheet toolbar = WhatsApp / Gallery /
+  PDF + honest Print (the printer-on-"Download-as-PDF" mismatch is dead on prod).
+  Zero page errors. Evidence: p38_prod_doccard.png, p38_prod_a4.png.
