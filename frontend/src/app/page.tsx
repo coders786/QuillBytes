@@ -47,11 +47,12 @@ import TemplateQuestionModal, {
 } from "@/components/chat/TemplateQuestionModal";
 import ToolEventChips from "@/components/chat/ToolEventChips";
 import GoluCel, { requestTiltPermission } from "@/components/chat/GoluCel";
+import MessageArrivalFx from "@/components/chat/MessageArrivalFx";
 import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
 import { useVoiceAgent, type VoicePanelQuestion } from "@/lib/voice/engine";
 import { triggerGuidancePop } from "@/lib/guidance";
 import { buildA4PdfBlob, a4FileName, downloadA4PdfFromShots } from "@/lib/instantPdf";
-import { alarmDocReady, notifyRetry, requestNotifyPermission, startRetryTitlePulse, stopRetryTitlePulse } from "@/lib/notify";
+import { announceLanded, notifyRetry, primeChimeAudio, requestNotifyPermission, startRetryTitlePulse, stopRetryTitlePulse, tabIsHidden } from "@/lib/notify";
 import { morphModalToChat } from "@/lib/morph";
 import {
   buildMemoryIndex,
@@ -567,6 +568,62 @@ export default function ChatPage() {
   // THE A4 PREVIEW pane (true WYSIWYG): a fixed right column on desktop,
   // a full-screen sheet on mobile; the vision QA chip lives on it.
   const [previewOpen, setPreviewOpen] = useState(false);
+  // THE ARRIVAL CHOREOGRAPHY (user mandate, 2026-11-16): when a doc or a
+  // reply lands, the delivering message gets the monochrome circle + flash
+  // + 0.5s pop, and a document then slides the inspector up from below.
+  // While the teacher is AWAY the landing arms `pendingArrival` instead —
+  // the moment they come back, the choreography plays in full.
+  const [arrivalFx, setArrivalFx] = useState<{
+    seq: number;
+    index: number;
+    openDoc: boolean;
+  } | null>(null);
+  const pendingArrivalRef = useRef<{ index: number; openDoc: boolean } | null>(null);
+  const fireArrivalFx = useCallback(
+    (fx: { index: number; openDoc: boolean }) => {
+      const seq = Date.now();
+      setArrivalFx({ seq, index: fx.index, openDoc: fx.openDoc });
+      if (fx.openDoc) {
+        // The circle finishes drawing first — then the sheet slides up.
+        window.setTimeout(() => setPreviewOpen(true), 650);
+      }
+      window.setTimeout(() => {
+        setArrivalFx((cur) => (cur && cur.seq === seq ? null : cur));
+      }, 2000);
+    },
+    []
+  );
+  // THE RETURN — visibility/focus flip: play whatever landed while away.
+  // (window.document — the component shadows the global with the artifact.)
+  useEffect(() => {
+    const onBack = () => {
+      if (tabIsHidden()) return;
+      const pending = pendingArrivalRef.current;
+      if (!pending) return;
+      pendingArrivalRef.current = null;
+      window.setTimeout(() => fireArrivalFx(pending), 350);
+    };
+    window.document.addEventListener("visibilitychange", onBack);
+    window.addEventListener("focus", onBack);
+    window.addEventListener("pageshow", onBack);
+    return () => {
+      window.document.removeEventListener("visibilitychange", onBack);
+      window.removeEventListener("focus", onBack);
+      window.removeEventListener("pageshow", onBack);
+    };
+  }, [fireArrivalFx]);
+  // THE QA HANDLE — in-page probes for the arrival choreography (the
+  // established verification pattern; harmless in production):
+  // __sdArrival.fire({index?, openDoc?}) / .pending()
+  useEffect(() => {
+    (window as unknown as { __sdArrival?: unknown }).__sdArrival = {
+      fire: (fx?: { index?: number; openDoc?: boolean }) => {
+        const idx = fx?.index ?? Math.max(0, messages.length - 1);
+        fireArrivalFx({ index: idx, openDoc: fx?.openDoc ?? false });
+      },
+      pending: () => pendingArrivalRef.current,
+    };
+  });
   const previewRef = useRef<A4PreviewHandle | null>(null);
   // THE CAPTURE ENGINE — the offscreen A4 renderer the vision QA and the
   // instant PDF always use (independent of which pane is open).
@@ -1006,6 +1063,10 @@ export default function ChatPage() {
       // produced a document version — the modal's morph + the doc-ready
       // alarm both key off it. Null = nothing landed (plain chat, error).
       const text = raw.trim();
+      // THE CHIME UNLOCK (inside this gesture): the away bell's chime can
+      // sound later even while the tab is hidden — sticky activation does
+      // the rest. No Notification permission involved.
+      primeChimeAudio();
       // THE MARKER (user mandate): pins the teacher dropped on the A4 sheet
       // ride THIS turn as anchors, then clear. The sheet stays a viewer —
       // the chat is where changes are asked for.
@@ -1220,11 +1281,37 @@ export default function ChatPage() {
             setPickedTemplateId(null);
             setLiveTemplates(null);
             setLiveOnboarding(null);
-            // THE DOC-READY ALARM (the spec's two channels): tab hidden →
-            // the NATIVE notification; tab visible → the in-app chime (the
-            // toast rides the card below).
-            setToast("✅ Your document is ready — tap the card to open it");
-            alarmDocReady(() => setPreviewOpen(true));
+            setToast("✅ Your document is ready");
+          }
+          const landedIsDoc = isHtmlArtifact(next.document);
+          // THE AWAY BELL + THE ARRIVAL CHOREOGRAPHY: hidden → the title
+          // counter flash, the favicon badge, the chime (all permission-
+          // free; native only if granted) and the return choreography is
+          // armed. Visible → the chime for a doc, then the circle-flash
+          // pop on the delivering message and the sheet slides up.
+          const landedReplyText = (() => {
+            for (let k = next.messages.length - 1; k >= 0; k--) {
+              const mm = next.messages[k];
+              if (mm.role === "assistant" && mm.text) return mm.text;
+            }
+            return "";
+          })();
+          const landedFxIndex = (() => {
+            for (let k = next.messages.length - 1; k >= 0; k--) {
+              if (next.messages[k].role === "assistant") return k;
+            }
+            return Math.max(0, next.messages.length - 1);
+          })();
+          const wasHidden = announceLanded({
+            isDoc: landedIsDoc,
+            preview: landedReplyText,
+            onDocClick: () => setPreviewOpen(true),
+          });
+          const arrival = { index: landedFxIndex, openDoc: landedIsDoc };
+          if (wasHidden) {
+            pendingArrivalRef.current = arrival;
+          } else {
+            fireArrivalFx(arrival);
           }
           // The live onboarding handed over to the persisted message anchor.
           setLiveOnboarding(null);
@@ -2375,13 +2462,14 @@ export default function ChatPage() {
                     }));
                 const stamp = m.role === "assistant" ? metaStamp(m.meta) : null;
                 const isLast = i === messages.length - 1;
-                return (
-                  <div
-                    key={i}
-                    className={`group flex flex-col animate-fade-up ${
-                      m.role === "teacher" ? "items-end" : "items-start"
-                    }`}
-                  >
+                // THE ARRIVAL FX rides this row when it is the one that
+                // just landed (circle + flash + pop; seq remounts replay).
+                const fx =
+                  arrivalFx && i === arrivalFx.index && m.role === "assistant"
+                    ? arrivalFx
+                    : null;
+                const inner = (
+                  <>
                     {m.role === "assistant" && (
                       // The face on every reply — Golu speaks here.
                       <div className="flex items-center gap-1.5 mb-0.5">
@@ -2731,6 +2819,20 @@ export default function ChatPage() {
 
                     {stamp && isLast && (
                       <span className="px-1 mt-0.5 text-[10px] text-zinc-400 font-medium">{stamp}</span>
+                    )}
+                  </>
+                );
+                return (
+                  <div
+                    key={i}
+                    className={`group flex flex-col animate-fade-up ${
+                      m.role === "teacher" ? "items-end" : "items-start"
+                    }`}
+                  >
+                    {fx ? (
+                      <MessageArrivalFx key={fx.seq}>{inner}</MessageArrivalFx>
+                    ) : (
+                      inner
                     )}
                   </div>
                 );
@@ -3109,7 +3211,7 @@ export default function ChatPage() {
           the regeneration shimmer while the AI rewrites live. */}
       {previewOpen && htmlArtifact && (
         <div
-          className="fixed inset-0 z-50 bg-zinc-200/97 backdrop-blur-sm flex flex-col items-center"
+          className="animate-sheet-up fixed inset-0 z-50 bg-zinc-200/97 backdrop-blur-sm flex flex-col items-center"
           role="dialog"
           aria-label="Full A4 PDF inspector"
         >

@@ -410,3 +410,60 @@ one-line composer, wake tap opens the session (mic refused in headless
 shows the quiet error line — the wiring path), SVG carries exactly the
 three paths (clip, body, ink outline). Zoomed crops confirm the hard
 terminators and the glint read as proper cel shading at both sizes.
+
+## #34 — 2026-11-15 · The away bell + the arrival choreography — no permission needed
+
+User mandate: "when it generates the doc or any msg and if user is not on
+his app or tab of this app so make a very powerful notification system to
+distract him and notify him even though he never allowed notifications …
+highlight it by using a monochrome msg circling highlight flash and circle
+around the msg and the msg is enlarged for 0.5 sec. and open the doc
+sliding from below to fullscreen with 90hz smoothness."
+
+THE AWAY BELL (notify.ts rework) — every channel permission-free:
+- ONE entry point, announceLanded({isDoc, preview, onDocClick}) — every
+  landed turn (document OR plain reply) goes through it. Returns whether
+  the teacher was away.
+- Hidden → the counter title flash ("(2) Document ready · SonarDocs"
+  alternating with the real title), the favicon badge, the away chime
+  (doc: the two-note lift ×3, rising; reply: one soft E5 blip) and —
+  only if permission already exists — the native notification.
+- THE CHIME NEEDS NO NOTIFICATION PERMISSION: primeChimeAudio() is called
+  inside the send gesture; sticky activation lets the chime sound later
+  even while the tab is hidden.
+- THE FAVICON BADGE: the app never had a favicon — added src/app/icon.svg
+  (the cel ink droplet). The badge is a DEDICATED <link id=sd-badge-icon>
+  appended LAST (the tab strip takes the last icon), drawn with pure
+  canvas primitives (ink blob + lit zone + glint + white-ringed dot).
+  Hard lessons landed here: mutating React's own icon link gets reverted
+  by React 19 head management, and Image-drawn SVGs intermittently taint
+  the canvas (toDataURL throws) — so the badge is now hand-drawn from
+  primitives: zero fetches, zero async, deterministic.
+- THE RETURN: visibilitychange/focus/pageshow listeners clear the counter,
+  restore the title and remove the badge node the moment the teacher is
+  back. The retry pulse and the attention bell now share ONE title seat
+  with a handover rule — a healed retry hands the title back to the bell
+  if unread news remains (stopRetryTitlePulse no longer silences it).
+- QA handle: window.__sdAwayBell (announce/clear/prime/state).
+
+THE ARRIVAL CHOREOGRAPHY (page.tsx + MessageArrivalFx.tsx):
+- Doc lands (watching): chime, then the delivering message gets the
+  monochrome circle-flash-pop and at ~650ms the A4 inspector slides up
+  from below to fullscreen.
+- Lands while AWAY: the bell arms; on return (visibility/focus flip) the
+  full choreography plays — circle first, sheet second.
+- MessageArrivalFx: three monochrome one-shots keyed by seq (remount
+  replays): the INK CIRCLE (rounded-rect, pathLength=100, dashoffset
+  100→0 — a pen circling the reply), the FLASH (zinc-900 wash blooms and
+  back) and the POP (scale 1→1.055→1 over exactly 0.5s).
+- THE SHEET RIDE: sd-sheet-up — translateY(100%)→0, 420ms, transform-only
+  (compositor-driven: native refresh rate on 60/90/120hz alike).
+- Toast copy updated ("✅ Your document is ready" — the doc now opens
+  itself), announceLanded replaces the old alarmDocReady call at landing.
+
+Verified (tsc clean; sandbox E2E via agent-browser): hidden announce →
+count 1 + attention pulse + data: badge node; return → counter/title/
+favicon all restored, node removed. Injected chat (?s=fxtest) → FX fired:
+mid-animation screenshot shows the ink circle half-drawn around Golu's
+bubble with the pop; settled state clean; the fullscreen inspector rides
+up over the chat with the share trio + true A4 inside.
