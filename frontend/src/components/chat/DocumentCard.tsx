@@ -11,13 +11,11 @@ import { triggerGuidancePop } from "@/lib/guidance";
  * - Live Mini-A4 Thumbnail: page 1 of the ACTUAL compiled A4 html, rendered
  *   in a real iframe scaled down, locked to the 1:1.414 A4 aspect — exact
  *   margins, headers and page breaks, never a placeholder icon.
- * - Version & Change Badge: "Doc #1 • Version 3" + the one-line
- *   summary_of_changes + THE MADE-BY-AI DATE & TIME (user mandate).
- * - Guided Action Bar: [Tap to Open Full A4 PDF] primary, then the big
- *   GREEN [Share on WhatsApp / Send File] (the real PDF file through the
- *   system share sheet) and [Save as Picture (To Gallery)] — both soft-glow
- *   right after arrival so the teacher's eyes land exactly there — and the
- *   [Instant Download PDF] as the desktop fallback. All 56px: one thumb.
+ * - Quiet meta line: "Doc 1 · v3 · Made by AI · Nov 15, 1:47 PM" — one calm
+ *   line, no chip walls (user mandate: "this much text cluttering").
+ * - Guided Action Bar: [Send on WhatsApp] primary — the real PDF file
+ *   through the system share sheet — then a quiet row: [Open] [Gallery]
+ *   [PDF]. All 56px: one thumb.
  */
 
 const A4_W = 794; // 210mm at 96dpi
@@ -63,7 +61,6 @@ export default function DocumentCard({
   version,
   title,
   summary,
-  pages,
   madeAt,
   html,
   busy = false,
@@ -125,21 +122,12 @@ export default function DocumentCard({
       className="mt-2 w-full max-w-full rounded-2xl border border-zinc-200 bg-white shadow-md overflow-hidden animate-pop-in"
       data-doc-card={docId}
     >
-      {/* Version & change badge row */}
-      <div className="flex items-center gap-1.5 px-3.5 pt-3 pb-2 flex-wrap">
-        <span className="shrink-0 rounded-full bg-zinc-900 text-white text-[10.5px] font-semibold px-2.5 py-1">
-          Doc #{docId.replace(/^doc_/, "") || "1"} • Version {version}
-        </span>
-        {typeof pages === "number" && pages > 0 && (
-          <span className="shrink-0 rounded-full bg-zinc-50 border border-zinc-200 text-zinc-500 text-[10px] font-semibold px-2 py-1">
-            A4 · {pages} page{pages === 1 ? "" : "s"}
-          </span>
-        )}
-        {made && (
-          <span className="shrink-0 rounded-full bg-zinc-50 border border-zinc-200 text-zinc-400 text-[10px] font-medium px-2 py-1">
-            Made by AI · {made}
-          </span>
-        )}
+      {/* One quiet meta line — version + when, no chip wall */}
+      <div className="px-3.5 pt-3 pb-2">
+        <p className="text-[10.5px] font-semibold text-zinc-400 truncate">
+          Doc {docId.replace(/^doc_/, "") || "1"} · v{version}
+          {made ? ` · Made by AI · ${made}` : ""}
+        </p>
       </div>
 
       {/* The LIVE mini-A4 thumbnail — the real compiled page 1 */}
@@ -202,7 +190,7 @@ export default function DocumentCard({
           ) : (
             <MessageCircle className="w-4 h-4 shrink-0" />
           )}
-          <span className="truncate">Share on WhatsApp / Send File</span>
+          <span className="truncate">Send on WhatsApp</span>
         </button>
         <div className="flex gap-2">
           <button
@@ -213,7 +201,7 @@ export default function DocumentCard({
             title="Open the full A4 view"
           >
             <Eye className="w-4 h-4 shrink-0" />
-            <span className="truncate">Open A4</span>
+            <span className="truncate">Open</span>
           </button>
           <button
             id={`doccard-pic-${docId}`}
@@ -227,20 +215,20 @@ export default function DocumentCard({
             ) : (
               <ImageDown className="w-4 h-4 shrink-0" />
             )}
-            <span className="truncate">To Gallery</span>
+            <span className="truncate">Gallery</span>
           </button>
           <button
             onClick={onDownload}
             disabled={busy || downloadBusy}
             className="flex-1 min-w-0 h-10 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Instant Download PDF — the exact A4 sheets you see"
+            title="Download the PDF — the exact A4 sheets you see"
           >
             {downloadBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
               <FileDown className="w-4 h-4 shrink-0" />
             )}
-            <span className="truncate">Get PDF</span>
+            <span className="truncate">PDF</span>
           </button>
         </div>
       </div>

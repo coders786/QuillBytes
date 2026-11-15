@@ -10,10 +10,10 @@ import {
   type Ref,
 } from "react";
 import {
-  ChevronDown,
-  ChevronUp,
   Eye,
   Loader2,
+  PanelRightClose,
+  PenLine,
   Printer,
   ZoomIn,
   ZoomOut,
@@ -22,7 +22,7 @@ import html2canvas from "html2canvas";
 import type { DocumentArtifact } from "@/lib/api";
 
 /**
- * A4Preview — THE TRUE WYSIWYG PANE (the de-skilling pivot).
+ * A4Preview — THE TRUE WYSIWYG VIEWER (the de-skilling pivot).
  *
  * The document IS the html the AI wrote. It renders inside a sandboxed
  * iframe at strict A4 sheet size (210mm x 297mm, `@page { size: A4;
@@ -31,6 +31,12 @@ import type { DocumentArtifact } from "@/lib/api";
  * PDF" simply prints this very iframe (user mandate: "the preview pane
  * must display ... a strict 210mm x 297mm ... canvas with @page CSS rules
  * that matches the PDF 1:1").
+ *
+ * THE VIEWER, NOT AN ADJUSTER (user mandate): this pane shows the document
+ * and sends it (print / PDF). It never edits — changes are asked for in
+ * the chat. What it DOES carry is THE MARKER: the teacher taps "Mark",
+ * drops numbered pins on the sheet where something should change, and the
+ * NEXT chat message rides those anchors ("Mark 1 at 62% from the top").
  *
  * Hot reload: the srcdoc swaps the moment the artifact's html changes —
  * the teacher sees every author edit land live. Version chips flip between
@@ -94,12 +100,27 @@ export interface A4PreviewHandle {
   print: () => void;
 }
 
+export interface A4Mark {
+  /** 1-based pin number. */
+  id: number;
+  /** Vertical position as a percentage of the full rendered content. */
+  pct: number;
+}
+
 interface A4PreviewProps {
   artifact: DocumentArtifact;
   /** Busy while the turn streams — the chips stay disabled. */
   busy?: boolean;
   /** Tap a version chip -> the parent runs select_version + refreshes. */
   onVersionChange?: (v: number) => void;
+  /** The pane can close (user mandate: every surface can close). */
+  onCollapse?: () => void;
+  /** THE MARKER — pins the teacher drops, anchored into the next message. */
+  markMode?: boolean;
+  marks?: A4Mark[];
+  onToggleMarks?: () => void;
+  onAddMark?: (pct: number) => void;
+  onRemoveMark?: (id: number) => void;
   ref?: Ref<A4PreviewHandle>;
 }
 
@@ -107,10 +128,17 @@ export default function A4Preview({
   artifact,
   busy = false,
   onVersionChange,
+  onCollapse,
+  markMode = false,
+  marks = [],
+  onToggleMarks,
+  onAddMark,
+  onRemoveMark,
   ref,
 }: A4PreviewProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
   const wrapRef = useRef<HTMLDivElement | null>(null);
+  const contentRef = useRef<HTMLDivElement | null>(null);
   const [fit, setFit] = useState(0.5);
   const [zoom, setZoom] = useState(1);
   const [pageCount, setPageCount] = useState(1);
@@ -211,13 +239,28 @@ export default function A4Preview({
 
   const versions = artifact.versions || [];
 
+  /** THE MARKER: a click on the canvas in mark mode drops a pin at that
+   *  vertical position (percentage of the whole rendered content). */
+  const handleCanvasClick = useCallback(
+    (e: React.MouseEvent) => {
+      if (!markMode || !onAddMark) return;
+      const el = contentRef.current;
+      if (!el) return;
+      const rect = el.getBoundingClientRect();
+      if (rect.height <= 0) return;
+      const pct = Math.min(100, Math.max(0, ((e.clientY - rect.top) / rect.height) * 100));
+      onAddMark(Math.round(pct * 10) / 10);
+    },
+    [markMode, onAddMark]
+  );
+
   return (
     <div className="flex flex-col h-full min-h-0 bg-zinc-200">
-      {/* Toolbar */}
-      <div className="shrink-0 h-11 flex items-center gap-1.5 px-2 border-b border-zinc-300 bg-white/85 backdrop-blur">
+      {/* Toolbar — identity left, the viewer's tools right. No editing. */}
+      <div className="shrink-0 h-11 flex items-center gap-1 px-2 border-b border-zinc-300 bg-white/85 backdrop-blur">
         <span className="flex items-center gap-1.5 min-w-0 text-[11px] font-bold text-zinc-700">
           <Eye className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
-          <span className="truncate max-w-[130px] sm:max-w-[220px]">{artifact.title || "Document"}</span>
+          <span className="truncate max-w-[110px] sm:max-w-[200px]">{artifact.title || "Document"}</span>
           <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 px-1.5 py-0.5 text-[9.5px] font-bold text-zinc-500">
             A4 · {pageCount}p
           </span>
@@ -243,16 +286,28 @@ export default function A4Preview({
                 } disabled:opacity-50`}
               >
                 v{v.v}
-                {v.origin === "vision_qa" && (
-                  <span className="ml-0.5 text-[8px] text-emerald-600" title="Vision QA auto-fix">
-                    ✓
-                  </span>
-                )}
               </button>
             ))}
           </div>
         )}
 
+        {/* THE MARKER (user mandate): tap Mark, tap the sheet, pin the
+            spot — then ask in the chat; the pins ride the next message. */}
+        {onToggleMarks && (
+          <button
+            onClick={onToggleMarks}
+            className={`w-7 h-7 rounded-md flex items-center justify-center transition ${
+              markMode
+                ? "bg-zinc-900 text-white"
+                : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+            }`}
+            title={markMode ? "Marking on — tap the sheet to pin a spot" : "Mark a spot to change"}
+            aria-label="Mark a spot on the document"
+            aria-pressed={markMode}
+          >
+            <PenLine className="w-4 h-4" />
+          </button>
+        )}
         <button
           onClick={() => setZoom((z) => Math.max(0.4, +(z - 0.15).toFixed(2)))}
           className="w-7 h-7 rounded-md flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40"
@@ -279,20 +334,34 @@ export default function A4Preview({
         <button
           onClick={printDocument}
           className="h-7 px-2.5 rounded-md bg-zinc-900 hover:bg-zinc-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition"
-          title="Print / save as PDF — exactly what you see is what prints"
+          title="Download as PDF — exactly what you see"
         >
           <Printer className="w-3.5 h-3.5" />
           <span className="hidden sm:inline">PDF</span>
         </button>
+        {onCollapse && (
+          <button
+            onClick={onCollapse}
+            className="w-7 h-7 rounded-md flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            title="Hide this pane"
+            aria-label="Hide the document viewer"
+          >
+            <PanelRightClose className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
-      {/* The A4 canvas */}
+      {/* The A4 canvas — a pure viewer; in mark mode, taps drop pins. */}
       <div
         ref={wrapRef}
-        className="flex-1 min-h-0 overflow-auto sd-chat-scroll px-2 py-3"
+        onClick={handleCanvasClick}
+        className={`flex-1 min-h-0 overflow-auto sd-chat-scroll px-2 py-3 ${
+          markMode ? "cursor-crosshair select-none" : ""
+        }`}
       >
         <div
-          className="mx-auto origin-top transition-[width] duration-150"
+          ref={contentRef}
+          className="relative mx-auto origin-top transition-[width] duration-150"
           style={{ width: `${794 * scale}px` }}
         >
           {!ready && (
@@ -317,16 +386,48 @@ export default function A4Preview({
               visibility: ready ? "visible" : "hidden",
             }}
           />
+          {/* The pins — counter-scaled so they stay crisp at any zoom. */}
+          {marks.map((mk) => (
+            <button
+              key={mk.id}
+              onClick={(e) => {
+                e.stopPropagation();
+                if (markMode) onRemoveMark?.(mk.id);
+              }}
+              className={`absolute z-10 flex items-center justify-center rounded-full font-bold shadow-md transition ${
+                markMode
+                  ? "bg-red-500 text-white hover:bg-red-600 ring-2 ring-white"
+                  : "bg-red-500 text-white ring-2 ring-white"
+              }`}
+              style={{
+                top: `${mk.pct}%`,
+                left: "50%",
+                width: `${22 / scale}px`,
+                height: `${22 / scale}px`,
+                fontSize: `${11 / scale}px`,
+                transform: "translate(-50%, -50%)",
+              }}
+              title={
+                markMode
+                  ? `Mark ${mk.id} — tap to remove`
+                  : `Mark ${mk.id} at ${Math.round(mk.pct)}% from the top`
+              }
+              aria-label={`Mark ${mk.id}${markMode ? " — tap to remove" : ""}`}
+            >
+              {mk.id}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* Page stepper */}
-      <div className="shrink-0 h-8 flex items-center justify-center gap-2 text-[10px] font-semibold text-zinc-500 bg-white/70 border-t border-zinc-300">
-        <ChevronUp className="w-3 h-3 opacity-40" />
-        <span>
-          {pageCount} A4 sheet{pageCount === 1 ? "" : "s"} · 210mm × 297mm · what you see is what prints
-        </span>
-        <ChevronDown className="w-3 h-3 opacity-40" />
+      {/* The quiet footer — one fact left, one cue right. No dead chevrons. */}
+      <div className="shrink-0 h-8 flex items-center justify-between px-3 text-[10px] font-semibold text-zinc-500 bg-white/70 border-t border-zinc-300">
+        <span>A4 · 210 × 297 mm</span>
+        {marks.length > 0 && (
+          <span className="text-red-600">
+            {marks.length} mark{marks.length === 1 ? "" : "s"} — say what to change in the chat
+          </span>
+        )}
       </div>
     </div>
   );

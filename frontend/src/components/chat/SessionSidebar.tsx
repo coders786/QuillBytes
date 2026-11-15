@@ -1,42 +1,34 @@
 "use client";
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { Check, FileText, FolderOpen, Loader2, Pencil, Plus, Search, Trash2, X } from "lucide-react";
+import {
+  Check,
+  FileText,
+  FolderOpen,
+  Loader2,
+  PanelLeftClose,
+  Pencil,
+  Plus,
+  Search,
+  Trash2,
+  X,
+} from "lucide-react";
 import type { ComposeSessionSummary } from "@/lib/api";
 
 /**
  * SessionSidebar — the chat history AND the library shelf. Desktop:
  * permanent left rail. Mobile: rendered inside a drawer by the parent.
- * One chat = one paper. Every row shows its unique title, when it moved,
- * and what was made (the device library's labels); a search box filters
- * the memories (user mandate: "local storage for retaining memories and
- * past chats"). Rename/delete inline.
+ * One chat = one paper. Every row shows its unique title and when it
+ * moved; a search box filters the memories (user mandate: "local storage
+ * for retaining memories and past chats"). Rename/delete inline.
  *
- * THE REDESIGN (user mandate: "friendly to human, professional"): one calm
- * column with a single primary action (New chat), the library as a quiet
- * row — never a competing slab — and no emoji in the chrome. Icons carry
- * meaning; words carry warmth; nothing shouts.
- *
- * THE NEW BRAIN (phone-first declutter pass): the model pickers ("the
- * brains") moved OUT of the phone header — three buttons up there wrestled
- * for thumb space with the menu and the title. They live here, in the
- * quiet footer, through the `brains` slot; the header keeps only what a
- * phone thumb needs: menu, identity, Saved, New.
+ * THE QUIET RAIL (user mandate: "the left side is cluttered to much… no
+ * close this side button"): the wordmark row is gone — the app header
+ * already says SonarDocs; rows show title + when (the snippet wall is
+ * gone — a history list is not a reading pane); the explainer footer is
+ * gone. Every surface can CLOSE: the desktop rail gets a real collapse
+ * button, the drawer keeps its X.
  */
-
-/**
- * cleanSnippet — old chat summaries may carry the lite brain's leaked
- * pseudo tool-call text ("<call:default_api:...>"). The display never
- * shows machine junk, whatever the stored snippet says.
- */
-function cleanSnippet(s: string | null | undefined): string {
-  if (!s || !s.includes("<call:")) return s || "";
-  let out = s.replace(/<call:[\s\S]*?>|<\/call>/g, " ");
-  // Unterminated fragment (truncated storage) — cut from <call: to the end.
-  const i = out.indexOf("<call:");
-  if (i >= 0) out = out.slice(0, i);
-  return out.replace(/[ \t]{2,}/g, " ").trim();
-}
 
 function relativeWhen(iso: string | null | undefined): string {
   if (!iso) return "";
@@ -64,6 +56,7 @@ export default function SessionSidebar({
   onRename,
   onDelete,
   onClose,
+  onCollapse,
   onOpenSavedDocs,
   savedDocsCount = 0,
   brains,
@@ -77,6 +70,8 @@ export default function SessionSidebar({
   onDelete: (id: string) => void;
   /** The drawer's close (mobile) — the rail never traps anyone. */
   onClose?: () => void;
+  /** The desktop rail's collapse — every surface can close. */
+  onCollapse?: () => void;
   /** "My Saved Documents" — the re-open/re-share safety net. */
   onOpenSavedDocs?: () => void;
   savedDocsCount?: number;
@@ -121,9 +116,20 @@ export default function SessionSidebar({
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
-      {/* Header — a quiet title and, in the drawer, the close affordance. */}
-      <div className="flex items-center gap-2 pl-4 pr-2.5 pt-3.5 pb-1">
-        <p className="flex-1 min-w-0 text-[13px] font-semibold text-zinc-900">SonarDocs</p>
+      {/* Header — no wordmark (the app header already carries the name);
+          just the close affordance this surface owes the user. */}
+      <div className="flex items-center pl-2 pr-2.5 pt-2.5 pb-0.5">
+        <span className="flex-1" />
+        {onCollapse && (
+          <button
+            onClick={onCollapse}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            title="Hide the sidebar"
+            aria-label="Hide the sidebar"
+          >
+            <PanelLeftClose className="w-[18px] h-[18px]" strokeWidth={2} />
+          </button>
+        )}
         {onClose && (
           <button
             onClick={onClose}
@@ -188,23 +194,26 @@ export default function SessionSidebar({
         </div>
       </div>
 
-      {/* Chats — calm rows, quiet metadata, actions appear on hover. */}
-      <p className="px-4 pt-2.5 pb-1 text-[11px] font-medium text-zinc-400">Your chats</p>
+      {/* Chats — calm rows: title + when. The snippet wall is gone. */}
       <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll px-2 pb-2">
         {loading && sessions.length === 0 ? (
           <div className="py-8 flex items-center justify-center text-zinc-300">
             <Loader2 className="w-4 h-4 animate-spin" />
           </div>
         ) : sessions.length === 0 ? (
-          <p className="px-3 py-8 text-xs text-zinc-400 text-center leading-relaxed">
-            Your chats will appear here — one chat is one document.
+          <p className="px-3 py-8 text-xs text-zinc-400 text-center">
+            No chats yet.
           </p>
         ) : filtered.length === 0 ? (
-          <p className="px-3 py-8 text-xs text-zinc-400 text-center leading-relaxed">
-            Nothing found — try a different word.
+          <p className="px-3 py-8 text-xs text-zinc-400 text-center">
+            Nothing found.
           </p>
         ) : (
-          <ul className="space-y-px">
+          <>
+            <p className="px-2 pt-2 pb-1 text-[11px] font-medium text-zinc-400">
+              Your chats
+            </p>
+            <ul className="space-y-px">
             {filtered.map((s) => {
               const active = s.id === activeId;
               const when = relativeWhen(s.updated_at || s.created_at);
@@ -280,11 +289,6 @@ export default function SessionSidebar({
                               {[when, s.artifact_label].filter(Boolean).join(" · ")}
                             </span>
                           )}
-                          {s.last_snippet && (
-                            <span className="block truncate text-[11px] text-zinc-400 leading-snug mt-px">
-                              {cleanSnippet(s.last_snippet)}
-                            </span>
-                          )}
                         </span>
                       </button>
                       {confirmingId === s.id ? (
@@ -334,23 +338,18 @@ export default function SessionSidebar({
                 </li>
               );
             })}
-          </ul>
+            </ul>
+          </>
         )}
       </div>
 
       {/* The brains — the model pickers' one calm home (see the header
           comment). Renders nothing when the slot is empty. */}
       {brains && (
-        <div className="px-3 pb-1 border-t border-zinc-100 pt-3">
+        <div className="px-3 pb-2.5 border-t border-zinc-100 pt-2.5">
           {brains}
         </div>
       )}
-
-      <div className="px-4 py-3">
-        <p className="text-[10.5px] text-zinc-400 leading-relaxed">
-          One chat = one document. Everything happens by talking.
-        </p>
-      </div>
     </div>
   );
 }

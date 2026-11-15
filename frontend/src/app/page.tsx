@@ -1,6 +1,6 @@
 "use client";
 
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bell,
   Camera,
@@ -13,6 +13,8 @@ import {
   Menu,
   MessageCircle,
   Mic,
+  PanelLeftOpen,
+  PanelRightOpen,
   Plus,
   RefreshCw,
   Send,
@@ -314,7 +316,7 @@ function metaStamp(meta: Record<string, unknown> | null | undefined): string | n
     : engine.includes("3.5")
     ? "Gemini 3.5 Flash"
     : engine;
-  return `${label} · ${(ms / 1000).toFixed(1)}s`;
+  return `${label.replace("Gemini ", "")} · ${(ms / 1000).toFixed(1)}s`;
 }
 
 /** The restore payload for a rotated session (send -> 404): the transcript
@@ -346,7 +348,11 @@ function restorePayloadOf(s: ComposeSessionState): ComposeRestorePayload {
 /** THE VISION QA PILL — the self-correction loop's live status on the A4
  *  pane: checking (the VLM is inspecting the rendered sheets), ready (clean
  *  render), fixed (a visual bug was caught and healed into a new version),
- *  failed (a bug was seen but the rewrite failed — honest). */
+ *  failed (a bug was seen but the rewrite failed — honest).
+ *
+ *  THE QUIET EXIT (user mandate: status must not persist): ready / fixed /
+ *  failed leave the screen on their own after a few seconds — only the
+ *  working state stays while it works. */
 function VisionPill({
   state,
   issues,
@@ -354,26 +360,35 @@ function VisionPill({
   state: "idle" | "checking" | "ready" | "fixed" | "failed";
   issues?: number;
 }) {
-  if (state === "idle") return null;
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    if (state === "idle" || state === "checking") {
+      setGone(false);
+      return;
+    }
+    const t = window.setTimeout(() => setGone(true), 4500);
+    return () => window.clearTimeout(t);
+  }, [state, issues]);
+  if (state === "idle" || gone) return null;
   const conf: Record<
     string,
     { label: string; cls: string; spin?: boolean }
   > = {
     checking: {
-      label: "Vision QA: sheet dekh raha hoon…",
+      label: "Checking the sheet…",
       cls: "bg-white/95 border-zinc-300 text-zinc-600",
       spin: true,
     },
     ready: {
-      label: "Vision QA: clean ✓",
+      label: "Layout checked ✓",
       cls: "bg-emerald-600/95 border-emerald-700 text-white",
     },
     fixed: {
-      label: `Vision QA: ${issues || 1} bug${issues === 1 ? "" : "s"} caught — fixed ✓`,
+      label: `${issues || 1} fix${issues === 1 ? "" : "es"} applied ✓`,
       cls: "bg-emerald-600/95 border-emerald-700 text-white",
     },
     failed: {
-      label: "Vision QA: fix couldn't land — reflow karein",
+      label: "Couldn't auto-fix — ask in the chat",
       cls: "bg-amber-500/95 border-amber-600 text-white",
     },
   };
@@ -388,6 +403,21 @@ function VisionPill({
       {c.label}
     </div>
   );
+}
+
+/** THE QUIET EXIT — anything rendered inside shows itself once, then leaves
+ *  the screen on its own (user mandate: status messages must never persist
+ *  and pile up). `k` re-arms the timer when the content changes. */
+function AutoDismiss({ ms, k, children }: { ms: number; k?: string; children: ReactNode }) {
+  const [gone, setGone] = useState(false);
+  useEffect(() => {
+    setGone(false);
+    const t = window.setTimeout(() => setGone(true), ms);
+    return () => window.clearTimeout(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ms, k]);
+  if (gone) return null;
+  return <>{children}</>;
 }
 
 export default function ChatPage() {
@@ -406,6 +436,19 @@ export default function ChatPage() {
     files?: PendingAttachment[];
   } | null>(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  // THE QUIET RAIL (user mandate): the desktop sidebar can collapse to a
+  // slim strip — and come back. Every surface can close.
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  // THE VIEWER, NOT AN ADJUSTER (user mandate): the right pane can also
+  // collapse away entirely.
+  const [inspectorCollapsed, setInspectorCollapsed] = useState(false);
+  // THE MARKER (user mandate: "add a marker feature when user wants to
+  // change"): the teacher pins spots on the A4 sheet; the NEXT chat message
+  // carries them as anchors and they clear. The sheet is never an editor —
+  // the chat is where changes are asked for.
+  const [marks, setMarks] = useState<{ id: number; pct: number }[]>([]);
+  const [markMode, setMarkMode] = useState(false);
+  const markIdRef = useRef(1);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
   // VOICE MODE (user mandate: the mascot-led Urdu interrogation) — the
@@ -501,8 +544,6 @@ export default function ChatPage() {
   } | null>(null);
   // THE INSTANT PDF EXPORT — busy while the sheets capture + bind.
   const [pdfBusy, setPdfBusy] = useState(false);
-  // The inspector's quick-edit input ("Tell AI what to change...").
-  const [inspectorInput, setInspectorInput] = useState("");
   // THE A4 PREVIEW pane (true WYSIWYG): a fixed right column on desktop,
   // a full-screen sheet on mobile; the vision QA chip lives on it.
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -930,6 +971,14 @@ export default function ChatPage() {
       // produced a document version — the modal's morph + the doc-ready
       // alarm both key off it. Null = nothing landed (plain chat, error).
       const text = raw.trim();
+      // THE MARKER (user mandate): pins the teacher dropped on the A4 sheet
+      // ride THIS turn as anchors, then clear. The sheet stays a viewer —
+      // the chat is where changes are asked for.
+      const markNote = marks.length
+        ? `\n\n(Marked spots on the document: ${marks
+            .map((mk) => `Mark ${mk.id} at ${Math.round(mk.pct)}% from the top`)
+            .join("; ")}.)`
+        : "";
       const turnFiles = files && files.length ? files.slice(0, MAX_ATTACHMENTS) : undefined;
       // Split the tray: photos ride the images list, PDFs ride files.
       const images = (turnFiles || []).filter((f) => f.kind === "image").map((f) => f.data_url);
@@ -955,6 +1004,11 @@ export default function ChatPage() {
       setFailedSend(null);
       setInput("");
       setPendingFiles([]);
+      // The pins did their job the moment the words leave — gone.
+      if (marks.length) {
+        setMarks([]);
+        setMarkMode(false);
+      }
       if (dictation.listening) dictation.stop();
       setSending(true);
       setOptimistic(text || null);
@@ -974,7 +1028,7 @@ export default function ChatPage() {
       sendAbortRef.current = aborter;
       userCancelRef.current = false;
       const body = composeTurnBody(
-        text,
+        text ? text + markNote : text,
         images.length ? images : undefined,
         pdfs.length ? pdfs : undefined,
         chatModel,
@@ -1005,7 +1059,7 @@ export default function ChatPage() {
               // rebuild the session on the new instance and run the pending
               // turn in the SAME request.
               next = await createComposeSession(
-                text || undefined,
+                text ? text + markNote : text || undefined,
                 session.mode || "chat",
                 images[0],
                 restorePayloadOf(session),
@@ -1077,7 +1131,7 @@ export default function ChatPage() {
               // The fresh instance rotated before the turn landed —
               // rebuild + run in ONE request (the restore path).
               next = await createComposeSession(
-                text || undefined,
+                text ? text + markNote : text || undefined,
                 "chat",
                 images[0],
                 restorePayloadOf(fresh),
@@ -1209,7 +1263,7 @@ export default function ChatPage() {
         stopRetryTitlePulse(); // the tab title goes back to being a title
       }
     },
-    [session, sending, dictation, chatModel, paperModel, pickedTemplateId, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
+    [session, sending, dictation, chatModel, paperModel, pickedTemplateId, marks, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
   );
 
   // ---- The template pick (STEP 1 of the strict UX flow) ---------------------
@@ -1944,60 +1998,60 @@ export default function ChatPage() {
   }, [session?.document, savedOpen, messages.length, sidebarCountReady]);
 
   // THE BRAINS PANEL — the two model pickers, ONE calm home in the sidebar
-  // footer (rail + drawer). The phone header no longer wrestles with a
-  // third button; settings live where settings belong.
+  // footer (rail + drawer). THE QUIET FORM (user mandate: "this much text
+  // cluttering"): two side-by-side selects, short labels, no explainer
+  // walls — the full model story lives in each option's title.
   const brainsPanel = (
-    <div className="space-y-2.5">
-      <p className="text-[11px] font-bold uppercase tracking-wide text-zinc-400">
+    <div>
+      <p className="text-[10.5px] font-bold uppercase tracking-wider text-zinc-400 pb-1.5">
         The brains
       </p>
-      <label className="block">
-        <span className="block text-[11px] font-semibold text-zinc-500 pb-1">
-          Chat model — talks
-        </span>
-        <select
-          value={chatModel}
-          onChange={(e) => {
-            setChatModelState(e.target.value);
-            setChatModel(e.target.value);
-          }}
-          disabled={sending}
-          className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-          aria-label="Chat model — the brain the AI thinks with"
-          title="The brain the chat AI thinks with"
-        >
-          {CHAT_MODELS.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label} — {m.desc}
-            </option>
-          ))}
-        </select>
-      </label>
-      <label className="block">
-        <span className="block text-[11px] font-semibold text-zinc-500 pb-1">
-          Paper engine — writes
-        </span>
-        <select
-          value={paperModel}
-          onChange={(e) => {
-            setPaperModelState(e.target.value);
-            setPaperModel(e.target.value);
-          }}
-          disabled={sending}
-          className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-          aria-label="Paper engine — the brain that writes and edits the papers and documents"
-          title="The brain that writes and edits papers & documents"
-        >
-          {PAPER_MODELS.map((m) => (
-            <option key={m.id} value={m.id}>
-              {m.label} — {m.desc}
-            </option>
-          ))}
-        </select>
-      </label>
-      <p className="text-[10px] text-zinc-400 leading-snug">
-        Model talks to you · Paper writes your document.
-      </p>
+      <div className="grid grid-cols-2 gap-2">
+        <label className="block min-w-0">
+          <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
+            Chat model
+          </span>
+          <select
+            value={chatModel}
+            onChange={(e) => {
+              setChatModelState(e.target.value);
+              setChatModel(e.target.value);
+            }}
+            disabled={sending}
+            className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-1.5 text-[11.5px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+            aria-label="Chat model — the brain the AI thinks with"
+            title="The brain the chat AI thinks with — Smart picks itself per message"
+          >
+            {CHAT_MODELS.map((m) => (
+              <option key={m.id} value={m.id} title={m.desc}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block min-w-0">
+          <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
+            Paper engine
+          </span>
+          <select
+            value={paperModel}
+            onChange={(e) => {
+              setPaperModelState(e.target.value);
+              setPaperModel(e.target.value);
+            }}
+            disabled={sending}
+            className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-1.5 text-[11.5px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+            aria-label="Paper engine — the brain that writes and edits the papers and documents"
+            title="The brain that writes and edits papers & documents"
+          >
+            {PAPER_MODELS.map((m) => (
+              <option key={m.id} value={m.id} title={m.desc}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      </div>
     </div>
   );
 
@@ -2010,6 +2064,7 @@ export default function ChatPage() {
       onSelect={(id) => void selectSession(id)}
       onRename={(id, t) => void renameSession(id, t)}
       onDelete={(id) => void deleteSession(id)}
+      onCollapse={() => setRailCollapsed(true)}
       onOpenSavedDocs={() => {
         setSavedOpen(true);
         setSidebarOpen(false);
@@ -2037,117 +2092,48 @@ export default function ChatPage() {
     />
   );
 
-  /** THE INSPECTOR'S PINNED BOTTOM BAR (spec Section 3B): "Tell AI what to
-   *  change..." + Download PDF. A submitted change runs the normal turn —
-   *  the sheet updates live (shimmer) and the fresh version flashes its
-   *  data-just-updated blocks inside the canvas. */
-  const submitInspectorEdit = useCallback(() => {
-    const t = inspectorInput.trim();
-    if (!t || sending || !htmlArtifact) return;
-    setInspectorInput("");
-    void send(t);
-  }, [inspectorInput, sending, htmlArtifact, send]);
-
-  /** The inspector's bottom bar comes in two shapes: FULL (the desktop
-   *  side pane — input + the share trio, the only place it lives there)
-   *  and COMPACT (the full-screen overlay — the header already carries
-   *  the trio; a second copy under the page is pure noise on a phone). */
-  const inspectorEditRow = htmlArtifact ? (
-    <div className="flex items-center gap-2">
-      <input
-        value={inspectorInput}
-        onChange={(e) => setInspectorInput(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Enter") {
-            e.preventDefault();
-            submitInspectorEdit();
-          }
-        }}
-        disabled={sending}
-        placeholder="Tell AI what to change…"
-        aria-label="Tell AI what to change on this document"
-        className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white px-3.5 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
-      />
-      <button
-        onClick={submitInspectorEdit}
-        disabled={sending || !inspectorInput.trim()}
-        className="shrink-0 w-11 h-11 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white flex items-center justify-center transition disabled:opacity-40"
-        title="Send the change to the AI"
-        aria-label="Send the change to the AI"
-      >
-        {sending ? (
-          <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
-        ) : (
-          <Send className="w-5 h-5" />
-        )}
-      </button>
-    </div>
-  ) : null;
-
-  const inspectorShareRow = htmlArtifact ? (
-    /* The teacher-friendly share trio (user mandate): the real PDF file
-        through the system share sheet, the picture-to-gallery path, and
-        the instant PDF download. Equal thirds on a phone. */
-    <div className="flex items-center gap-2">
-      <button
-        onClick={() => void instantShare()}
-        disabled={sending || shareBusy}
-        className="flex-1 min-w-0 h-11 rounded-xl bg-green-600 hover:bg-green-700 text-white text-[13px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-        title="Share on WhatsApp / Send File — the real PDF, one tap"
-      >
-        {shareBusy ? (
-          <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
-        ) : (
-          <MessageCircle className="w-4 h-4 shrink-0" />
-        )}
-        <span className="truncate">WhatsApp</span>
-      </button>
-      <button
-        onClick={() => void instantSavePicture()}
-        disabled={sending || savePicBusy}
-        className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-        title="Save as Picture (To Gallery)"
-      >
-        {savePicBusy ? (
-          <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
-        ) : (
-          <ImageDown className="w-4 h-4 shrink-0" />
-        )}
-        <span className="truncate">Gallery</span>
-      </button>
-      <button
-        onClick={() => void instantDownload()}
-        disabled={pdfBusy || sending}
-        className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-        title="Instant Download PDF — the exact A4 sheets you see"
-      >
-        {pdfBusy ? <Loader2 className="w-4 h-4 animate-spin shrink-0" /> : <Download className="w-4 h-4 shrink-0" />}
-        <span className="truncate">PDF</span>
-      </button>
-    </div>
-  ) : null;
-
-  const inspectorBar = htmlArtifact ? (
-    <div className="shrink-0 bg-white border-t border-zinc-200 px-2.5 py-2 space-y-2">
-      {inspectorEditRow}
-      {inspectorShareRow}
-    </div>
-  ) : null;
-
-  /** The overlay's slim bar — edit input only (the header holds the share
-   *  trio; duplicating it here crowds a phone for nothing). */
-  const inspectorBarCompact = htmlArtifact ? (
-    <div className="shrink-0 bg-white border-t border-zinc-200 px-2.5 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
-      {inspectorEditRow}
-    </div>
-  ) : null;
+  /* THE VIEWER, NOT AN ADJUSTER (user mandate): the old pinned edit bar
+     ("Tell AI what to change…" + the share trio) is GONE from the pane —
+     the right side is a document viewer and sender only; changes are
+     asked for in the chat, anchored with the Mark tool. */
 
   return (
     <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-hidden">
-      {/* Desktop rail */}
-      <aside className="hidden lg:block w-72 shrink-0 border-r border-zinc-200 bg-white">
-        {railSidebar}
-      </aside>
+      {/* Desktop rail — collapsed to a slim strip (user mandate: every
+          surface can close) or the full quiet rail. */}
+      {railCollapsed ? (
+        <aside className="hidden lg:flex w-12 shrink-0 border-r border-zinc-200 bg-white flex-col items-center pt-2.5 gap-2">
+          <button
+            onClick={() => setRailCollapsed(false)}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            title="Show the sidebar"
+            aria-label="Show the sidebar"
+          >
+            <PanelLeftOpen className="w-[18px] h-[18px]" />
+          </button>
+          <button
+            onClick={newPaper}
+            className="w-9 h-9 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white flex items-center justify-center transition"
+            title="New chat"
+            aria-label="Start a new chat"
+          >
+            <Plus className="w-[17px] h-[17px]" />
+          </button>
+          <div className="flex-1" />
+          <button
+            onClick={() => setSavedOpen(true)}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition mb-2"
+            title="My Saved Documents"
+            aria-label="Open My Saved Documents"
+          >
+            <FolderOpen className="w-[17px] h-[17px]" />
+          </button>
+        </aside>
+      ) : (
+        <aside className="hidden lg:block w-72 shrink-0 border-r border-zinc-200 bg-white">
+          {railSidebar}
+        </aside>
+      )}
 
       {/* Mobile drawer */}
       {sidebarOpen && (
@@ -2231,12 +2217,11 @@ export default function ChatPage() {
             <div className="min-h-full flex flex-col px-3 sm:px-4 py-5">
               <div className="my-auto flex flex-col items-center w-full">
                 <Mascot state="idle" size={48} label="Golu, your docs companion" />
-                <h2 className="mt-2.5 text-[17px] sm:text-xl font-bold text-zinc-900 text-center">
+                <h2 className="mt-2.5 text-[17px] sm:text-xl font-bold text-zinc-900 text-center tracking-[-0.01em]">
                   What are we making today?
                 </h2>
-                <p className="mt-1.5 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm leading-relaxed">
-                  Tell Golu what you need — a paper, an application, a letter — and it comes
-                  back print-ready. Nothing to learn.
+                <p className="mt-1 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm">
+                  Tell Golu what you need — it comes back print-ready.
                 </p>
 
                 {/* The essentials pop-ups (user mandate: in chat, without voice,
@@ -2253,7 +2238,7 @@ export default function ChatPage() {
                   title="Talk to Golu — speak, and he writes"
                 >
                   <Mic className="w-4 h-4 shrink-0" />
-                  <span className="truncate">Prefer to talk? Speak to Golu</span>
+                  <span className="truncate">Speak to Golu</span>
                 </button>
               </div>
             </div>
@@ -2383,31 +2368,42 @@ export default function ChatPage() {
                         {isLast && !sending && landedRetries.length > 0 && (
                           <RetryChips notices={landedRetries} />
                         )}
-                        <ToolEventChips
-                          meta={m.meta ?? {}}
-                          busy={sending}
-                          onDownloadPdf={() => {
-                            if (!session) return;
-                            // THE INSTANT DOWNLOAD (the spec's Section 3):
-                            // the html artifact binds into a real A4 .pdf
-                            // from the same sheets the preview renders —
-                            // one engine, zero drift, no print dialog.
-                            if (htmlArtifact) {
-                              void instantDownload();
-                              return;
-                            }
-                            downloadComposePdf(session.id, session.title || "paper").catch(() =>
-                              setError("The PDF didn't come through — try again in a moment.")
-                            );
-                          }}
-                          onShare={() => {
-                            if (!session) return;
-                            shareComposePdf(session.id, session.title || "paper").catch(() =>
-                              setError("Sharing didn't go through — try again in a moment.")
-                            );
-                          }}
-                          onDownloadFile={handleDownloadFile}
-                        />
+                        {/* THE ACTIVITY CHIPS — THE QUIET EXIT (user mandate:
+                            statuses never persist): they ride the LAST reply
+                            only and leave the screen on their own. History
+                            messages stay clean. */}
+                        {isLast && (
+                          <AutoDismiss
+                            ms={8000}
+                            k={`chips-${i}-${(m.meta?.tool_events || []).length}-${messages.length}-${sending ? "s" : "d"}`}
+                          >
+                            <ToolEventChips
+                              meta={m.meta ?? {}}
+                              busy={sending}
+                              onDownloadPdf={() => {
+                                if (!session) return;
+                                // THE INSTANT DOWNLOAD (the spec's Section 3):
+                                // the html artifact binds into a real A4 .pdf
+                                // from the same sheets the preview renders —
+                                // one engine, zero drift, no print dialog.
+                                if (htmlArtifact) {
+                                  void instantDownload();
+                                  return;
+                                }
+                                downloadComposePdf(session.id, session.title || "paper").catch(() =>
+                                  setError("The PDF didn't come through — try again in a moment.")
+                                );
+                              }}
+                              onShare={() => {
+                                if (!session) return;
+                                shareComposePdf(session.id, session.title || "paper").catch(() =>
+                                  setError("Sharing didn't go through — try again in a moment.")
+                                );
+                              }}
+                              onDownloadFile={handleDownloadFile}
+                            />
+                          </AutoDismiss>
+                        )}
                       </div>
                     )}
 
@@ -2515,30 +2511,31 @@ export default function ChatPage() {
                                     rides the newest card — amber while it works,
                                     emerald when verified. */}
                                 {i === messages.length - 1 && vision.state !== "idle" && (
-                                  <div
-                                    role="status"
-                                    aria-live="polite"
-                                    className={`mt-2 inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-[13px] font-bold shadow-sm animate-pop-in ${
-                                      vision.state === "checking"
-                                        ? "bg-amber-50 border-amber-300 text-amber-800"
-                                        : vision.state === "fixed"
-                                        ? "bg-emerald-50 border-emerald-400 text-emerald-800"
-                                        : vision.state === "ready"
-                                        ? "bg-emerald-50 border-emerald-400 text-emerald-800"
-                                        : "bg-amber-50 border-amber-300 text-amber-800"
-                                    }`}
+                                  <AutoDismiss
+                                    ms={6000}
+                                    k={`${evKey}:${vision.state}:${vision.issues ?? ""}`}
                                   >
-                                    {(vision.state === "checking" || vision.state === "failed") && (
-                                      <span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin shrink-0" />
-                                    )}
-                                    {vision.state === "checking"
-                                      ? "AI is checking the A4 layout…"
-                                      : vision.state === "fixed"
-                                      ? `✅ AI spotted ${vision.issues || 1} layout issue${(vision.issues || 1) === 1 ? "" : "s"} — auto-fixed ✓ Layout verified to fit A4.`
-                                      : vision.state === "ready"
-                                      ? "✅ Layout verified & formatted to fit A4."
-                                      : "AI couldn't fully auto-fix the layout — tell AI what to change below the PDF."}
-                                  </div>
+                                    <div
+                                      role="status"
+                                      aria-live="polite"
+                                      className={`mt-2 inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-[13px] font-bold shadow-sm animate-pop-in ${
+                                        vision.state === "fixed" || vision.state === "ready"
+                                          ? "bg-emerald-50 border-emerald-400 text-emerald-800"
+                                          : "bg-amber-50 border-amber-300 text-amber-800"
+                                      }`}
+                                    >
+                                      {vision.state === "failed" && (
+                                        <span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin shrink-0" />
+                                      )}
+                                      {vision.state === "checking"
+                                        ? "AI is checking the layout…"
+                                        : vision.state === "fixed"
+                                        ? `AI fixed ${vision.issues || 1} layout issue${(vision.issues || 1) === 1 ? "" : "s"} ✓`
+                                        : vision.state === "ready"
+                                        ? "Layout checked ✓"
+                                        : "Couldn't auto-fix — ask in the chat"}
+                                    </div>
+                                  </AutoDismiss>
                                 )}
                               </Fragment>
                             );
@@ -2557,7 +2554,7 @@ export default function ChatPage() {
                                   {(ev.title as string) || htmlArtifact?.title || session?.title || "Your document"}
                                 </span>
                                 <span className="block text-[11px] text-zinc-500 font-medium">
-                                  Doc #{String(ev.doc_id).replace(/^doc_/, "")} • Version {typeof ev.version === "number" ? ev.version : 1}
+                                  Doc {String(ev.doc_id).replace(/^doc_/, "") || "1"}
                                   {typeof ev.pages === "number" ? ` · ${ev.pages} page${ev.pages === 1 ? "" : "s"}` : ""}
                                   {" · tap to open"}
                                 </span>
@@ -2567,22 +2564,24 @@ export default function ChatPage() {
                         })}
 
                     {/* The model's own <status_pop> badges (the vision-loop
-                        protocol) — small progress chips under the reply. */}
+                        protocol) — small progress chips under the reply.
+                        THE QUIET EXIT: they show once, then leave. */}
                     {m.role === "assistant" &&
                       (m.meta?.tool_events || [])
                         .filter((e) => e.type === "status_pop")
                         .map((ev, pi) => (
-                          <div
-                            key={`pop-${pi}`}
-                            role="status"
-                            className={`mt-2 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-bold animate-pop-in ${
-                              ev.pop_type === "ready"
-                                ? "bg-emerald-50 border-emerald-400 text-emerald-800"
-                                : "bg-amber-50 border-amber-300 text-amber-800"
-                            }`}
-                          >
-                            {String(ev.text || "")}
-                          </div>
+                          <AutoDismiss key={`pop-${pi}`} ms={6000} k={`pop-${pi}-${String(ev.text || "")}`}>
+                            <div
+                              role="status"
+                              className={`mt-2 inline-flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-[12px] font-bold animate-pop-in ${
+                                ev.pop_type === "ready"
+                                  ? "bg-emerald-50 border-emerald-400 text-emerald-800"
+                                  : "bg-amber-50 border-amber-300 text-amber-800"
+                              }`}
+                            >
+                              {String(ev.text || "")}
+                            </div>
+                          </AutoDismiss>
                         ))}
 
                     {/* THE GUIDED FLOW CARD (Step 1 + Step 2 of the FIXED
@@ -2667,7 +2666,7 @@ export default function ChatPage() {
                     title="Make a fresh alternative with the same details — the old version stays in the tabs"
                   >
                     <RefreshCw className="w-3.5 h-3.5" />
-                    Dobarah banayein · Regenerate
+                    Regenerate
                   </button>
                 </div>
               )}
@@ -2939,10 +2938,30 @@ export default function ChatPage() {
       </div>
 
       {/* THE A4 PREVIEW PANE (desktop right column) — the strict 210mm x
-          297mm WYSIWYG canvas, hot-reloaded on every author edit; the
-          vision QA chip rides its top; the pinned edit bar sits underneath
-          (the inspector's bottom bar, spec Section 3B). */}
-      {htmlArtifact && (
+          297mm WYSIWYG canvas, hot-reloaded on every author edit; the vision
+          QA chip rides its top. THE VIEWER, NOT AN ADJUSTER (user mandate):
+          no edit bar lives here — the pane shows and sends the document;
+          changes are asked for in the chat. It can also collapse away to a
+          slim strip and come back. */}
+      {htmlArtifact && inspectorCollapsed && (
+        <aside
+          className="hidden lg:flex w-12 shrink-0 border-l border-zinc-300 flex-col items-center pt-2.5 gap-1 bg-white"
+          aria-label="Show the document viewer"
+        >
+          <button
+            onClick={() => setInspectorCollapsed(false)}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            title="Show the document viewer"
+            aria-label="Show the document viewer"
+          >
+            <PanelRightOpen className="w-[18px] h-[18px]" />
+          </button>
+          <span className="mt-1 w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400">
+            <FileText className="w-4 h-4" />
+          </span>
+        </aside>
+      )}
+      {htmlArtifact && !inspectorCollapsed && (
         <aside
           className="hidden lg:flex w-[44%] xl:w-[42%] shrink-0 border-l border-zinc-300 flex-col min-h-0 relative"
           aria-label="A4 document preview — exactly what prints"
@@ -2952,6 +2971,18 @@ export default function ChatPage() {
             ref={previewRef}
             artifact={htmlArtifact}
             busy={sending}
+            onCollapse={() => setInspectorCollapsed(true)}
+            markMode={markMode}
+            marks={marks}
+            onToggleMarks={() => setMarkMode((v) => !v)}
+            onAddMark={(pct) =>
+              setMarks((prev) =>
+                prev.length >= 6
+                  ? prev
+                  : [...prev, { id: markIdRef.current++, pct }]
+              )
+            }
+            onRemoveMark={(id) => setMarks((prev) => prev.filter((mk) => mk.id !== id))}
             onVersionChange={(v) => {
               if (!session) return;
               selectDocumentVersion(session.id, v)
@@ -2964,7 +2995,6 @@ export default function ChatPage() {
                 );
             }}
           />
-          {inspectorBar}
         </aside>
       )}
 
@@ -3000,7 +3030,7 @@ export default function ChatPage() {
                   {htmlArtifact.title || "Document"}
                 </span>
                 <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
-                  Doc #{String(htmlArtifact.doc_id).replace(/^doc_/, "")} • v{htmlArtifact.current}
+                  Doc {String(htmlArtifact.doc_id).replace(/^doc_/, "")} · v{htmlArtifact.current}
                 </span>
               </div>
               {/* THE TEACHER-FRIENDLY SHARE TRIO (user mandate): WhatsApp
@@ -3102,7 +3132,6 @@ export default function ChatPage() {
                 }}
               />
             </div>
-            {inspectorBarCompact}
           </div>
         </div>
       )}
@@ -3228,7 +3257,7 @@ export default function ChatPage() {
                 {savedViewer.artifact.title || savedViewer.chatTitle || "Document"}
               </span>
               <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
-                Doc #{String(savedViewer.artifact.doc_id).replace(/^doc_/, "")} • v
+                Doc {String(savedViewer.artifact.doc_id).replace(/^doc_/, "")} · v
                 {savedViewer.artifact.current}
               </span>
             </div>

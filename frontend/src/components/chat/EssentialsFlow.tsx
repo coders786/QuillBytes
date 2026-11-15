@@ -1,7 +1,20 @@
 "use client";
 
 import { useState } from "react";
-import { CornerDownLeft, RotateCcw } from "lucide-react";
+import {
+  BookOpen,
+  ClipboardList,
+  CornerDownLeft,
+  FileSignature,
+  FileText,
+  Files,
+  Mail,
+  NotebookPen,
+  RotateCcw,
+  ScanLine,
+  Sparkles,
+  type LucideIcon,
+} from "lucide-react";
 import Mascot from "@/components/chat/Mascot";
 
 /**
@@ -11,18 +24,19 @@ import Mascot from "@/components/chat/Mascot";
  *
  * Every question IS an assistant message — Golu's face, the Golu label, the
  * white bubble, right in the empty chat — and the first ask is the direct,
- * friendly one: "What should we make today?" No salam, no self-introduction;
- * the questions talk DOCS in general — papers, tests, worksheets,
- * applications, letters, notes, PDFs — never one exam paper.
+ * friendly one: "What should we make today?"
  *
- * THE NEW BRAIN (phone-first copy pass): ONE clean English line leads, ONE
- * small Roman-Urdu helper sits under it. Urdu Arabic script is GONE from the
- * screen copy — phone fonts mangle Nastaliq into broken shapes (user report:
- * "broken text") — while Latin-script Roman Urdu keeps the warmth. No "·"
- * separators, no duplicated bilingual walls: two short lines, then taps.
+ * THE iPHONE-LEVEL CARD (user mandate: "fix the UI of what should we make
+ * today alot try to reach iphone level UI"): an inset-grouped sheet —
+ * generous radius, hairline borders, one SF-style bold question, NO hint
+ * wall (the title asks; the tiles answer), and a tidy grid of 44px tiles
+ * with a small icon + one calm label each. Press states feel physical:
+ * quiet fill on hover, a real press-down on tap, black when chosen.
  *
- * THE CHIPS: a tidy 2-column grid of equal cells — a ragged flex-wrap of
- * nine different-width pills read as clutter on a phone (user report).
+ * THE STABLE IDS: tiles are identified by id, never by their display
+ * label — renaming a tile can never break where it leads (the old
+ * label-keyed TYPE_PATH silently sent "Rebuild old paper" down the wrong
+ * path — found and fixed).
  *
  * NOTHING auto-sends (the house rule): taps only grow the conversation; the
  * finished draft lands in the composer and Send stays the teacher's decision.
@@ -31,35 +45,53 @@ import Mascot from "@/components/chat/Mascot";
 interface Ask {
   key: string;
   title: string;
-  hint: string;
-  chips?: string[];
+  hint?: string;
+  chips?: TypeChoice[] | string[];
   withInput?: boolean;
   inputPlaceholder?: string;
   /** The confirmed answer — renders as the filled chip in its own bubble. */
   answer?: string;
 }
 
+interface TypeChoice {
+  id: TypeId;
+  label: string;
+  icon: LucideIcon;
+}
+
+type TypeId =
+  | "exam"
+  | "test"
+  | "worksheet"
+  | "rebuild"
+  | "leave"
+  | "letter"
+  | "notes"
+  | "merge"
+  | "other";
+
+const TYPE_CHOICES: TypeChoice[] = [
+  { id: "exam", label: "Exam paper", icon: FileText },
+  { id: "test", label: "Test / quiz", icon: ClipboardList },
+  { id: "worksheet", label: "Worksheet", icon: NotebookPen },
+  { id: "rebuild", label: "Rebuild paper", icon: ScanLine },
+  { id: "leave", label: "Leave application", icon: FileSignature },
+  { id: "letter", label: "Letter", icon: Mail },
+  { id: "notes", label: "Notes", icon: BookOpen },
+  { id: "merge", label: "Merge PDFs", icon: Files },
+  { id: "other", label: "Something else", icon: Sparkles },
+];
+
 const ASK_TYPE: Omit<Ask, "answer"> = {
   key: "type",
   title: "What should we make today?",
-  hint: "Paper, application, letter — bata dein",
-  chips: [
-    "Exam paper",
-    "Test / quiz",
-    "Worksheet",
-    "Rebuild old paper",
-    "Leave application",
-    "Letter",
-    "Notes / summary",
-    "Merge / fix PDFs",
-    "Something else",
-  ],
+  chips: TYPE_CHOICES,
 };
 
 const ASK_CLASS: Omit<Ask, "answer"> = {
   key: "class",
   title: "Which class is it for?",
-  hint: "Kis class ke liye hai?",
+  hint: "Kis class ke liye?",
   chips: ["Class 1–5", "Class 6–8", "Class 9–10", "Class 11–12", "College", "Type my own"],
 };
 
@@ -83,37 +115,37 @@ const ASK_SUBJECT: Omit<Ask, "answer"> = {
 const ASK_TOPIC: Omit<Ask, "answer"> = {
   key: "topic",
   title: "What should it say?",
-  hint: "Short likh dein — main baqi sambhal lunga",
+  hint: "Short likh dein — baqi main sambhal lunga",
   withInput: true,
   inputPlaceholder: "Type here… (likhein)",
 };
 
-/** Where each doc type leads next. */
-const TYPE_PATH: Record<string, "class" | "topic" | "pdf" | "photo" | "free"> = {
-  "Exam paper": "class",
-  "Test / quiz": "class",
-  Worksheet: "class",
-  "Rebuild my old paper": "photo",
-  "Leave application": "topic",
-  Letter: "topic",
-  "Notes / summary": "topic",
-  "Merge / fix PDFs": "pdf",
-  "Something else": "free",
+/** Where each doc TYPE leads next — keyed by the stable id. */
+const TYPE_PATH: Record<TypeId, "class" | "topic" | "pdf" | "photo" | "free"> = {
+  exam: "class",
+  test: "class",
+  worksheet: "class",
+  rebuild: "photo",
+  leave: "topic",
+  letter: "topic",
+  notes: "topic",
+  merge: "pdf",
+  other: "free",
 };
 
-function composeDocText(type: string, klass: string, subject: string): string {
+function composeDocText(type: TypeId, klass: string, subject: string): string {
   const noun =
-    type === "Exam paper"
+    type === "exam"
       ? "an exam paper"
-      : type === "Test / quiz"
+      : type === "test"
       ? "a test / quiz paper"
       : "a practice worksheet";
   return `Make me ${noun} for ${klass}, ${subject}.`;
 }
 
-function composeTopicText(type: string, topic: string): string {
-  if (type === "Letter") return `Write a formal letter about: ${topic}.`;
-  if (type === "Notes / summary") return `Make notes / a summary about: ${topic}.`;
+function composeTopicText(type: TypeId, topic: string): string {
+  if (type === "letter") return `Write a formal letter about: ${topic}.`;
+  if (type === "notes") return `Make notes / a summary about: ${topic}.`;
   return `Write my leave application — ${topic}.`;
 }
 
@@ -145,7 +177,8 @@ export default function EssentialsFlow({
     let next = marked;
     let finished: string | null | undefined;
     if (cur.key === "type") {
-      const path = TYPE_PATH[value] || "free";
+      const choice = TYPE_CHOICES.find((c) => c.id === value);
+      const path = TYPE_PATH[value as TypeId] || "free";
       if (path === "class") next = [...marked, { ...ASK_CLASS }];
       else if (path === "topic") next = [...marked, { ...ASK_TOPIC }];
       else if (path === "pdf") {
@@ -156,14 +189,22 @@ export default function EssentialsFlow({
       } else {
         finished = null; // "Something else" — straight to the composer
       }
+      // The confirmed tile shows its label; the flow walks the stable id.
+      if (choice) marked[marked.length - 1].answer = choice.label;
     } else if (cur.key === "class") {
       next = [...marked, { ...ASK_SUBJECT }];
     } else if (cur.key === "subject") {
-      const type = prev.find((a) => a.key === "type")?.answer || "exam paper";
+      const typeChoice = TYPE_CHOICES.find(
+        (c) => c.label === prev.find((a) => a.key === "type")?.answer
+      );
+      const type: TypeId = typeChoice?.id || "exam";
       const klass = prev.find((a) => a.key === "class")?.answer || "";
       finished = composeDocText(type, klass, value);
     } else if (cur.key === "topic") {
-      const type = prev.find((a) => a.key === "type")?.answer || "";
+      const typeChoice = TYPE_CHOICES.find(
+        (c) => c.label === prev.find((a) => a.key === "type")?.answer
+      );
+      const type: TypeId = typeChoice?.id || "leave";
       finished = composeTopicText(type, value);
     }
     setAsks(next);
@@ -187,22 +228,27 @@ export default function EssentialsFlow({
     setDone(null);
   };
 
-  /** ONE tidy cell of the chip grid — equal width, equal height, taps
-   *  comfortably on a phone. MOBILE SCALE (research pass): 36px tall with
-   *  12.5px labels (Material 3 chip = 32dp visual + spacing to touch), and
-   *  NO truncate — a chip that clips its word is a broken chip, so the
-   *  grid drops to one column below 340px where two columns can't honor
-   *  the full label. */
-  const chip = (label: string, filled: boolean, onClick: () => void) => (
+  /** ONE tile of the type grid — the iOS inset-grouped cell: 44px tall,
+   *  hairline border, small icon, one calm label, a real press-down. */
+  const typeTile = (c: TypeChoice) => (
+    <button
+      key={c.id}
+      type="button"
+      onClick={() => answer(c.id)}
+      className="min-h-11 h-11 pl-2.5 pr-2 rounded-[14px] border border-zinc-200/90 bg-white flex items-center gap-1.5 text-[12px] min-[410px]:text-[12.5px] sm:text-[13px] sm:gap-2 sm:px-3 font-semibold text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 active:scale-[0.97] transition whitespace-nowrap text-left"
+    >
+      <c.icon className="w-4 h-4 shrink-0 text-zinc-400" strokeWidth={1.75} />
+      <span className="truncate">{c.label}</span>
+    </button>
+  );
+
+  /** A plain text chip cell (class / subject asks) — same physical feel. */
+  const chip = (label: string, askKey: string) => (
     <button
       key={label}
       type="button"
-      onClick={onClick}
-      className={`min-h-9 h-9 px-2.5 rounded-xl text-[12.5px] font-semibold border transition whitespace-nowrap text-center leading-none ${
-        filled
-          ? "bg-zinc-900 text-white border-zinc-900"
-          : "bg-white text-zinc-700 border-zinc-200 hover:border-zinc-900 hover:text-zinc-900 active:scale-[0.98]"
-      }`}
+      onClick={() => (label === "Type my own" ? setCustomFor(askKey) : answer(label))}
+      className="min-h-9 h-9 px-2.5 rounded-xl text-[12.5px] font-semibold border transition whitespace-nowrap text-center leading-none active:scale-[0.97] bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300 hover:bg-zinc-50"
     >
       {label}
     </button>
@@ -222,26 +268,32 @@ export default function EssentialsFlow({
                 Golu
               </span>
             </div>
-            <div className="max-w-full w-full sm:w-auto bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 shadow-sm">
-              <p className="text-[15px] font-bold text-zinc-900 leading-snug">{a.title}</p>
-              <p className="mt-0.5 text-[11.5px] text-zinc-400 leading-snug">{a.hint}</p>
+            <div className="max-w-full w-full sm:w-auto bg-white border border-zinc-200/80 rounded-[22px] px-4 py-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_10px_30px_-12px_rgba(0,0,0,0.12)]">
+              <p className="text-[17px] font-bold text-zinc-900 leading-snug tracking-[-0.01em]">
+                {a.title}
+              </p>
+              {a.hint && (
+                <p className="mt-0.5 text-[12px] text-zinc-400 leading-snug">{a.hint}</p>
+              )}
 
               {a.answer && (
-                <span className="mt-2 inline-flex max-w-full h-8 px-2.5 rounded-xl text-[12px] font-semibold items-center bg-zinc-900 text-white border border-zinc-900">
+                <span className="mt-2.5 inline-flex max-w-full h-8 px-3 rounded-full text-[12px] font-semibold items-center bg-zinc-900 text-white">
                   <span className="truncate">{a.answer}</span>
                 </span>
               )}
 
               {!a.answer && a.chips && !showInput && (
-                <div className="mt-2.5 grid grid-cols-1 min-[340px]:grid-cols-2 gap-1.5 w-full sm:w-[340px]">
-                  {a.chips.map((c) =>
-                    chip(
-                      c,
-                      false,
-                      c === "Type my own"
-                        ? () => setCustomFor(a.key)
-                        : () => answer(c)
-                    )
+                <div
+                  className={
+                    a.key === "type"
+                      ? "mt-3 grid grid-cols-1 min-[340px]:grid-cols-2 gap-1.5 w-full sm:w-[392px]"
+                      : "mt-2.5 grid grid-cols-1 min-[340px]:grid-cols-2 gap-1.5 w-full sm:w-[340px]"
+                  }
+                >
+                  {(a.chips as (TypeChoice | string)[]).map((c) =>
+                    typeof c === "string"
+                      ? chip(c, a.key)
+                      : typeTile(c)
                   )}
                 </div>
               )}
@@ -261,7 +313,7 @@ export default function EssentialsFlow({
                     maxLength={120}
                     placeholder={a.inputPlaceholder || "Type here… (likhein)"}
                     className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-zinc-300 bg-white text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10"
-                    aria-label={a.hint}
+                    aria-label={a.hint || a.title}
                   />
                   <button
                     type="submit"
@@ -287,9 +339,9 @@ export default function EssentialsFlow({
               Golu
             </span>
           </div>
-          <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 shadow-sm">
+          <div className="max-w-full bg-white border border-zinc-200/80 rounded-[22px] px-4 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_10px_30px_-12px_rgba(0,0,0,0.12)]">
             <p className="text-[15px] font-bold text-zinc-900 leading-snug">{done.title}</p>
-            <p className="mt-0.5 text-[11.5px] text-zinc-400 leading-snug">{done.hint}</p>
+            <p className="mt-0.5 text-[12px] text-zinc-400 leading-snug">{done.hint}</p>
             <button
               type="button"
               onClick={restart}
