@@ -424,10 +424,25 @@ export default function TemplateQuestionModal({
               </button>
             </div>
           )}
-          {!generating && (
+          {/* EVERYTHING ALREADY ANSWERED (user mandate: the AI must never
+              re-ask a stated detail): zero questions left, the teacher's
+              own words seeded as prefills — the PRIMARY action is the
+              Generate press itself. The old card stranded the teacher with
+              only a small "Generate Now with Current Info" link — a dead
+              end that looked like a locked form. */}
+          {!generating && questions.length === 0 && prefilled.length > 0 && (
             <button
               onClick={generateNow}
-              disabled={answeredAll && questions.length > 0}
+              className="w-full h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-semibold flex items-center justify-center gap-2 transition shadow-sm"
+            >
+              <Sparkles className="w-5 h-5" />
+              Generate Document
+            </button>
+          )}
+          {!generating && questions.length > 0 && (
+            <button
+              onClick={generateNow}
+              disabled={answeredAll}
               className={`w-full h-11 rounded-xl text-[13.5px] font-semibold flex items-center justify-center gap-1.5 transition ${
                 answeredAll
                   ? "bg-emerald-50 border border-emerald-300 text-emerald-700 cursor-default"

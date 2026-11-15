@@ -1197,6 +1197,15 @@ export default function ChatPage() {
         setSkillRows([]);
         setSkillPhase(null);
         setLiveDraft(""); // the live answer became the landed reply (or the failure cards)
+        // THE RIDE IS OVER (user mandate, 2026-11-16: "my leave is already
+        // generated so why are you even showing me the error"): the amber
+        // in-flight cards NEVER outlive the turn. A healed ride's story
+        // lives on as the quiet chips on the reply; a dead ride's story is
+        // the rose card's "3 attempts — still no luck". The stale amber
+        // "503 — retrying" card hanging under a LANDED document was a bug,
+        // not honesty — found live, killed here.
+        turnRetriesRef.current = [];
+        setTurnRetries([]);
         stopRetryTitlePulse(); // the tab title goes back to being a title
       }
     },
@@ -2862,7 +2871,11 @@ export default function ChatPage() {
               </div>
             )}
 
-            {retryPayload && (
+            {/* The generic retry row only when the curated rose card is NOT
+                showing — the same Try-Again action must never render twice
+                (a failure used to stack three banners; one honest card
+                beats a wall of alarms). */}
+            {retryPayload && !retryFailed && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span className="flex-1 min-w-0 truncate">

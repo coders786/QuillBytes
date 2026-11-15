@@ -56,6 +56,7 @@ import copy
 import json
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -2406,6 +2407,35 @@ _SUBJECT_RE = re.compile(
     r"islamiat|islamic\s+studies|history|geography|computer\s+science|sst|"
     r"social\s+studies|pak\s+studies|drawing|arts?)\b", re.I)
 
+# THE TEACHER'S OWN NAME (user mandate, 2026-11-16: "the AI is asking me to
+# submit my name … even though i stated that in the earliest msg") — only the
+# EXPLICIT announcements ("my name is X", "mera naam X hai") count; loose
+# "i am X" patterns are a trap ("i am sick" would extract the name "sick").
+# Latin-script names are Title-Case-anchored so the capture stops at the
+# sentence's continuation words ("Asma Bano i teach at…" → "Asma Bano").
+_TEACHER_NAME_RE = re.compile(
+    r"\b[Mm]y\s+[Nn]ame\s+[Ii]s\s+([A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})"
+    r"|\b[Mm]era\s+(?:[Nn]aam|[Nn]ame)\s+([A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})"
+    r"|\b[Mm]eri\s+[Pp]ehchan\s+([A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})"
+    r"|\b[Nn]ame\s*[:：]\s*([A-Z][A-Za-z.'\-]*(?:\s+[A-Z][A-Za-z.'\-]*){0,3})"
+    r"|نام\s*[:：]?\s*([\u0600-\u06FF][\u0600-\u06FF\s.'\-]{1,38})"
+)
+# The recipient announced in the words ("letter to the principal", "principal
+# sahab ke naam") — a formal document's "Addressed to" is often stated plainly.
+_RECIPIENT_RE = re.compile(
+    r"\bto\s+the\s+(principal|headmaster|head\s*mistress|head\s*teacher|director|"
+    r"warden|chairman|manager|sargil|sarghil)\b"
+    r"|\b(principal|headmaster|head\s*mistress|chairman|manager)\s+(?:sahab|sahib|sir)\b",
+    re.IGNORECASE,
+)
+_RECIPIENT_TITLES = {
+    "principal": "The Principal", "headmaster": "The Headmaster",
+    "head mistress": "The Headmistress", "headmistress": "The Headmistress",
+    "head teacher": "The Head Teacher", "director": "The Director",
+    "warden": "The Warden", "chairman": "The Chairman", "manager": "The Manager",
+    "sargil": "The Head Teacher", "sarghil": "The Head Teacher",
+}
+
 
 def _intake_extract(user_text: str) -> Dict[str, Any]:
     """Deterministic first pass over the teacher's words: the category
@@ -2444,7 +2474,109 @@ def _intake_extract(user_text: str) -> Dict[str, Any]:
     subj = _SUBJECT_RE.search(low)
     if subj and category in ("exam", "worksheet", "cover", "general"):
         fields["subject"] = subj.group(1).title()[:40]
+    nm = _TEACHER_NAME_RE.search(text)
+    if nm:
+        name = next((g for g in nm.groups() if g), "").strip(" \t\n:：-–—،,")
+        name = re.sub(r"\s+", " ", name)
+        # The copula rides the capture ("Faisal hai", "فیصل ہے") — strip it.
+        name = re.sub(r"\s+(?:hai|he|hy|ha|ہے|ہ)$", "", name, flags=re.IGNORECASE)
+        # A name is 2–40 chars of real words — a stray fragment ("hai", a
+        # single letter) is not an identity.
+        if 2 <= len(name) <= 40 and len(name.split()) <= 4 and name.lower() not in (
+            "hai", "the", "a", "an",
+        ):
+            fields["name"] = name[:60]
+    rm = _RECIPIENT_RE.search(text)
+    if rm:
+        title = next((g for g in rm.groups() if g), "").lower().strip()
+        title = re.sub(r"\s+", " ", title)
+        fields["recipient"] = _RECIPIENT_TITLES.get(title, "The Principal")
     return {"category": category, "explicit": category is not None, "fields": fields}
+
+
+def _context_intake_fields(
+    history: Optional[List[Dict[str, Any]]],
+    intake: Optional[Dict[str, Any]],
+    user_text: str,
+) -> Dict[str, str]:
+    """THE WHOLE-CONVERSATION EXTRACTION (user mandate, 2026-11-16: the AI
+    kept asking for the name, school and reason "even though i stated that
+    in the earliest msg").
+
+    The onboarding card must never re-ask a fact the teacher gave at ANY
+    point, so the deterministic extractor runs over EVERY teacher message
+    still in the transcript (earliest announcement counts as much as
+    today's words), and the saved intake (the model's own save_intake
+    facts) rides in as well. The CURRENT turn still wins on conflicts;
+    `date` is deliberately excluded — a "today" spoken two days ago is
+    stale, only the current words may set the date."""
+    fields: Dict[str, str] = {}
+
+    def _absorb(source: Dict[str, str]) -> None:
+        for k, v in (source or {}).items():
+            if k == "date" or not v:
+                continue
+            if not fields.get(k):
+                fields[k] = str(v)[:280]
+
+    # 1) Every teacher message ever sent (cap the walk — 12 messages is far
+    #    past any real introduction).
+    teacher_msgs = [
+        str((m or {}).get("text") or "")
+        for m in (history or [])
+        if (m or {}).get("role") == "teacher" and str((m or {}).get("text") or "").strip()
+    ]
+    for msg in teacher_msgs[-12:]:
+        try:
+            _absorb(_intake_extract(msg)["fields"])
+        except Exception:  # noqa: BLE001 — one weird message must not kill intake
+            continue
+    # 2) The saved intake — the model's canonical fields.
+    saved = intake or {}
+    if str(saved.get("school_name") or "").strip():
+        fields.setdefault("school", str(saved["school_name"]).strip()[:60])
+    if str(saved.get("class_or_grade") or "").strip():
+        fields.setdefault("class_or_grade", str(saved["class_or_grade"]).strip()[:40])
+    if str(saved.get("subject_name") or "").strip():
+        fields.setdefault("subject", str(saved["subject_name"]).strip()[:40])
+    # 3) The free-form details the model saved (names, reasons, recipients
+    #    live here when no canonical field fits) — labelled entries are read
+    #    directly; free text gets one deterministic pass.
+    for d in (saved.get("details") or []):
+        if not isinstance(d, str) or not d.strip():
+            continue
+        entry = d.strip()
+        m = re.match(r"^(reason|cause|wajah|details?)\s*[:\-]\s*(.+)", entry, re.IGNORECASE)
+        if m and not fields.get("reason"):
+            val = m.group(2).strip()
+            if len(val) >= 6:
+                fields["reason"] = val[:280]
+                continue
+        m = re.match(r"^(name|naam|teacher\s*name|student\s*name|child\s*name)\s*[:\-]\s*(.+)", entry, re.IGNORECASE)
+        if m and not fields.get("name"):
+            fields["name"] = m.group(2).strip()[:60]
+            continue
+        m = re.match(r"^(recipient|addressed\s*to|to)\s*[:\-]\s*(.+)", entry, re.IGNORECASE)
+        if m and not fields.get("recipient"):
+            fields["recipient"] = m.group(2).strip()[:60]
+            continue
+        if not fields.get("reason") and len(entry) >= 12:
+            try:
+                ex_fields = _intake_extract(entry)["fields"]
+            except Exception:  # noqa: BLE001 — details are a courtesy, not a cage
+                ex_fields = {}
+            if ex_fields.get("reason"):
+                fields["reason"] = ex_fields["reason"]
+    # The current turn's own words are AUTHORITATIVE for anything they state
+    # (they override the history's values); the date comes ONLY from there.
+    try:
+        for k, v in _intake_extract(user_text or "")["fields"].items():
+            if k == "date" or not v:
+                continue
+            fields[k] = str(v)[:280]
+    except Exception:  # noqa: BLE001
+        pass
+    return fields
 
 
 def _apply_intake_to_questions(
@@ -2483,6 +2615,21 @@ def _apply_intake_to_questions(
             qid in ("subject_name", "subject") or label.startswith("subject")
         ):
             value = fields["subject"]
+        elif "name" in fields and (
+            qid in ("sender_name", "name", "your_name", "student_name",
+                    "child_name", "full_name", "applicant_name")
+            or "your name" in label or "student name" in label
+            or "child name" in label or "applicant" in label
+            or label == "name on the document" or label == "full name"
+        ):
+            # The teacher's OWN name never flows into "School name" or a
+            # recipient slot — those ids/labels are deliberately excluded.
+            value = fields["name"]
+        elif "recipient" in fields and (
+            qid in ("recipient", "addressed_to")
+            or label.startswith("addressed to") or "recipient" in label
+        ):
+            value = fields["recipient"]
         if value:
             prefilled.append({**q, "value": value})
         else:
@@ -2507,10 +2654,203 @@ def _question_sets_for_categories(
     return sets
 
 
-def _onboarding_payload(user_text: str) -> Dict[str, Any]:
-    """The deterministic onboarding payload for the flow net / gate —
-    THE TYPE QUESTION (user mandate): the teacher's words are the ONLY
-    source of the document category.
+# ---------------------------------------------------------------------------
+# THE RATIONAL PASS (user mandate, 2026-11-16: "make it fucking intelligent
+# enough to pop up only required and non submitted details and rational
+# thinking increased use gemini 3.5 flash lite for talking and short msg
+# generating"). The deterministic extractor cannot parse every phrasing —
+# Urdu/Sindhi reasons, a name inside a longer sentence, a recipient said in
+# passing. When questions would STILL be asked after the deterministic pass,
+# one cheap Flash-Lite read of the conversation decides, per remaining field,
+# whether the teacher ALREADY said it somewhere. Zero invention: only values
+# verbatim in the conversation survive; a timeout or any engine noise falls
+# back to the deterministic payload (the card just asks normally).
+# ---------------------------------------------------------------------------
+
+_LLM_FILL_TIMEOUT_S = 6.0
+_LLM_FILL_MAX_CHARS = 200
+_LLM_CONTEXT_SLOTS = frozenset((
+    "name", "school", "recipient", "reason", "class_or_grade", "subject",
+))
+_LLM_FILL_REFUSALS = frozenset((
+    "", "null", "none", "n/a", "na", "not mentioned", "not stated", "not given",
+    "not said", "not provided", "unknown", "missing", "not specified",
+    "not told", "no", "unmentioned", "unavailable", "nill", "nil",
+))
+
+
+def _llm_fill_known_fields(
+    history: List[Dict[str, Any]],
+    user_text: str,
+    category: str,
+    remaining: List[Dict[str, Any]],
+) -> Dict[str, str]:
+    """One Flash-Lite pass over the transcript: {question_id: value} for the
+    remaining questions the teacher already answered IN THEIR OWN WORDS,
+    anywhere in the conversation. Never invents; never asks the engine for
+    more than one short read; every failure mode returns {}."""
+    if not remaining:
+        return {}
+    turns: List[str] = []
+    for m in (history or []):
+        if (m or {}).get("role") == "teacher" and str(m.get("text") or "").strip():
+            turns.append(str(m["text"]).strip()[:600])
+    if not turns:
+        return {}
+    convo = "\n".join(f"Teacher: {t}" for t in turns[-12:])
+    if user_text.strip():
+        convo += f"\nTeacher (latest): {user_text.strip()[:600]}"
+    field_lines = "\n".join(
+        f"- id={q.get('id')!s} | question: {q.get('label')!s}" for q in remaining[:8]
+    )
+    system = (
+        "You are a strict extraction engine for a school-documents app. "
+        "The teacher is making a "
+        f"{(category or 'general').upper()} document. Below is the conversation so far. "
+        "For EACH field listed, decide ONLY whether the teacher ALREADY stated "
+        "its value somewhere in the conversation (any language: English, Roman "
+        "Urdu, Urdu, Sindhi). Copy the value in the teacher's own words, short. "
+        "If the value was never stated, OMIT the field entirely. NEVER invent, "
+        "guess, or paraphrase new facts. "
+        'Reply ONLY with strict JSON: {"<id>": "<value>", ...} — {} when nothing was stated.'
+    )
+    user = f"Fields still needed:\n{field_lines}\n\nConversation:\n{convo}"
+
+    def _call() -> Dict[str, str]:
+        try:
+            _genai_sdk, sdk_types = _ensure_sdk()
+            client = _get_or_build_client(_candidate_keys()[0], CALL_TIMEOUT_MS)
+            config = sdk_types.GenerateContentConfig(
+                temperature=0.0,
+                max_output_tokens=400,
+                system_instruction=system,
+                response_mime_type="application/json",
+            )
+            resp = client.models.generate_content(
+                model=COMPOSER_MODEL,  # Flash-Lite — the talking/short-msg brain
+                contents=[sdk_types.Content(
+                    role="user", parts=[sdk_types.Part.from_text(text=user)]
+                )],
+                config=config,
+            )
+            raw = (getattr(resp, "text", "") or "").strip()
+            if not raw:
+                return {}
+            blob = re.sub(r"^\s*```[a-zA-Z]*|```\s*$", "", raw).strip()
+            data = json.loads(blob)
+            if not isinstance(data, dict):
+                return {}
+            valid_ids = {str(q.get("id") or "") for q in remaining}
+            out: Dict[str, str] = {}
+            for k, v in data.items():
+                kid = str(k or "").strip()
+                if kid not in valid_ids:
+                    continue
+                val = str(v or "").strip()
+                if val.lower() in _LLM_FILL_REFUSALS:
+                    continue
+                if len(val) > _LLM_FILL_MAX_CHARS:
+                    val = val[:_LLM_FILL_MAX_CHARS]
+                out[kid] = val
+            return out
+        except Exception:  # noqa: BLE001 — the pass is a bonus, never a gate
+            return {}
+
+    try:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm-fill") as pool:
+            return pool.submit(_call).result(timeout=_LLM_FILL_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 — timeout/no-threads: deterministic result stands
+        return {}
+
+
+def _llm_context_fields(
+    history: List[Dict[str, Any]],
+    user_text: str,
+) -> Dict[str, str]:
+    """THE GENERAL RATIONAL READ — one cheap Flash-Lite pass over the whole
+    transcript returning the facts the teacher ALREADY stated, keyed to the
+    canonical intake slots (name, school, recipient, reason, class, subject)
+    regardless of which document category they end up making. THE TYPE
+    QUESTION's every shelf is armed with them: picking "Application" after
+    saying "my name is Asma, City School" in message one opens with those
+    details in — never a re-ask. Strict: values must be verbatim in the
+    conversation (any language); unstated slots are omitted; every failure
+    mode returns {} (the deterministic fields stand)."""
+    turns: List[str] = []
+    for m in (history or []):
+        if (m or {}).get("role") == "teacher" and str(m.get("text") or "").strip():
+            turns.append(str(m["text"]).strip()[:600])
+    if not turns:
+        return {}
+    convo = "\n".join(f"Teacher: {t}" for t in turns[-12:])
+    if user_text.strip():
+        convo += f"\nTeacher (latest): {user_text.strip()[:600]}"
+    slots = ", ".join(_LLM_CONTEXT_SLOTS)
+    system = (
+        "You are a strict extraction engine for a school-documents app. "
+        "Below is the conversation with a teacher. Extract ONLY facts the "
+        f"teacher ALREADY stated about themselves, into these slots: {slots}. "
+        "Any language (English, Roman Urdu, Urdu, Sindhi). Copy values in "
+        "the teacher's own words, short. Omit a slot when it was never "
+        "stated. NEVER invent or guess. Reply ONLY with strict JSON: "
+        '{"name": "...", "school": "..."} — {} when nothing was stated.'
+    )
+    user = f"Conversation:\n{convo}"
+
+    def _call() -> Dict[str, str]:
+        try:
+            _sdk, sdk_types = _ensure_sdk()
+            client = _get_or_build_client(_candidate_keys()[0], CALL_TIMEOUT_MS)
+            config = sdk_types.GenerateContentConfig(
+                temperature=0.0,
+                max_output_tokens=300,
+                system_instruction=system,
+                response_mime_type="application/json",
+            )
+            resp = client.models.generate_content(
+                model=COMPOSER_MODEL,  # Flash-Lite — the talking/short-msg brain
+                contents=[sdk_types.Content(
+                    role="user", parts=[sdk_types.Part.from_text(text=user)]
+                )],
+                config=config,
+            )
+            raw = (getattr(resp, "text", "") or "").strip()
+            if not raw:
+                return {}
+            blob = re.sub(r"^\s*```[a-zA-Z]*|```\s*$", "", raw).strip()
+            data = json.loads(blob)
+            if not isinstance(data, dict):
+                return {}
+            out: Dict[str, str] = {}
+            for k, v in data.items():
+                key = str(k or "").strip().lower()
+                if key not in _LLM_CONTEXT_SLOTS:
+                    continue
+                val = str(v or "").strip()
+                if val.lower() in _LLM_FILL_REFUSALS:
+                    continue
+                if len(val) > _LLM_FILL_MAX_CHARS:
+                    val = val[:_LLM_FILL_MAX_CHARS]
+                out[key] = val
+            return out
+        except Exception:  # noqa: BLE001 — the pass is a bonus, never a gate
+            return {}
+
+    try:
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm-ctx") as pool:
+            return pool.submit(_call).result(timeout=_LLM_FILL_TIMEOUT_S)
+    except Exception:  # noqa: BLE001 — timeout: deterministic result stands
+        return {}
+
+
+def _onboarding_payload(
+    user_text: str,
+    context_fields: Optional[Dict[str, str]] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """The onboarding payload for the flow net / gate — THE TYPE QUESTION
+    (user mandate): the teacher's words are the ONLY source of the document
+    category, and the questions asked are ONLY the ones never answered.
 
     - Words NAME the type ("leave application") → the category is LOCKED,
       the already-answered questions ride prefilled, nothing is asked twice.
@@ -2518,9 +2858,32 @@ def _onboarding_payload(user_text: str) -> Dict[str, Any]:
       itself: no guessed category, no Recommended badge, NO detail
       questions yet — the grid IS the question ("What do you want to
       make?"). Every category's intake-applied set rides along so the pick
-      opens the right questions with the given details already in."""
+      opens the right questions with the given details already in.
+
+    `context_fields` carries the WHOLE-CONVERSATION extraction (every past
+    teacher message + the saved intake); the current turn's own extraction
+    still wins on conflicts. `history` arms THE RATIONAL PASS: when the
+    deterministic answer still leaves questions open, one cheap Flash-Lite
+    read of the transcript fills the ones the teacher already stated in
+    their own words — the modal only ever pops for what is truly missing."""
     ex = _intake_extract(user_text)
-    sets = _question_sets_for_categories(ex["fields"])
+    fields: Dict[str, str] = {}
+    for k, v in (context_fields or {}).items():
+        if k != "date" and v:
+            fields[k] = str(v)
+    for k, v in ex["fields"].items():
+        if v:
+            fields[k] = str(v)
+    # THE GENERAL RATIONAL PASS — runs when a core slot is still unknown and
+    # the teacher has spoken before: one Flash-Lite read of the transcript
+    # fills the gaps for EVERY shelf of the type grid and the locked form
+    # alike. Deterministic values always outrank it (the current turn's own
+    # words already sit in `fields`; the read only fills EMPTY slots).
+    if history and any(not fields.get(s) for s in _LLM_CONTEXT_SLOTS):
+        for k, v in _llm_context_fields(history, user_text).items():
+            if v and not fields.get(k):
+                fields[k] = v
+    sets = _question_sets_for_categories(fields)
     if not ex["explicit"]:
         return {
             "category": "",
@@ -2531,7 +2894,19 @@ def _onboarding_payload(user_text: str) -> Dict[str, Any]:
         }
     category = ex["category"] or "general"
     questions = templates_library.default_questions(category)
-    questions, prefilled = _apply_intake_to_questions(questions, ex["fields"], category)
+    questions, prefilled = _apply_intake_to_questions(questions, fields, category)
+    # THE RATIONAL PASS — only when questions would still be asked (a fully
+    # answered card costs zero engine time) and the conversation exists.
+    if questions and history:
+        llm_fields = _llm_fill_known_fields(history, user_text, category, questions)
+        if llm_fields:
+            by_id = {str(q.get("id") or ""): q for q in questions}
+            for qid, val in llm_fields.items():
+                q = by_id.get(qid)
+                if q is None or not val:
+                    continue
+                prefilled.append({**q, "value": val})
+                questions = [x for x in questions if str(x.get("id") or "") != qid]
     return {
         "category": category,
         "category_locked": True,
@@ -2735,6 +3110,11 @@ def run_agent_turn(
     _emit_progress(progress, {"type": "status", "phase": "thinking"})
     system = AGENT_SYSTEM_PROMPT + (_MODE_ADDENDUM.get(mode) or "")
     normalized_intake = _merge_intake(intake, None)
+    # THE WHOLE-CONVERSATION EXTRACTION — computed once per turn: every past
+    # teacher message + the saved intake are sources of already-given details
+    # (user mandate: never re-ask what the teacher stated "in the earliest
+    # msg"). The current turn's own words are merged on top at each use site.
+    ctx_fields = _context_intake_fields(history, normalized_intake, user_text)
 
     _genai, types = _ensure_sdk()
     tools = _build_tools(types)
@@ -2888,8 +3268,10 @@ def run_agent_turn(
             # locked when explicit. When the words name NO type the card
             # opens as THE TYPE QUESTION (empty category, no questions yet
             # — the grid asks, the teacher picks). The card opens on the
-            # right shelf with the answered questions already gone.
-            payload = _onboarding_payload(user_text)
+            # right shelf with the answered questions already gone — from
+            # THIS message AND from every earlier one (the rational pass
+            # reads the transcript when anything is still open).
+            payload = _onboarding_payload(user_text, ctx_fields, history)
             state["tool_events"].append({
                 "type": "onboarding_shown",
                 "category": payload["category"],
@@ -2954,6 +3336,18 @@ def run_agent_turn(
             # since the last artifact — or the teacher's "just make it"
             # (the release valve; the base template falls back to the flow's
             # own choice). Edits and regenerates sail through.
+            # THE QUESTION-SHIELD (user mandate, 2026-11-16: "when i write
+            # things like who, where … why is the AI asking me to submit
+            # school name in a pop"): the gate only makes sense on a turn
+            # whose WORDS ask for a document. A hallucinated author_document
+            # call on a plain question ("who is the principal?", "where is
+            # my file?") used to fire the gate and POP THE FORM — a question
+            # is never a create ask. Words with no create intent (or an
+            # images-only turn) sail past the gate's pop — the model gets
+            # its verdict and corrects itself, no form ambush.
+            words_ask_for_a_document = (
+                not user_text.strip() or bool(_FLOW_CREATE_RE.search(user_text))
+            )
             if (
                 is_new_doc
                 and not regenerate
@@ -2963,12 +3357,15 @@ def run_agent_turn(
                 and mode != "instant"  # the mode IS the teacher's skip-the-flow choice
                 and not image_processed  # the photo IS the spec
                 and len(user_text) < 240  # a "just make it" burst is usually long
+                and words_ask_for_a_document
             ):
                 # THE INTAKE EXTRACTOR: phrase-anchored category from the
                 # teacher's own words (never the naive substring guess that
                 # put a leave application on the Letter shelf). No type in
                 # the words → the empty-category TYPE QUESTION payload.
-                payload = _onboarding_payload(user_text)
+                # The whole-conversation fields arm it: details from the
+                # earliest message ride in as prefills here too.
+                payload = _onboarding_payload(user_text, ctx_fields, history)
                 category = payload["category"]
                 state["_author_blocked"] = {
                     "authored": False,
@@ -3120,7 +3517,16 @@ def run_agent_turn(
             # the teacher picks. A guessed type the words never said is a
             # BUG, not helpfulness.
             ex = _intake_extract(user_text)
-            sets = _question_sets_for_categories(ex["fields"])
+            # The whole-conversation fields join the current turn's (the
+            # current words win): a school said in message one is a prefill
+            # here, never a question again.
+            ex_fields: Dict[str, str] = {
+                k: str(v) for k, v in (ctx_fields or {}).items() if k != "date" and v
+            }
+            for k, v in ex["fields"].items():
+                if v:
+                    ex_fields[k] = str(v)
+            sets = _question_sets_for_categories(ex_fields)
             if ex["explicit"] and ex["category"]:
                 category = ex["category"]
                 model_q = onboarding.get("questions") or []
@@ -3140,7 +3546,7 @@ def run_agent_turn(
                     # fields — the server's defaults fill the form.
                     model_q = templates_library.default_questions(category)
                 model_q, ex_prefilled = _apply_intake_to_questions(
-                    model_q, ex["fields"], category
+                    model_q, ex_fields, category
                 )
                 prefilled = list(value_prefilled)
                 seen_ids = {p.get("id") for p in prefilled}
@@ -3214,7 +3620,7 @@ def run_agent_turn(
             # already-given details never become questions). The spoken
             # category is ONLY honored when the teacher's own words named
             # the type — otherwise the card asks the type first.
-            payload = _onboarding_payload(user_text)
+            payload = _onboarding_payload(user_text, ctx_fields, history)
             state["tool_events"].append({
                 "type": "onboarding_shown",
                 "category": payload["category"],

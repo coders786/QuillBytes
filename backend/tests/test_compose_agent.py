@@ -1043,6 +1043,221 @@ def test_onboarding_payload_no_type_keeps_given_details_in_the_sets():
     assert "sick" in next(q["value"] for q in p["question_sets"]["letter"]["prefilled"] if q["id"] == "subject")
 
 
+def test_intake_extractor_extracts_teacher_name_and_recipient():
+    """THE NAME WAS NEVER EXTRACTED (user mandate, 2026-11-16): 'the AI is
+    asking me to submit my name … even though i stated that in the earliest
+    msg'. Explicit announcements count; loose 'i am X' never does."""
+    ex = ca._intake_extract("My name is Asma Bano, teacher at City School")
+    assert ex["fields"]["name"] == "Asma Bano"
+    assert ex["fields"]["school"] == "City School"
+    ex2 = ca._intake_extract("mera naam Faisal hai, leave application banani hai")
+    assert ex2["fields"]["name"] == "Faisal"
+    # 'i am sick' must NOT become a name
+    ex3 = ca._intake_extract("i am sick today, make my leave application")
+    assert "name" not in ex3["fields"]
+    # the recipient announced plainly
+    ex4 = ca._intake_extract("write a letter to the principal about the bench")
+    assert ex4["fields"]["recipient"] == "The Principal"
+    ex5 = ca._intake_extract("principal sahab ke naam application likh dein")
+    assert ex5["fields"]["recipient"] == "The Principal"
+
+
+def test_context_intake_fields_read_the_whole_conversation():
+    """THE EXACT LIVE COMPLAINT: the teacher introduced themselves in the
+    FIRST message; a later 'make my leave application' turn must not re-ask
+    the name/school — the whole transcript is the extraction source, and a
+    stale 'today' from an older message never becomes the date."""
+    history = [
+        {"role": "teacher", "text": "hello my name is Asma Bano i teach at "
+         "Green Valley School class 6"},
+        {"role": "assistant", "text": "Hello! Kya banana hai?"},
+        {"role": "teacher", "text": "aaj ka pata nahi, kal dekhte hain"},
+    ]
+    fields = ca._context_intake_fields(history, None, "make my leave application")
+    assert fields["name"] == "Asma Bano"
+    assert fields["school"] == "Green Valley School"
+    assert fields["class_or_grade"] == "Class 6"
+    # 'date' is NEVER inherited from history — only the current turn sets it
+    assert "date" not in fields
+    # and the current turn's own extraction wins on conflicts
+    fields2 = ca._context_intake_fields(
+        history, None, "application for my new job at Radio Pakistan School"
+    )
+    assert "Radio Pakistan" in fields2["school"]
+
+
+def test_context_intake_fields_read_the_saved_intake():
+    """The model's save_intake facts (canonical fields + labelled details)
+    are already-given details too."""
+    intake = {
+        "school_name": "City School",
+        "class_or_grade": "Class 8",
+        "subject_name": "Maths",
+        "details": ["reason: my son has fever and cannot attend", "name: Asma"],
+    }
+    fields = ca._context_intake_fields([], intake, "make the leave application")
+    assert fields["school"] == "City School"
+    assert fields["class_or_grade"] == "Class 8"
+    assert fields["subject"] == "Maths"
+    assert "fever" in fields["reason"]
+    assert fields["name"] == "Asma"
+
+
+def test_onboarding_payload_with_context_never_reasks_known_details():
+    """THE FULL FIX: details from the FIRST message (via context fields) are
+    prefills on a LATER turn's payload — the modal only asks what is truly
+    missing. No history → the rational pass is skipped (deterministic only)."""
+    ctx = {
+        "name": "Asma Bano",
+        "school": "Green Valley School",
+        "reason": "my son is sick",
+        "recipient": "The Principal",
+    }
+    p = ca._onboarding_payload("make my leave application", ctx, [])
+    assert p["category"] == "application"
+    q_ids = [q["id"] for q in p["questions"]]
+    pf_ids = {q["id"]: q["value"] for q in p["prefilled"]}
+    # everything the teacher already stated is prefilled, nothing re-asked
+    assert "sender_name" not in q_ids and pf_ids.get("sender_name") == "Asma Bano"
+    assert "organization" not in q_ids and pf_ids.get("organization") == "Green Valley School"
+    assert "reason" not in q_ids and pf_ids.get("reason") == "my son is sick"
+    assert "recipient" not in q_ids and pf_ids.get("recipient") == "The Principal"
+    assert "subject" not in q_ids  # the reason rides the subject line too
+    # only the date question remains (the current words said nothing about it)
+    assert q_ids == ["date"]
+
+
+def test_llm_fill_known_fields_is_defensive():
+    """The rational pass must never raise and never invent: garbage in the
+    engine slot, refused values and unknown ids all collapse to {} or to
+    clean values."""
+    remaining = [
+        {"id": "sender_name", "label": "Your name", "type": "text", "required": True},
+        {"id": "organization", "label": "School / Company", "type": "text", "required": False},
+    ]
+    # no history at all → {} without any engine call
+    assert ca._llm_fill_known_fields([], "make a paper", "exam", remaining) == {}
+    # remaining empty → {} without any engine call
+    assert ca._llm_fill_known_fields(
+        [{"role": "teacher", "text": "hi"}], "", "exam", []
+    ) == {}
+
+
+def test_llm_fill_known_fields_parses_and_validates(monkeypatch):
+    """The Flash-Lite read returns strict JSON; values are validated against
+    the remaining ids, refusals dropped, long values capped."""
+    remaining = [
+        {"id": "sender_name", "label": "Your name", "type": "text", "required": True},
+        {"id": "recipient", "label": "Addressed to", "type": "text", "required": True},
+    ]
+
+    class _Resp:
+        text = '{"sender_name": "Asma Bano", "recipient": "not mentioned", ' \
+               '"bogus_id": "x", "extra": "' + "v" * 500 + '"}'
+
+    class _Models:
+        def generate_content(self, **kwargs):
+            return _Resp()
+
+    class _Client:
+        models = _Models()
+
+    class _FakeTypes:
+        class GenerateContentConfig:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        class Content:
+            def __init__(self, **kwargs):
+                self.kwargs = kwargs
+
+        class Part:
+            @staticmethod
+            def from_text(text=None):
+                return text
+
+    monkeypatch.setattr(ca, "_ensure_sdk", lambda: (object(), _FakeTypes))
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["k"])
+    monkeypatch.setattr(
+        ca, "_get_or_build_client", lambda key, ms: _Client()
+    )
+    history = [{"role": "teacher", "text": "my name is Asma Bano"}]
+    out = ca._llm_fill_known_fields(history, "", "application", remaining)
+    assert out.get("sender_name") == "Asma Bano"
+    assert "recipient" not in out  # a refusal is not a value
+    assert "bogus_id" not in out  # unknown ids are dropped
+    for v in out.values():
+        assert len(v) <= ca._LLM_FILL_MAX_CHARS
+
+
+def test_onboarding_payload_rational_pass_fills_from_history(monkeypatch):
+    """With history present and questions still open, the rational pass runs
+    and its answers become prefills (the modal asks only what is missing)."""
+    remaining_hint = None
+
+    def fake_fill(history, user_text, category, remaining):
+        nonlocal remaining_hint
+        remaining_hint = [q["id"] for q in remaining]
+        return {"sender_name": "Asma Bano", "recipient": "The Principal"}
+
+    monkeypatch.setattr(ca, "_llm_fill_known_fields", fake_fill)
+    history = [{"role": "teacher", "text": "hello, my name is Asma Bano"}]
+    p = ca._onboarding_payload(
+        "make my leave application for tomorrow",
+        {"reason": "my son is sick"},
+        history,
+    )
+    assert remaining_hint is not None  # the pass ran
+    q_ids = [q["id"] for q in p["questions"]]
+    pf_ids = {q["id"]: q["value"] for q in p["prefilled"]}
+    assert "sender_name" not in q_ids and pf_ids.get("sender_name") == "Asma Bano"
+    assert "recipient" not in q_ids and pf_ids.get("recipient") == "The Principal"
+    # date still asked (the words DID say tomorrow → prefilled deterministically)
+    assert "date" not in q_ids
+
+
+def test_onboarding_payload_general_pass_arms_the_type_grid(monkeypatch):
+    """THE TYPE QUESTION shelves are armed by the general rational read: a
+    teacher who introduced themselves in message one never gets re-asked
+    after picking a type from the grid."""
+    monkeypatch.setattr(
+        ca,
+        "_llm_context_fields",
+        lambda history, user_text: {
+            "name": "Asma Bano", "school": "City School",
+        },
+    )
+    history = [
+        {"role": "teacher", "text": "hello i am Asma Bano teaching at City School"},
+        {"role": "assistant", "text": "hello!"},
+    ]
+    p = ca._onboarding_payload("mujhe school ke liye aik document banani hai", None, history)
+    assert p["category"] == ""  # the type question still stands
+    app = p["question_sets"]["application"]
+    pf = {q["id"]: q["value"] for q in app["prefilled"]}
+    q_ids = [q["id"] for q in app["questions"]]
+    assert pf.get("sender_name") == "Asma Bano"
+    assert pf.get("organization") == "City School"
+    assert "sender_name" not in q_ids and "organization" not in q_ids
+    # the deterministic fields are never overwritten by the read
+    monkeypatch.setattr(
+        ca, "_llm_context_fields", lambda history, user_text: {"name": "WRONG"}
+    )
+    history2 = [{"role": "teacher", "text": "my name is Real Name"}]
+    ctx2 = ca._context_intake_fields(history2, None, "make an application")
+    p2 = ca._onboarding_payload("make an application", ctx2, history2)
+    pf2 = {q["id"]: q["value"] for q in p2["question_sets"]["application"]["prefilled"]}
+    assert pf2.get("sender_name") == "Real Name"
+
+
+def test_llm_context_fields_is_defensive():
+    """No teacher turns → {} with zero engine calls; nothing else raises."""
+    assert ca._llm_context_fields([], "make a paper") == {}
+    assert ca._llm_context_fields(
+        [{"role": "assistant", "text": "hi"}], ""
+    ) == {}
+
+
 def test_flow_net_no_type_opens_the_type_question(monkeypatch):
     """The flow net's ask-first state: a create ask with NO type named
     opens the onboarding with an EMPTY category and ZERO questions — the
