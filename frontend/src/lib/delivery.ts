@@ -99,11 +99,12 @@ export async function downloadComposePdf(sessionId: string, title: string): Prom
 
 /** THE PRIMARY SHARE (user mandate: "Share on WhatsApp / Send File") — the
  *  server-rendered PDF rides the system share sheet: WhatsApp, Email, or
- *  any local app, one tap, the actual file (never just a link). */
-export async function shareComposePdf(sessionId: string, title: string): Promise<void> {
+ *  any local app, one tap, the actual file (never just a link). Returns
+ *  how it went so the UI can guide the teacher to the file's new home. */
+export async function shareComposePdf(sessionId: string, title: string): Promise<"shared" | "downloaded"> {
   const blob = await pdfBlob(sessionId);
   const file = new File([blob], `${safeFileName(title)}.pdf`, { type: "application/pdf" });
-  await shareFile(file, title, { fallbackText: `Here's my paper: ${title}` });
+  return shareFile(file, title, { fallbackText: `Here's my paper: ${title}` });
 }
 
 /** Open the rendered PDF in a fresh tab — the browser's own viewer gives a

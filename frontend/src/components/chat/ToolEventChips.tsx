@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, Printer, Share2 } from "lucide-react";
+import { PdfBadge, PrintBadge, TrayBadge, WaBadge } from "@/components/chat/DownloadIcons";
 import type { ComposeMessageMeta } from "@/lib/api";
 import EditTrail from "@/components/chat/EditTrail";
 
@@ -199,11 +199,11 @@ export default function ToolEventChips({
               key={`f${i}`}
               onClick={() => ev.file_id && onDownloadFile?.(ev.file_id, ev.filename)}
               disabled={busy}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
-              title={ev.filename ? `Download ${ev.filename}` : "Download"}
+              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
+              title={ev.filename ? `File save karein — ${ev.filename}` : "File save karein"}
             >
-              <Download className="w-3 h-3" />
-              {busy ? "Preparing…" : `Download ${label}`}
+              <TrayBadge size={14} className="shrink-0" />
+              {busy ? "Ban raha hai…" : `${label} save karein`}
             </button>
           );
         })}
@@ -211,10 +211,11 @@ export default function ToolEventChips({
         <button
           onClick={onDownloadPdf}
           disabled={busy}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
+          title="PDF save karein — print ke liye best"
         >
-          <Download className="w-3 h-3" />
-          {busy ? "Preparing…" : "Download PDF"}
+          <PdfBadge size={14} className="shrink-0" />
+          {busy ? "Ban raha hai…" : "PDF save karein"}
         </button>
       )}
       {/* The html artifact's print path — the EXACT A4 preview prints. */}
@@ -222,21 +223,22 @@ export default function ToolEventChips({
         <button
           onClick={onDownloadPdf}
           disabled={busy}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
-          title="The A4 preview prints — what you see is the PDF"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
+          title="Print karein — bilkul yehi page print hoga"
         >
-          <Printer className="w-3 h-3" />
-          Print / Save PDF
+          <PrintBadge size={14} className="shrink-0" />
+          Print karein
         </button>
       )}
       {hasShare && (
         <button
           onClick={onShare}
           disabled={busy}
-          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
+          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
+          title="Share karein — WhatsApp, email…"
         >
-          <Share2 className="w-3 h-3" />
-          Share
+          <WaBadge size={14} className="shrink-0" />
+          Share karein
         </button>
       )}
     </div>

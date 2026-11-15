@@ -56,6 +56,19 @@ const GOLO_CEL_CSS = `
     to   { opacity: 1; transform: translateY(0); }
   }
   .sd-golu-cel-wake { animation: sd-golu-cel-fade-in 300ms ease-out both; }
+
+  /* THE PRESENCE BREATH — while parked he is never a statue: a slow
+     compositor-only scale (1 -> 1.035) keeps him visibly alive on the
+     perch. transform-only on its own node (composes with the flight
+     transforms); switched off under prefers-reduced-motion. */
+  @keyframes sd-golu-breath {
+    0%, 100% { transform: scale(1); }
+    50%      { transform: scale(1.035); }
+  }
+  .sd-golu-breath { animation: sd-golu-breath 3.4s ease-in-out infinite; transform-origin: center bottom; will-change: transform; }
+  @media (prefers-reduced-motion: reduce) {
+    .sd-golu-breath { animation: none; }
+  }
 `;
 
 /* The device tilt + pointer, shared into the light driver. */
@@ -198,12 +211,19 @@ export default function GoluCel({
     };
   }, []);
 
-  /* The perch beside the SonarDocs title — the reserved empty seat. */
+  /* The perch beside the SonarDocs title — the reserved empty seat.
+     THE VIEWPORT GUARD: he never flies to a seat he cannot be SEEN on —
+     if the seat is scrolled or pushed out of the visual viewport (the
+     keyboard, a tiny window), the flight is refused and he stays exactly
+     where he is. This is the anti-disappearing law. */
   const seatTarget = useCallback(() => {
     const a = goluSeatRef.current;
     if (!a) return null;
     const r = a.getBoundingClientRect();
     if (!r.width && !r.height) return null;
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    if (r.top < -4 || r.bottom > vh + 4 || r.left < -4 || r.right > vw + 4) return null;
     return { x: r.left + r.width / 2, y: r.top + r.height / 2, s: r.width / REST_SIZE };
   }, [goluSeatRef]);
 
@@ -416,7 +436,11 @@ export default function GoluCel({
           }}
         >
           <div ref={leanRef} className="h-full w-full will-change-transform">
-            <Mascot state={mood} size={REST_SIZE} amplitudeRef={voiceAmplitude} label="Golu" />
+            {/* THE PRESENCE BREATH — only while parked and idle (not live,
+                not mid-flight): the perch read-alive pulse. */}
+            <div className={`h-full w-full ${!active ? "sd-golu-breath" : ""}`}>
+              <Mascot state={mood} size={REST_SIZE} amplitudeRef={voiceAmplitude} label="Golu" />
+            </div>
           </div>
 
           {/* The resting Golu is the wake button — the always-there door to

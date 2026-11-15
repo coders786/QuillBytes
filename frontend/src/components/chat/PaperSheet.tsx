@@ -1,10 +1,12 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Download, Loader2, Printer, Share2, X } from "lucide-react";
+import { Check, Loader2, X } from "lucide-react";
+import { PdfBadge, PrintBadge, WaBadge } from "@/components/chat/DownloadIcons";
 import ComposerPaper from "@/components/ComposerPaper";
 import DocumentPaper from "@/components/DocumentPaper";
 import { isHtmlArtifact, sniffPaperLanguage } from "@/lib/api";
+import { flashDeliveryPill } from "@/lib/guiders";
 import type { ComposeSessionState, SchoolDocument } from "@/lib/api";
 import { downloadComposePdf, printComposePdf, shareComposePdf } from "@/lib/delivery";
 import { buildPreviewDoc } from "@/components/chat/A4Preview";
@@ -120,30 +122,43 @@ export default function PaperSheet({
               printA4();
               return;
             }
-            void run(() => downloadComposePdf(session.id, title));
+            void run(async () => {
+              await downloadComposePdf(session.id, title);
+              flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
+            });
           }}
           disabled={busy}
           className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
-          title={htmlDoc ? "Print / save as PDF — exactly what you see" : "Download the PDF"}
+          title={htmlDoc ? "Print karein — bilkul yehi page print hoga" : "PDF save karein — print ke liye best"}
         >
-          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-          <span className="hidden sm:inline">PDF</span>
+          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : htmlDoc ? <PrintBadge size={16} /> : <PdfBadge size={16} />}
+          <span className="hidden sm:inline">{htmlDoc ? "Print" : "PDF save karein"}</span>
         </button>
         <button
-          onClick={() => void run(() => shareComposePdf(session.id, title))}
+          onClick={() =>
+            void run(async () => {
+              const how = await shareComposePdf(session.id, title);
+              if (how === "downloaded") {
+                flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
+              } else {
+                flashDeliveryPill("Bhej diya!", 2500);
+              }
+            })
+          }
           disabled={busy}
           className="h-9 px-3 rounded-lg border border-zinc-300 text-zinc-700 hover:bg-zinc-100 text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
-          title="Share (WhatsApp, email…)"
+          title="Share karein — WhatsApp, email…"
         >
-          <Share2 className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">Share</span>
+          <WaBadge size={16} />
+          <span className="hidden sm:inline">Share karein</span>
         </button>
         <button
           onClick={() => void run(() => printComposePdf(session.id))}
           className="hidden sm:flex h-9 px-3 rounded-lg border border-zinc-300 text-zinc-600 hover:bg-zinc-100 text-xs font-bold items-center gap-1.5 transition"
-          title="Print (opens the PDF)"
+          title="Print — opens the PDF to print"
+          aria-label="Print — opens the PDF to print"
         >
-          <Printer className="w-3.5 h-3.5" />
+          <PrintBadge size={16} />
         </button>
         <button
           onClick={onClose}

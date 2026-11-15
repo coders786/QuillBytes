@@ -226,6 +226,45 @@
   }
 }
 
+/* ---------------------------------------------------------------------------
+   THE DELIVERY PILL (worklog #38) — the "where did my file go" answer.
+   One fixed bottom-center pill after a download/share resolves, Roman Urdu,
+   self-removing. transform/opacity only; safe-area aware.
+--------------------------------------------------------------------------- */
+@keyframes sd-pill-up {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+.sd-delivery-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  z-index: 90;
+  max-width: min(92vw, 480px);
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.94);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: center;
+  box-shadow: 0 10px 30px rgba(24, 24, 27, 0.28);
+  animation: sd-pill-up 240ms cubic-bezier(0.21, 1.02, 0.33, 1) both;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-delivery-pill {
+    animation: sd-fade-in 180ms ease-out both;
+  }
+}
+
 /* Prompt bar focus ring — 2px near-black at 10% */
 .sd-prompt {
   transition:

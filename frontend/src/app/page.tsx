@@ -55,6 +55,7 @@ import MessageArrivalFx from "@/components/chat/MessageArrivalFx";
 import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
 import { useVoiceAgent, type VoicePanelQuestion } from "@/lib/voice/engine";
 import { triggerGuidancePop } from "@/lib/guidance";
+import { flashDeliveryPill, GUIDE_KEYS, markSeen, seenOnce, useIdleWindow } from "@/lib/guiders";
 import { buildA4PdfBlob, a4FileName, downloadA4PdfFromShots } from "@/lib/instantPdf";
 import { announceLanded, notifyRetry, primeChimeAudio, requestNotifyPermission, startRetryTitlePulse, stopRetryTitlePulse, tabIsHidden } from "@/lib/notify";
 import { morphModalToChat } from "@/lib/morph";
@@ -1558,6 +1559,7 @@ export default function ChatPage() {
         (await previewRef.current?.capturePages(2)) ||
         [];
       await downloadA4PdfFromShots(shots, title);
+      flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
     } catch {
       try {
         previewRef.current?.print();
@@ -1586,7 +1588,10 @@ export default function ChatPage() {
       const file = new File([blob], a4FileName(title), { type: "application/pdf" });
       const how = await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
       if (how === "downloaded") {
-        setToast("PDF downloaded — now open WhatsApp and attach it.");
+        setToast("PDF save ho gayi — ab WhatsApp khol kar attach karein.");
+        flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
+      } else {
+        flashDeliveryPill("Bhej diya!", 2500);
       }
     } catch {
       setError("Sharing didn't go through — try again in a moment.");
@@ -1610,9 +1615,10 @@ export default function ChatPage() {
         [];
       const how = await saveImageToGallery(shots, title);
       if (how === "downloaded") {
-        setToast("Picture saved to your downloads — check your gallery.");
+        setToast("Photo save ho gayi — gallery check karein.");
+        flashDeliveryPill("Ho gaya! Photo Downloads / gallery mein hai.", 5000);
       } else {
-        setToast("Picture ready — pick Photos/Gallery to save it there.");
+        flashDeliveryPill("Photos chunein — photo gallery mein save hogi.", 4200);
       }
     } catch {
       setError("The picture didn't come through — try again in a moment.");
@@ -1634,7 +1640,12 @@ export default function ChatPage() {
         [];
       const blob = buildA4PdfBlob(shots, title);
       const file = new File([blob], a4FileName(title), { type: "application/pdf" });
-      await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
+      const how = await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
+      if (how === "downloaded") {
+        flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
+      } else {
+        flashDeliveryPill("Bhej diya!", 2500);
+      }
     } catch {
       setError("Sharing didn't go through — try again in a moment.");
     } finally {
@@ -1652,11 +1663,12 @@ export default function ChatPage() {
         (await savedPreviewRef.current?.capturePages(2)) ||
         [];
       const how = await saveImageToGallery(shots, title);
-      setToast(
-        how === "downloaded"
-          ? "Picture saved to your downloads — check your gallery."
-          : "Picture ready — pick Photos/Gallery to save it there."
-      );
+      if (how === "downloaded") {
+        setToast("Photo save ho gayi — gallery check karein.");
+        flashDeliveryPill("Ho gaya! Photo Downloads / gallery mein hai.", 5000);
+      } else {
+        flashDeliveryPill("Photos chunein — photo gallery mein save hogi.", 4200);
+      }
     } catch {
       setError("The picture didn't come through — try again in a moment.");
     } finally {
@@ -1674,6 +1686,7 @@ export default function ChatPage() {
         (await savedPreviewRef.current?.capturePages(2)) ||
         [];
       await downloadA4PdfFromShots(shots, title);
+      flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
     } catch {
       setError("The PDF didn't come through — try again in a moment.");
     } finally {
@@ -2294,10 +2307,83 @@ export default function ChatPage() {
   // ---- Render ---------------------------------------------------------------
 
   const handleDownloadFile = useCallback((fileId: string, filename?: string) => {
-    downloadComposeFile(fileId, filename).catch(() =>
-      setError("The file didn't come through — produce it again in the chat.")
-    );
+    downloadComposeFile(fileId, filename)
+      .then(() => flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000))
+      .catch(() =>
+        setError("The file didn't come through — produce it again in the chat.")
+      );
   }, []);
+
+  // ---- THE GUIDERS (worklog #38): first-run hints + the verified idle engine
+  // Research shape (NN/g): no tours — contextual, once-ever, self-clearing.
+  const idleFiredRef = useRef<Set<string>>(new Set());
+
+  // THE GOLU PERCH WHISPER — once ever, 2.6s after the fall lands: one pill
+  // teaches the wake tap (the perch IS the wake button).
+  useEffect(() => {
+    if (seenOnce(GUIDE_KEYS.goluPerch)) return;
+    const t = window.setTimeout(() => {
+      if (voice.active) return;
+      const seat = goluSeatRef.current;
+      if (!seat) return;
+      triggerGuidancePop(seat, "Golu tap karein — bol kar kaam karwayen.", "emerald", {
+        badgeId: "sd-badge-golu-perch",
+        badgeMs: 4800,
+      });
+      markSeen(GUIDE_KEYS.goluPerch);
+    }, 2600);
+    return () => window.clearTimeout(t);
+    // Once ever — mount only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // THE MIC HINT — once ever, 7s after landing on an empty chat: the mic
+  // glows softly and a pill points at it. Skipped the moment any real
+  // activity happened (a message, a live session).
+  useEffect(() => {
+    if (seenOnce(GUIDE_KEYS.micHint)) return;
+    const t = window.setTimeout(() => {
+      if (voice.active || messages.length > 0) return;
+      const mic = window.document.getElementById("composer-voice-btn");
+      if (!mic) return;
+      mic.classList.add("sd-glow-soft");
+      window.setTimeout(() => mic.classList.remove("sd-glow-soft"), 5200);
+      triggerGuidancePop(mic, "Mic dabayein — bol kar banwayen.", "emerald", {
+        badgeId: "sd-badge-mic-hint",
+        badgeMs: 4600,
+      });
+      markSeen(GUIDE_KEYS.micHint);
+    }, 7000);
+    return () => window.clearTimeout(t);
+  }, [voice.active, messages.length]);
+
+  // THE VERIFIED IDLE GUIDE — 22s desktop / 30s phone of TRUE inactivity
+  // (no pointer/key/wheel/touch/scroll, tab visible) teaches ONE thing,
+  // once per session: the ready document, or the empty composer.
+  useIdleWindow(() => {
+    if (voice.active || sending) return;
+    if (htmlArtifact && !idleFiredRef.current.has("doc")) {
+      const card = window.document.querySelector<HTMLElement>("[data-doc-card]");
+      if (card) {
+        idleFiredRef.current.add("doc");
+        triggerGuidancePop(card, "Document tayyar hai — bhejein ya save karein.", "emerald", {
+          badgeId: "sd-badge-idle-doc",
+          badgeMs: 6500,
+        });
+        return;
+      }
+    }
+    if (!htmlArtifact && messages.length === 0 && !input.trim() && !idleFiredRef.current.has("empty")) {
+      const prompt = window.document.querySelector<HTMLElement>(".sd-prompt");
+      if (prompt) {
+        idleFiredRef.current.add("empty");
+        triggerGuidancePop(prompt, "Kya banana hai? Likhein ya mic dabayein.", "blue", {
+          badgeId: "sd-badge-idle-empty",
+          badgeMs: 6500,
+        });
+      }
+    }
+  }, isWide ? 22000 : 30000, true);
 
   // The sidebar body variants: the desktop rail has no close; the MOBILE
   // DRAWER carries the big obvious X (the menu must never trap anyone).
@@ -2487,9 +2573,12 @@ export default function ChatPage() {
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             {/* THE RESERVED SEAT (one-Golu mandate): no mascot lives on
                 the title — the slot stays so the title never shifts.
-                When the traveling Golu visits the header he lands
-                exactly here, then moves on. */}
-            <span ref={goluSeatRef} aria-hidden className="w-6 h-6 shrink-0" />
+                THE SIZE FIX (v6.1): 44px phone / 48px desktop — the old
+                24px seat rendered Golu at 22% scale = a speck users read
+                as "he disappeared". Now he lands at ~41% (phone) and
+                44% (desktop): clearly present, and the wake target meets
+                the 44px touch minimum (WCAG 2.5.8). */}
+            <span ref={goluSeatRef} aria-hidden className="w-11 h-11 sm:w-12 sm:h-12 shrink-0" />
             <div className="min-w-0">
               <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
                 SonarDocs
@@ -2542,6 +2631,14 @@ export default function ChatPage() {
                 </h2>
                 <p className="mt-1 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm">
                   Tell Golu what you need — it comes back print-ready.
+                </p>
+                {/* THE FIRST-LINE GUIDE (worklog #38, research-shaped): one
+                    calm Roman-Urdu sentence that teaches the two doors —
+                    typing and the mic — with a concrete example. It lives
+                    on the empty state only and retires the moment the
+                    conversation starts. */}
+                <p className="mt-2 text-[12.5px] font-semibold text-emerald-700/90 text-center max-w-sm leading-snug">
+                  Salam! Yahan likhein — jaise "Class 4 ki Urdu test banayen". Ya mic dabayein aur bol dein.
                 </p>
 
                 {/* The essentials pop-ups (user mandate: in chat, without voice,
@@ -2712,15 +2809,27 @@ export default function ChatPage() {
                                   void instantDownload();
                                   return;
                                 }
-                                downloadComposePdf(session.id, session.title || "paper").catch(() =>
-                                  setError("The PDF didn't come through — try again in a moment.")
-                                );
+                                downloadComposePdf(session.id, session.title || "paper")
+                                  .then(() =>
+                                    flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000)
+                                  )
+                                  .catch(() =>
+                                    setError("The PDF didn't come through — try again in a moment.")
+                                  );
                               }}
                               onShare={() => {
                                 if (!session) return;
-                                shareComposePdf(session.id, session.title || "paper").catch(() =>
-                                  setError("Sharing didn't go through — try again in a moment.")
-                                );
+                                shareComposePdf(session.id, session.title || "paper")
+                                  .then((how) => {
+                                    if (how === "downloaded") {
+                                      flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
+                                    } else {
+                                      flashDeliveryPill("Bhej diya!", 2500);
+                                    }
+                                  })
+                                  .catch(() =>
+                                    setError("Sharing didn't go through — try again in a moment.")
+                                  );
                               }}
                               onDownloadFile={handleDownloadFile}
                             />

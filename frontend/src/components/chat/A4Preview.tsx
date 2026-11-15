@@ -407,10 +407,11 @@ export default function A4Preview({
         <button
           onClick={printDocument}
           className="h-7 px-2.5 rounded-md bg-zinc-900 hover:bg-zinc-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition"
-          title="Download as PDF — exactly what you see"
+          title="Print karein — bilkul yehi page print hoga (the exact A4 view)"
+          aria-label="Print the exact A4 view"
         >
           <Printer className="w-3.5 h-3.5" />
-          <span className="hidden sm:inline">PDF</span>
+          <span className="hidden sm:inline">Print</span>
         </button>
       </div>
 

@@ -613,3 +613,67 @@ in 5s; toast gone at 4.2s; pin accuracy + renumbering + clear-on-land all
 measured; drawer auto-closes on breakpoint crossing and stays closed;
 zero page errors. (Also: the sandbox mock harness needed google-genai +
 sqlalchemy restored and **kwargs-tolerant stubs for the newer SDK.)
+
+## #38 — 2026-11-16 · Golu is seen — the guided download: a 44px perch, the badge icon family, the Roman-Urdu guiders
+
+THE COMPLAINT: "why the hell golu is being disappearing??" — and two screenshots
+of a landing with NO mascot anywhere. The user said execute, but better: prove
+the bug first. A live instrumented probe (dev server + __golu state log) showed
+the journey actually WORKS — snap, fall, op:1, lands exactly on the seat — and
+that is precisely the problem: the seat is `w-6 h-6`, so a perfect landing
+produces a 24x24px speck at 22% scale, hidden in header noise. A perfect
+landing onto a 24px seat reads as "he disappeared". (An earlier 0x0-seat
+reading was a red herring — a stale dev server on port 3000 serving old code;
+killed it and re-measured.)
+
+THE PERCH (GoluCel v6.1): the reserved seat is now `w-11 h-11 sm:w-12 sm:h-12`
+— 44px phone / 48px desktop — so he lands at ~41-44% scale: clearly present,
+and the wake target meets the WCAG 2.5.8 44px touch minimum. THE VIEWPORT
+GUARD: seatTarget() now refuses any seat rect outside the visual viewport
+(keyboard, tiny windows) — he can never fly off-screen again; a refused flight
+leaves him exactly where he is, visible. THE PRESENCE BREATH: while parked, a
+3.4s compositor-only scale pulse (1 -> 1.035) on its own node keeps him read
+as alive — off under prefers-reduced-motion. Mic-leash semantics (#36) touch
+nowhere.
+
+THE GUIDED DOWNLOAD (research pass: 16 web searches + 2 deep reads — NN/g icon
+usability, coach-mark evidence, WhatsApp-in-Pakistan studies, low-literacy UI
+guidelines, web.dev compositor rules, WCAG 2.5.8/2.3.3): every download-kind
+button now wears a HAND-BUILT badge icon (DownloadIcons.tsx: PdfBadge red doc,
+GalleryBadge emerald photo, WaBadge WhatsApp bubble, PrintBadge, OpenBadge,
+TrayBadge — one rounded-square system, aria-hidden, labels carry the meaning)
+plus a ROMAN-URDU label: "WhatsApp par bhejein" (hero), "Kholein / Photo save /
+PDF save" (doc card row, now h-11 = 44px), "Share karein / PDF save karein /
+Print karein" (PaperSheet), "save karein / Ban raha hai…" (file chips),
+SavedDocsPanel share (now 44px). ONE CALM HELPER LINE under the doc-card row:
+"PDF print ke liye · Photo gallery mein jayegi". A REAL LOGIC ERROR FIXED:
+A4Preview's toolbar button titled "Download as PDF" actually PRINTS — it now
+says Print with the right icon.
+
+THE WHERE-DID-MY-FILE-GO KILLER: every delivery path (instant download,
+WhatsApp share, gallery save, saved-docs re-share, file chips, PaperSheet)
+now answers the teacher's real question with ONE self-clearing bottom pill
+(sd-delivery-pill, safe-area aware, transform/opacity): "Ho gaya! File
+Downloads folder / notification mein hai." after a download fallback, "Photos
+chunein — photo gallery mein save hogi." after a share-sheet open, "Bhej diya!"
+when the sheet went out. delivery.ts shareComposePdf now returns how it went.
+
+THE GUIDERS (guiders.ts, research-shaped: NN/g — tours get dismissed unread,
+so NOTHING blocks): the verified idle window (pointer/key/wheel/touch/scroll,
+capture+passive; 22s desktop / 30s phone; hidden tabs never accumulate; one
+fire per stretch) drives once-per-session contextual nudges — "Document tayyar
+hai — bhejein ya save karein." on a doc nobody has delivered, "Kya banana hai?
+Likhein ya mic dabayein." on an idle empty composer (measured live at t=25.5s,
+gone by 32s). First-run, once EVER (localStorage): the perch whisper at 2.6s
+("Golu tap karein — bol kar kaam karwayen."), the mic glow + pill at 7s ("Mic
+dabayein — bol kar banwayen."). The landing keeps one standing Roman-Urdu
+line that retires with the empty state: "Salam! Yahan likhein — jaise 'Class 4
+ki Urdu test banayen'. Ya mic dabayein aur bol dein."
+
+Verified: tsc clean; agent-browser E2E desktop 1280x800 + mobile 390x844 —
+Golu 48px/44px at opacity 1 beside the title (screenshots), whisper fires and
+self-clears, mic pill + glow fire and self-clear, idle pill fires once
+(measured live, gone after 6.5s), welcome line renders, zero console/page
+errors. (E2E footgun twice bitten: the sandbox kills dev servers between
+calls AND a stale server on 3000 serves yesterday's code — start, wait, and
+probe in ONE call; fuser -k 3000 first.)

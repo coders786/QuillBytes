@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Eye, FileDown, ImageDown, MessageCircle } from "lucide-react";
+import { GalleryBadge, OpenBadge, PdfBadge, WaBadge } from "@/components/chat/DownloadIcons";
 import { triggerGuidancePop } from "@/lib/guidance";
 
 /**
@@ -89,7 +89,7 @@ export default function DocumentCard({
       // mandate: WhatsApp is how teachers find their files again).
       const share = document.getElementById(`doccard-share-${docId}`);
       const bar = document.getElementById(`doccard-primary-${docId}`);
-      triggerGuidancePop(share || bar || rootRef.current, "Share it on WhatsApp", "emerald", {
+      triggerGuidancePop(share || bar || rootRef.current, "Tayyar! WhatsApp par bhejein ya PDF save karein", "emerald", {
         badgeId: `sd-badge-doc-${docId}`,
         badgeMs: 3200,
       });
@@ -176,59 +176,64 @@ export default function DocumentCard({
 
       {/* Guided action bar — ONE hero (the green WhatsApp share — how
           teachers keep their files) and a quiet row for everything else.
-          One thumb, no hunting, no shouting. */}
+          One thumb, no hunting, no shouting. Custom badge icons (research:
+          NN/g — icons never ride alone; every badge has a Roman-Urdu
+          label) + one calm helper line that says what each format does. */}
       <div className="p-3 pt-2 space-y-1.5">
         <button
           id={`doccard-share-${docId}`}
           onClick={onShare}
           disabled={busy || shareBusy}
           className="w-full h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
-          title="Share on WhatsApp / Send File — the real PDF file, straight from your phone"
+          title="WhatsApp par bhejein — the real PDF file, straight from your phone"
         >
           {shareBusy ? (
             <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
           ) : (
-            <MessageCircle className="w-4 h-4 shrink-0" />
+            <WaBadge size={19} className="shrink-0" />
           )}
-          <span className="truncate">Send on WhatsApp</span>
+          <span className="truncate">WhatsApp par bhejein</span>
         </button>
+        <p className="px-0.5 text-[10.5px] font-semibold text-zinc-400 leading-tight">
+          PDF print ke liye · Photo gallery mein jayegi
+        </p>
         <div className="flex gap-2">
           <button
             id={`doccard-primary-${docId}`}
             onClick={onOpen}
             disabled={busy}
-            className="flex-1 min-w-0 h-10 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Open the full A4 view"
+            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="Document kholein — the full A4 view"
           >
-            <Eye className="w-4 h-4 shrink-0" />
-            <span className="truncate">Open</span>
+            <OpenBadge size={17} className="shrink-0" />
+            <span className="truncate">Kholein</span>
           </button>
           <button
             id={`doccard-pic-${docId}`}
             onClick={onSavePicture}
             disabled={busy || saveBusy}
-            className="flex-1 min-w-0 h-10 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Save as Picture (To Gallery) — a high-res image of the document"
+            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="Photo save karein — a high-res image of the document"
           >
             {saveBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
-              <ImageDown className="w-4 h-4 shrink-0" />
+              <GalleryBadge size={17} className="shrink-0" />
             )}
-            <span className="truncate">Gallery</span>
+            <span className="truncate">Photo save</span>
           </button>
           <button
             onClick={onDownload}
             disabled={busy || downloadBusy}
-            className="flex-1 min-w-0 h-10 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Download the PDF — the exact A4 sheets you see"
+            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="PDF save karein — the exact A4 sheets you see, best for print"
           >
             {downloadBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
-              <FileDown className="w-4 h-4 shrink-0" />
+              <PdfBadge size={17} className="shrink-0" />
             )}
-            <span className="truncate">PDF</span>
+            <span className="truncate">PDF save</span>
           </button>
         </div>
       </div>

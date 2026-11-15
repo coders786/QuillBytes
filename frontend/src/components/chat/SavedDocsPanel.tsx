@@ -1,7 +1,8 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { FolderOpen, Loader2, MessageCircle, X } from "lucide-react";
+import { FolderOpen, Loader2, X } from "lucide-react";
+import { WaBadge } from "@/components/chat/DownloadIcons";
 import { isHtmlArtifact, type DocumentArtifact } from "@/lib/api";
 import { listLocalChats, loadLocalChat } from "@/lib/chatStore";
 
@@ -169,11 +170,11 @@ export default function SavedDocsPanel({
                       </button>
                       <button
                         onClick={() => onShare(row)}
-                        className="shrink-0 w-10 h-10 rounded-xl bg-green-600 hover:bg-green-700 text-white flex items-center justify-center transition"
-                        title="Share this PDF on WhatsApp"
-                        aria-label="Share this PDF on WhatsApp"
+                        className="shrink-0 w-11 h-11 rounded-xl bg-green-600 hover:bg-green-700 text-white flex items-center justify-center transition"
+                        title="WhatsApp par bhejein — the real PDF file"
+                        aria-label="WhatsApp par bhejein — share this PDF"
                       >
-                        <MessageCircle className="w-4 h-4" />
+                        <WaBadge size={19} />
                       </button>
                     </div>
                   </li>
@@ -185,7 +186,7 @@ export default function SavedDocsPanel({
 
         <div className="shrink-0 px-4 py-3 border-t border-zinc-100">
           <p className="text-[10.5px] text-zinc-400 text-center leading-relaxed">
-            Open any document — then Share on WhatsApp, Save as Picture or Download PDF again.
+            Koi bhi document kholein — phir WhatsApp par bhejein, Photo save karein ya PDF save karein.
           </p>
         </div>
       </div>

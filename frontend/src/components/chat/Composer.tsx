@@ -88,6 +88,7 @@ export default function Composer({
               ? "bg-zinc-900 text-white shadow-sm"
               : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
           }`}
+          id="composer-voice-btn"
           title={
             voiceActive
               ? "Voice is on — tap to end the hands-free session"
