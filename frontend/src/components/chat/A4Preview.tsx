@@ -386,6 +386,17 @@ export default function A4Preview({
               visibility: ready ? "visible" : "hidden",
             }}
           />
+          {/* THE MARK SHIELD: in mark mode a transparent sheet rides ABOVE
+              the iframe — the sandboxed document would swallow every click
+              otherwise, and the pins would never land. */}
+          {markMode && (
+            <div
+              className="absolute inset-0 z-[5] cursor-crosshair"
+              onClick={handleCanvasClick}
+              aria-label="Mark a spot on the sheet"
+              role="application"
+            />
+          )}
           {/* The pins — counter-scaled so they stay crisp at any zoom. */}
           {marks.map((mk) => (
             <button
