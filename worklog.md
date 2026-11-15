@@ -208,3 +208,28 @@ details — use gemini 3.5 flash lite for talking and short msg generating."
   pin → footer cue "1 mark — say what to change in the chat". Tests:
   363 green (templates test updated to 37 + the pair asserted); the
   provider auth test's live-API image rejection pre-exists on main.
+
+## #30 — 2026-11-16 · The quiet exit, completed — every notice self-dismisses + X
+
+- USER VERDICT (screenshot: a 429 card frozen on "Attempt 2 of 3" while the
+  status line ticked past 105s): "why is this persisting and not updating
+  the status… every notification or micro update should disappear after a
+  while, every single micro update should also have a X button."
+- THE RETRY CARD NOW BREATHES: a live per-attempt seconds ticker (tabular,
+  top-right of the card) ticks every second — a long backoff visibly moves
+  instead of sitting frozen. THE QUIET EXIT: the amber in-flight card
+  dismisses ITSELF after 12s (AMBER_LINGER_MS; the retry keeps running —
+  the landed reply's chips keep the honest record), every card (amber +
+  rose) carries a thumb-reach X, and the stage shows the LATEST attempt
+  only (announceRetry displays one live card; turnRetriesRef still
+  accumulates the full ride for the chips).
+- EVERY REMAINING PERSISTENT SURFACE SELF-DISMISSES: the doc-ready toast
+  (already 4.2s) gained an X; the big friendly tip ("Document Opened!")
+  now fades at 8s (X stays); the red error banner fades at 14s (the rose
+  card's Try Again keeps the action reachable). VisionPill already
+  self-cleared at 4.5s (#29); status pops/badges ride their own timers.
+- GATEKEEPING (false alarm honored): the fresh clone's page.tsx APPEARED
+  corrupted ("const arks,") — byte-level hex check proved the display
+  layer was eating literal "[m" sequences; the real bytes were always
+  "const [marks,". No corruption; tsc re-run without a pipe: exit 0.
+- Tests: frontend tsc clean; no backend change (no pytest, no sync).

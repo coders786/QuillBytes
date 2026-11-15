@@ -8,13 +8,21 @@
  * One card per announced code — never a stack of mystery spinners. The
  * teacher sees, in their own two languages: WHAT hit (the verbatim code
  * badge), WHAT is happening (an announced, bounded retry), and HOW FAR ALONG
- * (the attempt dots). A ride that heals fades into the transcript as a small
- * chip on the reply; a ride that ends tells the truth in the rose card with
- * a thumb-reach Try Again. Highlight & Pop amber — a hiccup is a bump in the
- * road, not an alarm.
+ * (the attempt dots + a LIVE seconds ticker — the card visibly breathes
+ * during a long backoff instead of sitting frozen).
+ *
+ * THE QUIET EXIT (user mandate, 2026-11-16: "every notification or micro
+ * update should disappear after a while… also a X button"): the amber
+ * in-flight card dismisses ITSELF after ~12s (the ride continues under the
+ * live status line; a new attempt re-announces a fresh card) and every card
+ * carries a thumb-reach X. A ride that heals fades into the transcript as a
+ * small chip on the reply; a ride that ends tells the truth in the rose card
+ * with a thumb-reach Try Again (and its own X). Highlight & Pop amber — a
+ * hiccup is a bump in the road, not an alarm.
  */
 
-import { AlertTriangle, Loader2, RefreshCw, WifiOff } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertTriangle, Loader2, RefreshCw, WifiOff, X } from "lucide-react";
 
 export interface RetryNotice {
   key: string;
@@ -29,6 +37,10 @@ export interface RetryNotice {
   failed?: boolean;
 }
 
+/** How long an in-flight amber card stays on stage before it leaves on its
+ *  own. The turn's live status line keeps the heartbeat after it goes. */
+const AMBER_LINGER_MS = 12000;
+
 function codeLabel(code?: number): string {
   return code === undefined ? "NET" : String(code);
 }
@@ -36,13 +48,34 @@ function codeLabel(code?: number): string {
 export function RetryCard({
   notice,
   onManualRetry,
+  onDismiss,
 }: {
   notice: RetryNotice;
   onManualRetry?: () => void;
+  onDismiss?: (key: string) => void;
 }) {
   const done = notice.attempt - 1; // attempts already burned
   const dots = Array.from({ length: notice.max }, (_, i) => i);
   const isNet = notice.code === undefined;
+
+  // THE LIVE TICKER: seconds spent on THIS attempt, ticking every second —
+  // the honest proof the ride is still moving during a long backoff.
+  const [tick, setTick] = useState(0);
+  useEffect(() => {
+    if (notice.failed) return;
+    const t = window.setInterval(() => setTick((s) => s + 1), 1000);
+    return () => window.clearInterval(t);
+  }, [notice.key, notice.failed]);
+
+  // THE QUIET EXIT: the in-flight card leaves the stage on its own — the
+  // retry itself continues (the chips on the landed reply keep the story).
+  useEffect(() => {
+    if (notice.failed || !onDismiss) return;
+    const t = window.setTimeout(() => onDismiss(notice.key), AMBER_LINGER_MS);
+    return () => window.clearTimeout(t);
+    // re-arm per notice — a fresh attempt is a fresh card with a fresh window
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [notice.key]);
 
   if (notice.failed) {
     return (
@@ -69,6 +102,16 @@ export function RetryCard({
               ya thori dair baad bhejein.
             </p>
           </div>
+          {onDismiss && (
+            <button
+              onClick={() => onDismiss(notice.key)}
+              className="shrink-0 w-8 h-8 -mr-1 -mt-1 rounded-lg flex items-center justify-center text-rose-400 hover:text-rose-700 hover:bg-rose-100 transition"
+              title="Dismiss"
+              aria-label="Dismiss the retry card"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          )}
         </div>
         {onManualRetry && (
           <button
@@ -105,6 +148,9 @@ export function RetryCard({
             <span className="text-[13px] font-bold text-amber-900">
               Thoda ruk kar dobara bhej rahe hain
             </span>
+            <span className="ml-auto shrink-0 rounded-full bg-white/70 px-2 py-0.5 font-mono text-[10.5px] font-bold text-amber-700 tabular-nums">
+              {tick}s
+            </span>
           </div>
           <p className="mt-0.5 text-[12.5px] leading-snug text-amber-800">
             {notice.label ? `${notice.label} returned ${notice.code ?? "a network error"}` : "A hiccup on the way"}
@@ -125,6 +171,16 @@ export function RetryCard({
             ))}
           </div>
         </div>
+        {onDismiss && (
+          <button
+            onClick={() => onDismiss(notice.key)}
+            className="shrink-0 w-8 h-8 -mr-1 -mt-1 rounded-lg flex items-center justify-center text-amber-500 hover:text-amber-800 hover:bg-amber-100 transition"
+            title="Dismiss — the retry keeps running"
+            aria-label="Dismiss the retry card"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        )}
       </div>
     </div>
   );

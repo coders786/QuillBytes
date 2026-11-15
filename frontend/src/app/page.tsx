@@ -596,6 +596,22 @@ export default function ChatPage() {
     return () => window.clearTimeout(t);
   }, [toast]);
 
+  // THE FRIENDLY TIP also leaves on its own (user mandate: nothing on this
+  // screen persists forever) — the X stays for the impatient.
+  useEffect(() => {
+    if (!inspectorTip) return;
+    const t = window.setTimeout(() => setInspectorTip(false), 8000);
+    return () => window.clearTimeout(t);
+  }, [inspectorTip]);
+
+  // THE ERROR BANNER fades too — the rose retry card keeps the Try Again
+  // action reachable, so the explanation never needs to nag.
+  useEffect(() => {
+    if (!error) return;
+    const t = window.setTimeout(() => setError(null), 14000);
+    return () => window.clearTimeout(t);
+  }, [error]);
+
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
   const scrollBottom = useCallback(() => {
@@ -815,14 +831,24 @@ export default function ChatPage() {
         max,
         label,
       };
-      turnRetriesRef.current = [...turnRetriesRef.current, notice];
-      setTurnRetries(turnRetriesRef.current);
+      turnRetriesRef.current = [...turnRetriesRef.current, notice]; // the chips' full story
+      // THE STAGE SHOWS THE LATEST STATE ONLY (user mandate: notifications
+      // never pile up) — one live card, self-dismissing after ~12s; the
+      // landed reply's chips keep the whole ride's history.
+      setTurnRetries([notice]);
       setLiveDraft(""); // the retry re-speaks the step — the draft restarts
       notifyRetry(attempt, max, code);
       startRetryTitlePulse(attempt, max, code);
     },
     []
   );
+
+  /** THE QUIET EXIT's second half: the card's own X (or its 12s timer)
+   *  takes it off the stage — display only, the ride itself continues and
+   *  the chips on the reply keep the honest record. */
+  const hideRetry = useCallback((key: string) => {
+    setTurnRetries((prev) => prev.filter((n) => n.key !== key));
+  }, []);
 
   /** THE LIVE ANSWER: the reply's words stream in as they are written.
    *  A reset event clears the draft — a new agent step is speaking. */
@@ -2865,11 +2891,12 @@ export default function ChatPage() {
             {(turnRetries.length > 0 || retryFailed) && (
               <div className="flex flex-col items-stretch gap-1.5">
                 {turnRetries.map((n) => (
-                  <RetryCard key={n.key} notice={n} />
+                  <RetryCard key={n.key} notice={n} onDismiss={hideRetry} />
                 ))}
                 {retryFailed && (
                   <RetryCard
                     notice={retryFailed}
+                    onDismiss={() => setRetryFailed(null)}
                     onManualRetry={
                       failedSend && (failedSend.text || failedSend.files?.length)
                         ? () => {
@@ -3216,6 +3243,14 @@ export default function ChatPage() {
         >
           <Bell className="w-4 h-4 shrink-0 text-emerald-300" />
           <span className="min-w-0 truncate">{toast}</span>
+          <button
+            onClick={() => setToast(null)}
+            className="shrink-0 w-7 h-7 -mr-1 rounded-full flex items-center justify-center text-white/60 hover:text-white hover:bg-white/10 transition"
+            title="Dismiss"
+            aria-label="Dismiss the notification"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
         </div>
       )}
 
