@@ -1,23 +1,30 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Camera, ImagePlus, Loader2, Mic, Send, Square } from "lucide-react";
-import type { UseDictation } from "@/hooks/useDictation";
+import { Camera, ImagePlus, Send } from "lucide-react";
+import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
 
 /**
- * Composer — the ONE input of the app. Clean and quiet: the attach and
- * camera controls live INSIDE the input shell, and there is exactly ONE
- * trailing action button — the mic while the input is empty (voice-first),
- * the send arrow the moment the teacher types or attaches. Enter sends;
- * Shift+Enter breaks a line. The camera button inverts to solid black when
- * the agent asks for a photo. Muted monochrome throughout.
+ * Composer — the ONE input of the app. Clean and quiet: the speak, attach
+ * and camera controls live INSIDE the input shell, and there is exactly ONE
+ * trailing action — the send arrow (black the moment there is something to
+ * send, quiet when not). Enter sends; Shift+Enter breaks a line. The camera
+ * button inverts to solid black when the agent asks for a photo. Muted
+ * monochrome throughout.
  *
- * MOBILE FIX (found live on a phone): the box grew only on real typing
- * (onInput) — text placed programmatically (the essentials prefill, voice
- * transcription) left the textarea at its one-line height and CLIPPED the
- * words mid-line. The height now reacts to the VALUE itself, whatever put
- * it there, and the placeholder is short enough to never wrap on a phone.
+ * THE SPEAK BUTTON THAT NEVER LEAVES (user mandate: "add any time mic speak
+ * button, use a different and unique icon"): the Golu voice mark sits on the
+ * LEFT of the text, permanently — empty or typed, sending or idle, the mic
+ * is always thumb-reach away and opens the floating VoiceGolu (never a
+ * screen transition). The old right-slot mic that vanished under the
+ * teacher's fingers is gone.
+ *
+ * THE HEIGHT LAW (user mandate: "why is the prompt box so big"): the box is
+ * ONE line whenever the value is empty — the inline grow-height is CLEARED,
+ * never allowed to latch a stale measurement; it grows only with real
+ * content, capped at 120px, and shrinks back the moment the message clears.
  */
+
 export default function Composer({
   value,
   onChange,
@@ -26,7 +33,7 @@ export default function Composer({
   suggestCamera,
   onOpenCamera,
   onAttach,
-  dictation,
+  onSpeak,
   disabled,
   hasAttachments,
 }: {
@@ -37,7 +44,8 @@ export default function Composer({
   suggestCamera: boolean;
   onOpenCamera: () => void;
   onAttach: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  dictation: UseDictation;
+  /** Open the floating VoiceGolu — available at ANY time. */
+  onSpeak: () => void;
   disabled?: boolean;
   /** Pending PDF attachments — an attachment alone is sendable. */
   hasAttachments?: boolean;
@@ -47,25 +55,38 @@ export default function Composer({
   const typing = value.trim().length > 0 || !!hasAttachments;
   const canSend = !disabled && !sending && typing;
 
-  /** THE GROW-WITH-CONTENT EFFECT — runs whenever the value changes, from
-   *  any source (keystroke, prefill, dictation). One line at rest; grows to
-   *  the content up to the cap; shrinks back when the message clears. */
+  /** THE GROW-WITH-CONTENT LAW — runs whenever the value changes, from any
+   *  source (keystroke, prefill, voice transcription). Empty = exactly one
+   *  line (the inline height is REMOVED so no stale measurement can ever
+     *  latch a tall empty box); typed content grows to its height up to the
+   *  cap and shrinks back when the message clears. */
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
+    if (!value.trim()) {
+      el.style.height = ""; // the CSS one-line box — always, forever
+      return;
+    }
     el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 140)}px`;
+    el.style.height = `${Math.min(el.scrollHeight, 120)}px`;
   }, [value]);
-
-  /** The ONE trailing control: mic when idle, stop while recording, send
-   *  the moment there is something to send. The mic NEVER lingers under
-   *  the teacher's fingers while they type (user mandate). */
-  const showMic = !typing && !sending && dictation.supported;
-  const showStop = dictation.listening || dictation.busy;
 
   return (
     <div className="flex items-end gap-2">
       <div className="flex-1 min-w-0 flex items-end rounded-[22px] border border-zinc-300 bg-white focus-within:border-zinc-500 focus-within:ring-2 focus-within:ring-zinc-900/10 transition sd-prompt">
+        {/* THE ANY-TIME SPEAK — Golu's own voice mark, permanently on the
+            left; tapping floats him down above this box (no screen change). */}
+        <button
+          type="button"
+          onClick={onSpeak}
+          disabled={disabled}
+          className="ml-1 self-center w-9 h-9 shrink-0 rounded-full flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
+          title="Speak any time — Golu writes it down"
+          aria-label="Speak to Golu"
+        >
+          <GoluVoiceIcon className="w-[19px] h-[19px]" />
+        </button>
+
         <textarea
           id="composer-input"
           ref={textareaRef}
@@ -79,7 +100,7 @@ export default function Composer({
           }}
           rows={1}
           placeholder="Kya banana hai?"
-          className="flex-1 min-w-0 resize-none bg-transparent pl-3.5 pr-1 py-3 text-[16px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[140px] overflow-y-auto"
+          className="flex-1 min-w-0 resize-none bg-transparent pl-1.5 pr-1 py-3 text-[16px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[120px] overflow-y-auto"
           aria-label="Message the paper companion"
         />
 
@@ -122,49 +143,22 @@ export default function Composer({
         </div>
       </div>
 
-      {/* THE one action button — a calm swap, never a crowded row.
-          MOBILE SCALE (research pass): 46px — inside the 40-48dp chat FAB
-          band (WhatsApp 48, Telegram 48); the old 52 read as a floating
-          island next to the slimmer input. */}
+      {/* THE one action — send. Black the moment there is something to send;
+          a quiet coin when not. The mic never lives here (it lives on the
+          left, always). */}
       <button
         type="button"
-        onClick={showMic ? dictation.toggle : onSend}
-        disabled={disabled || (sending && !showStop)}
+        onClick={onSend}
+        disabled={!canSend}
         className={`w-[46px] h-[46px] shrink-0 rounded-full flex items-center justify-center transition-all duration-200 ${
-          showMic
-            ? dictation.listening
-              ? "bg-red-600 text-white shadow-md"
-              : "bg-white border border-zinc-300 text-zinc-500 hover:text-zinc-900 hover:border-zinc-500 shadow-sm"
-            : canSend
+          canSend
             ? "bg-zinc-900 text-white hover:bg-zinc-700 active:scale-95 shadow-sm"
-            : "bg-white border border-zinc-300 text-zinc-400 shadow-sm"
-        } ${showStop ? "!bg-red-600 !border-red-600 !text-white shadow-md" : ""}`}
-        title={
-          showStop
-            ? "Stop — rok kar bhejein"
-            : showMic
-            ? "Dictate your message — boliye"
-            : "Send"
-        }
-        aria-label={
-          showStop
-            ? dictation.busy
-              ? "Transcribing your recording"
-              : "Stop dictation"
-            : showMic
-            ? "Dictate your message"
-            : "Send message"
-        }
+            : "bg-white border border-zinc-300 text-zinc-300 shadow-sm"
+        }`}
+        title="Send"
+        aria-label="Send message"
       >
-        {showStop ? (
-          dictation.busy ? (
-            <Loader2 className="w-5 h-5 animate-spin" />
-          ) : (
-            <Square className="w-4 h-4" />
-          )
-        ) : showMic ? (
-          <Mic className="w-5 h-5" />
-        ) : sending ? (
+        {sending ? (
           <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
         ) : (
           <Send className="w-5 h-5" />

@@ -12,7 +12,6 @@ import {
   Loader2,
   Menu,
   MessageCircle,
-  Mic,
   PanelLeftOpen,
   PanelRightOpen,
   Plus,
@@ -47,12 +46,12 @@ import TemplateQuestionModal, {
   type PrefilledValue,
 } from "@/components/chat/TemplateQuestionModal";
 import ToolEventChips from "@/components/chat/ToolEventChips";
-import VoiceMode from "@/components/chat/VoiceMode";
+import VoiceGolu from "@/components/chat/VoiceGolu";
+import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
 import { triggerGuidancePop } from "@/lib/guidance";
 import { buildA4PdfBlob, a4FileName, downloadA4PdfFromShots } from "@/lib/instantPdf";
 import { alarmDocReady, notifyRetry, requestNotifyPermission, startRetryTitlePulse, stopRetryTitlePulse } from "@/lib/notify";
 import { morphModalToChat } from "@/lib/morph";
-import { useDictation } from "@/hooks/useDictation";
 import {
   buildMemoryIndex,
   deleteLocalChat,
@@ -451,9 +450,18 @@ export default function ChatPage() {
   const markIdRef = useRef(1);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
-  // VOICE MODE (user mandate: the mascot-led Urdu interrogation) — the
-  // full-screen conversation with Golu's talking face.
-  const [voiceOpen, setVoiceOpen] = useState(false);
+  // THE FLOATING VOICE (user mandate: "don't transition to another screen
+  // ever — for mic use a floating Golu, taken from above to below and
+  // slightly enlarged"): speaking is an INPUT, not a mode. Tapping speak —
+  // from the composer's always-there voice mark or the hero's door — drops
+  // Golu above the composer; the words land as a draft. The key re-arms the
+  // drop animation on every open.
+  const [voiceGolu, setVoiceGolu] = useState(false);
+  const [voiceGoluKey, setVoiceGoluKey] = useState(0);
+  const openVoiceGolu = useCallback(() => {
+    setVoiceGoluKey((k) => k + 1);
+    setVoiceGolu(true);
+  }, []);
   /** The in-flight turn's abort handle (user mandate: a Cancel while the AI
    *  works + the chance to pick a different model and send again). */
   const sendAbortRef = useRef<AbortController | null>(null);
@@ -759,8 +767,8 @@ export default function ChatPage() {
     window.history.replaceState(null, "", url);
   }, []);
 
-  // ---- Derived artifacts + language (needed early: dictation + voice mode
-  //      both steer the backend ASR by the conversation's language) ---------
+  // ---- Derived artifacts + language (steers the floating voice's ASR —
+  //      the words Golu writes down follow the conversation's language) -----
 
   const paper: ExamPaperExtraction | null = session?.paper ?? null;
   const document = session?.document ?? null;
@@ -802,17 +810,6 @@ export default function ChatPage() {
       }
     }
   }, [previewOpen, htmlArtifact]);
-
-  // ---- Voice ---------------------------------------------------------------
-
-  const dictation = useDictation(
-    useCallback((text: string) => {
-      setInput((v) => (v ? `${v} ${text}`.trim() : text));
-    }, []),
-    // The language hint rides every transcription — the ASR then knows the
-    // teacher is speaking Urdu / Sindhi / English instead of guessing.
-    { lang }
-  );
 
   // ---- Send ----------------------------------------------------------------
 
@@ -1035,7 +1032,6 @@ export default function ChatPage() {
         setMarks([]);
         setMarkMode(false);
       }
-      if (dictation.listening) dictation.stop();
       setSending(true);
       setOptimistic(text || null);
       setOptimisticImage(images[0] ?? null);
@@ -1289,7 +1285,7 @@ export default function ChatPage() {
         stopRetryTitlePulse(); // the tab title goes back to being a title
       }
     },
-    [session, sending, dictation, chatModel, paperModel, pickedTemplateId, marks, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
+    [session, sending, chatModel, paperModel, pickedTemplateId, marks, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
   );
 
   // ---- The template pick (STEP 1 of the strict UX flow) ---------------------
@@ -2273,11 +2269,11 @@ export default function ChatPage() {
                 {/* The voice door — a calm outlined step, not a shout. One
                     plain line: what it does, nothing about engines. */}
                 <button
-                  onClick={() => setVoiceOpen(true)}
+                  onClick={openVoiceGolu}
                   className="mt-4 h-10 px-4 rounded-xl border border-zinc-300 bg-white hover:border-zinc-500 hover:bg-zinc-50 text-zinc-800 text-[13px] font-bold flex items-center gap-2 transition shadow-sm max-w-full"
-                  title="Talk to Golu — speak, and he writes"
+                  title="Speak — Golu writes it down right here"
                 >
-                  <Mic className="w-4 h-4 shrink-0" />
+                  <GoluVoiceIcon className="w-4 h-4 shrink-0" />
                   <span className="truncate">Speak to Golu</span>
                 </button>
               </div>
@@ -2805,7 +2801,7 @@ export default function ChatPage() {
         <footer
           className="shrink-0 bg-zinc-100 px-2.5 sm:px-4 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
         >
-          <div className="max-w-2xl mx-auto space-y-1">
+          <div className="relative max-w-2xl mx-auto space-y-1">
             {pendingFiles.length > 0 && (
               // The attachment tray — photos AND PDFs wait here; NOTHING is
               // sent until the teacher presses Send (user mandate).
@@ -2946,25 +2942,6 @@ export default function ChatPage() {
               </button>
             )}
 
-            {(dictation.listening || dictation.busy) && (
-              <p className="px-2 text-xs text-zinc-500 flex items-center gap-1.5">
-                {dictation.listening ? (
-                  <>
-                    <span className="w-1.5 h-1.5 rounded-full bg-red-500 animate-pulse" />
-                    Recording… {dictation.elapsed}s — tap the mic again to send
-                  </>
-                ) : (
-                  <>
-                    <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin" />
-                    Listening…
-                  </>
-                )}
-              </p>
-            )}
-            {dictation.lastError && (
-              <p className="px-2 text-xs text-red-600">{friendlyError(dictation.lastError)}</p>
-            )}
-
             <Composer
               value={input}
               onChange={setInput}
@@ -2973,9 +2950,23 @@ export default function ChatPage() {
               suggestCamera={suggestCamera}
               onOpenCamera={() => setCameraOpen(true)}
               onAttach={(e) => void handleGalleryPick(e)}
-              dictation={dictation}
+              onSpeak={openVoiceGolu}
               hasAttachments={pendingFiles.length > 0}
             />
+
+            {/* THE FLOATING VOICE — Golu drops from the sky to right here,
+                above the composer, slightly enlarged; the chat behind stays
+                untouched and usable (never a screen transition). */}
+            {voiceGolu && (
+              <VoiceGolu
+                key={voiceGoluKey}
+                lang={lang}
+                onTranscribed={(t) =>
+                  setInput((v) => (v ? `${v} ${t}`.trim() : t))
+                }
+                onClose={() => setVoiceGolu(false)}
+              />
+            )}
           </div>
         </footer>
       </div>
@@ -3184,14 +3175,6 @@ export default function ChatPage() {
         open={cameraOpen}
         onClose={() => setCameraOpen(false)}
         onCapture={handleCameraCapture}
-      />
-      <VoiceMode
-        open={voiceOpen}
-        onClose={() => setVoiceOpen(false)}
-        session={session}
-        sending={sending}
-        onSend={(text) => void send(text)}
-        lang={lang}
       />
       {recallView && (
         <PaperSheet
