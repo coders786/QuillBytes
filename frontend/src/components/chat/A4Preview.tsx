@@ -143,6 +143,9 @@ export default function A4Preview({
   const [zoom, setZoom] = useState(1);
   const [pageCount, setPageCount] = useState(1);
   const [ready, setReady] = useState(false);
+  // The iframe's LAYOUT height (it is transform-scaled on screen) — the
+  // marker's math needs layout*zoom to know where the VISIBLE sheet ends.
+  const [frameH, setFrameH] = useState(1123);
   const switching = false;
 
   // Scale-to-fit: the A4 sheet is 794px wide at 96dpi (210mm); the pane's
@@ -175,7 +178,10 @@ export default function A4Preview({
       // The iframe grows with its content; the wrapper scrolls.
       const grow = () => {
         const h = idoc.body?.scrollHeight || 0;
-        if (h > 0) frame.style.height = `${h + 24}px`;
+        if (h > 0) {
+          frame.style.height = `${h + 24}px`;
+          setFrameH(h + 24);
+        }
       };
       grow();
       setTimeout(grow, 250); // late fonts / images
@@ -239,19 +245,22 @@ export default function A4Preview({
 
   const versions = artifact.versions || [];
 
-  /** THE MARKER: a click on the canvas in mark mode drops a pin at that
-   *  vertical position (percentage of the whole rendered content). */
+  /** THE MARKER: a click on the shield in mark mode drops a pin at that
+   *  vertical position — a percentage of the VISIBLE sheet (layout height
+   *  × zoom), so the pin lands exactly where the teacher tapped, at any
+   *  zoom. */
   const handleCanvasClick = useCallback(
     (e: React.MouseEvent) => {
       if (!markMode || !onAddMark) return;
       const el = contentRef.current;
       if (!el) return;
+      const visualH = frameH * scale;
+      if (visualH <= 0) return;
       const rect = el.getBoundingClientRect();
-      if (rect.height <= 0) return;
-      const pct = Math.min(100, Math.max(0, ((e.clientY - rect.top) / rect.height) * 100));
+      const pct = Math.min(100, Math.max(0, ((e.clientY - rect.top) / visualH) * 100));
       onAddMark(Math.round(pct * 10) / 10);
     },
-    [markMode, onAddMark]
+    [markMode, onAddMark, frameH, scale]
   );
 
   return (
@@ -388,10 +397,12 @@ export default function A4Preview({
           />
           {/* THE MARK SHIELD: in mark mode a transparent sheet rides ABOVE
               the iframe — the sandboxed document would swallow every click
-              otherwise, and the pins would never land. */}
+              otherwise, and the pins would never land. Its height is the
+              VISIBLE sheet (layout × zoom), never the raw layout box. */}
           {markMode && (
             <div
-              className="absolute inset-0 z-[5] cursor-crosshair"
+              className="absolute left-0 right-0 top-0 z-[5] cursor-crosshair"
+              style={{ height: frameH * scale }}
               onClick={handleCanvasClick}
               aria-label="Mark a spot on the sheet"
               role="application"
