@@ -102,6 +102,21 @@ function safeRemove(key: string): void {
   }
 }
 
+/**
+ * THE LIBRARY EVENT (v3 plan): every library mutation is announced on the
+ * window so the dormant cloud mirror (lib/cloudSync.ts) can follow without
+ * the chat flow ever calling into it — zero coupling, zero cost when the
+ * cloud layer is dormant (the listener simply does not exist yet).
+ */
+function notifyLibrary(kind: "saved" | "deleted", id: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.dispatchEvent(new CustomEvent("sd-library-change", { detail: { kind, id } }));
+  } catch {
+    /* best-effort */
+  }
+}
+
 function chatKey(id: string): string {
   return `${CHAT_RECORD_PREFIX}${id}`;
 }
@@ -349,6 +364,7 @@ export function saveLocalChat(s: ComposeSessionState): void {
 
   const next = [roster, ...readIndex().filter((x) => x.id !== s.id)];
   writeIndex(next);
+  notifyLibrary("saved", s.id);
 }
 
 function evictOldestRecords(): void {
@@ -374,6 +390,7 @@ export function loadLocalChat(id: string): LocalChatRecord | null {
 export function deleteLocalChat(id: string): void {
   safeRemove(chatKey(id));
   writeIndex(readIndex().filter((x) => x.id !== id));
+  notifyLibrary("deleted", id);
 }
 
 export function renameLocalChat(id: string, title: string): void {
@@ -387,6 +404,7 @@ export function renameLocalChat(id: string, title: string): void {
     record.title = title;
     safeSet(chatKey(id), JSON.stringify(record));
   }
+  notifyLibrary("saved", id);
 }
 
 // ---------------------------------------------------------------------------

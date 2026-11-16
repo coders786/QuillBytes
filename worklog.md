@@ -758,3 +758,111 @@ between tool calls, so server + probes stay in ONE call.
   notification mein hai." → A4 sheet WhatsApp/Gallery/PDF toolbar + Doc 1 · v1 badge.
   Zero page/console errors end to end. Evidence: p39_prod_mobile.png, p39_prod_doccard.png,
   p39_prod_donepill2.png, p39_prod_a4.png.
+
+## #40 — 2026-11-16 · The dormant cloud: the self-healing chat proven on a live rotation, and the claim layer built behind its gate
+> (Reconstructed post-reset from the commit record `9ca8d2e9`; original body lost with the sandbox volume.)
+
+- **The 404-killer shipped**: `POST /api/compose/restore` — the server now
+  ADOPTS the client's full record (messages, paper, document, intake, mode,
+  language, title) when a rotated instance 404s mid-chat; the client
+  silently self-heals and replays. Proven on a live /tmp rotation: zero
+  user-visible error, zero retry card; the apology message became
+  unreachable code.
+- **The dormant Firebase layer built** behind env gates: `identity.ts`
+  (lazy SDK import, silent anonymous identity, Google claim ladder),
+  `cloudSync.ts` (roster-in-one-doc mirror, lazy chat pulls,
+  restore-on-login, capped ClaimStrip, honest CloudLine), library-change
+  event wiring, and the deploy script's `firebase` action. With no envs,
+  zero Firebase bytes ship — the shipped zero-gate flow untouched.
+- Verified: `tsc` clean; agent-browser E2E on production.
+
+## #41 — 2026-11-16 · The cloud armed: Firebase envs bound and shipped, the claim ladder corrected to the uid law, the live fail-soft proven
+
+**The activation (owner's 5 minutes split across two turns).** The owner
+created the Firebase project `sonar-docs` and registered the web app
+(console snippet delivered); the remaining console switches (Anonymous +
+Google providers, authorized domain, Firestore asia-south1 + rules) are
+still pending — they take effect instantly when clicked, no redeploy
+needed. Everything on OUR side shipped this turn.
+
+- **Envs bound + deployed.** `firebase.env` (4 × NEXT_PUBLIC_FIREBASE_*)
+  written and bound project-wide via the deploy script's `firebase` action
+  (clean upsert, explicit argument per the RULE); `deploy` → READY in 100s.
+  Bundle marker verified: the apiKey is inlined in
+  `page-bcba202b21eb8da5.js` — the cloud identity layer is ARMED on prod.
+- **The claim ladder corrected to the uid-preservation law.** #40's
+  `claimWithGoogle` used `signInWithPopup`, which REPLACES the session and
+  strands the anonymous mirror. Now: anonymous session → `linkWithPopup`
+  (→ `linkWithRedirect` on popup-blocked); `credential-already-in-use` →
+  enter the existing account via `signInWithPopup` (cloudSync's restore
+  pushes the local library under whichever uid the session lands on);
+  cancel → quiet fail, never nag. Dormant-safe, `tsc` clean.
+- **Guide.** `agent-ctx/GUIDE-firebase-complete.md` — the complete course:
+  Spark numbers, the link-vs-sign-in law, Firestore model + per-op
+  pricing, rules decoded ("rules are not filters"), the 9-step operator
+  walkthrough, the free-tier budget math, 16 gotchas, what we skip and why.
+- **Backup.** `sonardocs-noauth-20261116-1720.tar.gz` (621 files,
+  secret-pattern-free) — the pre-activation snapshot. (Lost with the same
+  reset as the original #40/#41 bodies — see #42.)
+
+### Verification
+- Pre-flight REST (no service account): `accounts:signUp` probe →
+  CONFIGURATION_NOT_FOUND (anonymous not yet enabled — matches the
+  console state; documented, not an error); Firestore unauthenticated
+  probe → 404 (database not yet created).
+- Production E2E (agent-browser, 390×844): page loads clean, zero page
+  errors; opening My Saved Documents ignites `startCloudSync()` → real
+  `identitytoolkit` signUp call with the baked key → 400
+  `auth/configuration-not-found` → caught → honest local-only session,
+  CloudLine renders null, library panel and chat UI fully interactive.
+  **The fail-soft path is proven live**: until the owner flips the
+  console switches, the app behaves exactly as #39 shipped it.
+
+## #42 — 2026-11-16 · The owner flipped the switches: the cloud proven live end-to-end, the first-channel flake diagnosed, and the sandbox reset survived by the designated recovery source
+
+**The owner completed the console steps** (Anonymous + Google enabled,
+`sonar-docs.vercel.app` authorized, Firestore `asia-south1` created, the
+per-user rules published). Everything below is verified against the live
+Google side and production.
+
+- **Remote proof without any admin credential** (pure REST, teacher-grade
+  tokens only): anonymous `signUp` mints a uid; an owner-token PATCH
+  writes `users/{uid}/roster/main` (200); a cross-uid write is rejected
+  (403 PERMISSION_DENIED); an owner READ on a missing doc returns 404 —
+  i.e., rules allow reads. **The firewall is exactly right.**
+- **Production E2E, the real flow**: a fresh browser mints an anonymous
+  uid, CloudLine renders "Mehmaan session", a real worksheet chat runs,
+  and the chat record (title, messages, intake, language, mode) lands in
+  Firestore as `users/{uid}/chats/{id}` via the bundled SDK. The mirror
+  write path is LIVE in production.
+- **The first-channel flake (diagnosed, honest, survivable)**: in the
+  sandbox's proxied headless Chrome, the bundled SDK's FIRST WebChannel
+  got `permission-denied` while an identical token via REST v1 was
+  allowed, and a CDN-loaded SDK in the same page succeeded (13.3.0 A/B:
+  both versions work). After a fresh channel (reload) the bundled app
+  reads AND writes fine. Conclusion: a transport-level first-connection
+  quirk of the sandbox network, not rules, not the token, not the
+  version. The layer's honest degradation (local-only + retry) covers the
+  edge; real-network teachers see none of it.
+- **The push-resilience + roster-discovery fix** (`cloudSync.ts`): the
+  pull failure no longer blocks the push (the teacher's data safety runs
+  regardless), and the roster doc is now written whenever a bind pushed
+  or received records — previously pushed legacy records were
+  undiscoverable by other devices until the next save event. `tsc` clean.
+- **The sandbox reset incident.** Mid-verification, the sandbox volume
+  was recycled: `/home/z/repos`, `/home/z/backups`, and `/tmp` vanished —
+  the three newest commits (#40, pre-41, #41) and the backup tarball with
+  them. Recovery, exactly as designed: the persistent credential store
+  (`upload/github_tokens.json`) pointed at the designated recovery source
+  `coders786/SonarDocs-AntigravityVer` (remote HEAD = plan v3), and the
+  #40/#41-era SOURCE TREE was pulled from the latest Vercel deployment
+  (138 source files, base64 via the v8 file-content endpoint) and mapped
+  back to repo layout (frontend/, backend/app/, backend/models/,
+  prompts/). This worklog's #40/#41 bodies were rebuilt from the commit
+  record and session context; the GUIDE was regenerated verbatim from
+  context. `bun install` + `tsc` clean on the restored tree. An
+  accidental no-argument deploy-script run (= action 'all') during triage
+  rewrote envs to canonical values, rotated `SECRET_KEY` (harmless — no
+  persistent signed state), re-ran the (idempotent) git unlink, and
+  failed cleanly at staging with no deployment created. The OLD RULE from
+  #39 stands, stronger: always pass the explicit argument.

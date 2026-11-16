@@ -37,6 +37,7 @@ import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
 import { RetryCard, RetryChips, type RetryNotice } from "@/components/chat/RetryCard";
+import ClaimStrip from "@/components/chat/ClaimStrip";
 import SavedDocsPanel, {
   collectSavedDocs,
   type SavedDocRow,
@@ -3689,6 +3690,10 @@ export default function ChatPage() {
         onSubmit={submitQuestions}
         onClose={closeQuestionModal}
       />
+
+      {/* THE CLAIM STRIP (dormant until Firebase envs exist) — the value-moment
+          offer under the first "Ho gaya!"; capped, self-clearing. */}
+      <ClaimStrip />
 
       {/* MY SAVED DOCUMENTS — the panel and the full viewer (view / re-share
           / re-download any past document, no file manager involved). */}
