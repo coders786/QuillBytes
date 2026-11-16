@@ -1225,12 +1225,40 @@ def _build_user_content(
 # is still no silent rotation, no silent anything.
 # ---------------------------------------------------------------------------
 
+_POOL_CURSOR = {"i": 0}
+
+
 def _rotating(client_builder: Any, fn) -> Any:
-    """Build a client on the first pool key and run `fn(client)` once.
-    Historical name kept for the import surface; the retry policy lives in
-    dispatch.run_with_visible_retry (visible, bounded, announced)."""
-    client = client_builder(_candidate_keys()[0], CALL_TIMEOUT_MS)
-    return fn(client)
+    """Run `fn(client)` across the KEY POOL — the pool exists precisely to
+    survive per-key 429/503 velocity limits (found live 2026-11-17: the
+    historical "rotating" built every client on pool[0], so one rate-limited
+    key killed the whole turn while five healthy keys sat idle). This call
+    walks the pool from the last healthy key: a retryable status hops to the
+    NEXT key inside the same attempt, a hard truth raises immediately, and
+    the outer dispatch.run_with_visible_retry keeps its announced attempts
+    on top (a fresh outer attempt starts on the key after the last hop).
+    The retry policy stays visible and bounded; the cursor persists across
+    calls so consecutive turns don't hammer the same tired key first."""
+    keys = _candidate_keys() or [""]
+    n = len(keys)
+    start = _POOL_CURSOR["i"] % n
+    last_exc: Optional[BaseException] = None
+    for step in range(n):
+        idx = (start + step) % n
+        client = client_builder(keys[idx], CALL_TIMEOUT_MS)
+        try:
+            result = fn(client)
+            _POOL_CURSOR["i"] = idx  # the last healthy key goes first next time
+            return result
+        except Exception as exc:  # noqa: BLE001 — the pool walk IS the retry
+            last_exc = exc
+            code = upstream_status_code(exc)
+            if not is_retryable_status(code) or step == n - 1:
+                raise
+    # every key failed with a retryable status — the next outer attempt
+    # (run_with_visible_retry keeps announcing) starts one key ahead
+    _POOL_CURSOR["i"] = (start + 1) % n
+    raise last_exc  # pragma: no cover
 
 
 class _LiveTokenScrubber:

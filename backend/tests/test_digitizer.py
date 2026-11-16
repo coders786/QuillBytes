@@ -308,3 +308,74 @@ def test_escaped_newlines_in_cells_become_real_line_breaks():
     }
     html = dig.build_digitized_html([data], [_page_photo()], fallback_title="X")
     assert "سوال\n" in html and "الف" in html
+
+
+# ---------------------------------------------------------------------------
+# THE POOL WALK — one tired key never kills the turn (found live: 429 on
+# pool[0] while five healthy keys sat idle because _rotating never rotated)
+# ---------------------------------------------------------------------------
+
+def test_rotating_walks_the_pool_on_retryable_status(monkeypatch):
+    from app.services import compose_agent as ca
+
+    ca._POOL_CURSOR["i"] = 0
+    built_on = []
+
+    def _builder(key, timeout_ms):
+        built_on.append(key)
+        return object()
+
+    # drive with a controllable fn: fail on the first two keys, pass on the third
+    calls = {"n": 0}
+
+    def _fn2(client):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            raise RuntimeError("429 Resource exhausted")
+        return "ok"
+
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["k0", "k1", "k2", "k3"])
+    out = ca._rotating(_builder, _fn2)
+    assert out == "ok"
+    assert calls["n"] == 3
+    assert len(built_on) == 3
+    # the cursor advanced past the tired keys — next call starts on k2
+    assert ca._POOL_CURSOR["i"] == 2
+
+
+def test_rotating_hard_truth_raises_on_the_first_key(monkeypatch):
+    from app.services import compose_agent as ca
+
+    ca._POOL_CURSOR["i"] = 0
+    built_on = []
+
+    def _builder(key, timeout_ms):
+        built_on.append(key)
+        return object()
+
+    def _fn(client):
+        raise RuntimeError("400 FAILED_PRECONDITION")
+
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["k0", "k1"])
+    with pytest.raises(RuntimeError):
+        ca._rotating(_builder, _fn)
+    assert built_on == ["k0"]  # no second key was even built
+
+
+def test_rotating_exhausted_pool_raises_the_last_error(monkeypatch):
+    from app.services import compose_agent as ca
+
+    ca._POOL_CURSOR["i"] = 0
+    calls = {"n": 0}
+
+    def _builder(key, timeout_ms):
+        return object()
+
+    def _fn(client):
+        calls["n"] += 1
+        raise RuntimeError("503 unavailable")
+
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["k0", "k1"])
+    with pytest.raises(RuntimeError):
+        ca._rotating(_builder, _fn)
+    assert calls["n"] == 2  # every key got one honest attempt
