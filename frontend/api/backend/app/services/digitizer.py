@@ -34,6 +34,7 @@ from __future__ import annotations
 import base64
 import io
 import json
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 # ---------------------------------------------------------------------------
@@ -78,6 +79,12 @@ _DIGITIZER_SYSTEM = (
     "BBOX: normalized 0-1000, [ymin, xmin, ymax, xmax] relative to the whole "
     "page image, tight around the element. Every graphic block MUST carry a "
     "bbox (it is cropped from the original photo); text blocks may carry one.\n\n"
+    "BLOCK GRANULARITY: text_verbatim and every row cell are PLAIN strings — "
+    "never Python/JSON list syntax, never ['...'] wrappers, never escaped "
+    "quotes around whole lines. One question or line per block: a numbered "
+    "question is a line block, its printed options are the NEXT line block "
+    "(or a list block with one option per row) — never one giant paragraph "
+    "for the whole paper.\n\n"
     "NUQTA DISCIPLINE (Sindhi/Urdu): dots decide letters — count and position "
     "every nuqta cluster against the ink before choosing between "
     "ب/پ/ت/ٹ/ث, ج/چ/ح/خ, د/ڈ/ذ, ر/ڑ/ز, س/ش, ف/ق, ک/گ, ن/ں, ی/ے. Sindhi uses "
@@ -389,6 +396,22 @@ def _esc(s: Any) -> str:
         .replace(">", "&gt;")
     )
 
+_PY_LIST_WRAP = re.compile(r"^\s*\[\s*['\"](.*)['\"]\s*\]\s*$", re.S)
+
+
+def _clean_cell(s: Any) -> str:
+    """Deterministic output scrub: models occasionally wrap a block/row
+    string in Python-literal syntax (['...']) — the digitized copy must show
+    the TEXT, never the quotation syntax. Zero model tokens, applied on the
+    way out."""
+    t = str(s or "")
+    m = _PY_LIST_WRAP.match(t)
+    if m:
+        t = m.group(1)
+    # a literal "\\n" (backslash-n) in the text becomes a real newline here
+    t = t.replace("\\n", "\n")
+    return t.strip()
+
 
 _FONT_STACK = "'Amiri','Noto Naskh Arabic','Lateef','Jameel Noori Nastaleeq',serif"
 
@@ -484,9 +507,12 @@ def build_digitized_html(
                 if rows:
                     cells_html: List[str] = []
                     for row in rows[:60]:
-                        if not isinstance(row, list):
-                            continue
-                        tds = "".join(f"<td>{_esc(c)}</td>" for c in row[:12])
+                        if isinstance(row, list):
+                            tds = "".join(
+                                f"<td>{_esc(_clean_cell(c))}</td>" for c in row[:12]
+                            )
+                        else:
+                            tds = f"<td>{_esc(_clean_cell(row))}</td>"
                         cells_html.append(f"<tr>{tds}</tr>")
                     parts.append(f'<table class="blk-table">{"".join(cells_html)}</table>')
                 continue
@@ -494,27 +520,36 @@ def build_digitized_html(
                 items = blk.get("rows") or []
                 if not items and text:
                     items = [ln for ln in str(text).split("\n") if ln.strip()]
-                lis = "".join(f"<li>{_esc(i)}</li>" for i in items[:60])
+                lis = "".join(
+                    f"<li>{_esc(_clean_cell(i))}</li>"
+                    for i in items[:60]
+                    if _clean_cell(i)
+                )
                 if lis:
                     parts.append(f'<ul class="blk-list">{lis}</ul>')
                 continue
             if kind == "heading":
-                if text:
-                    parts.append(f'<h2 class="blk-heading">{_esc(text)}</h2>')
+                clean = _clean_cell(text)
+                if clean:
+                    parts.append(f'<h2 class="blk-heading">{_esc(clean)}</h2>')
                 continue
             if kind == "margin_note":
-                if text:
-                    parts.append(f'<aside class="blk-margin">{_esc(text)}</aside>')
+                clean = _clean_cell(text)
+                if clean:
+                    parts.append(f'<aside class="blk-margin">{_esc(clean)}</aside>')
                 continue
             if kind == "footer":
-                if text:
-                    parts.append(f'<p class="blk-footer">{_esc(text)}</p>')
+                clean = _clean_cell(text)
+                if clean:
+                    parts.append(f'<p class="blk-footer">{_esc(clean)}</p>')
                 continue
             # paragraph / line (and any unknown kind with text)
             if text:
-                cls = "blk-paragraph" if (kind == "paragraph" or "\n" in str(text)) else "blk-line"
-                style = f' style="text-align:{css_align}"' if cls == "blk-line" else ""
-                parts.append(f'<p class="{cls}"{style}>{_esc(text)}</p>')
+                clean = _clean_cell(text)
+                if clean:
+                    cls = "blk-paragraph" if ("\n" in clean) else "blk-line"
+                    style = f' style="text-align:{css_align}"' if cls == "blk-line" else ""
+                    parts.append(f'<p class="{cls}"{style}>{_esc(clean)}</p>')
 
         page_sections.append(f'<section class="page">{"".join(parts)}</section>')
 

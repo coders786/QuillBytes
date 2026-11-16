@@ -274,3 +274,37 @@ def test_execute_digitize_all_pages_failed_is_honest(monkeypatch):
     ok, payload = ca._execute_tool(ca.TOOL_DIGITIZE, {}, state)
     assert not ok and "digitized" in payload["error"] and payload["digitized"] is False
     assert state["tool_events"] == []  # nothing invented
+
+
+# ---------------------------------------------------------------------------
+# the deterministic output scrub — Python-literal wrappers never reach the A4
+# ---------------------------------------------------------------------------
+
+def test_python_literal_wrappers_are_scrubbed_from_rows_and_text():
+    data = {
+        "language": "sindhi",
+        "direction": "rtl",
+        "title": "سوال",
+        "blocks": [
+            {"kind": "list", "rows": ["['1- سوال پهريون\\nالف ، ب']", "['2- ٻيو سوال']"]},
+            {"kind": "line", "text_verbatim": "['3- ٽيون سوال']"},
+            {"kind": "table", "rows": [["['سوال']", "['نشان']"], ["['1']", "['5']"]]},
+        ],
+    }
+    html = dig.build_digitized_html([data], [_page_photo()], fallback_title="X")
+    assert "['" not in html and "']" not in html
+    assert "1- سوال پهريون" in html and "الف ، ب" in html
+    assert "2- ٻيو سوال" in html and "3- ٽيون سوال" in html
+    assert "<td>سوال</td>" in html and "<td>5</td>" in html
+
+
+def test_escaped_newlines_in_cells_become_real_line_breaks():
+    data = {
+        "language": "sindhi",
+        "direction": "rtl",
+        "blocks": [
+            {"kind": "list", "rows": ["['سوال\\nالف']"]},
+        ],
+    }
+    html = dig.build_digitized_html([data], [_page_photo()], fallback_title="X")
+    assert "سوال\n" in html and "الف" in html
