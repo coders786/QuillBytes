@@ -1227,6 +1227,32 @@ def _build_user_content(
 
 _POOL_CURSOR = {"i": 0}
 
+# A 400 that is THE KEY's fault, not the request's: expired/invalid
+# credentials and geo-restricted keys raise 400 on Google's API. The pool
+# walk hops to the next key for these instead of ending the turn — found
+# live 2026-11-17 (the primary AQ.* credential expired mid-production;
+# five healthy keys sat behind it).
+_KEY_LEVEL_400_MARKERS = (
+    "api key not valid",
+    "api_key_invalid",
+    "api key expired",
+    "api_key_expired",
+    "credentials expired",
+    "invalid_grant",
+    "user location is not supported",
+    "failed_precondition",
+)
+
+
+def _is_key_level_failure(exc: BaseException) -> bool:
+    """True when a 400-class error names the KEY (not the payload) as the
+    cause — those hop to the next pool key instead of ending the turn."""
+    code = upstream_status_code(exc)
+    if code != 400:
+        return False
+    msg = " ".join(str(exc).split()).lower()[:400]
+    return any(marker in msg for marker in _KEY_LEVEL_400_MARKERS)
+
 
 def _rotating(client_builder: Any, fn) -> Any:
     """Run `fn(client)` across the KEY POOL — the pool exists precisely to
@@ -1252,8 +1278,15 @@ def _rotating(client_builder: Any, fn) -> Any:
             return result
         except Exception as exc:  # noqa: BLE001 — the pool walk IS the retry
             last_exc = exc
-            code = upstream_status_code(exc)
-            if not is_retryable_status(code) or step == n - 1:
+            if _is_key_level_failure(exc) or step == n - 1:
+                # A key-level 400 (expired/invalid token, geo-blocked key) is
+                # THIS key's fault, not the payload's — the next key is the
+                # honest next attempt. A payload-level 400 raises at once.
+                if not _is_key_level_failure(exc):
+                    raise
+                if step == n - 1:
+                    raise
+            elif not is_retryable_status(upstream_status_code(exc)):
                 raise
     # every key failed with a retryable status — the next outer attempt
     # (run_with_visible_retry keeps announcing) starts one key ahead

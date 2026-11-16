@@ -343,7 +343,7 @@ def test_rotating_walks_the_pool_on_retryable_status(monkeypatch):
     assert ca._POOL_CURSOR["i"] == 2
 
 
-def test_rotating_hard_truth_raises_on_the_first_key(monkeypatch):
+def test_rotating_payload_level_400_raises_on_the_first_key(monkeypatch):
     from app.services import compose_agent as ca
 
     ca._POOL_CURSOR["i"] = 0
@@ -354,12 +354,46 @@ def test_rotating_hard_truth_raises_on_the_first_key(monkeypatch):
         return object()
 
     def _fn(client):
-        raise RuntimeError("400 FAILED_PRECONDITION")
+        raise RuntimeError("400 INVALID_ARGUMENT: Unable to process input image")
 
     monkeypatch.setattr(ca, "_candidate_keys", lambda: ["k0", "k1"])
     with pytest.raises(RuntimeError):
         ca._rotating(_builder, _fn)
-    assert built_on == ["k0"]  # no second key was even built
+    assert built_on == ["k0"]  # a payload-level 400 never hops
+
+
+def test_rotating_expired_or_geo_blocked_key_hops_to_the_next(monkeypatch):
+    """Found live 2026-11-17: the primary credential expired mid-production
+    (400 FAILED_PRECONDITION / 'API key not valid') — the turn must hop to
+    the next healthy key, never die while the pool still has life."""
+    from app.services import compose_agent as ca
+
+    ca._POOL_CURSOR["i"] = 0
+    calls = {"n": 0}
+
+    def _builder(key, timeout_ms):
+        return object()
+
+    def _fn(client):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise RuntimeError("400 FAILED_PRECONDITION. User location is not supported for the API use.")
+        return "ok"
+
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["k0", "k1"])
+    out = ca._rotating(_builder, _fn)
+    assert out == "ok" and calls["n"] == 2
+
+    def _dead_first(client):
+        calls["n"] += 1
+        if calls["n"] == 2:  # the very first invocation only (k0)
+            raise RuntimeError("400 API key not valid. Please pass a valid API key.")
+        return "ok"
+
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["k0", "k1", "k2"])
+    ca._POOL_CURSOR["i"] = 0
+    out = ca._rotating(_builder, _dead_first)
+    assert out == "ok"  # k1 answered
 
 
 def test_rotating_exhausted_pool_raises_the_last_error(monkeypatch):
