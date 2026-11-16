@@ -743,3 +743,18 @@ next-server from a dead session squatted port 3000 serving YESTERDAY'S code ("Pa
 by chatting" title) and survived a plain fuser -k — pkill -KILL -f next-server + verify the
 SERVED TITLE (not just HTTP 200) before probing; and the sandbox killed the dev server
 between tool calls, so server + probes stay in ONE call.
+
+- PROD VERIFICATION (agent-browser on sonar-docs.vercel.app, deploy dpl READY in 75s,
+  bundle chunk page-a1b876a31904a233.js — all #39 markers present): mobile 390x844
+  landing — bird 36x36 at the seat, elementFromPoint = his own wake button, "Aaj kya
+  banayen?" + Salam + "Golu se bolein — hands-free" live; full guided flow with REAL
+  Gemini: composer placeholder/aria now "Golu ko message likhein", shelf descriptions
+  in Roman from the BACKEND library ("School ki classic application: To-block, subject,
+  shareefana darkhwast…", "AI khud layout plan karta hai — Apna design khud banayen"),
+  modal shows "Sawal 1 / 6" + "Kis ke naam *" + "Jo diya hai usi se abhi banayen" +
+  "Sawal band karein", the "Aaj ki date" chip filled 2026-11-16, "Document banayen" ran
+  16.8s → DocumentCard (Doc 1 · v1, "WhatsApp par bhejein" hero, helper line, Kholein /
+  Photo save / PDF save badges) → real PDF save fired "Ho gaya! File Downloads folder /
+  notification mein hai." → A4 sheet WhatsApp/Gallery/PDF toolbar + Doc 1 · v1 badge.
+  Zero page/console errors end to end. Evidence: p39_prod_mobile.png, p39_prod_doccard.png,
+  p39_prod_donepill2.png, p39_prod_a4.png.
