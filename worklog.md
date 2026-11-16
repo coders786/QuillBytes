@@ -1038,3 +1038,63 @@ of user and the sindhi article."
   system, the honest chat report, the amber highlight, the cached-turn
   machinery (prefix cache armed on the multi-step source turns) and the
   temperature drops are all live on production.
+
+## #45 — 2026-11-17 · The per-line correction: the score lives on EACH LINE the AI OCRs
+
+USER CORRECTION (verbatim): "no no the confidence for each line the AI do ocr
+on specialy on Sindhi becuase it's hard to ocr so it does require human
+proofeeding." #44 scored per BLOCK — a multi-line paragraph carried ONE score,
+so a single unreadable line inside it either hid or swallowed neighbors. The
+honesty unit is the LINE.
+
+- SCHEMA: every text block may now carry `line_confidence[]` — ONE honest
+  0-100 per line/row, in order (single-line blocks keep `confidence` as the
+  line's score; list rows and table rows each get their own entry). The
+  CONFIDENCE law in the compact protocol was rewritten per-line: score EVERY
+  line, Sindhi/Urdu ink especially (nuqtas decide), below 60 = best reading +
+  honest low score + HUMAN proofreading of that exact line. The local-VLM JSON
+  contract grew the same field. Protocol 4,408 chars (still under the 4,500
+  pin), schema 1,098 (pin 2,500).
+- BUILDER (zero tokens, deterministic): `_line_confidences(blk, n)` aligns
+  one score per line/row — `line_confidence[i]` when the engine scored it,
+  the block score as fallback, None stays unflagged (missing honesty is
+  never invented). Paragraphs/headings/footers/margin notes render per-line
+  amber `<mark class="blk-lowconf" data-conf="NN">` — the mark lands on the
+  EXACT weak line, never the whole paragraph. Lists score per item (missing
+  entries fall back to the block score). Tables flag the weak ROW
+  (`tr.blk-lowconf-row` amber tint); the whole-table dashed outline fires
+  ONLY when the engine gave no row scores — with row scores the tint is
+  surgical.
+- THE REPORT GOES LINE-GRAINED: `low_confidence_lines()` now enumerates
+  individual lines/rows (capped 8) with their own scores — the chat names
+  the exact line text, not the block. `digitize_summary()` counts weak
+  LINES (same unit the highlights and the report use), so the doc card's
+  "N line(s) need a re-check" and the skill rail's count are line-true. The
+  digitize tool note now says every line was scored 0-100 and the flagged
+  ones "need HUMAN proofreading against the original photo".
+- BACKWARD SAFE: older engine output (block scores only) degrades exactly
+  as before — block score splits across its lines, whole-table outline,
+  everything still flagged, nothing lost. Suite 394 green (+8 per-line pins:
+  surgical mark placement, list fallback chain, per-row tables, unscored
+  lines never flagged, line-grained report + summary); tsc clean.
+
+- SHIPPED: commit 19dbb199 pushed (sandbox reset again mid-session — repo
+  re-cloned from coders786/SonarDocs-AntigravityVer via the upload PAT;
+  bundle synced backend/app+models+prompts → frontend/api/backend/*);
+  deploy_vercel_v2.py READY in 110s; /api/health green on gemini-3.7-flash.
+- PROD E2E (agent-browser, mobile 390×844, real Gemini, THE TRAP PAGE v2 —
+  synthetic Sindhi exam sheet regenerated with PIL+raqm: crisp letterhead +
+  Q1/Q2 with known ground truth, Q3 rendered then Gaussian-blurred beyond
+  legibility, dotted answer lines, PRINCIPAL stamp, signature squiggle):
+  digitized in 109.0s → doc card "1 line(s) need a re-check" (line-true) →
+  Golu's reply named the line honestly: "Please check Question 3
+  (سوال 3...), as that line was blurry in the photo and highlighted for
+  quick proofreading" → the A4 copy carries EXACTLY ONE amber mark,
+  data-conf="30", sitting on the Q3 line alone, transcribed with a literal
+  "..." where the ink was unreadable (NO fluent fabrication — the no-guess
+  law held under the per-line contract); Q1/Q2 read near-verbatim (nuqta-
+  level variants only) with NO marks; signature + stamp travel as real
+  crops with factual captions. All 3 render iframes (thumbnail/preview/
+  capture) agree on the single mark. Zero page errors, zero console errors.
+  The confidence system now speaks in the unit the teacher proofreads: the
+  line.
