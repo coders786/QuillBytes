@@ -25,7 +25,7 @@ TOKEN = _VC[1]
 TEAM = 'team_L9MwO5aMxclG5s4V1SNtHnNb'
 PROJECT = 'sonar-docs'
 API = 'https://api.vercel.com'
-REPO = '/home/z/repos/SonarDocs-AntigravityVer'
+REPO = '/home/z/repos/SonarDocs'
 STAGING = '/tmp/sonar-staging'
 
 def api(method, path, body=None, retries=3):

@@ -1,0 +1,706 @@
+     1→"""
+     2→THE DOCUMENT DIGITIZER — whole-document faithful digitization.
+     3→
+     4→User mandate (2026-11-17): "document digitizer. it should digitize whole
+     5→document with it's signatures and other things like layouts and it's exact
+     6→text. so optimize token counts."
+     7→
+     8→What the old chat OCR did with a document photo: a plain verbatim TEXT dump
+     9→(_batch_read_page) whose transcript rode INTO the orchestrator's context
+    10→(up to 16k chars, re-paid on every later turn) and was then RE-WRITTEN by
+    11→the author engine — layout, signatures, stamps and logos all lost, and the
+    12→rewrite bill paid in model tokens.
+    13→
+    14→What the digitizer does instead: ONE schema-constrained vision call per page
+    15→(compact digitizer protocol, not the 50k-char master prompt) returns the
+    16→page as ORDERED LAYOUT BLOCKS — every text layer verbatim, every graphic
+    17→element (signature / stamp / seal / logo / photograph / diagram / watermark)
+    18→classified with a normalized bbox. The deterministic builder below crops the
+    19→graphic regions from the ORIGINAL photo (PIL, zero model tokens) and embeds
+    20→them into a self-contained A4 HTML artifact — signatures and stamps travel
+    21→as real image crops inside the document, the text stays exact, and the
+    22→artifact flows through the whole existing delivery path (A4 preview, save,
+    23→WhatsApp share, true-WYSIWYG print). The orchestrator receives a ~150-token
+    24→summary instead of a 16k-char transcript.
+    25→
+    26→Token ledger (per page, approximate):
+    27→  before: read call (~1k in + 4k out) + transcript in orchestrator context
+    28→          (up to 16k chars re-paid every turn) + author rewrite (5-10k)
+    29→  after:  digitizer call (~1k in + 2-4k out) + deterministic build (0)
+    30→"""
+    31→
+    32→from __future__ import annotations
+    33→
+    34→import base64
+    35→import io
+    36→import json
+    37→import re
+    38→from typing import Any, Dict, List, Optional, Tuple
+    39→
+    40→# ---------------------------------------------------------------------------
+    41→# THE COMPACT DIGITIZER PROTOCOL — travels inline (small enough that a cache
+    42→# would cost more bookkeeping than it saves), engineered for EXACTNESS.
+    43→# ---------------------------------------------------------------------------
+    44→_DIGITIZER_SYSTEM = (
+    45→    "You are the DOCUMENT DIGITIZER inside SonarDocs: a forensic transcription "
+    46→    "engine that turns a photographed or scanned document into structured, "
+    47→    "layout-faithful data. Documents arrive in Sindhi (Arabic script, RTL), "
+    48→    "Urdu or English — handwritten, printed, or mixed. Your output is decoded "
+    49→    "by a machine against a strict schema; a human teacher receives a faithful "
+    50→    "digital copy built from it.\n\n"
+    51→    "EXACT TEXT (the first law): transcribe EVERY visible text layer verbatim — "
+    52→    "letterheads, logos' wording, titles, question/statement bodies, numbers, "
+    53→    "dates, marks, table cells, form labels, footers, page numbers, handwritten "
+    54→    "answers, marginal notes, under-lineations. Verbatim means EXACTLY what is "
+    55→    "written: original spelling, original punctuation, original digits "
+    56→    "(Eastern ۰۱۲۳۴۵۶۷۸۹ or Western 0-9 as written), abbreviations, "
+    57→    "misspellings, crossed-out words (wrap in [struck: ...]). Never fix, never "
+    58→    "complete, never solve, never drop a line, never merge two lines into one. "
+    59→    "Reading order is the page's own: RTL pages read right-to-left, top to "
+    60→    "bottom; the blocks array must follow it.\n\n"
+    61→    "LAYOUT (the second law): decompose the page into ordered blocks. Choose "
+    62→    "the honest kind per block: heading (letterhead line, section title), "
+    63→    "paragraph (multi-line prose kept as ONE block with \n line breaks), line "
+    64→    "(a standalone short line — question row, form line), list (bullet/numbered "
+    65→    "items, one string per item in rows), table (rows = list of cell-text "
+    66→    "lists, first list may be the header row), signature (signature area with "
+    67→    "or without a typed name under it), stamp/seal (ink stamps, embossed "
+    68→    "seals), logo (school/institution emblems, printed graphics), photograph "
+    69→    "(pasted photos, mugshots), diagram (drawings, maps, figures), watermark "
+    70→    "(security patterns), margin_note, footer.\n\n"
+    71→    "GRAPHIC ELEMENTS (the third law): signature strokes, stamps, seals, logos, "
+    72→    "photographs, diagrams and watermarks are NEVER transcribed as text. Give "
+    73→    "each one a bbox and a SHORT factual description (shape, ink colour, "
+    74→    "legend text only if clearly legible — a legend is quoted, a signature "
+    75→    "stroke is described, never read as letters). A signature block that also "
+    76→    "carries printed text (a typed name and designation under a line) splits "
+    77→    "into TWO blocks: the graphic signature (bbox over the strokes) and the "
+    78→    "text line (verbatim).\n\n"
+    79→    "BBOX: normalized 0-1000, [ymin, xmin, ymax, xmax] relative to the whole "
+    80→    "page image, tight around the element. Every graphic block MUST carry a "
+    81→    "bbox (it is cropped from the original photo); text blocks may carry one.\n\n"
+    82→    "BLOCK GRANULARITY: text_verbatim and every row cell are PLAIN strings — "
+    83→    "never Python/JSON list syntax, never ['...'] wrappers, never escaped "
+    84→    "quotes around whole lines. One question or line per block: a numbered "
+    85→    "question is a line block, its printed options are the NEXT line block "
+    86→    "(or a list block with one option per row) — never one giant paragraph "
+    87→    "for the whole paper.\n\n"
+    88→    "NUQTA DISCIPLINE (Sindhi/Urdu): dots decide letters — count and position "
+    89→    "every nuqta cluster against the ink before choosing between "
+    90→    "ب/پ/ت/ٹ/ث, ج/چ/ح/خ, د/ڈ/ذ, ر/ڑ/ز, س/ش, ف/ق, ک/گ, ن/ں, ی/ے. Sindhi uses "
+    91→    "ڪ (U+06A9), ھ (do-cashmi), and the Sindhi-only ڊ ڏ ڌ ٻ ڄ ڃ ڇ ڳ ڱ ڻ ٽ ٿ ڀ. "
+    92→    "A plausible sentence is NOT evidence — when strokes stay ambiguous after "
+    93→    "honest effort, transcribe your best reading and add the word to "
+    94→    "uncertain[].\n\n"
+    95→    "CONFIDENCE (the fourth law): every block carries confidence, an HONEST 0-100 "
+    96→    "self-score of THIS block's reading: 90+ crisp ink, nuqtas verified; 60-89 "
+    97→    "readable with real doubt; BELOW 60 the ink did not support a certain reading — "
+    98→    "best reading, honest low score; the low score HIGHLIGHTS the line on the "
+    99→    "teacher's copy for a human re-check. NEVER inflate a score to look competent. "
+   100→    "Graphics score the crop's classification certainty.\n\n"
+   101→    "EFFORT DISCIPLINE: verify each region ONCE — decide, score, move on; never "
+   102→    "re-read the same line. An honest low score is correct output; spend effort "
+   103→    "where the ink CAN decide.\n\n"
+   104→    "OUTPUT: one minified JSON object matching the schema exactly. No prose, "
+   105→    "no markdown, no commentary. language = the dominant language name "
+   106→    "(sindhi | urdu | english), direction = rtl | ltr, title = the document's "
+   107→    "own title or letterhead institution line (for the file name)."
+   108→)
+   109→
+   110→_DIGITIZER_SCHEMA: Dict[str, Any] = {
+   111→    "type": "object",
+   112→    "properties": {
+   113→        "language": {"type": "string", "nullable": True},
+   114→        "direction": {"type": "string", "enum": ["rtl", "ltr"], "nullable": True},
+   115→        "title": {"type": "string", "nullable": True},
+   116→        "blocks": {
+   117→            "type": "array",
+   118→            "items": {
+   119→                "type": "object",
+   120→                "properties": {
+   121→                    "kind": {
+   122→                        "type": "string",
+   123→                        "enum": [
+   124→                            "heading", "paragraph", "line", "list", "table",
+   125→                            "signature", "stamp", "seal", "logo", "photograph",
+   126→                            "diagram", "watermark", "margin_note", "footer",
+   127→                        ],
+   128→                    },
+   129→                    "text_verbatim": {"type": "string", "nullable": True},
+   130→                    "rows": {
+   131→                        "type": "array",
+   132→                        "items": {"type": "array", "items": {"type": "string"}},
+   133→                        "nullable": True,
+   134→                    },
+   135→                    "description": {"type": "string", "nullable": True},
+   136→                    "confidence": {"type": "number", "nullable": True},
+   137→                    "bbox": {"type": "array", "items": {"type": "number"}, "nullable": True},
+   138→                    "align": {
+   139→                        "type": "string",
+   140→                        "enum": ["right", "left", "center"],
+   141→                        "nullable": True,
+   142→                    },
+   143→                },
+   144→                "required": ["kind"],
+   145→            },
+   146→        },
+   147→        "uncertain": {"type": "array", "items": {"type": "string"}, "nullable": True},
+   148→    },
+   149→    "required": ["blocks"],
+   150→}
+   151→
+   152→# THE CONFIDENCE MANDATE (user, 2026-11-17): a block the model scored
+   153→# below this is HIGHLIGHTED on the digitized copy and named in the chat —
+   154→# the honest "these lines I did not understand" channel. Missing scores
+   155→# (older engines) stay unflagged; honesty never punishes silence.
+   156→_LOWCONF_THRESHOLD = 60
+   157→
+   158→# Kinds whose region is cropped from the original photo and embedded as an
+   159→# image in the digitized copy. Text kinds never crop.
+   160→_GRAPHIC_KINDS = {"signature", "stamp", "seal", "logo", "photograph", "diagram", "watermark"}
+   161→
+   162→# Text kinds rendered as text in the digitized copy.
+   163→_TEXT_KINDS = {"heading", "paragraph", "line", "list", "margin_note", "footer"}
+   164→
+   165→_DIGITIZER_MODEL_IMAGE_MAX_EDGE = 2200  # long edge sent to the model (px)
+   166→_CROP_MAX_EDGE = 1400       # embedded crops are capped for HTML weight
+   167→_CROP_MAX_BYTES = 220_000   # per-crop budget inside the self-contained HTML
+   168→_MIN_CROP_UPSCALE_EDGE = 360  # tiny crops upscale so strokes stay readable
+   169→
+   170→
+   171→def _prepare_bytes(blob: bytes) -> bytes:
+   172→    """One normalized page image for the model call: EXIF-straightened,
+   173→    downscaled to the digitizer edge cap, re-encoded as high-quality JPEG
+   174→    (photographs of documents carry no nuqta-critical sub-glyph dots that
+   175→    q90 chroma would kill — the ORIGINAL blob is what crops come from)."""
+   176→    try:
+   177→        from PIL import Image, ImageOps
+   178→
+   179→        with Image.open(io.BytesIO(blob)) as im:
+   180→            im = ImageOps.exif_transpose(im)
+   181→            w, h = im.size
+   182→            long_edge = max(w, h)
+   183→            if long_edge > _DIGITIZER_MODEL_IMAGE_MAX_EDGE:
+   184→                scale = _DIGITIZER_MODEL_IMAGE_MAX_EDGE / float(long_edge)
+   185→                im = im.resize(
+   186→                    (max(1, round(w * scale)), max(1, round(h * scale))),
+   187→                    Image.Resampling.LANCZOS,
+   188→                )
+   189→            buf = io.BytesIO()
+   190→            im.convert("RGB").save(buf, "JPEG", quality=92, optimize=True)
+   191→            out = buf.getvalue()
+   192→            return out if len(out) < len(blob) else blob
+   193→    except Exception:
+   194→        return blob
+   195→
+   196→
+   197→def _block_confidence(blk: Dict[str, Any]) -> Optional[int]:
+   198→    """The block's honest self-score as an int, or None when the engine
+   199→    did not score it. Out-of-range scores clamp into 0-99."""
+   200→    c = blk.get("confidence")
+   201→    try:
+   202→        c = int(round(float(c)))
+   203→    except Exception:
+   204→        return None
+   205→    if c < 0:
+   206→        c = 0
+   207→    if c > 99:
+   208→        c = 99
+   209→    return c
+   210→
+   211→
+   212→def _parse_digitized(raw: str, response: Any) -> Optional[Dict[str, Any]]:
+   213→    """Decode the schema-constrained reply defensively."""
+   214→    text = (getattr(response, "text", "") or raw or "").strip()
+   215→    if not text:
+   216→        return None
+   217→    # fenced ```json blocks (local VLM) peel off before parsing
+   218→    if "```" in text:
+   219→        import re as _re
+   220→
+   221→        fence = _re.search(r"```(?:json)?\s*(\{.*?\})\s*```", text, _re.S)
+   222→        if fence:
+   223→            text = fence.group(1)
+   224→    try:
+   225→        data = json.loads(text)
+   226→        if isinstance(data, dict):
+   227→            return data
+   228→    except Exception:
+   229→        pass
+   230→    # last resort: the first balanced {...} span
+   231→    start = text.find("{")
+   232→    if start >= 0:
+   233→        depth = 0
+   234→        for i in range(start, len(text)):
+   235→            if text[i] == "{":
+   236→                depth += 1
+   237→            elif text[i] == "}":
+   238→                depth -= 1
+   239→                if depth == 0:
+   240→                    try:
+   241→                        data = json.loads(text[start : i + 1])
+   242→                        if isinstance(data, dict):
+   243→                            return data
+   244→                    except Exception:
+   245→                        break
+   246→                    break
+   247→    parsed = getattr(response, "parsed", None)
+   248→    return parsed if isinstance(parsed, dict) else None
+   249→
+   250→
+   251→def digitize_page(
+   252→    client: Any,
+   253→    types: Any,
+   254→    blob: bytes,
+   255→    mime: str,
+   256→    model: Optional[str] = None,
+   257→    thinking_level: str = "medium",
+   258→    hint: str = "",
+   259→) -> Dict[str, Any]:
+   260→    """ONE vision call: the whole page in, the ordered layout-block JSON out.
+   261→
+   262→    `hint` carries the teacher's own words (goal) — appended as a short
+   263→    focus line; it never overrides the exact-text law."""
+   264→    prepared = _prepare_bytes(blob)
+   265→    task = "Digitize this document page completely — exact text, layout blocks, graphic regions with bboxes."
+   266→    if hint:
+   267→        task += f" Teacher's focus (secondary to exactness): {hint[:160]}"
+   268→    config = types.GenerateContentConfig(
+   269→        temperature=0.0,
+   270→        max_output_tokens=16_384,
+   271→        thinking_config=types.ThinkingConfig(
+   272→            thinking_level=thinking_level, include_thoughts=False
+   273→        ),
+   274→        response_mime_type="application/json",
+   275→        response_schema=_DIGITIZER_SCHEMA,
+   276→        system_instruction=_DIGITIZER_SYSTEM,
+   277→    )
+   278→    response = client.models.generate_content(
+   279→        model=model or "gemini-3.6-flash",
+   280→        contents=[
+   281→            types.Content(
+   282→                role="user",
+   283→                parts=[
+   284→                    types.Part.from_bytes(
+   285→                        data=prepared, mime_type="image/jpeg" if not prepared[:8] == b"\x89PNG\r\n\x1a\n" else "image/png"
+   286→                    ),
+   287→                    types.Part.from_text(text=task),
+   288→                ],
+   289→            )
+   290→        ],
+   291→        config=config,
+   292→    )
+   293→    data = _parse_digitized("", response) or {}
+   294→    if not isinstance(data.get("blocks"), list):
+   295→        data["blocks"] = []
+   296→    return data
+   297→
+   298→
+   299→def digitize_page_via_local_vlm(
+   300→    blob: bytes,
+   301→    mime: str,
+   302→    hint: str = "",
+   303→) -> Dict[str, Any]:
+   304→    """The LOCAL VLM runtime — the honest second engine (same pattern as the
+   305→    batch pipeline's agentic fallback): used when the Gemini engine is
+   306→    unavailable (no key, geo-block, hard outage) so the digitizer still
+   307→    works. The ocr-service wraps the local vision model; no schema
+   308→    constrained decoding there, so the JSON contract travels in the prompt
+   309→    and the reply is parsed defensively."""
+   310→    import httpx
+   311→
+   312→    from app.config import settings as _settings
+   313→
+   314→    prepared = _prepare_bytes(blob)
+   315→    image_b64 = base64.b64encode(prepared).decode("ascii")
+   316→    task = (
+   317→        "Digitize this document page completely. Reply with ONLY the raw JSON object — "
+   318→        "no markdown fences, no prose — matching exactly this shape: "
+   319→        '{"language":"sindhi|urdu|english","direction":"rtl|ltr","title":"...",'
+   320→        '"blocks":[{"kind":"heading|paragraph|line|list|table|signature|stamp|seal|logo|'
+   321→        'photograph|diagram|watermark|margin_note|footer","text_verbatim":"exact text or null",'
+   322→        '"rows":[["cell",..]..] or null,"description":"for graphics only",'
+   323→        '"confidence":0-100 honest reading score for this block,'
+   324→        '"bbox":[ymin,xmin,ymax,xmax] '
+   325→        "0-1000 for graphics,\"align\":\"right|left|center\"}],"
+   326→        '"uncertain":["words you were not sure about"]}. '
+   327→        "Every visible text layer verbatim in reading order; signature strokes/stamps/logos are "
+   328→        "described with a bbox, NEVER read as letters. Score every block honestly: below 60 "
+   329→        "means the ink did not support a certain reading — best reading, honest low score."
+   330→    )
+   331→    if hint:
+   332→        task += f" Teacher's focus (secondary to exactness): {hint[:160]}"
+   333→    body = {
+   334→        "system": _DIGITIZER_SYSTEM,
+   335→        "prompt": task,
+   336→        "images": [{"mime": "image/jpeg", "base64": image_b64}],
+   337→        "max_tokens": 16000,
+   338→    }
+   339→    r = httpx.post(
+   340→        f"{_settings.OCR_SERVICE_URL.rstrip('/')}/vision", json=body, timeout=240.0
+   341→    )
+   342→    r.raise_for_status()
+   343→    data = r.json()
+   344→    parsed = _parse_digitized(str(data.get("text") or ""), None) or {}
+   345→    if not isinstance(parsed.get("blocks"), list):
+   346→        parsed["blocks"] = []
+   347→    parsed["_engine"] = "local-vlm"
+   348→    return parsed
+   349→
+   350→
+   351→def crop_region(blob: bytes, bbox: Optional[List[float]]) -> Optional[bytes]:
+   352→    """Crop one graphic region from the ORIGINAL photo bytes.
+   353→
+   354→    bbox = [ymin, xmin, ymax, xmax] normalized 0-1000 (Gemini convention).
+   355→    Returns PNG bytes (bounded weight), or None when the bbox is unusable.
+   356→    """
+   357→    if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+   358→        return None
+   359→    try:
+   360→        ymin, xmin, ymax, xmax = [float(v) for v in bbox]
+   361→        # Degenerate point/line bboxes carry no region worth keeping.
+   362→        if (xmax - xmin) < 2 or (ymax - ymin) < 2:
+   363→            return None
+   364→    except Exception:
+   365→        return None
+   366→    try:
+   367→        from PIL import Image, ImageOps
+   368→
+   369→        with Image.open(io.BytesIO(blob)) as im:
+   370→            im = ImageOps.exif_transpose(im)
+   371→            W, H = im.size
+   372→            px1, py1, px2, py2 = (
+   373→                max(0.0, min(1000.0, xmin)) / 1000.0 * W,
+   374→                max(0.0, min(1000.0, ymin)) / 1000.0 * H,
+   375→                min(1000.0, max(xmin, xmax)) / 1000.0 * W,
+   376→                min(1000.0, max(ymin, ymax)) / 1000.0 * H,
+   377→            )
+   378→            pad_x = max(6.0, (px2 - px1) * 0.04)
+   379→            pad_y = max(6.0, (py2 - py1) * 0.06)
+   380→            box = (
+   381→                max(0, int(px1 - pad_x)),
+   382→                max(0, int(py1 - pad_y)),
+   383→                min(W, int(px2 + pad_x)),
+   384→                min(H, int(py2 + pad_y)),
+   385→            )
+   386→            if box[2] - box[0] < 8 or box[3] - box[1] < 8:
+   387→                return None
+   388→            crop = im.crop(box)
+   389→            cw, ch = crop.size
+   390→            # Tiny crops upscale so strokes enter the HTML readable.
+   391→            if max(cw, ch) < _MIN_CROP_UPSCALE_EDGE:
+   392→                k = min(3.0, _MIN_CROP_UPSCALE_EDGE / float(max(cw, ch)))
+   393→                crop = crop.resize(
+   394→                    (max(1, round(cw * k)), max(1, round(ch * k))),
+   395→                    Image.Resampling.LANCZOS,
+   396→                )
+   397→            # Bounded weight: downscale oversized crops, then JPEG-compress
+   398→            # if still heavy (photos of stamps carry no text-critical detail).
+   399→            cw, ch = crop.size
+   400→            if max(cw, ch) > _CROP_MAX_EDGE:
+   401→                k = _CROP_MAX_EDGE / float(max(cw, ch))
+   402→                crop = crop.resize(
+   403→                    (max(1, round(cw * k)), max(1, round(ch * k))),
+   404→                    Image.Resampling.LANCZOS,
+   405→                )
+   406→            buf = io.BytesIO()
+   407→            crop.convert("RGB").save(buf, "PNG", optimize=True)
+   408→            out = buf.getvalue()
+   409→            if len(out) > _CROP_MAX_BYTES:
+   410→                buf = io.BytesIO()
+   411→                crop.convert("RGB").save(buf, "JPEG", quality=88, optimize=True)
+   412→                out = buf.getvalue()
+   413→            return out
+   414→    except Exception:
+   415→        return None
+   416→
+   417→
+   418→def _data_url(png: Optional[bytes]) -> Optional[str]:
+   419→    if not png:
+   420→        return None
+   421→    mime = "image/jpeg" if png[:2] == b"\xff\xd8" else "image/png"
+   422→    return f"data:{mime};base64," + base64.b64encode(png).decode("ascii")
+   423→
+   424→
+   425→def _esc(s: Any) -> str:
+   426→    return (
+   427→        str(s or "")
+   428→        .replace("&", "&amp;")
+   429→        .replace("<", "&lt;")
+   430→        .replace(">", "&gt;")
+   431→    )
+   432→
+   433→_PY_LIST_WRAP = re.compile(r"^\s*\[\s*['\"](.*)['\"]\s*\]\s*$", re.S)
+   434→_INNER_QUOTE_SPLIT = re.compile(r"['\"]\s*,\s*['\"]")
+   435→
+   436→
+   437→def _clean_cell(s: Any) -> str:
+   438→    """Deterministic output scrub: models occasionally wrap a block/row
+   439→    string in Python-literal syntax (['...']) — the digitized copy must show
+   440→    the TEXT, never the quotation syntax. Zero model tokens, applied on the
+   441→    way out. Found live 2026-11-17 (handwritten MCQ paper): the model also
+   442→    packs a whole OPTIONS ROW into ONE string — sometimes inside ['...'],
+   443→    sometimes bare ('a', 'b', 'c') — so the quoted-list shape splits into
+   444→    real per-option lines; the teacher's copy shows the options, one per
+   445→    line, never the quotation syntax."""
+   446→    t = str(s or "")
+   447→    m = _PY_LIST_WRAP.match(t)
+   448→    if m:
+   449→        t = m.group(1)
+   450→    parts = _INNER_QUOTE_SPLIT.split(t)
+   451→    if len(parts) > 1:
+   452→        cleaned = [p.strip().strip("'\"").strip() for p in parts]
+   453→        cleaned = [c for c in cleaned if c]
+   454→        if len(cleaned) > 1:
+   455→            t = "\n".join(cleaned)
+   456→    # a literal "\\n" (backslash-n) in the text becomes a real newline here
+   457→    t = t.replace("\\n", "\n")
+   458→    return t.strip()
+   459→
+   460→
+   461→_FONT_STACK = "'Amiri','Noto Naskh Arabic','Lateef','Jameel Noori Nastaleeq',serif"
+   462→
+   463→_DIGITIZER_CSS = (
+   464→    "*{box-sizing:border-box;margin:0;padding:0}"
+   465→    "body{background:#e5e5e5;font-family:%(font)s;color:#111}"
+   466→    ".page{width:210mm;min-height:297mm;margin:8mm auto;background:#fff;"
+   467→    "padding:18mm 16mm;box-shadow:0 2px 10px rgba(0,0,0,.18);position:relative}"
+   468→    "h2.blk-heading{font-size:15pt;font-weight:700;text-align:%(dir_start)s;margin:0 0 4mm}"
+   469→    "p.blk-paragraph{font-size:12pt;line-height:1.9;text-align:%(dir_start)s;"
+   470→    "white-space:pre-wrap;margin:0 0 3.2mm}"
+   471→    "p.blk-line{font-size:12pt;line-height:1.9;text-align:%(dir_start)s;margin:0 0 2.6mm}"
+   472→    "ul.blk-list{margin:0 0 3.2mm;padding-%(dir_start)s:7mm}"
+   473→    "ul.blk-list li{font-size:12pt;line-height:1.8;margin:0 0 1.6mm}"
+   474→    "aside.blk-margin{font-size:10pt;color:#444;border-inline-start:2px solid #bbb;"
+   475→    "padding-inline-start:4mm;margin:0 0 3mm}"
+   476→    "p.blk-footer{font-size:10pt;color:#555;text-align:center;margin-top:8mm;"
+   477→    "border-top:1px solid #ddd;padding-top:3mm}"
+   478→    "table.blk-table{width:100%%;border-collapse:collapse;margin:0 0 4mm;"
+   479→    "font-size:11pt}"
+   480→    "table.blk-table td{border:1px solid #999;padding:2mm 3mm;line-height:1.6}"
+   481→    "figure.blk-graphic{margin:3mm 0;text-align:%(dir_start)s}"
+   482→    "figure.blk-graphic img{max-width:100%%;height:auto;border:0;"
+   483→    "box-shadow:0 0 0 1px rgba(0,0,0,.04)}"
+   484→    "figure.blk-signature img{max-width:52mm;max-height:24mm;object-fit:contain}"
+   485→    "figure.blk-stamp img,figure.blk-seal img{max-width:40mm;max-height:40mm;mix-blend-mode:multiply}"
+   486→    ".sig-caption{font-size:10.5pt;text-align:%(dir_start)s;margin-top:1mm}"
+   487→    "mark.blk-lowconf{background:#fff3bf;color:inherit;padding:0 1mm;"
+   488→    "box-shadow:inset 0 -1.5px 0 #caa500;text-decoration:underline dotted "
+   489→    "#b8860b 2px;text-underline-offset:3px;border-radius:1mm}"
+   490→    ".blk-lowconf:not(mark){background:#fffdf2;outline:1.5px dashed #caa500;"
+   491→    "outline-offset:2px;border-radius:1mm}"
+   492→    ".lowconf-chip{display:inline-block;font-size:9.5pt;color:#8a6d00;"
+   493→    "background:#fff8db;border:1px solid #e2c34d;border-radius:2mm;"
+   494→    "padding:0.5mm 2.5mm;margin-top:1mm}"
+   495→    "@media print{body{background:#fff}.page{margin:0;box-shadow:none;page-break-after:always}}"
+   496→    "@page{size:A4;margin:0}"
+   497→)
+   498→
+   499→
+   500→def _lowconf_wrap(blk: Dict[str, Any], inner_escaped: str) -> str:
+   501→    """The escaped text, wrapped in the honest low-confidence highlight when
+   502→    the model scored this block below the threshold (user mandate: the
+   503→    teacher SEES which line was not understood). Unscored blocks pass
+   504→    through untouched — missing honesty is never invented here."""
+   505→    c = _block_confidence(blk)
+   506→    if c is None or c >= _LOWCONF_THRESHOLD:
+   507→        return inner_escaped
+   508→    return f'<mark class="blk-lowconf" data-conf="{c}">{inner_escaped}</mark>'
+   509→
+   510→
+   511→def build_digitized_html(
+   512→    pages: List[Dict[str, Any]],
+   513→    images: List[bytes],
+   514→    fallback_title: str = "Document",
+   515→) -> str:
+   516→    """Deterministic A4 HTML of the digitized document — ZERO model tokens.
+   517→
+   518→    `pages` = the per-page digitizer JSON dicts (blocks in reading order).
+   519→    `images` = the original page photos (same order) — graphic regions are
+   520→    cropped from THESE, so crops carry full original fidelity. Every crop
+   521→    embeds as a data URL: the artifact is self-contained and works in the
+   522→    A4 preview, the saved library, WhatsApp share and true-WYSIWYG print.
+   523→    """
+   524→    first = pages[0] if pages else {}
+   525→    language = str(first.get("language") or "").strip().lower()
+   526→    is_rtl = (first.get("direction") or ("rtl" if language in ("sindhi", "urdu", "arabic") else "ltr")) == "rtl"
+   527→    dir_start = "right" if is_rtl else "left"
+   528→    html_lang = {"sindhi": "sd", "urdu": "ur", "english": "en"}.get(language, "sd" if is_rtl else "en")
+   529→
+   530→    title = str(first.get("title") or "").strip() or fallback_title
+   531→
+   532→    page_sections: List[str] = []
+   533→    crops_used = 0
+   534→    for pi, page in enumerate(pages):
+   535→        blob = images[pi] if pi < len(images) else b""
+   536→        parts: List[str] = []
+   537→        for blk in (page.get("blocks") or [])[:160]:
+   538→            if not isinstance(blk, dict):
+   539→                continue
+   540→            kind = str(blk.get("kind") or "line").strip().lower()
+   541→            text = blk.get("text_verbatim")
+   542→            desc = blk.get("description")
+   543→            bbox = blk.get("bbox")
+   544→            conf = _block_confidence(blk)
+   545→            lowconf = conf is not None and conf < _LOWCONF_THRESHOLD
+   546→            align = str(blk.get("align") or dir_start).strip().lower()
+   547→            if align not in ("right", "left", "center"):
+   548→                align = dir_start
+   549→            css_align = "center" if align == "center" else dir_start
+   550→
+   551→            if kind in _GRAPHIC_KINDS:
+   552→                png = crop_region(blob, bbox) if blob else None
+   553→                if png:
+   554→                    crops_used += 1
+   555→                    cls = "signature" if kind == "signature" else ("stamp" if kind in ("stamp", "seal", "watermark") else "graphic")
+   556→                    url = _data_url(png)
+   557→                    parts.append(
+   558→                        f'<figure class="blk-graphic blk-{_esc(cls)}"><img src="{url}" alt="{_esc(desc or kind)}"></figure>'
+   559→                    )
+   560→                    # The typed name / designation line under a signature
+   561→                    # travels as its own text block when the model split it;
+   562→                    # a description caption only appears when nothing was
+   563→                    # transcribed beneath it.
+   564→                    if kind == "signature" and desc and not text:
+   565→                        parts.append(f'<div class="sig-caption">{_esc(desc[:120])}</div>')
+   566→                    if lowconf:
+   567→                        # The honest chip: this graphic's reading was not
+   568→                        # certain — the teacher re-checks it against the
+   569→                        # original photo (zero tokens, deterministic).
+   570→                        parts.append(
+   571→                            f'<div class="lowconf-chip">[{kind} — not clearly read ({conf}%) — please verify against the original]</div>'
+   572→                        )
+   573→                elif desc:
+   574→                    parts.append(f'<p class="blk-line" style="text-align:{css_align}">[{_esc(desc[:160])}]</p>')
+   575→                continue
+   576→
+   577→            # text kinds
+   578→            if kind == "table":
+   579→                rows = blk.get("rows") or []
+   580→                if rows:
+   581→                    cells_html: List[str] = []
+   582→                    for row in rows[:60]:
+   583→                        if isinstance(row, list):
+   584→                            tds = "".join(
+   585→                                f"<td>{_esc(_clean_cell(c))}</td>" for c in row[:12]
+   586→                            )
+   587→                        else:
+   588→                            tds = f"<td>{_esc(_clean_cell(row))}</td>"
+   589→                        cells_html.append(f"<tr>{tds}</tr>")
+   590→                    tbl_cls = "blk-table" + (" blk-lowconf" if lowconf else "")
+   591→                    parts.append(f'<table class="{tbl_cls}">{"".join(cells_html)}</table>')
+   592→                continue
+   593→            if kind == "list":
+   594→                items = blk.get("rows") or []
+   595→                if not items and text:
+   596→                    items = [ln for ln in str(text).split("\n") if ln.strip()]
+   597→                lis = "".join(
+   598→                    f"<li>{_lowconf_wrap(blk, _esc(_clean_cell(i)))}</li>"
+   599→                    for i in items[:60]
+   600→                    if _clean_cell(i)
+   601→                )
+   602→                if lis:
+   603→                    parts.append(f'<ul class="blk-list">{lis}</ul>')
+   604→                continue
+   605→            if kind == "heading":
+   606→                clean = _clean_cell(text)
+   607→                if clean:
+   608→                    parts.append(f'<h2 class="blk-heading">{_lowconf_wrap(blk, _esc(clean))}</h2>')
+   609→                continue
+   610→            if kind == "margin_note":
+   611→                clean = _clean_cell(text)
+   612→                if clean:
+   613→                    parts.append(f'<aside class="blk-margin">{_lowconf_wrap(blk, _esc(clean))}</aside>')
+   614→                continue
+   615→            if kind == "footer":
+   616→                clean = _clean_cell(text)
+   617→                if clean:
+   618→                    parts.append(f'<p class="blk-footer">{_lowconf_wrap(blk, _esc(clean))}</p>')
+   619→                continue
+   620→            # paragraph / line (and any unknown kind with text)
+   621→            if text:
+   622→                clean = _clean_cell(text)
+   623→                if clean:
+   624→                    cls = "blk-paragraph" if ("\n" in clean) else "blk-line"
+   625→                    style = f' style="text-align:{css_align}"' if cls == "blk-line" else ""
+   626→                    parts.append(f'<p class="{cls}"{style}>{_lowconf_wrap(blk, _esc(clean))}</p>')
+   627→
+   628→        page_sections.append(f'<section class="page">{"".join(parts)}</section>')
+   629→
+   630→    css = _DIGITIZER_CSS % {
+   631→        "font": _FONT_STACK,
+   632→        "dir_start": dir_start,
+   633→    }
+   634→    return (
+   635→        "<!DOCTYPE html>\n"
+   636→        f'<html lang="{html_lang}" dir="{"rtl" if is_rtl else "ltr"}">\n'
+   637→        "<head>\n<meta charset=\"utf-8\">\n"
+   638→        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
+   639→        f"<title>{_esc(title)}</title>\n"
+   640→        '<link rel="preconnect" href="https://fonts.googleapis.com">\n'
+   641→        '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n'
+   642→        '<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&'
+   643→        'family=Noto+Naskh+Arabic:wght@400;700&display=swap" rel="stylesheet">\n'
+   644→        f"<style>{css}</style>\n</head>\n<body>\n"
+   645→        f'{"".join(page_sections)}\n'
+   646→        "</body>\n</html>\n"
+   647→    )
+   648→
+   649→
+   650→def low_confidence_lines(
+   651→    pages: List[Dict[str, Any]],
+   652→    threshold: int = _LOWCONF_THRESHOLD,
+   653→    limit: int = 6,
+   654→) -> List[Dict[str, Any]]:
+   655→    """The honest report: WHICH blocks the model scored below the threshold
+   656→    — the chat names these lines so the teacher knows exactly where to
+   657→    re-check. Deterministic, ZERO model tokens (read straight off the
+   658→    digitizer JSON). Capped at `limit` entries; the full truth lives in
+   659→    the amber highlights on the copy itself."""
+   660→    out: List[Dict[str, Any]] = []
+   661→    for pi, page in enumerate(pages):
+   662→        blks = page.get("blocks") if isinstance(page, dict) else None
+   663→        if not isinstance(blks, list):
+   664→            continue
+   665→        for blk in blks:
+   666→            if not isinstance(blk, dict):
+   667→                continue
+   668→            c = _block_confidence(blk)
+   669→            if c is None or c >= threshold:
+   670→                continue
+   671→            kind = str(blk.get("kind") or "line").strip().lower()
+   672→            label = str(blk.get("text_verbatim") or blk.get("description") or kind)
+   673→            label = " ".join(_clean_cell(label).split())[:80]
+   674→            out.append({"page": pi + 1, "kind": kind, "confidence": c, "text": label})
+   675→            if len(out) >= limit:
+   676→                return out
+   677→    return out
+   678→
+   679→
+   680→def digitize_summary(page_data: List[Dict[str, Any]]) -> Dict[str, int]:
+   681→    """Tiny counters for the orchestrator's tool response (token economy:
+   682→    the model gets numbers, never the transcript)."""
+   683→    blocks = 0
+   684→    graphics = 0
+   685→    uncertain = 0
+   686→    low_confidence = 0
+   687→    for p in page_data:
+   688→        blks = p.get("blocks") if isinstance(p, dict) else None
+   689→        if isinstance(blks, list):
+   690→            blocks += len(blks)
+   691→            graphics += sum(1 for b in blks if isinstance(b, dict) and b.get("kind") in _GRAPHIC_KINDS)
+   692→            low_confidence += sum(
+   693→                1 for b in blks
+   694→                if isinstance(b, dict)
+   695→                and (lambda c: c is not None and c < _LOWCONF_THRESHOLD)(_block_confidence(b))
+   696→            )
+   697→        unc = p.get("uncertain") if isinstance(p, dict) else None
+   698→        if isinstance(unc, list):
+   699→            uncertain += len(unc)
+   700→    return {
+   701→        "blocks": blocks,
+   702→        "graphics": graphics,
+   703→        "uncertain": uncertain,
+   704→        "low_confidence": low_confidence,
+   705→    }
+   706→
