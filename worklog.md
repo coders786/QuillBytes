@@ -929,3 +929,37 @@ optimize token counts."
   (53 blocks, RTL, title extracted, tables parsed, HTML built) — the
   sandbox is geo-blocked from Gemini today, so the Gemini path gets its
   live proof on production below.
+
+- **Production E2E (#43 verification)**: first run on the initial #43
+  deployment through the real UI (mobile 390×844, real Gemini): attach photo
+  → "yeh document digitize kar do — digital copy bana do, signatures aur
+  layout ke sath" → skill rail shows "document digitize ho rahi hai — page
+  1 of 1" → the digitized A4 lands as Doc 1 · v1 with the letterhead title
+  "ششماهي امتحان برائي ۲۰۲۶ تا ۲۰۲۷" extracted from the page itself, full
+  delivery row (A4 view, WhatsApp share, photo/PDF save), "3.6 Flash ·
+  149.3s". The A4 inspector carried the exact questions + options; the
+  first landing surfaced one model quirk — list rows wrapped in Python
+  literal syntax (['…']) — fixed deterministically in the builder (zero
+  model tokens; the scrub also normalizes escaped \n), the protocol gained
+  a block-granularity rule (one line per block, plain strings only), and
+  the fixed landing re-verified server-side: a fresh production turn
+  (real Gemini) landed the digitized copy in 140s with ZERO wrappers and
+  the exact Sindhi text (all 14 MCQs + options + marks line verbatim).
+  This sample document carries no signatures/stamps — the model honestly
+  emitted zero graphic blocks (crops: 0); the crop path itself stays
+  unit-proven (bbox math, degenerate-bbox guards, data-URL embedding,
+  bounded weight).
+- **FOUND LIVE + FIXED: the key pool never rotated.** Mid-E2E the turns
+  started failing honestly (429 → then a 400) while five healthy keys sat
+  idle: `compose_agent._rotating` built EVERY client on pool[0] — the pool
+  existed only in name. Now it walks the pool from the last healthy key
+  (cursor persists across turns), hops on retryable statuses AND on
+  key-level 400s (expired/invalid/geo-blocked credentials — the primary
+  AQ.* credential died mid-E2E), and still raises payload-level 400s at
+  once; the outer dispatch.run_with_visible_retry keeps its announced
+  attempts on top. A 429 storm now costs minutes of honest resilience
+  instead of a dead turn. Tests pin the walk arithmetic, the hard-truth
+  pass-through, the exhausted-pool cursor advance, and both key-level 400
+  shapes. Suite 386 green; tsc clean; shipped and re-verified on
+  production (deploy READY ×4: initial #43, scrub fix, pool walk,
+  key-hop).
