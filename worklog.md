@@ -1013,3 +1013,28 @@ of user and the sindhi article."
   carries `low_confidence`. Suite 386 green; tsc clean; digitizer probes
   verified the amber marks, the graphic chip, the honest counts and the
   cache-signature fail-soft path locally.
+
+- PRODUCTION E2E (#44, real Gemini, two full turns on the shipped build):
+  (1) the real handwritten WhatsApp MCQ page digitized at 98s — letterhead
+  title extracted from the page, exact text, ZERO amber flags (honest clean
+  read, the chat claimed it honestly), but the landing exposed a LIVE GAP:
+  the model packed every MCQ's options row into ONE text string
+  (ڏاچيءَ', 'اٺ', 'گھوڙي) and the outer-wrapper scrub left the inner
+  quote-comma separators on the page (8/8 rows). FIXED deterministically in
+  the same builder (zero tokens): the quoted-list shape — bracketed or bare —
+  now splits into real per-option lines; pinned in the scrub test; deployed.
+  (2) THE TRAP PAGE (synthetic Sindhi exam sheet: crisp letterhead/title/Q1/
+  Q2 with known ground truth + one DELIBERATELY ILLEGIBLE blurred Q3 +
+  signature squiggle + principal stamp): the model scored the illegible
+  block 25/100, transcribed it as literal "..." (NO fluent fabrication —
+  the no-guess law held), the amber <mark data-conf="25"> landed on exactly
+  that line in the A4, the doc card said "— 1 line(s) need a re-check", and
+  Golu's reply named it: "Question 3 is highlighted in amber due to blur on
+  the original photo — please check that question to confirm the text!".
+  Clear blocks landed near-verbatim (nuqta-level variants only), signature
+  and stamp traveled as real image crops with factual captions, zero quote
+  residue anywhere. (3) Re-digitize of the handwritten page on the fixed
+  build: zero residue, clean honest read again (130.8s). The confidence
+  system, the honest chat report, the amber highlight, the cached-turn
+  machinery (prefix cache armed on the multi-step source turns) and the
+  temperature drops are all live on production.
