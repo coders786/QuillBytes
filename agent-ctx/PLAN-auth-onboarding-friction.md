@@ -1,8 +1,8 @@
 # PLAN v2 — Full Authentication + Onboarding, built to NOT bounce teachers
 
-> Status: PROPOSED (plan-only turn — nothing executed). Supersedes the direction of
-> `PLAN-onboarding-auth-cloud.md` (2026-11-14, Firebase-centric, never implemented; kept
-> below as a documented alternative). Architecture audited 2026-11-16 after worklog #39.
+> Status: SUPERSEDED (2026-11-16) by `PLAN-auth-onboarding-v3-free.md` — the user asked for a
+> re-plan that is more free-tier suited with better logics. This Postgres-spine proposal stays
+> on record as the documented fallback if Firebase free caps ever bite.
 >
 > The one-line goal: **a teacher never hits a wall, never loses a document, and never
 > has to "set up an account" — the account happens silently, and one tap of Google
