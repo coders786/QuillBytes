@@ -67,7 +67,7 @@ export default function TemplateCarousel({
         ref={rowRef}
         className="flex gap-2.5 overflow-x-auto px-3 pb-3 pt-1 sd-chat-scroll"
         role="listbox"
-        aria-label="Visual templates — pick the design of your document"
+        aria-label="Designs — apne document ka design chunein"
       >
         {docs.map(({ t }) => {
           const picked = pickedId === t.id;

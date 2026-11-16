@@ -45,18 +45,18 @@ type EditEvent = NonNullable<ComposeMessageMeta["tool_events"]>[number];
 const OP_META: Record<string, { label: string; icon: typeof PencilLine }> = {
   set_header: { label: "Header", icon: Tag },
   edit_question: { label: "Question", icon: PencilLine },
-  add_question: { label: "Added question", icon: PlusCircle },
-  remove_question: { label: "Removed question", icon: Trash2 },
-  keep_questions: { label: "Kept only", icon: Filter },
-  remove_questions: { label: "Removed", icon: MinusCircle },
+  add_question: { label: "Sawal add hua", icon: PlusCircle },
+  remove_question: { label: "Sawal hataya", icon: Trash2 },
+  keep_questions: { label: "Sirf rakha", icon: Filter },
+  remove_questions: { label: "Hataya", icon: MinusCircle },
   rename_section: { label: "Section", icon: Type },
-  replace_text: { label: "Replaced text", icon: Replace },
+  replace_text: { label: "Text badla", icon: Replace },
   set_total_marks: { label: "Total marks", icon: Sigma },
-  recompute_total: { label: "Total recalculated", icon: Sigma },
+  recompute_total: { label: "Total dobara gina", icon: Sigma },
   set_document_field: { label: "Field", icon: Tag },
   replace_paragraph: { label: "Paragraph", icon: FilePenLine },
-  add_paragraph: { label: "Added paragraph", icon: ListPlus },
-  remove_paragraph: { label: "Removed paragraph", icon: Trash2 },
+  add_paragraph: { label: "Paragraph add hua", icon: ListPlus },
+  remove_paragraph: { label: "Paragraph hataya", icon: Trash2 },
 };
 
 function opMeta(op?: string) {
@@ -128,8 +128,8 @@ export default function EditTrail({ event }: { event: EditEvent }) {
   );
   const isDocument = event.type === "document_edited";
   const headline = applied.length
-    ? `${isDocument ? "Document" : "Paper"} updated — ${applied.length} change${applied.length === 1 ? "" : "s"}`
-    : "Change didn't apply — nothing moved";
+    ? `${isDocument ? "Document" : "Paper"} update ho gaya — ${applied.length} tabdeeli${applied.length === 1 ? "" : "yaan"}`
+    : "Tabdeeli nahi hui — kuch nahi badla";
   const PathBadge = () => {
     const path = event.path;
     if (path !== "ops" && path !== "rewrite") return null;
@@ -138,8 +138,8 @@ export default function EditTrail({ event }: { event: EditEvent }) {
         className="ml-auto shrink-0 inline-flex items-center px-1.5 py-0.5 rounded-full text-[9px] font-bold uppercase tracking-wide bg-zinc-200 text-zinc-600"
         title={
           path === "ops"
-            ? "Surgical patch — exact ops applied by the deterministic worker"
-            : "Full rewrite — the engine regenerated the artifact"
+            ? "Surgical patch — deterministic worker ne exact ops lagaye"
+            : "Full rewrite — engine ne poora dobara banaya"
         }
       >
         {path === "ops" ? "surgical" : "rewrite"}
@@ -151,7 +151,7 @@ export default function EditTrail({ event }: { event: EditEvent }) {
     <div
       className="mt-1.5 w-full max-w-full rounded-xl border border-zinc-200 bg-zinc-50 overflow-hidden"
       role="status"
-      aria-label="What the edit really changed"
+      aria-label="Edit ne asal mein kya badla"
     >
       <div className="flex items-center gap-2 px-3 py-2 border-b border-zinc-200 bg-white">
         {applied.length > 0 ? (
@@ -191,14 +191,14 @@ export default function EditTrail({ event }: { event: EditEvent }) {
             <li
               key={`r${i}`}
               className="flex items-start gap-2 px-3 py-1.5 bg-amber-50/60"
-              title="This part of the request could not be applied — the reason is honest"
+              title="Request ka yeh hissa nahi laga — wajah neeche hai"
             >
               <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-amber-600" aria-hidden />
               <span className="text-[11px] leading-snug text-amber-800 min-w-0">
                 {r.op && r.op !== "*" ? (
                   <span className="font-bold">{r.op}: </span>
                 ) : null}
-                {r.reason || "could not apply"}
+                {r.reason || "nahi lag saka"}
               </span>
             </li>
           ))}

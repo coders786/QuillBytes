@@ -695,3 +695,51 @@ build was already live: all #38 markers found in the deployed page chunk):
   pill (captured in p38_prod_donepill.png) → A4 sheet toolbar = WhatsApp / Gallery /
   PDF + honest Print (the printer-on-"Download-as-PDF" mismatch is dead on prod).
   Zero page errors. Evidence: p38_prod_doccard.png, p38_prod_a4.png.
+
+## #39 — 2026-11-16 · The teacher's tongue — guiding copy goes Roman-Urdu-first; Golu's perch tuned down to size
+
+THE DIRECTIVE: "use 60 percent explaining and guiding things in roman urdu because i can't
+understand english outside traditional english words used in our community" + "reduce the
+size of Golu in the header title."
+
+THE LANGUAGE PASS (22 files, ~460 lines): every explaining/guiding surface now speaks the
+way Pakistani teachers talk — Roman-Urdu sentence skeleton with the community-English words
+kept (document, paper, PDF, photo, print, download, WhatsApp, mic, chat, class, school,
+name, date, question). FRONTEND: the landing ("Aaj kya banayen?" + "Golu ko batayen kya
+banana hai — print-ready document wapas milega."), the Salam guide, the hands-free chip
+("Golu se bolein — hands-free"), Golu's voice phases ("Golu sun raha hai — bas bolein",
+"Soch raha hai…"), the working phrases ("Aap ki photo parh raha hoon… · ~45s baqi"), ALL
+engine errors (the English parentheticals dropped — one Roman line each), the retry cards
+("Thoda ruk kar dobara bhej rahe hain… Koshish 2 / 3"), ToolEventChips' whole honesty
+vocabulary ("✓ Paper update ho gaya — 2 tabdeeliyaan", "Tabdeeli nahi hui — dobara koshish
+karein", "Check kiya — 2 masle mile"), EditTrail ops, SkillRail (the Roman strings were
+ALREADY authored in the en/ur pairs — the renderer just read .en; flipped to .ur),
+SavedDocsPanel, SessionSidebar, PaperSheet ("Main banayein"), A4Preview marks ("Sheet par
+tap karein — pin lag jayega"), the Document-Opened tip ("Document khul gaya! Tip: Baar baar
+dhundne ke liye isay 'Share on WhatsApp' se bhej kar rakh lein"), the brains picker, toasts,
+model descs. GUIDED FLOW (subagent): TemplateQuestionModal ("Sawal 2 / 5 · 1 pehle se note
+hain", "Jo diya hai usi se abhi banayen", "Aaj ki date"), CategoryTemplateFlow ("Step 1 ·
+Aap kya banana chahte hain?", "Apna design khud banayen"), EssentialsFlow, QuestionPanel —
+machine-protocol strings ("Selected template:", draft composers) deliberately kept English:
+the backend parser reads them (backend tests pin them). BACKEND (subagent):
+templates_library.py — 37/37 design descriptions, 9/9 category blurbs, 22 question labels
+("Kis ke naam", "Subject (request kya hai)", "Wajah / details", "Aaj ki date"), 49
+placeholders ("jaise: The Principal") — document-body HTML byte-identical (git diff verified:
+zero markup lines touched); mirror synced (md5 match).
+
+THE PERCH TUNE (GoluCel v6.2, user mandate): the 44/48px seat read too big next to the 14px
+title — now 36px phone / 40px desktop (w-9 h-9 sm:w-10 sm:h-10), landing at ~33-37% scale:
+present, proportionate, still a comfortable tap target. The seat contract (title never
+shifts) untouched; mic-leash semantics untouched.
+
+GATES: bunx tsc --noEmit exit 0 (twice, before and after the stragglers); backend suite 364
+passed (fresh uv venv, pytest from backend/); residual-English scan over all surfaces = zero
+sentence strings left. SANDBOX E2E (agent-browser, one-call law): mobile 390x844 — bird
+36x36 at the seat, elementFromPoint returns his own wake button (not occluded), "Aaj kya
+banayen?" + Roman sub + Salam + "Golu se bolein — hands-free" all live, the once-ever perch
+whisper ("Golu tap karein — bol kar kaam karwayen.") fired and self-clears, desktop 1280x800
+— bird 40x40, zero console/page errors. THE STALE-SERVER FOOTGUN BIT TWICE MORE: a leftover
+next-server from a dead session squatted port 3000 serving YESTERDAY'S code ("Papers, made
+by chatting" title) and survived a plain fuser -k — pkill -KILL -f next-server + verify the
+SERVED TITLE (not just HTTP 200) before probing; and the sandbox killed the dev server
+between tool calls, so server + probes stay in ONE call.

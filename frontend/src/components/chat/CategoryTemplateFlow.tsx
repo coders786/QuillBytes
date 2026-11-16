@@ -121,12 +121,12 @@ export default function CategoryTemplateFlow({
     pulsedRef.current = true;
     const t = window.setTimeout(() => {
       if (categoryLocked) {
-        triggerGuidancePop(stage2Ref.current, "Tap a design — type already chosen", "blue", {
+        triggerGuidancePop(stage2Ref.current, "Design tap karein — type pehle se chuna hai", "blue", {
           badgeId: "sd-badge-flow-step2",
           badgeMs: 3000,
         });
       } else {
-        triggerGuidancePop(rootRef.current, "Step 1: Choose a document type", "blue", {
+        triggerGuidancePop(rootRef.current, "Step 1: Document type chunein", "blue", {
           badgeId: "sd-badge-flow-step1",
           badgeMs: 3000,
         });
@@ -148,7 +148,7 @@ export default function CategoryTemplateFlow({
     onPickCategory?.(id);
     window.setTimeout(() => {
       if (stage2Ref.current) {
-        triggerGuidancePop(stage2Ref.current, "Step 2: Tap a design", "blue", {
+        triggerGuidancePop(stage2Ref.current, "Step 2: Design tap karein", "blue", {
           badgeId: "sd-badge-flow-step2",
           badgeMs: 2600,
         });
@@ -166,7 +166,7 @@ export default function CategoryTemplateFlow({
     return (
       <div className="mt-2 w-full max-w-full rounded-2xl border border-zinc-200 bg-white px-3.5 py-3 flex items-center gap-2 text-xs text-zinc-500 shadow-sm animate-pop-in">
         <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
-        Loading the document designs…
+        Document designs load ho rahe hain…
       </div>
     );
   }
@@ -179,10 +179,10 @@ export default function CategoryTemplateFlow({
         onClick={() => setCollapsed(false)}
         disabled={busy}
         className="mt-2 inline-flex items-center gap-1.5 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-500 hover:text-zinc-900 hover:border-zinc-500 text-[12px] font-bold transition disabled:opacity-60"
-        title="Open the document designs again"
+        title="Document designs dobara kholein"
       >
         <LayoutGrid className="w-3.5 h-3.5" />
-        Choose a design
+        Design chunein
       </button>
     );
   }
@@ -199,14 +199,14 @@ export default function CategoryTemplateFlow({
       <div className="flex items-center gap-2 px-3.5 pt-3 pb-1.5">
         <LayoutGrid className="w-4 h-4 text-zinc-400 shrink-0" />
         <p className="text-[13px] font-semibold text-zinc-800 flex-1 min-w-0">
-          Step 1 · What do you want to make?
+          Step 1 · Aap kya banana chahte hain?
         </p>
         <button
           onClick={() => setCollapsed(true)}
           disabled={busy}
           className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-50"
-          title="Close this — reopen it any time"
-          aria-label="Close the design picker"
+          title="Band karein — jab chahein dobara kholein"
+          aria-label="Design picker band karein"
         >
           <X className="w-4 h-4" />
         </button>
@@ -265,17 +265,17 @@ export default function CategoryTemplateFlow({
               onClick={() => (categoryLocked ? setGridOpen((g) => !g) : setCat(null))}
               disabled={busy}
               className="shrink-0 h-8 w-8 rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 flex items-center justify-center transition disabled:opacity-50"
-              title={categoryLocked ? "Not this type? Choose another" : "Back to all document types"}
-              aria-label={categoryLocked ? "Choose a different document type" : "Back to all document types"}
+              title={categoryLocked ? "Yeh type nahi? Doosra chunein" : "Wapis sab document types pe"}
+              aria-label={categoryLocked ? "Doosra document type chunein" : "Wapis sab document types pe"}
             >
               <ArrowLeft className="w-4 h-4" />
             </button>
             <p className="text-[13px] font-semibold text-zinc-800">
-              {catLabel} · pick a design
+              {catLabel} · design chunein
             </p>
             {categoryLocked && !showGrid && (
               <span className="hidden sm:inline text-[10.5px] font-semibold text-zinc-400">
-                from your message
+                aap ke message se
               </span>
             )}
             {pickedTemplate && (
@@ -288,7 +288,7 @@ export default function CategoryTemplateFlow({
           <div
             className="flex gap-2.5 overflow-x-auto pb-1 sd-chat-scroll"
             role="listbox"
-            aria-label={`${catLabel} designs — tap one`}
+            aria-label={`${catLabel} designs — tap karein`}
           >
             {catTemplates.map((t) => {
               const picked = pickedTemplateId === t.id;
@@ -326,7 +326,7 @@ export default function CategoryTemplateFlow({
                   <div className="px-2.5 pb-2.5">
                     <span className="flex items-center justify-center gap-1.5 w-full h-8 rounded-lg bg-zinc-50 text-zinc-500 text-[11.5px] font-semibold transition group-hover:bg-zinc-900 group-hover:text-white">
                       <Sparkles className="w-3.5 h-3.5" />
-                      Use this design
+                      Yeh design use karein
                     </span>
                   </div>
                 </button>
@@ -342,7 +342,7 @@ export default function CategoryTemplateFlow({
                 aria-selected={false}
                 disabled={busy}
                 onClick={onBuildOwn}
-                title="No template — the AI designs it itself from what you said"
+                title="Koi template nahi — AI aap ki baat se khud design banayega"
                 className="group shrink-0 text-left rounded-2xl border border-dashed border-zinc-300 hover:border-zinc-500 hover:shadow-sm transition disabled:opacity-60"
                 style={{ width: CARD_W }}
               >
@@ -351,21 +351,21 @@ export default function CategoryTemplateFlow({
                     <Palette className="w-5 h-5 text-zinc-500" strokeWidth={1.75} />
                   </span>
                   <p className="text-[12px] font-semibold text-zinc-500 text-center leading-snug">
-                    The AI plans the layout itself
+                    AI khud layout plan karta hai
                   </p>
                 </div>
                 <div className="px-2.5 pt-2 pb-1.5">
                   <p className="text-[13px] font-semibold text-zinc-900 leading-tight">
-                    Build Your Own Design
+                    Apna design khud banayen
                   </p>
                   <p className="text-[10px] text-zinc-400 leading-snug pt-0.5">
-                    No fixed template — fresh from your words
+                    Koi fixed template nahi — aap ki baat se naya
                   </p>
                 </div>
                 <div className="px-2.5 pb-2.5">
                   <span className="flex items-center justify-center gap-1.5 w-full h-8 rounded-lg bg-zinc-50 text-zinc-500 text-[11.5px] font-semibold transition group-hover:bg-zinc-900 group-hover:text-white">
                     <Sparkles className="w-3.5 h-3.5" />
-                    Let AI design it
+                    AI ko design karne dein
                   </span>
                 </div>
               </button>

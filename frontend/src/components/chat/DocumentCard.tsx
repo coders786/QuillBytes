@@ -126,7 +126,7 @@ export default function DocumentCard({
       <div className="px-3.5 pt-3 pb-2">
         <p className="text-[10.5px] font-semibold text-zinc-400 truncate">
           Doc {docId.replace(/^doc_/, "") || "1"} · v{version}
-          {made ? ` · Made by AI · ${made}` : ""}
+          {made ? ` · AI ne banaya · ${made}` : ""}
         </p>
       </div>
 
@@ -135,8 +135,8 @@ export default function DocumentCard({
         <button
           onClick={onOpen}
           className="block w-full rounded-xl overflow-hidden border border-zinc-200 bg-zinc-50 hover:border-zinc-300 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
-          title={`Open ${title} — the full A4 PDF view`}
-          aria-label={`Open the full A4 view of ${title}`}
+          title={`${title} kholein — poora A4 view`}
+          aria-label={`${title} ka poora A4 view kholein`}
         >
           <div
             ref={thumbRef}
@@ -185,7 +185,7 @@ export default function DocumentCard({
           onClick={onShare}
           disabled={busy || shareBusy}
           className="w-full h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
-          title="WhatsApp par bhejein — the real PDF file, straight from your phone"
+          title="WhatsApp par bhejein — asli PDF file seedha aap ke phone se"
         >
           {shareBusy ? (
             <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
@@ -203,7 +203,7 @@ export default function DocumentCard({
             onClick={onOpen}
             disabled={busy}
             className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Document kholein — the full A4 view"
+            title="Document kholein — poora A4 view"
           >
             <OpenBadge size={17} className="shrink-0" />
             <span className="truncate">Kholein</span>
@@ -213,7 +213,7 @@ export default function DocumentCard({
             onClick={onSavePicture}
             disabled={busy || saveBusy}
             className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Photo save karein — a high-res image of the document"
+            title="Photo save karein — document ki saaf image"
           >
             {saveBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
@@ -226,7 +226,7 @@ export default function DocumentCard({
             onClick={onDownload}
             disabled={busy || downloadBusy}
             className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="PDF save karein — the exact A4 sheets you see, best for print"
+            title="PDF save karein — bilkul yehi pages, print ke liye best"
           >
             {downloadBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />

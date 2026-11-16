@@ -115,11 +115,11 @@ const PHASE_MOOD: Record<VoicePhase, MascotMood> = {
 
 const PHASE_LINE: Record<VoicePhase, string> = {
   off: "",
-  starting: "Waking Golu…",
-  listening: "Golu is listening — just talk",
+  starting: "Golu jaag raha hai…",
+  listening: "Golu sun raha hai — bas bolein",
   hearing: "…",
-  thinking: "Thinking…",
-  talking: "Golu is speaking — barge in any time",
+  thinking: "Soch raha hai…",
+  talking: "Golu bol raha hai — beech mein bol sakte hain",
 };
 
 /* THE FLIGHT PLAN — one state per move: duration plus per-axis easing.
@@ -452,8 +452,8 @@ export default function GoluCel({
               type="button"
               onClick={onWake}
               className="pointer-events-auto absolute inset-0 rounded-full cursor-pointer outline-none focus-visible:ring-2 focus-visible:ring-zinc-400"
-              title="Speak hands-free — Golu listens and talks back"
-              aria-label="Speak hands-free with Golu"
+              title="Hands-free bolein — Golu sunta aur jawab deta hai"
+              aria-label="Golu ke sath hands-free bolein"
             />
           )}
         </div>
@@ -478,7 +478,7 @@ export default function GoluCel({
         {/* THE NOTED WHISPER — the invisible auto-fill's only trace. */}
         {noted && (
           <span className="mt-1 px-2.5 py-1 rounded-full bg-zinc-900/85 text-white text-[10.5px] font-bold shadow-sm sd-golu-cel-wake">
-            Noted quietly
+            Note ho gaya
           </span>
         )}
       </div>

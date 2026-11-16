@@ -88,7 +88,7 @@ export default function SavedDocsPanel({
       <button
         className="absolute inset-0 bg-black/40 backdrop-blur-[2px] animate-fade-in"
         onClick={onClose}
-        aria-label="Close My Saved Documents"
+        aria-label="My Saved Documents band karein"
         tabIndex={-1}
       />
       <div className="relative w-full sm:max-w-lg h-[86vh] sm:h-[76vh] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden animate-slide-up-card flex flex-col">
@@ -99,14 +99,14 @@ export default function SavedDocsPanel({
           <div className="min-w-0 flex-1">
             <p className="text-[15px] font-bold text-zinc-900 leading-tight">My Saved Documents</p>
             <p className="text-[11px] text-zinc-400 font-medium">
-              Every document you ever made — safe in this app
+              Aap ke banaye hue tamam documents — is app mein mehfooz
             </p>
           </div>
           <button
             onClick={onClose}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
             title="Close"
-            aria-label="Close My Saved Documents"
+            aria-label="My Saved Documents band karein"
           >
             <X className="w-[18px] h-[18px]" />
           </button>
@@ -119,7 +119,7 @@ export default function SavedDocsPanel({
             </div>
           ) : list.length === 0 ? (
             <p className="px-4 py-10 text-center text-[13px] text-zinc-400 leading-relaxed">
-              No documents saved yet — make one in a chat and it will appear here forever.
+              Abhi koi document nahi — chat mein banaein, yahan hamesha ke liye mehfooz rahega.
             </p>
           ) : (
             <ul className="space-y-2">
@@ -132,8 +132,8 @@ export default function SavedDocsPanel({
                         onClick={() => onOpenDoc(row)}
                         className="shrink-0 rounded-lg overflow-hidden border border-zinc-200 bg-zinc-100"
                         style={{ width: 52, height: Math.round((52 * 1123) / 794) }}
-                        title="Open this document"
-                        aria-label={`Open ${row.artifact.title || "document"}`}
+                        title="Yeh document kholein"
+                        aria-label={`${row.artifact.title || "document"} kholein`}
                       >
                         <iframe
                           title={`Saved document: ${row.artifact.title || ""}`}
@@ -158,20 +158,20 @@ export default function SavedDocsPanel({
                         className="min-w-0 flex-1 text-left"
                       >
                         <p className="text-[14.5px] font-bold text-zinc-900 truncate">
-                          {row.artifact.title || "Untitled document"}
+                          {row.artifact.title || "Bina naam document"}
                         </p>
                         <p className="text-[11px] text-zinc-400 font-medium truncate">
                           Doc #{row.artifact.doc_id.replace(/^doc_/, "")} • v{v}
-                          {row.madeAt ? ` · made ${when(row.madeAt)}` : ""}
+                          {row.madeAt ? ` · banaya ${when(row.madeAt)}` : ""}
                         </p>
                         <p className="text-[11px] text-zinc-500 font-medium truncate">
-                          in chat: {row.chatTitle}
+                          chat: {row.chatTitle}
                         </p>
                       </button>
                       <button
                         onClick={() => onShare(row)}
                         className="shrink-0 w-11 h-11 rounded-xl bg-green-600 hover:bg-green-700 text-white flex items-center justify-center transition"
-                        title="WhatsApp par bhejein — the real PDF file"
+                        title="WhatsApp par bhejein — asli PDF file"
                         aria-label="WhatsApp par bhejein — share this PDF"
                       >
                         <WaBadge size={19} />

@@ -91,13 +91,13 @@ export default function Composer({
           id="composer-voice-btn"
           title={
             voiceActive
-              ? "Voice is on — tap to end the hands-free session"
-              : "Speak hands-free — Golu listens and talks back"
+              ? "Voice chalu hai — band karne ke liye tap karein"
+              : "Hands-free bolein — Golu sunta aur jawab deta hai"
           }
           aria-label={
             voiceActive
-              ? "End the hands-free voice session"
-              : "Start the hands-free voice session"
+              ? "Hands-free session band karein"
+              : "Hands-free session shuru karein"
           }
           aria-pressed={voiceActive}
         >
@@ -116,9 +116,9 @@ export default function Composer({
             }
           }}
           rows={1}
-          placeholder={voiceActive ? "Type too — Golu is listening" : "Kya banana hai?"}
+          placeholder={voiceActive ? "Yahan bhi likh sakte hain — Golu sun raha hai" : "Kya banana hai?"}
           className="flex-1 min-w-0 resize-none bg-transparent pl-1.5 pr-1 py-2.5 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[104px] overflow-y-auto"
-          aria-label="Message the paper companion"
+          aria-label="Golu ko message likhein"
         />
 
         {/* The quiet tools, inside the shell — photos and PDFs without
@@ -138,8 +138,8 @@ export default function Composer({
             onClick={() => galleryRef.current?.click()}
             disabled={sending || disabled}
             className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
-            title="Attach a photo or PDF files"
-            aria-label="Attach a photo or PDF files"
+            title="Photo ya PDF attach karein"
+            aria-label="Photo ya PDF attach karein"
           >
             <ImagePlus className="w-[18px] h-[18px]" />
           </button>
@@ -152,8 +152,8 @@ export default function Composer({
                 ? "bg-zinc-900 text-white shadow-md animate-pulse-soft"
                 : "text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100"
             }`}
-            title={suggestCamera ? "The AI asked for a photo — open the camera" : "Take a photo"}
-            aria-label="Take a photo"
+            title={suggestCamera ? "AI ne photo mangi — camera kholein" : "Photo lein"}
+            aria-label="Photo lein"
           >
             <Camera className="w-[18px] h-[18px]" />
           </button>

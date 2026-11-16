@@ -78,26 +78,26 @@ const TYPE_CHOICES: TypeChoice[] = [
   { id: "letter", label: "Letter", icon: Mail },
   { id: "notes", label: "Notes", icon: BookOpen },
   { id: "merge", label: "Merge PDFs", icon: Files },
-  { id: "other", label: "Something else", icon: Sparkles },
+  { id: "other", label: "Kuch aur", icon: Sparkles },
 ];
 
 const ASK_TYPE: Omit<Ask, "answer"> = {
   key: "type",
-  title: "What should we make today?",
+  title: "Aaj kya banayen?",
   chips: TYPE_CHOICES,
 };
 
 const ASK_CLASS: Omit<Ask, "answer"> = {
   key: "class",
-  title: "Which class is it for?",
-  hint: "Kis class ke liye?",
+  title: "Kis class ke liye hai?",
+  hint: "Jaise: Class 5, Class 8",
   chips: ["Class 1–5", "Class 6–8", "Class 9–10", "Class 11–12", "College", "Type my own"],
 };
 
 const ASK_SUBJECT: Omit<Ask, "answer"> = {
   key: "subject",
-  title: "Which subject?",
-  hint: "Konsa subject?",
+  title: "Konsa subject hai?",
+  hint: "Jaise: Math, Science, Urdu",
   chips: [
     "Sindhi",
     "Urdu",
@@ -113,10 +113,10 @@ const ASK_SUBJECT: Omit<Ask, "answer"> = {
 
 const ASK_TOPIC: Omit<Ask, "answer"> = {
   key: "topic",
-  title: "What should it say?",
+  title: "Is mein kya likhna hai?",
   hint: "Short likh dein — baqi main sambhal lunga",
   withInput: true,
-  inputPlaceholder: "Type here… (likhein)",
+  inputPlaceholder: "Yahan type karein…",
 };
 
 /** Where each doc TYPE leads next — keyed by the stable id. */
@@ -148,10 +148,10 @@ function composeTopicText(type: TypeId, topic: string): string {
   return `Write my leave application — ${topic}.`;
 }
 
-const DONE_FREE_TITLE = "Type below — I'm listening.";
+const DONE_FREE_TITLE = "Neeche type karein — main sun raha hoon.";
 const DONE_FREE_HINT = "Neeche likhein, main bana dunga.";
-const DONE_TITLE = "Ready — I've written it below.";
-const DONE_HINT = "Add anything you like, then press Send.";
+const DONE_TITLE = "Tayyar — main ne neeche likh diya hai.";
+const DONE_HINT = "Kuch bhi add karein, phir Send dabayen.";
 
 export default function EssentialsFlow({
   onCompose,
@@ -181,10 +181,10 @@ export default function EssentialsFlow({
       if (path === "class") next = [...marked, { ...ASK_CLASS }];
       else if (path === "topic") next = [...marked, { ...ASK_TOPIC }];
       else if (path === "pdf") {
-        finished = "I have PDF files to merge — let me attach them.";
+        finished = "PDF files merge karni hain — pehle unhein attach karein.";
       } else if (path === "photo") {
         finished =
-          "I have last year's paper — let me send you a photo of it and you rebuild it clean.";
+          "Purane paper ki photo bhejein — main usay saaf dobara bana dunga.";
       } else {
         finished = null; // "Something else" — straight to the composer
       }
@@ -254,7 +254,7 @@ export default function EssentialsFlow({
   );
 
   return (
-    <div className="w-full max-w-xl flex flex-col gap-3 text-left" aria-label="Golu's essentials questions">
+    <div className="w-full max-w-xl flex flex-col gap-3 text-left" aria-label="Golu ke zaroori sawal">
       {asks.map((a, i) => {
         const isLast = i === asks.length - 1 && !done;
         const showInput = isLast && (a.withInput || customFor === a.key);
@@ -310,7 +310,7 @@ export default function EssentialsFlow({
                     value={typed}
                     onChange={(e) => setTyped(e.target.value)}
                     maxLength={120}
-                    placeholder={a.inputPlaceholder || "Type here… (likhein)"}
+                    placeholder={a.inputPlaceholder || "Yahan type karein…"}
                     className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-zinc-300 bg-white text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10"
                     aria-label={a.hint || a.title}
                   />
@@ -319,7 +319,7 @@ export default function EssentialsFlow({
                     disabled={!typed.trim()}
                     className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-30 transition"
                     title="Next"
-                    aria-label="Next question"
+                    aria-label="Agla sawal"
                   >
                     <CornerDownLeft className="w-4 h-4" />
                   </button>
@@ -346,7 +346,7 @@ export default function EssentialsFlow({
               className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-zinc-400 hover:text-zinc-900 transition"
             >
               <RotateCcw className="w-3 h-3" />
-              Start over
+              Dobara shuru karein
             </button>
           </div>
         </div>

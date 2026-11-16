@@ -114,7 +114,7 @@ export default function RecalledPaperCard({
               onClick={() => onOpen(a.id as string)}
               disabled={busy}
               className="h-6 px-2 rounded-full border border-zinc-200 bg-white text-[10px] font-semibold text-zinc-500 hover:border-zinc-500 hover:text-zinc-900 transition disabled:opacity-60"
-              title="Open this one instead"
+              title="Isay kholein"
             >
               {(a.title || a.artifact?.title || "chat").slice(0, 34)}
               {a.created_at ? ` · ${formatWhen(a.created_at)}` : ""}

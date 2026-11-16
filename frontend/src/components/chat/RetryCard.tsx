@@ -97,8 +97,8 @@ export function RetryCard({
               </span>
             </div>
             <p className="mt-0.5 text-[12.5px] leading-snug text-rose-700">
-              {notice.max} attempts — still no luck
-              {notice.label ? ` (${notice.label})` : ""}. Neeche Try Again dabaein
+              {notice.max} koshish ke baad bhi ruk gaya
+              {notice.label ? ` (${notice.label})` : ""}. Neeche Try Again dabayein
               ya thori dair baad bhejein.
             </p>
           </div>
@@ -106,8 +106,8 @@ export function RetryCard({
             <button
               onClick={() => onDismiss(notice.key)}
               className="shrink-0 w-8 h-8 -mr-1 -mt-1 rounded-lg flex items-center justify-center text-rose-400 hover:text-rose-700 hover:bg-rose-100 transition"
-              title="Dismiss"
-              aria-label="Dismiss the retry card"
+              title="Band karein"
+              aria-label="Retry card band karein"
             >
               <X className="w-4 h-4" />
             </button>
@@ -153,8 +153,8 @@ export function RetryCard({
             </span>
           </div>
           <p className="mt-0.5 text-[12.5px] leading-snug text-amber-800">
-            {notice.label ? `${notice.label} returned ${notice.code ?? "a network error"}` : "A hiccup on the way"}
-            {" — "}retrying automatically. Attempt {notice.attempt} of {notice.max}.
+            {notice.label ? `${notice.label} ne ${notice.code ?? "network masla"} diya` : "Network mein thori si gadbad"}
+            {" — "}khud dobara bhej rahe hain. Koshish {notice.attempt} / {notice.max}.
           </p>
           <div className="mt-1.5 flex items-center gap-1" aria-hidden>
             {dots.map((i) => (
@@ -175,8 +175,8 @@ export function RetryCard({
           <button
             onClick={() => onDismiss(notice.key)}
             className="shrink-0 w-8 h-8 -mr-1 -mt-1 rounded-lg flex items-center justify-center text-amber-500 hover:text-amber-800 hover:bg-amber-100 transition"
-            title="Dismiss — the retry keeps running"
-            aria-label="Dismiss the retry card"
+            title="Band karein — retry chalta rahega"
+            aria-label="Retry card band karein"
           >
             <X className="w-4 h-4" />
           </button>
@@ -196,7 +196,7 @@ export function RetryChips({ notices }: { notices: RetryNotice[] }) {
         <span
           key={n.key}
           className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-[#FEF3C7] px-2 py-0.5 text-[10.5px] font-semibold text-amber-800"
-          title={`${n.label || "Network"} returned ${n.code ?? "a network error"} — retried automatically`}
+          title={`${n.label || "Network"} ne ${n.code ?? "network masla"} diya — khud retry ho gaya`}
         >
           <RefreshCw className="h-3 w-3" aria-hidden />
           {n.code === undefined ? "NET" : n.code} · retry {n.attempt}/{n.max}

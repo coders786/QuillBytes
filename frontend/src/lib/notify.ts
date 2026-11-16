@@ -24,8 +24,8 @@
  * the teacher comes back (visibilitychange/focus listeners below).
  */
 
-const NOTIFY_TITLE = "Document ready — SonarDocs";
-const NOTIFY_BODY = "Your document has been generated and is ready to view!";
+const NOTIFY_TITLE = "Document tayyar — SonarDocs";
+const NOTIFY_BODY = "Aap ka document ban gaya hai — kholein!";
 
 /** Ask for notification permission ONCE, from a user gesture (the Generate
  *  tap). Resolves "granted" | "denied" | "default" | "unsupported". */
@@ -174,7 +174,7 @@ export function playAwayChime(isDoc: boolean): void {
 // (when permitted) + the tab-title pulse below.
 // ---------------------------------------------------------------------------
 
-const RETRY_NOTIFY_TITLE = "Still on it — SonarDocs";
+const RETRY_NOTIFY_TITLE = "Kaam chal raha hai — SonarDocs";
 
 export function notifyRetry(attempt: number, max: number, code?: number): void {
   try {

@@ -209,7 +209,7 @@ function friendlyError(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e ?? "");
   const msg = raw.trim();
   if (!msg) {
-    return "Kuch ghalat ho gaya — dobara bhejein. (Something went wrong — please send it again.)";
+    return "Kuch ghalat ho gaya — dobara bhejein.";
   }
   const m = msg.toLowerCase();
   // The session-rotated 404 has its own dedicated UI — pass it untouched.
@@ -222,50 +222,42 @@ function friendlyError(e: unknown): string {
     m.includes("network error")
   ) {
     return (
-      "Internet nahi pahunch raha — connection check karein aur dobara bhejein. " +
-      "(Can't reach the server — check your internet and send again.)"
+      "Internet nahi pahunch raha — connection check karein aur dobara bhejein."
     );
   }
   if (/\b429\b|busy|rate.?limit|quota|resource.?exhaust/.test(m)) {
     return (
-      "Engine busy hai — thori dair baad dobara bhejein. " +
-      "(The engine is busy — try again in a minute.)"
+      "Engine busy hai — thori dair baad dobara bhejein."
     );
   }
   if (/\b408\b|\b504\b|timeout|timed.?out|deadline/.test(m)) {
     return (
-      "Is dafa waqt zyada lag gaya — dobara bhejein, agli dafa aa jayega. " +
-      "(That took too long — send it again, it usually works.)"
+      "Is dafa waqt zyada lag gaya — dobara bhejein, agli dafa aa jayega."
     );
   }
   if (/\b503\b|unavailable|overloaded/.test(m)) {
     return (
-      "Engine thori dair ke liye aaram par hai — thori dair baad try karein. " +
-      "(The engine is briefly unavailable — try again shortly.)"
+      "Engine thori dair ke liye aaram par hai — thori dair baad try karein."
     );
   }
   if (/\b401\b|\b403\b|unauthorized|forbidden|permission|api.?key/.test(m)) {
     return (
-      "Access ka masla hai — thori dair baad koshish karein. " +
-      "(There's an access problem — try again a little later.)"
+      "Access ka masla hai — thori dair baad koshish karein."
     );
   }
   if (/\b413\b|too.?large|payload|entity.?too.?big/.test(m)) {
     return (
-      "Message bohat bara hai — kam ya chhoti files bhejein. " +
-      "(The message is too big — send fewer or smaller files.)"
+      "Message bohat bara hai — kam ya chhoti files bhejein."
     );
   }
   if (/request.?failed|composer.?request/.test(m)) {
     return (
-      "Message pohanch nahi saka — dobara bhejein. " +
-      "(Your message didn't get through — send it again.)"
+      "Message pohanch nahi saka — dobara bhejein."
     );
   }
   if (/\b500\b|internal.?server|hiccup|engine.?error/.test(m)) {
     return (
-      "Aik masla ho gaya — dobara bhejein. " +
-      "(Something went wrong — please send it again.)"
+      "Aik masla ho gaya — dobara bhejein."
     );
   }
   // THE MACHINE-JUNK NET (found live on a teacher's phone): a bilingual
@@ -281,8 +273,7 @@ function friendlyError(e: unknown): string {
   if (wordsOnly && wordsOnly !== msg) return wordsOnly;
   if (/\b400\b|failed.?precondition|invalid|bad.?request|location.?not.?supported/.test(m)) {
     return (
-      "Yeh message engine samajh nahi saka — thora badal kar bhejein. " +
-      "(The engine couldn't take that message — tweak it and send again.)"
+      "Yeh message engine samajh nahi saka — thora badal kar bhejein."
     );
   }
   // Already human (backend bilingual copy etc.) — keep it.
@@ -400,20 +391,20 @@ function VisionPill({
     { label: string; cls: string; spin?: boolean }
   > = {
     checking: {
-      label: "Checking the sheet…",
+      label: "Sheet check ho rahi hai…",
       cls: "bg-white/95 border-zinc-300 text-zinc-600",
       spin: true,
     },
     ready: {
-      label: "Layout checked ✓",
+      label: "Layout check ho gaya ✓",
       cls: "bg-emerald-600/95 border-emerald-700 text-white",
     },
     fixed: {
-      label: `${issues || 1} fix${issues === 1 ? "" : "es"} applied ✓`,
+      label: `${issues || 1} masl${issues === 1 ? "a theek ho gaya" : "e theek ho gaye"} ✓`,
       cls: "bg-emerald-600/95 border-emerald-700 text-white",
     },
     failed: {
-      label: "Couldn't auto-fix — ask in the chat",
+      label: "Khud theek nahi ho saka — chat mein batayein",
       cls: "bg-amber-500/95 border-amber-600 text-white",
     },
   };
@@ -765,7 +756,7 @@ export default function ChatPage() {
   const addMark = useCallback(
     (spot: MarkSpot) => {
       if (marks.length >= 6) {
-        setToast("Six marks ride one message — send them, then pin more.");
+        setToast("Chhe marks ek message mein jayenge — pehle bhejein, phir aur pins lagayen.");
         return;
       }
       setMarks((prev) => [...prev, { key: markIdRef.current++, ...spot }]);
@@ -825,16 +816,16 @@ export default function ChatPage() {
       // plainly instead of promising.
       const eta = photo ? 120 : 30;
       const left = eta - elapsed;
-      const tail = left > 0 ? ` · ~${left}s left` : "";
-      const over = elapsed > eta + 60 ? " · taking longer than usual…" : "";
+      const tail = left > 0 ? ` · ~${left}s baqi` : "";
+      const over = elapsed > eta + 60 ? " · thora zyada waqt lag raha hai…" : "";
       if (photo) {
-        if (elapsed < 12) return `Reading your photo…${tail}`;
-        if (elapsed < 35) return `Understanding it…${tail}`;
-        return `Writing it out — a full page takes a couple of minutes…${tail}${over}`;
+        if (elapsed < 12) return `Aap ki photo parh raha hoon…${tail}`;
+        if (elapsed < 35) return `Samajh raha hoon…${tail}`;
+        return `Likha ja raha hai — poora page do minute lagta hai…${tail}${over}`;
       }
-      if (elapsed < 10) return `Thinking…${tail}`;
-      if (elapsed < 30) return `Gathering the details…${tail}`;
-      return `Writing your document…${tail}${over}`;
+      if (elapsed < 10) return `Soch raha hai…${tail}`;
+      if (elapsed < 30) return `Details jama kar raha hoon…${tail}`;
+      return `Aap ka document likha ja raha hai…${tail}${over}`;
     },
     [elapsed]
   );
@@ -1407,7 +1398,7 @@ export default function ChatPage() {
             setPickedTemplateId(null);
             setLiveTemplates(null);
             setLiveOnboarding(null);
-            setToast("✅ Your document is ready");
+            setToast("✅ Aap ka document tayyar hai");
           }
           const landedIsDoc = isHtmlArtifact(next.document);
           // THE AWAY BELL + THE ARRIVAL CHOREOGRAPHY: hidden → the title
@@ -1469,8 +1460,7 @@ export default function ChatPage() {
           setInput(text);
           setPendingFiles(turnFiles ?? []);
           setError(
-            "Aap ne rok diya — neeche se doosra model chunein aur dobara bhejein. " +
-              "(You cancelled — pick a different model below and send again.)"
+            "Aap ne rok diya — neeche se doosra model chunein aur dobara bhejein."
           );
         } else {
           // THE VISIBLE RETRY's last word: the rose card with the verbatim
@@ -1854,7 +1844,7 @@ export default function ChatPage() {
         }
         forgetSession(id);
         void refreshSessions();
-        setError("That chat is gone — its storage rotated. Start a new chat.");
+        setError("Woh chat gayab hai — naya chat shuru karein.");
       }
     },
     [session?.id, setUrlSession, refreshSessions]
@@ -1982,8 +1972,7 @@ export default function ChatPage() {
       setCameraOpen(false);
       if (pendingFiles.length >= MAX_ATTACHMENTS) {
         setError(
-          "The tray is full — send these first, then add the photo. " +
-            "(Pehlay yeh bhej dein, phir photo add karein.)"
+          "Tray full hai — pehle yeh bhej dein, phir photo add karein."
         );
         return;
       }
@@ -1993,8 +1982,7 @@ export default function ChatPage() {
       ];
       if (next.reduce((n, a) => n + a.data_url.length, 0) > MAX_PAYLOAD_CHARS) {
         setError(
-          "This photo is too much together with the others — send these first, then the photo. " +
-            "(Pehlay yeh bhej dein, phir photo bhejein.)"
+          "Yeh photo baqi photos ke sath bohat bari hai — pehle yeh bhej dein, phir photo bhejein."
         );
         return;
       }
@@ -2425,8 +2413,8 @@ export default function ChatPage() {
             }}
             disabled={sending}
             className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-1.5 text-[11.5px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-            aria-label="Chat model — the brain the AI thinks with"
-            title="The brain the chat AI thinks with — Smart picks itself per message"
+            aria-label="Chat model — AI ka sochne wala dimagh"
+            title="Chat AI ka dimagh — Smart har message pe khud chunta hai"
           >
             {CHAT_MODELS.map((m) => (
               <option key={m.id} value={m.id} title={m.desc}>
@@ -2447,8 +2435,8 @@ export default function ChatPage() {
             }}
             disabled={sending}
             className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-1.5 text-[11.5px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-            aria-label="Paper engine — the brain that writes and edits the papers and documents"
-            title="The brain that writes and edits papers & documents"
+            aria-label="Paper engine — papers aur documents likhne wala dimagh"
+            title="Yeh dimagh papers aur documents likhta aur edit karta hai"
           >
             {PAPER_MODELS.map((m) => (
               <option key={m.id} value={m.id} title={m.desc}>
@@ -2521,7 +2509,7 @@ export default function ChatPage() {
             onClick={newPaper}
             className="w-9 h-9 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white flex items-center justify-center transition"
             title="New chat"
-            aria-label="Start a new chat"
+            aria-label="Naya chat shuru karein"
           >
             <Plus className="w-[17px] h-[17px]" />
           </button>
@@ -2530,7 +2518,7 @@ export default function ChatPage() {
             onClick={() => setSavedOpen(true)}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition mb-2"
             title="My Saved Documents"
-            aria-label="Open My Saved Documents"
+            aria-label="My Saved Documents kholein"
           >
             <FolderOpen className="w-[17px] h-[17px]" />
           </button>
@@ -2573,12 +2561,12 @@ export default function ChatPage() {
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
             {/* THE RESERVED SEAT (one-Golu mandate): no mascot lives on
                 the title — the slot stays so the title never shifts.
-                THE SIZE FIX (v6.1): 44px phone / 48px desktop — the old
-                24px seat rendered Golu at 22% scale = a speck users read
-                as "he disappeared". Now he lands at ~41% (phone) and
-                44% (desktop): clearly present, and the wake target meets
-                the 44px touch minimum (WCAG 2.5.8). */}
-            <span ref={goluSeatRef} aria-hidden className="w-11 h-11 sm:w-12 sm:h-12 shrink-0" />
+                THE SIZE TUNE (v6.2, user mandate: "reduce the size of
+                Golu in the header title"): 36px phone / 40px desktop —
+                the 44/48px perch read too big next to the 14px title;
+                36/40 keeps him clearly present (~33-37% scale) without
+                crowding the header row. */}
+            <span ref={goluSeatRef} aria-hidden className="w-9 h-9 sm:w-10 sm:h-10 shrink-0" />
             <div className="min-w-0">
               <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
                 SonarDocs
@@ -2596,8 +2584,8 @@ export default function ChatPage() {
           <button
             onClick={() => setSavedOpen(true)}
             className="w-9 h-9 sm:w-auto sm:pl-2.5 sm:pr-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition"
-            title="My Saved Documents — every doc you ever made, re-open and re-share"
-            aria-label="Open My Saved Documents"
+            title="My Saved Documents — tamam documents yahan mehfooz; dobara kholein, bhejein, save karein"
+            aria-label="My Saved Documents kholein"
           >
             <FolderOpen className="w-[17px] h-[17px]" />
             <span className="hidden sm:inline">Saved</span>
@@ -2606,8 +2594,8 @@ export default function ChatPage() {
           <button
             onClick={newPaper}
             className="h-9 w-9 sm:w-auto sm:px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition"
-            title="Start a new chat"
-            aria-label="Start a new chat"
+            title="Naya chat shuru karein"
+            aria-label="Naya chat shuru karein"
           >
             <Plus className="w-[17px] h-[17px]" />
             <span className="hidden sm:inline">New</span>
@@ -2627,10 +2615,10 @@ export default function ChatPage() {
                 {/* The flat Golu card is GONE (overhaul mandate #1) — the
                     floating 3D Golu above the composer IS the mascot now. */}
                 <h2 className="text-[17px] sm:text-xl font-bold text-zinc-900 text-center tracking-[-0.01em]">
-                  What are we making today?
+                  Aaj kya banayen?
                 </h2>
                 <p className="mt-1 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm">
-                  Tell Golu what you need — it comes back print-ready.
+                  Golu ko batayen kya banana hai — print-ready document wapas milega.
                 </p>
                 {/* THE FIRST-LINE GUIDE (worklog #38, research-shaped): one
                     calm Roman-Urdu sentence that teaches the two doors —
@@ -2654,11 +2642,11 @@ export default function ChatPage() {
                 <button
                   onClick={toggleVoice}
                   className="mt-4 h-10 px-4 rounded-xl border border-zinc-300 bg-white hover:border-zinc-500 hover:bg-zinc-50 text-zinc-800 text-[13px] font-bold flex items-center gap-2 transition shadow-sm max-w-full"
-                  title={voice.active ? "Voice is on — tap to end the session" : "Speak hands-free — Golu listens and talks back"}
+                  title={voice.active ? "Voice chalu hai — band karne ke liye tap karein" : "Hands-free bolein — Golu sunta aur jawab deta hai"}
                 >
                   <GoluVoiceIcon className="w-4 h-4 shrink-0" />
                   <span className="truncate">
-                    {voice.active ? "Golu is listening — just talk" : "Speak to Golu — hands-free"}
+                    {voice.active ? "Golu sun raha hai — bas bolein" : "Golu se bolein — hands-free"}
                   </span>
                 </button>
               </div>
@@ -3179,7 +3167,7 @@ export default function ChatPage() {
                     <button
                       onClick={cancelSend}
                       className="mt-2 shrink-0 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-red-400 hover:text-red-700 text-[12px] font-bold transition"
-                      title="Cancel this turn — then pick a different model and send again"
+                      title="Yeh turn cancel karein — doosra model chun kar dobara bhejein"
                     >
                       Cancel
                     </button>
@@ -3285,7 +3273,7 @@ export default function ChatPage() {
                 <button
                   onClick={() => setError(null)}
                   className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-red-400 hover:text-red-700 hover:bg-red-100 transition"
-                  title="Dismiss"
+                  title="Band karein"
                   aria-label="Dismiss the error"
                 >
                   <X className="w-4 h-4" />
@@ -3333,8 +3321,8 @@ export default function ChatPage() {
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span className="flex-1 min-w-0 truncate">
                   {engineError
-                    ? "The engine hiccuped on that one."
-                    : "Your message didn't go through."}
+                    ? "Engine mein thori si gadbad aayi."
+                    : "Aap ka message nahi gaya."}
                 </span>
                 <button
                   onClick={() => void send(retryPayload.text, retryPayload.files)}
@@ -3353,7 +3341,7 @@ export default function ChatPage() {
                 className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition"
               >
                 <Plus className="w-4 h-4" />
-                Start a new chat
+                Naya chat shuru karein
               </button>
             )}
 
@@ -3409,8 +3397,7 @@ export default function ChatPage() {
               <div className="flex items-start gap-2.5">
                 <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                 <p className="flex-1 min-w-0 text-[14px] font-bold text-emerald-900 leading-snug">
-                  Document Opened! Tip: Click 'Share on WhatsApp' if you
-                  want to find this easily later.
+                  Document khul gaya! Tip: Baar baar dhundne ke liye isay 'Share on WhatsApp' se bhej kar rakh lein.
                 </p>
                 <button
                   onClick={dismissInspectorTip}
@@ -3440,7 +3427,7 @@ export default function ChatPage() {
                   saveLocalChat(next);
                 })
                 .catch(() =>
-                  setError("That version didn't switch — try again in a moment.")
+                  setError("Woh version nahi khula — thori dair baad dobara koshish karein.")
                 );
             }}
           />
@@ -3465,7 +3452,7 @@ export default function ChatPage() {
           <button
             className="absolute inset-0 bg-black/35 animate-fade-in"
             onClick={() => setDocPaneOpen(false)}
-            aria-label="Close the document panel"
+            aria-label="Document panel band karein"
           />
           <div className="absolute right-0 top-0 bottom-0 w-full max-w-[560px] bg-zinc-200 shadow-2xl animate-slide-in-right flex flex-col">
             {/* The header wraps into two calm rows on a phone — identity
@@ -3476,7 +3463,7 @@ export default function ChatPage() {
                   onClick={() => setDocPaneOpen(false)}
                   className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
                   title="Back to the chat"
-                  aria-label="Close the document panel"
+                  aria-label="Document panel band karein"
                 >
                   <X className="w-5 h-5" />
                 </button>
@@ -3494,7 +3481,7 @@ export default function ChatPage() {
                   onClick={() => void instantShare()}
                   disabled={sending || shareBusy}
                   className="flex-1 min-w-0 h-10 rounded-lg bg-green-600 hover:bg-green-700 text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-                  title="Share on WhatsApp / Send File — the real PDF"
+                  title="WhatsApp par bhejein — asli PDF file"
                 >
                   {shareBusy ? (
                     <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
@@ -3507,7 +3494,7 @@ export default function ChatPage() {
                   onClick={() => void instantSavePicture()}
                   disabled={sending || savePicBusy}
                   className="flex-1 min-w-0 h-10 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-                  title="Save as Picture (To Gallery)"
+                  title="Photo save karein — gallery mein chali jayegi"
                 >
                   {savePicBusy ? (
                     <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
@@ -3520,7 +3507,7 @@ export default function ChatPage() {
                   onClick={() => void instantDownload()}
                   disabled={pdfBusy || sending}
                   className="flex-1 min-w-0 h-10 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-                  title="Download the PDF — the exact sheets you see"
+                  title="PDF save karein — bilkul yehi pages"
                 >
                   {pdfBusy ? (
                     <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -3546,8 +3533,7 @@ export default function ChatPage() {
                   <div className="flex items-start gap-2.5">
                     <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                     <p className="flex-1 min-w-0 text-[14px] font-bold text-emerald-900 leading-snug">
-                      Document Opened! Tip: Click 'Share on WhatsApp' if you
-                      want to find this easily later.
+                      Document khul gaya! Tip: Baar baar dhundne ke liye isay 'Share on WhatsApp' se bhej kar rakh lein.
                     </p>
                     <button
                       onClick={dismissInspectorTip}
@@ -3587,7 +3573,7 @@ export default function ChatPage() {
                       saveLocalChat(next);
                     })
                     .catch(() =>
-                      setError("That version didn't switch — try again in a moment.")
+                      setError("Woh version nahi khula — thori dair baad dobara koshish karein.")
                     );
                 }}
               />
@@ -3609,8 +3595,8 @@ export default function ChatPage() {
         <button
           onClick={() => setDocPaneOpen((v) => !v)}
           aria-expanded={docPaneOpen}
-          aria-label={docPaneOpen ? "Close the document panel" : "Open the document panel"}
-          title={docPaneOpen ? "Close the document panel" : "Open the document panel"}
+          aria-label={docPaneOpen ? "Document panel band karein" : "Document panel kholein"}
+          title={docPaneOpen ? "Document panel band karein" : "Document panel kholein"}
           className="fixed right-0 top-1/2 -translate-y-1/2 z-[56] h-16 w-7 rounded-l-xl border border-r-0 border-zinc-300 bg-white/95 shadow-lg flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-white transition animate-fade-in"
         >
           {docPaneOpen ? (
@@ -3659,7 +3645,7 @@ export default function ChatPage() {
           <button
             onClick={cancelSend}
             className="shrink-0 h-8 px-3 rounded-full border border-white/30 text-white/90 hover:bg-white/10 text-[11px] font-bold transition"
-            title="Cancel this turn — then pick a different model and send again"
+            title="Yeh turn cancel karein — doosra model chun kar dobara bhejein"
           >
             Cancel
           </button>
@@ -3680,8 +3666,8 @@ export default function ChatPage() {
           <button
             onClick={() => setToast(null)}
             className="shrink-0 w-7 h-7 -mr-1 rounded-full flex items-center justify-center text-white/60 hover:text-white hover:bg-white/10 transition"
-            title="Dismiss"
-            aria-label="Dismiss the notification"
+            title="Band karein"
+            aria-label="Notification band karein"
           >
             <X className="w-3.5 h-3.5" />
           </button>
@@ -3771,7 +3757,7 @@ export default function ChatPage() {
                 onClick={() => void savedPicture()}
                 disabled={savedBusy}
                 className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-                title="Save as Picture (To Gallery)"
+                title="Photo save karein — gallery mein chali jayegi"
               >
                 {savedBusy ? (
                   <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />

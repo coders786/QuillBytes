@@ -49,7 +49,7 @@ function skillLabel(skill: string): string {
   // THE NEW BRAIN (phone-first copy): one clean English label per skill —
   // the doubled "English · Roman Urdu" string was noise in a 280px rail.
   const meta = SKILL_LABELS[skill];
-  if (meta) return meta.en;
+  if (meta) return meta.ur;
   return skill.replace(/_/g, " ");
 }
 

@@ -366,8 +366,8 @@ export default function A4Preview({
                 ? "bg-zinc-900 text-white"
                 : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
             }`}
-            title={markMode ? "Marking on — tap the sheet to pin a spot" : "Mark a spot to change"}
-            aria-label="Mark a spot on the document"
+            title={markMode ? "Marking chalu — sheet par tap karein" : "Koi jagah mark karein"}
+            aria-label="Document par jagah mark karein"
             aria-pressed={markMode}
           >
             <PenLine className="w-4 h-4" />
@@ -407,7 +407,7 @@ export default function A4Preview({
         <button
           onClick={printDocument}
           className="h-7 px-2.5 rounded-md bg-zinc-900 hover:bg-zinc-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition"
-          title="Print karein — bilkul yehi page print hoga (the exact A4 view)"
+          title="Print karein — bilkul yehi page print hoga"
           aria-label="Print the exact A4 view"
         >
           <Printer className="w-3.5 h-3.5" />
@@ -425,16 +425,18 @@ export default function A4Preview({
         >
           <PenLine className="w-3.5 h-3.5 shrink-0 text-amber-700" />
           <span className="min-w-0 flex-1">
-            Tap the sheet to pin a spot · tap a pin to remove it
+            Sheet par tap karein — pin lag jayega · pin pe tap karein to hat jayega
             {marks.length > 0
-              ? ` · ${marks.length} pin${marks.length === 1 ? "" : "s"} will ride your next message`
+              ? marks.length === 1
+                ? " · 1 pin agle message mein jayega"
+                : ` · ${marks.length} pins agle message mein jayenge`
               : ""}
           </span>
           <button
             onClick={onToggleMarks}
             className="shrink-0 h-7 px-2.5 rounded-md bg-amber-900 hover:bg-amber-800 text-white text-[11px] font-bold flex items-center gap-1 transition"
-            title="Done marking"
-            aria-label="Done marking"
+            title="Marking mukammal"
+            aria-label="Marking mukammal"
           >
             <Check className="w-3.5 h-3.5" />
             Done
@@ -487,7 +489,7 @@ export default function A4Preview({
               className="absolute left-0 right-0 top-0 z-[5] cursor-crosshair"
               style={{ height: frameH * scale }}
               onClick={handleCanvasClick}
-              aria-label="Mark a spot on the sheet"
+              aria-label="Sheet par jagah mark karein"
               role="application"
             />
           )}
@@ -517,10 +519,10 @@ export default function A4Preview({
               }}
               title={
                 markMode
-                  ? `Mark ${i + 1} (page ${mk.page}) — tap to remove`
-                  : `Mark ${i + 1} — page ${mk.page}, ${Math.round(mk.yPct)}% down`
+                  ? `Mark ${i + 1} (page ${mk.page}) — hatane ke liye tap karein`
+                  : `Mark ${i + 1} — page ${mk.page}, ${Math.round(mk.yPct)}% neeche`
               }
-              aria-label={`Mark ${i + 1}, page ${mk.page}${markMode ? " — tap to remove" : ""}`}
+              aria-label={`Mark ${i + 1}, page ${mk.page}${markMode ? " — hatane ke liye tap karein" : ""}`}
             >
               {i + 1}
             </button>
@@ -533,7 +535,7 @@ export default function A4Preview({
         <span>A4 · 210 × 297 mm</span>
         {marks.length > 0 && (
           <span className="text-red-600">
-            {marks.length} mark{marks.length === 1 ? "" : "s"} on page{marks.length === 1 ? ` ${orderedMarks[0]?.page}` : `s ${Array.from(new Set(orderedMarks.map((m) => m.page))).join(", ")}`} — say what to change in the chat
+            {marks.length === 1 ? "1 mark" : `${marks.length} marks`} page{marks.length === 1 ? ` ${orderedMarks[0]?.page}` : `s ${Array.from(new Set(orderedMarks.map((m) => m.page))).join(", ")}`} par — chat mein batayen kya badalna hai
           </span>
         )}
       </div>

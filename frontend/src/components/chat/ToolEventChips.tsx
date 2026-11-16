@@ -50,29 +50,29 @@ export default function ToolEventChips({
     ((ev.applied?.length ?? 0) > 0 || (ev.rejected?.length ?? 0) > 0 || !!ev.counts);
 
   return (
-    <div className="flex flex-wrap gap-1 mt-1.5" aria-label="What the AI did this turn">
+    <div className="flex flex-wrap gap-1 mt-1.5" aria-label="AI ne is baar kya kiya">
       {events.map((ev, i) => {
         if (ev.type === "pdf_ready" || ev.type === "share_requested") return null; // rendered below
         if (hasTrail(ev)) {
           return <EditTrail key={i} event={ev} />;
         }
         let chip: string | null = null;
-        if (ev.type === "camera_opened") chip = "Photo requested";
+        if (ev.type === "camera_opened") chip = "Photo mangi gayi";
         else if (ev.type === "intake_saved") {
           const keys = Object.keys(ev.fields || {})
             .map((k) => FIELD_LABELS[k] || k)
             .join(", ");
-          chip = `✓ Noted${keys ? `: ${keys}` : ""}`;
+          chip = `✓ Note ho gaya${keys ? `: ${keys}` : ""}`;
         } else if (ev.type === "paper_composed") {
           // Bare edited event (legacy, no worker report): still say UPDATED.
           chip = ev.edited
-            ? `✓ Paper updated${
+            ? `✓ Paper update ho gaya${
                 Array.isArray(ev.applied) && ev.applied.length > 0
-                  ? ` — ${ev.applied.length} change${ev.applied.length === 1 ? "" : "s"}`
+                  ? ` — ${ev.applied.length} tabdeeli${ev.applied.length === 1 ? "" : "yaan"}`
                   : ""
               }`
-            : `✓ Paper composed${
-                typeof ev.questions === "number" ? ` — ${ev.questions} questions` : ""
+            : `✓ Paper ban gaya${
+                typeof ev.questions === "number" ? ` — ${ev.questions} sawal` : ""
               }`;
         } else if (ev.type === "interrogated") {
           // The MANDATORY interrogation (user mandate: the AI interrogates
@@ -88,15 +88,15 @@ export default function ToolEventChips({
         } else if (ev.type === "edit_failed") {
           // THE HONESTY CHIP (user mandate: never a fake "done") — the reply
           // claimed a change the engine could not make; the screen says so.
-          chip = "Change didn't go through — try again";
+          chip = "Tabdeeli nahi hui — dobara koshish karein";
         } else if (ev.type === "author_failed") {
           // The de-skilled honesty chip: the author engine could not produce
           // the claimed document — the false "done" is marked false.
-          chip = "The change didn't go through — try again";
+          chip = "Tabdeeli nahi hui — dobara koshish karein";
         } else if (ev.type === "vision_fixed") {
           // THE VISION SELF-CORRECTION LOOP (user mandate): the VLM caught a
           // visual bug and the document healed itself into a new version.
-          chip = `Vision QA auto-fixed${typeof ev.issues === "number" && ev.issues ? ` — ${ev.issues} issue${ev.issues === 1 ? "" : "s"}` : ""}${typeof ev.version === "number" ? ` · v${ev.version}` : ""}`;
+          chip = `Vision QA ne theek kiya${typeof ev.issues === "number" && ev.issues ? ` — ${ev.issues} ${ev.issues === 1 ? "masla" : "masle"}` : ""}${typeof ev.version === "number" ? ` · v${ev.version}` : ""}`;
         } else if (ev.type === "templates_shown") {
           // The carousel renders right below the message — the chip marks
           // the flow step in the activity trail.
@@ -106,25 +106,25 @@ export default function ToolEventChips({
           // actually read (the orchestrator reports unreadable ones).
           const pages = typeof ev.pages === "number" ? ev.pages : 0;
           const read = typeof ev.read === "number" ? ev.read : pages;
-          chip = `✓ Batch read — ${pages} page${pages === 1 ? "" : "s"}${read < pages ? ` (${read} readable)` : ""}`;
+          chip = `✓ Batch read — ${pages} page${pages === 1 ? "" : "s"}${read < pages ? ` (${read} parhne ke qabil)` : ""}`;
         } else if (ev.type === "document_created") {
           // THE ARCHITECT ARTIFACT: the A4 document landed — name it and
           // its version (the previewer's chips keep the full history).
-          chip = `✓ Document ready${ev.title ? ` — ${ev.title.slice(0, 42)}` : ""}${typeof ev.version === "number" ? ` · v${ev.version}` : ""}`;
+          chip = `✓ Document tayyar${ev.title ? ` — ${ev.title.slice(0, 42)}` : ""}${typeof ev.version === "number" ? ` · v${ev.version}` : ""}`;
         } else if (ev.type === "document_edited") {
-          chip = `✓ Document updated${typeof ev.version === "number" ? ` — v${ev.version}` : ""}`;
+          chip = `✓ Document update ho gaya${typeof ev.version === "number" ? ` — v${ev.version}` : ""}`;
         } else if (ev.type === "paper_checked") {
           chip =
             typeof ev.issues === "number" && ev.issues > 0
-              ? `Checked — ${ev.issues} issue${ev.issues === 1 ? "" : "s"} found`
-              : "Checked — all clear";
+              ? `Check kiya — ${ev.issues} ${ev.issues === 1 ? "masla mila" : "masle mile"}`
+              : "Check ho gaya — sab theek";
         } else if (ev.type === "memory_lookup") {
           chip =
             typeof ev.count === "number" && ev.count > 0
               ? `School rules: ${ev.count}`
               : null; // empty lookups are not worth a chip
         } else if (ev.type === "memory_saved") {
-          chip = `Remembered${ev.title ? `: ${ev.title}` : ""}`;
+          chip = `Yaad rakh liya${ev.title ? `: ${ev.title}` : ""}`;
         } else if (ev.type === "layout_changed") {
           // The set_layout worker's REAL diff — the chip shows exactly what
           // moved AND where it moved to (the orchestrator's claim is the
@@ -144,23 +144,23 @@ export default function ToolEventChips({
               return `${words[k] || k}: ${to}`;
             })
             .join(", ");
-          chip = `✓ Layout updated${moved ? ` — ${moved}` : ""}`;
+          chip = `✓ Layout update ho gaya${moved ? ` — ${moved}` : ""}`;
         } else if (ev.type === "questions_added") {
-          chip = `✓ ${typeof ev.added === "number" ? ev.added : ""} questions added`;
+          chip = `✓ ${typeof ev.added === "number" ? ev.added : ""} sawal add hue`;
         } else if (ev.type === "questions_removed") {
           chip =
-            `✓ ${typeof ev.removed === "number" ? ev.removed : ""} questions removed` +
-            (typeof ev.remaining === "number" ? ` — ${ev.remaining} left` : "");
+            `✓ ${typeof ev.removed === "number" ? ev.removed : ""} sawal hataye` +
+            (typeof ev.remaining === "number" ? ` — ${ev.remaining} baqi` : "");
         } else if (ev.type === "header_changed") {
           const vals = Object.values(ev.changed || {})
             .map((v) => (typeof v === "string" ? v : v?.to || ""))
             .filter(Boolean)
             .join(", ");
-          chip = `✓ Header updated${vals ? ` — ${vals.slice(0, 60)}` : ""}`;
+          chip = `✓ Header update ho gaya${vals ? ` — ${vals.slice(0, 60)}` : ""}`;
         } else if (ev.type === "questions_shuffled") {
-          chip = `✓ Shuffled — ${typeof ev.shuffled === "number" ? ev.shuffled : ""} questions, new order`;
+          chip = `✓ Shuffle ho gaya — ${typeof ev.shuffled === "number" ? ev.shuffled : ""} sawal, naya order`;
         } else if (ev.type === "paper_translated") {
-          chip = `✓ Translated to ${ev.language || "the target language"}`;
+          chip = `✓ ${ev.language || "target language"} mein translate ho gaya`;
         } else if (ev.type === "recalled") {
           // THE LIBRARY (user mandate: a past paper shows on screen from any
           // chat) — the card itself renders as the RecalledPaperCard; this
@@ -168,8 +168,8 @@ export default function ToolEventChips({
           chip = ev.found
             ? `Library — mil gaya${ev.chat_title ? `: ${ev.chat_title.slice(0, 40)}` : ""}`
             : ev.empty_library
-              ? "Library — abhi khali hai (empty)"
-              : "Library — kuch nahi mila (no match)";
+              ? "Library — abhi khali hai"
+              : "Library — kuch nahi mila";
         }
         if (!chip) return null;
         return (

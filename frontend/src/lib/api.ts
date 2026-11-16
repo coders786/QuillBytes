@@ -1010,10 +1010,10 @@ export interface ChatModelOption {
 }
 
 export const CHAT_MODELS: ChatModelOption[] = [
-  { id: "auto", label: "Smart", desc: "picks itself per message (default)" },
-  { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "fast & steady" },
+  { id: "auto", label: "Smart", desc: "har message pe khud chunta hai (default)" },
+  { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "tez aur bharosemand" },
   { id: "gemini-3.5-flash", label: "Flash", desc: "balanced" },
-  { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "strongest" },
+  { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "sab se strong" },
 ];
 
 export const DEFAULT_CHAT_MODEL = CHAT_MODELS[0].id;
@@ -1073,8 +1073,8 @@ export async function selectPaperVersion(
 // ---------------------------------------------------------------------------
 
 export const PAPER_MODELS: ChatModelOption[] = [
-  { id: "auto", label: "Smart", desc: "picks itself per turn (default)" },
-  { id: "gemini-3.5-flash", label: "Paper 3.5", desc: "fast, reliable" },
+  { id: "auto", label: "Smart", desc: "har turn pe khud chunta hai (default)" },
+  { id: "gemini-3.5-flash", label: "Paper 3.5", desc: "tez, bharosemand" },
   { id: "gemini-3.6-flash", label: "Paper 3.6", desc: "vision-strong" },
   { id: "gemini-3.7-flash", label: "Paper 3.7", desc: "strongest, slower" },
   { id: "gemini-3.8-flash", label: "Paper 3.8", desc: "newest" },

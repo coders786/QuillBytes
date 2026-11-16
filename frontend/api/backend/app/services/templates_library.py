@@ -29,47 +29,47 @@ CATEGORIES: List[Dict[str, str]] = [
     {
         "id": "application",
         "label": "Application",
-        "blurb": "Leave, resign, request — to a principal or an HR office",
+        "blurb": "Leave, resign, request — principal ya HR office ke liye",
     },
     {
         "id": "exam",
         "label": "Exam Paper",
-        "blurb": "Class tests and term exams with marks and sections",
+        "blurb": "Class tests aur term exams — marks aur sections ke sath",
     },
     {
         "id": "letter",
         "label": "Letter",
-        "blurb": "Official school letters on a letterhead",
+        "blurb": "School ki official letters, letterhead par",
     },
     {
         "id": "worksheet",
         "label": "Worksheet",
-        "blurb": "Practice sheets, fill-in-the-blanks, activities",
+        "blurb": "Practice sheets, fill-in-the-blanks aur activities",
     },
     {
         "id": "notice",
         "label": "Notice",
-        "blurb": "Announcements for parents, staff or the notice board",
+        "blurb": "Parents, staff ya notice board ke liye announcements",
     },
     {
         "id": "certificate",
         "label": "Certificate",
-        "blurb": "Appreciation and participation awards",
+        "blurb": "Appreciation aur participation awards",
     },
     {
         "id": "cover",
         "label": "Cover Page",
-        "blurb": "Project and assignment cover sheets",
+        "blurb": "Project aur assignment cover sheets",
     },
     {
         "id": "invoice",
         "label": "Invoice / Bill",
-        "blurb": "Fee bills, receipts and payment records",
+        "blurb": "Fee bills, receipts aur payment records",
     },
     {
         "id": "general",
         "label": "Other / General",
-        "blurb": "Any other A4 document — clean starting points",
+        "blurb": "Koi bhi aur A4 document — clean starting points",
     },
 ]
 
@@ -116,7 +116,7 @@ _register(
     "tpl_cover_classic",
     "Cover Page — Classic",
     "cover",
-    "A formal school project cover: framed, centered, submitted-by / submitted-to blocks.",
+    "School project ka formal cover: frame wala, center mein, submitted-by / submitted-to blocks.",
     "#0f766e",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>School Project Cover</title><style>
@@ -169,7 +169,7 @@ _register(
     "tpl_exam_standard",
     "Exam Paper — Standard",
     "exam",
-    "Question paper only — board-style: header block, sections, numbered questions with marks.",
+    "Sirf question paper — board-style: header block, sections, numbered questions marks ke sath.",
     "#7c2d12",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Examination Paper</title><style>
@@ -230,7 +230,7 @@ _register(
     "tpl_exam_answerlines",
     "Q Paper + Answer Lines",
     "exam",
-    "Question paper only, with ruled answer lines under every question — the primary-class design.",
+    "Sirf question paper, har question ke neeche ruled answer lines — primary class ka design.",
     "#155e75",
     """<!DOCTYPE html>
 <html lang=\"en\"><head><meta charset=\"utf-8\"><title>Examination Paper</title><style>
@@ -297,7 +297,7 @@ _register(
     "tpl_worksheet_friendly",
     "Worksheet — Friendly",
     "worksheet",
-    "A warm primary-class worksheet: rounded card, name/date line, dotted answers.",
+    "Primary class ki pyari worksheet: rounded card, name/date line, dotted answers.",
     "#b45309",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Class Worksheet</title><style>
@@ -357,7 +357,7 @@ _register(
     "tpl_letter_official",
     "Letter — Official",
     "letter",
-    "School letterhead letter: ref/date row, subject, body, signature block.",
+    "School letterhead wala letter: ref/date row, subject, body, signature block.",
     "#334155",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Official Letter</title><style>
@@ -407,7 +407,7 @@ _register(
     "tpl_application_formal",
     "Application — Formal",
     "application",
-    "The classic school application: To-block, subject, humble body, applicant line.",
+    "School ki classic application: To-block, subject, shareefana darkhwast, applicant line.",
     "#4d7c0f",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Application</title><style>
@@ -458,7 +458,7 @@ _register(
     "tpl_notice_bold",
     "Notice — Bold",
     "notice",
-    "A bold notice/circular: NOTICE masthead, date box, headline, body, authority line.",
+    "Bold notice/circular: NOTICE masthead, date box, headline, body aur authority line.",
     "#b91c1c",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Notice</title><style>
@@ -510,7 +510,7 @@ _register(
     "tpl_certificate_elegant",
     "Certificate — Elegant",
     "certificate",
-    "An appreciation certificate: double ornate frame, script name, reason, seal lines.",
+    "Appreciation certificate: double ornate frame, script name, wajah, seal lines.",
     "#a16207",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Certificate</title><style>
@@ -560,7 +560,7 @@ _register(
     "tpl_invoice_minimal",
     "Invoice — Minimal",
     "invoice",
-    "A clean invoice: seller/buyer blocks, items table, totals, note line.",
+    "Clean invoice: seller/buyer blocks, items table, totals aur note line.",
     "#18181b",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Invoice</title><style>
@@ -633,7 +633,7 @@ _register(
     "tpl_application_corporate",
     "Application — Employee · Corporate",
     "application",
-    "Professional layout for HR / Boss: To-block with designation & employee ID, subject, formal body.",
+    "HR / Boss ke liye professional layout: designation aur employee ID ke sath To-block, subject, formal body.",
     "#134e4a",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Employee Application</title><style>
@@ -680,7 +680,7 @@ _register(
     "tpl_application_casual",
     "Application — Casual · Semi-Formal",
     "application",
-    "Short and direct: a quick request to a team lead or supervisor, no heavy ceremony.",
+    "Chhota aur seedha: team lead ya supervisor ke liye foran request, bhaari rasam nahi.",
     "#b45309",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Short Request</title><style>
@@ -720,7 +720,7 @@ _register(
     "tpl_application_detailed",
     "Application — Detailed · Structured",
     "application",
-    "Structured application with bullet-point reasons and an attachments section.",
+    "Structured application: bullet-point wajah aur attachments ka section.",
     "#3f6212",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Detailed Application</title><style>
@@ -783,7 +783,7 @@ _register(
     "tpl_exam_twocolumn",
     "Exam Paper — Two-Column",
     "exam",
-    "Compact two-column objective paper: more questions per page, sans-serif.",
+    "Compact two-column objective paper: ek page par zyada questions, sans-serif.",
     "#713f12",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Exam — Two Columns</title><style>
@@ -832,7 +832,7 @@ _register(
     "tpl_exam_mcq",
     "Exam Paper — MCQ / Objective",
     "exam",
-    "MCQ sheet with circled option letters — an answer-grid style for objective tests.",
+    "MCQ sheet circled option letters ke sath — objective tests ke liye answer-grid style.",
     "#166534",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Objective Exam</title><style>
@@ -884,7 +884,7 @@ _register(
     "tpl_exam_notebook",
     "Exam Paper — Long Answer",
     "exam",
-    "Long-answer format: few questions with generous ruled answer space under each.",
+    "Long-answer format: kam questions, har ek ke neeche khula ruled answer space.",
     "#9a3412",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Exam — Long Answers</title><style>
@@ -928,7 +928,7 @@ _register(
     "tpl_letter_business",
     "Letter — Business Block",
     "letter",
-    "Modern block-format business letter: left-aligned, sender block on top, sans-serif.",
+    "Modern block-format business letter: left-aligned, sender block upar, sans-serif.",
     "#0f766e",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Business Letter</title><style>
@@ -977,7 +977,7 @@ _register(
     "tpl_letter_personal",
     "Letter — Personal · Semi-Formal",
     "letter",
-    "A warm semi-formal letter: simple greeting, flowing body, light signature.",
+    "Semi-formal pyara letter: simple greeting, flowing body, halka signature.",
     "#92400e",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Personal Letter</title><style>
@@ -1012,7 +1012,7 @@ _register(
     "tpl_letter_detailed",
     "Letter — Detailed + Enclosures",
     "letter",
-    "Formal letter with numbered points, CC line and an Enclosures section.",
+    "Formal letter: numbered points, CC line aur Enclosures section ke sath.",
     "#3f3f46",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Detailed Official Letter</title><style>
@@ -1073,7 +1073,7 @@ _register(
     "tpl_worksheet_minimal",
     "Worksheet — Minimal Practice",
     "worksheet",
-    "Clean ink-saving practice sheet: strong headers, dotted answer lines.",
+    "Clean, ink bachane wali practice sheet: strong headers, dotted answer lines.",
     "#18181b",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Practice Worksheet</title><style>
@@ -1116,7 +1116,7 @@ _register(
     "tpl_worksheet_boxed",
     "Worksheet — Activity Boxes",
     "worksheet",
-    "Activity cards in soft rounded boxes — match, count and draw tasks for young classes.",
+    "Activity cards soft rounded boxes mein — chhoti classes ke liye match, count aur draw tasks.",
     "#9d174d",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Activity Worksheet</title><style>
@@ -1158,7 +1158,7 @@ _register(
     "tpl_worksheet_homework",
     "Worksheet — Homework Slip",
     "worksheet",
-    "A compact homework diary slip: today's tasks, due tomorrow, parent sign line.",
+    "Compact homework diary slip: aaj ke tasks, kal due, parent sign line.",
     "#065f46",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Homework Slip</title><style>
@@ -1202,7 +1202,7 @@ _register(
     "tpl_notice_board",
     "Notice — Notice Board",
     "notice",
-    "The classic pinned notice: REF + date row, TO THE STUDENTS addressing, serif body.",
+    "Classic pinned notice: REF + date row, TO THE STUDENTS addressing aur serif body.",
     "#7c2d12",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Notice Board</title><style>
@@ -1250,7 +1250,7 @@ _register(
     "tpl_notice_circular",
     "Notice — Circular / Memo",
     "notice",
-    "Internal memo: TO / FROM / SUBJECT table, numbered paragraphs, initials block.",
+    "Internal memo: TO / FROM / SUBJECT table, numbered paragraphs aur initials block.",
     "#3f3f46",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Internal Circular</title><style>
@@ -1292,7 +1292,7 @@ _register(
     "tpl_notice_event",
     "Notice — Event Announcement",
     "notice",
-    "A poster-style announcement: big centered headline, highlight chips, RSVP line.",
+    "Poster-style announcement: bara centered headline, highlight chips, RSVP line.",
     "#9f1239",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Event Notice</title><style>
@@ -1334,7 +1334,7 @@ _register(
     "tpl_certificate_modern",
     "Certificate — Modern Minimal",
     "certificate",
-    "Clean modern award: huge type, thin rules, generous white space.",
+    "Clean modern award: bara type, patli rules, khuli white space.",
     "#18181b",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Modern Certificate</title><style>
@@ -1370,7 +1370,7 @@ _register(
     "tpl_certificate_academic",
     "Certificate — Academic Seal",
     "certificate",
-    "Academic honor certificate: crest, formal wording, two signatures and a seal ring.",
+    "Academic honor certificate: crest, formal wording, do signatures aur seal ring.",
     "#78350f",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Academic Certificate</title><style>
@@ -1412,7 +1412,7 @@ _register(
     "tpl_certificate_primary",
     "Certificate — Primary Kids",
     "certificate",
-    "A bright participation award for young children: friendly rounded frame, star chips.",
+    "Chhote bachon ka bright participation award: friendly rounded frame, star chips.",
     "#ea580c",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Kids Certificate</title><style>
@@ -1458,7 +1458,7 @@ _register(
     "tpl_cover_modern",
     "Cover Page — Modern Minimal",
     "cover",
-    "Modern cover: oversized title, small meta stack at the bottom, ink-saving.",
+    "Modern cover: bara title, neeche chhota meta stack, ink-saving.",
     "#18181b",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Modern Cover</title><style>
@@ -1493,7 +1493,7 @@ _register(
     "tpl_cover_band",
     "Cover Page — Color Band",
     "cover",
-    "Confident cover: a solid color band carries the title, meta rows below.",
+    "Confident cover: solid color band par title, neeche meta rows.",
     "#115e59",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Color Band Cover</title><style>
@@ -1537,7 +1537,7 @@ _register(
     "tpl_cover_academic",
     "Cover Page — Academic",
     "cover",
-    "University-style cover: department block, supervisor row, declaration line.",
+    "University-style cover: department block, supervisor row aur declaration line.",
     "#3f3f46",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Academic Cover</title><style>
@@ -1585,7 +1585,7 @@ _register(
     "tpl_invoice_tax",
     "Invoice — Formal Tax Invoice",
     "invoice",
-    "Tax invoice: invoice-meta grid, subtotal / tax / discount rows, amount in words.",
+    "Tax invoice: invoice-meta grid, subtotal / tax / discount rows aur amount in words.",
     "#166534",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Tax Invoice</title><style>
@@ -1650,7 +1650,7 @@ _register(
     "tpl_invoice_detailed",
     "Invoice — Detailed Items",
     "invoice",
-    "Itemized billing with a description column, per-item notes and a payment-terms block.",
+    "Itemized billing: description column, per-item notes aur payment-terms block ke sath.",
     "#854d0e",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Detailed Invoice</title><style>
@@ -1710,7 +1710,7 @@ _register(
     "tpl_invoice_receipt",
     "Invoice — Payment Receipt",
     "invoice",
-    "A simple money-received receipt: received-from block, amount box, two signatures.",
+    "Simple money-received receipt: received-from block, amount box, do signatures.",
     "#065f46",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Payment Receipt</title><style>
@@ -1762,7 +1762,7 @@ _register(
     "tpl_general_clean",
     "Document — Clean Minimal",
     "general",
-    "A clean minimal A4 sheet: strong title, airy body — fits almost any request.",
+    "Clean minimal A4 sheet: strong title, khuli body — taqreeban har request ke liye theek.",
     "#18181b",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Document</title><style>
@@ -1794,7 +1794,7 @@ _register(
     "tpl_general_serif",
     "Document — Formal Serif",
     "general",
-    "A formal serif document with a centered masthead — official tone for any purpose.",
+    "Formal serif document, center wala masthead — har maqsad ke liye official tone.",
     "#44403c",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Formal Document</title><style>
@@ -1829,7 +1829,7 @@ _register(
     "tpl_general_accent",
     "Document — Modern Accent",
     "general",
-    "A modern sheet with a colored header band and tidy content blocks.",
+    "Modern sheet: colored header band aur tidy content blocks ke sath.",
     "#0f766e",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Accent Document</title><style>
@@ -1869,7 +1869,7 @@ _register(
     "tpl_general_twocol",
     "Document — Two-Column",
     "general",
-    "A two-column A4 layout — lists, comparisons or dense notes side by side.",
+    "Two-column A4 layout — lists, comparisons ya dense notes side by side.",
     "#92400e",
     """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Two-Column Document</title><style>
@@ -1956,75 +1956,75 @@ def _q(fid: str, label: str, placeholder: str, ftype: str = "text", required: bo
 
 _DEFAULT_QUESTIONS: Dict[str, List[Dict[str, Any]]] = {
     "cover": [
-        _q("topic", "Topic / Title", "e.g. Photosynthesis — a project report"),
-        _q("subject", "Subject", "e.g. Biology"),
-        _q("student_name", "Student Name", "Full name"),
-        _q("school_name", "School Name", "e.g. Government High School"),
-        _q("submitted_to", "Submitted to (teacher)", "Teacher's name", required=False),
-        _q("date", "Date", "Today", ftype="date"),
+        _q("topic", "Topic / Title", "jaise: Photosynthesis — ek project report"),
+        _q("subject", "Subject", "jaise: Biology"),
+        _q("student_name", "Student ka naam", "Poora naam"),
+        _q("school_name", "School ka naam", "jaise: Government High School"),
+        _q("submitted_to", "Kis ko submit karna hai (teacher)", "Teacher ka naam", required=False),
+        _q("date", "Date", "Aaj ki date", ftype="date"),
         _q("notes", "Extra details", "Roll no, section, session…", required=False),
     ],
     "exam": [
-        _q("title", "Paper title", "e.g. First Term Examination 2026"),
-        _q("class_or_grade", "Class / Grade", "e.g. Class 8"),
-        _q("subject_name", "Subject", "e.g. Sindhi"),
-        _q("total_marks", "Total marks", "e.g. 50"),
-        _q("topics", "Topics / chapters", "What should the questions cover?", required=False),
-        _q("date", "Exam date", "Today", ftype="date", required=False),
+        _q("title", "Paper ka title", "jaise: First Term Examination 2026"),
+        _q("class_or_grade", "Class", "jaise: Class 8"),
+        _q("subject_name", "Subject", "jaise: Sindhi"),
+        _q("total_marks", "Total marks", "jaise: 50"),
+        _q("topics", "Topics / chapters", "Questions kya cover karein?", required=False),
+        _q("date", "Exam date", "Aaj ki date", ftype="date", required=False),
     ],
     "worksheet": [
-        _q("topic", "Worksheet topic", "e.g. Addition practice"),
-        _q("class_or_grade", "Class / Grade", "e.g. Class 3"),
-        _q("subject_name", "Subject", "e.g. Math", required=False),
-        _q("student_name", "Name line on the sheet", "Student's name", required=False),
-        _q("date", "Date", "Today", ftype="date", required=False),
-        _q("notes", "Extra details", "Number of exercises, difficulty…", required=False),
+        _q("topic", "Worksheet topic", "jaise: Addition ki practice"),
+        _q("class_or_grade", "Class", "jaise: Class 3"),
+        _q("subject_name", "Subject", "jaise: Math", required=False),
+        _q("student_name", "Sheet par naam ki line", "Student ka naam", required=False),
+        _q("date", "Date", "Aaj ki date", ftype="date", required=False),
+        _q("notes", "Extra details", "Exercises ki tadaad, difficulty…", required=False),
     ],
     "letter": [
-        _q("recipient", "Addressed to", "e.g. The Headmaster"),
-        _q("subject", "Subject line", "e.g. Request for three days' leave"),
-        _q("sender_name", "Your name", "Sender's full name"),
-        _q("organization", "School / Company", "e.g. Rainbow Public School"),
-        _q("date", "Date", "Today", ftype="date"),
-        _q("notes", "Key points to include", "One line is enough", required=False),
+        _q("recipient", "Kis ke naam", "jaise: The Headmaster"),
+        _q("subject", "Subject line", "jaise: Teen din ki leave ki request"),
+        _q("sender_name", "Aap ka naam", "Aap ka poora naam"),
+        _q("organization", "School / Company", "jaise: Rainbow Public School"),
+        _q("date", "Date", "Aaj ki date", ftype="date"),
+        _q("notes", "Kaunse points include karne hain?", "Ek line kafi hai", required=False),
     ],
     "application": [
-        _q("recipient", "Addressed to", "e.g. The Principal"),
-        _q("subject", "Subject (the request)", "e.g. Sick leave for my son"),
-        _q("sender_name", "Your name", "Full name"),
-        _q("reason", "Reason / details", "One or two lines"),
-        _q("date", "Date", "Today", ftype="date"),
-        _q("organization", "School / Company", "e.g. City School", required=False),
+        _q("recipient", "Kis ke naam", "jaise: The Principal"),
+        _q("subject", "Subject (request kya hai)", "jaise: Mere bete ki sick leave"),
+        _q("sender_name", "Aap ka naam", "Poora naam"),
+        _q("reason", "Wajah / details", "Ek ya do lines"),
+        _q("date", "Date", "Aaj ki date", ftype="date"),
+        _q("organization", "School / Company", "jaise: City School", required=False),
     ],
     "notice": [
-        _q("title", "Notice title", "e.g. Parent–Teacher Meeting"),
-        _q("body", "The announcement", "What should it say?"),
-        _q("organization", "School / Organization", "Who issues it"),
-        _q("date", "Date", "Today", ftype="date"),
+        _q("title", "Notice ka title", "jaise: Parent–Teacher Meeting"),
+        _q("body", "Announcement kya hai?", "Is mein kya likhna hai?"),
+        _q("organization", "School / Organization", "Kaun issue karega?"),
+        _q("date", "Date", "Aaj ki date", ftype="date"),
         _q("notes", "Extra details", "Time, venue, contact…", required=False),
     ],
     "certificate": [
-        _q("recipient_name", "Who is it for", "Full name on the certificate"),
-        _q("achievement", "For what", "e.g. winning the recitation contest"),
-        _q("organization", "School / Organization", "Who awards it"),
-        _q("date", "Date", "Today", ftype="date"),
+        _q("recipient_name", "Kis ke liye hai", "Certificate par poora naam"),
+        _q("achievement", "Kis wajah se", "jaise: recitation contest jeetna"),
+        _q("organization", "School / Organization", "Kaun award karega?"),
+        _q("date", "Date", "Aaj ki date", ftype="date"),
         _q("notes", "Extra details", "Session, signatures…", required=False),
     ],
     "invoice": [
-        _q("business_name", "Business name", "Who is billing"),
-        _q("client", "Billed to", "Client name"),
-        _q("items", "Items / services", "One per line, with prices"),
-        _q("amount", "Total amount", "e.g. Rs. 5,000"),
-        _q("date", "Invoice date", "Today", ftype="date"),
-        _q("notes", "Payment terms", "e.g. Due in 7 days", required=False),
+        _q("business_name", "Business ka naam", "Kaun bill kar raha hai"),
+        _q("client", "Bill kis ke naam", "Client ka naam"),
+        _q("items", "Items / services", "Har line par ek, rate ke sath"),
+        _q("amount", "Total amount", "jaise: Rs. 5,000"),
+        _q("date", "Invoice date", "Aaj ki date", ftype="date"),
+        _q("notes", "Payment terms", "jaise: 7 din ke andar due", required=False),
     ],
 }
 _DEFAULT_QUESTIONS["general"] = [
-    _q("topic", "What is the document about?", "Title or purpose"),
-    _q("name", "Name on the document", "Person / student", required=False),
-    _q("organization", "School / Company", "Header line", required=False),
-    _q("date", "Date", "Today", ftype="date", required=False),
-    _q("notes", "Anything else", "Details the AI must include", required=False),
+    _q("topic", "Document kis baare mein hai?", "Title ya maqsad"),
+    _q("name", "Document par naam", "Student ya person ka naam", required=False),
+    _q("organization", "School / Company", "Header ki line", required=False),
+    _q("date", "Date", "Aaj ki date", ftype="date", required=False),
+    _q("notes", "Kuch aur?", "Details jo AI ko include karni hain", required=False),
 ]
 
 

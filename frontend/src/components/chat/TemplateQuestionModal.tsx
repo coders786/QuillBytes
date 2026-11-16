@@ -205,7 +205,7 @@ export default function TemplateQuestionModal({
     if (!q) return;
     if (q.required && !val.trim() && !skipped[q.id]) {
       const el = document.getElementById(`tq-field-${q.id}`);
-      triggerGuidancePop(el, `"${q.label}" is needed`, "amber", {
+      triggerGuidancePop(el, `"${q.label}" zaroori hai`, "amber", {
         badgeId: `sd-badge-tq-${q.id}`,
         badgeMs: 2400,
       });
@@ -248,12 +248,12 @@ export default function TemplateQuestionModal({
       className="fixed inset-0 z-[60] flex items-end sm:items-center justify-center p-0 sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label={`Answer a few questions for the ${template.name} design`}
+      aria-label={`${template.name} design ke liye chand sawal`}
     >
       <button
         className="absolute inset-0 bg-black/40 backdrop-blur-[2px] animate-fade-in"
         onClick={() => !generating && onClose()}
-        aria-label="Close the questions"
+        aria-label="Sawal band karein"
         tabIndex={-1}
       />
       <div
@@ -267,7 +267,7 @@ export default function TemplateQuestionModal({
             style={{ width: 44, height: Math.round((44 * 1123) / 794) }}
           >
             <iframe
-              title={`Picked design: ${template.name}`}
+              title={`Chuna hua design: ${template.name}`}
               srcDoc={template.html}
               sandbox="allow-same-origin"
               scrolling="no"
@@ -290,22 +290,22 @@ export default function TemplateQuestionModal({
             </p>
             <p className="text-[11px] text-zinc-400 font-semibold">
               {generating
-                ? "Building your document…"
+                ? "Aap ka document ban raha hai…"
                 : questions.length
-                ? `Question ${Math.min(step + 1, questions.length)} of ${questions.length}${
-                    prefilled.length ? ` · ${prefilled.length} already noted` : ""
+                ? `Sawal ${Math.min(step + 1, questions.length)} / ${questions.length}${
+                    prefilled.length ? ` · ${prefilled.length} pehle se note hain` : ""
                   }`
                 : prefilled.length
-                ? `${prefilled.length} details noted — ready to build`
-                : "Ready to build"}
+                ? `${prefilled.length} details note ho gayin — banane ke liye tayyar`
+                : "Banane ke liye tayyar"}
             </p>
           </div>
           <button
             onClick={() => !generating && onClose()}
             disabled={generating}
             className="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40"
-            title="Close — your answers here are kept"
-            aria-label="Close the questions"
+            title="Band karein — aap ke jawab yahan mehfooz hain"
+            aria-label="Sawal band karein"
           >
             <X className="w-[18px] h-[18px]" />
           </button>
@@ -360,7 +360,7 @@ export default function TemplateQuestionModal({
                     className="shrink-0 h-[52px] px-3 rounded-xl border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-[13px] font-semibold text-zinc-700 flex items-center gap-1.5 transition"
                   >
                     <CalendarDays className="w-4 h-4" />
-                    Today's Date
+                    Aaj ki date
                   </button>
                 )}
                 {!q.required && (
@@ -368,7 +368,7 @@ export default function TemplateQuestionModal({
                     type="button"
                     onClick={() => skipField(q.id)}
                     className="shrink-0 h-[52px] px-3 rounded-xl border border-dashed border-zinc-300 bg-white hover:bg-zinc-50 text-[13px] font-semibold text-zinc-500 flex items-center gap-1 transition"
-                    title="Skip this — you will never get stuck on an optional field"
+                    title="Skip karein — optional field pe aap atkenge nahi"
                   >
                     <SkipForward className="w-4 h-4" />
                     Skip
@@ -384,10 +384,10 @@ export default function TemplateQuestionModal({
           <div className="px-4 py-7 flex flex-col items-center text-center">
             <span className="w-9 h-9 border-[3px] border-zinc-200 border-t-zinc-900 rounded-full animate-spin" />
             <p className="mt-3 text-[15px] font-bold text-zinc-900">
-              {statusPhrase || "Writing your document…"}
+              {statusPhrase || "Aap ka document likha ja raha hai…"}
             </p>
             <p className="mt-1 text-[12px] text-zinc-400 leading-snug max-w-[260px]">
-              Aik minute — your A4 document is being built and checked.
+              Aik minute — aap ka A4 document ban kar check ho raha hai.
             </p>
           </div>
         )}
@@ -418,7 +418,7 @@ export default function TemplateQuestionModal({
                 ) : (
                   <>
                     <Sparkles className="w-5 h-5" />
-                    Generate Document
+                    Document banayen
                   </>
                 )}
               </button>
@@ -436,7 +436,7 @@ export default function TemplateQuestionModal({
               className="w-full h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-semibold flex items-center justify-center gap-2 transition shadow-sm"
             >
               <Sparkles className="w-5 h-5" />
-              Generate Document
+              Document banayen
             </button>
           )}
           {!generating && questions.length > 0 && (
@@ -448,12 +448,12 @@ export default function TemplateQuestionModal({
                   ? "bg-emerald-50 border border-emerald-300 text-emerald-700 cursor-default"
                   : "border border-zinc-300 bg-white text-zinc-500 hover:bg-zinc-50 hover:border-zinc-400"
               }`}
-              title="Skip the remaining questions and build with whatever is filled"
+              title="Baqi sawal chhor dein — jo bhara hai usi se bane ga"
             >
               <CheckCircle2 className="w-4 h-4" />
               {answeredAll
-                ? "All answers in — press Generate"
-                : "Generate Now with Current Info"}
+                ? "Sab jawab aa gaye — ab Document banayen"
+                : "Jo diya hai usi se abhi banayen"}
             </button>
           )}
         </div>

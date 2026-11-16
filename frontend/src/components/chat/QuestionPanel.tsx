@@ -80,7 +80,7 @@ export default function QuestionPanel({
   return (
     <div
       className="mt-1.5 w-full max-w-full sm:max-w-md rounded-2xl border border-zinc-300 bg-white shadow-sm overflow-hidden"
-      aria-label="The AI's question panel"
+      aria-label="AI ke sawal panel"
     >
       <div className="flex items-center gap-2 px-3.5 py-2.5 bg-zinc-50 border-b border-zinc-200">
         <span className="w-7 h-7 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
@@ -88,8 +88,8 @@ export default function QuestionPanel({
         </span>
         <p className="text-[13px] font-bold text-zinc-900 leading-tight">
           {variant === "interrogate"
-            ? "Quick check before I make it"
-            : "A few details, please"}
+            ? "Banane se pehle ek quick check"
+            : "Chand details chahiye"}
         </p>
       </div>
 
@@ -142,7 +142,7 @@ export default function QuestionPanel({
                   disabled={busy}
                   maxLength={200}
                   className="w-full h-10 px-3 rounded-xl border border-zinc-300 bg-white text-[14px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10 transition disabled:opacity-50"
-                  placeholder="Type here… (likhein)"
+                  placeholder="Yahan type karein…"
                   aria-label={q.label}
                 />
               )}
@@ -166,15 +166,15 @@ export default function QuestionPanel({
           ) : (
             <SendHorizontal className="w-4 h-4" />
           )}
-          Send answers
+          Jawab send karein
           <span className="text-white/60 font-semibold">
             {answeredCount}/{questions.length}
           </span>
         </button>
         <p className="mt-1.5 text-center text-[10px] text-zinc-400">
           {variant === "interrogate"
-            ? "Answer these — I'll make it right after."
-            : "Select freely — nothing is sent until you press the button."}
+            ? "In ke jawab de dein — main foran bana dunga."
+            : "Aaram se chunein — button dabane tak kuch send nahi hoga."}
         </p>
       </div>
     </div>

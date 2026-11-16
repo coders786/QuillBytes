@@ -36,12 +36,12 @@ function relativeWhen(iso: string | null | undefined): string {
   if (isNaN(d.getTime())) return "";
   const diff = Date.now() - d.getTime();
   const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins}m ago`;
+  if (mins < 1) return "abhi abhi";
+  if (mins < 60) return `${mins}m pehle`;
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h ago`;
+  if (hours < 24) return `${hours}h pehle`;
   const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d ago`;
+  if (days < 7) return `${days}d pehle`;
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const sameYear = d.getFullYear() === new Date().getFullYear();
   return `${d.getDate()} ${months[d.getMonth()]}${sameYear ? "" : " " + d.getFullYear()}`;
@@ -124,8 +124,8 @@ export default function SessionSidebar({
           <button
             onClick={onCollapse}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="Hide the sidebar"
-            aria-label="Hide the sidebar"
+            title="Sidebar chhupayein"
+            aria-label="Sidebar chhupayein"
           >
             <PanelLeftClose className="w-[18px] h-[18px]" strokeWidth={2} />
           </button>
@@ -134,8 +134,8 @@ export default function SessionSidebar({
           <button
             onClick={onClose}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="Close this menu"
-            aria-label="Close the chat history menu"
+            title="Menu band karein"
+            aria-label="Chat history ka menu band karein"
           >
             <X className="w-[18px] h-[18px]" strokeWidth={2} />
           </button>
@@ -156,7 +156,7 @@ export default function SessionSidebar({
           <button
             onClick={onOpenSavedDocs}
             className="w-full h-11 px-2.5 rounded-xl hover:bg-zinc-100 text-left flex items-center gap-2.5 transition"
-            title="Every document you ever made — open, re-share, re-download"
+            title="Aap ke tamam documents — kholein, dobara bhejein, dobara save karein"
           >
             <span className="w-7 h-7 shrink-0 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
               <FolderOpen className="w-4 h-4" strokeWidth={2} />
@@ -177,16 +177,16 @@ export default function SessionSidebar({
           <input
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="Search chats"
-            aria-label="Search your saved chats"
+            placeholder="Chats dhundein"
+            aria-label="Purani chats dhundein"
             className="w-full h-9 pl-8.5 pr-7 rounded-lg border border-transparent bg-zinc-100 hover:bg-zinc-100 focus:bg-white focus:border-zinc-300 text-[13px] text-zinc-700 placeholder:text-zinc-400 focus:outline-none transition"
           />
           {query && (
             <button
               onClick={() => setQuery("")}
               className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
-              title="Clear search"
-              aria-label="Clear search"
+              title="Search saaf karein"
+              aria-label="Search saaf karein"
             >
               <X className="w-3.5 h-3.5" />
             </button>
@@ -202,16 +202,16 @@ export default function SessionSidebar({
           </div>
         ) : sessions.length === 0 ? (
           <p className="px-3 py-8 text-xs text-zinc-400 text-center">
-            No chats yet.
+            Abhi koi chat nahi.
           </p>
         ) : filtered.length === 0 ? (
           <p className="px-3 py-8 text-xs text-zinc-400 text-center">
-            Nothing found.
+            Kuch nahi mila.
           </p>
         ) : (
           <>
             <p className="px-2 pt-2 pb-1 text-[11px] font-medium text-zinc-400">
-              Your chats
+              Aap ki chats
             </p>
             <ul className="space-y-px">
             {filtered.map((s) => {
@@ -233,13 +233,13 @@ export default function SessionSidebar({
                           }
                         }}
                         className="flex-1 min-w-0 text-[13px] bg-white border border-zinc-300 rounded-md px-2 py-1 focus:outline-none focus:border-zinc-500"
-                        aria-label="New chat title"
+                        aria-label="Naya chat title"
                       />
                       <button
                         onClick={commitRename}
                         className="w-7 h-7 flex items-center justify-center rounded-md text-emerald-600 hover:bg-zinc-200"
-                        title="Save title"
-                        aria-label="Save title"
+                        title="Title save karein"
+                        aria-label="Title save karein"
                       >
                         <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
                       </button>
@@ -299,16 +299,16 @@ export default function SessionSidebar({
                               setConfirmingId(null);
                             }}
                             className="w-7 h-7 flex items-center justify-center rounded-md text-red-600 hover:bg-red-50"
-                            title="Really delete this chat?"
-                            aria-label="Confirm delete"
+                            title="Chat delete karni hai?"
+                            aria-label="Delete pakka karein"
                           >
                             <Trash2 className="w-3.5 h-3.5" />
                           </button>
                           <button
                             onClick={() => setConfirmingId(null)}
                             className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-200"
-                            title="Keep it"
-                            aria-label="Cancel delete"
+                            title="Rehne dein"
+                            aria-label="Delete cancel karein"
                           >
                             <X className="w-3.5 h-3.5" />
                           </button>

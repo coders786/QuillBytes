@@ -155,16 +155,16 @@ export default function PaperSheet({
         <button
           onClick={() => void run(() => printComposePdf(session.id))}
           className="hidden sm:flex h-9 px-3 rounded-lg border border-zinc-300 text-zinc-600 hover:bg-zinc-100 text-xs font-bold items-center gap-1.5 transition"
-          title="Print — opens the PDF to print"
-          aria-label="Print — opens the PDF to print"
+          title="Print karein — PDF khul kar print hoga"
+          aria-label="Print karein — PDF khul kar print hoga"
         >
           <PrintBadge size={16} />
         </button>
         <button
           onClick={onClose}
           className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-          title="Back to the chat"
-          aria-label="Close paper preview"
+          title="Wapis chat par"
+          aria-label="Paper preview band karein"
         >
           <X className="w-5 h-5" />
         </button>
@@ -184,7 +184,7 @@ export default function PaperSheet({
                   : "bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-100"
               }`}
               aria-pressed={i === verIdx}
-              title={i === mainIndex ? "This version is the main one (download/share serve it)" : `Preview the "${v.category}" version`}
+              title={i === mainIndex ? "Yehi main version hai (download/share isi ko denge)" : `"${v.category}" version dekhein`}
             >
               {v.category || `Version ${i + 1}`}
               {i === mainIndex && <Check className="inline w-3 h-3 ml-1 -mt-0.5" />}
@@ -195,10 +195,10 @@ export default function PaperSheet({
               onClick={() => void makeMain(verIdx)}
               disabled={swapping}
               className="h-7 ml-auto px-2.5 rounded-full text-[11px] font-bold border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white transition disabled:opacity-60 whitespace-nowrap"
-              title="Make this version the main one — download/share will serve it"
+              title="Yeh version main banayein — download/share isi ko denge"
             >
               {swapping ? <Loader2 className="inline w-3 h-3 animate-spin mr-1" /> : null}
-              Make main
+              Main banayein
             </button>
           )}
         </div>
@@ -232,7 +232,7 @@ export default function PaperSheet({
 
       {failed && (
         <div className="shrink-0 px-4 py-2 bg-red-50 border-t border-red-200 text-red-800 text-xs font-medium text-center">
-          The PDF didn&apos;t come through — try again in a moment.
+          PDF nahi bani — thori dair baad dobara koshish karein.
         </div>
       )}
     </div>
