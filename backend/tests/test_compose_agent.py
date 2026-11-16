@@ -180,8 +180,9 @@ def _file_state(files, saved=None):
 def test_tools_declare_exactly_twelve_functions():
     """THE DE-SKILLING MANDATE: the restricted skills are gone. One document
     power (author_document — full HTML read/write) + eleven honest
-    utilities. No compose_paper, no edit_artifact, no create_document, no
-    surgical workers, no set_layout, no interrogate."""
+    utilities + the document digitizer (digitize_document — faithful copies
+    with signatures/stamps/layout). No compose_paper, no edit_artifact, no
+    create_document, no surgical workers, no set_layout, no interrogate."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
     decls = [d for t in tools for d in t.function_declarations]
@@ -193,6 +194,7 @@ def test_tools_declare_exactly_twelve_functions():
         "lookup_memory", "remember_correction",
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
         "run_batch_ocr", "recall_paper",
+        "digitize_document",
     }
     by_name = {d.name: d for d in decls}
     # THE DOCUMENT POWER: operation + instruction required; doc_id optional.
@@ -211,9 +213,10 @@ def test_tools_declare_exactly_twelve_functions():
     assert "school_name" in ca.INTAKE_FIELDS
     # remember_correction requires the pattern + accepted value
     assert set(by_name["remember_correction"].parameters.required) == {"key_pattern", "canonical_value"}
-    # batch + camera stay zero-arg-ish utilities
+    # batch + camera + digitizer stay zero-arg-ish utilities
     assert set(by_name["run_batch_ocr"].parameters.required) == set()
     assert set(by_name["open_camera"].parameters.required) == set()
+    assert set(by_name["digitize_document"].parameters.required) == set()
 
 
 def test_model_select_registry_pins_the_teacher_facing_choices():

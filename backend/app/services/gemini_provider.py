@@ -226,6 +226,42 @@ _SURITY_DIRECTIVE = (
     "inflating confidence against visible evidence destroys the page's trust score."
 )
 
+# TOKEN ECONOMY (user mandate, 2026-11-17: "optimize token counts"): the AI
+# audit round used to carry the FULL master system prompt (~50k chars ≈ ~13k
+# input tokens) on every audited page — re-paid on top of the image and the
+# first-pass JSON it re-reads. The audit does NOT need the extraction
+# commanding: its job is to re-read strokes and catch its own mistakes. This
+# compact card (plus the per-language orthography guard, which carries the
+# nuqta law) replaces the master on the audit call ONLY — the main extraction
+# call keeps the full master verbatim, where its commanding earns its tokens.
+_AUDIT_SYSTEM_CARD = (
+    "You are the SELF-AUDIT PASS of a handwritten exam-paper transcription pipeline. A first pass already "
+    "transcribed the page you are about to re-read. Your only job: find the first pass's mistakes BEFORE the "
+    "human reviewer does.\n"
+    "METHOD: re-read the PAGE IMAGE line by line in the page's own reading order (RTL scripts: right-to-left, "
+    "top to bottom). Compare what the ink actually shows against the extraction JSON under audit.\n"
+    "CHECK, IN THIS ORDER: (1) wrong readings — letters, nuqta counts/positions, numerals, diacritics: decide "
+    "from the strokes, never from fluency; (2) missing content — lines, question numbers, option lines, printed "
+    "translation lines or marks tables the page visibly shows but the JSON lacks; (3) phantom content — items "
+    "the JSON carries that are not written on the page.\n"
+    "RULES: question-layer fidelity only (a blank-paper builder consumes this JSON) — student answers, solved "
+    "boxes, teacher corrections and awarded marks are NOT content to recover. Never invent text. A plausible "
+    "sentence is not evidence; when strokes keep two readings alive, record both. Findings and correction "
+    "reasons are written in ENGLISH, quoting the page's own script verbatim where the evidence needs it."
+)
+
+# AUDIT OUTPUT ECONOMY (same mandate): the old contract let the audit re-emit
+# the FULL revised JSON whenever any reading changed — thousands of output
+# tokens re-saying text that was already correct. Text fixes travel as the
+# corrections[] patch (tiny); a full re-emit is reserved for STRUCTURE changes.
+_AUDIT_OUTPUT_ECONOMY = (
+    "OUTPUT ECONOMY (hard): textual fixes go ONLY in corrections[] — {\"original\": your earlier text EXACTLY, "
+    "\"corrected\": the fixed text} — one object per fix. Set revised_needed=true and re-emit the FULL "
+    "revised_json ONLY when items/sections/tables must be ADDED, REMOVED or REORDERED; if every fix is a "
+    "wording or reading change, revised_needed=false and revised_json=null — re-saying unchanged text is "
+    "wasted budget and a severed tail loses DATA."
+)
+
 # Standard-mode tool budget text (unchanged contract).
 _STANDARD_TOOL_BUDGET = (2, 6)
 # Hyper-think raises the model's own python/crop budget (prompt-level contract).
@@ -1869,9 +1905,8 @@ class GeminiDocumentProvider:
             "\"fix errors in English\"; never restate these instructions; quote the page text a "
             "finding concerns. LANGUAGE: write findings and reason strings in ENGLISH "
             "(the reviewer's language); quote page text verbatim in its own script inside "
-            "quotes when the evidence needs it. revised_needed = true ONLY if readings or "
-            "structure must change — then revised_json carries the FULL corrected extraction JSON "
-            "(same schema); otherwise null. No code execution; this is a pure verification read.\n"
+            "quotes when the evidence needs it. " + _AUDIT_OUTPUT_ECONOMY + "\n"
+            "No code execution; this is a pure verification read.\n"
             "WHAT GOOD LOOKS LIKE: corrections {\"original\":\"ڪٽاب\",\"corrected\":\"ڪتاب\","
             "\"reason\":\"second glyph carries two dots ABOVE (ت), not three below (ٽ)\",\"confidence\":\"high\"}. "
             "Stroke evidence in reason, never a fluent rewrite."
@@ -1900,7 +1935,13 @@ class GeminiDocumentProvider:
                     if is_legacy_25
                     else types.ThinkingConfig(thinking_level=tl, include_thoughts=False)
                 ),
-                system_instruction=system_instruction + self.orthography_guard,
+                # TOKEN ECONOMY (user mandate): the audit re-reads strokes —
+                # it does not need the full extraction master (~13k tokens
+                # re-paid per audited page). The compact self-audit card +
+                # the per-language orthography guard carry everything this
+                # pass must obey; the master stays on the main extraction
+                # call, where its commanding earns its tokens.
+                system_instruction=_AUDIT_SYSTEM_CARD + "\n\n" + self.orthography_guard,
             )
             return types.GenerateContentConfig(**kwargs)
 

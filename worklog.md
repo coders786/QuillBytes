@@ -866,3 +866,66 @@ Google side and production.
   persistent signed state), re-ran the (idempotent) git unlink, and
   failed cleanly at staging with no deployment created. The OLD RULE from
   #39 stands, stronger: always pass the explicit argument.
+
+## #43 — 2026-11-17 · The document digitizer: whole-document faithful copies with signatures and layout, and the token diet across the OCR paths
+
+**User mandate:** "now optimize tokens and quality of OCR of sindhi and most
+important thing. document digitizer. it should digitize whole document with
+it's signatures and other things like layouts and it's exact text. so
+optimize token counts."
+
+- **THE DOCUMENT DIGITIZER** (new `backend/app/services/digitizer.py` + the
+  `digitize_document` chat tool): a photo of an EXISTING document — a signed
+  application, a school/office letter, a stamped form — now becomes a
+  faithful DIGITAL COPY instead of a lossy text dump. One schema-constrained
+  vision call per page returns ORDERED LAYOUT BLOCKS (heading / paragraph /
+  line / list / table / signature / stamp / seal / logo / photograph /
+  diagram / watermark / margin_note / footer): every text layer verbatim
+  (original spelling, original digits, struck-through words kept as
+  [struck: ...]), every graphic element classified with a 0-1000 normalized
+  bbox and a factual description — signature strokes are NEVER read as
+  letters. The deterministic builder crops the graphic regions from the
+  ORIGINAL photo (PIL, bounded weight, tiny crops upscaled) and embeds them
+  as data URLs in a self-contained RTL-aware A4 HTML artifact — signatures,
+  stamps and logos travel INSIDE the document; the artifact lands through
+  the SAME `document_created` path as the author engine, so the A4 preview,
+  save, WhatsApp share and true-WYSIWYG print all work unchanged, and
+  cosmetic follow-ups are ordinary author_document edits on that doc_id.
+  Nuqta discipline and the "plausible sentence is NOT evidence" law ride in
+  the compact digitizer protocol (3.2k chars — an order of magnitude under
+  the extraction master).
+- **TOKEN ECONOMY (the mandate behind the mandate)**: the old chat path
+  re-sent a ≤16k-char transcript INTO the orchestrator's context (re-paid
+  every later turn) and then re-wrote the document through the author
+  engine (5-10k more); the digitizer is ONE vision call (~1k in + 2-4k out)
+  + a ZERO-token deterministic build, and the orchestrator receives a
+  ~150-token numeric summary (blocks/graphics/uncertain counts, never the
+  transcript). The batch pipeline's AI audit round dropped the full 50k-char
+  master system prompt (~13k input tokens re-paid per audited page) for a
+  compact self-audit card + the per-language orthography guard — the master
+  stays only on the transcription call, where its commanding earns its
+  tokens; the audit's revised-JSON contract is patch-only now (text fixes
+  travel as corrections[], a full re-emit reserved for structure changes —
+  no more re-saying unchanged text). The chat batch-read worker
+  (`_batch_read_page`) gained the compact transcription-discipline card
+  (verbatim beats fluent, dot evidence, [signature]/[stamp]/[logo] markers)
+  — the cheap path is no longer the sloppy path.
+- **Sindhi quality**: the audit pass keeps the nuqta law via the orthography
+  guard; the digitizer protocol carries the Sindhi-only letter set and the
+  confusion pairs; exact-text law forbids fixing/solving/dropping. A failed
+  page is SKIPPED in the digitized copy (never an empty sheet); the honest
+  second engine (ocr-service local VLM, same pattern as the batch
+  pipeline's fallback) covers Gemini outages with a disclosed stream event.
+- **Gates**: backend suite 380 passed (digitizer: protocol compactness,
+  crop math + degenerate-bbox guards, deterministic self-contained HTML
+  (RTL/LTR, tables, data-URL crops), tiny numeric orchestrator summary, the
+  tool's honest failure paths, failed-page skip, fallback order);
+  `bunx tsc --noEmit` clean; the tool-count pin updated to the 13th tool;
+  the auth-key test now isolates itself from the ambient key pool (a
+  deployment .env legitimately carries keys — the "no key anywhere"
+  contract must not depend on the environment). SkillRail labels the new
+  skill ("document digitize ho rahi hai"). Sandbox E2E evidence: the local
+  runtime digitized the user's real handwritten Sindhi page end-to-end
+  (53 blocks, RTL, title extracted, tables parsed, HTML built) — the
+  sandbox is geo-blocked from Gemini today, so the Gemini path gets its
+  live proof on production below.

@@ -73,8 +73,10 @@ from app.services.gemini_provider import (
     _ensure_sdk,
     _get_or_build_client,
 )
+from app.config import settings as _settings
 from app.services import pdf_tools
 from app.services import document_architect as arch
+from app.services import digitizer as dig
 from app.services import templates_library
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
@@ -118,6 +120,7 @@ TOOL_MERGE_PDFS = "merge_pdfs"
 TOOL_EXTRACT_PAGES = "extract_pdf_pages"
 TOOL_WATERMARK_PDF = "watermark_pdf"
 TOOL_RUN_BATCH = "run_batch_ocr"
+TOOL_DIGITIZE = "digitize_document"
 
 # THE LIBRARY SKILL (user mandate: "local storage for retaining memories and
 # past chats and add a skill when someone in another chat asks about a past
@@ -445,8 +448,16 @@ YOUR TOOLS — and when to use them:
    page into its own file.
 9. {TOOL_WATERMARK_PDF}: stamp a light diagonal watermark on an attached PDF
    ("is par school ka naam laga dein").
-10. {TOOL_RUN_BATCH}: SEVERAL photos arrive and the teacher wants them read,
-    transcribed or typed out — one careful read per page, in order.
+10. {TOOL_RUN_BATCH}: SEVERAL photos arrive and the teacher wants them READ
+    as text — one careful read per page, in order (to reuse the words, make
+    a quiz, check what a paper contains).
+10b. {TOOL_DIGITIZE}: the photo is an EXISTING document — a signed
+    application, a school/office letter, a stamped form — and the teacher
+    wants THAT SAME document as a digital file. Call it and the faithful
+    A4 copy lands on their screen: exact text, same layout, signatures and
+    stamps preserved as real image crops. NEVER use {TOOL_RUN_BATCH} for
+    this ask — a text dump loses the signatures; the author engine's
+    rewrite is for NEW documents, not faithful copies.
 11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on
     this device. "Show the paper I made 1 year ago", "mera purana paper
     dikhao" — call it with their words; the matched paper pops up on their
@@ -481,6 +492,12 @@ do NOT show templates — remember its exact format and call
 {TOOL_AUTHOR_DOCUMENT} directly to rebuild it in that shape, asking only
 what the photo and the conversation both leave unclear. (A photo plus a
 "make this" can go straight to the author.)
+EXACT-COPY ASK: when the teacher's words ask for the document ITSELF
+digitized/digital copy/faithful copy — "digitize this", "digital copy
+banao", "yeh kaghaz computer pe bana do", "make a PDF exactly like this"
+— call {TOOL_DIGITIZE} in this turn. The digitized A4 lands on their
+screen; confirm in ONE short warm sentence and never re-describe its
+text.
 
 FREE CHAT: if the teacher is just talking (greeting, question about you,
 anything unrelated to documents), simply talk back warmly in 1-3 sentences.
@@ -534,6 +551,10 @@ Do NOT emit <show_templates/> and do NOT open the guided flow — remember its
 exact format (header, sections, marks distribution, numbering) and call
 author_document directly to rebuild it in that shape. Ask only what the photo
 and the conversation both leave unclear.
+If the teacher wants the document ITSELF as a digital copy (digitize it,
+signatures and stamps and layout kept — "digitize", "digital copy", "yeh
+copy banao"), call digitize_document instead — the faithful A4 copy lands on
+their screen in one step.
 If the photo shows something else they want remade (a handout, a page, a
 notice), the same rule holds: use its layout, no template card."""
 
@@ -784,14 +805,45 @@ def _build_tools(types: Any) -> List[Any]:
                 ),
             ),
             types.FunctionDeclaration(
+                name=TOOL_DIGITIZE,
+                description=(
+                    "THE DOCUMENT DIGITIZER — turn a photographed/scanned "
+                    "document into a faithful DIGITAL COPY: exact text, the "
+                    "same layout, and the signatures, stamps, seals, logos "
+                    "and graphics preserved as real image crops inside the "
+                    "A4 page. Use it when the teacher sends a photo of an "
+                    "EXISTING document and wants THAT document digitized, "
+                    "kept as a digital file, or made exactly like the "
+                    "original ('digitize this', 'digital copy banao', 'yeh "
+                    "kaghaz computer pe bana do') — including signed "
+                    "applications, school letters, offices' stamped papers "
+                    "and filled forms. NOT for 'make me a similar paper' "
+                    "(that is the author) and not for plain 'read me the "
+                    "text' (that is the batch read)."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "note": types.Schema(
+                            type=t.STRING,
+                            description="Anything the teacher asked about this "
+                            "digitization in one short phrase (optional).",
+                        ),
+                    },
+                    required=[],
+                ),
+            ),
+            types.FunctionDeclaration(
                 name=TOOL_RUN_BATCH,
                 description=(
                     "BATCH READ every photo attached this turn — one careful "
                     "worker read per page, in order, merged into a full "
                     "transcript. Use it when the teacher sends several pages "
-                    "and wants them read, transcribed, digitized or typed "
-                    "out. Not for a single photo (read that yourself) and "
-                    "not for PDF files (the pdf skills handle those)."
+                    "and wants them READ, transcribed or typed out as text "
+                    "(to reuse the words, make a quiz, check content). Not "
+                    "for a faithful digital copy with signatures and layout "
+                    "(the digitizer does that), not for a single photo (read "
+                    "that yourself) and not for PDF files."
                 ),
                 parameters=types.Schema(
                     type=t.OBJECT,
@@ -1358,7 +1410,10 @@ def _batch_read_page(
     model: Optional[str] = None,
 ) -> str:
     """One worker read of one page — the BATCH skill's per-page call. Plain
-    verbatim transcription; the orchestrator does the structuring."""
+    verbatim transcription; the orchestrator does the structuring. The
+    compact script-discipline card rides inline: nuqta/dot evidence beats
+    fluency, spelling stays exactly as written, the page's own line order
+    is kept — the cheap path must not be the sloppy path."""
     gen_model = model or PAPER_MODEL
     config = types.GenerateContentConfig(
         temperature=0.1,
@@ -1370,9 +1425,22 @@ def _batch_read_page(
             "You are the page-reading worker inside SonarDocs. Read the page "
             "image and transcribe its content verbatim — headings, questions, "
             "options, marks, names, dates, every line, in the page's own "
-            "language and script. Preserve the reading order. If a word is "
-            "unclear, transcribe your best reading without commentary. Output "
-            "ONLY the transcription — no preamble, no notes."
+            "language and script. Preserve the reading order (RTL scripts: "
+            "right-to-left, top to bottom). If a word is unclear, transcribe "
+            "your best reading without commentary. Output ONLY the "
+            "transcription — no preamble, no notes.\n"
+            "TRANSCRIPTION DISCIPLINE (hard rules): verbatim beats fluent — "
+            "original spelling, original punctuation, original digits "
+            "(Eastern ۰۱۲۳۴۵۶۷۸۹ or Western 0-9 exactly as written), "
+            "abbreviations and misspellings stay as written. Never fix, "
+            "complete, solve or drop anything. Dots decide letters in "
+            "Sindhi/Urdu: count and position every nuqta cluster against the "
+            "ink before choosing between ب/پ/ت/ٹ/ث, ج/چ/ح/خ, د/ڈ/ذ, ر/ڑ/ز, "
+            "س/ش, ف/ق, ک/گ, ن/ں, ی/ے — Sindhi uses ڪ (U+06A9), ھ (do-cashmi) "
+            "and the Sindhi-only ڊ ڏ ڌ ٻ ڄ ڃ ڇ ڳ ڱ ڻ ٽ ٿ ڀ. A plausible "
+            "sentence is NOT evidence. Signature strokes, stamps and logos "
+            "are marked as [signature], [stamp], [logo] on their own line — "
+            "never read as letters."
             + (f"\nFocus: {goal}" if goal else "")
         ),
     )
@@ -2187,6 +2255,126 @@ def _execute_tool(
             "note": (
                 "The watermarked PDF is ready — the teacher's screen shows a "
                 "one-tap download button. Confirm in ONE short warm sentence."
+            ),
+        }
+
+    if name == TOOL_DIGITIZE:
+        # THE DOCUMENT DIGITIZER (user mandate): whole-document faithful
+        # digitization — exact text + layout + signatures/stamps as image
+        # crops. One schema-constrained vision call per page, the HTML built
+        # deterministically (ZERO author tokens), the artifact lands through
+        # the SAME document_created path as the author engine — so the A4
+        # preview, save, WhatsApp share and true-WYSIWYG print all work.
+        images = state.get("_images") or []
+        if not images:
+            return False, {
+                "digitized": False,
+                "error": (
+                    "No photo arrived this turn — ask the teacher to attach "
+                    "the document (paperclip or camera), then call "
+                    "digitize_document again."
+                ),
+            }
+        progress = state.get("_progress")
+        note = str((args or {}).get("note") or "").strip()[:200]
+        page_data: List[Dict[str, Any]] = []
+        blobs: List[bytes] = []
+        failed: List[int] = []
+        for idx, url in enumerate(images[:MAX_BATCH_PAGES], 1):
+            if callable(progress):
+                _emit_progress(progress, {
+                    "type": "skill", "skill": TOOL_DIGITIZE,
+                    "status": "running",
+                    "detail": f"page {idx} of {min(len(images), MAX_BATCH_PAGES)}",
+                })
+            try:
+                blob, mime = _decode_data_url(url)
+                try:
+                    data = _rotating(
+                        _get_or_build_client,
+                        lambda client, b=blob, n=note: dig.digitize_page(
+                            client, types, b, "image/jpeg", model=paper_model_used, hint=n
+                        ),
+                    )
+                except Exception:  # noqa: BLE001 — the honest second engine
+                    if not getattr(_settings, "OCR_FALLBACK_ENABLED", True):
+                        raise
+                    _emit_progress(progress, {
+                        "type": "status",
+                        "phase": "fallback",
+                        "message": "Gemini engine unavailable — digitizing with the local vision runtime",
+                    })
+                    data = dig.digitize_page_via_local_vlm(blob, "image/jpeg", hint=note)
+                page_data.append(data)
+                blobs.append(blob)
+            except Exception:  # noqa: BLE001 — one bad page never kills the copy
+                failed.append(idx)
+                page_data.append({})
+                blobs.append(b"")
+        if not any(p.get("blocks") for p in page_data):
+            return False, {
+                "digitized": False,
+                "error": (
+                    "None of the pages could be digitized — ask the teacher "
+                    "to send them again, sharper and well-lit, one or two at "
+                    "a time."
+                ),
+            }
+        # Failed pages are SKIPPED, never rendered as empty sheets: only the
+        # digitized pairs travel to the builder (data + photo stay aligned).
+        ok_pages: List[Dict[str, Any]] = []
+        ok_blobs: List[bytes] = []
+        for d, b in zip(page_data, blobs):
+            if d.get("blocks"):
+                ok_pages.append(d)
+                ok_blobs.append(b)
+        html = dig.build_digitized_html(
+            ok_pages, ok_blobs, fallback_title="Digitized Document"
+        )
+        if not arch.looks_like_html(html):
+            return False, {
+                "digitized": False,
+                "error": "the digitizer could not build a valid document",
+            }
+        current, _is_doc = _current_artifact(state)
+        doc_id = arch.next_doc_id(current)
+        title = str(ok_pages[0].get("title") or "").strip()[:80]
+        artifact = arch.new_document_artifact(
+            doc_id, html,
+            note=note[:150] or "digitized from photo",
+            origin="digitizer",
+        )
+        if title:
+            artifact["title"] = title
+        artifact["language"] = str(ok_pages[0].get("language") or "")[:20]
+        state["document"] = artifact
+        state["paper"] = None  # ONE live artifact slot: the html document
+        state["intake"] = _merge_intake(state.get("intake"), {"ready": True})
+        state["tool_events"].append({
+            "type": "document_created",
+            "doc_id": doc_id,
+            "version": 1,
+            "title": artifact.get("title"),
+            "template": "",
+            "pages": artifact.get("pages") or 1,
+            "summary": (f"digitized: {artifact.get('title')}")[:150],
+            "origin": "digitizer",
+            "ts": datetime.now(timezone.utc).isoformat(),
+        })
+        stats = dig.digitize_summary(ok_pages)
+        return True, {
+            "digitized": True,
+            "doc_id": doc_id,
+            "pages": artifact.get("pages") or 1,
+            "failed_pages": failed,
+            **stats,
+            "note": (
+                "The digitized copy is on the teacher's screen right now — "
+                "exact text, same layout, signature/stamp/logo regions kept "
+                "as image crops. Confirm in ONE short warm sentence; never "
+                "re-describe its contents. Cosmetic changes (bigger text, "
+                "cleaner look) are author_document edits on this doc_id; a "
+                "re-digitize needs a new photo turn."
             ),
         }
 

@@ -11,7 +11,14 @@ from app.config import settings
 from app.schemas.extraction import ExamPaperExtraction, InstitutionHeader
 
 def test_missing_api_key_raises_auth_error():
-    provider = GeminiDocumentProvider(api_key="")
+    # ENV ISOLATION: a deployment may legitimately carry a key pool
+    # (GEMINI_API_KEYS / GEMINI_API_KEY in .env) — this test pins the
+    # "no key anywhere" contract, so the ambient pool is silenced for its
+    # run (a real dispatch with fake bytes would 400 instead of surfacing
+    # the auth truth).
+    with patch.object(settings, "GEMINI_API_KEYS", ""), \
+         patch.object(settings, "GEMINI_API_KEY", ""):
+        provider = GeminiDocumentProvider(api_key="")
     # auth must be checked before the image is even opened — use a real temp
     # file and disable the local VLM fallback so the GeminiAuthError surfaces
     # deterministically (current contract: key missing + fallback disabled →
