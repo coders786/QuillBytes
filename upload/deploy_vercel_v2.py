@@ -194,6 +194,25 @@ if __name__ == '__main__':
             'GEMINI_MEDIA_RESOLUTION': 'high',
             'GEMINI_ENABLE_CODE_EXECUTION': 'true',
         })
+    if action in ('all', 'firebase'):
+        # The cloud identity activation switch (PLAN-auth-onboarding-v3-free.md).
+        # Reads KEY=VALUE lines from upload/firebase.env (the teacher-owner's
+        # Firebase web-app config) and binds them project-wide. Until that file
+        # exists the cloud layer stays dormant — the expected, safe state.
+        p = '/home/z/my-project/upload/firebase.env'
+        try:
+            cfg = {}
+            for line in open(p).read().splitlines():
+                line = line.strip()
+                if line and not line.startswith('#') and '=' in line:
+                    k, v = line.split('=', 1)
+                    cfg[k.strip()] = v.strip()
+            if cfg:
+                set_env(cfg)
+            else:
+                print('firebase.env is empty — nothing to set (cloud stays dormant)')
+        except FileNotFoundError:
+            print('no firebase.env — the cloud identity layer stays dormant (expected)')
     if action in ('all', 'unlink'):
         unlink_git()
     if action in ('all', 'deploy'):
