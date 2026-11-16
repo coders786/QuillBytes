@@ -66,10 +66,12 @@ def _page_data() -> dict:
 def test_protocol_is_compact_and_schema_is_small():
     # The digitizer's system layer must stay an order of magnitude under the
     # extraction master (50,742 chars): it rides on every digitize call.
-    assert len(dig._DIGITIZER_SYSTEM) < 4_000
+    # (4,500 pin: the confidence law — user mandate 2026-11-17 — added ~190
+    # chars; the protocol is still 12x under the master.)
+    assert len(dig._DIGITIZER_SYSTEM) < 4_500
     assert len(json.dumps(dig._DIGITIZER_SCHEMA)) < 2_500
     # the laws are in the prompt
-    for marker in ("EXACT TEXT", "LAYOUT", "GRAPHIC ELEMENTS", "NUQTA DISCIPLINE", "bbox"):
+    for marker in ("EXACT TEXT", "LAYOUT", "GRAPHIC ELEMENTS", "NUQTA DISCIPLINE", "CONFIDENCE", "bbox"):
         assert marker in dig._DIGITIZER_SYSTEM
 
 
@@ -167,7 +169,7 @@ def test_multi_page_build_counts_real_pages():
 
 def test_digitize_summary_is_tiny_and_numeric():
     s = dig.digitize_summary([_page_data()])
-    assert s == {"blocks": 7, "graphics": 2, "uncertain": 1}
+    assert s == {"blocks": 7, "graphics": 2, "uncertain": 1, "low_confidence": 0}
     assert all(isinstance(v, int) for v in s.values())
 
 

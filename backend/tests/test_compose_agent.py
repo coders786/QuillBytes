@@ -97,10 +97,10 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
     }
     queue = list(steps)
 
-    def _fake_rotating(builder, fn):
+    def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None):
         recorded["agent_calls"] += 1
         recorded["agent_models"].append(model)
         recorded["agent_contents"].append(contents)

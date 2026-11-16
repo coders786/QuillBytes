@@ -963,3 +963,53 @@ optimize token counts."
   shapes. Suite 386 green; tsc clean; shipped and re-verified on
   production (deploy READY ×4: initial #43, scrub fix, pool walk,
   key-hop).
+
+## #44 — 2026-11-17 · The confidence system: honest per-line scores, amber flags on the copy, the cached turn, and the real temperature drop
+
+User mandate: "make a confidence system and make the AI honestly score things
+and don't guess… highlight and tell the user which line you didn't understand
+if it falls below 60%. honestly lower temperature of llm and cache the prompt
+of user and the sindhi article."
+
+- THE CONFIDENCE SYSTEM (the digitizer's fourth law): every layout block now
+  carries `confidence` — an honest 0-100 self-score added to the schema
+  contract, the compact protocol (CONFIDENCE law + EFFORT DISCIPLINE: verify
+  once, score, move on — never agonize over undecidable ink) and the local-VLM
+  JSON contract. Below-60 blocks are NEVER silently wrong again:
+  - The deterministic builder (zero tokens) wraps them in amber
+    `<mark class="blk-lowconf" data-conf="NN">` highlights (text/list items)
+    and dashed-outline tables, and stamps a `[kind — not clearly read (NN%) —
+    please verify against the original]` chip under graphics whose reading
+    was not certain. Unscored blocks pass untouched — missing honesty is
+    never invented.
+  - `low_confidence_lines()` reads the flags straight off the digitizer JSON
+    (deterministic, zero tokens) and the TOOL_DIGITIZE payload carries the
+    count + the named lines, with a note that orders the model: name the
+    flagged lines honestly in ONE short sentence, never gloss over them, never
+    claim a clean copy when it is not. Clean reads say so honestly too.
+  - The skill rail and the document_created summary carry the honest count
+    ("2 pages · 3 to re-check" / "… · clean read").
+- THE TURN PREFIX CACHE (user mandate: "cache the prompt of user and the
+  sindhi article"): on source turns (photos/PDFs/long history), the heavy
+  first user turn — the teacher's words AND the article photos — rides a
+  per-key explicit context cache ([system + tools + contents[0]], TTL 900s,
+  batch-proven machinery); every later agent-loop step sends ONLY the
+  conversation delta, so the multi-step turns stop re-paying the photos and
+  the history at full input price. Step 1 stays inline (the first token must
+  not wait on a cache-create round trip); plain short talk skips the
+  bookkeeping; a cheap structural signature (text hashes, mime+len for
+  photos) keys the registry per API key; and the cache NEVER kills a turn —
+  any cached-call failure retries once uncached (live draft reset first)
+  before the pool walk and visible retry take over as usual.
+- THE HONEST TEMPERATURE DROP (every generation engine, real values):
+  agent orchestrator 0.55 → 0.3, author engine 0.55 → 0.3, composer 0.55 →
+  0.3, batch page reader 0.1 → 0.0, voice replies 0.8 → 0.5. School
+  documents are a precision product — sampling variance was a defect, not
+  personality. (The digitizer and the batch master were already at 0.0.)
+- `_rotating` grew the `pass_key` contract (caches live per API key); the
+  seven test stubs widened to the new signature; the protocol-size pin moved
+  4,000 → 4,500 chars (the confidence law earned ~190 chars — still 12x under
+  the 50k master) and now pins the CONFIDENCE law marker; the summary test
+  carries `low_confidence`. Suite 386 green; tsc clean; digitizer probes
+  verified the amber marks, the graphic chip, the honest counts and the
+  cache-signature fail-soft path locally.

@@ -161,10 +161,10 @@ def fake_agent(monkeypatch):
             self.function_calls = calls
             self.text = text
 
-    def _fake_rotating(builder, fn):
+    def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None):
         if recorded["fail_generate"]:
             raise RuntimeError("agent exploded")
         recorded["agent_systems"].append(system)
@@ -1570,7 +1570,7 @@ def test_ping_heavy_flag_is_honored(client, monkeypatch):
 
     seen = {"fn": []}
 
-    def _fake_rotating(builder, fn):
+    def _fake_rotating(builder, fn, pass_key=False):
         seen["fn"].append(fn.__name__)
         return "pong"
 

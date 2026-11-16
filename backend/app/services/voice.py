@@ -431,7 +431,10 @@ def converse(
 
     _genai, types = _ensure_sdk()
     reply_config = types.GenerateContentConfig(
-        temperature=0.8,
+        # TEMPERATURE 0.5 (honest drop, user mandate 2026-11-17 — was 0.8):
+        # hands-free replies are short confirmations — warmth stays, the
+        # inventiveness goes.
+        temperature=0.5,
         max_output_tokens=320,
         thinking_config=types.ThinkingConfig(thinking_level="low", include_thoughts=False),
         system_instruction=VOICE_CONVERSE_SYSTEM,

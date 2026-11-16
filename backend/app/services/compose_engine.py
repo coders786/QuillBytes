@@ -583,7 +583,9 @@ def _call_model(client: Any, types: Any, contents: Any, system_instruction: str 
         else types.ThinkingConfig(thinking_level=COMPOSER_THINKING, include_thoughts=False)
     )
     config = types.GenerateContentConfig(
-        temperature=0.55,
+        # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
+        # the composer writes exam-paper content — precision beats variety.
+        temperature=0.3,
         max_output_tokens=MAX_OUTPUT_TOKENS,
         thinking_config=thinking,
         system_instruction=system_instruction,

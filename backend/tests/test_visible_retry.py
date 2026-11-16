@@ -142,11 +142,11 @@ def _fake_sdk(monkeypatch, steps, gen_failures=0):
 
     state = {"gen_calls": 0, "stream_calls": 0}
 
-    def _fake_rotating(builder, fn):
+    def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
     def _fake_agent_generate(client, types, contents, system, tools, model=None,
-                             thinking_level="medium", on_token=None):
+                             thinking_level="medium", on_token=None, cached_name=None):
         state["gen_calls"] += 1
         if state["gen_calls"] <= gen_failures:
             raise _FakeStatusError(503, "503 UNAVAILABLE")

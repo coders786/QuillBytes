@@ -437,27 +437,85 @@ _MODEL_IMAGE_CACHE: Dict[str, Tuple[bytes, int]] = {}
 _CACHE_REGISTRY: Dict[Tuple[str, str, str], Tuple[str, float]] = {}
 
 
-def _cache_registry_key(api_key: str, model: str, system_text: str, has_tools: bool) -> Tuple[str, str, str]:
+def _cache_registry_key(
+    api_key: str,
+    model: str,
+    system_text: str,
+    has_tools: bool,
+    contents_sig: str = "",
+) -> Tuple[str, str, str]:
     """Stable registry key for a context cache — key-tail (never the full
-    secret), model id, and a hash of the exact cached system text + tool flag."""
+    secret), model id, and a hash of the exact cached system text + tool
+    flag (+ the cached contents signature when the prefix carries the
+    teacher's turn)."""
     import hashlib
     return (
         (api_key or "")[-8:],
         model,
-        hashlib.sha1(((system_text or "") + ("T" if has_tools else "N")).encode("utf-8")).hexdigest(),
+        hashlib.sha1(
+            ((system_text or "") + ("T" if has_tools else "N") + "|" + (contents_sig or ""))
+            .encode("utf-8")
+        ).hexdigest(),
     )
 
 
-def _get_or_create_context_cache(client: Any, api_key: str, model: str, system_text: str, tools_opt: Any) -> Optional[str]:
-    """Create-once / reuse-after context cache for the master prompt.
+def _contents_signature(contents: Any) -> str:
+    """A CHEAP structural fingerprint of the cached contents (the prefix
+    must be byte-identical for a cache hit to be honest). Text parts hash
+    their text; binary parts (the article photos) hash mime + length —
+    the same photo object re-sent next step yields the same signature
+    without re-reading megabytes."""
+    import hashlib
+
+    h = hashlib.sha1()
+    items = contents if isinstance(contents, (list, tuple)) else [contents]
+    for item in items:
+        if isinstance(item, str):
+            h.update(b"T:")
+            h.update(item.encode("utf-8"))
+            h.update(b"\n")
+            continue
+        parts = getattr(item, "parts", None) or []
+        for part in parts:
+            text = getattr(part, "text", None)
+            if text:
+                h.update(b"T:")
+                h.update(str(text).encode("utf-8"))
+            else:
+                blob = getattr(part, "inline_data", None) or getattr(part, "file_data", None)
+                if blob is not None:
+                    mime = str(getattr(blob, "mime_type", "") or getattr(blob, "file_uri", ""))
+                    data = getattr(blob, "data", b"") or b""
+                    h.update(b"B:")
+                    h.update(mime.encode("utf-8"))
+                    h.update(str(len(data)).encode("ascii"))
+            h.update(b"\n")
+    return h.hexdigest()
+
+
+def get_or_create_context_cache(
+    client: Any,
+    api_key: str,
+    model: str,
+    system_text: str,
+    tools_opt: Any,
+    contents: Any = None,
+    ttl_seconds: Optional[int] = None,
+) -> Optional[str]:
+    """Create-once / reuse-after context cache. Without `contents` it
+    caches the master prompt exactly as the batch pipeline always has;
+    WITH `contents` the prefix carries the teacher's own turn — the user
+    prompt AND the article photos — so every later step of the agent loop
+    re-sends only the delta (user mandate: cache the prompt + the article).
     Returns the cache resource name or None (feature off / API refused) —
     callers must always be able to proceed uncached."""
     if not getattr(settings, "GEMINI_CONTEXT_CACHING", True):
         return None
-    ttl = int(getattr(settings, "GEMINI_CONTEXT_CACHE_TTL_SECONDS", 3600) or 3600)
+    ttl = int(ttl_seconds or getattr(settings, "GEMINI_CONTEXT_CACHE_TTL_SECONDS", 3600) or 3600)
     try:
         genai, types = _ensure_sdk()
-        key = _cache_registry_key(api_key, model, system_text, tools_opt is not None)
+        contents_sig = _contents_signature(contents) if contents else ""
+        key = _cache_registry_key(api_key, model, system_text, tools_opt is not None, contents_sig)
         hit = _CACHE_REGISTRY.get(key)
         now = time.time()
         if hit and (now - hit[1]) < max(60, ttl - 120):
@@ -469,6 +527,8 @@ def _get_or_create_context_cache(client: Any, api_key: str, model: str, system_t
         }
         if tools_opt is not None:
             cfg_kwargs["tools"] = tools_opt
+        if contents:
+            cfg_kwargs["contents"] = list(contents)
         cache = client.caches.create(model=model, config=types.CreateCachedContentConfig(**cfg_kwargs))
         name = getattr(cache, "name", None)
         if not name:
@@ -479,6 +539,11 @@ def _get_or_create_context_cache(client: Any, api_key: str, model: str, system_t
         return name
     except Exception:
         return None
+
+
+# Back-compat alias (the batch pipeline and older call sites use the
+# private name).
+_get_or_create_context_cache = get_or_create_context_cache
 
 
 # ---------------------------------------------------------------------------

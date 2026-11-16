@@ -72,6 +72,7 @@ from app.services.compose_engine import (
 from app.services.gemini_provider import (
     _ensure_sdk,
     _get_or_build_client,
+    get_or_create_context_cache,
 )
 from app.config import settings as _settings
 from app.services import pdf_tools
@@ -267,6 +268,10 @@ def _skill_summary(payload: Any) -> Optional[str]:
         title = payload.get("title") or "Document"
         pages = payload.get("pages")
         return f"{title} · v{payload.get('version') or 1}" + (f" · {pages}p" if pages else "")
+    if payload.get("digitized"):
+        low = payload.get("low_confidence") or 0
+        base = f"{payload.get('pages')} pages" if payload.get("pages") is not None else "digitized"
+        return base + (f" · {low} to re-check" if low else " · clean read")
     if payload.get("pages") is not None:
         return f"{payload['pages']} pages"
     if payload.get("count") is not None:
@@ -1254,7 +1259,7 @@ def _is_key_level_failure(exc: BaseException) -> bool:
     return any(marker in msg for marker in _KEY_LEVEL_400_MARKERS)
 
 
-def _rotating(client_builder: Any, fn) -> Any:
+def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
     """Run `fn(client)` across the KEY POOL — the pool exists precisely to
     survive per-key 429/503 velocity limits (found live 2026-11-17: the
     historical "rotating" built every client on pool[0], so one rate-limited
@@ -1264,7 +1269,10 @@ def _rotating(client_builder: Any, fn) -> Any:
     the outer dispatch.run_with_visible_retry keeps its announced attempts
     on top (a fresh outer attempt starts on the key after the last hop).
     The retry policy stays visible and bounded; the cursor persists across
-    calls so consecutive turns don't hammer the same tired key first."""
+    calls so consecutive turns don't hammer the same tired key first.
+    `pass_key=True` hands fn the KEY STRING too (`fn(client, key)`) — the
+    context-cache registry is keyed per API key (caches live server-side
+    per key), so the cached path needs to know which key built the client."""
     keys = _candidate_keys() or [""]
     n = len(keys)
     start = _POOL_CURSOR["i"] % n
@@ -1273,7 +1281,7 @@ def _rotating(client_builder: Any, fn) -> Any:
         idx = (start + step) % n
         client = client_builder(keys[idx], CALL_TIMEOUT_MS)
         try:
-            result = fn(client)
+            result = fn(client, keys[idx]) if pass_key else fn(client)
             _POOL_CURSOR["i"] = idx  # the last healthy key goes first next time
             return result
         except Exception as exc:  # noqa: BLE001 — the pool walk IS the retry
@@ -1401,11 +1409,20 @@ def _agent_generate(
     model: str = COMPOSER_MODEL,
     thinking_level: str = COMPOSER_THINKING,
     on_token: Optional[Callable[[str], None]] = None,
+    cached_name: Optional[str] = None,
 ) -> Any:
     """One agent generate call WITH the tools attached. Returns the raw
     response object so callers can read .function_calls and .text.
     `thinking_level` rides the smart-modeling route (medium-to-low on
     Flash, medium-to-high on 3.6, the steady default on Flash-Lite).
+
+    THE TURN PREFIX CACHE (user mandate: "cache the prompt of user and the
+    sindhi article"): when `cached_name` is set it names a cache holding
+    [system + tools + contents[0]] — the teacher's words AND the attached
+    photos — so this request sends only the conversation DELTA
+    (contents[1:]) and the heavy prefix is served from the cache at a
+    fraction of the input price. Callers guarantee the cache matches that
+    contract; any cache failure upstream falls back to the inline path.
 
     THE LIVE ANSWER (user mandate, 2026-11-15: "the UX answering should be
     faster as possible"): when `on_token` is set the reply STREAMS — every
@@ -1420,22 +1437,34 @@ def _agent_generate(
         else types.ThinkingConfig(thinking_level=level, include_thoughts=False)
     )
     config = types.GenerateContentConfig(
-        temperature=0.55,
+        # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
+        # school documents are a precision product; sampling variance is a
+        # defect, not personality. 0.3 keeps a sliver of phrasing warmth
+        # while the guessy drift is gone.
+        temperature=0.3,
         max_output_tokens=MAX_OUTPUT_TOKENS,
         thinking_config=thinking,
-        system_instruction=system,
-        tools=tools,
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
+    wire_contents: Any = contents
+    if cached_name:
+        # The prefix (system + tools + the heavy first turn) rides INSIDE
+        # the cache; this request carries only the suffix. Tools and the
+        # system instruction are omitted here — they live in the cache.
+        config.cached_content = cached_name
+        wire_contents = contents[1:] if isinstance(contents, list) else contents
+    else:
+        config.system_instruction = system
+        config.tools = tools
     if on_token is None:
         return client.models.generate_content(
             model=model,
-            contents=contents,
+            contents=wire_contents,
             config=config,
         )
     stream = client.models.generate_content_stream(
         model=model,
-        contents=contents,
+        contents=wire_contents,
         config=config,
     )
     parts: List[Any] = []
@@ -1477,7 +1506,10 @@ def _batch_read_page(
     is kept — the cheap path must not be the sloppy path."""
     gen_model = model or PAPER_MODEL
     config = types.GenerateContentConfig(
-        temperature=0.1,
+        # TEMPERATURE 0.0 (honest drop, user mandate 2026-11-17 — was 0.1):
+        # verbatim transcription is a measurement, not a creation. Same
+        # stability law the batch pipeline has run on for months.
+        temperature=0.0,
         max_output_tokens=4_096,
         thinking_config=types.ThinkingConfig(
             thinking_level="low", include_thoughts=False
@@ -2411,6 +2443,9 @@ def _execute_tool(
         state["document"] = artifact
         state["paper"] = None  # ONE live artifact slot: the html document
         state["intake"] = _merge_intake(state.get("intake"), {"ready": True})
+        stats = dig.digitize_summary(ok_pages)
+        low_lines = dig.low_confidence_lines(ok_pages)
+        low = int(stats.get("low_confidence") or 0)
         state["tool_events"].append({
             "type": "document_created",
             "doc_id": doc_id,
@@ -2418,24 +2453,39 @@ def _execute_tool(
             "title": artifact.get("title"),
             "template": "",
             "pages": artifact.get("pages") or 1,
-            "summary": (f"digitized: {artifact.get('title')}")[:150],
+            "summary": (
+                f"digitized: {artifact.get('title')}"
+                + (f" — {low} line(s) need a re-check" if low else "")
+            )[:150],
             "origin": "digitizer",
             "ts": datetime.now(timezone.utc).isoformat(),
         })
-        stats = dig.digitize_summary(ok_pages)
         return True, {
             "digitized": True,
             "doc_id": doc_id,
             "pages": artifact.get("pages") or 1,
             "failed_pages": failed,
             **stats,
+            "low_confidence_lines": low_lines,
             "note": (
                 "The digitized copy is on the teacher's screen right now — "
                 "exact text, same layout, signature/stamp/logo regions kept "
-                "as image crops. Confirm in ONE short warm sentence; never "
-                "re-describe its contents. Cosmetic changes (bigger text, "
-                "cleaner look) are author_document edits on this doc_id; a "
-                "re-digitize needs a new photo turn."
+                "as image crops. Every line the engine could not read "
+                "confidently (self-scored below 60%) is HIGHLIGHTED in amber "
+                "on the copy itself. "
+                + (
+                    f"{low} line(s) are flagged — name them honestly in ONE "
+                    "short sentence (quote the flagged words briefly, point at "
+                    "the page) so the teacher knows exactly where to re-check "
+                    "against the original. NEVER gloss over them, never claim "
+                    "the copy is perfect when it is not."
+                    if low
+                    else "Nothing was flagged this time — say the copy came "
+                    "out clean in your one short sentence."
+                )
+                + " Never re-describe its contents. Cosmetic changes (bigger "
+                "text, cleaner look) are author_document edits on this doc_id; "
+                "a re-digitize needs a new photo turn."
             ),
         }
 
@@ -3478,18 +3528,65 @@ def run_agent_turn(
 
     streaming = callable(progress)
 
+    # THE TURN PREFIX CACHE (user mandate, 2026-11-17: "cache the prompt of
+    # user and the sindhi article"): on turns that carry sources (photos,
+    # files) or a long conversation, the heavy first user turn — the
+    # teacher's words AND the article photos — is byte-identical across
+    # every agent-loop step, so from step 2 on it is served from a per-key
+    # context cache and each step pays only the conversation DELTA (the
+    # cached tokens bill at a fraction of inline input). Step 1 stays
+    # inline: nothing to reuse yet, and the first token must not wait on a
+    # cache-create round trip. Plain short talk (no sources, short
+    # history) skips the bookkeeping honestly. The cache NEVER kills a
+    # turn: any cached-call failure retries once uncached before the
+    # normal pool walk / visible retry takes over.
+    _TURN_CACHE_TTL_SECONDS = 900  # one turn's lifetime; storage cost ~zero
+    prefix_cache_eligible = bool(image_urls) or bool(files_note) or len(history) >= 6
+
+    def _turn_prefix_cache(client: Any, api_key: str) -> Optional[str]:
+        """Per-key create-once cache of [system + tools + contents[0]] —
+        returns the cache name, or None (step 1 / plain talk / API refused:
+        the uncached path always exists)."""
+        if not prefix_cache_eligible or not api_key or len(contents) < 2:
+            return None  # step 1 (or plain talk): nothing to reuse yet
+        try:
+            return get_or_create_context_cache(
+                client, api_key, chat_model_used, system, tools,
+                contents=[contents[0]], ttl_seconds=_TURN_CACHE_TTL_SECONDS,
+            )
+        except Exception:  # noqa: BLE001 — the cache never kills a turn
+            return None
+
     for _step in range(AGENT_MAX_STEPS):
         if streaming:
             _emit_progress(progress, {"type": "token", "reset": True})
-        response = run_with_visible_retry(
-            lambda: _rotating(
-                _get_or_build_client,
-                lambda client: _agent_generate(
+
+        def _gen_attempt(client: Any, api_key: Optional[str] = None, _step: int = _step) -> Any:
+            cached = _turn_prefix_cache(client, api_key or "")
+            try:
+                return _agent_generate(
                     client, types, contents, system, tools, model=chat_model_used,
                     thinking_level=chat_thinking,
                     on_token=_on_token if streaming else None,
-                ),
-            ),
+                    cached_name=cached,
+                )
+            except Exception:
+                if cached is None:
+                    raise
+                # THE CACHE NEVER KILLS A TURN: one honest uncached retry
+                # (the live draft resets first so no token is duplicated),
+                # then the pool walk / visible retry takes over as usual.
+                if streaming:
+                    _emit_progress(progress, {"type": "token", "reset": True})
+                return _agent_generate(
+                    client, types, contents, system, tools, model=chat_model_used,
+                    thinking_level=chat_thinking,
+                    on_token=_on_token if streaming else None,
+                    cached_name=None,
+                )
+
+        response = run_with_visible_retry(
+            lambda: _rotating(_get_or_build_client, _gen_attempt, pass_key=True),
             announce=lambda code, nxt, mx: emit_retry_event(
                 progress, "Gemini", code, nxt, mx
             ),

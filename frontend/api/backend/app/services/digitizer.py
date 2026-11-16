@@ -92,6 +92,15 @@ _DIGITIZER_SYSTEM = (
     "A plausible sentence is NOT evidence — when strokes stay ambiguous after "
     "honest effort, transcribe your best reading and add the word to "
     "uncertain[].\n\n"
+    "CONFIDENCE (the fourth law): every block carries confidence, an HONEST 0-100 "
+    "self-score of THIS block's reading: 90+ crisp ink, nuqtas verified; 60-89 "
+    "readable with real doubt; BELOW 60 the ink did not support a certain reading — "
+    "best reading, honest low score; the low score HIGHLIGHTS the line on the "
+    "teacher's copy for a human re-check. NEVER inflate a score to look competent. "
+    "Graphics score the crop's classification certainty.\n\n"
+    "EFFORT DISCIPLINE: verify each region ONCE — decide, score, move on; never "
+    "re-read the same line. An honest low score is correct output; spend effort "
+    "where the ink CAN decide.\n\n"
     "OUTPUT: one minified JSON object matching the schema exactly. No prose, "
     "no markdown, no commentary. language = the dominant language name "
     "(sindhi | urdu | english), direction = rtl | ltr, title = the document's "
@@ -124,6 +133,7 @@ _DIGITIZER_SCHEMA: Dict[str, Any] = {
                         "nullable": True,
                     },
                     "description": {"type": "string", "nullable": True},
+                    "confidence": {"type": "number", "nullable": True},
                     "bbox": {"type": "array", "items": {"type": "number"}, "nullable": True},
                     "align": {
                         "type": "string",
@@ -138,6 +148,12 @@ _DIGITIZER_SCHEMA: Dict[str, Any] = {
     },
     "required": ["blocks"],
 }
+
+# THE CONFIDENCE MANDATE (user, 2026-11-17): a block the model scored
+# below this is HIGHLIGHTED on the digitized copy and named in the chat —
+# the honest "these lines I did not understand" channel. Missing scores
+# (older engines) stay unflagged; honesty never punishes silence.
+_LOWCONF_THRESHOLD = 60
 
 # Kinds whose region is cropped from the original photo and embedded as an
 # image in the digitized copy. Text kinds never crop.
@@ -176,6 +192,21 @@ def _prepare_bytes(blob: bytes) -> bytes:
             return out if len(out) < len(blob) else blob
     except Exception:
         return blob
+
+
+def _block_confidence(blk: Dict[str, Any]) -> Optional[int]:
+    """The block's honest self-score as an int, or None when the engine
+    did not score it. Out-of-range scores clamp into 0-99."""
+    c = blk.get("confidence")
+    try:
+        c = int(round(float(c)))
+    except Exception:
+        return None
+    if c < 0:
+        c = 0
+    if c > 99:
+        c = 99
+    return c
 
 
 def _parse_digitized(raw: str, response: Any) -> Optional[Dict[str, Any]]:
@@ -288,11 +319,14 @@ def digitize_page_via_local_vlm(
         '{"language":"sindhi|urdu|english","direction":"rtl|ltr","title":"...",'
         '"blocks":[{"kind":"heading|paragraph|line|list|table|signature|stamp|seal|logo|'
         'photograph|diagram|watermark|margin_note|footer","text_verbatim":"exact text or null",'
-        '"rows":[["cell",..]..] or null,"description":"for graphics only","bbox":[ymin,xmin,ymax,xmax] '
+        '"rows":[["cell",..]..] or null,"description":"for graphics only",'
+        '"confidence":0-100 honest reading score for this block,'
+        '"bbox":[ymin,xmin,ymax,xmax] '
         "0-1000 for graphics,\"align\":\"right|left|center\"}],"
         '"uncertain":["words you were not sure about"]}. '
         "Every visible text layer verbatim in reading order; signature strokes/stamps/logos are "
-        "described with a bbox, NEVER read as letters."
+        "described with a bbox, NEVER read as letters. Score every block honestly: below 60 "
+        "means the ink did not support a certain reading — best reading, honest low score."
     )
     if hint:
         task += f" Teacher's focus (secondary to exactness): {hint[:160]}"
@@ -439,9 +473,28 @@ _DIGITIZER_CSS = (
     "figure.blk-signature img{max-width:52mm;max-height:24mm;object-fit:contain}"
     "figure.blk-stamp img,figure.blk-seal img{max-width:40mm;max-height:40mm;mix-blend-mode:multiply}"
     ".sig-caption{font-size:10.5pt;text-align:%(dir_start)s;margin-top:1mm}"
+    "mark.blk-lowconf{background:#fff3bf;color:inherit;padding:0 1mm;"
+    "box-shadow:inset 0 -1.5px 0 #caa500;text-decoration:underline dotted "
+    "#b8860b 2px;text-underline-offset:3px;border-radius:1mm}"
+    ".blk-lowconf:not(mark){background:#fffdf2;outline:1.5px dashed #caa500;"
+    "outline-offset:2px;border-radius:1mm}"
+    ".lowconf-chip{display:inline-block;font-size:9.5pt;color:#8a6d00;"
+    "background:#fff8db;border:1px solid #e2c34d;border-radius:2mm;"
+    "padding:0.5mm 2.5mm;margin-top:1mm}"
     "@media print{body{background:#fff}.page{margin:0;box-shadow:none;page-break-after:always}}"
     "@page{size:A4;margin:0}"
 )
+
+
+def _lowconf_wrap(blk: Dict[str, Any], inner_escaped: str) -> str:
+    """The escaped text, wrapped in the honest low-confidence highlight when
+    the model scored this block below the threshold (user mandate: the
+    teacher SEES which line was not understood). Unscored blocks pass
+    through untouched — missing honesty is never invented here."""
+    c = _block_confidence(blk)
+    if c is None or c >= _LOWCONF_THRESHOLD:
+        return inner_escaped
+    return f'<mark class="blk-lowconf" data-conf="{c}">{inner_escaped}</mark>'
 
 
 def build_digitized_html(
@@ -477,6 +530,8 @@ def build_digitized_html(
             text = blk.get("text_verbatim")
             desc = blk.get("description")
             bbox = blk.get("bbox")
+            conf = _block_confidence(blk)
+            lowconf = conf is not None and conf < _LOWCONF_THRESHOLD
             align = str(blk.get("align") or dir_start).strip().lower()
             if align not in ("right", "left", "center"):
                 align = dir_start
@@ -497,6 +552,13 @@ def build_digitized_html(
                     # transcribed beneath it.
                     if kind == "signature" and desc and not text:
                         parts.append(f'<div class="sig-caption">{_esc(desc[:120])}</div>')
+                    if lowconf:
+                        # The honest chip: this graphic's reading was not
+                        # certain — the teacher re-checks it against the
+                        # original photo (zero tokens, deterministic).
+                        parts.append(
+                            f'<div class="lowconf-chip">[{kind} — not clearly read ({conf}%) — please verify against the original]</div>'
+                        )
                 elif desc:
                     parts.append(f'<p class="blk-line" style="text-align:{css_align}">[{_esc(desc[:160])}]</p>')
                 continue
@@ -514,14 +576,15 @@ def build_digitized_html(
                         else:
                             tds = f"<td>{_esc(_clean_cell(row))}</td>"
                         cells_html.append(f"<tr>{tds}</tr>")
-                    parts.append(f'<table class="blk-table">{"".join(cells_html)}</table>')
+                    tbl_cls = "blk-table" + (" blk-lowconf" if lowconf else "")
+                    parts.append(f'<table class="{tbl_cls}">{"".join(cells_html)}</table>')
                 continue
             if kind == "list":
                 items = blk.get("rows") or []
                 if not items and text:
                     items = [ln for ln in str(text).split("\n") if ln.strip()]
                 lis = "".join(
-                    f"<li>{_esc(_clean_cell(i))}</li>"
+                    f"<li>{_lowconf_wrap(blk, _esc(_clean_cell(i)))}</li>"
                     for i in items[:60]
                     if _clean_cell(i)
                 )
@@ -531,17 +594,17 @@ def build_digitized_html(
             if kind == "heading":
                 clean = _clean_cell(text)
                 if clean:
-                    parts.append(f'<h2 class="blk-heading">{_esc(clean)}</h2>')
+                    parts.append(f'<h2 class="blk-heading">{_lowconf_wrap(blk, _esc(clean))}</h2>')
                 continue
             if kind == "margin_note":
                 clean = _clean_cell(text)
                 if clean:
-                    parts.append(f'<aside class="blk-margin">{_esc(clean)}</aside>')
+                    parts.append(f'<aside class="blk-margin">{_lowconf_wrap(blk, _esc(clean))}</aside>')
                 continue
             if kind == "footer":
                 clean = _clean_cell(text)
                 if clean:
-                    parts.append(f'<p class="blk-footer">{_esc(clean)}</p>')
+                    parts.append(f'<p class="blk-footer">{_lowconf_wrap(blk, _esc(clean))}</p>')
                 continue
             # paragraph / line (and any unknown kind with text)
             if text:
@@ -549,7 +612,7 @@ def build_digitized_html(
                 if clean:
                     cls = "blk-paragraph" if ("\n" in clean) else "blk-line"
                     style = f' style="text-align:{css_align}"' if cls == "blk-line" else ""
-                    parts.append(f'<p class="{cls}"{style}>{_esc(clean)}</p>')
+                    parts.append(f'<p class="{cls}"{style}>{_lowconf_wrap(blk, _esc(clean))}</p>')
 
         page_sections.append(f'<section class="page">{"".join(parts)}</section>')
 
@@ -573,18 +636,59 @@ def build_digitized_html(
     )
 
 
+def low_confidence_lines(
+    pages: List[Dict[str, Any]],
+    threshold: int = _LOWCONF_THRESHOLD,
+    limit: int = 6,
+) -> List[Dict[str, Any]]:
+    """The honest report: WHICH blocks the model scored below the threshold
+    — the chat names these lines so the teacher knows exactly where to
+    re-check. Deterministic, ZERO model tokens (read straight off the
+    digitizer JSON). Capped at `limit` entries; the full truth lives in
+    the amber highlights on the copy itself."""
+    out: List[Dict[str, Any]] = []
+    for pi, page in enumerate(pages):
+        blks = page.get("blocks") if isinstance(page, dict) else None
+        if not isinstance(blks, list):
+            continue
+        for blk in blks:
+            if not isinstance(blk, dict):
+                continue
+            c = _block_confidence(blk)
+            if c is None or c >= threshold:
+                continue
+            kind = str(blk.get("kind") or "line").strip().lower()
+            label = str(blk.get("text_verbatim") or blk.get("description") or kind)
+            label = " ".join(_clean_cell(label).split())[:80]
+            out.append({"page": pi + 1, "kind": kind, "confidence": c, "text": label})
+            if len(out) >= limit:
+                return out
+    return out
+
+
 def digitize_summary(page_data: List[Dict[str, Any]]) -> Dict[str, int]:
     """Tiny counters for the orchestrator's tool response (token economy:
     the model gets numbers, never the transcript)."""
     blocks = 0
     graphics = 0
     uncertain = 0
+    low_confidence = 0
     for p in page_data:
         blks = p.get("blocks") if isinstance(p, dict) else None
         if isinstance(blks, list):
             blocks += len(blks)
             graphics += sum(1 for b in blks if isinstance(b, dict) and b.get("kind") in _GRAPHIC_KINDS)
+            low_confidence += sum(
+                1 for b in blks
+                if isinstance(b, dict)
+                and (lambda c: c is not None and c < _LOWCONF_THRESHOLD)(_block_confidence(b))
+            )
         unc = p.get("uncertain") if isinstance(p, dict) else None
         if isinstance(unc, list):
             uncertain += len(unc)
-    return {"blocks": blocks, "graphics": graphics, "uncertain": uncertain}
+    return {
+        "blocks": blocks,
+        "graphics": graphics,
+        "uncertain": uncertain,
+        "low_confidence": low_confidence,
+    }

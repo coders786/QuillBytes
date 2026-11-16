@@ -466,7 +466,11 @@ def author_document(
         types.Content(role="user", parts=[types.Part.from_text(text="\n\n".join(blocks))])
     ]
     config = types.GenerateContentConfig(
-        temperature=0.55,
+        # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
+        # the author engine writes school documents — precision product;
+        # sampling variance was making the same instruction produce
+        # different documents run to run.
+        temperature=0.3,
         max_output_tokens=MAX_DOCUMENT_TOKENS,
         thinking_config=thinking,
         system_instruction=_author_system_prompt(),
