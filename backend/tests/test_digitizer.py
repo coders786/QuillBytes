@@ -164,6 +164,105 @@ def test_multi_page_build_counts_real_pages():
 
 
 # ---------------------------------------------------------------------------
+# PER-LINE confidence (user correction 2026-11-17: "no no the confidence for
+# each line the AI do ocr on" — the amber lands on the EXACT unreadable
+# line, hard Sindhi ink gets line-level human proofreading)
+# ---------------------------------------------------------------------------
+
+def test_each_line_is_scored_and_flagged_individually():
+    blk = {
+        "kind": "paragraph",
+        "text_verbatim": "line one good\nline two bad\nline three ok",
+        "confidence": 95,
+        "line_confidence": [92, 41, 88],
+    }
+    html = dig.build_digitized_html([{"blocks": [blk]}], [_page_photo()], fallback_title="X")
+    # exactly ONE amber mark, on the ONE weak line, carrying ITS score
+    assert html.count('<mark class="blk-lowconf" data-conf="41">') == 1
+    assert "line two bad" in html and 'data-conf="92"' not in html
+    # the good lines are NOT swallowed by the block's highlight
+    assert html.count("<mark") == 1
+
+
+def test_list_items_scored_per_row_with_block_fallback():
+    blk = {
+        "kind": "list",
+        "rows": ["item a", "item b", "item c"],
+        "confidence": 55,
+        "line_confidence": [90, 30],
+    }
+    html = dig.build_digitized_html([{"blocks": [blk]}], [_page_photo()], fallback_title="X")
+    assert "<li>item a</li>" in html            # scored clean on its own
+    assert 'data-conf="30">item b' in html       # its own low score
+    assert 'data-conf="55">item c' in html       # missing entry → block score
+
+
+def test_table_rows_flagged_per_row_not_the_whole_table():
+    blk = {
+        "kind": "table",
+        "rows": [["h1", "h2"], ["bad", "row"], ["ok", "row"]],
+        "confidence": 50,
+        "line_confidence": [80, 20, 70],
+    }
+    html = dig.build_digitized_html([{"blocks": [blk]}], [_page_photo()], fallback_title="X")
+    assert 'class="blk-lowconf-row"' in html          # the weak row is tinted
+    assert html.count('class="blk-lowconf-row"') == 1
+    assert 'class="blk-table blk-lowconf"' not in html  # no whole-table outline
+
+
+def test_table_without_row_scores_keeps_the_whole_table_outline():
+    blk = {"kind": "table", "rows": [["a", "b"], ["c", "d"]], "confidence": 45}
+    html = dig.build_digitized_html([{"blocks": [blk]}], [_page_photo()], fallback_title="X")
+    assert 'class="blk-table blk-lowconf"' in html
+    assert '<tr class="blk-lowconf-row">' not in html
+
+
+def test_unscored_lines_are_never_flagged():
+    blk = {"kind": "paragraph", "text_verbatim": "one\ntwo"}
+    html = dig.build_digitized_html([{"blocks": [blk]}], [_page_photo()], fallback_title="X")
+    assert "<mark" not in html
+    assert dig.low_confidence_lines([{"blocks": [blk]}]) == []
+
+
+def test_low_confidence_lines_names_the_exact_line():
+    blk = {
+        "kind": "paragraph",
+        "text_verbatim": "line one good\nline two bad\nline three ok",
+        "confidence": 95,
+        "line_confidence": [92, 41, 88],
+    }
+    single = {"kind": "line", "text_verbatim": "a standalone weak line", "confidence": 45}
+    report = dig.low_confidence_lines([{"blocks": [blk, single]}])
+    assert report[0] == {
+        "page": 1, "kind": "paragraph", "confidence": 41, "text": "line two bad",
+    }
+    assert report[1]["text"] == "a standalone weak line" and report[1]["confidence"] == 45
+
+
+def test_digitize_summary_counts_low_lines_not_blocks():
+    para = {
+        "kind": "paragraph",
+        "text_verbatim": "a\nb\nc",
+        "confidence": 90,
+        "line_confidence": [92, 40, 88],
+    }
+    blocky = {"kind": "paragraph", "text_verbatim": "x\ny", "confidence": 45}
+    graphic = {"kind": "signature", "description": "strokes", "confidence": 30,
+               "bbox": [10, 10, 60, 60]}
+    clean = {"kind": "line", "text_verbatim": "fine", "confidence": 91}
+    s = dig.digitize_summary([{"blocks": [para, blocky, graphic, clean], "uncertain": []}])
+    # 1 weak line in para + 2 lines under the block score + 1 weak graphic
+    assert s["low_confidence"] == 4
+    assert s["blocks"] == 4 and s["graphics"] == 1
+
+
+def test_single_line_block_confidence_is_the_line_score():
+    blk = {"kind": "line", "text_verbatim": "blurry sindhi ink", "confidence": 38}
+    html = dig.build_digitized_html([{"blocks": [blk]}], [_page_photo()], fallback_title="X")
+    assert '<mark class="blk-lowconf" data-conf="38">blurry sindhi ink</mark>' in html
+
+
+# ---------------------------------------------------------------------------
 # the orchestrator summary — the model gets numbers, never the transcript
 # ---------------------------------------------------------------------------
 

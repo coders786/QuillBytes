@@ -2470,13 +2470,15 @@ def _execute_tool(
             "note": (
                 "The digitized copy is on the teacher's screen right now — "
                 "exact text, same layout, signature/stamp/logo regions kept "
-                "as image crops. Every line the engine could not read "
-                "confidently (self-scored below 60%) is HIGHLIGHTED in amber "
-                "on the copy itself. "
+                "as image crops. EVERY LINE was scored honestly 0-100 and "
+                "each line the engine could not read confidently (self-score "
+                "below 60%) is HIGHLIGHTED in amber on the copy itself — "
+                "those exact lines need HUMAN proofreading against the "
+                "original photo. "
                 + (
                     f"{low} line(s) are flagged — name them honestly in ONE "
-                    "short sentence (quote the flagged words briefly, point at "
-                    "the page) so the teacher knows exactly where to re-check "
+                    "short sentence (quote the flagged line briefly, point at "
+                    "the page) so the teacher knows exactly where to proofread "
                     "against the original. NEVER gloss over them, never claim "
                     "the copy is perfect when it is not."
                     if low

@@ -92,12 +92,16 @@ _DIGITIZER_SYSTEM = (
     "A plausible sentence is NOT evidence — when strokes stay ambiguous after "
     "honest effort, transcribe your best reading and add the word to "
     "uncertain[].\n\n"
-    "CONFIDENCE (the fourth law): every block carries confidence, an HONEST 0-100 "
-    "self-score of THIS block's reading: 90+ crisp ink, nuqtas verified; 60-89 "
-    "readable with real doubt; BELOW 60 the ink did not support a certain reading — "
-    "best reading, honest low score; the low score HIGHLIGHTS the line on the "
-    "teacher's copy for a human re-check. NEVER inflate a score to look competent. "
-    "Graphics score the crop's classification certainty.\n\n"
+    "CONFIDENCE (the fourth law): score EVERY LINE you read with an HONEST "
+    "0-100 self-score — Sindhi/Urdu ink especially (nuqtas decide letters, "
+    "and hard script needs human proofreading). One score per line: a "
+    "single-line block carries it in confidence; multi-line text (paragraph "
+    "\\n breaks) and list/table rows carry ONE score per line/row IN ORDER in "
+    "line_confidence[]. BELOW 60 = the ink did not support a certain reading — "
+    "transcribe your best reading and keep the honest low score; that exact "
+    "line is HIGHLIGHTED on the teacher's copy for HUMAN proofreading. NEVER "
+    "inflate a score to look competent. Graphics score the crop's "
+    "classification certainty.\n\n"
     "EFFORT DISCIPLINE: verify each region ONCE — decide, score, move on; never "
     "re-read the same line. An honest low score is correct output; spend effort "
     "where the ink CAN decide.\n\n"
@@ -134,6 +138,11 @@ _DIGITIZER_SCHEMA: Dict[str, Any] = {
                     },
                     "description": {"type": "string", "nullable": True},
                     "confidence": {"type": "number", "nullable": True},
+                    "line_confidence": {
+                        "type": "array",
+                        "items": {"type": "number"},
+                        "nullable": True,
+                    },
                     "bbox": {"type": "array", "items": {"type": "number"}, "nullable": True},
                     "align": {
                         "type": "string",
@@ -194,10 +203,9 @@ def _prepare_bytes(blob: bytes) -> bytes:
         return blob
 
 
-def _block_confidence(blk: Dict[str, Any]) -> Optional[int]:
-    """The block's honest self-score as an int, or None when the engine
-    did not score it. Out-of-range scores clamp into 0-99."""
-    c = blk.get("confidence")
+def _clamp_conf(c: Any) -> Optional[int]:
+    """An honest self-score as an int, or None when absent/unparseable.
+    Out-of-range scores clamp into 0-99."""
     try:
         c = int(round(float(c)))
     except Exception:
@@ -207,6 +215,36 @@ def _block_confidence(blk: Dict[str, Any]) -> Optional[int]:
     if c > 99:
         c = 99
     return c
+
+
+def _block_confidence(blk: Dict[str, Any]) -> Optional[int]:
+    """The block's own score (a single-line block's score IS the line's)."""
+    return _clamp_conf(blk.get("confidence"))
+
+
+def _line_confidences(blk: Dict[str, Any], count: int) -> List[Optional[int]]:
+    """ONE honest score per line/row (user correction 2026-11-17: the
+    confidence lives on each LINE the AI OCRs, not the whole block — hard
+    Sindhi ink needs line-precision for human proofreading).
+
+    line_confidence[i] (clamped) when the engine scored that line; the
+    block's own score is the fallback for missing/unscored entries; None
+    when the engine scored nothing — missing honesty is never invented."""
+    arr = blk.get("line_confidence")
+    arr = arr if isinstance(arr, list) else []
+    block_c = _block_confidence(blk)
+    out: List[Optional[int]] = []
+    for i in range(count):
+        c = _clamp_conf(arr[i]) if i < len(arr) else None
+        out.append(c if c is not None else block_c)
+    return out
+
+
+def _split_lines(text: Any) -> List[str]:
+    """The block's text as individual lines (what the per-line scores align
+    to). No filtering — indices must match line_confidence exactly."""
+    t = str(text or "")
+    return t.split("\n") if t else []
 
 
 def _parse_digitized(raw: str, response: Any) -> Optional[Dict[str, Any]]:
@@ -320,13 +358,15 @@ def digitize_page_via_local_vlm(
         '"blocks":[{"kind":"heading|paragraph|line|list|table|signature|stamp|seal|logo|'
         'photograph|diagram|watermark|margin_note|footer","text_verbatim":"exact text or null",'
         '"rows":[["cell",..]..] or null,"description":"for graphics only",'
-        '"confidence":0-100 honest reading score for this block,'
+        '"confidence":0-100 honest score for a single-line block,'
+        '"line_confidence":[one honest 0-100 score PER line/row, in order],'
         '"bbox":[ymin,xmin,ymax,xmax] '
         "0-1000 for graphics,\"align\":\"right|left|center\"}],"
         '"uncertain":["words you were not sure about"]}. '
         "Every visible text layer verbatim in reading order; signature strokes/stamps/logos are "
-        "described with a bbox, NEVER read as letters. Score every block honestly: below 60 "
-        "means the ink did not support a certain reading — best reading, honest low score."
+        "described with a bbox, NEVER read as letters. Score EVERY LINE honestly: below 60 "
+        "means the ink did not support a certain reading — best reading, honest low score; "
+        "that line gets human proofreading."
     )
     if hint:
         task += f" Teacher's focus (secondary to exactness): {hint[:160]}"
@@ -478,6 +518,8 @@ _DIGITIZER_CSS = (
     "table.blk-table{width:100%%;border-collapse:collapse;margin:0 0 4mm;"
     "font-size:11pt}"
     "table.blk-table td{border:1px solid #999;padding:2mm 3mm;line-height:1.6}"
+    "table.blk-table tr.blk-lowconf-row td{background:#fff8db;"
+    "box-shadow:inset 0 0 0 1.5px #e2c34d}"
     "figure.blk-graphic{margin:3mm 0;text-align:%(dir_start)s}"
     "figure.blk-graphic img{max-width:100%%;height:auto;border:0;"
     "box-shadow:0 0 0 1px rgba(0,0,0,.04)}"
@@ -497,15 +539,29 @@ _DIGITIZER_CSS = (
 )
 
 
-def _lowconf_wrap(blk: Dict[str, Any], inner_escaped: str) -> str:
-    """The escaped text, wrapped in the honest low-confidence highlight when
-    the model scored this block below the threshold (user mandate: the
-    teacher SEES which line was not understood). Unscored blocks pass
-    through untouched — missing honesty is never invented here."""
-    c = _block_confidence(blk)
-    if c is None or c >= _LOWCONF_THRESHOLD:
+def _line_mark(conf: Optional[int], inner_escaped: str) -> str:
+    """The escaped text of ONE line, wrapped in the honest low-confidence
+    highlight when that line's own score is below the threshold (user
+    mandate: the teacher SEES exactly which line was not understood, and
+    proofreads it against the original). Unscored lines pass through
+    untouched — missing honesty is never invented here."""
+    if conf is None or conf >= _LOWCONF_THRESHOLD:
         return inner_escaped
-    return f'<mark class="blk-lowconf" data-conf="{c}">{inner_escaped}</mark>'
+    return f'<mark class="blk-lowconf" data-conf="{conf}">{inner_escaped}</mark>'
+
+
+def _marked_lines(blk: Dict[str, Any], text: Any) -> str:
+    """The block's text split into lines, EACH line scored and highlighted
+    on its own score (line_confidence[i], block score as fallback) — the
+    amber lands on the exact unreadable line, never the whole paragraph.
+    Lines join with real newlines (pre-wrap keeps the breaks)."""
+    lines = _split_lines(text)
+    if not lines:
+        return ""
+    scores = _line_confidences(blk, len(lines))
+    return "\n".join(
+        _line_mark(scores[i], _esc(ln)) for i, ln in enumerate(lines)
+    )
 
 
 def build_digitized_html(
@@ -578,26 +634,45 @@ def build_digitized_html(
             if kind == "table":
                 rows = blk.get("rows") or []
                 if rows:
+                    # per-row tint ONLY when the engine scored rows
+                    # individually (line_confidence); a block-level score
+                    # alone flags the WHOLE table with the dashed outline
+                    has_row_scores = isinstance(blk.get("line_confidence"), list)
+                    row_scores = _line_confidences(blk, len(rows))
                     cells_html: List[str] = []
-                    for row in rows[:60]:
+                    for ri, row in enumerate(rows[:60]):
+                        rc = row_scores[ri]
+                        tr_cls = (
+                            ' class="blk-lowconf-row"'
+                            if has_row_scores and rc is not None and rc < _LOWCONF_THRESHOLD
+                            else ""
+                        )
                         if isinstance(row, list):
                             tds = "".join(
                                 f"<td>{_esc(_clean_cell(c))}</td>" for c in row[:12]
                             )
                         else:
                             tds = f"<td>{_esc(_clean_cell(row))}</td>"
-                        cells_html.append(f"<tr>{tds}</tr>")
-                    tbl_cls = "blk-table" + (" blk-lowconf" if lowconf else "")
+                        cells_html.append(f"<tr{tr_cls}>{tds}</tr>")
+                    # the whole-table dashed outline ONLY when the engine did
+                    # not score rows individually — with row scores present,
+                    # the amber tint lands on the exact weak rows instead
+                    tbl_cls = "blk-table" + (
+                        " blk-lowconf"
+                        if lowconf and not isinstance(blk.get("line_confidence"), list)
+                        else ""
+                    )
                     parts.append(f'<table class="{tbl_cls}">{"".join(cells_html)}</table>')
                 continue
             if kind == "list":
                 items = blk.get("rows") or []
                 if not items and text:
-                    items = [ln for ln in str(text).split("\n") if ln.strip()]
+                    items = _split_lines(text)
+                item_scores = _line_confidences(blk, len(items))
                 lis = "".join(
-                    f"<li>{_lowconf_wrap(blk, _esc(_clean_cell(i)))}</li>"
-                    for i in items[:60]
-                    if _clean_cell(i)
+                    f"<li>{_line_mark(item_scores[idx], _esc(_clean_cell(itm)))}</li>"
+                    for idx, itm in enumerate(items[:60])
+                    if _clean_cell(itm)
                 )
                 if lis:
                     parts.append(f'<ul class="blk-list">{lis}</ul>')
@@ -605,17 +680,17 @@ def build_digitized_html(
             if kind == "heading":
                 clean = _clean_cell(text)
                 if clean:
-                    parts.append(f'<h2 class="blk-heading">{_lowconf_wrap(blk, _esc(clean))}</h2>')
+                    parts.append(f'<h2 class="blk-heading">{_marked_lines(blk, clean)}</h2>')
                 continue
             if kind == "margin_note":
                 clean = _clean_cell(text)
                 if clean:
-                    parts.append(f'<aside class="blk-margin">{_lowconf_wrap(blk, _esc(clean))}</aside>')
+                    parts.append(f'<aside class="blk-margin">{_marked_lines(blk, clean)}</aside>')
                 continue
             if kind == "footer":
                 clean = _clean_cell(text)
                 if clean:
-                    parts.append(f'<p class="blk-footer">{_lowconf_wrap(blk, _esc(clean))}</p>')
+                    parts.append(f'<p class="blk-footer">{_marked_lines(blk, clean)}</p>')
                 continue
             # paragraph / line (and any unknown kind with text)
             if text:
@@ -623,7 +698,7 @@ def build_digitized_html(
                 if clean:
                     cls = "blk-paragraph" if ("\n" in clean) else "blk-line"
                     style = f' style="text-align:{css_align}"' if cls == "blk-line" else ""
-                    parts.append(f'<p class="{cls}"{style}>{_lowconf_wrap(blk, _esc(clean))}</p>')
+                    parts.append(f'<p class="{cls}"{style}>{_marked_lines(blk, clean)}</p>')
 
         page_sections.append(f'<section class="page">{"".join(parts)}</section>')
 
@@ -650,13 +725,15 @@ def build_digitized_html(
 def low_confidence_lines(
     pages: List[Dict[str, Any]],
     threshold: int = _LOWCONF_THRESHOLD,
-    limit: int = 6,
+    limit: int = 8,
 ) -> List[Dict[str, Any]]:
-    """The honest report: WHICH blocks the model scored below the threshold
-    — the chat names these lines so the teacher knows exactly where to
-    re-check. Deterministic, ZERO model tokens (read straight off the
-    digitizer JSON). Capped at `limit` entries; the full truth lives in
-    the amber highlights on the copy itself."""
+    """The honest report: WHICH LINES the model scored below the threshold —
+    the chat names the EXACT lines (user correction 2026-11-17: the score
+    lives on each line the AI OCRs, and hard Sindhi ink needs human
+    proofreading line by line). Per-line scores (line_confidence) when the
+    engine scored lines individually, the block score split across its
+    lines otherwise. Deterministic, ZERO model tokens. Capped at `limit`
+    entries; the full truth lives in the amber highlights on the copy."""
     out: List[Dict[str, Any]] = []
     for pi, page in enumerate(pages):
         blks = page.get("blocks") if isinstance(page, dict) else None
@@ -665,21 +742,50 @@ def low_confidence_lines(
         for blk in blks:
             if not isinstance(blk, dict):
                 continue
-            c = _block_confidence(blk)
-            if c is None or c >= threshold:
-                continue
             kind = str(blk.get("kind") or "line").strip().lower()
-            label = str(blk.get("text_verbatim") or blk.get("description") or kind)
-            label = " ".join(_clean_cell(label).split())[:80]
-            out.append({"page": pi + 1, "kind": kind, "confidence": c, "text": label})
-            if len(out) >= limit:
-                return out
+            if kind == "table":
+                rows = blk.get("rows") or []
+                units = [
+                    " | ".join(_clean_cell(c) for c in row)
+                    if isinstance(row, list)
+                    else _clean_cell(row)
+                    for row in rows
+                ]
+            elif kind == "list":
+                items = blk.get("rows") or []
+                if not items and blk.get("text_verbatim"):
+                    items = _split_lines(blk.get("text_verbatim"))
+                units = [_clean_cell(i) for i in items]
+            elif kind in _GRAPHIC_KINDS:
+                desc = blk.get("description")
+                units = _split_lines(desc) if desc else []
+            else:
+                t = blk.get("text_verbatim") or blk.get("description") or ""
+                units = _split_lines(t)
+            if not units:
+                # a graphic with no description still reports on its own score
+                if kind in _GRAPHIC_KINDS:
+                    units = [kind]
+                else:
+                    continue
+            scores = _line_confidences(blk, len(units))
+            for ui, unit in enumerate(units):
+                c = scores[ui]
+                if c is None or c >= threshold:
+                    continue
+                label = " ".join(str(unit).split())[:80] or kind
+                out.append(
+                    {"page": pi + 1, "kind": kind, "confidence": c, "text": label}
+                )
+                if len(out) >= limit:
+                    return out
     return out
 
 
 def digitize_summary(page_data: List[Dict[str, Any]]) -> Dict[str, int]:
     """Tiny counters for the orchestrator's tool response (token economy:
-    the model gets numbers, never the transcript)."""
+    the model gets numbers, never the transcript). low_confidence counts
+    LINES — the same unit the amber highlights and the chat report name."""
     blocks = 0
     graphics = 0
     uncertain = 0
@@ -688,12 +794,30 @@ def digitize_summary(page_data: List[Dict[str, Any]]) -> Dict[str, int]:
         blks = p.get("blocks") if isinstance(p, dict) else None
         if isinstance(blks, list):
             blocks += len(blks)
-            graphics += sum(1 for b in blks if isinstance(b, dict) and b.get("kind") in _GRAPHIC_KINDS)
-            low_confidence += sum(
-                1 for b in blks
-                if isinstance(b, dict)
-                and (lambda c: c is not None and c < _LOWCONF_THRESHOLD)(_block_confidence(b))
-            )
+            for b in blks:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("kind") in _GRAPHIC_KINDS:
+                    graphics += 1
+                    g = _block_confidence(b)
+                    if g is not None and g < _LOWCONF_THRESHOLD:
+                        low_confidence += 1
+                    continue
+                if b.get("kind") == "table":
+                    units = b.get("rows") or []
+                elif b.get("kind") == "list":
+                    units = b.get("rows") or []
+                    if not units and b.get("text_verbatim"):
+                        units = _split_lines(b.get("text_verbatim"))
+                else:
+                    units = _split_lines(b.get("text_verbatim"))
+                    if not units and b.get("description"):
+                        units = _split_lines(b.get("description"))
+                if not units:
+                    continue
+                for c in _line_confidences(b, len(units)):
+                    if c is not None and c < _LOWCONF_THRESHOLD:
+                        low_confidence += 1
         unc = p.get("uncertain") if isinstance(p, dict) else None
         if isinstance(unc, list):
             uncertain += len(unc)
