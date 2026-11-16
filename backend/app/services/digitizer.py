@@ -431,17 +431,28 @@ def _esc(s: Any) -> str:
     )
 
 _PY_LIST_WRAP = re.compile(r"^\s*\[\s*['\"](.*)['\"]\s*\]\s*$", re.S)
+_INNER_QUOTE_SPLIT = re.compile(r"['\"]\s*,\s*['\"]")
 
 
 def _clean_cell(s: Any) -> str:
     """Deterministic output scrub: models occasionally wrap a block/row
     string in Python-literal syntax (['...']) — the digitized copy must show
     the TEXT, never the quotation syntax. Zero model tokens, applied on the
-    way out."""
+    way out. Found live 2026-11-17 (handwritten MCQ paper): the model also
+    packs a whole OPTIONS ROW into ONE string — sometimes inside ['...'],
+    sometimes bare ('a', 'b', 'c') — so the quoted-list shape splits into
+    real per-option lines; the teacher's copy shows the options, one per
+    line, never the quotation syntax."""
     t = str(s or "")
     m = _PY_LIST_WRAP.match(t)
     if m:
         t = m.group(1)
+    parts = _INNER_QUOTE_SPLIT.split(t)
+    if len(parts) > 1:
+        cleaned = [p.strip().strip("'\"").strip() for p in parts]
+        cleaned = [c for c in cleaned if c]
+        if len(cleaned) > 1:
+            t = "\n".join(cleaned)
     # a literal "\\n" (backslash-n) in the text becomes a real newline here
     t = t.replace("\\n", "\n")
     return t.strip()

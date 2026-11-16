@@ -290,6 +290,8 @@ def test_python_literal_wrappers_are_scrubbed_from_rows_and_text():
         "blocks": [
             {"kind": "list", "rows": ["['1- سوال پهريون\\nالف ، ب']", "['2- ٻيو سوال']"]},
             {"kind": "line", "text_verbatim": "['3- ٽيون سوال']"},
+            {"kind": "line", "text_verbatim": "ڏاچيءَ', 'اٺ', 'گھوڙي"},
+            {"kind": "line", "text_verbatim": "['قوم', 'برادري', 'امّت']"},
             {"kind": "table", "rows": [["['سوال']", "['نشان']"], ["['1']", "['5']"]]},
         ],
     }
@@ -297,6 +299,10 @@ def test_python_literal_wrappers_are_scrubbed_from_rows_and_text():
     assert "['" not in html and "']" not in html
     assert "1- سوال پهريون" in html and "الف ، ب" in html
     assert "2- ٻيو سوال" in html and "3- ٽيون سوال" in html
+    # THE OPTIONS-ROW NET (found live 2026-11-17): a packed options row —
+    # bare or bracketed — lands as real per-option lines, never quote syntax.
+    assert "ڏاچيءَ\nاٺ\nگھوڙي" in html
+    assert "قوم\nبرادري\nامّت" in html
     assert "<td>سوال</td>" in html and "<td>5</td>" in html
 
 
