@@ -22,6 +22,7 @@ import {
   cloudIdentityOn,
   currentIdentity,
   firebaseKit,
+  lastClaimFailure,
   onIdentity,
   type CloudIdentity,
 } from "./identity";
@@ -348,7 +349,20 @@ async function attemptClaim(): Promise<void> {
       6000
     );
   } else if (result === "failed") {
-    flashDeliveryPill("Login nahi hua — thori dair baad dobara koshish karein.", 5000);
+    // THE HONEST LADDER (bug bounty: "login nahi hua" alone teaches
+    // nothing): the Firebase error code names the real reason.
+    const code = lastClaimFailure();
+    let msg = "Login nahi hua — thori dair baad dobara koshish karein.";
+    if (code.includes("unauthorized-domain")) {
+      msg = "Login ruk gaya — is website ka domain abhi Google se verify nahi hua. Humein khabar kar dein.";
+    } else if (code.includes("network") || code.includes("request-pending") || code.includes("timeout")) {
+      msg = "Internet ne saath chhoda — connection check kar ke dobara try karein.";
+    } else if (code.includes("popup-blocked") || code.includes("redirect-failed") || code.includes("operation-not-supported")) {
+      msg = "Browser ne login window roki — popup allow karein ya Chrome mein kholein.";
+    } else if (code.includes("config-missing")) {
+      msg = "Cloud login abhi is device par chalu nahi — app dobara kholein.";
+    }
+    flashDeliveryPill(msg, 6000);
   }
   // "ok": the auth-state listener flips the cloud line to "Cloud par mehfooz".
 }

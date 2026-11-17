@@ -10,6 +10,7 @@ import {
 import { createVoiceDsp, type VoiceDspChain } from "@/lib/voice/dsp";
 import {
   getVoiceState,
+  micLevel,
   setVoiceState,
   subscribe as subscribeStore,
   voiceAmplitude,
@@ -49,12 +50,20 @@ const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 const START_FRAMES = 4; // ~65ms of sustained energy opens the ears
 const END_SILENCE_FRAMES = 46; // ~770ms of quiet closes them
 const MIN_SPEECH_FRAMES = 18; // ~300ms minimum to bother the engine
-const MAX_SPEECH_MS = 45_000; // one natural thought, force-processed
+// THE 15s UTTERANCE CEILING (user mandate: the voice must never look
+// stuck): a noisy room (or a continuous TV) used to hold the "hearing"
+// phase for up to 45s before the force-process fired — a teacher staring
+// at "…" with nothing happening. 15s is one long natural thought.
+const MAX_SPEECH_MS = 15_000;
 const BARGE_FRAMES = 20; // ~330ms sustained voice while Golu talks
 const LISTEN_GUARD_MS = 380; // echo-settle guard after Golu finishes
 const PRE_ROLL_MS = 260; // audio kept before the detected onset
 const START_ABS = 0.016; // absolute floor (avoids silent-room chatter)
 const BARGE_ABS = 0.028; // barge-in needs MORE energy than a start
+// THE SILENCE WATCHDOG (user mandate: "just listen the word or not" — the
+// teacher must never wonder whether the ears are alive): while merely
+// listening, if NOTHING crosses the start gate for this long, say so.
+const LISTEN_WATCHDOG_MS = 9_000;
 
 export interface VoicePanelQuestion {
   label: string;
@@ -190,6 +199,7 @@ class VoiceAgent {
   private speechStartAt = 0;
   private capturing = false;
   private listenGuardUntil = 0;
+  private watchdogAt = 0;
 
   // capture ring
   private chunks: Float32Array[] = [];
@@ -283,6 +293,9 @@ class VoiceAgent {
       }
 
       this.setPhase("listening");
+      // THE CONNECTED PROOF — the mic graph is up, the engine is armed.
+      setVoiceState({ micLive: true });
+      this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
       this.startVadLoop();
     } catch (e) {
       this.setPhase("off");
@@ -308,6 +321,7 @@ class VoiceAgent {
     this.history = [];
     this.intakes = [];
     voiceAmplitude.current = 0;
+    micLevel.current = 0;
     setVoiceState({
       phase: "off",
       heard: "",
@@ -315,6 +329,7 @@ class VoiceAgent {
       intakes: [],
       brain: "relay",
       error: null,
+      micLive: false,
     });
   }
 
@@ -453,6 +468,10 @@ class VoiceAgent {
       const rms = rmsOf(this.micData);
       const now = performance.now();
 
+      // THE EARS' VU METER — the mic level rides the shared ref (the
+      // listening bars read it in their own rAF; zero React renders).
+      micLevel.current += (Math.min(1, rms * 6) - micLevel.current) * 0.35;
+
       // Adaptive noise floor — learns the room while merely listening.
       if (this.phase === "listening" || this.phase === "hearing") {
         if (rms < this.floor) this.floor = rms;
@@ -483,6 +502,15 @@ class VoiceAgent {
       if (this.phase !== "listening" && this.phase !== "hearing") return;
       if (now < this.listenGuardUntil) return;
 
+      // THE SILENCE WATCHDOG — honest ears (never a dead-looking session):
+      // nothing crossed the start gate for a while → say the mic is live
+      // but no word is arriving. Only while merely listening — never
+      // mid-utterance, never mid-thought.
+      if (!this.capturing && this.phase === "listening" && now >= this.watchdogAt) {
+        this.watchdogAt = now + LISTEN_WATCHDOG_MS;
+        whisperError("Mic zinda hai par awaaz nahi — thora qareeb aa kar bolein");
+      }
+
       const startGate = Math.max(START_ABS, this.floor * 2.4);
       const endGate = Math.max(START_ABS * 0.75, this.floor * 1.5);
 
@@ -498,6 +526,9 @@ class VoiceAgent {
               this.chunkSamples - Math.ceil((PRE_ROLL_MS / 1000) * ctx.sampleRate)
             );
             this.setPhase("hearing");
+            // A fresh utterance clears the stale transcript — the words on
+            // screen are always THIS attempt's words.
+            if (getVoiceState().heard) setVoiceState({ heard: "" });
             this.below = 0;
           }
         } else {

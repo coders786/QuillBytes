@@ -152,6 +152,13 @@ export function isEmbeddedWebView(): boolean {
 
 export type ClaimResult = "ok" | "webview" | "failed";
 
+/** The last claim failure's Firebase error code — the caller reads it for
+ *  an HONEST failure line ("login failed" alone teaches nothing). */
+let lastClaimFail = "";
+export function lastClaimFailure(): string {
+  return lastClaimFail;
+}
+
 /**
  * One-tap Google claim. THE UID-PRESERVATION LAW: an anonymous session is
  * UPGRADED in place via linkWith* (the uid — and everything mirrored under
@@ -164,7 +171,10 @@ export type ClaimResult = "ok" | "webview" | "failed";
  */
 export async function claimWithGoogle(): Promise<ClaimResult> {
   const k = await loadKit();
-  if (!k) return "failed";
+  if (!k) {
+    lastClaimFail = "config-missing";
+    return "failed";
+  }
   const { auth, authMod } = k;
   if (isEmbeddedWebView()) return "webview";
 
@@ -176,6 +186,7 @@ export async function claimWithGoogle(): Promise<ClaimResult> {
 
   const user = auth.currentUser;
   const linking = !!user && !!user.isAnonymous;
+  lastClaimFail = "";
 
   try {
     if (linking) {
@@ -186,6 +197,7 @@ export async function claimWithGoogle(): Promise<ClaimResult> {
     return "ok";
   } catch (err: any) {
     const code = String(err?.code || "");
+    lastClaimFail = code;
     if (code.includes("popup-blocked") || code.includes("operation-not-supported")) {
       try {
         if (linking) {
@@ -195,6 +207,7 @@ export async function claimWithGoogle(): Promise<ClaimResult> {
         }
         return "ok"; // the page navigates away; auth-state fires on return
       } catch {
+        lastClaimFail = "redirect-failed";
         return "failed";
       }
     }

@@ -3,10 +3,13 @@
 import { useEffect, useState } from "react";
 import {
   CheckCircle2,
+  Cloud,
   Eye,
   EyeOff,
   KeyRound,
   ExternalLink,
+  Loader2,
+  LogOut,
   ShieldCheck,
   Trash2,
   UserRound,
@@ -20,6 +23,14 @@ import {
   saveProfile,
   type TeacherProfile,
 } from "@/lib/api";
+import { acceptOfferDirect, startCloudSync } from "@/lib/cloudSync";
+import {
+  cloudIdentityOn,
+  currentIdentity,
+  onIdentity,
+  signOutIdentity,
+  type CloudIdentity,
+} from "@/lib/identity";
 
 /**
  * SettingsModal — THE ONE CALM SETTINGS HOME (teacher-facing "where do I
@@ -47,6 +58,8 @@ export default function SettingsModal({ open, onClose }: Props) {
   const [savedKey, setSavedKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
+  const [identity, setIdentity] = useState<CloudIdentity | null>(currentIdentity());
+  const [claimBusy, setClaimBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -55,6 +68,11 @@ export default function SettingsModal({ open, onClose }: Props) {
     setSavedKey(k);
     setKeyDraft("");
     setShowKey(false);
+    // THE ACCOUNT SECTION arms the identity (dormant-safe): a teacher who
+    // never opens My Saved Documents still gets a login home here.
+    startCloudSync();
+    const un = onIdentity(setIdentity);
+    return un;
   }, [open]);
 
   // Esc closes — the calm exit every dialog owes the teacher.
@@ -92,6 +110,15 @@ export default function SettingsModal({ open, onClose }: Props) {
     saveGeminiKey("");
     setSavedKey("");
     flashSaved();
+  };
+
+  const handleGoogleLogin = async () => {
+    setClaimBusy(true);
+    try {
+      await acceptOfferDirect();
+    } finally {
+      setClaimBusy(false);
+    }
   };
 
   const masked = savedKey.length > 10 ? `${savedKey.slice(0, 6)}…${savedKey.slice(-4)}` : "••••";
@@ -174,7 +201,78 @@ export default function SettingsModal({ open, onClose }: Props) {
 
           <div className="h-px bg-zinc-100" />
 
-          {/* BYOK */}
+          {/* ACCOUNT (Google login) — the permanent login home. Dormant-safe:
+              without a Firebase config this section renders nothing and the
+              app stays local-only. */}
+          {cloudIdentityOn() && identity && (
+            <section aria-label="Account">
+              <div className="flex items-center gap-2 mb-2.5">
+                <span className="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
+                  <ShieldCheck className="w-4 h-4" />
+                </span>
+                <h3 className="text-[13px] font-bold text-zinc-900">Account</h3>
+              </div>
+              {identity.anonymous ? (
+                <>
+                  <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
+                    Abhi aap mehmaan hain — chats sirf <b>is phone</b> par hain. Google se 1 tap
+                    login: yahi chats har naye phone par wapis milenge.
+                  </p>
+                  <button
+                    onClick={() => void handleGoogleLogin()}
+                    disabled={claimBusy}
+                    className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13px] font-bold transition flex items-center gap-2"
+                    aria-label="Google se 1 tap login karein"
+                  >
+                    {claimBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin" />
+                    ) : (
+                      <svg viewBox="0 0 24 24" className="w-4 h-4" aria-hidden="true">
+                        <path
+                          fill="currentColor"
+                          d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.12 3.18-7.27 7.19-7.27 2.11 0 3.87.86 4.96 2.05l2.04-1.96C17.46 2.99 14.93 2 12.19 2 7 2 2.36 6.16 2.36 12s4.42 10 9.83 10c5.67 0 9.75-4.06 9.75-9.91 0-.31-.02-.65-.06-.99z"
+                        />
+                      </svg>
+                    )}
+                    Google se login
+                  </button>
+                </>
+              ) : (
+                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-9 h-9 rounded-full bg-emerald-600 text-white text-[13px] font-bold flex items-center justify-center shrink-0"
+                        aria-hidden="true"
+                      >
+                        {(identity.name || identity.email || "A").trim().charAt(0).toUpperCase()}
+                      </span>
+                      <div className="min-w-0">
+                        <p className="text-[12.5px] font-bold text-emerald-900 leading-tight truncate">
+                          {identity.name || identity.email || "Mera khata"}
+                        </p>
+                        <p className="text-[11px] text-emerald-700/80 leading-tight flex items-center gap-1">
+                          <Cloud className="w-3 h-3" /> Cloud par mehfooz — sab phones par sync
+                        </p>
+                      </div>
+                    </div>
+                    <button
+                      onClick={() => {
+                        void signOutIdentity().then(() => flashSaved());
+                      }}
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-800 hover:bg-emerald-100 transition shrink-0"
+                      title="Logout — session khatam karein"
+                      aria-label="Logout"
+                    >
+                      <LogOut className="w-4 h-4" />
+                    </button>
+                  </div>
+                </div>
+              )}
+            </section>
+          )}
+
+          <div className="h-px bg-zinc-100" />
           <section aria-label="Bring your Own Key">
             <div className="flex items-center gap-2 mb-2.5">
               <span className="w-7 h-7 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">

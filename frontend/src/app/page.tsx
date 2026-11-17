@@ -40,6 +40,7 @@ import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
 import { RetryCard, RetryChips, type RetryNotice } from "@/components/chat/RetryCard";
 import SettingsModal from "@/components/chat/SettingsModal";
 import ClaimStrip from "@/components/chat/ClaimStrip";
+import { startCloudSync } from "@/lib/cloudSync";
 import SavedDocsPanel, {
   collectSavedDocs,
   type SavedDocRow,
@@ -538,6 +539,9 @@ export default function ChatPage() {
   // chat) — the recalled artifact renders in its own slide-over, the chat
   // underneath stays untouched.
   const [recallView, setRecallView] = useState<ComposeSessionState | null>(null);
+  // THE CHAT-OPEN LOADER (the no-local-copy path only): a visible, quiet
+  // line so a cold instance never reads as a dead tap.
+  const [sessionLoading, setSessionLoading] = useState(false);
   const [recallPages, setRecallPages] = useState(1);
   // THE TEMPLATE LIBRARY (the strict UX flow): the visual designs fetched
   // once from the server; the teacher's pick rides the turns until a
@@ -644,6 +648,16 @@ export default function ChatPage() {
       window.removeEventListener("pageshow", onBack);
     };
   }, [fireArrivalFx]);
+
+  // THE CLOUD IDENTITY WAKE (bug bounty fix — google login was ORPHANED):
+  // startCloudSync used to run ONLY when My Saved Documents opened, so the
+  // anonymous identity never existed until then — the 1-tap Google claim
+  // offer could never fire and nothing ever mirrored. It arms at app start
+  // now (idempotent, dormant-safe without Firebase envs; it binds the
+  // identity listener + the mirror pipeline itself).
+  useEffect(() => {
+    startCloudSync();
+  }, []);
   // THE QA HANDLE — in-page probes for the arrival choreography (the
   // established verification pattern; harmless in production):
   // __sdArrival.fire({index?, openDoc?}) / .pending()
@@ -1994,6 +2008,39 @@ export default function ChatPage() {
       // landing — the mark must never replay the arrival (or a QA round)
       // on a restored artifact.
       justLandedRef.current = "";
+      // THE LOCAL-FIRST PAINT (bug bounty fix — "chats loading late on
+      // mobiles"): the device library paints INSTANTLY and the network
+      // only REFRESHES in the background. The old await-first flow made
+      // the teacher stare at a frozen chat for seconds (cold serverless
+      // instance + the full record payload) before a single word showed.
+      const local = loadLocalChat(id);
+      if (local) {
+        const localState: ComposeSessionState = {
+          id: local.id,
+          title: local.title,
+          language: local.language || "sindhi",
+          mode: (local.mode as ComposeSessionState["mode"]) || "chat",
+          paper: local.paper,
+          document: local.document,
+          intake: local.intake ?? undefined,
+          messages: local.messages,
+          created_at: local.created_at ?? undefined,
+          updated_at: local.updated_at ?? undefined,
+        };
+        setSession(localState);
+        rememberSession(sessionSummaryOf(localState));
+        setUrlSession(id);
+        fetchComposeSession(id)
+          .then((s) => {
+            setSession((cur) => (cur?.id === s.id ? s : cur));
+            saveLocalChat(s); // refresh the device library copy
+          })
+          .catch(() => {
+            /* the local copy stands — the rotation law below owns 404s */
+          });
+        return;
+      }
+      setSessionLoading(true);
       try {
         const s = await fetchComposeSession(id);
         setSession(s);
@@ -2024,6 +2071,8 @@ export default function ChatPage() {
         forgetSession(id);
         void refreshSessions();
         setError("Woh chat gayab hai — naya chat shuru karein.");
+      } finally {
+        setSessionLoading(false);
       }
     },
     [session?.id, setUrlSession, refreshSessions]
@@ -2205,6 +2254,50 @@ export default function ChatPage() {
   useEffect(() => {
     latestPanelRef.current = latestPanel;
   }, [latestPanel]);
+
+  // THE NEWEST-DOC LAW (bug bounty fix — "highlighting the first generated
+  // doc rather than the new one"): the arrival glow used to ride
+  // `i === messages.length - 1` — but the doc's tool_event can land on a
+  // DIFFERENT message than the transcript's last (event order, staged
+  // turns, the final-session replace), and then the glow MISSED the new
+  // card or lit the old one. The newest document event across the whole
+  // transcript is now computed deterministically — the highlight ALWAYS
+  // lands on the doc the teacher just got.
+  const newestDocEventKey = useMemo(() => {
+    let bestKey = "";
+    let bestTs = -1;
+    messages.forEach((m) => {
+      const evs = (Array.isArray(m.meta?.tool_events) ? m.meta.tool_events : []) as Array<
+        Record<string, unknown>
+      >;
+      for (const e of evs) {
+        const t = e?.type;
+        if (
+          (t === "document_created" || t === "document_edited" || t === "vision_fixed") &&
+          typeof e.doc_id === "string"
+        ) {
+          const ts = typeof e.ts === "string" ? Date.parse(e.ts) || 0 : 0;
+          const key = `${e.doc_id}:${typeof e.version === "number" ? e.version : ""}`;
+          if (ts >= bestTs) {
+            bestKey = key;
+            bestTs = ts;
+          }
+        }
+      }
+    });
+    return bestKey;
+  }, [messages]);
+
+  // A stale arrival mark (the live doc moved on since the landing) must
+  // never light an OLD card — clear it when the newest event moved past it.
+  // Only while idle: mid-turn the newest event LAGS the landing (the events
+  // ride the final session), so the fresh mark must survive the stream.
+  useEffect(() => {
+    if (sending) return;
+    if (justLandedRef.current && newestDocEventKey && justLandedRef.current !== newestDocEventKey) {
+      justLandedRef.current = "";
+    }
+  }, [newestDocEventKey, sending]);
 
   const voice = useVoiceAgent({
     lang: () => lang,
@@ -2867,6 +2960,18 @@ export default function ChatPage() {
 
         {/* Transcript */}
         <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
+          {/* THE CHAT-OPEN LOADER (no local copy path): a cold serverless
+              instance reads as a dead tap without this quiet line. */}
+          {sessionLoading && (
+            <div
+              className="sticky top-0 z-20 flex items-center justify-center gap-2 bg-white/85 backdrop-blur px-3 py-2 text-[12px] font-semibold text-zinc-500 border-b border-zinc-100"
+              role="status"
+              aria-live="polite"
+            >
+              <Loader2 className="w-4 h-4 animate-spin text-zinc-400" />
+              Chat khul raha hai…
+            </div>
+          )}
           {empty ? (
             /* THE OVERFLOW-SAFE HERO — `my-auto` centers when there is room
                 and hands the overflow to the scroll when there isn't. The old
@@ -3173,7 +3278,12 @@ export default function ChatPage() {
                               : (live.versions || []).find((vv) => vv.v === ev.version)?.html || live.html
                             : "";
                           const evKey = `${ev.doc_id}:${ev.version}`;
-                          const justArrived = justLandedRef.current === evKey && i === messages.length - 1;
+                          // THE NEWEST-DOC LAW: the glow rides the freshest
+                          // document event in the transcript (see the
+                          // newestDocEventKey memo) — never "whoever is the
+                          // last message".
+                          const justArrived =
+                            justLandedRef.current === evKey && evKey === newestDocEventKey;
                           if (vHtml) {
                             return (
                               <Fragment key={`doc-${di}`}>
@@ -3199,7 +3309,7 @@ export default function ChatPage() {
                                     5): the self-correction loop's live progress
                                     rides the newest card — amber while it works,
                                     emerald when verified. */}
-                                {i === messages.length - 1 && vision.state !== "idle" && (
+                                {evKey === newestDocEventKey && vision.state !== "idle" && (
                                   <AutoDismiss
                                     ms={6000}
                                     k={`${evKey}:${vision.state}:${vision.issues ?? ""}`}

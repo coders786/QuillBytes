@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from "react";
 import Mascot, { celLight, type MascotMood } from "@/components/chat/Mascot";
-import { useVoiceState, voiceAmplitude, type VoicePhase } from "@/lib/voice/store";
+import { micLevel, useVoiceState, voiceAmplitude, type VoicePhase } from "@/lib/voice/store";
 
 /**
  * GoluCel — THE ONE TRAVELING CEL-SHADED MASCOT.
@@ -102,6 +102,48 @@ export async function requestTiltPermission(): Promise<void> {
   }
 }
 
+/* THE EARS' VU METER — three bars driven by the mic's live level ref.
+   Zero React renders per frame: one rAF sets transform on bar nodes, the
+   compositor does the rest. The teacher SEES the mic hearing them — the
+   "is it even listening" answer, always on screen. */
+const MIC_BARS = [1, 0.72, 0.88];
+
+function MicMeter({ active }: { active: boolean }) {
+  const barRefs = useRef<(HTMLSpanElement | null)[]>([]);
+  useEffect(() => {
+    if (!active) return;
+    let raf = 0;
+    const tick = () => {
+      raf = requestAnimationFrame(tick);
+      const base = micLevel.current;
+      MIC_BARS.forEach((phase, i) => {
+        const el = barRefs.current[i];
+        if (!el) return;
+        const wob = 0.62 + 0.38 * Math.abs(Math.sin(base * 14 + i * 1.9));
+        const h = Math.max(0.18, Math.min(1, base * wob * 1.5 + 0.12));
+        el.style.transform = `scaleY(${h.toFixed(3)})`;
+      });
+    };
+    raf = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(raf);
+  }, [active]);
+  if (!active) return null;
+  return (
+    <span className="flex items-end gap-[2px] h-3.5 w-6 shrink-0" aria-hidden="true">
+      {MIC_BARS.map((_, i) => (
+        <span
+          key={i}
+          ref={(el) => {
+            barRefs.current[i] = el;
+          }}
+          className="w-[4px] h-full rounded-sm bg-emerald-500 origin-bottom"
+          style={{ transform: "scaleY(0.18)" }}
+        />
+      ))}
+    </span>
+  );
+}
+
 /* VoicePhase → MascotMood. "hearing" (the teacher speaking right now)
    rides the listening cel: rings out, field lively. */
 const PHASE_MOOD: Record<VoicePhase, MascotMood> = {
@@ -113,12 +155,16 @@ const PHASE_MOOD: Record<VoicePhase, MascotMood> = {
   talking: "talking",
 };
 
+/* THE PHASE LINE (rewritten for the mandate "it should point that it's
+   connected and listen and just listen the word or not"): every state
+   names itself in the teacher's own language, including the connected
+   proof and the honest "I didn't catch a word" moments. */
 const PHASE_LINE: Record<VoicePhase, string> = {
   off: "",
   starting: "Golu jaag raha hai…",
-  listening: "Golu sun raha hai — bas bolein",
-  hearing: "…",
-  thinking: "Soch raha hai…",
+  listening: "Mic chalu hai — Golu sun raha hai, bas bolein",
+  hearing: "Sun raha hoon… khatam hone par main samajh lunga",
+  thinking: "Aap ki baat likh raha hoon…",
   talking: "Golu bol raha hai — beech mein bol sakte hain",
 };
 
@@ -458,15 +504,31 @@ export default function GoluCel({
           )}
         </div>
 
-        {/* THE ONE QUIET LINE — phase, then the teacher's words as heard. */}
+        {/* THE ONE QUIET LINE — the CONNECTED proof (MIC LIVE + the ears'
+            VU meter), then the phase, then the teacher's words as heard.
+            The user mandate: the voice must SHOW that it is connected and
+            whether a word is being heard — never a silent hope. */}
         {active && !error && (
-          <p className="mt-0.5 px-3 text-center text-[11.5px] font-semibold text-zinc-500 leading-tight max-w-[86vw] sm:max-w-sm">
-            {heard && (phase === "hearing" || phase === "thinking" || phase === "talking")
-              ? heard.length > 72
-                ? `${heard.slice(0, 72)}…`
-                : heard
-              : PHASE_LINE[phase]}
-          </p>
+          <>
+            <span
+              className="mt-0.5 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[10px] font-bold text-emerald-700 shadow-sm"
+              role="status"
+            >
+              <span className="relative flex w-2 h-2">
+                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
+                <span className="relative inline-flex rounded-full w-2 h-2 bg-emerald-500" />
+              </span>
+              MIC LIVE
+              <MicMeter active={active} />
+            </span>
+            <p className="mt-0.5 px-3 text-center text-[11.5px] font-semibold text-zinc-500 leading-tight max-w-[86vw] sm:max-w-sm">
+              {heard && (phase === "hearing" || phase === "thinking" || phase === "talking")
+                ? heard.length > 72
+                  ? `${heard.slice(0, 72)}…`
+                  : heard
+                : PHASE_LINE[phase]}
+            </p>
+          </>
         )}
 
         {error && (

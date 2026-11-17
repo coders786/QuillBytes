@@ -43,6 +43,10 @@ export interface VoiceStoreState {
   readySeq: number;
   /** Which brain is driving the session. */
   brain: "relay" | "gemini-live";
+  /** THE CONNECTED PROOF (user mandate: "it should point that it's
+   *  connected"): true the moment the mic graph is live and the engine is
+   *  armed — the UI shows a MIC LIVE badge, not just a silent hope. */
+  micLive: boolean;
 }
 
 const initial: VoiceStoreState = {
@@ -54,6 +58,7 @@ const initial: VoiceStoreState = {
   notedSeq: 0,
   readySeq: 0,
   brain: "relay",
+  micLive: false,
 };
 
 let state: VoiceStoreState = initial;
@@ -80,3 +85,7 @@ export function useVoiceState(): VoiceStoreState {
 /** 0..1 live output amplitude — read by the 3D mascot's rAF loop for the
  *  voice-driven ripples (never triggers a React render). */
 export const voiceAmplitude: { current: number } = { current: 0 };
+
+/** 0..1 live MIC input level — the ears' VU meter. The listening UI reads
+ *  it in its own rAF loop (level bars), zero React re-renders per frame. */
+export const micLevel: { current: number } = { current: 0 };
