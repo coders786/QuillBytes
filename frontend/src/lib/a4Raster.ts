@@ -183,29 +183,29 @@ async function _svgToDataUrl(
   mime: string,
   quality?: number
 ): Promise<string> {
-  const blob = new Blob([svg], { type: "image/svg+xml;charset=utf-8" });
-  const url = URL.createObjectURL(blob);
-  try {
-    const img = new Image();
-    img.src = url;
-    await img.decode();
-    const canvas = document.createElement("canvas");
-    canvas.width = Math.max(1, Math.round(cssW * scale));
-    canvas.height = Math.max(1, Math.round(cssH * scale));
-    const ctx = canvas.getContext("2d");
-    if (!ctx) throw new Error("no 2d context");
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-    if (_looksBlank(canvas)) {
-      throw new Error("the engine raster came back blank");
-    }
-    return quality
-      ? canvas.toDataURL(mime, quality)
-      : canvas.toDataURL(mime);
-  } finally {
-    window.setTimeout(() => URL.revokeObjectURL(url), 30_000);
+  // THE DATA-URL RULE (#48, found live on prod): the deployment's
+  // cross-origin isolation gives blob: URLs an opaque origin — a canvas
+  // that drew a blob-URL SVG (even same-origin content) TAINTS and every
+  // toDataURL/getImageData throws. The data: URL stays same-origin under
+  // the same policy — the raster reads back clean.
+  const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
+  const img = new Image();
+  img.src = url;
+  await img.decode();
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(cssW * scale));
+  canvas.height = Math.max(1, Math.round(cssH * scale));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("no 2d context");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  if (_looksBlank(canvas)) {
+    throw new Error("the engine raster came back blank");
   }
+  return quality
+    ? canvas.toDataURL(mime, quality)
+    : canvas.toDataURL(mime);
 }
 
 /**
