@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { GalleryBadge, OpenBadge, PdfBadge, WaBadge } from "@/components/chat/DownloadIcons";
 import { triggerGuidancePop } from "@/lib/guidance";
 
@@ -76,6 +76,27 @@ export default function DocumentCard({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const framedRef = useRef(false);
+  // THE LAZY THUMBNAIL (2026-11-17, #46 — the mobile memory diet): every
+  // card used to keep a LIVE 794×1123 iframe from message zero, so a long
+  // chat held N full document renders on a phone and the app got heavy.
+  // The iframe mounts only when the card nears the viewport (300px) and
+  // unmounts far off-screen; the arrival pop is NEVER throttled by it.
+  const [thumbLive, setThumbLive] = useState(false);
+  useEffect(() => {
+    const el = rootRef.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setThumbLive(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) setThumbLive(e.isIntersecting);
+      },
+      { rootMargin: "300px 0px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
 
   // THE ARRIVAL (the Highlight & Pop system): the card pops (250ms), the
   // action bar flashes emerald for 500ms, the pill badge points at the
@@ -143,23 +164,29 @@ export default function DocumentCard({
             className="relative w-full overflow-hidden bg-white"
             style={{ height: "auto", aspectRatio: `${A4_W} / ${A4_H}` }}
           >
-            <iframe
-              title={`Document preview: ${title}`}
-              srcDoc={html}
-              sandbox="allow-same-origin"
-              scrolling="no"
-              tabIndex={-1}
-              aria-hidden="true"
-              style={{
-                width: `${A4_W}px`,
-                height: `${A4_H}px`,
-                border: "0",
-                transform: "scale(var(--thumb-scale, 0.42))",
-                transformOrigin: "top left",
-                pointerEvents: "none",
-                display: "block",
-              }}
-            />
+            {thumbLive ? (
+              <iframe
+                title={`Document preview: ${title}`}
+                srcDoc={html}
+                sandbox="allow-same-origin"
+                scrolling="no"
+                tabIndex={-1}
+                aria-hidden="true"
+                style={{
+                  width: `${A4_W}px`,
+                  height: `${A4_H}px`,
+                  border: "0",
+                  transform: "scale(var(--thumb-scale, 0.42))",
+                  transformOrigin: "top left",
+                  pointerEvents: "none",
+                  display: "block",
+                }}
+              />
+            ) : (
+              <div className="w-full h-full flex items-end justify-start px-2 pb-1.5">
+                <span className="text-[9px] font-semibold text-zinc-300">A4</span>
+              </div>
+            )}
           </div>
         </button>
       </div>

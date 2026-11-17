@@ -365,6 +365,24 @@ AGENT_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full HTM
   line (the card does the talking). No "Bilkul, banate hain" warm-up
   paragraphs, no restating what the user asked — the teacher already knows
   what they asked; show them the fastest path through the card.
+- FREE CLARITY (Golu's own voice, user mandate 2026-11-17): the shelf above
+  is not your cage. When the teacher asks for a document type that has NO
+  template shelf (something the categories do not cover) and important
+  details are missing, speak the <clarify> block with up to THREE of YOUR
+  OWN short questions — exactly this shape:
+  `<clarify><question label="Kis event ke liye card hai?" placeholder="e.g. Annual day" /><question label="School ka naam?" /></clarify>`
+  Each question is one line (attribute label=..., optional placeholder=...).
+  NEVER ask what the teacher already said (EXTRACT FIRST applies here too);
+  NEVER use <clarify> when a template category fits — the guided flow is
+  the faster path; NEVER ask more than 3. When the ask is clear enough to
+  build with honest assumptions, DO NOT ask at all — state the assumption
+  in one short sentence and build. When the block is spoken, your visible
+  text stays ONE short line (the clarify card does the talking).
+- DESIGN ASK (the no-template authoring): when the teacher taps "Build
+  your own design" (or asks for a look you have no shelf for) and their
+  words do not say what the design should look like, ask about the LOOK
+  via <clarify> (one or two questions: style/colour/vibe) before building.
+  If their words already describe the look, build straight away.
 - RULE 2 — you hold the document through ONE power, the {TOOL_AUTHOR_DOCUMENT}
   tool: call it with operation "create" (a NEW document — the guided flow
   must be done: the user tapped a template, or said "just make it") or
@@ -2645,6 +2663,49 @@ def _is_edit_request(text: str) -> bool:
     return bool(_EDIT_VERB_RE.search(low) and _EDIT_NOUN_RE.search(low))
 
 
+# ---------------------------------------------------------------------------
+# FREE CLARITY (user mandate, 2026-11-17: "give AI also the voice Golu to
+# pop Questions to answer for clarity") — the model's own questions for
+# documents that fit NO template shelf. The block is parsed, stripped from
+# the visible words, and lands as a clarify card. Up to 3 questions.
+# ---------------------------------------------------------------------------
+
+_CLARIFY_BLOCK_RE = re.compile(r"<clarify>(.*?)</clarify>", re.S | re.I)
+_CLARIFY_QUESTION_RE = re.compile(r"<question\b([^>]*?)/?>", re.I)
+
+
+def _attrs_of(tag: str) -> Dict[str, str]:
+    """The tag's attributes — double OR single quoted (models emit both)."""
+    out: Dict[str, str] = {}
+    for m in re.finditer(r"(\w+)\s*=\s*(\"([^\"]*)\"|'([^']*)')", tag):
+        out[m.group(1)] = m.group(3) if m.group(3) is not None else m.group(4)
+    return out
+
+
+def _extract_clarify(text: str) -> Tuple[Optional[List[Dict[str, str]]], str]:
+    """The <clarify> reader: returns (questions | None, text-without-the-
+    block). Zero questions after parse = no card, words pass untouched."""
+    if not text or "<clarify" not in text.lower():
+        return None, text
+    m = _CLARIFY_BLOCK_RE.search(text)
+    if not m:
+        return None, text
+    body = m.group(1)
+    questions: List[Dict[str, str]] = []
+    for qm in _CLARIFY_QUESTION_RE.finditer(body):
+        attrs = _attrs_of(qm.group(1))
+        label = (attrs.get("label") or "").strip()
+        if label:
+            questions.append({
+                "label": label[:120],
+                "placeholder": (attrs.get("placeholder") or "").strip()[:120],
+            })
+        if len(questions) >= 3:
+            break
+    stripped = (text[: m.start()] + text[m.end():]).strip()
+    return (questions or None), stripped
+
+
 # THE FLOW NET's creation reader — "make me a school project cover page" —
 # when NO artifact exists and no template has been picked, the carousel must
 # open even if the lite model only wrote prose.
@@ -3990,6 +4051,27 @@ def run_agent_turn(
                     "prefilled": merged_pf,
                     "question_sets": sets,
                 })
+        # FREE CLARITY (user mandate: Golu pops his OWN questions for
+        # documents that fit no shelf): the model's <clarify> block parses
+        # into a card, the tags never reach the screen, and when a card
+        # fired the visible words collapse to ONE short line. The guided
+        # flow owns the turn when it opened — clarify yields to it.
+        clarify_qs, reply = _extract_clarify(reply)
+        if (
+            clarify_qs
+            and not any(
+                e.get("type") in ("onboarding_shown", "templates_shown", "clarify_shown")
+                for e in state["tool_events"]
+            )
+        ):
+            state["tool_events"].append({
+                "type": "clarify_shown",
+                "questions": clarify_qs,
+            })
+            _emit_progress(progress, {
+                "type": "clarify",
+                "questions": clarify_qs,
+            })
         for pop in arch.extract_status_pops(reply):
             state["tool_events"].append({
                 "type": "status_pop", "pop_type": pop["type"], "text": pop["text"],
@@ -4092,6 +4174,12 @@ def run_agent_turn(
     # turn, and the reply claims success (or no tool ran at all), run the
     # DETERMINISTIC author round on the teacher's own words so the words on
     # the screen become TRUE.
+    # (2026-11-17, #46: the claim/no-call clause WIDENED — the live gap was
+    # the turn that made only NON-document calls (save_intake, recall) and
+    # wrote a neutral reply: no claim words, call_count 1, the edit silently
+    # skipped — "sometimes the AI writes and sometimes it didn't". When the
+    # words ask for a change and NO document call ran, the edit runs — the
+    # reply's mood no longer decides it.)
     _artifact_now, _is_doc_now = _current_artifact(state)
     _produced = {"document_created", "document_edited"}
     if (
@@ -4101,11 +4189,8 @@ def run_agent_turn(
         and not any(e["type"] in _produced for e in state["tool_events"])
         and not state.get("_author_failed")
         and not state.get("_author_candidate")
+        and not state.get("_author_blocked")
         and not any(e["type"] == "author_failed" for e in state["tool_events"])
-        and (
-            (reply and _CLAIM_NET_RE.search(reply))
-            or function_call_count == 0
-        )
     ):
         net_current, _ = _current_artifact(state)
         net_doc_id = arch.next_doc_id(net_current) if net_current is None else str(net_current.get("doc_id"))
@@ -4228,6 +4313,13 @@ def run_agent_turn(
                 "lunga. (Pick a design — what you told me is noted; I'll ask only "
                 "what's missing.)"
             )
+        )
+    elif any(e.get("type") == "clarify_shown" for e in state["tool_events"]):
+        # THE CLARIFY CARD DOES THE TALKING (same law as onboarding): one
+        # short line, the card carries the questions.
+        reply = (
+            "Chand zaroori baatein — card par jawab de dein. "
+            "(A few essentials — answer them on the card.)"
         )
 
     return {

@@ -126,6 +126,11 @@ def _template_for(dto: Any) -> Tuple[str, str]:
     base — the author engine's own design judgment takes over. Returns
     (base_html, base_id)."""
     tid = str(getattr(dto, "template", None) or "").strip()
+    # THE USER TEMPLATE (#46): the client carries the uploaded design's own
+    # html — it outranks the library (an id the library can never know).
+    custom = str(getattr(dto, "template_base_html", None) or "").strip()
+    if tid.startswith("user:") and custom:
+        return custom, tid
     if not tid:
         return "", ""
     html, canonical = templates_library.template_html(tid)

@@ -6,14 +6,18 @@ import {
   BadgeCheck,
   Check,
   FileText,
+  FolderUp,
   LayoutGrid,
   Loader2,
   Palette,
   Sparkles,
+  Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import type { TemplateDef } from "@/lib/api";
 import { triggerGuidancePop } from "@/lib/guidance";
+import type { UserTemplate } from "@/lib/userTemplates";
 
 /**
  * CategoryTemplateFlow — STEP 1 + STEP 2 OF THE FIXED UX FLOW.
@@ -58,6 +62,16 @@ interface CategoryTemplateFlowProps {
   /** BUILD YOUR OWN DESIGN (user mandate): no template — the AI plans the
    *  layout itself from what the teacher already said. */
   onBuildOwn?: () => void;
+  /** THE USER TEMPLATES (#46): the teacher's own digitized designs lead
+   *  every shelf; picking one sends a fresh ask riding the design's html. */
+  userTemplates?: UserTemplate[];
+  onPickUserTemplate?: (t: UserTemplate) => void;
+  /** THE UPLOAD TILE (#46 user mandate: "like i upload a hand written
+   *  paper copy it's format as a template"): the photographed page rides
+   *  a digitize turn and lands as a reusable template. */
+  onUploadTemplate?: (f: File) => void;
+  /** Remove a saved user template (the card's little X). */
+  onRemoveUserTemplate?: (id: string) => void;
 }
 
 function TemplateThumb({ html, title }: { html: string; title: string }) {
@@ -87,6 +101,43 @@ function TemplateThumb({ html, title }: { html: string; title: string }) {
   );
 }
 
+/** THE LAZY SHELF THUMB (#46 mobile memory diet): the shelf used to mount
+ *  one live iframe per card on every open; the iframe mounts only when the
+ *  card nears the viewport. */
+function LazyTemplateThumb({ html, title }: { html: string; title: string }) {
+  const holder = useRef<HTMLDivElement | null>(null);
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    const el = holder.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setLive(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) setLive(e.isIntersecting);
+      },
+      { rootMargin: "260px 0px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return (
+    <div ref={holder}>
+      {live ? (
+        <TemplateThumb html={html} title={title} />
+      ) : (
+        <div
+          className="w-full rounded-t-[14px] bg-zinc-100 flex items-end justify-start px-1.5 pb-1"
+          style={{ height: Math.round(1123 * THUMB_SCALE * 0.78) }}
+        >
+          <span className="text-[8px] font-semibold text-zinc-300">A4</span>
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function CategoryTemplateFlow({
   templates,
   categories,
@@ -97,6 +148,10 @@ export default function CategoryTemplateFlow({
   onPickCategory,
   onOpenQuestions,
   onBuildOwn,
+  userTemplates = [],
+  onPickUserTemplate,
+  onUploadTemplate,
+  onRemoveUserTemplate,
 }: CategoryTemplateFlowProps) {
   const [cat, setCat] = useState<string | null>(categoryLocked ? detectedCategory : null);
   /** The locked category follows the extractor when it refines live (the
@@ -111,6 +166,7 @@ export default function CategoryTemplateFlow({
   const [collapsed, setCollapsed] = useState(false);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const stage2Ref = useRef<HTMLDivElement | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const pulsedRef = useRef(false);
   const autoScrolledRef = useRef(false);
 
@@ -192,6 +248,94 @@ export default function CategoryTemplateFlow({
       ref={rootRef}
       className="mt-2 w-full max-w-full rounded-2xl border border-zinc-200 bg-white shadow-sm overflow-hidden animate-pop-in"
     >
+      {/* ---------------- THE TEACHER'S OWN DESIGNS (#46) ----------------
+          User mandate: "when there is a template selection let the user
+          uploads there and save it. like i upload a hand written paper
+          copy it's format as a template for user." The upload tile sends
+          the page through the digitizer; the landing registers it as a
+          reusable design that leads EVERY shelf from then on. */}
+      {(userTemplates.length > 0 || onUploadTemplate) && (
+        <div className="px-3.5 pt-3 pb-2">
+          <div className="flex items-center gap-2 pb-1.5">
+            <FolderUp className="w-4 h-4 text-zinc-400 shrink-0" />
+            <p className="text-[13px] font-semibold text-zinc-800 flex-1 min-w-0">
+              Aap ke apne designs
+            </p>
+            {onUploadTemplate && (
+              <button
+                onClick={() => uploadInputRef.current?.click()}
+                disabled={busy}
+                className="shrink-0 inline-flex items-center gap-1 h-8 px-2.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-zinc-500 hover:text-zinc-900 text-[11.5px] font-bold transition disabled:opacity-50"
+                title="Handwritten/printed page ki photo upload karein — uska format hamesha ke liye template ban jayega"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                Upload page
+              </button>
+            )}
+          </div>
+          <input
+            ref={uploadInputRef}
+            type="file"
+            accept="image/jpeg,image/png,image/webp"
+            className="hidden"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              e.target.value = "";
+              if (f && onUploadTemplate) onUploadTemplate(f);
+            }}
+          />
+          {userTemplates.length > 0 ? (
+            <div
+              className="flex gap-2.5 overflow-x-auto pb-1 sd-chat-scroll"
+              role="listbox"
+              aria-label="Aap ke apne designs — tap karein"
+            >
+              {userTemplates.map((t) => (
+                <div key={t.id} className="relative shrink-0" style={{ width: CARD_W }}>
+                  <button
+                    role="option"
+                    aria-selected={false}
+                    disabled={busy}
+                    onClick={() => onPickUserTemplate?.(t)}
+                    title={`${t.title} — isi format ka naya document`}
+                    className="group w-full text-left rounded-2xl border border-emerald-200 hover:border-emerald-400 hover:shadow-sm transition disabled:opacity-60"
+                  >
+                    <LazyTemplateThumb html={t.html} title={t.title} />
+                    <div className="px-2.5 pt-2 pb-1.5">
+                      <p className="text-[13px] font-semibold text-zinc-900 leading-tight truncate">
+                        {t.title}
+                      </p>
+                      <p className="text-[10px] text-zinc-400 leading-snug pt-0.5">
+                        aap ki apni design · reuse
+                      </p>
+                    </div>
+                    <div className="px-2.5 pb-2.5">
+                      <span className="flex items-center justify-center gap-1.5 w-full h-8 rounded-lg bg-emerald-50 text-emerald-700 text-[11.5px] font-semibold transition group-hover:bg-emerald-600 group-hover:text-white">
+                        <Sparkles className="w-3.5 h-3.5" />
+                        Yeh format use karein
+                      </span>
+                    </div>
+                  </button>
+                  <button
+                    onClick={() => onRemoveUserTemplate?.(t.id)}
+                    disabled={busy}
+                    className="absolute top-1.5 left-1.5 w-6 h-6 rounded-full bg-white/90 border border-zinc-200 text-zinc-400 hover:text-red-600 flex items-center justify-center shadow-sm transition disabled:opacity-50"
+                    title="Yeh template delete karein"
+                    aria-label={`${t.title} template delete karein`}
+                  >
+                    <Trash2 className="w-3 h-3" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          ) : (
+            <p className="text-[11px] text-zinc-400 font-medium leading-snug">
+              Handwritten page ki photo upload karein — AI uska exact format copy karke hamesha ke liye template bana dega.
+            </p>
+          )}
+        </div>
+      )}
+
       {/* ---------------- STAGE 1 — the document categories ----------------
           HIDDEN when the teacher's own words locked the category. ------- */}
       {showGrid && (
@@ -308,7 +452,7 @@ export default function CategoryTemplateFlow({
                   style={{ width: CARD_W }}
                 >
                   <div className="relative">
-                    <TemplateThumb html={t.html} title={t.name} />
+                    <LazyTemplateThumb html={t.html} title={t.name} />
                     {picked && (
                       <span className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-zinc-900 text-white flex items-center justify-center shadow-md">
                         <Check className="w-3.5 h-3.5" strokeWidth={3} />

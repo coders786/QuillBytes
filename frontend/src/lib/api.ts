@@ -688,6 +688,7 @@ export interface ComposeToolEvent {
     | "vision_fixed"
     | "templates_shown"
     | "onboarding_shown"
+    | "clarify_shown"
     | "status_pop"
     | "questions_added"
     | "questions_removed"
@@ -1127,7 +1128,10 @@ export function composeTurnBody(
   paperModel?: string,
   regenerate?: boolean,
   memoryIndex?: Array<Record<string, unknown>>,
-  template?: string
+  template?: string,
+  /** THE USER TEMPLATE (#46): the uploaded design's own html — rides only
+   *  when the pick is `user:<id>` (the library can never know that id). */
+  templateHtml?: string
 ): Record<string, unknown> {
   const hasImages = !!images && images.length > 0;
   const hasFiles = !!files && files.length > 0;
@@ -1151,6 +1155,10 @@ export function composeTurnBody(
     // THE TEMPLATE PICK (the strict UX flow): the tapped card's id — the
     // author engine starts from that design. Rides until a document lands.
     ...(template ? { template } : {}),
+    // THE USER TEMPLATE'S OWN HTML (#46) — outranks the library resolution.
+    ...(template && template.startsWith("user:") && templateHtml
+      ? { template_base_html: templateHtml }
+      : {}),
   };
   return withModels;
 }
@@ -1457,7 +1465,7 @@ export async function sendComposeMessage(
  *  (engine=true means the turn already ran server-side — never silently
  *  re-send it). */
 export interface SkillEvent {
-  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding" | "token";
+  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding" | "clarify" | "token";
   phase?: string;
   skill?: string;
   status?: "running" | "done" | "failed" | "blocked";
@@ -1490,6 +1498,10 @@ export interface SkillEvent {
     string,
     { questions?: Array<Record<string, unknown>>; prefilled?: Array<Record<string, unknown>> }
   >;
+  /** clarify events — THE FREE CLARITY CARD (#46): Golu's OWN questions
+   *  for documents that fit no template shelf (the model's <clarify> block,
+   *  parsed server-side; up to 3). label + optional placeholder each. */
+  clarify_questions?: Array<{ label?: string; placeholder?: string }>;
   /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
   status_code?: number;
   /** error events — the REAL upstream engine code (429/503/…) when one

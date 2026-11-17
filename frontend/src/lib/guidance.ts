@@ -78,9 +78,16 @@ export function triggerGuidancePop(
   const tint = TINTS[statusColor] || TINTS.blue;
   const flashMs = opts?.flashMs ?? 500;
 
-  // (1) The scroll — centered in the safe mobile thumb zone.
+  // (1) The scroll — ONLY when the target is actually off-screen (found
+  // live 2026-11-17: the unconditional center-yank "dragged the page up"
+  // on every arrival — a card already in view must never move the page).
   try {
-    el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+    const r = el.getBoundingClientRect();
+    const vh = window.innerHeight || document.documentElement.clientHeight;
+    const visible = r.top >= 0 && r.bottom <= vh && r.height <= vh;
+    if (!visible) {
+      el.scrollIntoView({ behavior: "smooth", block: "center", inline: "nearest" });
+    }
   } catch {
     /* older engines */
   }

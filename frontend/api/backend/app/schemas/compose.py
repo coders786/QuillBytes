@@ -149,6 +149,14 @@ class ComposeSessionCreate(BaseModel):
         "of the visual template tapped in the carousel; its complete HTML becomes the "
         "author engine's base. Same contract as ComposeMessageIn.template.",
     )
+    template_base_html: Optional[str] = Field(
+        default=None,
+        max_length=6_000_000,
+        description="THE USER TEMPLATE'S OWN HTML (#46): the teacher's uploaded "
+        "handwritten page, digitized once into a reusable format. The client sends "
+        "the full skeleton when the pick is a user template (template='user:<id>') — "
+        "it outranks the server library (an id the library can never know).",
+    )
 
 
 class ComposeMessageIn(BaseModel):

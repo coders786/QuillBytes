@@ -882,6 +882,9 @@ def test_agent_system_prompt_carries_the_architect_mandates(monkeypatch):
     assert "unforgivable" in p
     # the library mandate survives
     assert "recall_paper" in p
+    # FREE CLARITY (user mandate, 2026-11-17): Golu's own voice for docs
+    # that fit no shelf — the <clarify> protocol rides the prompt
+    assert "<clarify>" in p and "FREE CLARITY" in p
     # honorifics rule rides along
     assert "\ufdfa" in p or "ﷺ" in p
 
@@ -1474,3 +1477,34 @@ def test_guided_onboarding_value_attr_parses():
     ob = arch.extract_guided_onboarding(reply)
     assert ob is not None
     assert ob["questions"][0]["value"] == "family wedding"
+
+
+# ---------------------------------------------------------------------------
+# FREE CLARITY (user mandate 2026-11-17: "give AI also the voice Golu to
+# pop Questions to answer for clarity") — the <clarify> protocol
+# ---------------------------------------------------------------------------
+
+def test_free_clarity_block_parses_and_strips():
+    text = (
+        'One short line. <clarify><question label="Event ka naam?" '
+        'placeholder="annual day" /><question label="School?" /></clarify>'
+    )
+    qs, stripped = ca._extract_clarify(text)
+    assert qs and len(qs) == 2
+    assert qs[0]["label"] == "Event ka naam?" and qs[0]["placeholder"] == "annual day"
+    assert "<clarify" not in stripped and "One short line." in stripped
+
+
+def test_free_clarity_caps_at_three_and_needs_labels():
+    many = "<clarify>" + "".join(f'<question label="q{i}" />' for i in range(6)) + "</clarify>"
+    qs, _ = ca._extract_clarify("x " + many)
+    assert len(qs) == 3
+    labelless = "<clarify><question placeholder='no label' /><question label='real' /></clarify>"
+    qs2, _ = ca._extract_clarify(labelless)
+    assert len(qs2) == 1 and qs2[0]["label"] == "real"
+
+
+def test_free_clarity_absent_leaves_words_untouched():
+    qs, stripped = ca._extract_clarify("plain words, no block")
+    assert qs is None and stripped == "plain words, no block"
+    assert ca._extract_clarify("")[0] is None

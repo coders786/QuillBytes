@@ -5,6 +5,7 @@ import type {
   SchoolDocument,
 } from "./api";
 import { isHtmlArtifact, sniffPaperLanguage } from "./api";
+import { vaultPut, vaultGet } from "./docVault";
 import type { ExamPaperExtraction } from "./types";
 
 /**
@@ -307,7 +308,10 @@ function firstAskOf(messages: LocalStoredMessage[]): string {
 
 /** Upsert the full record + roster row. On quota pressure the OLDEST full
  *  records are evicted (down to CHAT_RECORD_FLOOR) and the save retries —
- *  the newest chats always win. */
+ *  the newest chats always win. EVERY record also mirrors into the
+ *  IndexedDB vault (fire-and-forget): when localStorage evicts anyway
+ *  (mobile 5MB), the saved panel restores the document from the vault
+ *  instead of silently losing it (user mandate, #46). */
 export function saveLocalChat(s: ComposeSessionState): void {
   if (typeof window === "undefined" || !s || !s.id) return;
   const messages = (s.messages || []).map((m) => ({
@@ -343,6 +347,9 @@ export function saveLocalChat(s: ComposeSessionState): void {
     intake: s.intake ?? null,
     language: s.language ?? null,
   };
+  // THE VAULT MIRROR goes first and carries the UNBOUNDED history — quota
+  // pressure never touches it, so the recovery copy is always the truth.
+  void vaultPut("chat-doc", s.id, record);
   const roster: LocalChatIndexEntry = {
     id: s.id,
     title: record.title,
@@ -359,6 +366,15 @@ export function saveLocalChat(s: ComposeSessionState): void {
   if (!ok) {
     evictOldestRecords();
     ok = safeSet(chatKey(s.id), JSON.stringify(record));
+  }
+  if (!ok) {
+    // THE HONEST QUOTA TAP (2026-11-17): the save still lives (vault), but
+    // the UI may tell the teacher their device storage is tight.
+    try {
+      window.dispatchEvent(new CustomEvent("sd-library-quota", { detail: { id: s.id } }));
+    } catch {
+      /* best-effort */
+    }
   }
   roster.pruned = !ok;
 
@@ -387,10 +403,40 @@ export function loadLocalChat(id: string): LocalChatRecord | null {
   }
 }
 
+/** THE VAULT RESTORE (2026-11-17, #46): a chat the localStorage quota
+ *  evicted comes back from the IndexedDB vault — the record is re-written
+ *  to localStorage (best-effort) AND returned, so the saved panel and the
+ *  viewer show the document the teacher remembers. Never throws. */
+export async function restoreChatRecordFromVault(
+  id: string
+): Promise<LocalChatRecord | null> {
+  const rec = await vaultGet<LocalChatRecord>("chat-doc", id);
+  if (!rec || typeof rec.id !== "string") return null;
+  if (safeGet(chatKey(id)) === null) {
+    safeSet(chatKey(id), JSON.stringify(rec));
+    const row = readIndex().find((x) => x.id === id);
+    if (row) {
+      row.pruned = false;
+      writeIndex(readIndex());
+    }
+  }
+  return rec;
+}
+
 export function deleteLocalChat(id: string): void {
   safeRemove(chatKey(id));
   writeIndex(readIndex().filter((x) => x.id !== id));
+  void vaultDeleteQuiet(id);
   notifyLibrary("deleted", id);
+}
+
+async function vaultDeleteQuiet(id: string): Promise<void> {
+  try {
+    const { vaultDelete } = await import("./docVault");
+    await vaultDelete("chat-doc", id);
+  } catch {
+    /* best-effort */
+  }
 }
 
 export function renameLocalChat(id: string, title: string): void {

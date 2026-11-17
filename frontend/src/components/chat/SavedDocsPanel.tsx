@@ -1,11 +1,11 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderOpen, Loader2, X } from "lucide-react";
 import { WaBadge } from "@/components/chat/DownloadIcons";
 import CloudLine from "@/components/chat/CloudLine";
 import { isHtmlArtifact, type DocumentArtifact } from "@/lib/api";
-import { listLocalChats, loadLocalChat } from "@/lib/chatStore";
+import { listLocalChats, loadLocalChat, restoreChatRecordFromVault } from "@/lib/chatStore";
 
 /**
  * SavedDocsPanel — "📁 MY SAVED DOCUMENTS" (the safety net, user mandate).
@@ -23,6 +23,9 @@ export interface SavedDocRow {
   chatTitle: string;
   artifact: DocumentArtifact;
   madeAt: string | null;
+  /** True when the row was rehydrated from the IndexedDB vault (the
+   *  localStorage copy had been evicted by the mobile quota). */
+  restored?: boolean;
 }
 
 function when(iso: string | null | undefined): string {
@@ -30,6 +33,62 @@ function when(iso: string | null | undefined): string {
   const d = new Date(iso);
   if (isNaN(d.getTime())) return "";
   return d.toLocaleString(undefined, { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+}
+
+const A4_W = 794;
+const A4_H = 1123;
+
+/** THE LAZY ROW THUMB (#46 mobile memory diet): the saved list used to
+ *  render one LIVE 794×1123 iframe PER ROW on a phone. The iframe mounts
+ *  only when the row scrolls near the viewport. */
+function LazyDocThumb({ html, title, onOpen }: { html: string; title: string; onOpen: () => void }) {
+  const holder = useRef<HTMLButtonElement | null>(null);
+  const [live, setLive] = useState(false);
+  useEffect(() => {
+    const el = holder.current;
+    if (!el || typeof IntersectionObserver === "undefined") {
+      setLive(true);
+      return;
+    }
+    const io = new IntersectionObserver(
+      (entries) => {
+        for (const e of entries) setLive(e.isIntersecting);
+      },
+      { rootMargin: "240px 0px" }
+    );
+    io.observe(el);
+    return () => io.disconnect();
+  }, []);
+  return (
+    <button
+      ref={holder}
+      onClick={onOpen}
+      className="shrink-0 rounded-lg overflow-hidden border border-zinc-200 bg-zinc-100"
+      style={{ width: 52, height: Math.round((52 * A4_H) / A4_W) }}
+      title="Yeh document kholein"
+      aria-label={`${title} kholein`}
+    >
+      {live ? (
+        <iframe
+          title={`Saved document: ${title}`}
+          srcDoc={html}
+          sandbox="allow-same-origin"
+          scrolling="no"
+          tabIndex={-1}
+          aria-hidden="true"
+          style={{
+            width: `${A4_W}px`,
+            height: `${A4_H}px`,
+            border: "0",
+            transform: "scale(0.0655)",
+            transformOrigin: "top left",
+            pointerEvents: "none",
+            display: "block",
+          }}
+        />
+      ) : null}
+    </button>
+  );
 }
 
 /** Collect every saved A4 document from the device library (newest first). */
@@ -53,6 +112,38 @@ export function collectSavedDocs(): SavedDocRow[] {
   return rows;
 }
 
+/** THE VAULT-AWARE COLLECTION (2026-11-17, #46 — user mandate: docs the
+ *  teacher made MUST show in the saved folder on mobile): the sync path
+ *  above misses rows the localStorage quota evicted (their roster rows
+ *  survive, their records died on a 5MB phone). The vault kept them — this
+ *  restore pass rehydrates each missing record (back into localStorage,
+ *  best-effort) and adds its document to the list. Never throws. */
+export async function collectSavedDocsFull(): Promise<SavedDocRow[]> {
+  const local = collectSavedDocs();
+  const seen = new Set(local.map((r) => r.chatId));
+  for (const r of listLocalChats()) {
+    if (seen.has(r.id)) continue;
+    try {
+      const rec = await restoreChatRecordFromVault(r.id);
+      if (!rec) continue;
+      const doc = rec.document;
+      if (!isHtmlArtifact(doc) || !doc.html || !doc.html.trim()) continue;
+      const cur = (doc.versions || []).find((v) => v.v === doc.current);
+      local.push({
+        chatId: rec.id,
+        chatTitle: rec.title,
+        artifact: doc,
+        madeAt: (cur as { ts?: string } | undefined)?.ts || rec.updated_at || null,
+        restored: true,
+      });
+    } catch {
+      /* the vault is best-effort */
+    }
+  }
+  local.sort((a, b) => (b.madeAt || "").localeCompare(a.madeAt || ""));
+  return local;
+}
+
 export default function SavedDocsPanel({
   open,
   onClose,
@@ -70,8 +161,15 @@ export default function SavedDocsPanel({
 
   useEffect(() => {
     if (!open) return;
-    // Read the library when the panel opens (fresh every time).
-    const t = window.setTimeout(() => setRows(collectSavedDocs()), 60);
+    // Read the library when the panel opens (fresh every time) — sync rows
+    // first, then the vault restore pass fills in anything the mobile
+    // quota had evicted (the list updates in place when it returns).
+    const t = window.setTimeout(() => {
+      setRows(collectSavedDocs());
+      void collectSavedDocsFull().then((full) => {
+        setRows(full);
+      });
+    }, 60);
     return () => window.clearTimeout(t);
   }, [open]);
 
@@ -133,31 +231,11 @@ export default function SavedDocsPanel({
                 return (
                   <li key={`${row.chatId}:${row.artifact.doc_id}`}>
                     <div className="flex items-center gap-3 rounded-2xl border border-zinc-200 bg-white hover:border-zinc-400 transition p-2.5">
-                      <button
-                        onClick={() => onOpenDoc(row)}
-                        className="shrink-0 rounded-lg overflow-hidden border border-zinc-200 bg-zinc-100"
-                        style={{ width: 52, height: Math.round((52 * 1123) / 794) }}
-                        title="Yeh document kholein"
-                        aria-label={`${row.artifact.title || "document"} kholein`}
-                      >
-                        <iframe
-                          title={`Saved document: ${row.artifact.title || ""}`}
-                          srcDoc={row.artifact.html}
-                          sandbox="allow-same-origin"
-                          scrolling="no"
-                          tabIndex={-1}
-                          aria-hidden="true"
-                          style={{
-                            width: "794px",
-                            height: "1123px",
-                            border: "0",
-                            transform: "scale(0.0655)",
-                            transformOrigin: "top left",
-                            pointerEvents: "none",
-                            display: "block",
-                          }}
-                        />
-                      </button>
+                      <LazyDocThumb
+                        html={row.artifact.html}
+                        title={row.artifact.title || "document"}
+                        onOpen={() => onOpenDoc(row)}
+                      />
                       <button
                         onClick={() => onOpenDoc(row)}
                         className="min-w-0 flex-1 text-left"
@@ -168,6 +246,7 @@ export default function SavedDocsPanel({
                         <p className="text-[11px] text-zinc-400 font-medium truncate">
                           Doc #{row.artifact.doc_id.replace(/^doc_/, "")} • v{v}
                           {row.madeAt ? ` · banaya ${when(row.madeAt)}` : ""}
+                          {row.restored ? " · vault se wapis" : ""}
                         </p>
                         <p className="text-[11px] text-zinc-500 font-medium truncate">
                           chat: {row.chatTitle}

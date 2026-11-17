@@ -56,6 +56,16 @@ import MessageArrivalFx from "@/components/chat/MessageArrivalFx";
 import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
 import { useVoiceAgent, type VoicePanelQuestion } from "@/lib/voice/engine";
 import { triggerGuidancePop } from "@/lib/guidance";
+import { ensureMediaPermission, permissionDeniedMessage } from "@/lib/permissions";
+import ClarifyCard, { type ClarifyQuestion } from "@/components/chat/ClarifyCard";
+import {
+  deleteUserTemplate,
+  listUserTemplates,
+  newUserTemplateId,
+  putUserTemplate,
+  templateTitleFromDoc,
+  type UserTemplate,
+} from "@/lib/userTemplates";
 import { flashDeliveryPill, GUIDE_KEYS, markSeen, seenOnce, useIdleWindow } from "@/lib/guiders";
 import { buildA4PdfBlob, a4FileName, downloadA4PdfFromShots } from "@/lib/instantPdf";
 import { announceLanded, notifyRetry, primeChimeAudio, requestNotifyPermission, startRetryTitlePulse, stopRetryTitlePulse, tabIsHidden } from "@/lib/notify";
@@ -862,13 +872,17 @@ export default function ChatPage() {
     // earlier ones, and the library's unique names + snippets must beat the
     // old summary registry's stale "New paper" rows.
     const locals = [...listLocalSessions(), ...libraryRows];
+    // PAINT THE DEVICE LIBRARY FIRST (found live 2026-11-17: the drawer
+    // spun on a cold serverless lambda even though every chat was already
+    // in memory — the teacher calls that "chats loading lately"). The
+    // network freshens the list when (and only when) it answers.
+    setSessions((prev) => (prev.length ? mergeSessionLists(prev, locals) : mergeSessionLists([], locals)));
+    setSessionsLoading(false);
     try {
       const server = await listComposeSessions();
       setSessions(mergeSessionLists(server, locals));
     } catch {
       setSessions(mergeSessionLists([], locals)); // offline / instance rotated — the library keeps chats reachable
-    } finally {
-      setSessionsLoading(false);
     }
   }, []);
 
@@ -896,6 +910,8 @@ export default function ChatPage() {
         // Deep link to a rotated session — the device library reopens it.
         const rec = loadLocalChat(sid);
         if (rec) {
+          // A restored chat is not a fresh landing — never replay arrival.
+          justLandedRef.current = "";
           setSession({
             id: rec.id,
             title: rec.title,
@@ -1085,6 +1101,7 @@ export default function ChatPage() {
         setPickedTemplateId(null); // the pick is consumed
         setLiveTemplates(null);
         setLiveOnboarding(null); // the onboarding card closes — the document is here
+        setLiveClarify(null); // the clarify card closes — the document is here
       }
       return;
     }
@@ -1100,6 +1117,7 @@ export default function ChatPage() {
       // category arrives LOCKED and answered details arrive as prefills.
       // An EMPTY category is THE TYPE QUESTION — the grid asks, nothing
       // pre-picked, no detail questions until the teacher picks a type.
+      setLiveClarify(null); // the guided flow owns the turn
       setLiveOnboarding({
         category: String(ev.category || ""),
         categoryLocked: ev.category_locked === true,
@@ -1107,6 +1125,22 @@ export default function ChatPage() {
         prefilled: parsePrefilled(ev.prefilled),
         questionSets: mapQuestionSets(ev.question_sets),
       });
+      return;
+    }
+    if (ev.type === "clarify") {
+      // THE FREE CLARITY CARD (#46): Golu pops HIS OWN questions for a
+      // document that fits no shelf — up to 3, label + placeholder.
+      const qs = (ev.questions || [])
+        .map((q) => ({
+          label: String((q as Record<string, unknown>).label || "").trim(),
+          placeholder: String((q as Record<string, unknown>).placeholder || "").trim(),
+        }))
+        .filter((q) => q.label)
+        .slice(0, 3);
+      if (qs.length) {
+        setLiveOnboarding(null);
+        setLiveClarify(qs);
+      }
       return;
     }
     if (ev.type === "final") return;
@@ -1152,6 +1186,30 @@ export default function ChatPage() {
       return rows.slice(-10);
     });
   }, [announceRetry]);
+
+  // THE FREE CLARITY CARD (#46 — Golu's own voice): the model's <clarify>
+  // block lands mid-stream as his OWN questions for documents that fit no
+  // template shelf; the answers ride back as one composed message.
+  const [liveClarify, setLiveClarify] = useState<ClarifyQuestion[] | null>(null);
+  // THE USER TEMPLATES (#46 — the shelf's upload tile): the teacher's own
+  // digitized designs (IndexedDB vault) — they show FIRST in every shelf.
+  const [userTemplates, setUserTemplates] = useState<UserTemplate[]>([]);
+  const refreshUserTemplates = useCallback(() => {
+    void listUserTemplates().then(setUserTemplates).catch(() => setUserTemplates([]));
+  }, []);
+  useEffect(refreshUserTemplates, [refreshUserTemplates]);
+  // When the upload tile starts a digitize turn, the flag rides it — the
+  // landing registers the artifact as the teacher's reusable template.
+  const templateCaptureRef = useRef<string | null>(null);
+  // The picked user template's html — rides the turn (the library can
+  // never know a user:<id>).
+  const pendingUserTplRef = useRef<UserTemplate | null>(null);
+  // The new-template event → shelf refresh.
+  useEffect(() => {
+    const onLib = () => refreshUserTemplates();
+    window.addEventListener("sd-user-template", onLib);
+    return () => window.removeEventListener("sd-user-template", onLib);
+  }, [refreshUserTemplates]);
 
   const send = useCallback(
     async (
@@ -1227,6 +1285,7 @@ export default function ChatPage() {
       setRetryFailed(null);
       setLandedRetries([]);
       setLiveDraft("");
+      setLiveClarify(null); // a fresh turn replaces the live clarify card
       const aborter = new AbortController();
       sendAbortRef.current = aborter;
       userCancelRef.current = false;
@@ -1242,8 +1301,12 @@ export default function ChatPage() {
         // the turn; the server resolves its full HTML for the author engine.
         // opts.template wins (the pick tap sets state + sends in one tick —
         // the closure here would still hold the OLD id).
-        (opts && opts.template !== undefined ? opts.template : pickedTemplateId) || undefined
+        (opts && opts.template !== undefined ? opts.template : pickedTemplateId) || undefined,
+        // THE USER TEMPLATE'S OWN HTML (#46): rides only for a user:<id> pick.
+        pendingUserTplRef.current?.html
       );
+      // consumed: the html rides THIS turn only
+      pendingUserTplRef.current = null;
       try {
         let next: ComposeSessionState | null = null;
         if (session) {
@@ -1375,6 +1438,29 @@ export default function ChatPage() {
         let landedKey: string | null = null;
         if (next) {
           setSession(next);
+          // THE TEMPLATE CAPTURE (#46): the upload-tile turn landed its
+          // digitized document — register it as the teacher's reusable
+          // template (the vault keeps it; every shelf shows it first).
+          if (templateCaptureRef.current && isHtmlArtifact(next.document)) {
+            const capName = templateCaptureRef.current;
+            templateCaptureRef.current = null;
+            const tpl: UserTemplate = {
+              id: newUserTemplateId(),
+              title: templateTitleFromDoc(next.document.title || capName),
+              html: next.document.html,
+              ts: Date.now(),
+            };
+            void putUserTemplate(tpl).then((ok) => {
+              if (ok) {
+                refreshUserTemplates();
+                setToast(`✅ "${tpl.title}" saved as YOUR template — it now leads every design shelf`);
+                window.setTimeout(() => setToast(null), 5200);
+                try {
+                  window.dispatchEvent(new CustomEvent("sd-user-template", { detail: { id: tpl.id } }));
+                } catch { /* best-effort */ }
+              }
+            });
+          }
           // THE RIDE RECORD: any announced retries stay on the reply as quiet
           // chips — the bumps happened, the words/document came anyway.
           setLandedRetries(turnRetriesRef.current);
@@ -1535,6 +1621,77 @@ export default function ChatPage() {
       { template: null }
     );
   }, [sending, send]);
+
+  /** THE FREE CLARITY SEND (#46): the clarify card's answers leave as ONE
+   *  composed teacher message ("Label: answer" lines — the engine reads
+   *  them like any other words). The card closes (the new teacher message
+   *  makes the anchor stale by construction). */
+  const submitClarify = useCallback(
+    (composed: string) => {
+      if (sending || !composed.trim()) return;
+      setLiveClarify(null);
+      void send(composed);
+    },
+    [sending, send]
+  );
+
+  /** UPLOAD-AS-TEMPLATE (#46 user mandate: "like i upload a hand written
+   *  paper copy it's format as a template"): the shelf's upload tile —
+   *  the page rides a digitize turn, and the landing REGISTERS the
+   *  artifact as the teacher's own reusable design (the capture flag
+   *  tells the landing to save it). */
+  const uploadOwnTemplate = useCallback(
+    (file: File) => {
+      if (sending) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        const data_url = String(reader.result || "");
+        if (!data_url.startsWith("data:image/")) {
+          setError("Sirf photo chalegi — tasveer attach karein (JPG/PNG).");
+          return;
+        }
+        templateCaptureRef.current = file.name.replace(/\.[a-z0-9]+$/i, "");
+        void send(
+          `Digitize this page EXACTLY — layout, letterhead, every line, signatures and stamps included. Then keep this format as my reusable template ("${templateCaptureRef.current}").`,
+          [
+            {
+              kind: "image",
+              name: file.name,
+              data_url,
+            },
+          ],
+          { template: null }
+        );
+      };
+      reader.onerror = () => setError("Photo read nahi ho payi — dobara try karein.");
+      reader.readAsDataURL(file);
+    },
+    [sending, send]
+  );
+
+  /** THE USER TEMPLATE PICK (#46): the teacher's own design leads the
+   *  shelf — one tap sends a fresh document ask riding the design's own
+   *  html (template_base_html); missing details now come back through
+   *  Golu's clarify card, not a canned form. */
+  const pickUserTemplate = useCallback(
+    (t: UserTemplate) => {
+      if (sending) return;
+      pendingUserTplRef.current = t;
+      void send(
+        `Make a new document using MY saved design "${t.title}" — same format, fresh content for what I need now. Ask me if something important is missing.`,
+        undefined,
+        { template: `user:${t.id}` }
+      );
+    },
+    [sending, send]
+  );
+
+  const removeUserTemplate = useCallback(
+    (id: string) => {
+      void deleteUserTemplate(id).then(() => refreshUserTemplates());
+    },
+    [refreshUserTemplates]
+  );
 
   /** THE INSTANT PDF EXPORT (the spec's [⬇️ Instant Download PDF]): the
    *  sheets come off the SAME capture engine the preview renders — one
@@ -1718,12 +1875,16 @@ export default function ChatPage() {
     setVision({ state: "checking" });
     const run = async () => {
       try {
-        // Let the capture iframe finish laying out (late fonts, images).
-        await new Promise((r) => setTimeout(r, 900));
-        if (cancelled) return;
+        // Let the capture iframe finish laying out (late fonts, images),
+        // and DEFER OUT OF THE ARRIVAL FRAME (found live 2026-11-17: the
+        // capture ran while the arrival choreography painted — the page
+        // froze ~1.5s on every landing). The QA round waits for the pop
+        // to finish and skips itself while the tab is hidden.
+        await new Promise((r) => setTimeout(r, 1600));
+        if (cancelled || tabIsHidden()) return;
         const shots =
-          (await captureRef.current?.capturePages(1.2)) ||
-          (await previewRef.current?.capturePages(1.2)) ||
+          (await captureRef.current?.capturePages(1.0)) ||
+          (await previewRef.current?.capturePages(1.0)) ||
           [];
         if (cancelled) return;
         if (!shots || shots.length === 0) {
@@ -1807,6 +1968,10 @@ export default function ChatPage() {
     setSkillRows([]);
     setSkillPhase(null);
     setUrlSession(null);
+    // THE STALE ARRIVAL FIX (2026-11-17): a carried justLanded mark made
+    // the FIRST card of the next chat replay the emerald arrival (doc ids
+    // restart per chat) — and could silently burn a vision-QA round.
+    justLandedRef.current = "";
   }, [setUrlSession]);
 
   const selectSession = useCallback(
@@ -1816,6 +1981,10 @@ export default function ChatPage() {
       setError(null);
       setFailedSend(null);
       setPaperOpen(false);
+      // THE STALE ARRIVAL FIX (2026-11-17): an opened chat is not a fresh
+      // landing — the mark must never replay the arrival (or a QA round)
+      // on a restored artifact.
+      justLandedRef.current = "";
       try {
         const s = await fetchComposeSession(id);
         setSession(s);
@@ -2041,7 +2210,16 @@ export default function ChatPage() {
     // The tilt permission rides the same gesture (iOS needs it) — the cel
     // Golu's light tracking (the terminator sweep) wakes with the voice.
     void requestTiltPermission();
-    void voice.toggle();
+    // THE AT-TAP MIC GATE (2026-11-17, #46): the browser's mic popup pops
+    // on THIS tap, and a denial says so honestly instead of the session
+    // starting dead.
+    void ensureMediaPermission("mic").then((ok) => {
+      if (!ok) {
+        setError(permissionDeniedMessage("mic"));
+        return;
+      }
+      void voice.toggle();
+    });
   }, [voice]);
   // The carousel's anchor: the LAST assistant message that opened the
   // template flow — the cards render under exactly that message.
@@ -2054,6 +2232,28 @@ export default function ChatPage() {
     }
     return -1;
   }, [messages]);
+
+  // THE FREE CLARITY anchor (#46): the last assistant message whose meta
+  // carries clarify_shown — the card renders under that reply, and only
+  // while it is still the tail of the conversation (answers welcome NOW;
+  // any later message retires the card).
+  const clarifyAnchor = useMemo<{ index: number; questions: ClarifyQuestion[] } | null>(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const m = messages[i];
+      if (m.role !== "assistant") continue;
+      const ev = (m.meta?.tool_events || []).find((e) => e.type === "clarify_shown");
+      if (!ev) continue;
+      const qs = ((ev.questions as Array<{ label?: string; placeholder?: string }> | undefined) || [])
+        .map((q) => ({ label: String(q?.label || "").trim(), placeholder: String(q?.placeholder || "").trim() }))
+        .filter((q) => q.label)
+        .slice(0, 3);
+      if (!qs.length) continue;
+      return { index: i, questions: qs };
+    }
+    return null;
+  }, [messages]);
+  const clarifyIsTail =
+    !!clarifyAnchor && clarifyAnchor.index === messages.length - 1 && !sending;
 
   // THE GUIDED ONBOARDING anchor: the last assistant message whose meta
   // carries the structured onboarding card (carousel + at-most-7 fields).
@@ -2307,12 +2507,23 @@ export default function ChatPage() {
   // Research shape (NN/g): no tours — contextual, once-ever, self-clearing.
   const idleFiredRef = useRef<Set<string>>(new Set());
 
+  // (2026-11-17 user mandate: the pills NEVER pop over an open document
+  // pane, saved panel/viewer, library recall or question modal — Golu
+  // stays quiet while the teacher is READING. The ref mirror keeps the
+  // once-ever timers honest without re-arming them.)
+  const surfaceCoveredRef = useRef(false);
+  useEffect(() => {
+    surfaceCoveredRef.current = Boolean(
+      docPaneOpen || savedOpen || savedViewer || recallView || questionModal
+    );
+  }, [docPaneOpen, savedOpen, savedViewer, recallView, questionModal]);
+
   // THE GOLU PERCH WHISPER — once ever, 2.6s after the fall lands: one pill
   // teaches the wake tap (the perch IS the wake button).
   useEffect(() => {
     if (seenOnce(GUIDE_KEYS.goluPerch)) return;
     const t = window.setTimeout(() => {
-      if (voice.active) return;
+      if (voice.active || surfaceCoveredRef.current) return;
       const seat = goluSeatRef.current;
       if (!seat) return;
       triggerGuidancePop(seat, "Golu tap karein — bol kar kaam karwayen.", "emerald", {
@@ -2332,7 +2543,7 @@ export default function ChatPage() {
   useEffect(() => {
     if (seenOnce(GUIDE_KEYS.micHint)) return;
     const t = window.setTimeout(() => {
-      if (voice.active || messages.length > 0) return;
+      if (voice.active || messages.length > 0 || surfaceCoveredRef.current) return;
       const mic = window.document.getElementById("composer-voice-btn");
       if (!mic) return;
       mic.classList.add("sd-glow-soft");
@@ -2350,7 +2561,7 @@ export default function ChatPage() {
   // (no pointer/key/wheel/touch/scroll, tab visible) teaches ONE thing,
   // once per session: the ready document, or the empty composer.
   useIdleWindow(() => {
-    if (voice.active || sending) return;
+    if (voice.active || sending || surfaceCoveredRef.current) return;
     if (htmlArtifact && !idleFiredRef.current.has("doc")) {
       const card = window.document.querySelector<HTMLElement>("[data-doc-card]");
       if (card) {
@@ -2382,15 +2593,42 @@ export default function ChatPage() {
   // so hydration sees the exact same HTML the server sent (React #418).
   const [sidebarCountReady, setSidebarCountReady] = useState(false);
   useEffect(() => setSidebarCountReady(true), []);
+  // THE LIBRARY TICK (2026-11-17, #46 — the count used to re-parse EVERY
+  // full chat record on every streaming message: on a phone that is a
+  // multi-megabyte localStorage walk per turn). It now recomputes only when
+  // the library actually changes (sd-library-change) or the panel moves.
+  const [libraryTick, setLibraryTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setLibraryTick((n) => n + 1);
+    window.addEventListener("sd-library-change", bump);
+    return () => window.removeEventListener("sd-library-change", bump);
+  }, []);
   const savedDocsCount = useMemo(() => {
     if (!sidebarCountReady) return 0;
+    void libraryTick; // the dependency that makes this honest
     try {
       return collectSavedDocs().length;
     } catch {
       return 0;
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [session?.document, savedOpen, messages.length, sidebarCountReady]);
+  }, [savedOpen, libraryTick, sidebarCountReady]);
+  // THE QUOTA TAP (2026-11-17, #46): when the device library is truly full
+  // (localStorage evicted everything and STILL failed — the vault copy is
+  // safe), say it once instead of failing silently.
+  const quotaToastShownRef = useRef(false);
+  useEffect(() => {
+    const onQuota = () => {
+      if (quotaToastShownRef.current) return;
+      quotaToastShownRef.current = true;
+      setToast(
+        "Device storage full — the newest doc lives in the secure vault. Purani chats delete karke jagah banaein."
+      );
+      window.setTimeout(() => setToast(null), 6500);
+    };
+    window.addEventListener("sd-library-quota", onQuota);
+    return () => window.removeEventListener("sd-library-quota", onQuota);
+  }, []);
 
   // THE BRAINS PANEL — the two model pickers, ONE calm home in the sidebar
   // footer (rail + drawer). THE QUIET FORM (user mandate: "this much text
@@ -3030,6 +3268,24 @@ export default function ChatPage() {
                           busy={sending}
                           onOpenQuestions={openQuestionModal}
                           onBuildOwn={buildOwnDesign}
+                          userTemplates={userTemplates}
+                          onPickUserTemplate={pickUserTemplate}
+                          onUploadTemplate={uploadOwnTemplate}
+                          onRemoveUserTemplate={removeUserTemplate}
+                        />
+                      )}
+
+                    {/* THE FREE CLARITY CARD (#46, persisted): Golu's own
+                        questions ride the message meta — the card answers
+                        while it is the conversation's tail. */}
+                    {m.role === "assistant" &&
+                      clarifyAnchor &&
+                      clarifyIsTail &&
+                      i === clarifyAnchor.index && (
+                        <ClarifyCard
+                          questions={clarifyAnchor.questions}
+                          busy={sending}
+                          onSubmit={submitClarify}
                         />
                       )}
 
@@ -3083,6 +3339,21 @@ export default function ChatPage() {
                   busy={sending}
                   onOpenQuestions={openQuestionModal}
                   onBuildOwn={buildOwnDesign}
+                  userTemplates={userTemplates}
+                  onPickUserTemplate={pickUserTemplate}
+                  onUploadTemplate={uploadOwnTemplate}
+                  onRemoveUserTemplate={removeUserTemplate}
+                />
+              )}
+
+              {/* The LIVE FREE CLARITY CARD (#46): Golu's own questions for
+                  a document that fits no shelf — the answers send as one
+                  composed message. */}
+              {sending && liveClarify && (
+                <ClarifyCard
+                  questions={liveClarify}
+                  busy={sending}
+                  onSubmit={submitClarify}
                 />
               )}
 
