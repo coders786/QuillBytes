@@ -67,11 +67,15 @@ def test_protocol_is_compact_and_schema_is_small():
     # The digitizer's system layer must stay an order of magnitude under the
     # extraction master (50,742 chars): it rides on every digitize call.
     # (4,500 pin: the confidence law — user mandate 2026-11-17 — added ~190
-    # chars; the protocol is still 12x under the master.)
-    assert len(dig._DIGITIZER_SYSTEM) < 4_500
+    # chars. 5,100 pin (#48): the SHAPE law — user mandate "all image given
+    # documents should retain their exact layout when digitized" — added the
+    # emphasis + box + align rules (~370 chars net of compressions); the
+    # protocol is still 10x under the master.)
+    assert len(dig._DIGITIZER_SYSTEM) < 5_100
     assert len(json.dumps(dig._DIGITIZER_SCHEMA)) < 2_500
     # the laws are in the prompt
-    for marker in ("EXACT TEXT", "LAYOUT", "GRAPHIC ELEMENTS", "NUQTA DISCIPLINE", "CONFIDENCE", "bbox"):
+    for marker in ("EXACT TEXT", "LAYOUT", "GRAPHIC ELEMENTS", "NUQTA DISCIPLINE",
+                   "CONFIDENCE", "bbox", "SHAPE", "emphasis", "box"):
         assert marker in dig._DIGITIZER_SYSTEM
 
 

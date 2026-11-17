@@ -19,6 +19,7 @@ import {
   ZoomOut,
 } from "lucide-react";
 import html2canvas from "html2canvas";
+import { captureSheetsWithBrowserEngine } from "@/lib/a4Raster";
 import type { DocumentArtifact } from "@/lib/api";
 
 /**
@@ -235,14 +236,27 @@ export default function A4Preview({
 
   // The vision QA loop's client half — screenshots of every sheet, at any
   // capture scale (1.2 = the QA round; 2 = print-quality for the PDF).
+  // THE BROWSER-ENGINE RASTER FIRST (#48): the sheet is re-rendered by the
+  // SAME engine that draws this preview (SVG foreignObject), so Arabic-script
+  // shaping, bidi, tables and headers survive byte-for-byte — html2canvas
+  // (which re-implements text layout and floats RTL words) only stands in as
+  // the fallback for pages it can handle (external images).
   const capturePages = useCallback(async (scale = 1.2): Promise<string[]> => {
     const frame = frameRef.current;
     const idoc = frame?.contentDocument;
     if (!idoc) return [];
     const sheets = Array.from(idoc.querySelectorAll<HTMLElement>(".page"));
-    const targets = sheets.length ? sheets : [idoc.body];
+    const targets = (sheets.length ? sheets : [idoc.body]).slice(0, 4);
+    const engineShots = await captureSheetsWithBrowserEngine(
+      idoc,
+      targets,
+      scale,
+      scale >= 2 ? "image/png" : "image/jpeg",
+      scale >= 2 ? undefined : 0.86
+    );
+    if (engineShots && engineShots.length === targets.length) return engineShots;
     const shots: string[] = [];
-    for (const el of targets.slice(0, 4)) {
+    for (const el of targets) {
       const canvas = await html2canvas(el, {
         scale,
         useCORS: true,

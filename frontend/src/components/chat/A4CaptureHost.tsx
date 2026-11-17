@@ -11,6 +11,7 @@ import {
 } from "react";
 import html2canvas from "html2canvas";
 import { buildPreviewDoc } from "@/components/chat/A4Preview";
+import { captureSheetsWithBrowserEngine } from "@/lib/a4Raster";
 import type { DocumentArtifact } from "@/lib/api";
 
 /**
@@ -22,8 +23,8 @@ import type { DocumentArtifact } from "@/lib/api";
  * PDF export prints from THESE sheets, so the thumbnail, the inspector,
  * the QA screenshots and the downloaded file are all the SAME rendering —
  * zero drift, and no dependency on which preview pane happens to be open
- * (html2canvas returns blank on display:none, so the host is parked at
- * left:-20000px instead — laid out, painted, invisible).
+ * (the raster path clones the laid-out DOM, so the host works parked at
+ * left:-20000px — laid out, painted, invisible).
  */
 
 export interface A4CaptureHandle {
@@ -64,9 +65,22 @@ const A4CaptureHost = forwardRef(function A4CaptureHost(
     const idoc = frameRef.current?.contentDocument;
     if (!idoc) return [];
     const sheets = Array.from(idoc.querySelectorAll<HTMLElement>(".page"));
-    const targets = sheets.length ? sheets : [idoc.body];
+    const targets = (sheets.length ? sheets : [idoc.body]).slice(0, 4);
+    // THE BROWSER-ENGINE RASTER FIRST (#48): the QA screenshots and the
+    // instant PDF both come from the SAME engine that renders the preview
+    // (SVG foreignObject — real glyph shaping, real bidi). html2canvas's
+    // re-implemented text layout (which floats Sindhi/Urdu words and
+    // misplaces headers) is the FALLBACK, never the primary.
+    const engineShots = await captureSheetsWithBrowserEngine(
+      idoc,
+      targets,
+      scale,
+      scale >= 2 ? "image/png" : "image/jpeg",
+      scale >= 2 ? undefined : 0.86
+    );
+    if (engineShots && engineShots.length === targets.length) return engineShots;
     const shots: string[] = [];
-    for (const el of targets.slice(0, 4)) {
+    for (const el of targets) {
       const canvas = await html2canvas(el, {
         scale,
         useCORS: true,

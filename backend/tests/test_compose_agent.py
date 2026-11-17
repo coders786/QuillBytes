@@ -1708,3 +1708,108 @@ def test_hand_authored_artifact_fills_the_seed_not_a_new_v1(monkeypatch):
     # the grafts ran on the hand-authored html: the design's CSS + crop travel
     assert ".hdr{color:#123456" in doc["html"]
     assert crop[:48] in doc["html"]
+
+
+# ---------------------------------------------------------------------------
+# #48 — THE CANONICAL EXAM TEMPLATE ("every paper should follow this
+# template whether it's just urdu or english or sindhi, do some changes like
+# L2R and number changes") — the solved-paper design owns every exam ask.
+# ---------------------------------------------------------------------------
+
+def test_exam_ask_words_and_their_vetoes():
+    assert ca._exam_ask("Class 10 ka sindhi solved paper banao")
+    assert ca._exam_ask("test banao jaldi")
+    assert ca._exam_ask("ڏهين ڪلاس جو سنڌي جو حل ٿيل پرچو ٺاهيو")
+    assert ca._exam_ask("want to test the paper")  # the paper noun survives
+    assert not ca._exam_ask("I want to test it tomorrow")  # the chat verb
+    assert not ca._exam_ask("who is the principal")  # a question, never a seed
+
+
+def test_seed_exam_language_picks_the_variant():
+    # The CONTENT language outranks the ask's script.
+    assert ca._seed_exam_language("sindhi ka solved paper banao") == "sd"
+    assert ca._seed_exam_language("10th class urdu paper chahiye") == "ur"
+    assert ca._seed_exam_language("make an english exam paper") == "en"
+    assert ca._seed_exam_language("ڏهين ڪلاس جو پرچو ٺاهيو") == "sd"
+    assert ca._seed_exam_language("سالانہ پرچہ بنائیں") == "ur"
+    assert ca._seed_exam_language("make a paper") == "en"
+
+
+def test_canonical_seeds_resolve_for_every_variant():
+    probes = {"sd": "sindhi ka paper banao", "ur": "urdu ka paper banao",
+              "en": "english ka paper banao"}
+    for lang, probe in probes.items():
+        html, tid = ca._canonical_exam_seed(probe)
+        assert html and tid == f"tpl_exam_solved_{lang}"
+        assert "210mm" in html and "@page" in html
+
+
+def test_exam_ask_seeds_the_canonical_design(monkeypatch):
+    """THE EXAM NET (#48): a Sindhi solved-paper ask on a fresh session seeds
+    the canonical solved-paper design as v1 and the author round FILLS it as
+    an EDIT on the SAME doc — the teacher sees v1 the design, v2 their paper."""
+    from app.services import templates_library as _tl
+    sd_seed = _tl.template_html("tpl_exam_solved_sd")[0]
+    rec = _patch_agent(
+        monkeypatch,
+        [{"calls": [{"name": "author_document",
+                     "args": {"operation": "edit",
+                              "instruction": "fill the solved paper"}}],
+          "text": "Tayyar aahe."}],
+        author_result=GOOD_HTML_V2,
+    )
+    result = ca.run_agent_turn(
+        None,
+        [],
+        "ڏهين ڪلاس جو سنڌي جو حل ٿيل پرچو ٺاهيو — 15 MCQs، ڪل مارڪون 75",
+    )
+    doc = result["document"]
+    assert doc is not None and doc["current"] == 2
+    versions = doc["versions"]
+    assert versions[0]["origin"] == "exam-template"  # v1 = the seed design
+    assert doc["template"] == "tpl_exam_solved_sd"
+    assert versions[1]["origin"] == "author"  # v2 = the fill
+    req = rec["author_requests"][0]
+    assert req["operation"] == "edit" and req["doc_id"] == "doc_1"
+    assert req["base_html"] == sd_seed  # the canonical base rides whole
+
+
+def test_exam_net_skips_explicit_no_template_but_seeds_plain_asks(monkeypatch):
+    """The teacher's own words outrank the net: a build-own ask never seeds;
+    a plain no-pick exam ask DOES — the mandate rides every fresh ask."""
+    _patch_agent(monkeypatch, [{"text": "Theek aahe."}], author_result=GOOD_HTML)
+    result = ca.run_agent_turn(None, [], "Class 10 ka test paper banao — par apna design, no template")
+    assert result["document"] is None or (
+        (result["document"].get("versions") or [{}])[0].get("origin") != "exam-template"
+    )
+    _patch_agent(monkeypatch, [{"text": "Theek aahe."}], author_result=GOOD_HTML)
+    result2 = ca.run_agent_turn(None, [], "Class 10 ka sindhi paper banao jaldi se")
+    assert result2["document"] is not None
+    assert result2["document"]["versions"][0]["origin"] == "exam-template"
+
+
+def test_exam_safety_net_injects_the_canonical_base(monkeypatch):
+    """A create call with NO base on the turn (a released gate, a follow-up
+    answers turn) still lands on the canonical design — the mandate cannot
+    be lost to a skipped pick."""
+    seed_html, seed_id = ca._canonical_exam_seed("10th class ka sindhi paper")
+    state = {"_template_base_html": "", "_template_base_id": "", "intake": {}}
+    _genai, types = ca._ensure_sdk()
+    captured = {}
+
+    def _fake_author(client, types_, contents, instruction="", base_html="",
+                     current_html="", doc_id="doc_1", operation="create",
+                     language=None, weight="light", model=None):
+        captured["base_html"] = base_html
+        captured["operation"] = operation
+        return GOOD_HTML
+
+    monkeypatch.setattr(ca.arch, "author_document", _fake_author)
+    monkeypatch.setattr(ca, "_rotating", lambda builder, fn, pass_key=False: fn(object()))
+    artifact, err = ca._author_candidate(
+        state, types, [], "create", "make the paper with their details",
+        "doc_1", None, "10th class ka sindhi paper banao",
+    )
+    assert err is None and artifact is not None
+    assert captured["base_html"] == seed_html
+    assert state["_template_base_id"] == seed_id

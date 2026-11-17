@@ -20,7 +20,7 @@ Sindhi/Urdu.
 """
 from typing import Any, Dict, List, Optional, Tuple
 
-CATALOG_VERSION = 2
+CATALOG_VERSION = 3
 
 # THE DOCUMENT CATEGORIES (STAGE 1 of the flow) — the canonical, ordered
 # list the category grid renders. Each category owns EXACTLY 4 templates
@@ -107,6 +107,185 @@ def _register(tid: str, name: str, category: str, description: str, accent: str,
         "accent": accent,
         "html": html.strip(),
     })
+
+
+# ---------------------------------------------------------------------------
+# 0 — THE CANONICAL EXAM TEMPLATE (#48, user mandate: "every paper should
+#     follow this template whether it's urdu or english or sindhi, do some
+#     changes like L2R and number changes. add this our exam template")
+#
+#     THE SOLVED-PAPER DESIGN, transcribed from the teacher's own Sindh-board
+#     solved paper (Class 10 Sindhi, 2024-25): the ۷۸۶ crown, the bold school
+#     line, the exam line with the session, the class/paper/marks meta line,
+#     the strong rule, centered section heads, bold question heads with the
+#     marks, the small translation line under each, indented option rows with
+#     the ✓ on the correct one, THE GRAY ANSWER BOX (bordered, filled), and
+#     the school | page footer at every sheet's foot. One skeleton, three
+#     variants: Sindhi (RTL, Eastern ۱۲۳), Urdu (RTL, Eastern), English
+#     (LTR, Western 123) — the SAME design, direction and numerals adapted.
+#     They lead the catalog AND the exam shelf, and the author engine seeds
+#     them for any exam ask that arrives without a pick (the exam net).
+# ---------------------------------------------------------------------------
+_SOLVED_FONTS_RTL = (
+    '<link rel="preconnect" href="https://fonts.googleapis.com">\n'
+    '<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>\n'
+    '<link href="https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&'
+    'family=Noto+Naskh+Arabic:wght@400;700&display=swap" rel="stylesheet">\n'
+)
+
+_SOLVED_CSS_RTL = """
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    @page { size: A4; margin: 0; }
+    body { background: #fff; font-family: 'Noto Naskh Arabic', 'Amiri',
+           'Jameel Noori Nastaleeq', serif; color: #141414; }
+    .page { width: 210mm; min-height: 297mm; page-break-after: always;
+            position: relative; overflow: hidden; padding: 11mm 14mm 15mm; }
+    .page:last-child { page-break-after: auto; }
+    .p-bism { font-size: 11pt; text-align: center; }
+    .p-school { font-size: 15.5pt; font-weight: 700; text-align: center; line-height: 1.5; }
+    .p-exam { font-size: 11.5pt; font-weight: 700; text-align: center; margin-top: 1.6mm; }
+    .p-meta { font-size: 10.8pt; text-align: center; margin-top: 1.2mm; }
+    .p-rule { margin-top: 2.8mm; border-top: 1.7pt solid #141414; }
+    .p-section { font-size: 13pt; font-weight: 700; text-align: center;
+                 margin: 5mm 0 2.4mm; line-height: 1.6; }
+    .p-qhead { font-size: 12.4pt; font-weight: 700; text-align: center; line-height: 1.75; }
+    .p-tr { font-size: 9.6pt; color: #333; text-align: center;
+            margin: 0.6mm 0 1.6mm; line-height: 1.65; }
+    .p-item { font-size: 12.2pt; line-height: 1.95; margin: 2.4mm 0 1mm; }
+    .p-sub { font-size: 10.1pt; color: #333; margin: 0.4mm 0 1.4mm; line-height: 1.7; }
+    .p-opt { font-size: 12.2pt; line-height: 1.8; padding-inline-start: 7mm; margin: 0.7mm 0; }
+    .p-tick { font-weight: 700; }
+    .p-ans { border: 1.4pt solid #141414; background: #f2f2f2; padding: 2.6mm 4mm;
+             margin: 2.8mm 0; font-size: 11.8pt; line-height: 1.85; }
+    .p-ans .p-sub { margin-top: 1mm; }
+    .p-footer { position: absolute; bottom: 5.5mm; left: 14mm; right: 14mm;
+                text-align: center; font-size: 9.6pt; color: #222; }
+"""
+
+_SOLVED_CSS_EN = _SOLVED_CSS_RTL.replace(
+    "font-family: 'Noto Naskh Arabic', 'Amiri',\n           'Jameel Noori Nastaleeq', serif;",
+    "font-family: Georgia, 'Times New Roman', serif;"
+).replace("padding-inline-start: 7mm;", "padding-left: 7mm;")
+
+
+def _solved_paper_html(variant: str) -> str:
+    """The canonical solved-paper A4 skeleton, one per language variant.
+    `sd` = Sindhi RTL + Eastern digits, `ur` = Urdu RTL + Eastern digits,
+    `en` = English LTR + Western digits. The sample content is real-shaped
+    (the author fills it from the teacher's ask; the design is untouchable)."""
+    if variant == "en":
+        head = (
+            '<!DOCTYPE html>\n<html lang="en" dir="ltr"><head><meta charset="utf-8">'
+            '<title>Solved Examination Paper</title><style>' + _SOLVED_CSS_EN +
+            '</style></head><body>\n<div class="page">\n'
+            '  <div class="p-school">[School Name]</div>\n'
+            '  <div class="p-exam">[Half-Yearly Examination, Session 2026] &mdash; (Solved)</div>\n'
+            '  <div class="p-meta">Class: [Ten] &nbsp;&nbsp; Paper: [English] &nbsp;&nbsp; Total Marks: [75]</div>\n'
+            '  <div class="p-rule"></div>\n\n'
+            '  <div class="p-section">Section A: Multiple Choice Questions (Solved)</div>\n'
+            '  <div class="p-qhead">Question 1: Choose the correct answer for each of the following. (15 Marks)</div>\n\n'
+            '  <div class="p-item">1. The Holy Prophet (PBUH) delivered the Farewell Sermon at ............ .</div>\n'
+            '  <div class="p-opt">(a) Makkah</div>\n'
+            '  <div class="p-opt">(b) Arafat <span class="p-tick">&#10003;</span></div>\n'
+            '  <div class="p-opt">(c) Madinah</div>\n'
+            '  <div class="p-ans"><b>Correct Answer:</b> (b) Arafat &mdash; the Farewell Hajj sermon was delivered in the valley of Arafat.</div>\n\n'
+            '  <div class="p-item">2. A believer is honourable, but ............ is humble.</div>\n'
+            '  <div class="p-opt">(a) the sinner <span class="p-tick">&#10003;</span></div>\n'
+            '  <div class="p-opt">(b) the wealthy</div>\n'
+            '  <div class="p-ans"><b>Correct Answer:</b> (a) the sinner &mdash; honour belongs to faith, humility belongs to sin.</div>\n\n'
+            '  <div class="p-section">Section B: Short Answer Questions (Solved)</div>\n'
+            '  <div class="p-qhead">Question 2: Answer any five of the following. (10 Marks)</div>\n\n'
+            '  <div class="p-item">1. Where was Salman al-Farsi from?</div>\n'
+            '  <div class="p-ans"><b>Answer:</b> He was from a village near Isfahan in Persia, and later reached Madinah where he accepted Islam.</div>\n\n'
+            '  <!-- THE EXAM DESIGN: repeat <div class="page"> for every extra\n'
+            '       sheet, keep every class and the footer, fill the [brackets]\n'
+            '       with the real paper. -->\n'
+            '  <div class="p-footer">[School Name] | Page 1 of 1</div>\n'
+            '</div>\n</body></html>'
+        )
+        return head
+    if variant == "ur":
+        return (
+            '<!DOCTYPE html>\n<html lang="ur" dir="rtl"><head><meta charset="utf-8">'
+            '<title>حل شدہ پرچہ</title>' + _SOLVED_FONTS_RTL + '<style>' + _SOLVED_CSS_RTL +
+            '</style></head><body>\n<div class="page">\n'
+            '  <div class="p-bism">۷۸۶</div>\n'
+            '  <div class="p-school">[اسکول کا نام]</div>\n'
+            '  <div class="p-exam">ششماہی امتحان، سال [۲۰۲۶ء] — حل شدہ (Solved)</div>\n'
+            '  <div class="p-meta">جماعت: [دہم] &nbsp;&nbsp; پرچہ: [اردو] &nbsp;&nbsp; کل مارکس: [۷۵]</div>\n'
+            '  <div class="p-rule"></div>\n\n'
+            '  <div class="p-section">حصہ الف: متعدد انتخابی سوالات (حل شدہ)</div>\n'
+            '  <div class="p-qhead">سوال ۱: نیچے دیے گئے سوالات میں سے ہر ایک کا صحیح جواب منتخب کریں۔ (۱۵ مارکس)</div>\n\n'
+            '  <div class="p-item">۱. آپ صلی اللہ علیہ وسلم نے عرفات کے میدان میں ............ پر سوار ہو کر خطبہ دیا۔</div>\n'
+            '  <div class="p-opt">(الف) اونٹ بیل</div>\n'
+            '  <div class="p-opt">(ب) اونٹنی <span class="p-tick">✓</span></div>\n'
+            '  <div class="p-opt">(ج) گھوڑا</div>\n'
+            '  <div class="p-ans"><b>درست جواب:</b> اونٹنی — آپ صلی اللہ علیہ وسلم اونٹنی پر سوار ہو کر خطبہ دیا۔</div>\n\n'
+            '  <div class="p-section">حصہ ب: مختصر جوابی سوالات (حل شدہ)</div>\n'
+            '  <div class="p-qhead">سوال ۲: نیچے دیے گئے میں سے کسی بھی پانچ سوالات کے جوابات لکھیں۔ (۱۰ مارکس)</div>\n\n'
+            '  <div class="p-item">۱. حضرت سلمان فارسی رضی اللہ عنہ کہاں کے رہنے والے تھے؟</div>\n'
+            '  <div class="p-ans"><b>جواب:</b> آپ ایران کے شہر اصفہان کے ایک گاؤں میں پیدا ہوئے اور آخر میں مدینہ پہنچ کر اسلام قبول کیا۔</div>\n\n'
+            '  <!-- THE EXAM DESIGN: repeat <div class="page"> for every extra\n'
+            '       sheet, keep every class and the footer, fill the [brackets]\n'
+            '       with the real paper. -->\n'
+            '  <div class="p-footer">[اسکول کا نام] | صفحہ 1 از 1</div>\n'
+            '</div>\n</body></html>'
+        )
+    return (
+        '<!DOCTYPE html>\n<html lang="sd" dir="rtl"><head><meta charset="utf-8">'
+        '<title>حل ٿيل پرچو</title>' + _SOLVED_FONTS_RTL + '<style>' + _SOLVED_CSS_RTL +
+        '</style></head><body>\n<div class="page">\n'
+        '  <div class="p-bism">۷۸۶</div>\n'
+        '  <div class="p-school">[اسڪول جو نالو]</div>\n'
+        '  <div class="p-exam">ششماہي امتحان، سال [۲۰۲۶ع] — حل (Solved)</div>\n'
+        '  <div class="p-meta">ڪلاس: [ڏهن] &nbsp;&nbsp; پرچو: [سنڌي] &nbsp;&nbsp; ڪل مارڪون: [۷۵]</div>\n'
+        '  <div class="p-rule"></div>\n\n'
+        '  <div class="p-section">حصو الف: گھڻ چونڊائتا سوال (مثال جواب)</div>\n'
+        '  <div class="p-qhead">سوال ۱: هيٺ ڏنل سوالن مان هر هڪ جو صحيح جواب چونڊيو. (۱۵ مارڪون)</div>\n'
+        '  <div class="p-tr">نیچے دیے گئے سوالات میں سے ہر ایک کا صحیح جواب منتخب کریں۔ (15 نمبر)</div>\n\n'
+        '  <div class="p-item">۱. پاڻ سڳورن ﷺ عرفات جي ميدان ۾ ............ تي چڙهي خطبو ڏنو.</div>\n'
+        '  <div class="p-sub">اردو: آپ صلی اللہ علیہ وسلم عرفات کے میدان میں ............ پر سوار ہو کر خطبہ دیا۔</div>\n'
+        '  <div class="p-opt">(الف) اونٽڻ</div>\n'
+        '  <div class="p-opt">(ب) ڏاچي <span class="p-tick">✓</span></div>\n'
+        '  <div class="p-opt">(ج) گهوڙي</div>\n'
+        '  <div class="p-ans"><b>صحيح جواب:</b> ڏاچي — پاڻ سڳورن ﷺ ڏاچي تي چڙهي خطبو ڏنو.'
+        '<div class="p-sub">اردو: صحیح جواب: اونٹنی — آپ ﷺ اونٹنی پر سوار ہو کر خطبہ دیا۔</div></div>\n\n'
+        '  <div class="p-section">حصو ب: مختصر جواب جا سوال (مثال جواب)</div>\n'
+        '  <div class="p-qhead">سوال ۲: هيٺين مان ڪن به پنجن سوالن جا جواب لکو. (۱۰ مارڪون)</div>\n\n'
+        '  <div class="p-item">۱. حضرت سلمان فارسي رضه ڪٿي جو رهاڪو هو؟</div>\n'
+        '  <div class="p-ans"><b>جواب:</b> حضرت سلمان فارسي رضه ايران جي شهر اصفهان جي هڪ ڳوٺ ۾ ڄائو ۽ آخر ۾ مديني پهچي اسلام قبول ڪيائون.</div>\n\n'
+        '  <!-- THE EXAM DESIGN: repeat <div class="page"> for every extra\n'
+        '       sheet, keep every class and the footer, fill the [brackets]\n'
+        '       with the real paper. -->\n'
+        '  <div class="p-footer">[اسڪول جو نالو] | صفحو 1 از 1</div>\n'
+        '</div>\n</body></html>'
+    )
+
+
+_register(
+    "tpl_exam_solved_sd",
+    "Solved Paper — Sindhi",
+    "exam",
+    "Asli board-style SOLVED paper: ۷۸۶ crown, school head, section/question heads, ✓ options, gray answer boxes, page footer. Har paper ka default design.",
+    "#3f3f46",
+    _solved_paper_html("sd"),
+)
+_register(
+    "tpl_exam_solved_ur",
+    "Solved Paper — Urdu",
+    "exam",
+    "Wahi solved-paper design Urdu mein: RTL, Eastern digits, school head, answer boxes — Urdu medium papers ka default.",
+    "#3f3f46",
+    _solved_paper_html("ur"),
+)
+_register(
+    "tpl_exam_solved_en",
+    "Solved Paper — English",
+    "exam",
+    "The same solved-paper design in English: LTR, Western digits, sections, ✓ options, gray answer boxes — English medium papers ka default.",
+    "#3f3f46",
+    _solved_paper_html("en"),
+)
 
 
 # ---------------------------------------------------------------------------

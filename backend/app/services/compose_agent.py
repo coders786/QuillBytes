@@ -599,8 +599,14 @@ _TEMPLATE_BASE_NOTE = (
     "screen as v1): call author_document (operation \"edit\") and REPLACE ONLY "
     "the sample content with their fresh details — the design itself is "
     "untouchable (replica law). A SHELF template: call author_document "
-    "(operation \"create\") and build from that base. Ask nothing the design "
-    "already answers."
+    "(operation \"create\") and build from that base. THE EXAM DESIGN (the "
+    "solved-paper design, already on screen as v1): call author_document "
+    "(operation \"edit\") and FILL it with the teacher's paper — the header "
+    "block, section heads, question rows, gray answer boxes and page footer "
+    "stay exactly as designed (replica law); only the [bracketed] sample "
+    "content changes; add more <div class=\"page\"> sheets when the paper "
+    "needs them, each carrying the footer. Ask nothing the design already "
+    "answers."
 )
 
 
@@ -1875,6 +1881,23 @@ def _author_candidate(
     current, _is_doc = _current_artifact(state)
     is_new = current is None or str(current.get("doc_id") or "") != doc_id
     base_html = state.get("_template_base_html") or ""
+    # THE EXAM SAFETY NET (#48): a NEW document whose words (the teacher's
+    # ask or the author instruction carrying them) name an exam paper, with
+    # NO base html on the turn, still lands on THE CANONICAL SOLVED-PAPER
+    # DESIGN — the "every paper follows the template" mandate cannot be
+    # lost to a skipped pick, a released gate or a follow-up answers turn.
+    # The teacher's explicit "no template / build your own" always outranks.
+    if is_new and not base_html:
+        _exam_probe = f"{user_text or ''} {instruction or ''}"
+        if (
+            _exam_ask(_exam_probe)
+            and not _NO_TEMPLATE_PLEASE_RE.search(_exam_probe)
+        ):
+            _seed_html, _seed_id = _canonical_exam_seed(_exam_probe)
+            if _seed_html:
+                base_html = _seed_html
+                if not state.get("_template_base_id"):
+                    state["_template_base_id"] = _seed_id
     current_html = ""
     if current is not None and not is_new:
         if current.get("kind") == "html":
@@ -2739,6 +2762,82 @@ _PHOTO_COPY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# THE EXAM NET's reader (#48, user mandate: "every paper should follow this
+# template whether it's just urdu or english or sindhi"): the words name an
+# EXAM PAPER — the canonical solved-paper design owns the build. "to test"
+# ("want to test it") is a chat VERB, not a paper noun — the _exam_ask()
+# helper vetoes it before anything seeds.
+_EXAM_SEED_RE = re.compile(
+    r"\b(papers?|exams?|examination|quiz|assessment|midterm|mid-term|"
+    r"half[-\s]?yearly|annual|finals?|past[-\s]?paper|question[-\s]?paper|"
+    r"solved[-\s]?paper|test)\b"
+    r"|پرچو|پرڪو|امتحان|ٽيسٽ|ٹیسٹ|حل\s*(شده|شدہ|شدھ|ڪيل|کیا|ٿيل)",
+    re.IGNORECASE,
+)
+
+_TEST_VERB_RE = re.compile(r"\bto\s+test\b", re.IGNORECASE)
+
+# THE EXAM CREATE VERBS — the ask must also want something MADE. The Latin
+# verbs ride _FLOW_CREATE_RE; script-native asks ("سنڌي جو حل ٿيل پرچو ٺاهيو")
+# match here — a Sindhi-script paper ask can never miss the canonical seed.
+_EXAM_CREATE_VERB_RE = re.compile(
+    r"\b(make|create|write|draft|prepare|need|want|banao|bana|banaein|"
+    r"bana\s*dein|chahiye|tayyar|generate|compile)\b"
+    r"|بناو|بنائ|ٽاهي|ٺاهي|لکو|لکھ|چاهيو|گهرجي|چاہیے|بناؤ|بنائیں|مرتب",
+    re.IGNORECASE,
+)
+
+# The build-own escape: when the teacher EXPLICITLY declined a design ("Build
+# your own design", "no template"), the exam net must never ambush them.
+_NO_TEMPLATE_PLEASE_RE = re.compile(
+    r"\b(no\s+template|without\s+(a\s+)?template|any\s+template|build\s+your\s+own|"
+    r"own\s+design|apna\s+design|khud\s+design)\b",
+    re.IGNORECASE,
+)
+
+
+def _exam_ask(text: str) -> bool:
+    """The words name an exam paper — with the 'want to test it' chat verb
+    vetoed (strip those occurrences first; a paper noun must survive)."""
+    t = text or ""
+    if not _EXAM_SEED_RE.search(t):
+        return False
+    cleaned = _TEST_VERB_RE.sub(" ", t)
+    return bool(_EXAM_SEED_RE.search(cleaned))
+
+
+def _seed_exam_language(text: str) -> str:
+    """Which canonical variant the ask rides: the CONTENT language wins over
+    the ask's script (a Roman-Urdu ask for a Sindhi paper seeds the SINDHI
+    design). Explicit subject names first, then the script itself —
+    Sindhi-only glyphs (ڪ ڏ ڌ ڳ ...) mark Sindhi, any other Arabic-script
+    text marks Urdu, Latin marks English."""
+    t = text or ""
+    tl = t.lower()
+    if re.search(r"sindhi|سنڌي|سندھی", tl):
+        return "sd"
+    if re.search(r"urdu|اردو", tl):
+        return "ur"
+    if re.search(r"english|انگريزي|انگریزی", tl):
+        return "en"
+    if re.search(r"[ڪڏڌٻڄڃڇڳڱڻٽٿڀ]", t):
+        return "sd"
+    if re.search(r"[\u0600-\u06FF]", t):
+        return "ur"
+    return "en"
+
+
+def _canonical_exam_seed(text: str) -> Tuple[str, str]:
+    """(base_html, base_id) of the canonical solved-paper design for this
+    ask, or ("", "") when the library has it not. Deterministic, zero
+    tokens — the exam net's supplier."""
+    try:
+        tid = f"tpl_exam_solved_{_seed_exam_language(text)}"
+        html, canonical = templates_library.template_html(tid)
+        return (html or "", canonical or tid)
+    except Exception:  # noqa: BLE001 — the net never kills a turn
+        return ("", "")
+
 
 # ---------------------------------------------------------------------------
 # THE INTAKE EXTRACTOR (the "why is Flash-Lite re-asking what I just told
@@ -3545,6 +3644,42 @@ def run_agent_turn(
         contents = contents + "\n\n" + files_note
     if regenerate:
         contents = contents + "\n\n" + _REGENERATE_NOTE
+    # THE EXAM NET (#48, user mandate: "every paper should follow this
+    # template whether it's just urdu or english or sindhi, do some changes
+    # like L2R and number changes"): an exam-paper ask on a turn with no
+    # design rides THE CANONICAL SOLVED-PAPER SEED — the variant picks
+    # itself from the ask (Sindhi RTL + ۱۲۳ / Urdu RTL + ۱۲۳ / English LTR
+    # + 123). The design seeds as v1 and the author round fills it as v2
+    # (seed-then-edit — the honest lineage the uploaded-design picks ride).
+    # The guided flow is DONE at this point: the design is already on
+    # screen, the teacher's words carry the content. Photos never seed —
+    # the photo's own format is the design (#47).
+    if (
+        not template_base_html
+        and not regenerate
+        and not image_data_url
+        and not (images or [])
+        and document is None
+        and user_text
+        and _exam_ask(user_text)
+        and (
+            _FLOW_CREATE_RE.search(user_text)
+            or _EXAM_CREATE_VERB_RE.search(user_text)
+        )
+        and not _NO_TEMPLATE_PLEASE_RE.search(user_text)
+    ):
+        _seed_html, _seed_id = _canonical_exam_seed(user_text)
+        if _seed_html:
+            template_base_html = _seed_html
+            template_base_id = _seed_id
+            _emit_progress(progress, {
+                "type": "status",
+                "phase": "engine",
+                "message": (
+                    f"Exam net: the canonical solved-paper design ({_seed_id}) "
+                    "rides this turn as the base"
+                ),
+            })
     if template_base_html:
         # THE BASE RIDES THE TURN (#46): the design is chosen — the model
         # must build, never re-open the shelf or the type question.
@@ -3614,16 +3749,24 @@ def run_agent_turn(
     # honest lineage (v1 the design, v2 their content).
     if (
         template_base_html
-        and str(template_base_id or "").startswith("user:")
+        and (
+            str(template_base_id or "").startswith("user:")
+            or str(template_base_id or "").startswith("tpl_exam_solved_")
+        )
         and state.get("document") is None
         and state.get("session_document") is None
     ):
+        _seed_is_user = str(template_base_id or "").startswith("user:")
         state["document"] = arch.new_document_artifact(
             "doc_1",
             template_base_html,
             template=template_base_id or "",
-            note="your uploaded design — the base (v1)",
-            origin="user-template",
+            note=(
+                "your uploaded design — the base (v1)"
+                if _seed_is_user
+                else "the exam design — the base (v1)"
+            ),
+            origin="user-template" if _seed_is_user else "exam-template",
         )
     function_call_count = 0
     reply: Optional[str] = None
@@ -4281,10 +4424,29 @@ def run_agent_turn(
     # reply's mood no longer decides it.)
     _artifact_now, _is_doc_now = _current_artifact(state)
     _produced = {"document_created", "document_edited"}
+    # THE SEED FILL (#48): the turn seeded a design (the exam net or a user
+    # pick) and the words ask for the DOCUMENT — the fill round runs
+    # DETERMINISTICALLY even when the model only chatted. The design on
+    # screen must become the teacher's paper, never a v1 orphan (the
+    # flow's last mile cannot depend on the model's mood).
+    _seeded_at_v1 = bool(
+        _artifact_now is not None
+        and (_artifact_now.get("origin") in ("user-template", "exam-template"))
+        and (_artifact_now.get("current") == 1)
+    )
     if (
         _artifact_now is not None
         and user_text
-        and _is_edit_request(user_text)
+        and (
+            _is_edit_request(user_text)
+            or (
+                _seeded_at_v1
+                and (
+                    _exam_ask(user_text)
+                    or _FLOW_CREATE_RE.search(user_text)
+                )
+            )
+        )
         and not any(e["type"] in _produced for e in state["tool_events"])
         and not state.get("_author_failed")
         and not state.get("_author_candidate")
