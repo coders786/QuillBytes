@@ -1673,3 +1673,38 @@ def test_crop_graft_reattaches_all_lost_crops():
     client = _CaptureAuthorClient([_FakeResponse(text=rewrite), _FakeResponse(text=rewrite)])
     out = arch.author_document(client, types, [], instruction="fill", base_html=base)
     assert crop1[:48] in out and "<img" in out
+
+
+def test_hand_authored_artifact_fills_the_seed_not_a_new_v1(monkeypatch):
+    """THE BYPASS FIX (#47, found live): the model wrote a <document_artifact>
+    tag instead of calling the tool — the tag path used to land a from-
+    scratch v1 beside the seeded design with no guards. Now: the guards run
+    and the fill lands as the seed's v2."""
+    crop = "data:image/png;base64,DDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDDD"
+    tpl_html = (
+        '<!DOCTYPE html><html><head><style>.hdr{color:#123456}'
+        ".tbl{border:1px solid #888}</style></head><body>"
+        f'<div class="page hdr">Design</div><img src="{crop}" alt="stamp"></body></html>'
+    )
+    fill_html = (
+        '<!DOCTYPE html><html><head><style>body{margin:0}</style></head>'
+        '<body><div class="page hdr">Filled content</div></body></html>'
+    )
+    tag_reply = (
+        f'<document_artifact doc_id="doc_1" version="2" title="Filled">'
+        f"{fill_html}</document_artifact>"
+    )
+    _patch_agent(monkeypatch, [{"text": tag_reply}])
+    result = ca.run_agent_turn(
+        None,
+        [],
+        "Selected template: My Design (my uploaded design — already on screen as v1)\nTask: fill it",
+        template_base_html=tpl_html,
+        template_base_id="user:ut_xyz",
+    )
+    doc = result["document"]
+    assert doc["current"] == 2
+    assert doc["versions"][0]["origin"] == "user-template"
+    # the grafts ran on the hand-authored html: the design's CSS + crop travel
+    assert ".hdr{color:#123456" in doc["html"]
+    assert crop[:48] in doc["html"]

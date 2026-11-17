@@ -4186,18 +4186,39 @@ def run_agent_turn(
         if direct:
             doc_id, html = direct[-1]
             current, _is_doc = _current_artifact(state)
-            doc_id = arch.next_doc_id(current) if doc_id in ("", "doc_auto") else doc_id
-            artifact = arch.new_document_artifact(
-                doc_id, html,
-                template=state.get("_template_base_id") or "",
-                note="hand-authored", origin="author",
+            # THE REPLICA GUARDS (#47): a hand-authored artifact obeys the
+            # same design law — the picked base's styles and crops travel
+            # (this path bypasses author_document entirely, which is exactly
+            # how the design got dropped live: the model wrote the tag
+            # instead of calling the tool).
+            design_src = state.get("_template_base_html") or (
+                current.get("html")
+                if current is not None and current.get("kind") == "html"
+                else ""
             )
+            html = arch.enforce_replica_guards(html, design_src)
+            # THE SEED (#47): when the current artifact is the seeded design,
+            # the hand-authored fill lands as its NEXT VERSION — the honest
+            # lineage (v1 the design, v2 the fill), never a from-scratch v1
+            # beside it.
+            if current is not None and current.get("origin") == "user-template":
+                artifact = copy.deepcopy(current)
+                arch.append_version(artifact, html, note="hand-authored fill", origin="author")
+            else:
+                doc_id = arch.next_doc_id(current) if doc_id in ("", "doc_auto") else doc_id
+                artifact = arch.new_document_artifact(
+                    doc_id, html,
+                    template=state.get("_template_base_id") or "",
+                    note="hand-authored", origin="author",
+                )
             artifact["language"] = _artifact_language(artifact)
             state["document"] = artifact
             state["paper"] = None
             state["tool_events"].append({
-                "type": "document_created", "doc_id": doc_id,
-                "version": 1, "title": artifact["title"],
+                "type": "document_edited" if len(artifact.get("versions") or []) > 1 and any(v.get("origin") == "user-template" for v in artifact.get("versions") or []) else "document_created",
+                "doc_id": artifact["doc_id"],
+                "version": artifact["current"],
+                "title": artifact["title"],
                 "template": artifact["template"], "pages": artifact["pages"],
                 "summary": "Hand-authored document", "origin": "direct",
                 "ts": datetime.now(timezone.utc).isoformat(),

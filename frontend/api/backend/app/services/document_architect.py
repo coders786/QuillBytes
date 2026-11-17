@@ -531,28 +531,9 @@ def author_document(
                         html = html2
             except Exception:  # noqa: BLE001 — keep the first output
                 pass
-        # THE LAST-RESORT GRAFT: the model ignored even the explicit note —
-        # the design travels DETERMINISTICALLY.
-        if looks_like_html(html):
-            # (a) the <style> block is content-independent: when the output
-            # lost HALF the base's rules, the base's style block swaps in
-            # verbatim (the class names travel with the html it copied).
-            rules_missing = _missing_style_rules(design_src, html)
-            sm = re.search(r"<style[^>]*>(.*?)</style>", design_src, re.S | re.I)
-            total_rules = len([r for r in sm.group(1).split("}") if r.strip()]) if sm else 0
-            if rules_missing and total_rules and rules_missing >= max(1, total_rules // 2):
-                if re.search(r"<style[^>]*>.*?</style>", html, re.S | re.I):
-                    html = re.sub(r"<style[^>]*>.*?</style>", sm.group(0), html, count=1, flags=re.S | re.I)
-                else:
-                    html = html.replace("</head>", "<style>" + sm.group(1) + "</style></head>", 1)
-            # (b) the crops: when the output carried NONE of the base's
-            # image crops, the base's full <img> tags re-attach before
-            # </body> — a stamp at the page foot beats a lost stamp.
-            total_crops = len(re.findall(r'src="(data:image/[^";]{0,48})', design_src))
-            if total_crops and _missing_crops(design_src, html) == total_crops:
-                imgs = [t for t in re.findall(r"<img\b[^>]*>", design_src, re.I) if 'src="data:image/' in t]
-                if imgs and "</body>" in html:
-                    html = html.replace("</body>", "".join(imgs) + "</body>", 1)
+        # THE LAST-RESORT GRAFT (shared pure function — the hand-authored
+        # artifact path runs the same teeth):
+        html = enforce_replica_guards(html, design_src)
     if looks_like_html(html):
         return html
     if not html:
@@ -603,6 +584,33 @@ def _missing_style_rules(base_html: str, out_html: str) -> int:
     om = _re.search(r"<style[^>]*>(.*?)</style>", out_html or "", _re.S | _re.I)
     out_css = _re.sub(r"\s+", "", om.group(1)) if om else ""
     return sum(1 for r in rules if r[:60] not in out_css)
+
+
+def enforce_replica_guards(html: str, design_src: str) -> str:
+    """THE LAST-RESORT GRAFT (#47, pure function): when a build dropped the
+    design's CSS or image crops, the design travels DETERMINISTICALLY —
+    (a) the base's <style> block swaps back verbatim when half its rules
+    vanished (styles are content-independent; the class names travel with
+    the html), and (b) when the output carried NONE of the base's image
+    crops, the base's full <img> tags re-attach before </body>. Zero model
+    tokens; shared by the author round AND the hand-authored artifact path
+    (which bypasses author_document entirely)."""
+    if not looks_like_html(html) or not design_src:
+        return html
+    rules_missing = _missing_style_rules(design_src, html)
+    sm = re.search(r"<style[^>]*>(.*?)</style>", design_src, re.S | re.I)
+    total_rules = len([r for r in sm.group(1).split("}") if r.strip()]) if sm else 0
+    if rules_missing and total_rules and rules_missing >= max(1, total_rules // 2):
+        if re.search(r"<style[^>]*>.*?</style>", html, re.S | re.I):
+            html = re.sub(r"<style[^>]*>.*?</style>", sm.group(0), html, count=1, flags=re.S | re.I)
+        else:
+            html = html.replace("</head>", "<style>" + sm.group(1) + "</style></head>", 1)
+    total_crops = len(re.findall(r'src="(data:image/[^";]{0,48})', design_src))
+    if total_crops and _missing_crops(design_src, html) == total_crops:
+        imgs = [t for t in re.findall(r"<img\b[^>]*>", design_src, re.I) if 'src="data:image/' in t]
+        if imgs and "</body>" in html:
+            html = html.replace("</body>", "".join(imgs) + "</body>", 1)
+    return html
 
 VISION_QA_SYSTEM = """You are the Vision QA inspector inside the Autonomous Document Architect.
 You receive screenshot(s) of an A4 document (210mm x 297mm) that an AI just wrote in HTML,
