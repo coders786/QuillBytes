@@ -1813,3 +1813,31 @@ def test_exam_safety_net_injects_the_canonical_base(monkeypatch):
     assert err is None and artifact is not None
     assert captured["base_html"] == seed_html
     assert state["_template_base_id"] == seed_id
+
+
+def test_exam_create_call_snaps_to_the_seed_fill(monkeypatch):
+    """FOUND LIVE: the model called CREATE on the freshly seeded design —
+    doc_2 spawned beside the v1 skeleton and the teacher saw TWO cards for
+    one paper. Now a create whose base IS the seed on screen snaps to the
+    fill: same doc_1, v2 lands, never a second card."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"calls": [{"name": "author_document",
+                     "args": {"operation": "create",
+                              "instruction": "build the paper"}}],
+          "text": "Tayyar aahe."}],
+        author_result=GOOD_HTML_V2,
+    )
+    result = ca.run_agent_turn(
+        None,
+        [],
+        "Class 10 ka sindhi solved paper banao — 15 MCQs, total 75",
+    )
+    doc = result["document"]
+    assert doc is not None and doc["doc_id"] == "doc_1"  # never doc_2
+    assert doc["current"] == 2
+    assert doc["versions"][0]["origin"] == "exam-template"
+    assert doc["versions"][1]["origin"] == "author"
+    req = rec["author_requests"][0]
+    assert req["doc_id"] == "doc_1" and req["operation"] == "edit"
+    assert req["current_html"], "the seed rode as the current html"

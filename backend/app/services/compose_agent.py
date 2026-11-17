@@ -3989,6 +3989,20 @@ def run_agent_turn(
                 # doc id snaps to the one actually on screen.
                 doc_id = current_doc_id or "doc_1"
                 is_new_doc = False
+            elif (
+                current is not None
+                and operation == "create"
+                and str(current.get("origin") or "") in ("user-template", "exam-template")
+                and current.get("current") == 1
+            ):
+                # THE SEED FILL SNAP (#48, found live: the model called
+                # CREATE on the freshly seeded design — doc_2 spawned beside
+                # the v1 skeleton and the teacher saw TWO cards for one
+                # paper). A create whose base IS the seed on screen is the
+                # FILL: same doc_id, the seed's structure carries, the round
+                # runs as the edit it semantically is.
+                doc_id = current_doc_id or "doc_1"
+                is_new_doc = False
             else:
                 # A brand-new document: the server assigns the next id.
                 doc_id = (
