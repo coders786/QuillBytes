@@ -353,6 +353,10 @@ def new_document_artifact(
         "title": document_title(html),
         "language": "",  # stamped by the agent from the conversation
         "html": html,
+        # THE TOP-LEVEL ORIGIN (#47): which pipeline made v1 (author /
+        # digitizer / user-template seed) — consumers read it without
+        # digging into the versions array.
+        "origin": origin,
         "versions": [
             {"v": 1, "note": note[:160], "origin": origin, "at": now, "html": html}
         ],
@@ -451,8 +455,18 @@ def author_document(
     blocks: List[str] = []
     if base_html:
         blocks.append(
-            "BASE TEMPLATE (the picked visual design — keep its layout language and "
-            "accent styling unless the instruction changes them):\n" + base_html
+            "BASE TEMPLATE — THE REPLICA LAW (the teacher picked THIS design; it is "
+            "the SPEC, not a suggestion — user mandate 2026-11-17: \"golu is not "
+            "completely able to duplicate or replicate the design of the attached "
+            "or given template\" — that frustration is a defect): the output must "
+            "be a STRUCTURAL CLONE of this html — reuse its <style> rules VERBATIM "
+            "(touch them only when the instruction asks for a styling change), same "
+            "block order, same letterhead, same tables (same rows/columns/borders), "
+            "same @page/print rules, same page count, and EVERY <img> tag "
+            "(signature/stamp/logo crops with data:image srcs) carried over "
+            "BYTE-FOR-BYTE. Only the content the teacher's words change may differ "
+            "(names, dates, values, wording). Do NOT redesign, do NOT improve, do "
+            "NOT reflow, do NOT drop a section, do NOT swap fonts or colours.\n" + base_html
         )
     if current_html:
         blocks.append(
@@ -485,6 +499,27 @@ def author_document(
 
     response = client.models.generate_content(model=gen_model, contents=contents_out, config=config)
     html = _pull(response)
+    # THE CROP-CARRY GUARD (#47, the replica law's teeth): the base's image
+    # crops (signature/stamp/logo data URLs) must survive into the output —
+    # a dropped crop is the #1 visible way a \"copy\" loses the design. One
+    # deterministic corrective retry carries them; a retry that does not
+    # improve is discarded.
+    if looks_like_html(html) and base_html:
+        missing = _missing_crops(base_html, html)
+        if missing > 0:
+            retry_crops = list(contents_out) + [types.Content(role="user", parts=[types.Part.from_text(
+                text=f"SYSTEM NOTE: your output DROPPED {missing} image crop(s) (img tags with "
+                     "data:image srcs) that exist in the BASE TEMPLATE. The replica law requires "
+                     "every base <img> carried over byte-for-byte. Resend the COMPLETE document "
+                     "with all base image crops included exactly as given."
+            )])]
+            try:
+                response2 = client.models.generate_content(model=gen_model, contents=retry_crops, config=config)
+                html2 = _pull(response2)
+                if looks_like_html(html2) and _missing_crops(base_html, html2) < missing:
+                    html = html2
+            except Exception:  # noqa: BLE001 — keep the first output
+                pass
     if looks_like_html(html):
         return html
     if not html:
@@ -505,6 +540,18 @@ def author_document(
 # ---------------------------------------------------------------------------
 # THE VISION SELF-CORRECTION LOOP
 # ---------------------------------------------------------------------------
+
+def _missing_crops(base_html: str, out_html: str) -> int:
+    """How many of the base's image crops (data:image srcs) the output
+    dropped — identity matched on the data-URL prefix (the first 48 chars
+    uniquely identify the crop; the payload can be re-encoded by no one)."""
+    import re as _re
+
+    srcs = _re.findall(r'src="(data:image/[^";]{0,48})', base_html or "")
+    if not srcs:
+        return 0
+    out = out_html or ""
+    return sum(1 for s in srcs if s[:48] not in out)
 
 VISION_QA_SYSTEM = """You are the Vision QA inspector inside the Autonomous Document Architect.
 You receive screenshot(s) of an A4 document (210mm x 297mm) that an AI just wrote in HTML,

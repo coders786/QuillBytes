@@ -595,9 +595,12 @@ _TEMPLATE_BASE_NOTE = (
     "SYSTEM NOTE (Template already selected, #46): a complete A4 design rides "
     "THIS turn as the base html — the teacher picked it (their own uploaded "
     "design or a shelf template). Do NOT speak <guided_onboarding>, do NOT "
-    "re-ask the design or the type: call author_document (operation \"create\") "
-    "and build the document from that base, following the teacher's details. "
-    "Ask nothing the design already answers."
+    "re-ask the design or the type. THEIR OWN UPLOADED design (already on "
+    "screen as v1): call author_document (operation \"edit\") and REPLACE ONLY "
+    "the sample content with their fresh details — the design itself is "
+    "untouchable (replica law). A SHELF template: call author_document "
+    "(operation \"create\") and build from that base. Ask nothing the design "
+    "already answers."
 )
 
 
@@ -2725,6 +2728,17 @@ _FLOW_CREATE_RE = re.compile(
     re.IGNORECASE,
 )
 
+# THE PHOTO REPLICA NET's reader (#47): the words ask to copy/duplicate the
+# ATTACHED page's design — the digitizer's job, never the author's guess.
+_PHOTO_COPY_RE = re.compile(
+    r"\b(copy\s*(this|it|karein|krdo|kar\s*do|kro|banao)?|duplicate|replicate"
+    r"|same\s+(format|design|layout|copy)|exact(ly)?\s+(same|copy|format|design)"
+    r"|isi\s+(tarah|design|format|copy)|ais(a|e)\s*hi|aise\s*(hi\s*)?banao"
+    r"|is\s+(format|design|copy)\s*(me|mein|main|par|per)?|yeh[i]?\s+(copy|format|design)"
+    r"|format\s+copy|design\s+copy|digitize|digital\s+copy)\b",
+    re.IGNORECASE,
+)
+
 
 # ---------------------------------------------------------------------------
 # THE INTAKE EXTRACTOR (the "why is Flash-Lite re-asking what I just told
@@ -3590,6 +3604,27 @@ def run_agent_turn(
         "_template_base_id": template_base_id or "",
         "_memory_index": _sanitize_memory_index(memory_index),
     }
+    # THE SEED-THEN-EDIT REPLICA (#47, user mandate: "golu is not completely
+    # able to duplicate or replicate the design of the attached or given
+    # template"): a USER TEMPLATE pick rides the DIGITIZED design — that is
+    # a document, not a suggestion. It seeds the artifact as v1 and the
+    # author round runs as an EDIT (content swap) on the EXACT structure:
+    # the edit contract preserves everything the words don't change, the
+    # crop guard carries the letterhead/stamps, and the teacher sees the
+    # honest lineage (v1 the design, v2 their content).
+    if (
+        template_base_html
+        and str(template_base_id or "").startswith("user:")
+        and state.get("document") is None
+        and state.get("session_document") is None
+    ):
+        state["document"] = arch.new_document_artifact(
+            "doc_1",
+            template_base_html,
+            template=template_base_id or "",
+            note="your uploaded design — the base (v1)",
+            origin="user-template",
+        )
     function_call_count = 0
     reply: Optional[str] = None
 
@@ -3697,6 +3732,32 @@ def run_agent_turn(
             kept.append((TOOL_RECALL_PAPER, {"query": user_text[:300]}))
             calls = kept
             state["_recall_inferred"] = True
+
+        # THE PHOTO REPLICA NET (#47, user mandate: "golu is not completely
+        # able to duplicate or replicate the design of the attached template"): a
+        # photo rode the turn AND the words plainly ask to copy/duplicate ITS
+        # design ("copy this", "same format", "isi tarah", "exact copy") —
+        # the author-with-vision guess RE-IMAGINES the design (new letterhead,
+        # dropped stamps, re-flowed tables): the frustration. The EXACT-COPY
+        # pipeline runs DETERMINISTICALLY: the digitizer lands the faithful
+        # copy as the document (v1), and content swaps then ride ordinary
+        # edits. Author/batch calls are replaced on such a turn — the copy
+        # ask belongs to the digitizer, every time.
+        if (
+            image_processed
+            and user_text
+            and _PHOTO_COPY_RE.search(user_text)
+            and not any(
+                n in (TOOL_DIGITIZE, TOOL_RUN_BATCH) for n, _ in calls
+            )
+            and not any(
+                e.get("type")
+                in ("document_created", "document_edited", "digitized")
+                for e in state["tool_events"]
+            )
+        ):
+            calls = [(TOOL_DIGITIZE, {"note": user_text[:200]})]
+            state["_photo_replica_inferred"] = True
 
         # THE FLOW NET (the strict UX mandate, deterministic): a NEW document
         # was asked for, no template has been picked since the last artifact,
@@ -4262,7 +4323,13 @@ def run_agent_turn(
         and not any(e["type"] == "author_failed" for e in state["tool_events"])
     ):
         ans_current, _ = _current_artifact(state)
-        ans_doc_id = arch.next_doc_id(ans_current)
+        # THE SEED (#47): a user-template seed IS the base design — the
+        # author round EDITS it in place (same doc_id, append_version),
+        # never spawning doc_2 beside it.
+        if ans_current is not None and ans_current.get("origin") == "user-template":
+            ans_doc_id = str(ans_current.get("doc_id") or "doc_1")
+        else:
+            ans_doc_id = arch.next_doc_id(ans_current)
         try:
             ans_candidate, _ans_err = _author_candidate(
                 state, types, contents, "create", user_text[:4000], ans_doc_id,
@@ -4279,8 +4346,14 @@ def run_agent_turn(
             state["tool_events"] = [
                 e for e in state["tool_events"] if e.get("type") != "onboarding_shown"
             ]
+            # THE SEED (#47): an edit on the seeded design lands as
+            # document_edited (v2) — the card's lineage stays honest.
+            seeded = ans_candidate.get("origin") == "user-template" or (
+                len(ans_candidate.get("versions") or []) > 1
+                and (ans_candidate.get("versions") or [{}])[-2].get("origin") == "user-template"
+            )
             state["tool_events"].append({
-                "type": "document_created",
+                "type": "document_edited" if seeded else "document_created",
                 "doc_id": ans_candidate.get("doc_id"),
                 "version": ans_candidate.get("current"),
                 "title": ans_candidate.get("title"),

@@ -1508,3 +1508,132 @@ def test_free_clarity_absent_leaves_words_untouched():
     qs, stripped = ca._extract_clarify("plain words, no block")
     assert qs is None and stripped == "plain words, no block"
     assert ca._extract_clarify("")[0] is None
+
+
+# ---------------------------------------------------------------------------
+# #47 — THE REPLICA: the design of the attached/given template is the spec
+# ---------------------------------------------------------------------------
+
+class _CaptureAuthorClient:
+    """Captures every generate_content call; replies from a queue."""
+
+    def __init__(self, responses):
+        self.responses = list(responses)
+        self.calls = []
+        self.models = self  # arch calls client.models.generate_content
+
+    def generate_content(self, model=None, contents=None, config=None):
+        self.calls.append(contents)
+        return self.responses.pop(0)
+
+
+def test_author_prompt_carries_the_replica_law():
+    """The base-template block is a CLONE order, not a vibe (#47): same
+    styles verbatim, same blocks, every image crop byte-for-byte."""
+    _genai, types = ca._ensure_sdk()
+    client = _CaptureAuthorClient([_FakeResponse(text=GOOD_HTML)])
+    out = arch.author_document(
+        client, types, [], instruction="make it", base_html=GOOD_HTML
+    )
+    assert out and "Leave Application" in out
+    assert len(client.calls) == 1
+    last = client.calls[0][-1]
+    text = "".join(
+        p.text or "" for p in last.parts if getattr(p, "text", None)
+    )
+    assert "REPLICA LAW" in text and "STRUCTURAL CLONE" in text
+    assert GOOD_HTML in text  # the base rides whole
+
+
+def test_crop_carry_guard_retries_dropped_crops():
+    """A replica that drops the base's image crops gets ONE deterministic
+    corrective retry; the improved retry wins, a worse one is discarded."""
+    _genai, types = ca._ensure_sdk()
+    crop = "data:image/png;base64,AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+    base = f'<!DOCTYPE html><html><body><div class="page"><img src="{crop}"></div></body></html>'
+    missing = base.replace(f'<img src="{crop}">', "")
+    complete = base.replace("<img ", '<img alt="sig" ')
+    client = _CaptureAuthorClient([
+        _FakeResponse(text=missing),   # dropped the crop
+        _FakeResponse(text=complete),  # carried it
+    ])
+    out = arch.author_document(
+        client, types, [], instruction="copy", base_html=base
+    )
+    assert len(client.calls) == 2  # the corrective retry fired
+    assert crop[:48] in out
+
+
+def test_crop_carry_guard_keeps_a_clean_first_pass():
+    _genai, types = ca._ensure_sdk()
+    crop = "data:image/png;base64,BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB"
+    base = f'<!DOCTYPE html><html><body><div class="page"><img src="{crop}"></div></body></html>'
+    client = _CaptureAuthorClient([_FakeResponse(text=base)])
+    out = arch.author_document(
+        client, types, [], instruction="copy", base_html=base
+    )
+    assert len(client.calls) == 1  # no wasted retry on a faithful output
+    assert crop[:48] in out
+
+
+def test_user_template_seed_edits_in_place(monkeypatch):
+    """THE SEED-THEN-EDIT REPLICA (#47): a user:<id> pick seeds the digitized
+    design as v1 and the author round runs as an EDIT on the SAME doc_id —
+    the design's structure is the artifact, content swaps into it."""
+    tpl_html = GOOD_HTML
+    rec = _patch_agent(monkeypatch, [{"text": "Ji bilkul."}], author_result=GOOD_HTML_V2)
+    result = ca.run_agent_turn(
+        None,
+        [],
+        "Selected template: My Design (my uploaded design)\nDetails: fresh admission form for Ahmed Khan",
+        template_base_html=tpl_html,
+        template_base_id="user:ut_abc",
+    )
+    doc = result["document"]
+    assert doc is not None and doc["current"] == 2
+    versions = doc["versions"]
+    assert len(versions) == 2
+    assert versions[0]["origin"] == "user-template"  # v1 = the seed design
+    assert versions[1]["origin"] == "author"
+    req = rec["author_requests"][0]
+    assert req["doc_id"] == "doc_1"      # edited in place, never doc_2
+    assert req["operation"] == "edit"    # content swap, not a rewrite
+    assert req["current_html"] == tpl_html
+    ev = result["tool_events"][-1]
+    assert ev["type"] == "document_edited" and ev.get("inferred") is True
+
+
+def test_photo_replica_net_runs_the_digitizer(monkeypatch):
+    """A photo + 'copy this' ask runs the EXACT-COPY pipeline
+    deterministically — the author-with-vision guess never handles it."""
+    import base64 as _b64
+    from PIL import Image as _Image
+    import io as _io
+
+    buf = _io.BytesIO()
+    _Image.new("RGB", (200, 280), "white").save(buf, "JPEG")
+    data_url = "data:image/jpeg;base64," + _b64.b64encode(buf.getvalue()).decode()
+
+    def _fake_digitize(client, types, blob, mime, model=None, thinking_level="medium", hint=""):
+        return {
+            "language": "sindhi",
+            "direction": "rtl",
+            "title": "Copied page",
+            "blocks": [{"kind": "line", "text_verbatim": "سوال 1"}],
+        }
+
+    monkeypatch.setattr(ca.dig, "digitize_page", _fake_digitize)
+    monkeypatch.setattr(ca, "_rotating", lambda builder, fn: fn(object()))
+    rec = _patch_agent(monkeypatch, [{"text": "Ji."}])
+    result = ca.run_agent_turn(
+        None,
+        [],
+        "copy this page exactly",
+        image_data_url=data_url,
+    )
+    assert result["changed"] is True
+    doc = result["document"]
+    assert doc is not None and doc.get("origin") == "digitizer"
+    evs = [e["type"] for e in result["tool_events"]]
+    assert "document_created" in evs
+    assert rec["author_calls"] == 0  # the guess never ran on a copy ask
