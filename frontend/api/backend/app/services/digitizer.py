@@ -331,6 +331,40 @@ def digitize_page(
     data = _parse_digitized("", response) or {}
     if not isinstance(data.get("blocks"), list):
         data["blocks"] = []
+    # THE NEAR-EMPTY-READ GUARD (#47): a full document page that comes back
+    # with 1-2 blocks is a BAD READ, not a sparse document (found live: a
+    # full exam sheet returned a single line — the digitized copy was
+    # useless and the registered template carried nothing). One corrective
+    # retry demands the WHOLE page; a retry that does not improve (still
+    # fewer blocks) is discarded.
+    if 0 < len(data["blocks"]) < 3:
+        retry_contents = [
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part.from_bytes(
+                        data=prepared, mime_type="image/jpeg" if not prepared[:8] == b"\x89PNG\r\n\x1a\n" else "image/png"
+                    ),
+                    types.Part.from_text(
+                        text=f"{task}\n\nSYSTEM NOTE: your JSON has only {len(data['blocks'])} block(s) — "
+                        "a nearly EMPTY read of a full document page. Digitize the WHOLE page: every "
+                        "text line in reading order, every graphic with a bbox. Resend the COMPLETE "
+                        "JSON."
+                    ),
+                ],
+            )
+        ]
+        try:
+            response_re = client.models.generate_content(
+                model=model or "gemini-3.6-flash",
+                contents=retry_contents,
+                config=config,
+            )
+            data_re = _parse_digitized("", response_re) or {}
+            if isinstance(data_re.get("blocks"), list) and len(data_re["blocks"]) > len(data["blocks"]):
+                data = data_re
+        except Exception:  # noqa: BLE001 — keep the first read
+            pass
     # THE GRAPHIC-BBOX GUARD (#47, the template-replica fix): a graphic
     # block WITHOUT a bbox cannot be cropped — the letterhead stamp, the
     # signature, the school logo all silently vanish from the digitized
