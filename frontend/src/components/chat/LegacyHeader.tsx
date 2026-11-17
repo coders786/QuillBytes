@@ -1,5 +1,6 @@
 import Link from "next/link";
 import { Database, FileText, Layers, ShieldCheck, Sparkles } from "lucide-react";
+import SettingsGear from "@/components/chat/SettingsGear";
 
 /**
  * LegacyHeader — the old root-layout header, kept for the advanced pages
@@ -61,6 +62,8 @@ export default function LegacyHeader() {
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
             <span>Tenant: BISE &amp; Schools Sindh</span>
           </div>
+          {/* SETTINGS — profile + Bring your Own Key, same home as the chat header. */}
+          <SettingsGear />
         </div>
       </div>
     </header>

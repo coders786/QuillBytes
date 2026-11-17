@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  Settings,
   ShieldAlert,
   X,
 } from "lucide-react";
@@ -37,6 +38,7 @@ import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
 import { RetryCard, RetryChips, type RetryNotice } from "@/components/chat/RetryCard";
+import SettingsModal from "@/components/chat/SettingsModal";
 import ClaimStrip from "@/components/chat/ClaimStrip";
 import SavedDocsPanel, {
   collectSavedDocs,
@@ -560,6 +562,8 @@ export default function ChatPage() {
   // "MY SAVED DOCUMENTS" (the safety net): the panel + the full-screen
   // viewer for any past document on this device.
   const [savedOpen, setSavedOpen] = useState(false);
+  // SETTINGS (profile + Bring your Own Key) — one calm home, in the header.
+  const [settingsOpen, setSettingsOpen] = useState(false);
   const [savedViewer, setSavedViewer] = useState<SavedDocRow | null>(null);
   const savedCaptureRef = useRef<A4CaptureHandle | null>(null);
   const savedPreviewRef = useRef<A4PreviewHandle | null>(null);
@@ -2835,6 +2839,21 @@ export default function ChatPage() {
             <span className="hidden sm:inline">Saved</span>
           </button>
 
+          {/* SETTINGS (profile + Bring your Own Key) — the gear every
+              teacher looks for; icon-only on a phone. */}
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className={`w-9 h-9 sm:w-9 rounded-lg border flex items-center justify-center transition ${
+              settingsOpen
+                ? "border-emerald-300 bg-emerald-50 text-emerald-700"
+                : "border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700"
+            }`}
+            title="Settings — profile & your own Gemini API key"
+            aria-label="Settings kholein — profile aur aap ki apni Gemini key"
+          >
+            <Settings className="w-[17px] h-[17px]" />
+          </button>
+
           <button
             onClick={newPaper}
             className="h-9 w-9 sm:w-auto sm:px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition"
@@ -3986,6 +4005,9 @@ export default function ChatPage() {
           window.setTimeout(() => void savedShare(), 600);
         }}
       />
+
+      {/* SETTINGS — profile + Bring your Own Key (one calm home). */}
+      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
       {savedViewer && (
         <A4CaptureHost ref={savedCaptureRef} artifact={savedViewer.artifact} />
       )}

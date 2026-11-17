@@ -811,16 +811,27 @@ def _get_or_build_client(api_key: str, timeout_ms: int = 180000):
     return c
 
 
-def warm_gemini_runtime(image_paths: Optional[List[str]] = None) -> Dict[str, Any]:
+def warm_gemini_runtime(image_paths: Optional[List[str]] = None, extra_keys: Optional[List[str]] = None) -> Dict[str, Any]:
     """Pre-pay all heavy initialization at FULL request CPU. Called
     synchronously by the extract-stream endpoint before it returns; the
-    background worker then only does network + streaming."""
+    background worker then only does network + streaming.
+
+    `extra_keys`: BYOK — the teacher's own key(s) get their client(s)
+    pre-built here too, or the first BYOK page would pay the ~75s client
+    build inside the throttled worker thread (measured live, see the
+    cold-start guard note in batches.py).
+    """
     t0 = time.time()
     info: Dict[str, Any] = {"sdk_ready": _SDK_READY, "clients": 0, "images": 0}
     if _SDK_READY:
         pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
         if not pool and settings.GEMINI_API_KEY:
             pool = [settings.GEMINI_API_KEY]
+        seen = set(pool)
+        for k in (extra_keys or []):
+            if k and k not in seen:
+                pool.append(k)
+                seen.add(k)
         for k in pool:
             _get_or_build_client(k, 180000)
             _get_or_build_client(k, 240000)
@@ -1609,6 +1620,10 @@ class GeminiDocumentProvider:
         pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
         if not pool:
             pool = [settings.GEMINI_API_KEY] if settings.GEMINI_API_KEY else []
+        # BYOK: an explicit api_key IS the whole pool — the teacher's own
+        # quota, zero rotation onto the platform keys.
+        if api_key:
+            pool = [api_key]
         self.key_pool = pool
         self.api_key = api_key or (pool[0] if pool else "")
         # Model / thinking selection: request-level override wins when it is a

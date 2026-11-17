@@ -96,8 +96,76 @@ const queuedFetchRetry = queuedFetch;
 export function getHeaders(customHeaders: Record<string, string> = {}) {
   return {
     "x-institution-id": getGuestId(),
+    // BRING YOUR OWN KEY — a Gemini key saved in Settings rides EVERY api
+    // call; the backend bills that teacher's own quota for all LLM work
+    // and never stores it server-side.
+    ...byokHeaders(),
     ...customHeaders,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Settings: profile + Bring your Own Key (BYOK) — localStorage per device.
+// The Gemini key never touches our servers' storage: it is sent only as the
+// X-Gemini-Key header on each request and used for that request's model
+// calls. See backend compose_engine.BYOK_KEY_VAR.
+// ---------------------------------------------------------------------------
+
+const BYOK_KEY_STORAGE = "sd_byok_gemini";
+const PROFILE_STORAGE_KEY = "sd_profile";
+
+export interface TeacherProfile {
+  name: string;
+  school: string;
+}
+
+export function getGeminiKey(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return (window.localStorage.getItem(BYOK_KEY_STORAGE) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function saveGeminiKey(key: string): void {
+  try {
+    const clean = key.trim();
+    if (clean) window.localStorage.setItem(BYOK_KEY_STORAGE, clean);
+    else window.localStorage.removeItem(BYOK_KEY_STORAGE);
+  } catch {
+    /* private mode — the key just won't persist */
+  }
+}
+
+export function getProfile(): TeacherProfile {
+  if (typeof window === "undefined") return { name: "", school: "" };
+  try {
+    const raw = window.localStorage.getItem(PROFILE_STORAGE_KEY);
+    if (!raw) return { name: "", school: "" };
+    const p = JSON.parse(raw) as Partial<TeacherProfile>;
+    return { name: String(p.name || "").slice(0, 80), school: String(p.school || "").slice(0, 120) };
+  } catch {
+    return { name: "", school: "" };
+  }
+}
+
+export function saveProfile(profile: TeacherProfile): void {
+  try {
+    window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+  } catch {
+    /* private mode */
+  }
+}
+
+/** Loose AIza… check — matches Google's stable key shape, for the UI hint. */
+export function geminiKeyLooksValid(key: string): boolean {
+  return /^AIza[0-9A-Za-z_-]{20,}$/.test(key.trim());
+}
+
+function byokHeaders(): Record<string, string> {
+  const key = getGeminiKey();
+  return key ? { "X-Gemini-Key": key } : {};
 }
 
 // ---------------------------------------------------------------------------

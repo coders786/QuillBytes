@@ -38,10 +38,12 @@ from app.schemas.compose import (
 from app.services.compose_engine import MAX_STORED_MESSAGES as _MAX_STORED  # restore seed cap
 from app.schemas.extraction import ExamPaperExtraction
 from app.services.compose_engine import (
+    BYOK_KEY_VAR,
     CHAT_GREETING,
     GREETING,
     INTERVIEW_GREETING,
     MAX_STORED_MESSAGES,
+    _sanitize_user_key,
 )
 from app.services.compose_agent import run_agent_turn, _rotating, _get_or_build_client
 from app.services.dispatch import upstream_status_code
@@ -326,10 +328,16 @@ class VoiceConverseIn(BaseModel):
 
 
 @router.post("/voice/converse")
-def voice_converse(payload: VoiceConverseIn) -> Dict[str, Any]:
+def voice_converse(
+    payload: VoiceConverseIn,
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+) -> Dict[str, Any]:
     """One hands-free conversation turn. Golu's spoken reply + the SILENT
     intake extraction (background auto-fill — no UI cards) in one call.
     The teacher talks, Golu talks back; the document state fills itself."""
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     try:
         return voice_service.converse(
             history=[t.model_dump() for t in payload.history],
@@ -346,10 +354,16 @@ def voice_converse(payload: VoiceConverseIn) -> Dict[str, Any]:
 
 
 @router.post("/voice/speak")
-def voice_speak(payload: VoiceSpeakIn) -> Response:
+def voice_speak(
+    payload: VoiceSpeakIn,
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+) -> Response:
     """One spoken line as audio/wav — the mascot's voice. Browsers that
     can't reach the engine fall back to speechSynthesis client-side, so a
     503 here degrades gracefully, never silently."""
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     try:
         wav = voice_service.synthesize_speech(payload.text, payload.language)
     except voice_service.VoiceError as exc:
@@ -362,10 +376,16 @@ def voice_speak(payload: VoiceSpeakIn) -> Response:
 
 
 @router.post("/voice/transcribe")
-def voice_transcribe(payload: VoiceTranscribeIn) -> Dict[str, str]:
+def voice_transcribe(
+    payload: VoiceTranscribeIn,
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+) -> Dict[str, str]:
     """One recording -> its verbatim transcript (Sindhi / Urdu / Roman Urdu
     / English). The dictation fix: works on every browser that can record,
     not just the ones shipping Web Speech."""
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     try:
         text = voice_service.transcribe_audio(payload.audio_data_url, payload.language)
     except ValueError as exc:
@@ -768,7 +788,14 @@ def send_compose_message(
     dto: ComposeMessageIn,
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
+    # BRING YOUR OWN KEY: a key in the header rides this request's own
+    # thread — set BEFORE any engine work so every model call bills the
+    # teacher's quota (see compose_engine.BYOK_KEY_VAR).
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     s = _get_session(db, institution_id, session_id)
     text = (dto.text or "").strip()[:4000]
     turn_images = _collect_images(dto)
@@ -822,6 +849,7 @@ def send_compose_message_stream(
     dto: ComposeMessageIn,
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
     """THE LIVE SKILL STREAM (user mandate: "show what skills being used and
     their progress and current status"). Same turn as POST /messages, but
@@ -859,10 +887,17 @@ def send_compose_message_stream(
 
     events: queue.Queue = queue.Queue()
 
+    # BRING YOUR OWN KEY — captured in the request thread, then set INSIDE
+    # the turn worker (contextvars do not cross a bare Thread boundary), so
+    # every model call of this turn bills the teacher's own quota.
+    own_key = _sanitize_user_key(x_gemini_key)
+
     def _progress(ev: Dict[str, Any]) -> None:
         events.put(dict(ev))
 
     def _worker() -> None:
+        if own_key:
+            BYOK_KEY_VAR.set(own_key)
         try:
             prior = _stage_teacher_turn(db, s, text, turn_images, turn_files, dto.template)
             mode = _resolve_mode(s.mode)

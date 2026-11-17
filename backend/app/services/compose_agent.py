@@ -52,6 +52,7 @@ The lite model may also speak the protocol directly: a <show_templates/> tag
 in its reply opens the carousel; a <document_artifact> tag is accepted as a
 hand-authored document. Tags never reach the teacher's screen (stripped).
 """
+import contextvars
 import copy
 import json
 import re
@@ -3260,8 +3261,11 @@ def _llm_fill_known_fields(
             return {}
 
     try:
+        # BYOK: ThreadPoolExecutor workers do NOT inherit contextvars — the
+        # teacher's own key rides in via an explicitly copied context.
+        _ctx = contextvars.copy_context()
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm-fill") as pool:
-            return pool.submit(_call).result(timeout=_LLM_FILL_TIMEOUT_S)
+            return pool.submit(lambda: _ctx.run(_call)).result(timeout=_LLM_FILL_TIMEOUT_S)
     except Exception:  # noqa: BLE001 — timeout/no-threads: deterministic result stands
         return {}
 
@@ -3340,8 +3344,9 @@ def _llm_context_fields(
             return {}
 
     try:
+        _ctx = contextvars.copy_context()
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm-ctx") as pool:
-            return pool.submit(_call).result(timeout=_LLM_FILL_TIMEOUT_S)
+            return pool.submit(lambda: _ctx.run(_call)).result(timeout=_LLM_FILL_TIMEOUT_S)
     except Exception:  # noqa: BLE001 — timeout: deterministic result stands
         return {}
 

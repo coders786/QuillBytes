@@ -26,6 +26,7 @@ from app.schemas.extraction import ExamPaperExtraction
 from app.services.image_processing import process_page_image
 from app.services.page_ordering import propose_batch_page_order
 from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError, GeminiExtractionError, EngineDeadlineExceeded, BatchCancelled, rebuild_payload_after_audit
+from app.services.compose_engine import BYOK_KEY_VAR, _sanitize_user_key
 from app.services.validator import validate_exam_paper
 from app.services.memory_engine import InstitutionalMemoryService
 from app.services.pdf_generator import generate_sindhi_pdf
@@ -331,8 +332,13 @@ def execute_batch_extraction(
     deadline: Optional[float] = None,
     fresh: bool = False,
     mode: Optional[str] = None,
+    user_key: str = "",
 ):
     """Worker logic for Gemini extraction and deterministic validation.
+
+    `user_key` is the teacher's BYOK Gemini key (X-Gemini-Key header) — it
+    is armed as this run's ONLY key (contextvar) and handed to the provider
+    explicitly, so every page of OCR bills the teacher's quota.
 
     `deadline` is the serverless JOB BUDGET: an absolute time.time() after
     which the run must stop honestly. When unset it is derived from
@@ -362,6 +368,13 @@ def execute_batch_extraction(
     throughout; a failed audit NEVER fails the page.
     """
     from app.services import ocr_stream
+
+    # BRING YOUR OWN KEY — arm the contextvar so any engine-side path that
+    # selects keys inside this worker thread lands on the teacher's own
+    # quota (the provider also gets the key explicitly).
+    own_key = (user_key or "").strip()
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
 
     if deadline is None:
         try:
@@ -421,6 +434,7 @@ def execute_batch_extraction(
             _lexicon_vocab = set()
 
         provider = GeminiDocumentProvider(
+            api_key=(user_key or None),
             model_override=model_override,
             thinking_override=thinking_override,
             language=(batch.language or "sindhi"),
@@ -764,7 +778,8 @@ def trigger_batch_extraction(
     fresh: bool = Query(False, description="Run OCR again on a completed batch: re-extract every page and REPLACE stored results"),
     mode: Optional[str] = Query(None, description="Execution mode: standard (default) | hyper — HYPER-THINK: excessive integral reasoning, raised python tool budget, deep audit, certainty score"),
     db: Session = Depends(get_db),
-    institution_id: str = Depends(get_current_institution_id)
+    institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
     """Triggers background Gemini extraction (legacy, no stream)."""
     batch = db.query(Batch).filter(Batch.id == batch_id, Batch.institution_id == institution_id).first()
@@ -776,10 +791,11 @@ def trigger_batch_extraction(
     db.commit()
 
     # Same request-time warmup as the stream path (no job stream to report to)
+    own_key = _sanitize_user_key(x_gemini_key)
     try:
         from app.services.gemini_provider import warm_gemini_runtime
         page_paths = [p.processed_file_path or p.file_path for p in sorted(batch.pages, key=lambda x: x.sequence_order)]
-        warm_gemini_runtime(page_paths)
+        warm_gemini_runtime(page_paths, extra_keys=[own_key] if own_key else None)
     except Exception:
         pass
 
@@ -793,6 +809,7 @@ def trigger_batch_extraction(
         None,
         fresh,
         mode_norm,
+        own_key,
     )
     return batch
 
@@ -805,7 +822,8 @@ def trigger_batch_extraction_stream(
     fresh: bool = Query(False, description="Run OCR again on a COMPLETED batch: re-extract every page, REPLACE the stored results (keep for resume semantics when unset)"),
     mode: Optional[str] = Query(None, description="Execution mode: standard (default) | hyper — HYPER-THINK: excessive integral reasoning (thinking forced to high), RAISED python tool budget (6 code rounds / 20 crops), deep-thinking audit round, python page-quality report and a deterministic certainty (surity) score"),
     db: Session = Depends(get_db),
-    institution_id: str = Depends(get_current_institution_id)
+    institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
     """Triggers extraction as a transparent JOB: returns {job_id}; every
     thought, AI-written python block, execution result, crop, correction,
@@ -884,6 +902,10 @@ def trigger_batch_extraction_stream(
     batch.status = "extracting"
     db.commit()
 
+    # BRING YOUR OWN KEY — read once here (request thread); it warms the
+    # teacher's client below and rides the worker as its ONLY key.
+    own_key = _sanitize_user_key(x_gemini_key)
+
     # COLD-START CPU GUARD: pre-pay SDK import + all API-key clients + page
     # image encodes HERE, inside the request, while Vercel Fluid gives this
     # invocation full CPU. The worker thread runs on heavily throttled CPU
@@ -892,7 +914,7 @@ def trigger_batch_extraction_stream(
     try:
         from app.services.gemini_provider import warm_gemini_runtime
         page_paths = [p.processed_file_path or p.file_path for p in sorted(batch.pages, key=lambda x: x.sequence_order)]
-        warm = warm_gemini_runtime(page_paths)
+        warm = warm_gemini_runtime(page_paths, extra_keys=[own_key] if own_key else None)
         ocr_stream.emit(
             job_id,
             "status",
@@ -907,7 +929,7 @@ def trigger_batch_extraction_stream(
 
     thread = threading.Thread(
         target=execute_batch_extraction,
-        args=(batch.id, institution_id, job_id, model, thinking_level, None, fresh, mode_norm),
+        args=(batch.id, institution_id, job_id, model, thinking_level, None, fresh, mode_norm, own_key),
         daemon=True,
         name=f"extract-{job_id}",
     )
