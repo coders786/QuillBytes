@@ -1,0 +1,1863 @@
+     1→import { Batch, MemoryEntry, MemoryCategory } from "./types";
+     2→import type { ExamPaperExtraction } from "./types";
+     3→
+     4→const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
+     5→const DEFAULT_INSTITUTION_ID = "default-institution";
+     6→
+     7→const GUEST_ID_STORAGE_KEY = "sd_guest_id";
+     8→
+     9→/**
+    10→ * Stable per-device guest id (localStorage) — used as the institution id for
+    11→ * every request until real sign-in exists, so a teacher's chats stay scoped
+    12→ * to their own device. SSR-safe: on the server the default institution id is
+    13→ * returned instead (all API calls happen in the browser anyway).
+    14→ */
+    15→export function getGuestId(): string {
+    16→  if (typeof window === "undefined") return DEFAULT_INSTITUTION_ID;
+    17→  try {
+    18→    const existing = window.localStorage.getItem(GUEST_ID_STORAGE_KEY);
+    19→    if (existing) return existing;
+    20→    const fresh =
+    21→      typeof crypto !== "undefined" && typeof crypto.randomUUID === "function"
+    22→        ? crypto.randomUUID()
+    23→        : `guest-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+    24→    window.localStorage.setItem(GUEST_ID_STORAGE_KEY, fresh);
+    25→    return fresh;
+    26→  } catch {
+    27→    return DEFAULT_INSTITUTION_ID;
+    28→  }
+    29→}
+    30→
+    31→// ---------------------------------------------------------------------------
+    32→// Paper language sniffing
+    33→// ---------------------------------------------------------------------------
+    34→
+    35→/**
+    36→ * Sindhi-specific letters (ڪ ڏ ٿ ٽ ڄ ڙ ڱ ڻ) — Urdu shares the Arabic block
+    37→ * but not these. ﷺ (U+FDFA) lives OUTSIDE the Arabic block, so an English
+    38→ * paper carrying the honorific still sniffs as English.
+    39→ */
+    40→const SINDHI_LETTERS = /[ڪڏٿٽڄڙڱڻں]/;
+    41→const ARABIC_BLOCK = /[\u0600-\u06FF]/;
+    42→
+    43→/**
+    44→ * The paper's own content decides its language — NOT the session hint
+    45→ * (which defaults to "sindhi" and is sniffed only once from the first chat
+    46→ * message). An English conversation that produces an English paper must not
+    47→ * print Sindhi option letters / RTL layout, and vice versa.
+    48→ */
+    49→export function sniffPaperLanguage(
+    50→  paper: unknown
+    51→): "sindhi" | "urdu" | "english" {
+    52→  const parts: string[] = [];
+    53→  const collect = (v: unknown) => {
+    54→    if (typeof v === "string") parts.push(v);
+    55→    else if (Array.isArray(v)) v.forEach(collect);
+    56→    else if (v && typeof v === "object") Object.values(v).forEach(collect);
+    57→  };
+    58→  collect(paper);
+    59→  const text = parts.join(" ");
+    60→  if (SINDHI_LETTERS.test(text)) return "sindhi";
+    61→  if (ARABIC_BLOCK.test(text)) return "urdu";
+    62→  return "english";
+    63→}
+    64→
+    65→/**
+    66→ * Serialize ALL backend requests through a single-flight queue.
+    67→ *
+    68→ * Why: on serverless hosting (Vercel Hobby) concurrent requests can be
+    69→ * routed to separate function instances, each with its own ephemeral
+    70→ * storage — parallel calls then read different databases. Strict
+    71→ * sequencing keeps every call on the warm instance that owns the
+    72→ * session's data, so batches, uploads, extractions and PDFs stay
+    73→ * consistent. Request latency impact is negligible (requests are
+    74→ * short; the queue is FIFO).
+    75→ */
+    76→let queueTail: Promise<unknown> = Promise.resolve();
+    77→export function queuedFetch(
+    78→  input: RequestInfo | URL,
+    79→  init?: RequestInit
+    80→): Promise<Response> {
+    81→  const run = () => fetch(input, init);
+    82→  const result = queueTail.then(run, run);
+    83→  queueTail = result.then(
+    84→    () => undefined,
+    85→    () => undefined
+    86→  );
+    87→  return result;
+    88→}
+    89→
+    90→// NO AUTO-RETRY (user mandate, 2026-11-14): "never retry on your own —
+    91→// remove the auto retry system when any kind of status code received." The
+    92→// old queuedFetchRetry re-sent 404/502/503 reads silently; it is GONE. Every
+    93→// response surfaces exactly as the server returned it — the HUMAN retries.
+    94→const queuedFetchRetry = queuedFetch;
+    95→
+    96→export function getHeaders(customHeaders: Record<string, string> = {}) {
+    97→  return {
+    98→    "x-institution-id": getGuestId(),
+    99→    ...customHeaders,
+   100→  };
+   101→}
+   102→
+   103→// ---------------------------------------------------------------------------
+   104→// Transparent job stream (AI Transparency Console) — same-origin paths proxied
+   105→// to the FastAPI backend via next.config.ts rewrites.
+   106→// ---------------------------------------------------------------------------
+   107→
+   108→/** Loose shape of one event on the extraction job stream (see /api/jobs/{id}/events). */
+   109→export interface JobEvent {
+   110→  seq: number;
+   111→  ts: number;
+   112→  type: string;
+   113→  // type: "status"
+   114→  stage?: "queued" | "engine" | "prompt" | "page" | "python" | "done" | "error" | string;
+   115→  message?: string;
+   116→  page_no?: number;
+   117→  total_pages?: number;
+   118→  filename?: string;
+   119→  result?: { elapsed_seconds?: number; pages?: number };
+   120→  // type: "thought"
+   121→  text?: string;
+   122→  // type: "python" / "python_result"
+   123→  round?: number;
+   124→  block?: number;
+   125→  code?: string;
+   126→  interpreter?: string;
+   127→  exit_code?: number;
+   128→  stdout?: string;
+   129→  stderr?: string;
+   130→  files?: string[];
+   131→  duration_ms?: number;
+   132→  code_repaired?: boolean;
+   133→  transport_fixes?: string[];
+   134→  parse_error?: string | null;
+   135→  transport_note?: string;
+   136→  // type: "crop"
+   137→  url?: string;
+   138→  label?: string;
+   139→  source?: "sandbox" | "agentic" | string;
+   140→  // type: "correction"
+   141→  original?: string;
+   142→  corrected?: string;
+   143→  reason?: string;
+   144→  confidence?: string;
+   145→  // type: "validator"
+   146→  severity?: "info" | "warning" | "error" | string;
+   147→  // type: "usage"
+   148→  input_tokens?: number;
+   149→  output_tokens?: number;
+   150→  model?: string;
+   151→  engine?: string;
+   152→  // type: "certainty" — python certainty (surity) score, deterministic
+   153→  score?: number;
+   154→  band?: string;
+   155→  // forward-compatible catch-all for new fields
+   156→  [key: string]: unknown;
+   157→}
+   158→
+   159→/** Response of POST /api/batches/{batch_id}/extract-stream. */
+   160→export interface JobStartResponse {
+   161→  job_id: string;
+   162→  batch_id: string;
+   163→  status_url: string;
+   164→  log_url: string;
+   165→}
+   166→
+   167→/** Options for starting an extraction job — per-run engine selection. */
+   168→export interface ExtractStreamOptions {
+   169→  /** Whitelisted Gemini model id (e.g. "gemini-3.7-flash"). Omit for engine default. */
+   170→  model?: string;
+   171→  /** Thinking level: low | medium | high. Omit for engine default. */
+   172→  thinkingLevel?: string;
+   173→  /** HYPER-THINK mode: excessive integral reasoning (thinking forced to
+   174→   *  high), RAISED python tool budget (6 code rounds / 20 crops), a
+   175→   *  deep-thinking audit round, a python page-quality report and a
+   176→   *  deterministic certainty (surity) score. Slower by design. */
+   177→  mode?: string;
+   178→  /** Force (re)start when the batch is stuck in "extracting" from a
+   179→   *  silently-killed run (serverless cap). Pages already extracted are
+   180→   *  skipped server-side — a retry resumes from saved progress. */
+   181→  retry?: boolean;
+   182→  /** Run OCR again on a COMPLETED batch: re-extract every page and REPLACE
+   183→   *  the stored results (with audit round). Manual action only — never sent
+   184→   *  automatically. */
+   185→  fresh?: boolean;
+   186→}
+   187→
+   188→/** Starts a transparent streaming extraction job for a batch. */
+   189→export async function startExtractStream(
+   190→  batchId: string,
+   191→  opts?: ExtractStreamOptions
+   192→): Promise<JobStartResponse> {
+   193→  const params = new URLSearchParams();
+   194→  if (opts?.model) params.append("model", opts.model);
+   195→  if (opts?.thinkingLevel) params.append("thinking_level", opts.thinkingLevel);
+   196→  if (opts?.mode) params.append("mode", opts.mode);
+   197→  if (opts?.retry) params.append("retry", "true");
+   198→  if (opts?.fresh) params.append("fresh", "true");
+   199→  const qs = params.toString();
+   200→  const res = await queuedFetch(`/api/batches/${batchId}/extract-stream${qs ? `?${qs}` : ""}`, {
+   201→    method: "POST",
+   202→    headers: getHeaders(),
+   203→  });
+   204→  if (!res.ok) {
+   205→    const err = await res.json().catch(() => ({ detail: "Failed to start extraction job" }));
+   206→    throw new Error(err.detail || "Failed to start extraction job");
+   207→  }
+   208→  return res.json();
+   209→}
+   210→
+   211→/** SSE endpoint URL for a job's live event stream. */
+   212→export function jobEventsUrl(jobId: string): string {
+   213→  return `/api/jobs/${jobId}/events`;
+   214→}
+   215→
+   216→/** Full replay of a job's event log (used to render finished/restarted jobs). */
+   217→export async function fetchJobLog(
+   218→  jobId: string
+   219→): Promise<{ job_id: string; status: string; events: JobEvent[] }> {
+   220→  const res = await queuedFetch(`/api/jobs/${jobId}/log`, { headers: getHeaders() });
+   221→  if (!res.ok) throw new Error("Failed to load job log");
+   222→  return res.json();
+   223→}
+   224→
+   225→/** USER CANCEL: ask a running extraction job to stop sending requests.
+   226→ *  Cooperative — the backend stops BEFORE dispatching anything new (the
+   227→ *  engine call already in flight is kept), so the user can change the model
+   228→ *  and manually retry. Throws with the server's honest detail on 409
+   229→ *  (already finished / cancel signal couldn't reach the running instance). */
+   230→export async function cancelJob(
+   231→  jobId: string
+   232→): Promise<{ job_id: string; status: string; accepted: boolean; note: string }> {
+   233→  const res = await queuedFetch(`/api/jobs/${jobId}/cancel`, {
+   234→    method: "POST",
+   235→    headers: getHeaders(),
+   236→  });
+   237→  if (!res.ok) {
+   238→    const err = await res.json().catch(() => ({ detail: "Failed to cancel the run" }));
+   239→    throw new Error(err.detail || "Failed to cancel the run");
+   240→  }
+   241→  return res.json();
+   242→}
+   243→
+   244→/** One selectable model as published by /api/health (verified model cards). */
+   245→export interface ModelOption {
+   246→  id: string;
+   247→  label?: string;
+   248→  status?: string;
+   249→  note?: string;
+   250→}
+   251→
+   252→export interface BackendHealth {
+   253→  status: string;
+   254→  gemini_configured: boolean;
+   255→  active_engine: string;
+   256→  gemini_model: string;
+   257→  thinking_level: string;
+   258→  code_execution: boolean;
+   259→  fallback_enabled?: boolean;
+   260→  available_models?: ModelOption[];
+   261→  available_thinking_levels?: string[];
+   262→  /** The GEMINI_MODEL value as deployed (before any routing fallback). */
+   263→  requested_model?: string;
+   264→  /** Honest routing warning: set when the deployed GEMINI_MODEL is not a
+   265→   *  known engine and traffic silently reroutes to a registry fallback. */
+   266→  model_config_warning?: string;
+   267→}
+   268→
+   269→/**
+   270→ * HONEST engine health. Never throws — on network failure returns an
+   271→ * "unreachable" sentinel so the UI can show "engine status unknown".
+   272→ */
+   273→export async function fetchHealth(): Promise<BackendHealth> {
+   274→  const unreachable: BackendHealth = {
+   275→    status: "unreachable",
+   276→    gemini_configured: false,
+   277→    active_engine: "unknown (backend unreachable)",
+   278→    gemini_model: "unknown",
+   279→    thinking_level: "unknown",
+   280→    code_execution: false,
+   281→  };
+   282→  try {
+   283→    const res = await queuedFetch("/api/health");
+   284→    if (!res.ok) return unreachable;
+   285→    const data = await res.json();
+   286→    return {
+   287→      status: data.status ?? "unknown",
+   288→      gemini_configured: Boolean(data.gemini_configured),
+   289→      active_engine: data.active_engine ?? "unknown",
+   290→      gemini_model: data.gemini_model ?? "unknown",
+   291→      thinking_level: data.thinking_level ?? "unknown",
+   292→      code_execution: Boolean(data.code_execution),
+   293→      fallback_enabled: data.fallback_enabled,
+   294→      available_models: Array.isArray(data.available_models)
+   295→        ? data.available_models
+   296→            .map((m: ModelOption | string) =>
+   297→              typeof m === "string" ? { id: m } : m
+   298→            )
+   299→            .filter((m: ModelOption) => typeof m?.id === "string" && m.id)
+   300→        : undefined,
+   301→      available_thinking_levels: Array.isArray(data.available_thinking_levels)
+   302→        ? data.available_thinking_levels
+   303→        : undefined,
+   304→      requested_model: typeof data.requested_model === "string" ? data.requested_model : undefined,
+   305→      model_config_warning:
+   306→        typeof data.model_config_warning === "string" && data.model_config_warning
+   307→          ? data.model_config_warning
+   308→          : undefined,
+   309→    };
+   310→  } catch {
+   311→    return unreachable;
+   312→  }
+   313→}
+   314→
+   315→/**
+   316→ * Resolve a backend-served artifact path. Paths already starting with
+   317→ * /storage or /api are passed through unchanged (next.config rewrites proxy
+   318→ * them to the backend); any other URL is left untouched.
+   319→ */
+   320→export function storageUrl(p: string): string {
+   321→  if (typeof p !== "string") return p;
+   322→  if (p.startsWith("/storage") || p.startsWith("/api")) return p;
+   323→  // Serverless deployments persist ABSOLUTE storage paths in the database
+   324→  // (e.g. "/tmp/sonardocs/storage/uploads/..."). Extract the /storage/…
+   325→  // portion so the browser hits the same-origin proxy instead of treating
+   326→  // the server path as a protocol-relative URL (host "tmp").
+   327→  const idx = p.indexOf("/storage/");
+   328→  if (idx > 0) return p.slice(idx);
+   329→  if (p.startsWith("/storage")) return p;
+   330→  return p;
+   331→}
+   332→
+   333→/** Object-URL cache for backend artifacts fetched through the queue. */
+   334→const objectUrlCache = new Map<string, string>();
+   335→
+   336→/**
+   337→ * Fetches a backend artifact (image/PDF bytes) through the serialized queue
+   338→ * and returns a browser object URL. See BackendImage for why artifacts must
+   339→ * not be loaded via plain <img src>.
+   340→ */
+   341→export async function fetchStorageObjectUrl(url: string): Promise<string> {
+   342→  const cached = objectUrlCache.get(url);
+   343→  if (cached) return cached;
+   344→  const res = await queuedFetch(url);
+   345→  if (!res.ok) throw new Error(`Artifact unavailable (${res.status})`);
+   346→  const blob = await res.blob();
+   347→  const objUrl = URL.createObjectURL(blob);
+   348→  objectUrlCache.set(url, objUrl);
+   349→  return objUrl;
+   350→}
+   351→
+   352→/** Download a batch PDF (or any /api artifact) via the queue as a file. */
+   353→export async function downloadBatchPdf(batchId: string): Promise<void> {
+   354→  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/download/pdf`, {
+   355→    headers: getHeaders(),
+   356→  });
+   357→  if (!res.ok) throw new Error("PDF download failed");
+   358→  const blob = await res.blob();
+   359→  const objUrl = URL.createObjectURL(blob);
+   360→  const a = document.createElement("a");
+   361→  a.href = objUrl;
+   362→  a.download = `sonardocs-${batchId}.pdf`;
+   363→  document.body.appendChild(a);
+   364→  a.click();
+   365→  a.remove();
+   366→  setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+   367→}
+   368→
+   369→export async function fetchBatches(): Promise<Batch[]> {
+   370→  const res = await queuedFetchRetry(`${API_BASE}/batches`, {
+   371→    headers: getHeaders(),
+   372→  });
+   373→  if (!res.ok) throw new Error("Failed to load batches");
+   374→  const data = await res.json();
+   375→  return Array.isArray(data) ? data : [];
+   376→}
+   377→
+   378→export async function fetchBatch(batchId: string): Promise<Batch> {
+   379→  const res = await queuedFetchRetry(`${API_BASE}/batches/${batchId}`, {
+   380→    headers: getHeaders(),
+   381→  });
+   382→  if (!res.ok) throw new Error("Failed to load batch details");
+   383→  return res.json();
+   384→}
+   385→
+   386→export async function createBatch(formData: FormData): Promise<Batch> {
+   387→  const res = await queuedFetch(`${API_BASE}/batches`, {
+   388→    method: "POST",
+   389→    headers: getHeaders(),
+   390→    body: formData,
+   391→  });
+   392→  if (!res.ok) {
+   393→    const err = await res.json().catch(() => ({ detail: "Upload failed" }));
+   394→    throw new Error(err.detail || "Upload failed");
+   395→  }
+   396→  return res.json();
+   397→}
+   398→
+   399→export async function reorderBatchPages(
+   400→  batchId: string,
+   401→  pageOrders: { page_id: string; sequence_order: number }[]
+   402→): Promise<Batch> {
+   403→  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/reorder`, {
+   404→    method: "POST",
+   405→    headers: getHeaders({ "Content-Type": "application/json" }),
+   406→    body: JSON.stringify({ pages: pageOrders }),
+   407→  });
+   408→  if (!res.ok) throw new Error("Failed to save page order");
+   409→  return res.json();
+   410→}
+   411→
+   412→export async function triggerExtraction(batchId: string): Promise<Batch> {
+   413→  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/extract`, {
+   414→    method: "POST",
+   415→    headers: getHeaders(),
+   416→  });
+   417→  if (!res.ok) {
+   418→    const err = await res.json().catch(() => ({ detail: "Extraction trigger failed" }));
+   419→    throw new Error(err.detail || "Extraction trigger failed");
+   420→  }
+   421→  return res.json();
+   422→}
+   423→
+   424→export async function fetchPageExtraction(batchId: string, pageId: string) {
+   425→  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/pages/${pageId}/extraction`, {
+   426→    headers: getHeaders(),
+   427→  });
+   428→  if (!res.ok) throw new Error("Extraction not ready for this page");
+   429→  return res.json();
+   430→}
+   431→
+   432→export async function updateFieldCorrection(
+   433→  batchId: string,
+   434→  pageId: string,
+   435→  payload: {
+   436→    field_path: string;
+   437→    original_value?: string;
+   438→    corrected_value: string;
+   439→    promoted_to_memory?: boolean;
+   440→    memory_category?: string;
+   441→    memory_title?: string;
+   442→  }
+   443→) {
+   444→  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/pages/${pageId}/fields`, {
+   445→    method: "PATCH",
+   446→    headers: getHeaders({ "Content-Type": "application/json" }),
+   447→    body: JSON.stringify(payload),
+   448→  });
+   449→  if (!res.ok) throw new Error("Failed to save field correction");
+   450→  return res.json();
+   451→}
+   452→
+   453→export async function approveBatch(batchId: string): Promise<Batch> {
+   454→  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/approve`, {
+   455→    method: "POST",
+   456→    headers: getHeaders(),
+   457→  });
+   458→  if (!res.ok) throw new Error("Failed to approve batch");
+   459→  return res.json();
+   460→}
+   461→
+   462→export async function generateBatchPdf(batchId: string): Promise<Batch> {
+   463→  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/pdf`, {
+   464→    method: "POST",
+   465→    headers: getHeaders(),
+   466→  });
+   467→  if (!res.ok) throw new Error("Failed to generate PDF");
+   468→  return res.json();
+   469→}
+   470→
+   471→export async function fetchMemories(search?: string, category?: string): Promise<MemoryEntry[]> {
+   472→  const params = new URLSearchParams();
+   473→  if (search) params.append("search", search);
+   474→  if (category && category !== "all") params.append("category", category);
+   475→
+   476→  const res = await queuedFetch(`${API_BASE}/memory?${params.toString()}`, {
+   477→    headers: getHeaders(),
+   478→  });
+   479→  if (!res.ok) throw new Error("Failed to load institutional memory");
+   480→  return res.json();
+   481→}
+   482→
+   483→export async function createMemory(payload: {
+   484→  category: MemoryCategory;
+   485→  title: string;
+   486→  key_pattern: string;
+   487→  canonical_value: string;
+   488→  context_guidance?: string;
+   489→}): Promise<MemoryEntry> {
+   490→  const res = await queuedFetch(`${API_BASE}/memory`, {
+   491→    method: "POST",
+   492→    headers: getHeaders({ "Content-Type": "application/json" }),
+   493→    body: JSON.stringify(payload),
+   494→  });
+   495→  if (!res.ok) throw new Error("Failed to create memory rule");
+   496→  return res.json();
+   497→}
+   498→
+   499→export async function updateMemory(
+   500→  id: string,
+   501→  payload: Partial<MemoryEntry>
+   502→): Promise<MemoryEntry> {
+   503→  const res = await queuedFetch(`${API_BASE}/memory/${id}`, {
+   504→    method: "PATCH",
+   505→    headers: getHeaders({ "Content-Type": "application/json" }),
+   506→    body: JSON.stringify(payload),
+   507→  });
+   508→  if (!res.ok) throw new Error("Failed to update memory rule");
+   509→  return res.json();
+   510→}
+   511→
+   512→export async function toggleMemoryActive(id: string): Promise<MemoryEntry> {
+   513→  const res = await queuedFetch(`${API_BASE}/memory/${id}/toggle`, {
+   514→    method: "POST",
+   515→    headers: getHeaders(),
+   516→  });
+   517→  if (!res.ok) throw new Error("Failed to toggle memory rule");
+   518→  return res.json();
+   519→}
+   520→
+   521→export async function deleteMemory(id: string): Promise<void> {
+   522→  const res = await queuedFetch(`${API_BASE}/memory/${id}`, {
+   523→    method: "DELETE",
+   524→    headers: getHeaders(),
+   525→  });
+   526→  if (!res.ok) throw new Error("Failed to delete memory rule");
+   527→}
+   528→
+   529→// ---------------------------------------------------------------------------
+   530→// Google Docs export — connection status, manual token paste, full OAuth and
+   531→// batch → Google Doc export (uncertainty highlights are preserved in the doc).
+   532→// ---------------------------------------------------------------------------
+   533→
+   534→export interface GoogleDocsStatus {
+   535→  connected: boolean;
+   536→  oauth_configured: boolean;
+   537→  expires_at?: string | null;
+   538→  has_refresh: boolean;
+   539→}
+   540→
+   541→export interface GoogleDocsPdfResult {
+   542→  saved?: boolean;
+   543→  file_id?: string;
+   544→  name?: string;
+   545→  url?: string;
+   546→  size_bytes?: number;
+   547→  page_size?: string;
+   548→  error?: string;
+   549→}
+   550→
+   551→export interface GoogleDocsExportResult {
+   552→  document_id: string;
+   553→  url: string;
+   554→  title: string;
+   555→  pages: number;
+   556→  uncertainties_highlighted: number;
+   557→  page_size?: { a4: boolean; width_pt: number | null; height_pt: number | null };
+   558→  pdf?: GoogleDocsPdfResult;
+   559→}
+   560→
+   561→export async function fetchGoogleStatus(): Promise<GoogleDocsStatus> {
+   562→  const res = await queuedFetch(`${API_BASE}/google/status`, { headers: getHeaders() });
+   563→  if (!res.ok) throw new Error("Failed to read Google connection status");
+   564→  return res.json();
+   565→}
+   566→
+   567→export async function saveGoogleCredentials(payload: {
+   568→  access_token: string;
+   569→  refresh_token?: string;
+   570→  expires_in?: number;
+   571→}): Promise<GoogleDocsStatus> {
+   572→  const res = await queuedFetch(`${API_BASE}/google/credentials`, {
+   573→    method: "POST",
+   574→    headers: getHeaders({ "Content-Type": "application/json" }),
+   575→    body: JSON.stringify(payload),
+   576→  });
+   577→  if (!res.ok) {
+   578→    const err = await res.json().catch(() => ({ detail: "Failed to save Google credentials" }));
+   579→    throw new Error(err.detail || "Failed to save Google credentials");
+   580→  }
+   581→  return res.json();
+   582→}
+   583→
+   584→export async function disconnectGoogle(): Promise<GoogleDocsStatus> {
+   585→  const res = await queuedFetch(`${API_BASE}/google/credentials`, {
+   586→    method: "DELETE",
+   587→    headers: getHeaders(),
+   588→  });
+   589→  if (!res.ok) throw new Error("Failed to disconnect Google account");
+   590→  return res.json();
+   591→}
+   592→
+   593→export async function exportBatchToGoogleDocs(
+   594→  batchId: string
+   595→): Promise<GoogleDocsExportResult> {
+   596→  const res = await queuedFetch(`${API_BASE}/google/export/${batchId}`, {
+   597→    method: "POST",
+   598→    headers: getHeaders(),
+   599→  });
+   600→  if (!res.ok) {
+   601→    const err = await res.json().catch(() => ({ detail: "Google Docs export failed" }));
+   602→    throw new Error(err.detail || "Google Docs export failed");
+   603→  }
+   604→  return res.json();
+   605→}
+   606→
+   607→/**
+   608→ * Regenerates the batch's publication PDF (A4 pages, guaranteed by the
+   609→ * backend MediaBox guardrail) and saves it to the connected Google Drive.
+   610→ */
+   611→export async function saveBatchPdfToDrive(
+   612→  batchId: string
+   613→): Promise<GoogleDocsPdfResult & { batch_id?: string }> {
+   614→  const res = await queuedFetch(`${API_BASE}/google/save-pdf/${batchId}`, {
+   615→    method: "POST",
+   616→    headers: getHeaders(),
+   617→  });
+   618→  if (!res.ok) {
+   619→    const err = await res.json().catch(() => ({ detail: "Failed to save PDF to Google Drive" }));
+   620→    throw new Error(err.detail || "Failed to save PDF to Google Drive");
+   621→  }
+   622→  return res.json();
+   623→}
+   624→
+   625→/** One page's structured extraction in batch print order (paper preview). */
+   626→export interface BatchPageExtraction {
+   627→  page_id: string;
+   628→  sequence_order: number;
+   629→  structured_data: import("./types").ExamPaperExtraction | null;
+   630→}
+   631→
+   632→/** Fetch every page's structured extraction, ordered like the printed paper. */
+   633→export async function fetchBatchExtractions(batchId: string): Promise<BatchPageExtraction[]> {
+   634→  const res = await queuedFetchRetry(`${API_BASE}/batches/${batchId}/extractions`, {
+   635→    headers: getHeaders(),
+   636→  });
+   637→  if (!res.ok) throw new Error("Failed to load paper extractions");
+   638→  return res.json();
+   639→}
+   640→
+   641→/** Download the standalone board-style HTML question paper (questions only). */
+   642→export async function downloadBatchHtml(batchId: string): Promise<void> {
+   643→  const res = await queuedFetch(`${API_BASE}/batches/${batchId}/download/html`, {
+   644→    headers: getHeaders(),
+   645→  });
+   646→  if (!res.ok) throw new Error("HTML paper download failed");
+   647→  const blob = await res.blob();
+   648→  const objUrl = URL.createObjectURL(blob);
+   649→  const a = document.createElement("a");
+   650→  a.href = objUrl;
+   651→  a.download = `sonardocs-${batchId}.html`;
+   652→  document.body.appendChild(a);
+   653→  a.click();
+   654→  a.remove();
+   655→  setTimeout(() => URL.revokeObjectURL(objUrl), 60_000);
+   656→}
+   657→
+   658→// ---------------------------------------------------------------------------
+   659→// Conversational Exam Composer ("Chat Composer") — POST /api/compose.
+   660→// The AGENTIC engine (compose_agent.py): gemini-3.5-flash-lite with native
+   661→// function calling — the model itself opens the camera, records what it
+   662→// learns, and composes. Sessions live on the serving instance.
+   663→// ---------------------------------------------------------------------------
+   664→
+   665→/** One server-side tool event — every skill the agent ran this turn,
+   666→ *  surfaced in order. Defined standalone so the recalled card and the
+   667→ *  chips can name the exact shape. */
+   668→export interface ComposeToolEvent {
+   669→  type:
+   670→    | "camera_opened"
+   671→    | "intake_saved"
+   672→    | "paper_composed"
+   673→    | "document_created"
+   674→    | "document_edited"
+   675→    | "pdf_ready"
+   676→    | "share_requested"
+   677→    | "paper_checked"
+   678→    | "memory_lookup"
+   679→    | "memory_saved"
+   680→    | "file_ready"
+   681→    | "layout_changed"
+   682→    | "asked_details"
+   683→    | "interrogated"
+   684→    | "paper_set_composed"
+   685→    | "batch_read"
+   686→    | "edit_failed"
+   687→    | "author_failed"
+   688→    | "vision_fixed"
+   689→    | "templates_shown"
+   690→    | "onboarding_shown"
+   691→    | "clarify_shown"
+   692→    | "status_pop"
+   693→    | "questions_added"
+   694→    | "questions_removed"
+   695→    | "header_changed"
+   696→    | "questions_shuffled"
+   697→    | "paper_translated"
+   698→    | "recalled";
+   699→  reason?: string;
+   700→  fields?: Record<string, string>;
+   701→  /** legacy events — the question COUNT; onboarding_shown — the fields. */
+   702→  questions?: number | Array<Record<string, unknown>>;
+   703→  /** onboarding_shown — the document category; status_pop — fixing|ready. */
+   704→  pop_type?: string;
+   705→  /** the one-line change summary the document card shows. */
+   706→  summary?: string;
+   707→  total_marks?: number;
+   708→    issues?: number;
+   709→    count?: number;
+   710→    title?: string;
+   711→    template?: string;
+   712→    edited?: boolean;
+   713→    /** questions_added — how many NEW questions the worker appended. */
+   714→    added?: number;
+   715→    /** questions_removed — how many the sweep removed / how many remain. */
+   716→    removed?: number;
+   717→    remaining?: number;
+   718→    /** questions_shuffled — how many questions moved into a new order. */
+   719→    shuffled?: number;
+   720→    /** header_changed / paper_translated — the fields that moved / the
+   721→     *  target language. */
+   722→    changed?: Record<string, string | { from?: string; to?: string }>;
+   723→    language?: string;
+   724→    /** paper_composed(edited) / document_edited — the ops that REALLY applied
+   725→     *  (the deterministic worker's report; length = the honest change count). */
+   726→    applied?: Array<{ op?: string; detail?: string }>;
+   727→    /** paper_composed(edited) — the ops the worker honestly REJECTED, with
+   728→     *  the reason each (the EditTrail shows them; the teacher stops
+   729→     *  downloading to discover what did not happen). */
+   730→    rejected?: Array<{ op?: string; reason?: string }>;
+   731→    /** paper_composed(edited) — the REAL before/after counts (questions +
+   732→     *  marks for papers, paragraphs for documents): the truth line the
+   733→     *  EditTrail renders so no one has to download to check. */
+   734→    counts?: {
+   735→      before?: { questions?: number; total_marks?: number; paragraphs?: number };
+   736→      after?: { questions?: number; total_marks?: number; paragraphs?: number };
+   737→    };
+   738→    /** paper_composed(edited) — which application path ran (ops | rewrite). */
+   739→    path?: string;
+   740→    /** edit_failed — the honest reason the claimed change did not apply. */
+   741→    detail?: string;
+   742→    /** file_ready — a PDF the agent's manipulation skills produced. */
+   743→    file_id?: string;
+   744→    filename?: string;
+   745→    pages?: number;
+   746→    kind?: "merged" | "extracted" | "split" | "watermarked";
+   747→    /** layout_changed — true when the honesty net applied it on the model's behalf. */
+   748→    inferred?: boolean;
+   749→    /** asked_details / interrogated — the interrogation panel the teacher
+   750→     *  answers inline (interrogated = the MANDATORY pre-creation skill). */
+   751→    panel?: PanelData;
+   752→    /** batch_read — pages that actually read (out of `pages` attached). */
+   753→    read?: number;
+   754→    /** recalled — THE LIBRARY (user mandate: a past paper shows on screen
+   755→     *  from any chat). The card pulls the FULL artifact from this device's
+   756→     *  localStorage by chat_id; `artifact` is only the search summary. */
+   757→    found?: boolean;
+   758→    chat_id?: string;
+   759→    chat_title?: string;
+   760→    created_at?: string;
+   761→    artifact?: RecalledArtifactSummary | null;
+   762→    alternates?: Array<{
+   763→      id?: string;
+   764→      title?: string;
+   765→      created_at?: string;
+   766→      artifact?: RecalledArtifactSummary;
+   767→    }>;
+   768→    /** The teacher named a time the match's date doesn't exactly fit — the
+   769→     *  card says so honestly. */
+   770→    period_missed?: boolean;
+   771→    /** The device sent no library at all (nothing saved yet). */
+   772→    empty_library?: boolean;
+   773→    /** templates_shown — the visual template carousel opens under the AI's
+   774→     *  message (the strict UX flow: templates first, then max-7 questions).
+   775→     *  onboarding_shown — the detected category; "" = THE TYPE QUESTION
+   776→     *  (the teacher's words named no type — the grid asks, no badge). */
+   777→    category?: string;
+   778→    /** onboarding_shown — true when the teacher's OWN words named the type
+   779→     *  (Step 1 skipped, the card opens on that category's shelf). */
+   780→    category_locked?: boolean;
+   781→    /** onboarding_shown — every category's intake-applied question set: the
+   782→     *  ask-first card opens the picked type's questions from here. */
+   783→    question_sets?: Record<
+   784→      string,
+   785→      { questions?: Array<Record<string, unknown>>; prefilled?: unknown[] }
+   786→    >;
+   787→    /** document_created / document_edited (the Architect artifact) — the
+   788→     *  doc id, the version that just landed, its title and page count, and
+   789→     *  what produced it (author | direct | net | regenerate). */
+   790→    doc_id?: string;
+   791→    version?: number;
+   792→    origin?: string;
+   793→    /** pdf_ready — the html artifact prints from the EXACT A4 preview. */
+   794→    client_print?: boolean;
+   795→    /** Forward-compatible: the engine may attach other fields. */
+   796→  [key: string]: unknown;
+   797→}
+   798→
+   799→/** The recalled artifact's SEARCH summary — metadata only; the full
+   800→ *  artifact is pulled from the device's localStorage by chat_id. */
+   801→export interface RecalledArtifactSummary {
+   802→  kind?: string;
+   803→  title?: string;
+   804→  subject?: string;
+   805→  class_or_grade?: string;
+   806→  language?: string;
+   807→  questions?: number;
+   808→  total_marks?: number;
+   809→  topics_snippet?: string;
+   810→}
+   811→
+   812→/** Extra structured data the composer can attach to a chat message. */
+   813→export interface ComposeMessageMeta {
+   814→  /** Photo the teacher sent (downscaled JPEG data URL), rendered inline.
+   815→   *  Multi-photo turns also carry `images` — the full list in order. */
+   816→  image_data_url?: string;
+   817→  /** ALL photos of a multi-photo turn (attach tray) — image_data_url
+   818→   *  duplicates the first for the older render paths. */
+   819→  images?: string[];
+   820→  /** Assistant hint: invite the teacher to send a photo (camera chip).
+   821→   *  Set by the agent's open_camera tool call. */
+   822→  suggest_camera?: boolean;
+   823→  /** The engine failed to process this turn — the UI offers a retry. */
+   824→  engine_error?: boolean;
+   825→  /** Agentic engine (native function calling): the model itself opened the
+   826→   *  camera, saved intake facts, and/or composed the paper this turn. */
+   827→  function_calling?: boolean;
+   828→  /** How many tool calls the agent made this turn. */
+   829→  function_calls?: number;
+   830→  /** Server-side tool events in order — every skill surfaces here;
+   831→   *  delivery events render one-tap download / share actions,
+   832→   *  interrogated renders the interactive question panel, recalled renders
+   833→   *  the LIBRARY card. */
+   834→  tool_events?: ComposeToolEvent[];
+   835→  /** Forward-compatible: the engine may attach other fields. */
+   836→  [key: string]: unknown;
+   837→}
+   838→
+   839→export interface ComposeChatMessage {
+   840→  role: "teacher" | "assistant";
+   841→  text: string;
+   842→  meta?: ComposeMessageMeta | null;
+   843→}
+   844→
+   845→/** Interview mode: the structured intake checklist the engine fills while
+   846→ *  interrogating the teacher (one question per turn). Null = not asked yet. */
+   847→export interface ComposeIntake {
+   848→  class_or_grade: string | null;
+   849→  subject_name: string | null;
+   850→  exam_type: string | null;
+   851→  total_marks: string | null;
+   852→  duration: string | null;
+   853→  question_style: string | null;
+   854→  question_count: string | null;
+   855→  topics: string | null;
+   856→  /** Agentic engine: the model may capture the school (from words or the photo). */
+   857→  school_name?: string | null;
+   858→  ready: boolean;
+   859→}
+   860→
+   861→export type ComposeMode = "instant" | "interview" | "chat";
+   862→
+   863→/** A template school document (letter/application/notice/certificate…) the
+   864→ *  chat composes instead of an exam paper. Flat, printable fields — mirrors
+   865→ *  backend app/schemas/document.py SchoolDocument. */
+   866→/** The set_layout worker's knobs — they ride INSIDE the artifact JSON and
+   867→ *  drive BOTH renderers (this preview + the server-side PDF). Values mirror
+   868→ *  backend/app/services/artifact_layout.py. */
+   869→export interface PaperLayout {
+   870→  columns?: "auto" | "one" | "two";
+   871→  line_spacing?: "compact" | "normal" | "relaxed";
+   872→  text_size?: "small" | "normal" | "large";
+   873→  margins?: "narrow" | "normal" | "wide";
+   874→  /** Where MCQ options print: below — on the next line(s) under the
+   875→   *  question (the classic print flow, also the "auto" default); inline —
+   876→   *  on the same line right after the question. Mirrors the backend. */
+   877→  option_style?: "auto" | "inline" | "below";
+   878→  /** EXACT page margins in inches (the numeric margin knob — "margins
+   879→   *  0.12"). When set it beats the margins preset in BOTH renderers. */
+   880→  margin_in?: number | null;
+   881→}
+   882→
+   883→export interface SchoolDocument {
+   884→  template: string;
+   885→  title: string;
+   886→  school_name: string;
+   887→  date_line: string;
+   888→  to_line: string;
+   889→  from_line: string;
+   890→  subject_line: string;
+   891→  salutation: string;
+   892→  body: string[];
+   893→  bullets: string[];
+   894→  closing: string;
+   895→  signature_name: string;
+   896→  signature_role: string;
+   897→  cc_line: string;
+   898→  language: string;
+   899→  /** The live layout (set_layout skill) — rendered by DocumentPaper and the PDF. */
+   900→  layout?: PaperLayout | null;
+   901→}
+   902→
+   903→// ---------------------------------------------------------------------------
+   904→// THE AUTONOMOUS DOCUMENT ARCHITECT artifact (the de-skilling pivot):
+   905→// the document IS a complete self-contained A4 HTML string, versioned.
+   906→// ---------------------------------------------------------------------------
+   907→
+   908→/** One versioned state of an A4 html document — the previewer's chips. */
+   909→export interface DocumentVersion {
+   910→  v: number;
+   911→  note?: string;
+   912→  origin?: "author" | "direct" | "net" | "regenerate" | "vision_qa" | string;
+   913→  at?: string;
+   914→  html: string;
+   915→}
+   916→
+   917→/** The live document artifact: strict A4 sheets the preview renders exactly
+   918→ *  as they print (true WYSIWYG), with the full version history on board. */
+   919→export interface DocumentArtifact {
+   920→  kind: "html";
+   921→  doc_id: string;
+   922→  template?: string;
+   923→  title: string;
+   924→  language?: string;
+   925→  /** The CURRENT version's html (fast path — no version lookup needed). */
+   926→  html: string;
+   927→  versions: DocumentVersion[];
+   928→  current: number;
+   929→  pages?: number;
+   930→}
+   931→
+   932→export type LiveDocument = SchoolDocument | DocumentArtifact;
+   933→
+   934→export function isHtmlArtifact(d: LiveDocument | null | undefined): d is DocumentArtifact {
+   935→  return !!d && (d as DocumentArtifact).kind === "html" && typeof (d as DocumentArtifact).html === "string";
+   936→}
+   937→
+   938→/** A visual template of the carousel (server-owned library) — the metadata
+   939→ *  AND the complete A4 html: the thumbnail renders the real document. */
+   940→export interface TemplateDef {
+   941→  id: string;
+   942→  name: string;
+   943→  category: string;
+   944→  description: string;
+   945→  accent: string;
+   946→  html: string;
+   947→}
+   948→
+   949→export interface ComposeSessionState {
+   950→  id: string;
+   951→  title: string;
+   952→  language: string;
+   953→  mode?: ComposeMode; // instant (default) | interview
+   954→  paper: ExamPaperExtraction | null;
+   955→  /** The live artifact: the legacy SchoolDocument JSON OR the Architect's
+   956→   *  html A4 artifact (kind === "html") — discriminate with isHtmlArtifact. */
+   957→  document?: LiveDocument | null;
+   958→  intake?: ComposeIntake | null; // interview mode only
+   959→  messages: ComposeChatMessage[];
+   960→  created_at?: string;
+   961→  updated_at?: string;
+   962→}
+   963→
+   964→async function composeJson<T>(res: Response): Promise<T> {
+   965→  if (!res.ok) {
+   966→    let detail = "Composer request failed";
+   967→    try {
+   968→      const body = await res.json();
+   969→      if (typeof body?.detail === "string") {
+   970→        detail = body.detail;
+   971→      } else if (Array.isArray(body?.detail)) {
+   972→        // FastAPI validation dump (array of pydantic errors) — surface the
+   973→        // first human-readable message instead of "[object Object]".
+   974→        const first = body.detail[0]?.msg;
+   975→        detail = first ? `The request was rejected: ${first}` : detail;
+   976→      } else if (body?.detail) {
+   977→        detail = String(body.detail);
+   978→      }
+   979→    } catch {
+   980→      /* keep default */
+   981→    }
+   982→    const err = new Error(detail) as Error & { status?: number };
+   983→    err.status = res.status;
+   984→    throw err;
+   985→  }
+   986→  return res.json() as Promise<T>;
+   987→}
+   988→
+   989→/** One PDF file attached to a chat turn — the pdf-manipulation skills'
+   990→ *  (merge / extract / watermark) input. Max 6 files, ~2.5MB decoded each
+   991→ *  (serverless body-limit reality, mirrored from the backend schema). */
+   992→export interface ComposeFilePayload {
+   993→  name: string;
+   994→  data_url: string;
+   995→}
+   996→
+   997→// ---------------------------------------------------------------------------
+   998→// Model select — SMART MODELING (user mandate, 2026-11-14): the default is
+   999→// "auto" — the brain routes itself per message on the backend: NO sources ->
+  1000→// Flash-Lite; Urdu/English WITH sources -> Flash (thinking low/medium);
+  1001→// Sindhi WITH sources or an explicit OCR ask -> Flash 3.6 (thinking
+  1002→// medium/high). A teacher pick from THE BRAINS panel overrides the router.
+  1003→// Mirrors the backend's compose_agent.CHAT_MODEL_REGISTRY (unknown ids fall
+  1004→// back server-side).
+  1005→// ---------------------------------------------------------------------------
+  1006→
+  1007→export interface ChatModelOption {
+  1008→  id: string;
+  1009→  label: string;
+  1010→  desc: string;
+  1011→}
+  1012→
+  1013→export const CHAT_MODELS: ChatModelOption[] = [
+  1014→  { id: "auto", label: "Smart", desc: "har message pe khud chunta hai (default)" },
+  1015→  { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "tez aur bharosemand" },
+  1016→  { id: "gemini-3.5-flash", label: "Flash", desc: "balanced" },
+  1017→  { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "sab se strong" },
+  1018→];
+  1019→
+  1020→export const DEFAULT_CHAT_MODEL = CHAT_MODELS[0].id;
+  1021→// The OLD seeded default (before smart modeling) — a stored value of this id
+  1022→// was almost never a deliberate pick, so it migrates to the Smart router.
+  1023→const LEGACY_DEFAULT_CHAT_MODEL = "gemini-3.5-flash-lite";
+  1024→
+  1025→const CHAT_MODEL_KEY = "sd_chat_model";
+  1026→
+  1027→/** The device's selected chat model (SSR-safe). */
+  1028→export function getChatModel(): string {
+  1029→  if (typeof window === "undefined") return DEFAULT_CHAT_MODEL;
+  1030→  try {
+  1031→    const v = window.localStorage.getItem(CHAT_MODEL_KEY);
+  1032→    if (v === LEGACY_DEFAULT_CHAT_MODEL) {
+  1033→      // one-time migration: the old seed default becomes the Smart router
+  1034→      window.localStorage.setItem(CHAT_MODEL_KEY, DEFAULT_CHAT_MODEL);
+  1035→      return DEFAULT_CHAT_MODEL;
+  1036→    }
+  1037→    return CHAT_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_CHAT_MODEL;
+  1038→  } catch {
+  1039→    return DEFAULT_CHAT_MODEL;
+  1040→  }
+  1041→}
+  1042→
+  1043→export function setChatModel(id: string): void {
+  1044→  try {
+  1045→    if (CHAT_MODELS.some((m) => m.id === id)) window.localStorage.setItem(CHAT_MODEL_KEY, id);
+  1046→  } catch {
+  1047→    /* best-effort — storage may be full or partitioned */
+  1048→  }
+  1049→}
+  1050→
+  1051→export function chatModelLabel(id: string): string {
+  1052→  return CHAT_MODELS.find((m) => m.id === id)?.label ?? id;
+  1053→}
+  1054→
+  1055→/** DETERMINISTIC paper-set version switch (the tabs' 'Make main') — the
+  1056→ *  backend swaps the stored paper for real; no model call involved. */
+  1057→export async function selectPaperVersion(
+  1058→  sessionId: string,
+  1059→  version: number
+  1060→): Promise<ComposeSessionState> {
+  1061→  const res = await fetch(`${API_BASE}/compose/${sessionId}/select_version`, {
+  1062→    method: "POST",
+  1063→    headers: getHeaders({ "Content-Type": "application/json" }),
+  1064→    body: JSON.stringify({ version }),
+  1065→  });
+  1066→  return composeJson<ComposeSessionState>(res);
+  1067→}
+  1068→
+  1069→// ---------------------------------------------------------------------------
+  1070→// PAPER model select (user mandate: "add paper model selection") — the
+  1071→// teacher ALSO picks the brain that WRITES/EDITS papers and documents; the
+  1072→// chat orchestrator stays on its own picker above. Mirrors the backend's
+  1073→// compose_agent.PAPER_MODEL_REGISTRY (unknown ids fall back server-side).
+  1074→// ---------------------------------------------------------------------------
+  1075→
+  1076→export const PAPER_MODELS: ChatModelOption[] = [
+  1077→  { id: "auto", label: "Smart", desc: "har turn pe khud chunta hai (default)" },
+  1078→  { id: "gemini-3.5-flash", label: "Paper 3.5", desc: "tez, bharosemand" },
+  1079→  { id: "gemini-3.6-flash", label: "Paper 3.6", desc: "vision-strong" },
+  1080→  { id: "gemini-3.7-flash", label: "Paper 3.7", desc: "strongest, slower" },
+  1081→  { id: "gemini-3.8-flash", label: "Paper 3.8", desc: "newest" },
+  1082→];
+  1083→
+  1084→export const DEFAULT_PAPER_MODEL = PAPER_MODELS[0].id;
+  1085→
+  1086→const PAPER_MODEL_KEY = "sd_paper_model";
+  1087→
+  1088→/** The device's selected paper-engine model (SSR-safe). */
+  1089→export function getPaperModel(): string {
+  1090→  if (typeof window === "undefined") return DEFAULT_PAPER_MODEL;
+  1091→  try {
+  1092→    const v = window.localStorage.getItem(PAPER_MODEL_KEY);
+  1093→    return PAPER_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_PAPER_MODEL;
+  1094→  } catch {
+  1095→    return DEFAULT_PAPER_MODEL;
+  1096→  }
+  1097→}
+  1098→
+  1099→export function setPaperModel(id: string): void {
+  1100→  try {
+  1101→    if (PAPER_MODELS.some((m) => m.id === id)) window.localStorage.setItem(PAPER_MODEL_KEY, id);
+  1102→  } catch {
+  1103→    /* best-effort — storage may be full or partitioned */
+  1104→  }
+  1105→}
+  1106→
+  1107→export function paperModelLabel(id: string): string {
+  1108→  return PAPER_MODELS.find((m) => m.id === id)?.label ?? id;
+  1109→}
+  1110→
+  1111→/** The wire body of one teacher turn — shared by the sync and streaming
+  1112→ *  send paths. A photo-only turn (empty composer) must send text: null —
+  1113→ *  the literal empty string hit the backend's field-level min_length and
+  1114→ *  422'd with a raw pydantic dump (the exact "upload an image threw an
+  1115→ *  error" bug). Attachments ride -> text nulls. The first photo also rides
+  1116→ *  image_data_url (the single-camera contract). `regenerate` is the RETRY
+  1117→ *  button (user mandate: a retry option for a fully generated answer) — the
+  1118→ *  backend re-runs the creation skill for a fresh alternative of the last
+  1119→ *  artifact and releases the mandatory-interrogation gate for it.
+  1120→ *  `memoryIndex` is THE DEVICE LIBRARY (user mandate: local memories + past
+  1121→ *  chats) — the compact roster the recall_paper skill searches; the full
+  1122→ *  artifacts stay in localStorage and are pulled by chat_id on open. */
+  1123→export function composeTurnBody(
+  1124→  text: string,
+  1125→  images?: string[],
+  1126→  files?: ComposeFilePayload[],
+  1127→  model?: string,
+  1128→  paperModel?: string,
+  1129→  regenerate?: boolean,
+  1130→  memoryIndex?: Array<Record<string, unknown>>,
+  1131→  template?: string,
+  1132→  /** THE USER TEMPLATE (#46): the uploaded design's own html — rides only
+  1133→   *  when the pick is `user:<id>` (the library can never know that id). */
+  1134→  templateHtml?: string
+  1135→): Record<string, unknown> {
+  1136→  const hasImages = !!images && images.length > 0;
+  1137→  const hasFiles = !!files && files.length > 0;
+  1138→  const base: Record<string, unknown> =
+  1139→    hasImages || hasFiles
+  1140→      ? {
+  1141→          text: text || null,
+  1142→          ...(hasImages ? { image_data_url: images![0] } : {}),
+  1143→          ...(hasImages && images!.length > 1
+  1144→            ? { images: images!.slice(1).map((u) => ({ data_url: u })) }
+  1145→            : {}),
+  1146→          ...(hasFiles ? { files } : {}),
+  1147→        }
+  1148→      : { text: text || (regenerate ? null : text) };
+  1149→  const withModels = {
+  1150→    ...base,
+  1151→    ...(model ? { model } : {}),
+  1152→    ...(paperModel ? { paper_model: paperModel } : {}),
+  1153→    ...(regenerate ? { regenerate: true } : {}),
+  1154→    ...(memoryIndex && memoryIndex.length ? { memory_index: memoryIndex } : {}),
+  1155→    // THE TEMPLATE PICK (the strict UX flow): the tapped card's id — the
+  1156→    // author engine starts from that design. Rides until a document lands.
+  1157→    ...(template ? { template } : {}),
+  1158→    // THE USER TEMPLATE'S OWN HTML (#46) — outranks the library resolution.
+  1159→    ...(template && template.startsWith("user:") && templateHtml
+  1160→      ? { template_base_html: templateHtml }
+  1161→      : {}),
+  1162→  };
+  1163→  return withModels;
+  1164→}
+  1165→
+  1166→/** One question card of the ask_details interrogation panel — the agent's
+  1167→ *  ask_details tool call, sanitized server-side. Answers ride back to the
+  1168→ *  engine as a normal "Label: answer" message (the model save_intakes them). */
+  1169→export interface PanelQuestion {
+  1170→  id: string;
+  1171→  label: string;
+  1172→  type: "choice" | "multi" | "text";
+  1173→  options: string[];
+  1174→}
+  1175→
+  1176→export interface PanelData {
+  1177→  intro?: string;
+  1178→  questions: PanelQuestion[];
+  1179→}
+  1180→
+  1181→/** Client-held session state sent back when the serving instance rotated
+  1182→ *  (send -> 404 "not found on this server instance"): the backend rebuilds
+  1183→ *  the conversation, paper and intake from this payload and runs the pending
+  1184→ *  turn in the SAME request — the rotation stays invisible to the teacher. */
+  1185→export interface ComposeRestorePayload {
+  1186→  history: Array<{
+  1187→    role: "teacher" | "assistant";
+  1188→    text: string;
+  1189→    meta?: ComposeMessageMeta | null;
+  1190→  }>;
+  1191→  paper?: ExamPaperExtraction | null;
+  1192→  document?: LiveDocument | null;
+  1193→  intake?: ComposeIntake | null;
+  1194→  language?: string | null;
+  1195→  title?: string | null;
+  1196→}
+  1197→
+  1198→/** True when an API error is the honest "instance rotated" 404 — the active
+  1199→ *  chat can rebuild itself from client state (see createComposeSession). */
+  1200→export function isSessionGoneError(e: unknown): boolean {
+  1201→  if (e && typeof e === "object" && (e as { status?: number }).status === 404) return true;
+  1202→  const msg = e instanceof Error ? e.message.toLowerCase() : "";
+  1203→  return msg.includes("not found on this server instance");
+  1204→}
+  1205→
+  1206→/** Create a session; pass the first teacher message to compose immediately
+  1207→ *  (instant mode), or mode="interview" to start the conversational
+  1208→ *  interrogation — the engine asks one question per turn and composes once
+  1209→ *  the intake checklist is ready.
+  1210→ *  A photo-first start passes imageDataUrl here so create + first turn are
+  1211→ *  ONE request (rotation-proof); restore rebuilds a rotated session. */
+  1212→/** Hard client-side cap on the long agent calls. The serverless function
+  1213→ *  budget is 300s (vercel.json maxDuration) — abort a tick before it so a
+  1214→ *  hung connection NEVER leaves the teacher staring at "working…" forever.
+  1215→ *  Stays inside the FIFO queue; the signal rides the init through it.
+  1216→ *  The error message is bilingual Roman Urdu + English (user mandate). */
+  1217→const AGENT_TURN_TIMEOUT_MS = 300_000;
+  1218→
+  1219→async function agentTurnFetch(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
+  1220→  const ctrl = new AbortController();
+  1221→  const timer = setTimeout(() => ctrl.abort(), AGENT_TURN_TIMEOUT_MS);
+  1222→  const onExternalAbort = () => ctrl.abort();
+  1223→  if (signal) {
+  1224→    if (signal.aborted) ctrl.abort();
+  1225→    else signal.addEventListener("abort", onExternalAbort);
+  1226→  }
+  1227→  try {
+  1228→    return await queuedFetch(url, { ...init, signal: ctrl.signal });
+  1229→  } catch (e) {
+  1230→    if (e instanceof DOMException && e.name === "AbortError") throw agentTurnError();
+  1231→    throw e;
+  1232→  } finally {
+  1233→    clearTimeout(timer);
+  1234→    if (signal) signal.removeEventListener("abort", onExternalAbort);
+  1235→  }
+  1236→}
+  1237→
+  1238→function agentTurnError(): Error {
+  1239→  return new Error(
+  1240→    "The engine took too long on that one — please send it again. " +
+  1241→      "(Engine ko waqt zyada laga — meharbani kar ke dobara bhej dein.)"
+  1242→  );
+  1243→}
+  1244→
+  1245→export async function createComposeSession(
+  1246→  firstMessage?: string,
+  1247→  mode?: ComposeMode,
+  1248→  imageDataUrl?: string,
+  1249→  restore?: ComposeRestorePayload,
+  1250→  files?: ComposeFilePayload[],
+  1251→  images?: string[],
+  1252→  model?: string,
+  1253→  paperModel?: string,
+  1254→  memoryIndex?: Array<Record<string, unknown>>,
+  1255→  template?: string
+  1256→): Promise<ComposeSessionState> {
+  1257→  const res = await agentTurnFetch(`${API_BASE}/compose`, {
+  1258→    method: "POST",
+  1259→    headers: getHeaders({ "Content-Type": "application/json" }),
+  1260→    body: JSON.stringify({
+  1261→      first_message: firstMessage || null,
+  1262→      mode: mode || "instant",
+  1263→      ...(imageDataUrl ? { image_data_url: imageDataUrl } : {}),
+  1264→      ...(images && images.length ? { images: images.map((u) => ({ data_url: u })) } : {}),
+  1265→      ...(restore ? { restore } : {}),
+  1266→      ...(files && files.length ? { files } : {}),
+  1267→      ...(model ? { model } : {}),
+  1268→      ...(paperModel ? { paper_model: paperModel } : {}),
+  1269→      ...(memoryIndex && memoryIndex.length ? { memory_index: memoryIndex } : {}),
+  1270→      ...(template ? { template } : {}),
+  1271→    }),
+  1272→  });
+  1273→  return composeJson<ComposeSessionState>(res);
+  1274→}
+  1275→
+  1276→export async function fetchComposeSession(
+  1277→  sessionId: string
+  1278→): Promise<ComposeSessionState> {
+  1279→  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}`, {
+  1280→    headers: getHeaders(),
+  1281→  });
+  1282→  if (!res.ok) {
+  1283→    // carry the status so callers can tell "gone" (instance rotated) from
+  1284→    // a transient failure and prune their local registry accordingly
+  1285→    const err = new Error("That chat isn't available right now.") as Error & {
+  1286→      status?: number;
+  1287→    };
+  1288→    err.status = res.status;
+  1289→    throw err;
+  1290→  }
+  1291→  return composeJson<ComposeSessionState>(res);
+  1292→}
+  1293→
+  1294→/** One row of the sidebar's chat list — the server rows (GET /api/compose)
+  1295→ *  and the device library rows share this shape; the library adds the
+  1296→ *  snippet + artifact label the server list does not carry. */
+  1297→export interface ComposeSessionSummary {
+  1298→  id: string;
+  1299→  title: string;
+  1300→  mode: string;
+  1301→  has_paper: boolean;
+  1302→  created_at: string | null;
+  1303→  updated_at: string | null;
+  1304→  /** Device-library extras (absent on server rows): the sidebar shows them
+  1305→   *  under the title — the last words spoken and what was made. */
+  1306→  last_snippet?: string;
+  1307→  artifact_label?: string;
+  1308→  /** True when the row came from this device's library. */
+  1309→  local?: boolean;
+  1310→}
+  1311→
+  1312→/** List every compose session for this device, newest activity first.
+  1313→ *  Accepts BOTH wire shapes — the API returns {"sessions": [...]}; a bare
+  1314→ *  array is tolerated defensively (integration E2E caught the mismatch:
+  1315→ *  the sidebar was permanently "No chats yet"). */
+  1316→export async function listComposeSessions(): Promise<ComposeSessionSummary[]> {
+  1317→  const res = await queuedFetch(`${API_BASE}/compose`, {
+  1318→    headers: getHeaders(),
+  1319→  });
+  1320→  const data = await composeJson<unknown>(res);
+  1321→  const rows = Array.isArray(data)
+  1322→    ? data
+  1323→    : (data as { sessions?: unknown[] } | null | undefined)?.sessions;
+  1324→  return Array.isArray(rows) ? (rows as ComposeSessionSummary[]) : [];
+  1325→}
+  1326→
+  1327→// ---------------------------------------------------------------------------
+  1328→// Device-local session registry
+  1329→// ---------------------------------------------------------------------------
+  1330→
+  1331→const SESSION_REGISTRY_KEY = "sd_session_registry";
+  1332→const REGISTRY_CAP = 50;
+  1333→
+  1334→function readRegistry(): ComposeSessionSummary[] {
+  1335→  if (typeof window === "undefined") return [];
+  1336→  try {
+  1337→    const raw = window.localStorage.getItem(SESSION_REGISTRY_KEY);
+  1338→    const parsed = raw ? JSON.parse(raw) : [];
+  1339→    return Array.isArray(parsed)
+  1340→      ? parsed.filter((x): x is ComposeSessionSummary => !!x && typeof (x as ComposeSessionSummary).id === "string")
+  1341→      : [];
+  1342→  } catch {
+  1343→    return [];
+  1344→  }
+  1345→}
+  1346→
+  1347→function writeRegistry(list: ComposeSessionSummary[]): void {
+  1348→  try {
+  1349→    window.localStorage.setItem(SESSION_REGISTRY_KEY, JSON.stringify(list.slice(0, REGISTRY_CAP)));
+  1350→  } catch {
+  1351→    /* best-effort — storage may be full or partitioned */
+  1352→  }
+  1353→}
+  1354→
+  1355→/** Remember/refresh a session this device created or opened. The sidebar
+  1356→ *  merges this with the server list: on serverless per-instance storage a
+  1357→ *  list call can land on a lambda that has never seen this device's
+  1358→ *  sessions — the registry keeps them reachable from this device. */
+  1359→export function rememberSession(s: ComposeSessionSummary): void {
+  1360→  if (typeof window === "undefined") return;
+  1361→  writeRegistry([s, ...readRegistry().filter((x) => x.id !== s.id)]);
+  1362→}
+  1363→
+  1364→/** Drop a session from the device registry (deleted, or 404-gone). */
+  1365→export function forgetSession(id: string): void {
+  1366→  if (typeof window === "undefined") return;
+  1367→  writeRegistry(readRegistry().filter((x) => x.id !== id));
+  1368→}
+  1369→
+  1370→/** The device registry as-is (used to seed the sidebar before/without the
+  1371→ *  server list). */
+  1372→export function listLocalSessions(): ComposeSessionSummary[] {
+  1373→  return readRegistry();
+  1374→}
+  1375→
+  1376→/** Server rows give freshness; the DEVICE LIBRARY rows give the unique
+  1377→ *  local titles + snippets (the mandate: unique naming, local memory).
+  1378→ *  On conflict the local row's title wins — the teacher named this chat.
+  1379→ *  The merge sorts by last activity — a year-old chat never hides just
+  1380→ *  because the server forgot it. */
+  1381→export function mergeSessionLists(
+  1382→  server: ComposeSessionSummary[],
+  1383→  local: ComposeSessionSummary[]
+  1384→): ComposeSessionSummary[] {
+  1385→  const byId = new Map<string, ComposeSessionSummary>();
+  1386→  for (const s of server) byId.set(s.id, { ...s, local: false });
+  1387→  for (const l of local) {
+  1388→    const existing = byId.get(l.id);
+  1389→    byId.set(l.id, existing ? { ...existing, ...l, local: true } : { ...l, local: true });
+  1390→  }
+  1391→  const recency = (s: ComposeSessionSummary) =>
+  1392→    new Date(s.updated_at || s.created_at || 0).getTime() || 0;
+  1393→  return [...byId.values()].sort((a, b) => recency(b) - recency(a));
+  1394→}
+  1395→
+  1396→/** Derive a sidebar row from a full session payload (after create/send/
+  1397→ *  rename turns) so the registry stays fresh without an extra request. */
+  1398→export function sessionSummaryOf(s: ComposeSessionState): ComposeSessionSummary {
+  1399→  return {
+  1400→    id: s.id,
+  1401→    title: s.title || "New paper",
+  1402→    mode: s.mode ?? "chat",
+  1403→    has_paper: !!s.paper || !!s.document,
+  1404→    created_at: s.created_at ?? null,
+  1405→    updated_at: s.updated_at ?? null,
+  1406→  };
+  1407→}
+  1408→
+  1409→/** Rename a chat (sidebar ⋯ menu). Returns the refreshed session. */
+  1410→export async function renameComposeSession(
+  1411→  sessionId: string,
+  1412→  title: string
+  1413→): Promise<ComposeSessionState> {
+  1414→  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}`, {
+  1415→    method: "PATCH",
+  1416→    headers: getHeaders({ "Content-Type": "application/json" }),
+  1417→    body: JSON.stringify({ title }),
+  1418→  });
+  1419→  return composeJson<ComposeSessionState>(res);
+  1420→}
+  1421→
+  1422→/** Send a teacher turn. Attach ANY number of photos (downscaled JPEG data
+  1423→ *  URLs — camera captures AND picked images ride the same list) and/or PDF
+  1424→ *  files (the pdf-manipulation skills' input) — text may be empty when only
+  1425→ *  attachments are sent. `model` is the model-select pick (rides the turn;
+  1426→ *  validated server-side). */
+  1427→export async function sendComposeMessage(
+  1428→  sessionId: string,
+  1429→  text: string,
+  1430→  images?: string[],
+  1431→  files?: ComposeFilePayload[],
+  1432→  model?: string,
+  1433→  paperModel?: string,
+  1434→  signal?: AbortSignal,
+  1435→  regenerate?: boolean,
+  1436→  memoryIndex?: Array<Record<string, unknown>>,
+  1437→  template?: string
+  1438→): Promise<ComposeSessionState> {
+  1439→  const res = await agentTurnFetch(
+  1440→    `${API_BASE}/compose/${sessionId}/messages`,
+  1441→    {
+  1442→      method: "POST",
+  1443→      headers: getHeaders({ "Content-Type": "application/json" }),
+  1444→      body: JSON.stringify(
+  1445→        composeTurnBody(text, images, files, model, paperModel, regenerate, memoryIndex, template)
+  1446→      ),
+  1447→    },
+  1448→    signal
+  1449→  );
+  1450→  return composeJson<ComposeSessionState>(res);
+  1451→}
+  1452→
+  1453→// ---------------------------------------------------------------------------
+  1454→// LIVE SKILL STREAM (user mandate: "show what skills being used and their
+  1455→// progress and current status") — NDJSON events from
+  1456→// POST /compose/{id}/messages/stream while the turn runs.
+  1457→// ---------------------------------------------------------------------------
+  1458→
+  1459→/** One live event of the streaming turn. type=status carries the coarse
+  1460→ *  phase (thinking|working|retry); type=skill carries one skill's live status
+  1461→ *  (running with detail — e.g. "page 2 of 5" — then done with summary, or
+  1462→ *  failed/blocked with an honest reason); type=token carries one live slice
+  1463→ *  of the reply text (the answer renders AS the model writes it); type=final
+  1464→ *  carries the full session; type=error carries a bilingual failure
+  1465→ *  (engine=true means the turn already ran server-side — never silently
+  1466→ *  re-send it). */
+  1467→export interface SkillEvent {
+  1468→  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding" | "clarify" | "token";
+  1469→  phase?: string;
+  1470→  skill?: string;
+  1471→  status?: "running" | "done" | "failed" | "blocked";
+  1472→  detail?: string;
+  1473→  summary?: string;
+  1474→  ms?: number;
+  1475→  session?: ComposeSessionState;
+  1476→  /** paper events — the LIVE artifact snapshot: the paper/document the
+  1477→   *  moment a skill REALLY mutated it (real-time preview — the artifact
+  1478→   *  lands on screen mid-turn, never only at the verdict). A null slot is
+  1479→   *  honest: documents replace papers and vice versa. While a paper set is
+  1480→   *  still building, paper.paper_set holds the categories finished so far. */
+  1481→  paper?: ExamPaperExtraction | null;
+  1482→  document?: LiveDocument | null;
+  1483→  /** templates events — the LEGACY carousel trigger (old sessions); the
+  1484→   *  current protocol sends the onboarding event instead. */
+  1485→  category?: string;
+  1486→  /** onboarding events — THE GUIDED ONBOARDING opens (the deterministic
+  1487→   *  flow net or the model's <guided_onboarding> block): the template
+  1488→   *  carousel + the at-most-7 question form render as one card under the
+  1489→   *  streaming reply. category_locked: the teacher's own words named the
+  1490→   *  document type — Step 1 is skipped. prefilled: the details they
+  1491→   *  ALREADY gave — never re-asked, they ride into the request. */
+  1492→  questions?: Array<Record<string, unknown>>;
+  1493→  category_locked?: boolean;
+  1494→  prefilled?: Array<Record<string, unknown>>;
+  1495→  /** onboarding events — every category's intake-applied question set: the
+  1496→   *  ask-first card (empty category) opens the picked type's form from it. */
+  1497→  question_sets?: Record<
+  1498→    string,
+  1499→    { questions?: Array<Record<string, unknown>>; prefilled?: Array<Record<string, unknown>> }
+  1500→  >;
+  1501→  /** clarify events — THE FREE CLARITY CARD (#46): Golu's OWN questions
+  1502→   *  for documents that fit no template shelf (the model's <clarify> block,
+  1503→   *  parsed server-side; up to 3). label + optional placeholder each. */
+  1504→  clarify_questions?: Array<{ label?: string; placeholder?: string }>;
+  1505→  /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
+  1506→  status_code?: number;
+  1507→  /** error events — the REAL upstream engine code (429/503/…) when one
+  1508→   *  surfaced; the client's curated retry/failure UI badges it verbatim. */
+  1509→  upstream_status?: number;
+  1510→  /** token events — one live slice of the reply (reset=true clears the
+  1511→   *  live draft: a new agent step is speaking). */
+  1512→  text?: string;
+  1513→  reset?: boolean;
+  1514→  /** status/phase=retry events — THE VISIBLE RETRY: the engine announced a
+  1515→   *  code (429/5xx/network) and is retrying; the client renders the curated
+  1516→   *  card in-chat AND fires the outside-the-website notification. */
+  1517→  attempt?: number;
+  1518→  max_attempts?: number;
+  1519→  label?: string;
+  1520→}
+  1521→
+  1522→/** An error from the streaming path. `status` set = the server answered
+  1523→ *  with a real HTTP status (404 → the instance rotated; the caller's
+  1524→ *  restore path handles it). `engine=true` = the turn already ran (or its
+  1525→ *  apology was persisted) server-side — re-sending would duplicate it.
+  1526→ *  `upstream` = the REAL code the engine hit (429/503/…) for the badge. */
+  1527→export class StreamTurnError extends Error {
+  1528→  status?: number;
+  1529→  engine: boolean;
+  1530→  upstream?: number;
+  1531→  constructor(message: string, opts?: { status?: number; engine?: boolean; upstream?: number }) {
+  1532→    super(message);
+  1533→    this.status = opts?.status;
+  1534→    this.engine = opts?.engine ?? false;
+  1535→    this.upstream = opts?.upstream;
+  1536→  }
+  1537→}
+  1538→
+  1539→// THE VISIBLE RETRY — the transport half (user mandate, 2026-11-15): when
+  1540→// the network itself fails (the stream POST answered with an odd code, or
+  1541→// died before it started), the client announces the code in-chat (curated
+  1542→// card) + outside the website (native notification + title pulse) and
+  1543→// re-sends — bounded, every attempt announced. Engine codes are the
+  1544→// BACKEND's half: the server announces + retries inside the stream.
+  1545→export const RETRY_MAX_ATTEMPTS = 3;
+  1546→const RETRYABLE_STATUSES = new Set([408, 409, 425, 429, 500, 502, 503, 504]);
+  1547→
+  1548→/** undefined (a network death — no status at all) counts as retryable. */
+  1549→export function isRetryableStatus(status?: number): boolean {
+  1550→  return status === undefined || RETRYABLE_STATUSES.has(status);
+  1551→}
+  1552→
+  1553→/** Stream one teacher turn with LIVE skill events. Not on the FIFO queue —
+  1554→ *  the stream IS the long call, and blocking the queue behind it would
+  1555→ *  freeze every other request for the whole turn. `onToken` receives the
+  1556→ *  reply text AS the model writes it (THE LIVE ANSWER — the answer bubble
+  1557→ *  grows on screen while the turn is still running). */
+  1558→export async function streamComposeTurn(
+  1559→  sessionId: string,
+  1560→  body: Record<string, unknown>,
+  1561→  onEvent: (ev: SkillEvent) => void,
+  1562→  signal?: AbortSignal,
+  1563→  onToken?: (text: string, reset: boolean) => void
+  1564→): Promise<ComposeSessionState> {
+  1565→  const ctrl = new AbortController();
+  1566→  const timer = setTimeout(() => ctrl.abort(), AGENT_TURN_TIMEOUT_MS);
+  1567→  const onExternalAbort = () => ctrl.abort();
+  1568→  if (signal) {
+  1569→    if (signal.aborted) ctrl.abort();
+  1570→    else signal.addEventListener("abort", onExternalAbort);
+  1571→  }
+  1572→  let started = false;
+  1573→  try {
+  1574→    const res = await fetch(`${API_BASE}/compose/${sessionId}/messages/stream`, {
+  1575→      method: "POST",
+  1576→      headers: getHeaders({ "Content-Type": "application/json" }),
+  1577→      body: JSON.stringify(body),
+  1578→      signal: ctrl.signal,
+  1579→    });
+  1580→    if (!res.ok) {
+  1581→      const err = await res.json().catch(() => ({ detail: "The live turn failed" }));
+  1582→      throw new StreamTurnError(err.detail || "The live turn failed", { status: res.status });
+  1583→    }
+  1584→    started = true;
+  1585→    const reader = res.body?.getReader();
+  1586→    if (!reader) {
+  1587→      throw new StreamTurnError("Streaming is not supported in this browser");
+  1588→    }
+  1589→    const decoder = new TextDecoder();
+  1590→    let buf = "";
+  1591→    let finalSession: ComposeSessionState | null = null;
+  1592→    const handle = (ev: SkillEvent) => {
+  1593→      if (ev.type === "token") {
+  1594→        // THE LIVE ANSWER — never reaches the rail; the draft bubble eats it.
+  1595→        if (onToken) onToken(ev.text || "", ev.reset === true);
+  1596→        return;
+  1597→      }
+  1598→      if (ev.type === "final" && ev.session) finalSession = ev.session;
+  1599→      onEvent(ev);
+  1600→    };
+  1601→    for (;;) {
+  1602→      const { done, value } = await reader.read();
+  1603→      if (done) break;
+  1604→      buf += decoder.decode(value, { stream: true });
+  1605→      let idx: number;
+  1606→      while ((idx = buf.indexOf("\n")) >= 0) {
+  1607→        const line = buf.slice(0, idx).trim();
+  1608→        buf = buf.slice(idx + 1);
+  1609→        if (!line) continue;
+  1610→        let ev: SkillEvent;
+  1611→        try {
+  1612→          ev = JSON.parse(line) as SkillEvent;
+  1613→        } catch {
+  1614→          continue; // a torn line — the next chunk re-syncs on the newline
+  1615→        }
+  1616→        handle(ev);
+  1617→        if (ev.type === "error") {
+  1618→          throw new StreamTurnError(ev.detail || "The turn failed", {
+  1619→            status: ev.status_code ?? 503,
+  1620→            engine: true,
+  1621→            upstream: ev.upstream_status,
+  1622→          });
+  1623→        }
+  1624→      }
+  1625→    }
+  1626→    // THE FLUSH (found live in the sandbox): a final line without its
+  1627→    // trailing newline (a proxy or a re-chunked body can strip it) must
+  1628→    // still count — the last event IS the verdict.
+  1629→    const tailLine = buf.trim();
+  1630→    if (tailLine) {
+  1631→      try {
+  1632→        const ev = JSON.parse(tailLine) as SkillEvent;
+  1633→        handle(ev);
+  1634→      } catch {
+  1635→        /* a torn tail — the timeout verdict below stands */
+  1636→      }
+  1637→    }
+  1638→    if (!finalSession) {
+  1639→      throw new StreamTurnError("The turn ended without a result", {
+  1640→        engine: true,
+  1641→        status: 503,
+  1642→      });
+  1643→    }
+  1644→    return finalSession;
+  1645→  } catch (e) {
+  1646→    if (e instanceof StreamTurnError) throw e;
+  1647→    if (e instanceof DOMException && e.name === "AbortError") throw agentTurnError();
+  1648→    // A network death AFTER the stream started means the turn may already
+  1649→    // have run server-side — mark it so the caller never silently re-sends.
+  1650→    throw new StreamTurnError(
+  1651→      e instanceof Error ? e.message : "The live turn failed",
+  1652→      { engine: started }
+  1653→    );
+  1654→  } finally {
+  1655→    clearTimeout(timer);
+  1656→    if (signal) signal.removeEventListener("abort", onExternalAbort);
+  1657→  }
+  1658→}
+  1659→
+  1660→/** Download the session's rendered paper as a PDF blob. */
+  1661→export async function fetchComposePdf(sessionId: string): Promise<Blob> {
+  1662→  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}/pdf`, {
+  1663→    headers: getHeaders(),
+  1664→  });
+  1665→  if (!res.ok) throw new Error("The paper file is not ready yet");
+  1666→  return res.blob();
+  1667→}
+  1668→
+  1669→/** Download a PDF the agent's pdf-manipulation skills produced (merged /
+  1670→ *  extracted / split / watermarked) as a blob. */
+  1671→export async function fetchComposeFile(fileId: string): Promise<Blob> {
+  1672→  const res = await queuedFetch(`${API_BASE}/compose/files/${fileId}`, {
+  1673→    headers: getHeaders(),
+  1674→  });
+  1675→  if (!res.ok) {
+  1676→    throw new Error(
+  1677→      "That file isn't available right now — produce it again in the chat."
+  1678→    );
+  1679→  }
+  1680→  return res.blob();
+  1681→}
+  1682→
+  1683→export async function deleteComposeSession(sessionId: string): Promise<void> {
+  1684→  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}`, {
+  1685→    method: "DELETE",
+  1686→    headers: getHeaders(),
+  1687→  });
+  1688→  if (!res.ok) throw new Error("Could not delete the compose session");
+  1689→}
+  1690→
+  1691→// ---------------------------------------------------------------------------
+  1692→// VOICE — the talking face (user mandate: a mascot with lipsync, talking
+  1693→// back and forth in Urdu). Gemini TTS for the mascot's voice; Gemini ASR
+  1694→// for the universal dictation fix (the old Web Speech mic simply did not
+  1695→// exist on Firefox/Safari and mangled Urdu — recording + server-side
+  1696→// transcription works everywhere MediaRecorder works).
+  1697→// ---------------------------------------------------------------------------
+  1698→
+  1699→/** One spoken line as a playable object URL (audio/wav). Throws on any
+  1700→ *  failure — the caller falls back to browser speechSynthesis so the
+  1701→ *  mascot never goes mute. */
+  1702→export async function fetchSpeechUrl(text: string, language: string): Promise<string> {
+  1703→  const res = await queuedFetch(`${API_BASE}/compose/voice/speak`, {
+  1704→    method: "POST",
+  1705→    headers: getHeaders({ "Content-Type": "application/json" }),
+  1706→    body: JSON.stringify({ text, language }),
+  1707→  });
+  1708→  if (!res.ok) throw new Error(`voice engine unavailable (${res.status})`);
+  1709→  const blob = await res.blob();
+  1710→  if (!blob.size) throw new Error("voice engine returned no audio");
+  1711→  return URL.createObjectURL(blob);
+  1712→}
+  1713→
+  1714→/** One recording -> its verbatim transcript (Sindhi / Urdu / Roman Urdu /
+  1715→ *  English — in the script it was spoken). Raises the caller's Error with
+  1716→ *  the teacher-friendly detail on bad input (422) or engine hiccups (503). */
+  1717→export async function transcribeAudio(dataUrl: string, language: string): Promise<string> {
+  1718→  const res = await queuedFetch(`${API_BASE}/compose/voice/transcribe`, {
+  1719→    method: "POST",
+  1720→    headers: getHeaders({ "Content-Type": "application/json" }),
+  1721→    body: JSON.stringify({ audio_data_url: dataUrl, language }),
+  1722→  });
+  1723→  const body = await composeJson<{ text: string }>(res);
+  1724→  return (body.text || "").trim();
+  1725→}
+  1726→
+  1727→// ---------------------------------------------------------------------------
+  1728→// THE TEMPLATE LIBRARY (the strict UX flow) + THE VISION SELF-CORRECTION LOOP
+  1729→// ---------------------------------------------------------------------------
+  1730→
+  1731→let templatesCache: TemplateDef[] | null = null;
+  1732→let categoriesCache: ComposeCategory[] | null = null;
+  1733→/** THE SERVER-OWNED QUESTION SETS (the /templates payload's `question_sets`):
+  1734→ *  category id → that category's default fields. The ask-first card opens
+  1735→ *  the picked type's questions from here — the client never invents fields. */
+  1736→let questionSetsCache: Record<string, TemplateQuestionSeed[]> | null = null;
+  1737→
+  1738→/** A raw question row exactly as the server ships it. */
+  1739→export interface TemplateQuestionSeed {
+  1740→  id: string;
+  1741→  label: string;
+  1742→  placeholder: string;
+  1743→  type: string; // text | date
+  1744→  required: boolean;
+  1745→}
+  1746→
+  1747→/** The picked category's default question set from the server catalog (null
+  1748→ *  when the catalog hasn't loaded or the category is unknown). */
+  1749→export function composeQuestionSet(categoryId: string): TemplateQuestionSeed[] | null {
+  1750→  if (!categoryId) return null;
+  1751→  return questionSetsCache?.[categoryId] || null;
+  1752→}
+  1753→
+  1754→/** A DOCUMENT CATEGORY (Stage 1 of the fixed flow) — the grid the teacher
+  1755→ *  picks from before any template is shown. */
+  1756→export interface ComposeCategory {
+  1757→  id: string;
+  1758→  label: string;
+  1759→  blurb?: string;
+  1760→}
+  1761→
+  1762→/** The client-side fallback (matches the server's canonical order) — used
+  1763→ *  when an older backend hasn't learned categories yet. */
+  1764→const FALLBACK_CATEGORIES: ComposeCategory[] = [
+  1765→  { id: "application", label: "Application", blurb: "Leave, resign, request — to a principal or an HR office" },
+  1766→  { id: "exam", label: "Exam Paper", blurb: "Class tests and term exams with marks and sections" },
+  1767→  { id: "letter", label: "Letter", blurb: "Official school letters on a letterhead" },
+  1768→  { id: "worksheet", label: "Worksheet", blurb: "Practice sheets, fill-in-the-blanks, activities" },
+  1769→  { id: "notice", label: "Notice", blurb: "Announcements for parents, staff or the notice board" },
+  1770→  { id: "certificate", label: "Certificate", blurb: "Appreciation and participation awards" },
+  1771→  { id: "cover", label: "Cover Page", blurb: "Project and assignment cover sheets" },
+  1772→  { id: "invoice", label: "Invoice / Bill", blurb: "Fee bills, receipts and payment records" },
+  1773→  { id: "general", label: "Other / General", blurb: "Any other A4 document — clean starting points" },
+  1774→];
+  1775→
+  1776→/** The categories catalog (GET /compose/templates) — the canonical, ordered
+  1777→ *  Stage-1 list. Falls back to the built-in set, and (worst case) to the
+  1778→ *  distinct categories found in the templates themselves. */
+  1779→export async function fetchComposeCategories(): Promise<ComposeCategory[]> {
+  1780→  if (categoriesCache && categoriesCache.length) return categoriesCache;
+  1781→  try {
+  1782→    await fetchComposeTemplates(); // warms both caches in one request
+  1783→  } catch {
+  1784→    /* the fallback below still gives a usable grid */
+  1785→  }
+  1786→  if (categoriesCache && categoriesCache.length) return categoriesCache;
+  1787→  if (templatesCache && templatesCache.length) {
+  1788→    const seen: ComposeCategory[] = [];
+  1789→    for (const t of templatesCache) {
+  1790→      if (!seen.some((c) => c.id === t.category)) {
+  1791→        const fb = FALLBACK_CATEGORIES.find((c) => c.id === t.category);
+  1792→        seen.push(fb || { id: t.category, label: t.category, blurb: "4 designs" });
+  1793→      }
+  1794→    }
+  1795→    return seen;
+  1796→  }
+  1797→  return FALLBACK_CATEGORIES;
+  1798→}
+  1799→
+  1800→/** The server-owned visual template catalog (GET /compose/templates) —
+  1801→ *  metadata AND each template's complete A4 html: the carousel thumbnail
+  1802→ *  renders the real document the teacher will get. Fetched once, cached in
+  1803→ *  memory; a failure surfaces to the carousel (the flow needs the cards). */
+  1804→export async function fetchComposeTemplates(): Promise<TemplateDef[]> {
+  1805→  if (templatesCache && templatesCache.length) return templatesCache;
+  1806→  const res = await queuedFetch(`${API_BASE}/compose/templates`, {
+  1807→    headers: getHeaders(),
+  1808→  });
+  1809→  const body = await composeJson<{
+  1810→    version: number;
+  1811→    categories?: ComposeCategory[];
+  1812→    templates: TemplateDef[];
+  1813→    question_sets?: Record<string, TemplateQuestionSeed[]>;
+  1814→  }>(res);
+  1815→  templatesCache = Array.isArray(body.templates) ? body.templates : [];
+  1816→  categoriesCache = Array.isArray(body.categories) && body.categories.length
+  1817→    ? body.categories
+  1818→    : null;
+  1819→  questionSetsCache =
+  1820→    body.question_sets && typeof body.question_sets === "object"
+  1821→      ? body.question_sets
+  1822→      : null;
+  1823→  return templatesCache;
+  1824→}
+  1825→
+  1826→/** THE VISION QA verdict shape (POST /compose/{id}/vision-qa): "ready" —
+  1827→ *  the rendering is clean; "fixed" — the VLM caught a defect and the
+  1828→ *  self-heal round landed a new version; "fix_failed" — a bug was seen but
+  1829→ *  the rewrite failed; "unknown" — the QA engine hiccuped (stand down,
+  1830→ *  never a fake all-clear). */
+  1831→export interface VisionQAResult {
+  1832→  verdict: "ready" | "fixed" | "fix_failed" | "unknown";
+  1833→  issues: Array<{ severity?: string; page?: number; where?: string; problem?: string }>;
+  1834→  document?: DocumentArtifact | null;
+  1835→  version?: number;
+  1836→}
+  1837→
+  1838→/** The Vision-Based Self-Correction Loop's client half: the rendered A4
+  1839→ *  page screenshots go back to the VLM; a detected visual bug triggers an
+  1840→ *  autonomous rewrite server-side and the corrected artifact comes back for
+  1841→ *  a seamless hot-swap. */
+  1842→export async function runVisionQA(
+  1843→  sessionId: string,
+  1844→  docId: string,
+  1845→  screenshots: string[]
+  1846→): Promise<VisionQAResult> {
+  1847→  const res = await agentTurnFetch(`${API_BASE}/compose/${sessionId}/vision-qa`, {
+  1848→    method: "POST",
+  1849→    headers: getHeaders({ "Content-Type": "application/json" }),
+  1850→    body: JSON.stringify({ doc_id: docId, screenshots }),
+  1851→  });
+  1852→  return composeJson<VisionQAResult>(res);
+  1853→}
+  1854→
+  1855→/** Deterministically point the live document at one of its stored versions
+  1856→ *  (the version chips) — no model call, a real persisted mutation. */
+  1857→export async function selectDocumentVersion(
+  1858→  sessionId: string,
+  1859→  version: number
+  1860→): Promise<ComposeSessionState> {
+  1861→  return selectPaperVersion(sessionId, version);
+  1862→}
+  1863→
