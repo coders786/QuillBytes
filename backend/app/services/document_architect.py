@@ -499,27 +499,60 @@ def author_document(
 
     response = client.models.generate_content(model=gen_model, contents=contents_out, config=config)
     html = _pull(response)
-    # THE CROP-CARRY GUARD (#47, the replica law's teeth): the base's image
-    # crops (signature/stamp/logo data URLs) must survive into the output —
-    # a dropped crop is the #1 visible way a \"copy\" loses the design. One
-    # deterministic corrective retry carries them; a retry that does not
-    # improve is discarded.
-    if looks_like_html(html) and base_html:
-        missing = _missing_crops(base_html, html)
-        if missing > 0:
+    # THE REPLICA GUARDS (#47, the replica law's teeth — deterministic, zero
+    # tokens): the design source is the base template (creates) or the live
+    # document (edits — the seed path). Two structural checks, one
+    # corrective retry, and a LAST-RESORT GRAFT so the design can never be
+    # lost to the model's rewrite mood (found live: the carry note alone
+    # did not survive Flash-Lite's rewrite instinct).
+    design_src = base_html or current_html
+    if looks_like_html(html) and design_src:
+        missing_crops = _missing_crops(design_src, html)
+        missing_rules = _missing_style_rules(design_src, html)
+        if missing_crops > 0 or missing_rules > 0:
+            what = (
+                (f"{missing_crops} image crop(s)" if missing_crops else "")
+                + (" and " if missing_crops and missing_rules else "")
+                + (f"{missing_rules} <style> rule(s)" if missing_rules else "")
+            )
             retry_crops = list(contents_out) + [types.Content(role="user", parts=[types.Part.from_text(
-                text=f"SYSTEM NOTE: your output DROPPED {missing} image crop(s) (img tags with "
-                     "data:image srcs) that exist in the BASE TEMPLATE. The replica law requires "
-                     "every base <img> carried over byte-for-byte. Resend the COMPLETE document "
-                     "with all base image crops included exactly as given."
+                text=f"SYSTEM NOTE: your output DROPPED {what} that exist in the BASE DESIGN. "
+                     "The replica law requires the design VERBATIM: reuse the base's <style> block "
+                     "word-for-word and carry every base <img> tag over byte-for-byte. Resend the "
+                     "COMPLETE document with the design intact — only the text content changes."
             )])]
             try:
                 response2 = client.models.generate_content(model=gen_model, contents=retry_crops, config=config)
                 html2 = _pull(response2)
-                if looks_like_html(html2) and _missing_crops(base_html, html2) < missing:
-                    html = html2
+                if looks_like_html(html2):
+                    better_crops = _missing_crops(design_src, html2) <= missing_crops
+                    better_rules = _missing_style_rules(design_src, html2) <= missing_rules
+                    if better_crops and better_rules and (missing_crops or missing_rules):
+                        html = html2
             except Exception:  # noqa: BLE001 — keep the first output
                 pass
+        # THE LAST-RESORT GRAFT: the model ignored even the explicit note —
+        # the design travels DETERMINISTICALLY.
+        if looks_like_html(html):
+            # (a) the <style> block is content-independent: when the output
+            # lost HALF the base's rules, the base's style block swaps in
+            # verbatim (the class names travel with the html it copied).
+            rules_missing = _missing_style_rules(design_src, html)
+            sm = re.search(r"<style[^>]*>(.*?)</style>", design_src, re.S | re.I)
+            total_rules = len([r for r in sm.group(1).split("}") if r.strip()]) if sm else 0
+            if rules_missing and total_rules and rules_missing >= max(1, total_rules // 2):
+                if re.search(r"<style[^>]*>.*?</style>", html, re.S | re.I):
+                    html = re.sub(r"<style[^>]*>.*?</style>", sm.group(0), html, count=1, flags=re.S | re.I)
+                else:
+                    html = html.replace("</head>", "<style>" + sm.group(1) + "</style></head>", 1)
+            # (b) the crops: when the output carried NONE of the base's
+            # image crops, the base's full <img> tags re-attach before
+            # </body> — a stamp at the page foot beats a lost stamp.
+            total_crops = len(re.findall(r'src="(data:image/[^";]{0,48})', design_src))
+            if total_crops and _missing_crops(design_src, html) == total_crops:
+                imgs = [t for t in re.findall(r"<img\b[^>]*>", design_src, re.I) if 'src="data:image/' in t]
+                if imgs and "</body>" in html:
+                    html = html.replace("</body>", "".join(imgs) + "</body>", 1)
     if looks_like_html(html):
         return html
     if not html:
@@ -552,6 +585,24 @@ def _missing_crops(base_html: str, out_html: str) -> int:
         return 0
     out = out_html or ""
     return sum(1 for s in srcs if s[:48] not in out)
+
+
+def _missing_style_rules(base_html: str, out_html: str) -> int:
+    """How many of the base's <style> rules the output dropped — the CSS IS
+    the design (letterhead colours, fonts, layout bands); a rewrite that
+    invents its own styles is the re-imagining the replica law forbids.
+    Matching collapses whitespace (identical CSS must count as kept)."""
+    import re as _re
+
+    m = _re.search(r"<style[^>]*>(.*?)</style>", base_html or "", _re.S | _re.I)
+    if not m:
+        return 0
+    rules = [_re.sub(r"\s+", "", r) for r in m.group(1).split("}") if r.strip()]
+    if not rules:
+        return 0
+    om = _re.search(r"<style[^>]*>(.*?)</style>", out_html or "", _re.S | _re.I)
+    out_css = _re.sub(r"\s+", "", om.group(1)) if om else ""
+    return sum(1 for r in rules if r[:60] not in out_css)
 
 VISION_QA_SYSTEM = """You are the Vision QA inspector inside the Autonomous Document Architect.
 You receive screenshot(s) of an A4 document (210mm x 297mm) that an AI just wrote in HTML,

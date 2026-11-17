@@ -1637,3 +1637,39 @@ def test_photo_replica_net_runs_the_digitizer(monkeypatch):
     evs = [e["type"] for e in result["tool_events"]]
     assert "document_created" in evs
     assert rec["author_calls"] == 0  # the guess never ran on a copy ask
+
+
+def test_style_graft_restores_the_dropped_design_css():
+    """The model rewrote the styles despite the carry note — the base's
+    <style> block swaps back in VERBATIM (deterministic, zero tokens)."""
+    _genai, types = ca._ensure_sdk()
+    base = (
+        '<!DOCTYPE html><html><head><style>'
+        '.hdr{color:#1a4d2e;border-bottom:3px solid #1a4d2e}'
+        '.sub{color:#444;font-size:10pt}'
+        '.ttl{font-weight:700;text-align:center}'
+        '.row{border:1px solid #999;padding:2mm}'
+        '</style></head><body><div class="page hdr">Letterhead</div></body></html>'
+    )
+    rewrite = '<!DOCTYPE html><html><head><style>body{margin:0}</style></head><body><div class="page hdr">Letterhead</div></body></html>'
+    client = _CaptureAuthorClient([_FakeResponse(text=rewrite), _FakeResponse(text=rewrite)])
+    out = arch.author_document(client, types, [], instruction="fill", base_html=base)
+    # the base's design rules travel back into the output
+    assert ".hdr{color:#1a4d2e" in out
+    assert ".row{border:1px solid #999" in out
+
+
+def test_crop_graft_reattaches_all_lost_crops():
+    """When the output carried NONE of the base's crops, the base's <img>
+    tags re-attach deterministically before </body>."""
+    _genai, types = ca._ensure_sdk()
+    crop1 = "data:image/png;base64,CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"
+    base = (
+        '<!DOCTYPE html><html><body><div class="page">'
+        f'<img src="{crop1}" alt="stamp">'
+        "</div></body></html>"
+    )
+    rewrite = '<!DOCTYPE html><html><body><div class="page">text only</div></body></html>'
+    client = _CaptureAuthorClient([_FakeResponse(text=rewrite), _FakeResponse(text=rewrite)])
+    out = arch.author_document(client, types, [], instruction="fill", base_html=base)
+    assert crop1[:48] in out and "<img" in out
