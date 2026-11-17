@@ -216,6 +216,15 @@ class ComposeMessageIn(BaseModel):
         "template's complete HTML becomes the author engine's base this turn. "
         "Absence keeps whatever pick the chat already holds.",
     )
+    template_base_html: Optional[str] = Field(
+        default=None,
+        max_length=6_000_000,
+        description="THE USER TEMPLATE'S OWN HTML (#46/#47): rides ONLY for a "
+        "user:<id> pick — the digitized design the teacher uploaded, seeded as "
+        "the artifact's v1 so the author round runs as an in-place EDIT. Without "
+        "this field on ComposeMessageIn the pick's base silently vanished "
+        "(found live: the pick turn built from scratch, the design gone).",
+    )
     memory_index: Optional[List[Dict[str, Any]]] = Field(
         default=None,
         max_length=40,

@@ -1680,8 +1680,10 @@ export default function ChatPage() {
       void send(
         // "Selected template:" rides the instruction — the deterministic
         // answers net treats the pick as the teacher's ORDER (the flow's
-        // last mile can never depend on the model's mood).
-        `Selected template: ${t.title} (my uploaded design)\nDetails: make a new document in EXACTLY this design's format — fresh content for what I need now. Ask me if something important is missing.`,
+        // last mile can never depend on the model's mood). #47: the design
+        // is ALREADY ON SCREEN as v1 (seeded) — the framing is an EDIT:
+        // fill the design, never rebuild it.
+        `Selected template: ${t.title} (my uploaded design — already on screen as v1)\nTask: an EDIT of the current document — fill it with fresh content for what I need now. Keep every style, image, table and layout byte identical (the replica law); change only the text content.\nAsk: whatever I asked in this chat. Ask me if something important is missing.`,
         undefined,
         { template: `user:${t.id}` }
       );
