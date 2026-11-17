@@ -3706,6 +3706,10 @@ def run_agent_turn(
             )
             and not any(n == TOOL_AUTHOR_DOCUMENT for n, _ in calls)
             and _current_artifact(state)[0] is None
+            # THE DESIGN ALREADY RIDES THE TURN (#46): a user-template pick
+            # carries its own base html — Step 1/Step 2 are DONE, the shelf
+            # must never re-open over the teacher's chosen design.
+            and not template_base_html
         ):
             # THE INTAKE EXTRACTOR (the "leave application is a LETTER?"
             # fix): the category and the already-given details come from

@@ -1678,7 +1678,10 @@ export default function ChatPage() {
       if (sending) return;
       pendingUserTplRef.current = t;
       void send(
-        `Make a new document using MY saved design "${t.title}" — same format, fresh content for what I need now. Ask me if something important is missing.`,
+        // "Selected template:" rides the instruction — the deterministic
+        // answers net treats the pick as the teacher's ORDER (the flow's
+        // last mile can never depend on the model's mood).
+        `Selected template: ${t.title} (my uploaded design)\nDetails: make a new document in EXACTLY this design's format — fresh content for what I need now. Ask me if something important is missing.`,
         undefined,
         { template: `user:${t.id}` }
       );
