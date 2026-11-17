@@ -1,0 +1,853 @@
+     1→"use client";
+     2→
+     3→import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+     4→import {
+     5→  fetchSpeechUrl,
+     6→  getHeaders,
+     7→  queuedFetch,
+     8→  transcribeAudio,
+     9→} from "@/lib/api";
+    10→import { createVoiceDsp, type VoiceDspChain } from "@/lib/voice/dsp";
+    11→import {
+    12→  getVoiceState,
+    13→  setVoiceState,
+    14→  subscribe as subscribeStore,
+    15→  voiceAmplitude,
+    16→  type VoiceIntake,
+    17→  type VoicePhase,
+    18→} from "@/lib/voice/store";
+    19→import { tryStartLiveSession, stopLiveSession } from "@/lib/voice/live";
+    20→
+    21→/**
+    22→ * engine — THE HANDS-FREE VOICE AGENT (overhaul mandates #2 + #4):
+    23→ *
+    24→ * "Autonomous bidirectional AI — Golu must act as an autonomous human
+    25→ *  listener, capable of fluid conversation, active listening, and handling
+    26→ *  mid-sentence interruptions (barge-in) naturally."
+    27→ * "Completely remove traditional recording UX constraints. 100% hands-free
+    28→ *  and continuous using automatic VAD — the user speaks naturally at any
+    29→ *  time."
+    30→ *
+    31→ * So there is NO push-to-talk, NO Done button, NO stop switch, NO state
+    32→ * the teacher must manage. The agent runs a continuous loop:
+    33→ *
+    34→ *   mic → [VAD: adaptive noise floor + hysteresis] → utterance captured
+    35→ *        → Gemini ASR → /voice/converse (Golu's reply + SILENT intake
+    36→ *        extraction) → sentence queue → Gemini TTS → DSP character chain
+    37→ *        → speakers → (ears stay open — a sustained voice BARGES IN,
+    38→ *        killing the queue mid-word and returning to listening)
+    39→ *
+    40→ * Brains: the Gemini Flash LIVE API (full duplex, server-side VAD +
+    41→ * interruption) when a key is configured, otherwise the same relay loop
+    42→ * over the deployed Gemini plumbing — identical UX, identical hands-free
+    43→ * contract, identical DSP voice.
+    44→ */
+    45→
+    46→const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
+    47→
+    48→/** VAD tuning (frames are rAF ticks ≈ 16.7ms). */
+    49→const START_FRAMES = 4; // ~65ms of sustained energy opens the ears
+    50→const END_SILENCE_FRAMES = 46; // ~770ms of quiet closes them
+    51→const MIN_SPEECH_FRAMES = 18; // ~300ms minimum to bother the engine
+    52→const MAX_SPEECH_MS = 45_000; // one natural thought, force-processed
+    53→const BARGE_FRAMES = 20; // ~330ms sustained voice while Golu talks
+    54→const LISTEN_GUARD_MS = 380; // echo-settle guard after Golu finishes
+    55→const PRE_ROLL_MS = 260; // audio kept before the detected onset
+    56→const START_ABS = 0.016; // absolute floor (avoids silent-room chatter)
+    57→const BARGE_ABS = 0.028; // barge-in needs MORE energy than a start
+    58→
+    59→export interface VoicePanelQuestion {
+    60→  label: string;
+    61→  options: string[];
+    62→}
+    63→
+    64→export interface VoiceAgentHooks {
+    65→  lang: () => "sindhi" | "urdu" | "english";
+    66→  /** The document engine's pending panel questions (latest message). */
+    67→  getPanel: () => VoicePanelQuestion[];
+    68→  getSessionTitle: () => string;
+    69→  getPaperLanguage: () => string;
+    70→  /** The silent extractor says READY — dispatch through the normal chat
+    71→   *  pipeline (the document engine does the rest; zero UI cards). */
+    72→  onReadySubmit: (text: string) => void;
+    73→}
+    74→
+    75→type Turn = { role: "teacher" | "golu"; text: string };
+    76→
+    77→function rmsOf(data: Float32Array): number {
+    78→  let sum = 0;
+    79→  for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
+    80→  return Math.sqrt(sum / data.length);
+    81→}
+    82→
+    83→/** Linear resample to 16 kHz mono — the ASR contract. */
+    84→function resample16k(input: Float32Array, srcRate: number): Float32Array {
+    85→  if (Math.abs(srcRate - 16000) < 1) return input;
+    86→  const ratio = srcRate / 16000;
+    87→  const outLen = Math.max(1, Math.floor(input.length / ratio));
+    88→  const out = new Float32Array(outLen);
+    89→  for (let i = 0; i < outLen; i++) {
+    90→    const pos = i * ratio;
+    91→    const i0 = Math.floor(pos);
+    92→    const frac = pos - i0;
+    93→    const a = input[i0] ?? 0;
+    94→    const b = input[Math.min(input.length - 1, i0 + 1)] ?? 0;
+    95→    out[i] = a + (b - a) * frac;
+    96→  }
+    97→  return out;
+    98→}
+    99→
+   100→function encodeWavDataUrl(samples: Float32Array, rate: number): string {
+   101→  const buf = new ArrayBuffer(44 + samples.length * 2);
+   102→  const v = new DataView(buf);
+   103→  const str = (off: number, s: string) => {
+   104→    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+   105→  };
+   106→  str(0, "RIFF");
+   107→  v.setUint32(4, 36 + samples.length * 2, true);
+   108→  str(8, "WAVE");
+   109→  str(12, "fmt ");
+   110→  v.setUint32(16, 16, true);
+   111→  v.setUint16(20, 1, true);
+   112→  v.setUint16(22, 1, true);
+   113→  v.setUint32(24, rate, true);
+   114→  v.setUint32(28, rate * 2, true);
+   115→  v.setUint16(32, 2, true);
+   116→  v.setUint16(34, 16, true);
+   117→  str(36, "data");
+   118→  v.setUint32(40, samples.length * 2, true);
+   119→  for (let i = 0; i < samples.length; i++) {
+   120→    const s = Math.max(-1, Math.min(1, samples[i]));
+   121→    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+   122→  }
+   123→  // Chunked base64 (btoa chokes on large single shots on some engines).
+   124→  const bytes = new Uint8Array(buf);
+   125→  let bin = "";
+   126→  const CH = 0x8000;
+   127→  for (let i = 0; i < bytes.length; i += CH) {
+   128→    bin += String.fromCharCode.apply(
+   129→      null,
+   130→      bytes.subarray(i, i + CH) as unknown as number[]
+   131→    );
+   132→  }
+   133→  return `data:audio/wav;base64,${btoa(bin)}`;
+   134→}
+   135→
+   136→/** Urdu-aware sentence splitter — ۔ ؟ ! . all end a spoken line. */
+   137→function splitSentences(text: string): string[] {
+   138→  const parts = text
+   139→    .replace(/\s+/g, " ")
+   140→    .split(/(?<=[۔؟!?.])\s+/)
+   141→    .map((s) => s.trim())
+   142→    .filter(Boolean);
+   143→  const lines: string[] = [];
+   144→  for (const p of parts) {
+   145→    if (p.length <= 390) {
+   146→      lines.push(p);
+   147→      continue;
+   148→    }
+   149→    // Very long clause — split on commas so TTS never truncates mid-thought.
+   150→    let cur = "";
+   151→    for (const piece of p.split(/(?<=[،,;؛])\s+/)) {
+   152→      if ((cur + " " + piece).trim().length > 380) {
+   153→        if (cur) lines.push(cur.trim());
+   154→        cur = piece;
+   155→      } else {
+   156→        cur = `${cur} ${piece}`.trim();
+   157→      }
+   158→    }
+   159→    if (cur.trim()) lines.push(cur.trim());
+   160→  }
+   161→  return lines.slice(0, 6);
+   162→}
+   163→
+   164→function whisperError(msg: string) {
+   165→  setVoiceState({ error: msg });
+   166→  window.setTimeout(() => {
+   167→    if (getVoiceState().error === msg) setVoiceState({ error: null });
+   168→  }, 3800);
+   169→}
+   170→
+   171→class VoiceAgent {
+   172→  private hooks: VoiceAgentHooks | null = null;
+   173→  private ctx: AudioContext | null = null;
+   174→  private micStream: MediaStream | null = null;
+   175→  private micSource: MediaStreamAudioSourceNode | null = null;
+   176→  private captureNode: AudioWorkletNode | null = null;
+   177→  private micAnalyser: AnalyserNode | null = null;
+   178→  private micData: Float32Array | null = null;
+   179→  private dsp: VoiceDspChain | null = null;
+   180→  private dspData: Float32Array | null = null;
+   181→  private rafId = 0;
+   182→  private starting = false;
+   183→
+   184→  // VAD machine
+   185→  private floor = 0.006;
+   186→  private above = 0;
+   187→  private below = 0;
+   188→  private barge = 0;
+   189→  private speechFrames = 0;
+   190→  private speechStartAt = 0;
+   191→  private capturing = false;
+   192→  private listenGuardUntil = 0;
+   193→
+   194→  // capture ring
+   195→  private chunks: Float32Array[] = [];
+   196→  private chunkSamples = 0;
+   197→  private startSample = 0;
+   198→
+   199→  // playback
+   200→  private playToken = 0;
+   201→  private currentSource: AudioBufferSourceNode | null = null;
+   202→  private aborts = new Set<AbortController>();
+   203→
+   204→  // conversation
+   205→  private history: Turn[] = [];
+   206→  private intakes: VoiceIntake[] = [];
+   207→  private busy = false;
+   208→  private liveActive = false;
+   209→  private liveBlocked = false;
+   210→  private livePush: ((chunk: Float32Array) => void) | null = null;
+   211→
+   212→  bindHooks(hooks: VoiceAgentHooks) {
+   213→    this.hooks = hooks;
+   214→  }
+   215→
+   216→  get phase(): VoicePhase {
+   217→    return getVoiceState().phase;
+   218→  }
+   219→
+   220→  private setPhase(p: VoicePhase) {
+   221→    if (getVoiceState().phase !== p) setVoiceState({ phase: p });
+   222→  }
+   223→
+   224→  async toggle(): Promise<void> {
+   225→    if (this.phase === "off" && !this.starting) {
+   226→      await this.start();
+   227→    } else if (this.phase !== "starting") {
+   228→      this.stop();
+   229→    }
+   230→  }
+   231→
+   232→  async start(): Promise<void> {
+   233→    if (this.starting || this.phase !== "off") return;
+   234→    this.starting = true;
+   235→    this.setPhase("starting");
+   236→    try {
+   237→      await this.ensureAudio();
+   238→      this.history = [];
+   239→      this.intakes = [];
+   240→      setVoiceState({ intakes: [], heard: "", reply: "", error: null });
+   241→
+   242→      // BRAIN SELECTION: real Gemini Live when a key exists (and this
+   243→      // session hasn't already seen it fail); the relay loop over the
+   244→      // deployed Gemini plumbing otherwise. Same hands-free UX.
+   245→      const key = process.env.NEXT_PUBLIC_GEMINI_API_KEY || "";
+   246→      if (key && !this.liveBlocked) {
+   247→        try {
+   248→          this.livePush = await tryStartLiveSession({
+   249→            apiKey: key,
+   250→            lang: this.hooks?.lang() || "english",
+   251→            system: this.liveSystemPrompt(),
+   252→            chain: this.dsp!,
+   253→            ctx: this.ctx!,
+   254→            onUserText: (t) => {
+   255→              this.setPhase("hearing");
+   256→              setVoiceState({ heard: t });
+   257→            },
+   258→            onUserTurnEnd: () => void this.onLiveTurnEnd(),
+   259→            onGoluText: (t) => setVoiceState({ reply: t }),
+   260→            onTalkingChange: (talking) => {
+   261→              if (talking) this.setPhase("talking");
+   262→              else {
+   263→                this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+   264→                this.setPhase("listening");
+   265→              }
+   266→            },
+   267→            onFail: () => {
+   268→              // The live socket died mid-session — fall back to the relay
+   269→              // brain transparently so the teacher is never left hanging.
+   270→              if (this.phase === "off" || this.liveBlocked) return;
+   271→              this.liveBlocked = true;
+   272→              whisperError("Live brain chala gaya — relay par wapas");
+   273→              this.stop();
+   274→              void this.start();
+   275→            },
+   276→          });
+   277→          this.liveActive = true;
+   278→          setVoiceState({ brain: "gemini-live" });
+   279→        } catch {
+   280→          this.liveActive = false;
+   281→          setVoiceState({ brain: "relay" });
+   282→        }
+   283→      }
+   284→
+   285→      this.setPhase("listening");
+   286→      this.startVadLoop();
+   287→    } catch (e) {
+   288→      this.setPhase("off");
+   289→      whisperError(
+   290→        e instanceof Error && /permission|denied|NotAllowed/i.test(e.message)
+   291→          ? "Microphone permission chahiye — browser mein allow karein"
+   292→          : "Mic nahi khula — ek baar phir try karein"
+   293→      );
+   294→      this.teardownAudio();
+   295→    } finally {
+   296→      this.starting = false;
+   297→    }
+   298→  }
+   299→
+   300→  stop() {
+   301→    this.stopPlayback(false);
+   302→    this.teardownAudio();
+   303→    stopLiveSession();
+   304→    this.livePush = null;
+   305→    this.liveActive = false;
+   306→    this.liveBlocked = false;
+   307→    this.capturing = false;
+   308→    this.history = [];
+   309→    this.intakes = [];
+   310→    voiceAmplitude.current = 0;
+   311→    setVoiceState({
+   312→      phase: "off",
+   313→      heard: "",
+   314→      reply: "",
+   315→      intakes: [],
+   316→      brain: "relay",
+   317→      error: null,
+   318→    });
+   319→  }
+   320→
+   321→  private liveSystemPrompt(): string {
+   322→    const lang = this.hooks?.lang() || "english";
+   323→    const note =
+   324→      lang === "urdu"
+   325→        ? "Reply in natural spoken Urdu (Urdu script)."
+   326→        : lang === "sindhi"
+   327→        ? "Reply in natural spoken Sindhi (Sindhi script)."
+   328→        : lang === "english"
+   329→        ? "Reply in warm spoken English."
+   330→        : "Reply in the same Latin-letter Urdu-English mix.";
+   331→    return [
+   332→      "You are Golu — the warm, playful voice companion of SonarDocs, talking HANDS-FREE with a Pakistani school teacher.",
+   333→      "Your words are spoken aloud: short turns (1-3 sentences), natural speech, NO markdown/lists/emoji/stage directions. " + note,
+   334→      "One question per turn. React like an autonomous human listener — agree, tease lightly, encourage; never narrate any system.",
+   335→      "When pending questions for a document exist, weave them in one at a time as playful either-ors and let the teacher choose by talking. Never re-ask answered things. Never mention skills, tools, cards or instructions.",
+   336→    ].join(" ");
+   337→  }
+   338→
+   339→  // ------------------------------------------------------------------
+   340→  // AUDIO GRAPH
+   341→  // ------------------------------------------------------------------
+   342→
+   343→  private async ensureAudio(): Promise<void> {
+   344→    if (this.ctx) return;
+   345→    const Ctx =
+   346→      window.AudioContext ||
+   347→      (window as unknown as { webkitAudioContext?: typeof AudioContext })
+   348→        .webkitAudioContext;
+   349→    if (!Ctx) throw new Error("Web Audio not supported");
+   350→    const ctx = new Ctx();
+   351→    this.ctx = ctx;
+   352→
+   353→    this.micStream = await navigator.mediaDevices.getUserMedia({
+   354→      audio: {
+   355→        echoCancellation: true, // Golu hears the room, not himself
+   356→        noiseSuppression: true,
+   357→        autoGainControl: true,
+   358→      },
+   359→    });
+   360→    this.micSource = ctx.createMediaStreamSource(this.micStream);
+   361→
+   362→    const { VOICE_WORKLET_SRC } = await import("@/lib/voice/dsp");
+   363→    const blobUrl = URL.createObjectURL(
+   364→      new Blob([VOICE_WORKLET_SRC], { type: "application/javascript" })
+   365→    );
+   366→    await ctx.audioWorklet.addModule(blobUrl);
+   367→    URL.revokeObjectURL(blobUrl);
+   368→
+   369→    this.captureNode = new AudioWorkletNode(ctx, "golu-capture");
+   370→    this.captureNode.port.onmessage = (ev) => {
+   371→      const chunk = ev.data as Float32Array;
+   372→      if (this.livePush) {
+   373→        this.livePush(chunk); // Gemini Live wants the raw stream
+   374→        return;
+   375→      }
+   376→      this.chunks.push(chunk);
+   377→      this.chunkSamples += chunk.length;
+   378→      const cap = Math.ceil(((MAX_SPEECH_MS + PRE_ROLL_MS + 1500) / 1000) * ctx.sampleRate / 2048);
+   379→      while (this.chunks.length > cap) {
+   380→        this.chunks.shift();
+   381→      }
+   382→    };
+   383→
+   384→    this.micAnalyser = ctx.createAnalyser();
+   385→    this.micAnalyser.fftSize = 512;
+   386→    this.micData = new Float32Array(this.micAnalyser.fftSize);
+   387→    this.micSource.connect(this.micAnalyser);
+   388→    this.micSource.connect(this.captureNode);
+   389→
+   390→    this.dsp = await createVoiceDsp(ctx);
+   391→    this.dspData = new Float32Array(this.dsp.analyser.fftSize);
+   392→
+   393→    await ctx.resume().catch(() => undefined);
+   394→  }
+   395→
+   396→  private teardownAudio() {
+   397→    if (this.rafId) {
+   398→      cancelAnimationFrame(this.rafId);
+   399→      this.rafId = 0;
+   400→    }
+   401→    this.dsp?.dispose();
+   402→    this.dsp = null;
+   403→    try {
+   404→      this.captureNode?.disconnect();
+   405→      this.micSource?.disconnect();
+   406→    } catch {
+   407→      /* already dead */
+   408→    }
+   409→    this.captureNode = null;
+   410→    this.micSource = null;
+   411→    this.micAnalyser = null;
+   412→    this.micData = null;
+   413→    this.dspData = null;
+   414→    this.micStream?.getTracks().forEach((t) => t.stop());
+   415→    this.micStream = null;
+   416→    if (this.ctx) {
+   417→      void this.ctx.close().catch(() => undefined);
+   418→      this.ctx = null;
+   419→    }
+   420→    this.chunks = [];
+   421→    this.chunkSamples = 0;
+   422→    this.above = 0;
+   423→    this.below = 0;
+   424→    this.barge = 0;
+   425→    this.speechFrames = 0;
+   426→    this.capturing = false;
+   427→    this.busy = false;
+   428→  }
+   429→
+   430→  // ------------------------------------------------------------------
+   431→  // THE VAD LOOP — the ears that never close
+   432→  // ------------------------------------------------------------------
+   433→
+   434→  private startVadLoop() {
+   435→    const tick = () => {
+   436→      this.rafId = requestAnimationFrame(tick);
+   437→      const ctx = this.ctx;
+   438→      if (!ctx) return;
+   439→
+   440→      // Lipsync amplitude from Golu's own output chain.
+   441→      if (this.dsp && this.dspData) {
+   442→        this.dsp.analyser.getFloatTimeDomainData(
+   443→          this.dspData as Float32Array<ArrayBuffer>
+   444→        );
+   445→        const amp = this.phase === "talking" ? Math.min(1, rmsOf(this.dspData) * 7) : 0;
+   446→        voiceAmplitude.current += (amp - voiceAmplitude.current) * 0.4;
+   447→      }
+   448→
+   449→      if (!this.micAnalyser || !this.micData) return;
+   450→      this.micAnalyser.getFloatTimeDomainData(
+   451→        this.micData as Float32Array<ArrayBuffer>
+   452→      );
+   453→      const rms = rmsOf(this.micData);
+   454→      const now = performance.now();
+   455→
+   456→      // Adaptive noise floor — learns the room while merely listening.
+   457→      if (this.phase === "listening" || this.phase === "hearing") {
+   458→        if (rms < this.floor) this.floor = rms;
+   459→        else this.floor += (rms - this.floor) * 0.004;
+   460→        this.floor = Math.min(0.05, Math.max(0.002, this.floor));
+   461→      }
+   462→
+   463→      // BARGE-IN — while Golu speaks, sustained human energy kills him
+   464→      // mid-word (the AEC keeps his own leakage under the threshold).
+   465→      if (this.phase === "talking") {
+   466→        if (rms > Math.max(BARGE_ABS, this.floor * 3.2)) {
+   467→          this.barge += 1;
+   468→          if (this.barge >= BARGE_FRAMES) {
+   469→            this.barge = 0;
+   470→            this.bargeIn();
+   471→          }
+   472→        } else {
+   473→          this.barge = Math.max(0, this.barge - 1);
+   474→        }
+   475→        return;
+   476→      }
+   477→
+   478→      // THE LIVE BRAIN owns turn detection (server-side VAD + interruption);
+   479→      // the relay segmentation machine below only runs when relay drives.
+   480→      if (this.liveActive) return;
+   481→      if (this.busy || this.phase === "thinking") return;
+   482→
+   483→      if (this.phase !== "listening" && this.phase !== "hearing") return;
+   484→      if (now < this.listenGuardUntil) return;
+   485→
+   486→      const startGate = Math.max(START_ABS, this.floor * 2.4);
+   487→      const endGate = Math.max(START_ABS * 0.75, this.floor * 1.5);
+   488→
+   489→      if (!this.capturing) {
+   490→        if (rms > startGate) {
+   491→          this.above += 1;
+   492→          if (this.above >= START_FRAMES) {
+   493→            this.capturing = true;
+   494→            this.speechFrames = 0;
+   495→            this.speechStartAt = now;
+   496→            this.startSample = Math.max(
+   497→              0,
+   498→              this.chunkSamples - Math.ceil((PRE_ROLL_MS / 1000) * ctx.sampleRate)
+   499→            );
+   500→            this.setPhase("hearing");
+   501→            this.below = 0;
+   502→          }
+   503→        } else {
+   504→          this.above = 0;
+   505→        }
+   506→      } else {
+   507→        this.speechFrames += 1;
+   508→        if (rms < endGate) {
+   509→          this.below += 1;
+   510→          if (this.below >= END_SILENCE_FRAMES) {
+   511→            this.endUtterance();
+   512→          }
+   513→        } else {
+   514→          this.below = 0;
+   515→        }
+   516→        if (now - this.speechStartAt > MAX_SPEECH_MS) {
+   517→          this.endUtterance();
+   518→        }
+   519→      }
+   520→    };
+   521→    this.rafId = requestAnimationFrame(tick);
+   522→  }
+   523→
+   524→  /** Golu stops mid-word; the teacher's voice takes the floor. */
+   525→  private bargeIn() {
+   526→    this.stopPlayback(true);
+   527→    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+   528→    this.capturing = false;
+   529→    this.setPhase("listening");
+   530→  }
+   531→
+   532→  private stopPlayback(_barge: boolean) {
+   533→    this.playToken += 1;
+   534→    this.currentSource?.stop();
+   535→    this.currentSource = null;
+   536→    this.aborts.forEach((a) => a.abort());
+   537→    this.aborts.clear();
+   538→    voiceAmplitude.current = 0;
+   539→  }
+   540→
+   541→  // ------------------------------------------------------------------
+   542→  // UTTERANCE → MEANING → VOICE
+   543→  // ------------------------------------------------------------------
+   544→
+   545→  private endUtterance() {
+   546→    const ctx = this.ctx;
+   547→    if (!ctx) return;
+   548→    this.capturing = false;
+   549→    this.below = 0;
+   550→    if (this.speechFrames < MIN_SPEECH_FRAMES) {
+   551→      this.setPhase("listening");
+   552→      return;
+   553→    }
+   554→
+   555→    // Slice the ring buffer: pre-roll + speech + a little tail.
+   556→    const endSample = this.chunkSamples;
+   557→    const collected: Float32Array[] = [];
+   558→    let pos = Math.max(0, this.chunkSamples - this.chunks.length * 2048);
+   559→    for (const chunk of this.chunks) {
+   560→      const cStart = pos;
+   561→      const cEnd = pos + chunk.length;
+   562→      pos = cEnd;
+   563→      if (cEnd <= this.startSample || cStart >= endSample) continue;
+   564→      const from = Math.max(0, this.startSample - cStart);
+   565→      const to = Math.min(chunk.length, endSample - cStart);
+   566→      if (to > from) collected.push(chunk.subarray(from, to));
+   567→    }
+   568→    this.setPhase("thinking");
+   569→    void this.processUtterance(collected, ctx.sampleRate);
+   570→  }
+   571→
+   572→  private async processUtterance(parts: Float32Array[], rate: number) {
+   573→    const token = ++this.playToken;
+   574→    try {
+   575→      const total = parts.reduce((n, p) => n + p.length, 0);
+   576→      if (total < rate * 0.22) {
+   577→        this.setPhase("listening");
+   578→        return;
+   579→      }
+   580→      const merged = new Float32Array(total);
+   581→      let off = 0;
+   582→      for (const p of parts) {
+   583→        merged.set(p, off);
+   584→        off += p.length;
+   585→      }
+   586→      const wav = encodeWavDataUrl(resample16k(merged, rate), 16000);
+   587→
+   588→      const text = (await transcribeAudio(wav, this.hooks?.lang() || "english")).trim();
+   589→      if (token !== this.playToken || getVoiceState().phase === "off") return;
+   590→      if (!text) {
+   591→        this.setPhase("listening");
+   592→        return;
+   593→      }
+   594→      setVoiceState({ heard: text });
+   595→      this.history.push({ role: "teacher", text });
+   596→      if (this.history.length > 12) this.history.shift();
+   597→
+   598→      await this.converseTurn(text, token);
+   599→      if (token !== this.playToken || getVoiceState().phase === "off") return;
+   600→    } catch (e) {
+   601→      if (token !== this.playToken || getVoiceState().phase === "off") return;
+   602→      whisperError(
+   603→        e instanceof Error && e.message
+   604→          ? e.message
+   605→          : "Voice hiccup — thori der baad try karein"
+   606→      );
+   607→      this.setPhase("listening");
+   608→    }
+   609→  }
+   610→
+   611→  /** One conversation turn: Golu's reply + the SILENT extraction. */
+   612→  private async converseTurn(utterance: string, token: number) {
+   613→    const hooks = this.hooks;
+   614→    const res = await queuedFetch(`${API_BASE}/compose/voice/converse`, {
+   615→      method: "POST",
+   616→      headers: getHeaders({ "Content-Type": "application/json" }),
+   617→      body: JSON.stringify({
+   618→        utterance,
+   619→        history: this.history.slice(0, -1), // the utterance rides separately
+   620→        language: hooks?.lang() || "english",
+   621→        session_title: hooks?.getSessionTitle() || null,
+   622→        paper_language: hooks?.getPaperLanguage() || null,
+   623→        panel: hooks?.getPanel().length ? hooks.getPanel() : null,
+   624→        intakes: this.intakes,
+   625→      }),
+   626→    });
+   627→    if (!res.ok) {
+   628→      throw new Error(
+   629→        res.status === 503
+   630→          ? "Golu ka dimagh busy hai — thori dair baad"
+   631→          : `Golu couldn't answer (${res.status})`
+   632→      );
+   633→    }
+   634→    const data = (await res.json()) as {
+   635→      reply: string;
+   636→      intakes: VoiceIntake[];
+   637→      ready: boolean;
+   638→      make_request: string | null;
+   639→    };
+   640→    if (token !== this.playToken || getVoiceState().phase === "off") return;
+   641→
+   642→    // SILENT STATE FILL — no cards, no prompts; the doc state just grows.
+   643→    let changed = false;
+   644→    for (const intake of data.intakes || []) {
+   645→      const label = (intake.label || "").trim();
+   646→      const value = (intake.value || "").trim();
+   647→      if (!label || !value) continue;
+   648→      const existing = this.intakes.findIndex(
+   649→        (i) => i.label.toLowerCase() === label.toLowerCase()
+   650→      );
+   651→      if (existing >= 0) {
+   652→        if (this.intakes[existing].value !== value) {
+   653→          this.intakes[existing] = { label, value };
+   654→          changed = true;
+   655→        }
+   656→      } else {
+   657→        this.intakes.push({ label, value });
+   658→        changed = true;
+   659→      }
+   660→    }
+   661→    if (changed) {
+   662→      setVoiceState({ intakes: [...this.intakes], notedSeq: getVoiceState().notedSeq + 1 });
+   663→    }
+   664→
+   665→    if (data.ready && data.make_request && hooks) {
+   666→      // THE INVISIBLE SUBMISSION — the same "Label: value" lines the
+   667→      // question cards would have produced, sent through the normal
+   668→      // pipeline. The teacher never broke the conversation.
+   669→      const lines = this.intakes.map((i) => `${i.label}: ${i.value}`);
+   670→      const text = [data.make_request, ...lines].join("\n");
+   671→      this.intakes = [];
+   672→      setVoiceState({ intakes: [], readySeq: getVoiceState().readySeq + 1 });
+   673→      hooks.onReadySubmit(text);
+   674→    }
+   675→
+   676→    this.history.push({ role: "golu", text: data.reply });
+   677→    if (this.history.length > 12) this.history.shift();
+   678→    setVoiceState({ reply: data.reply });
+   679→    await this.speakReply(data.reply, token);
+   680→  }
+   681→
+   682→  /** The live brain's turn ended → extraction only (Golu already spoke). */
+   683→  private async onLiveTurnEnd() {
+   684→    const heard = getVoiceState().heard;
+   685→    if (!heard || this.busy) return;
+   686→    const token = ++this.playToken;
+   687→    this.busy = true;
+   688→    try {
+   689→      this.setPhase("thinking");
+   690→      const hooks = this.hooks;
+   691→      const res = await queuedFetch(`${API_BASE}/compose/voice/converse`, {
+   692→        method: "POST",
+   693→        headers: getHeaders({ "Content-Type": "application/json" }),
+   694→        body: JSON.stringify({
+   695→          utterance: heard,
+   696→          history: this.history,
+   697→          language: hooks?.lang() || "english",
+   698→          session_title: hooks?.getSessionTitle() || null,
+   699→          paper_language: hooks?.getPaperLanguage() || null,
+   700→          panel: hooks?.getPanel().length ? hooks.getPanel() : null,
+   701→          intakes: this.intakes,
+   702→          skip_reply: true,
+   703→        }),
+   704→      });
+   705→      if (res.ok && token === this.playToken) {
+   706→        const data = (await res.json()) as {
+   707→          intakes: VoiceIntake[];
+   708→          ready: boolean;
+   709→          make_request: string | null;
+   710→        };
+   711→        let changed = false;
+   712→        for (const intake of data.intakes || []) {
+   713→          const label = (intake.label || "").trim();
+   714→          const value = (intake.value || "").trim();
+   715→          if (!label || !value) continue;
+   716→          const existing = this.intakes.findIndex(
+   717→            (i) => i.label.toLowerCase() === label.toLowerCase()
+   718→          );
+   719→          if (existing >= 0) {
+   720→            if (this.intakes[existing].value !== value) {
+   721→              this.intakes[existing] = { label, value };
+   722→              changed = true;
+   723→            }
+   724→          } else {
+   725→            this.intakes.push({ label, value });
+   726→            changed = true;
+   727→          }
+   728→        }
+   729→        if (changed) {
+   730→          setVoiceState({ intakes: [...this.intakes], notedSeq: getVoiceState().notedSeq + 1 });
+   731→        }
+   732→        if (data.ready && data.make_request && hooks) {
+   733→          const lines = this.intakes.map((i) => `${i.label}: ${i.value}`);
+   734→          const text = [data.make_request, ...lines].join("\n");
+   735→          this.intakes = [];
+   736→          setVoiceState({ intakes: [], readySeq: getVoiceState().readySeq + 1 });
+   737→          hooks.onReadySubmit(text);
+   738→        }
+   739→      }
+   740→      this.history.push({ role: "teacher", text: heard });
+   741→      if (this.history.length > 12) this.history.shift();
+   742→    } catch {
+   743→      /* extraction is bookkeeping — the conversation never stops for it */
+   744→    } finally {
+   745→      this.busy = false;
+   746→      if (token === this.playToken && getVoiceState().phase !== "off") {
+   747→        this.listenGuardUntil = performance.now() + 200;
+   748→        this.setPhase("listening");
+   749→      }
+   750→    }
+   751→  }
+   752→
+   753→  // ------------------------------------------------------------------
+   754→  // GOLO SPEAKS — sentence queue through the character-voice DSP
+   755→  // ------------------------------------------------------------------
+   756→
+   757→  private async speakReply(text: string, token: number) {
+   758→    const ctx = this.ctx;
+   759→    const dsp = this.dsp;
+   760→    if (!ctx || !dsp) return;
+   761→    const sentences = splitSentences(text);
+   762→    if (!sentences.length) {
+   763→      this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+   764→      this.setPhase("listening");
+   765→      return;
+   766→    }
+   767→
+   768→    const decode = async (url: string): Promise<AudioBuffer | null> => {
+   769→      try {
+   770→        const blob = await (await fetch(url)).blob();
+   771→        return await ctx.decodeAudioData(await blob.arrayBuffer());
+   772→      } catch {
+   773→        return null;
+   774→      }
+   775→    };
+   776→
+   777→    let idx = 0;
+   778→    let next: AudioBuffer | null = null;
+   779→    const fetchNext = async (): Promise<AudioBuffer | null> => {
+   780→      if (idx >= sentences.length) return null;
+   781→      const ac = new AbortController();
+   782→      this.aborts.add(ac);
+   783→      try {
+   784→        const url = await fetchSpeechUrl(sentences[idx], this.hooks?.lang() || "english");
+   785→        if (ac.signal.aborted) return null;
+   786→        idx += 1;
+   787→        return await decode(url);
+   788→      } catch {
+   789→        idx += 1;
+   790→        return null;
+   791→      } finally {
+   792→        this.aborts.delete(ac);
+   793→      }
+   794→    };
+   795→
+   796→    next = await fetchNext();
+   797→    this.setPhase("talking");
+   798→
+   799→    while (next && token === this.playToken && getVoiceState().phase !== "off") {
+   800→      const buffer = next;
+   801→      next = await fetchNext(); // prefetch the next line while this plays
+   802→      if (token !== this.playToken || getVoiceState().phase === "off") return;
+   803→      if (!buffer) continue;
+   804→
+   805→      await new Promise<void>((resolve) => {
+   806→        const src = ctx.createBufferSource();
+   807→        src.buffer = buffer;
+   808→        src.connect(dsp.input);
+   809→        src.onended = () => {
+   810→          if (this.currentSource === src) this.currentSource = null;
+   811→          resolve();
+   812→        };
+   813→        this.currentSource = src;
+   814→        src.start();
+   815→      });
+   816→    }
+   817→
+   818→    if (token !== this.playToken || getVoiceState().phase === "off") return;
+   819→    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+   820→    this.setPhase("listening");
+   821→  }
+   822→}
+   823→
+   824→export const voiceAgent = new VoiceAgent();
+   825→
+   826→/** React binding — reads the store; hooks ride a ref into the agent. */
+   827→export function useVoiceAgent(hooks: VoiceAgentHooks) {
+   828→  const hooksRef = useRef(hooks);
+   829→  hooksRef.current = hooks;
+   830→  useEffect(() => {
+   831→    voiceAgent.bindHooks({
+   832→      lang: () => hooksRef.current.lang(),
+   833→      getPanel: () => hooksRef.current.getPanel(),
+   834→      getSessionTitle: () => hooksRef.current.getSessionTitle(),
+   835→      getPaperLanguage: () => hooksRef.current.getPaperLanguage(),
+   836→      onReadySubmit: (t) => hooksRef.current.onReadySubmit(t),
+   837→    });
+   838→  }, []);
+   839→  const state = useSyncExternalStore(
+   840→    subscribeStore,
+   841→    getVoiceState,
+   842→    getVoiceState
+   843→  );
+   844→  const toggle = useCallback(() => void voiceAgent.toggle(), []);
+   845→  const stop = useCallback(() => voiceAgent.stop(), []);
+   846→  return {
+   847→    ...state,
+   848→    active: state.phase !== "off",
+   849→    toggle,
+   850→    stop,
+   851→  };
+   852→}
+   853→
