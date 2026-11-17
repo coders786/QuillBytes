@@ -591,6 +591,15 @@ _REGENERATE_NOTE = (
     "the version chips."
 )
 
+_TEMPLATE_BASE_NOTE = (
+    "SYSTEM NOTE (Template already selected, #46): a complete A4 design rides "
+    "THIS turn as the base html — the teacher picked it (their own uploaded "
+    "design or a shelf template). Do NOT speak <guided_onboarding>, do NOT "
+    "re-ask the design or the type: call author_document (operation \"create\") "
+    "and build the document from that base, following the teacher's details. "
+    "Ask nothing the design already answers."
+)
+
 
 # ---------------------------------------------------------------------------
 # Tool declarations (Gemini Function Calling API)
@@ -3522,6 +3531,10 @@ def run_agent_turn(
         contents = contents + "\n\n" + files_note
     if regenerate:
         contents = contents + "\n\n" + _REGENERATE_NOTE
+    if template_base_html:
+        # THE BASE RIDES THE TURN (#46): the design is chosen — the model
+        # must build, never re-open the shelf or the type question.
+        contents = contents + "\n\n" + _TEMPLATE_BASE_NOTE
 
     image_processed = False
     image_urls: List[str] = []
@@ -4257,6 +4270,7 @@ def run_agent_turn(
             )
         except Exception as exc:  # noqa: BLE001 — engine failure is honest
             ans_candidate = None
+            _ans_err = f"author engine error: {exc.__class__.__name__}"
         if ans_candidate is not None:
             state["document"] = ans_candidate
             state["paper"] = None
@@ -4279,6 +4293,16 @@ def run_agent_turn(
             })
             _emit_paper_snapshot(progress, state)
             reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
+        else:
+            # THE HONEST FAILURE (#46, found live): the teacher's explicit
+            # order ("Selected template: …") ran the deterministic author
+            # round and the engine still came back empty — silence here made
+            # the turn look like a re-ask with NOTHING said about the
+            # failure. The chip marks it honestly; the teacher retries.
+            state["tool_events"].append({
+                "type": "author_failed",
+                "detail": (_ans_err or "the design could not be applied")[:160],
+            })
 
     # The PATHOLOGICAL variant: the model DID call author_document, the
     # engine failed, the tool result said so — and the model STILL replied
