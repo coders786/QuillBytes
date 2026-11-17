@@ -549,11 +549,13 @@ class _BboxRetryClient:
         if self.calls == 1:
             blocks = [
                 {"kind": "line", "text_verbatim": "سوال 1"},
+                {"kind": "line", "text_verbatim": "سوال 2"},
                 {"kind": "stamp", "description": "round stamp, violet"},
             ]
         else:
             blocks = [
                 {"kind": "line", "text_verbatim": "سوال 1"},
+                {"kind": "line", "text_verbatim": "سوال 2"},
                 {"kind": "stamp", "description": "round stamp, violet", "bbox": [70, 50, 250, 270]},
             ]
         payload = json.dumps({"language": "sindhi", "direction": "rtl", "title": "X", "blocks": blocks})
