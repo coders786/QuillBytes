@@ -1098,3 +1098,94 @@ honesty unit is the LINE.
   capture) agree on the single mark. Zero page errors, zero console errors.
   The confidence system now speaks in the unit the teacher proofreads: the
   line.
+
+## #46 — 2026-11-17 · The UX batch: quiet Golu, instant drawer, the vault, the teacher's own templates, and the edit that can no longer be skipped
+
+USER MANDATE (verbatim bugs): "chats loading very lately"; "when a new doc
+generates the app still highlights the old one and drag the page up and
+freeze and being stubborn for 1.5 secs"; "conversational edit … sometimes
+the AI writes and sometimes the AI didn't write the edit"; "give AI also the
+voice Golu to pop Questions to answer for clarity"; "when there is a
+template selection let the user uploads there and save it. like i upload a
+hand written paper copy it's format as a template"; "the pop for speak to
+golu is very irritating it shows when i am reading the pdf, opening my
+chats"; "the docs generated didn't show on saved folder in mobile phone
+browsers … the memory and storage for mobile sucks"; "if certain permissions
+are required it should pop up automatically … mic, camera."
+
+- THE QUIET GOLU (the irritation fix): all three guidance timers (perch
+  whisper, mic hint, idle guide) now check a surfaceCoveredRef — the pills
+  NEVER pop while the doc pane, saved panel/viewer, library recall or
+  question modal is open; reading is sacred. Verified live: 33s idle with
+  the saved panel open and 32s with the full-screen viewer open = ZERO
+  badges, no mic glow (both fired constantly before).
+- THE ARRIVAL, REBUILT: justLandedRef now RESETS on selectSession /
+  newPaper / deep-link restore (a restored chat can never replay the
+  emerald arrival or silently burn a vision-QA round — doc ids restart per
+  chat, the old mark matched the next chat's first card). The guidance
+  scroll only fires when the target is actually off-screen (the
+  unconditional center-yank WAS the "drag the page up"). The vision-QA
+  capture defers 1600ms (out of the arrival frame), skips itself while the
+  tab is hidden, and drops to scale 1.0 — the ~1.5s freeze storm (capture +
+  arrival FX + N thumbnails in one commit) is gone.
+- THE MOBILE MEMORY DIET: every DocumentCard thumbnail, every shelf thumb
+  and every saved-row thumb now mounts its live 794×1123 iframe ONLY when
+  near the viewport (IntersectionObserver) — a long chat no longer holds N
+  full document renders on a phone. The saved-count memo stopped
+  re-parsing EVERY full chat record on every streaming token (library-tick
+  event driven now). Dead voice hooks (useDictation/useVoiceRecorder/
+  useTts) removed.
+- THE VAULT (B3, "docs didn't show on saved folder in mobile"): new
+  lib/docVault.ts — IndexedDB (hundreds of MB, survives Safari's localStorage
+  eviction, best-effort everywhere). Every saveLocalChat mirrors the FULL
+  record (unbounded versions) into the vault; a final-failure localStorage
+  save fires the honest quota toast; the saved panel runs a vault RESTORE
+  pass (collectSavedDocsFull) that rehydrates evicted records and shows
+  them ("vault se wapis"). Verified live: both session docs present in the
+  saved folder on the 390×844 viewport; the vault holds both the chat-doc
+  mirror and a user template.
+- THE INSTANT DRAWER (B4, "chats loading very lately"): refreshSessions
+  paints the device library BEFORE the network round trip (the drawer
+  spinner on a cold serverless lambda is dead — the chats were in memory
+  the whole time); the server freshens the list when it answers.
+- THE EDIT THAT CANNOT BE SKIPPED (B5): the deterministic conversational-
+  edit net's trigger WIDENED — the live gap was the turn that made only
+  non-document calls (save_intake/recall) and wrote a neutral reply: no
+  claim words, the edit silently skipped ("sometimes the AI writes and
+  sometimes it didn't"). Now the words alone decide: edit ask + live doc +
+  no document call ran = the author round runs. Verified live: "make the
+  school name header text much bigger and dark green" → header enlarged,
+  honest claim, v2 + vision round v3.
+- FREE CLARITY (B6, Golu's own voice): a new <clarify> protocol — when the
+  ask fits NO template shelf and details are missing, the model speaks up
+  to THREE of its OWN questions (<clarify><question label placeholder/>);
+  parsed server-side (single+double quoted attrs), stripped from the words,
+  landed as a clarify card (ClarifyCard.tsx) that sends the answers as one
+  composed message; one-short-line collapse law like onboarding; the
+  DESIGN ASK rule sends <clarify> for look questions on build-own. The
+  prompt carries the law (build with honest assumptions when clear enough
+  — never ask what was already said). Pinned by 3 parse tests; the live
+  fire is model-cooperative (noted honestly).
+- UPLOAD-AS-TEMPLATE (B7, the teacher's own designs): the shelf's "Aap ke
+  apne designs" section leads EVERY shelf — an Upload page tile rides the
+  photo through the digitizer and the landing REGISTERS the artifact as a
+  reusable template (IndexedDB vault; a toast confirms). A user-template
+  pick sends template="user:<id>" + template_base_html (schema field +
+  _template_for outranks the library). Found live + fixed twice: (1) the
+  flow net hijacked pick turns (no artifact in a fresh chat) — the net now
+  skips when a design base rides; (2) the model still re-spoke the
+  onboarding block — the orchestrator now gets a SYSTEM NOTE that the base
+  html is on the turn, and the answers net's empty author round is HONEST
+  (author_failed chip, never a silent canned re-ask). Verified live: trap
+  page uploaded → digitized → registered → shelf leads with the REAL
+  digitized format as thumbnail → pick → "Ban gaya — Admission Form ka A4
+  poster tayar hai" built FROM the uploaded format.
+- PERMISSIONS AT TAP TIME (B8): lib/permissions.ts — every mic/camera
+  gesture asks the browser permission RIGHT THERE and a denial says so in
+  words (no dead session); wired into toggleVoice.
+- SHIPPED: commits 4056cd4b + dcca52c0 + b90112c1 pushed; deploys READY
+  (90s / 100s / 110s); /api/health green. Suite 397 (+3 clarify pins);
+  tsc clean; bundle synced. PROD E2E (agent-browser, 390×844, real Gemini):
+  drawer instant, shelf leads with the own design, upload→register→reuse
+  golden, saved folder shows both docs, viewer/panel idle = zero pills,
+  edit lands v2/v3, zero page/console errors.
