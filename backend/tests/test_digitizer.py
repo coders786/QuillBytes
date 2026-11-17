@@ -520,3 +520,75 @@ def test_rotating_exhausted_pool_raises_the_last_error(monkeypatch):
     with pytest.raises(RuntimeError):
         ca._rotating(_builder, _fn)
     assert calls["n"] == 2  # every key got one honest attempt
+
+
+def test_graphics_without_bbox_counter():
+    """The graphic-bbox guard's counter: crop-able graphics need a bbox."""
+    data = {
+        "blocks": [
+            {"kind": "stamp", "description": "round stamp", "bbox": [10, 10, 60, 60]},
+            {"kind": "signature", "description": "strokes, no bbox"},
+            {"kind": "logo", "description": "emblem", "bbox": [1, 2]},
+            {"kind": "line", "text_verbatim": "plain text"},
+        ]
+    }
+    assert dig._graphics_without_bbox(data) == 2  # stamp ok; signature + 2-length bbox missing
+    assert dig._graphics_without_bbox({"blocks": []}) == 0
+    assert dig._graphics_without_bbox({}) == 0
+
+
+class _BboxRetryClient:
+    """First read skips bboxes, the retry carries them."""
+
+    def __init__(self):
+        self.models = self
+        self.calls = 0
+
+    def generate_content(self, model=None, contents=None, config=None):
+        self.calls += 1
+        if self.calls == 1:
+            blocks = [
+                {"kind": "line", "text_verbatim": "سوال 1"},
+                {"kind": "stamp", "description": "round stamp, violet"},
+            ]
+        else:
+            blocks = [
+                {"kind": "line", "text_verbatim": "سوال 1"},
+                {"kind": "stamp", "description": "round stamp, violet", "bbox": [70, 50, 250, 270]},
+            ]
+        payload = json.dumps({"language": "sindhi", "direction": "rtl", "title": "X", "blocks": blocks})
+
+        class _R:
+            def __init__(self, t):
+                self.text = t
+                self.parsed = None
+
+        return _R(payload)
+
+
+def test_digitize_page_retries_graphics_without_bbox():
+    """A read whose graphics lack bboxes gets ONE corrective retry — the
+    crops (the template's letterhead graphics) cannot silently vanish."""
+    class _Cfg:
+        def __init__(self, **kw):
+            self.kw = kw
+
+    class _FakeTypes:
+        GenerateContentConfig = _Cfg
+        ThinkingConfig = _Cfg
+        Content = _Cfg
+
+        class Part:
+            @staticmethod
+            def from_bytes(data=None, mime_type=None):
+                return ("bytes", data, mime_type)
+
+            @staticmethod
+            def from_text(text=None):
+                return ("text", text)
+
+    client = _BboxRetryClient()
+    data = dig.digitize_page(client, _FakeTypes, _page_photo(), "image/jpeg")
+    assert client.calls == 2
+    stamps = [b for b in data["blocks"] if b.get("kind") == "stamp"]
+    assert stamps and isinstance(stamps[0].get("bbox"), list) and len(stamps[0]["bbox"]) == 4

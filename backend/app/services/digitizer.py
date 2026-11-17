@@ -331,7 +331,62 @@ def digitize_page(
     data = _parse_digitized("", response) or {}
     if not isinstance(data.get("blocks"), list):
         data["blocks"] = []
+    # THE GRAPHIC-BBOX GUARD (#47, the template-replica fix): a graphic
+    # block WITHOUT a bbox cannot be cropped — the letterhead stamp, the
+    # signature, the school logo all silently vanish from the digitized
+    # copy (found live: the template registered crop-less because one run
+    # skipped the bboxes). One corrective retry demands them; a retry that
+    # does not improve is discarded.
+    missing = _graphics_without_bbox(data)
+    if missing > 0:
+        retry_contents = [
+            types.Content(
+                role="user",
+                parts=[
+                    types.Part.from_bytes(
+                        data=prepared, mime_type="image/jpeg" if not prepared[:8] == b"\x89PNG\r\n\x1a\n" else "image/png"
+                    ),
+                    types.Part.from_text(
+                        text=f"{task}\n\nSYSTEM NOTE: your JSON has {missing} graphic block(s) "
+                        "(signature/stamp/seal/logo/photograph/diagram/watermark) WITHOUT a bbox. "
+                        "Every graphic block MUST carry bbox [ymin,xmin,ymax,xmax] 0-1000 tight "
+                        "around the ink — the region is cropped from the original photo. Resend "
+                        "the COMPLETE JSON with bboxes on every graphic block."
+                    ),
+                ],
+            )
+        ]
+        try:
+            response2 = client.models.generate_content(
+                model=model or "gemini-3.6-flash",
+                contents=retry_contents,
+                config=config,
+            )
+            data2 = _parse_digitized("", response2) or {}
+            if isinstance(data2.get("blocks"), list) and _graphics_without_bbox(data2) < missing:
+                data = data2
+        except Exception:  # noqa: BLE001 — keep the first read
+            pass
+    if not isinstance(data.get("blocks"), list):
+        data["blocks"] = []
     return data
+
+
+def _graphics_without_bbox(data: Dict[str, Any]) -> int:
+    """Graphic blocks (the crop set) carrying no usable bbox — regions the
+    builder cannot cut from the original photo."""
+    blocks = data.get("blocks") if isinstance(data, dict) else None
+    if not isinstance(blocks, list):
+        return 0
+    n = 0
+    for b in blocks:
+        if not isinstance(b, dict):
+            continue
+        if str(b.get("kind") or "").strip().lower() in _GRAPHIC_KINDS:
+            bbox = b.get("bbox")
+            if not isinstance(bbox, (list, tuple)) or len(bbox) != 4:
+                n += 1
+    return n
 
 
 def digitize_page_via_local_vlm(
