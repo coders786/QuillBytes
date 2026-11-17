@@ -1189,3 +1189,64 @@ are required it should pop up automatically … mic, camera."
   drawer instant, shelf leads with the own design, upload→register→reuse
   golden, saved folder shows both docs, viewer/panel idle = zero pills,
   edit lands v2/v3, zero page/console errors.
+
+## #47 — 2026-11-17 · THE REPLICA: the attached/given template's design is the SPEC, not a suggestion
+
+USER MANDATE (verbatim): "golu is not completely able to duplicate or
+replicate the design of the attached or given template so it's frustrating."
+
+ROOT CAUSES FOUND LIVE (three separate leaks, each fixed and pinned):
+(1) The author engine's base-template instruction said "keep its layout
+language and accent styling" — a VIBE, not a clone order; the model re-
+imagined letterheads, dropped stamps, re-flowed tables. (2) The hand-
+authored <document_artifact> path (the model writing the tag instead of
+calling the tool) landed with ZERO guards and REPLACED the seeded design
+with a from-scratch v1. (3) The registered template itself was crop-less —
+the pick's base html silently vanished at the SCHEMA gate (template_base_html
+existed only on ComposeIn, not ComposeMessageIn — every pick turn reached
+the engine baseless, built v1 from scratch), and one digitize run returned
+a near-empty read whose registered template carried nothing.
+
+- THE REPLICA LAW (the author prompt's base block is now a clone order):
+  reuse the <style> rules VERBATIM, same block order/letterhead/tables/
+  @page rules/page count, EVERY <img> crop carried BYTE-FOR-BYTE; only the
+  content the teacher's words change may differ. Do NOT redesign, improve,
+  reflow, or drop a section.
+- THE REPLICA GUARDS + GRAFTS (deterministic, zero tokens, shared pure
+  function `enforce_replica_guards`): the design source (base html or the
+  live seed) is checked after every author round — dropped crops/styles
+  get ONE corrective retry, and when the model ignored even the explicit
+  note (found live on Flash-Lite), the LAST-RESORT GRAFT travels the
+  design anyway: the base's <style> block swaps back verbatim when half
+  its rules vanished, and lost crops re-attach before </body>. PROVEN
+  LIVE: the pick build's stylesheet came back as the digitizer's own CSS.
+- SEED-THEN-EDIT: a user:<id> pick seeds the digitized design as the
+  artifact's v1 and the author round runs as an EDIT on the SAME doc_id
+  (content swap into the exact structure; honest lineage — v1 the design,
+  v2 the fill; document_edited events). The answers net edits the seed in
+  place; the pick instruction is framed as the EDIT it now is. PROVEN
+  LIVE twice: "Doc 1 · v2 · AI ne banaya" with the letterhead carried.
+- THE BYPASS FIX: the hand-authored tag path now runs the same guards AND
+  fills the seed as its v2 (never a from-scratch v1 beside it).
+- THE SCHEMA FIX: template_base_html added to ComposeMessageIn (the per-
+  message schema) — the pick's base no longer vanishes at the gate.
+- THE PHOTO REPLICA NET: a photo + copy-intent words ("copy this", "same
+  format", "isi tarah", "digitize") runs the DIGITIZER deterministically —
+  the author-with-vision guess never handles a copy ask again (the
+  frustration's other half).
+- THE DIGITIZER GUARDS (the template's own fidelity): the GRAPHIC-BBOX
+  GUARD (graphics without bboxes get one corrective retry — no bbox, no
+  crop, the letterhead stamp silently vanished) and the NEAR-EMPTY-READ
+  GUARD (a full page read as 1-2 blocks gets one retry demanding the
+  whole page — found live: the registered template carried nothing).
+  PROVEN LIVE: a re-registration produced a 294,717-char seed with 3 crops
+  (the crop-less ones were 2,686 chars).
+- new_document_artifact carries top-level origin; suite 407 green (+8
+  replica/bypass/bbox pins); tsc clean; bundle synced.
+- SHIPPED: commits 54fe8986 + 27491383 + b780a91e + 59b2b73b + 0b54940a +
+  cb729661 + a7244148 pushed; deploys READY ×6; /api/health green. PROD
+  E2E (agent-browser, real Gemini): the pick pipeline lands v1 design →
+  v2 fill with the letterhead + the design's stylesheet; the re-registered
+  template is full-fidelity; the final build turn was still in flight on a
+  busy prod engine at close (the honest visible-retry holding it — the
+  known per-instance 429 behavior, not a #47 defect).
