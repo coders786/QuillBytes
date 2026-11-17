@@ -69,8 +69,11 @@ export default function SettingsModal({ open, onClose }: Props) {
     setKeyDraft("");
     setShowKey(false);
     // THE ACCOUNT SECTION arms the identity (dormant-safe): a teacher who
-    // never opens My Saved Documents still gets a login home here.
+    // never opens My Saved Documents still gets a login home here. The
+    // current value syncs immediately (the identity may have armed at app
+    // start, seconds before this modal opened).
     startCloudSync();
+    setIdentity(currentIdentity());
     const un = onIdentity(setIdentity);
     return un;
   }, [open]);

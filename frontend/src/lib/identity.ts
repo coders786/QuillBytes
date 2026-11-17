@@ -127,6 +127,12 @@ export async function ensureIdentity(): Promise<CloudIdentity | null> {
 
 export function onIdentity(cb: (i: CloudIdentity | null) => void): () => void {
   listeners.add(cb);
+  // THE CURRENT TRUTH, IMMEDIATELY (bug bounty fix): the identity can arm
+  // BEFORE a subscriber mounts (the app-start wake now binds it seconds
+  // after load) — a listener that only fires on the NEXT auth-state change
+  // left the Settings' Account section (and any late subscriber) staring
+  // at a stale null forever.
+  if (identity) cb(identity);
   void ensureIdentity();
   return () => {
     listeners.delete(cb);
