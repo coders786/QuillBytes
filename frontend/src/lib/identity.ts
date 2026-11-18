@@ -18,16 +18,24 @@
  *    REQUIRE one of their listed options on Chrome M115+, and earlier on
  *    Safari 16.1+ / Firefox 109+, because the sign-in helper iframe lives
  *    on firebaseapp.com and browsers now partition/block that third-party
- *    storage. For apps NOT hosted on Firebase Hosting the doc's Option 3
- *    is the fix: transparently reverse-proxy /__/auth/* on the APP origin
- *    and set authDomain to the app domain. We are on Vercel with NO option
- *    implemented — and since popups ARE blocked by many mobile browsers,
- *    the dead redirect leg was the mainline for exactly the audience this
- *    app serves. Community reports (Oct 2026) name the identical recipe:
- *    "on Vercel, proxy /__/auth/* to firebaseapp.com with a Next.js
- *    rewrite, then set authDomain to the app domain".
+ *    storage. Our fallback ladder's redirect leg was therefore dead on
+ *    arrival on every modern browser — and popups ARE blocked by some
+ *    mobile browsers, so the dead redirect was the mainline for exactly
+ *    the audience this app serves.
  *
- * 3. THE BOOT RACE — ensureIdentity() used to mint an anonymous session
+ * 3. THE FLIP IS INFRA-READY BUT PENDING ONE OWNER STEP (proven live in
+ *    the #53 E2E): Option 3 = proxy /__/auth/* on the app domain (shipped
+ *    in next.config.ts) + authDomain = the app domain. The flip was tested
+ *    on production and Google answered redirect_uri_mismatch — the
+ *    Firebase-managed Google OAuth client authorizes only the
+ *    firebaseapp.com handler. Adding the app-domain handler to that
+ *    client's authorized redirect URIs is a Google Cloud Console edit the
+ *    owner must make; until then authDomain stays sonar-docs.firebaseapp.com
+ *    (the OAuth-authorized helper — popup flows work there because a
+ *    top-level popup window keeps its own first-party storage; the doc's
+ *    Option 2 blesses popup-only as a valid fix for the redirect breakage).
+ *
+ * 4. THE BOOT RACE — ensureIdentity() used to mint an anonymous session
  *    the moment the app started, without waiting for the SDK's initial
  *    auth-state resolution. On the redirect-RETURN page load the check ran
  *    while currentUser was still unhydrated, so a fresh anonymous account
@@ -38,11 +46,10 @@
  *    Google round-trip is resolving.
  *
  * THE REBUILD (the laws it implements):
- *  - SAME-ORIGIN AUTH HELPER: next.config.ts proxies /__/auth/* and
- *    /__/firebase/* to sonar-docs.firebaseapp.com, and NEXT_PUBLIC_FIREBASE_
- *    AUTH_DOMAIN is the app domain — the helper iframe, the handler and
- *    every storage write are FIRST-PARTY. Popup AND redirect flows now run
- *    on every modern browser (the official Option 3).
+ *  - WARM-KIT POPUP MAINLINE: the kit warms at app start, so the popup
+ *    opens inside the tap's user-gesture window — the popup-blocked
+ *    cascade (slow chunk load -> gesture lost -> popup blocked -> dead
+ *    redirect) is gone at the root. THE MAINLINE WORKS TODAY.
  *  - BOOT LAW (hydrate -> redirect -> mint): getRedirectResult() is awaited
  *    before any anonymous mint; a failed redirect return surfaces ONCE as
  *    an honest boot event (no silent dead ends).
@@ -50,9 +57,9 @@
  *    first bind — the teacher is "logged in" from second zero.
  *  - UID-PRESERVATION kept: the Google claim UPGRADES the same uid via
  *    linkWith* — everything mirrored while anonymous survives the claim.
- *  - LADDER kept, now alive: popup first (no page reload), redirect as the
- *    popup-blocked fallback (first-party now, so it completes), honest
- *    webview exit, honest error codes.
+ *  - LADDER kept: popup first (no page reload), redirect as the
+ *    popup-blocked fallback (fully functional the day the owner completes
+ *    the OAuth client edit), honest error codes everywhere.
  */
 
 const FB_CFG = {
