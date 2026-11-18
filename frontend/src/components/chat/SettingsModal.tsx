@@ -2,18 +2,18 @@
 
 import { useEffect, useState } from "react";
 import {
-  BadgeCheck,
   CheckCircle2,
   ChevronRight,
-  Cloud,
+  Download,
+  ExternalLink,
   Eye,
   EyeOff,
+  FileJson,
   KeyRound,
-  ExternalLink,
   Loader2,
-  LogOut,
   ShieldCheck,
   Trash2,
+  Upload,
   UserRound,
   X,
 } from "lucide-react";
@@ -25,14 +25,8 @@ import {
   saveProfile,
   type TeacherProfile,
 } from "@/lib/api";
-import { acceptOfferDirect, getSyncState, startCloudSync, subscribeSync, type SyncState } from "@/lib/cloudSync";
-import {
-  cloudIdentityOn,
-  currentIdentity,
-  onIdentity,
-  signOutIdentity,
-  type CloudIdentity,
-} from "@/lib/identity";
+import { downloadBackup, restoreFromBackupFile } from "@/lib/backup";
+import { localChatCount } from "@/lib/chatStore";
 
 /**
  * SettingsModal — THE CHATGPT-SHAPE SETTINGS (#55: "move the settings like
@@ -40,23 +34,26 @@ import {
  * copy that for settings").
  *
  * THE COPIED LAWS (from the researched ChatGPT UI, Oct-Nov 2026 sources):
- *  - THE PANEL IS SECTIONED: General(profile) / Account / AI Key — the
- *    same "clear sections" law ChatGPT's panel obeys (their General,
- *    Personalization, Speech, Data controls, Account).
+ *  - THE PANEL IS SECTIONED: General(profile) / Backup / AI Key — the
+ *    same "clear sections" law ChatGPT's panel obeys.
  *  - DESKTOP: a modal with a LEFT NAVIGATION RAIL — the section list sits
  *    on the left, the chosen section's content fills the right pane, and
  *    the rail row of the open section is visibly active. The copied shape.
  *  - MOBILE: a SECTION LIST that DRILLS DOWN — rows show icon + label +
- *    the CURRENT VALUE of that section ("Ayesha" / "Mehmaan" / "Apni key"),
- *    a tap opens just that section, the header gains a back arrow. The
- *    copied mobile pattern (their list → page flow).
- *  - NO HERO BLOCK: ChatGPT's panel opens straight onto the sections; the
- *    identity glance lives INSIDE the Account section (and every row's
- *    value hint carries it) — the #54 hero is gone in the faithful copy.
+ *    the CURRENT VALUE of that section, a tap opens just that section,
+ *    the header gains a back arrow. The copied mobile pattern.
+ *  - NO HERO BLOCK: the panel opens straight onto the sections; the
+ *    identity glance lives inside its section — the #54 hero is gone.
+ *
+ * #56 — THE AUTHLESS LAW: the Account section is GONE with every line of
+ * the login system (the live probes killed both providers the same
+ * morning: Google OAuth broken across six iterations, Email/password
+ * disabled at the Firebase project). Its replacement is the BACKUP
+ * section — the honest cross-device story: a file the teacher owns, no
+ * account, no cloud, nothing left to collide.
  *
  * EVERY HONEST LAW KEPT: auto-save-on-close (nothing quietly lost), 44px
- * targets, the dormant-safe Account section, the BYOK masked key + the
- * validity hint, Esc to close.
+ * targets, the BYOK masked key + the validity hint, Esc to close.
  */
 
 interface Props {
@@ -67,15 +64,7 @@ interface Props {
 const inputCls =
   "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition";
 
-type Tab = "profile" | "account" | "key";
-
-const SYNC_LINE: Record<SyncState, string> = {
-  dormant: "Sync shuru ho raha hai…",
-  syncing: "Sync ho raha hai…",
-  synced: "Cloud par mehfooz — sab phones par sync",
-  offline: "Sync rukka hua — Saved panel se dobara koshish karein",
-  error: "Sync rukka hua — Saved panel se dobara koshish karein",
-};
+type Tab = "profile" | "backup" | "key";
 
 export default function SettingsModal({ open, onClose }: Props) {
   const [tab, setTab] = useState<Tab | null>(null); // null = the index (mobile root)
@@ -87,9 +76,9 @@ export default function SettingsModal({ open, onClose }: Props) {
   const [savedFlash, setSavedFlash] = useState(false);
   const [flashMsg, setFlashMsg] = useState("Saved on this device");
   const [flashBad, setFlashBad] = useState(false);
-  const [identity, setIdentity] = useState<CloudIdentity | null>(currentIdentity());
-  const [claimBusy, setClaimBusy] = useState(false);
-  const [sync, setSync] = useState<SyncState>(getSyncState());
+  const [backupCount, setBackupCount] = useState(0);
+  const [backupBusy, setBackupBusy] = useState(false);
+  const [restoreBusy, setRestoreBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
@@ -99,6 +88,7 @@ export default function SettingsModal({ open, onClose }: Props) {
     setSavedKey(k);
     setKeyDraft("");
     setShowKey(false);
+    setBackupCount(localChatCount());
     // THE ENTRY PANE (found live): ChatGPT's desktop panel opens with a
     // section ALREADY chosen (General) — an empty right pane beside the
     // rail is not their shape. The mobile list → drill-down keeps the
@@ -108,14 +98,6 @@ export default function SettingsModal({ open, onClose }: Props) {
         ? "profile"
         : null
     );
-    startCloudSync();
-    setIdentity(currentIdentity());
-    const un = onIdentity(setIdentity);
-    const unSync = subscribeSync(() => setSync(getSyncState()));
-    return () => {
-      un();
-      unSync();
-    };
   }, [open]);
 
   const flashSaved = (msg = "Saved on this device") => {
@@ -125,11 +107,15 @@ export default function SettingsModal({ open, onClose }: Props) {
     window.setTimeout(() => setSavedFlash(false), 1800);
   };
 
-  const flashSaveFail = () => {
-    setFlashMsg("Save nahi hua — browser private mode mein hai ya storage bhara hai");
-    setFlashBad(true);
+  const flashLine = (msg: string, bad: boolean, ms = 3200) => {
+    setFlashMsg(msg);
+    setFlashBad(bad);
     setSavedFlash(true);
-    window.setTimeout(() => setSavedFlash(false), 3200);
+    window.setTimeout(() => setSavedFlash(false), ms);
+  };
+
+  const flashSaveFail = () => {
+    flashLine("Save nahi hua — browser private mode mein hai ya storage bhara hai", true);
   };
 
   const persistProfile = (silent: boolean): boolean => {
@@ -176,12 +162,44 @@ export default function SettingsModal({ open, onClose }: Props) {
     }
   };
 
-  const handleGoogleLogin = async () => {
-    setClaimBusy(true);
+  /** THE BACKUP FILE (#56) — one tap, one file, the whole library. */
+  const handleBackup = async () => {
+    setBackupBusy(true);
     try {
-      await acceptOfferDirect();
+      const n = await downloadBackup();
+      flashLine(`Backup file ban gayi — ${n} chats isi file mein hain`, false, 4000);
+    } catch {
+      flashSaveFail();
     } finally {
-      setClaimBusy(false);
+      setBackupBusy(false);
+    }
+  };
+
+  const handleRestore = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // the same file picked twice must re-fire
+    if (!file) return;
+    setRestoreBusy(true);
+    try {
+      const r = await restoreFromBackupFile(file);
+      if (r.error === "bad-file") {
+        flashLine("Ye SonarDocs ki backup file nahi hai — sahi file chunein", true);
+      } else if (r.error === "unreadable") {
+        flashLine("File parhi nahi ja saki — dobara try karein", true);
+      } else if (r.imported === 0) {
+        flashLine("Kuch naya nahi mila — is file ki chats pehle se is phone par hain", false);
+      } else {
+        flashLine(
+          `${r.imported} chat${r.imported === 1 ? "" : "s"} wapis aa gaye${r.skipped ? ` (${r.skipped} pehle se the)` : ""}`,
+          false,
+          4000
+        );
+      }
+      setBackupCount(localChatCount());
+    } catch {
+      flashSaveFail();
+    } finally {
+      setRestoreBusy(false);
     }
   };
 
@@ -199,23 +217,11 @@ export default function SettingsModal({ open, onClose }: Props) {
   if (!open) return null;
 
   const masked = savedKey.length > 10 ? `${savedKey.slice(0, 6)}…${savedKey.slice(-4)}` : "";
-  const showAccount = cloudIdentityOn();
-  const claimed = !!identity && !identity.anonymous;
-  const who = claimed
-    ? identity?.name || identity?.email || "Mera khata"
-    : "Mehmaan — is phone par";
-  const initial = claimed
-    ? (identity?.name || identity?.email || "A").trim().charAt(0).toUpperCase()
-    : null;
 
   /** The mobile index row's VALUE HINT (the copied ChatGPT pattern: every
    *  row states what it currently holds). */
   const profileHint = profile.name.trim() || "Aap ka naam";
-  const accountHint = !showAccount
-    ? "Cloud band"
-    : claimed
-    ? SYNC_LINE[sync]
-    : "Google se login karein";
+  const backupHint = `${backupCount} chat${backupCount === 1 ? "" : "s"} is phone par`;
   const keyHint = savedKey ? "Apni key chalu" : "SonarDocs ka shared key";
 
   /* ------------------------------------------------------------------ */
@@ -279,94 +285,71 @@ export default function SettingsModal({ open, onClose }: Props) {
     </section>
   );
 
-  const accountPane = (
-    <section aria-label="Account" role="tabpanel">
-      {/* THE IDENTITY GLANCE — copied: ChatGPT's Account section leads with
-          who you are; the #54 hero lives here now. */}
-      <div
-        className={`flex items-center gap-3 rounded-2xl px-3.5 py-3 mb-3 border ${
-          claimed ? "border-emerald-200 bg-emerald-50" : "border-zinc-200 bg-zinc-50"
-        }`}
-      >
+  const backupPane = (
+    <section aria-label="Backup" role="tabpanel">
+      {/* THE LOCAL GLANCE — who has what, honestly, without an account. */}
+      <div className="flex items-center gap-3 rounded-2xl px-3.5 py-3 mb-3 border border-zinc-200 bg-zinc-50">
         <span
-          className={`w-11 h-11 rounded-full text-white text-[16px] font-bold flex items-center justify-center shrink-0 ${
-            claimed ? "bg-emerald-600" : "bg-zinc-400"
-          }`}
+          className="w-11 h-11 rounded-full bg-zinc-200 text-zinc-500 flex items-center justify-center shrink-0"
           aria-hidden="true"
         >
-          {initial || <UserRound className="w-5 h-5" />}
+          <FileJson className="w-5 h-5" />
         </span>
         <div className="min-w-0">
-          <p className="text-[13.5px] font-bold text-zinc-900 leading-tight truncate flex items-center gap-1.5">
-            {who}
-            {claimed && (
-              <BadgeCheck className="w-4 h-4 text-emerald-600 shrink-0" aria-label="Google se login" />
-            )}
+          <p className="text-[13.5px] font-bold text-zinc-900 leading-tight">
+            {backupCount} chat{backupCount === 1 ? "" : "s"} is phone par
           </p>
-          <p className="text-[11px] text-zinc-500 leading-tight flex items-center gap-1">
-            <Cloud className="w-3 h-3 text-zinc-400" />
-            {showAccount ? SYNC_LINE[sync] : "Chats sirf is phone par mehfooz"}
+          <p className="text-[11px] text-zinc-500 leading-tight">
+            Sab kuch device mein mehfooz — koi account nahi, koi cloud nahi
           </p>
         </div>
       </div>
 
-      {/* THE ONE-DOOR LAW (found live): the pane's content must never be
-          conditional on the identity having ARMED — the arm is async, and a
-          pane that renders null until it lands is a blank section. Guest or
-          not-yet-armed: the SAME surface, the Google login button. */}
-      {!showAccount ? (
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-zinc-400 shrink-0" />
-          <p className="text-[11.5px] text-zinc-500 leading-snug">
-            Cloud login is build mein chalu nahi — chats is phone par mehfooz hain.
-          </p>
-        </div>
-      ) : !claimed ? (
-        <>
-          <p className="text-[12.5px] leading-relaxed text-zinc-500 mb-3">
-            Abhi aap <b>mehmaan</b> hain — chats sirf <b>is phone</b> par hain. Google se 1 tap
-            login: yahi chats har naye phone par wapis milenge.
-          </p>
-          <button
-            onClick={() => void handleGoogleLogin()}
-            disabled={claimBusy}
-            className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13px] font-bold transition flex items-center gap-2"
-            aria-label="Google se 1 tap login karein"
-          >
-            {claimBusy ? (
-              <Loader2 className="w-4 h-4 animate-spin" />
-            ) : (
-              <svg viewBox="0 0 24 24" className="w-4 h-4" aria-hidden="true">
-                <path
-                  fill="currentColor"
-                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.12 3.18-7.27 7.19-7.27 2.11 0 3.87.86 4.96 2.05l2.04-1.96C17.46 2.99 14.93 2 12.19 2 7 2 2.36 6.16 2.36 12s4.42 10 9.83 10c5.67 0 9.75-4.06 9.75-9.91 0-.31-.02-.65-.06-.99z"
-                />
-              </svg>
-            )}
-            Google se login
-          </button>
-          <p className="text-[11px] text-zinc-400 leading-snug mt-3">
-            Login se aap ka purana data kuch nahi khota — wahi chats wahi jagah rehte hain.
-          </p>
-        </>
-      ) : (
+      <p className="text-[12.5px] leading-relaxed text-zinc-500 mb-3">
+        Naya mobile ya doosra browser? Pehle yahan se <b>backup file</b> nikaalein, phir naye device
+        par wahi file wapis layein — chats, documents aur aap ka naam sab wapis aa jayega. File sirf
+        aap ke paas rehti hai.
+      </p>
+
+      <div className="space-y-2">
         <button
-          onClick={() => {
-            // #51: a FAILED logout no longer gets the success flash
-            // (signOutIdentity now tells the truth).
-            void signOutIdentity().then((ok) =>
-              ok
-                ? flashSaved("Logout ho gaya — aap ka data is phone par mehfooz hai")
-                : flashSaveFail()
-            );
-          }}
-          className="h-11 px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[13px] font-bold transition flex items-center gap-2"
-          aria-label="Logout karein"
+          onClick={() => void handleBackup()}
+          disabled={backupBusy || backupCount === 0}
+          className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13px] font-bold transition flex items-center gap-2"
+          aria-label="Backup file download karein"
         >
-          <LogOut className="w-4 h-4" />
-          Logout
+          {backupBusy ? (
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Download className="w-4 h-4" aria-hidden="true" />
+          )}
+          Backup file download karein
         </button>
-      )}
+
+        <label
+          className={`h-11 px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[13px] font-bold transition flex items-center gap-2 cursor-pointer ${
+            restoreBusy ? "opacity-60 pointer-events-none" : ""
+          }`}
+        >
+          {restoreBusy ? (
+            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <Upload className="w-4 h-4" aria-hidden="true" />
+          )}
+          Backup file se wapis layein
+          <input
+            type="file"
+            accept="application/json,.json"
+            className="sr-only"
+            onChange={(e) => void handleRestore(e)}
+            aria-label="Backup file chunein"
+          />
+        </label>
+      </div>
+
+      <p className="text-[11px] text-zinc-400 leading-snug mt-3">
+        Restore kuch delete nahi karta — file ki chats aati hain, jo pehle se hain wo rehti hain.
+      </p>
     </section>
   );
 
@@ -466,28 +449,21 @@ export default function SettingsModal({ open, onClose }: Props) {
     label: string;
     icon: typeof UserRound;
     hint: () => string;
-    hide?: boolean;
   }[] = [
     { id: "profile", label: "General", icon: UserRound, hint: () => profileHint },
-    {
-      id: "account",
-      label: "Account",
-      icon: ShieldCheck,
-      hint: () => accountHint,
-      hide: false, // dormant renders the honest notice, never a silent gap
-    },
+    { id: "backup", label: "Backup", icon: Download, hint: () => backupHint },
     { id: "key", label: "AI Key", icon: KeyRound, hint: () => keyHint },
   ];
 
   const PANE: Record<Tab, React.ReactNode> = {
     profile: profilePane,
-    account: accountPane,
+    backup: backupPane,
     key: keyPane,
   };
 
   const PANE_LABEL: Record<Tab, string> = {
     profile: "General",
-    account: "Account",
+    backup: "Backup",
     key: "AI Key",
   };
 
@@ -515,27 +491,25 @@ export default function SettingsModal({ open, onClose }: Props) {
           aria-label="Settings sections"
         >
           <p className="px-3 pt-1 pb-2 text-[15px] font-bold text-zinc-900">Settings</p>
-          {SECTION_DEFS.map(({ id, label, icon: Icon, hint, hide }) =>
-            hide ? null : (
-              <button
-                key={id}
-                onClick={() => setTab(id)}
-                aria-current={tab === id ? "true" : undefined}
-                className={`w-full min-h-[44px] px-3 rounded-xl text-left flex items-center gap-2.5 transition ${
-                  tab === id ? "bg-zinc-200/80 text-zinc-900" : "text-zinc-600 hover:bg-zinc-100"
-                }`}
-                aria-label={`${label} settings`}
-              >
-                <Icon className="w-4 h-4 shrink-0" />
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[13px] font-semibold leading-tight">{label}</span>
-                  <span className="block text-[10.5px] text-zinc-400 leading-tight truncate mt-px">
-                    {hint()}
-                  </span>
+          {SECTION_DEFS.map(({ id, label, icon: Icon, hint }) => (
+            <button
+              key={id}
+              onClick={() => setTab(id)}
+              aria-current={tab === id ? "true" : undefined}
+              className={`w-full min-h-[44px] px-3 rounded-xl text-left flex items-center gap-2.5 transition ${
+                tab === id ? "bg-zinc-200/80 text-zinc-900" : "text-zinc-600 hover:bg-zinc-100"
+              }`}
+              aria-label={`${label} settings`}
+            >
+              <Icon className="w-4 h-4 shrink-0" />
+              <span className="min-w-0 flex-1">
+                <span className="block text-[13px] font-semibold leading-tight">{label}</span>
+                <span className="block text-[10.5px] text-zinc-400 leading-tight truncate mt-px">
+                  {hint()}
                 </span>
-              </button>
-            )
-          )}
+              </span>
+            </button>
+          ))}
         </nav>
 
         {/* THE RIGHT PANE (desktop) / THE DRILL-DOWN PAGE (mobile). */}

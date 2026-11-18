@@ -104,10 +104,10 @@ function safeRemove(key: string): void {
 }
 
 /**
- * THE LIBRARY EVENT (v3 plan): every library mutation is announced on the
- * window so the dormant cloud mirror (lib/cloudSync.ts) can follow without
- * the chat flow ever calling into it — zero coupling, zero cost when the
- * cloud layer is dormant (the listener simply does not exist yet).
+ * THE LIBRARY EVENT: every library mutation is announced on the window so
+ * optional followers (once the backup/sync layer, today none — #56 removed
+ * the cloud mirror) can react without the chat flow ever calling into
+ * them — zero coupling, zero cost when no listener exists.
  */
 function notifyLibrary(kind: "saved" | "deleted", id: string): void {
   if (typeof window === "undefined") return;

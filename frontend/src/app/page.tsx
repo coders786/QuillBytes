@@ -39,8 +39,6 @@ import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
 import { RetryCard, RetryChips, type RetryNotice } from "@/components/chat/RetryCard";
 import SettingsModal from "@/components/chat/SettingsModal";
-import ClaimStrip from "@/components/chat/ClaimStrip";
-import { startCloudSync } from "@/lib/cloudSync";
 import SavedDocsPanel, {
   collectSavedDocs,
   type SavedDocRow,
@@ -699,15 +697,10 @@ export default function ChatPage() {
     };
   }, [fireArrivalFx]);
 
-  // THE CLOUD IDENTITY WAKE (bug bounty fix — google login was ORPHANED):
-  // startCloudSync used to run ONLY when My Saved Documents opened, so the
-  // anonymous identity never existed until then — the 1-tap Google claim
-  // offer could never fire and nothing ever mirrored. It arms at app start
-  // now (idempotent, dormant-safe without Firebase envs; it binds the
-  // identity listener + the mirror pipeline itself).
-  useEffect(() => {
-    startCloudSync();
-  }, []);
+  // (#56) THE CLOUD IDENTITY WAKE IS GONE — with the whole auth stack.
+  // The app boots straight into local-first: no anonymous mint, no
+  // Firebase listeners, no mirror pipeline. Nothing arms at start because
+  // nothing needs arming.
   // THE QA HANDLE — in-page probes for the arrival choreography (the
   // established verification pattern; harmless in production):
   // __sdArrival.fire({index?, openDoc?}) / .pending()
@@ -4405,9 +4398,9 @@ export default function ChatPage() {
         onClose={closeQuestionModal}
       />
 
-      {/* THE CLAIM STRIP (dormant until Firebase envs exist) — the value-moment
-          offer under the first "Ho gaya!"; capped, self-clearing. */}
-      <ClaimStrip />
+      {/* (#56) THE CLAIM STRIP IS GONE with the whole auth stack — no
+          login offer, no cloud chip; the library is local and the
+          cross-device story is the Settings Backup file. */}
 
       {/* MY SAVED DOCUMENTS — the panel and the full viewer (view / re-share
           / re-download any past document, no file manager involved). */}

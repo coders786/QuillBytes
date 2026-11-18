@@ -1385,3 +1385,73 @@ a near-empty read whose registered template carried nothing.
 - TWO LIVE-FOUND FIXES DURING THE BUILD: (1) THE EMPTY-PANE OPEN — desktop must land on a selected section, not a bare rail (fixed: matchMedia picks the entry pane per form factor). (2) THE BLANK ACCOUNT PANE — the pane used to render NULL until the async identity armed (a blank section the teacher stared at); the ONE-DOOR LAW now: guest and not-yet-armed get the SAME login surface, claimed gets the card + logout, and a dormant build speaks its honest notice instead of hiding the tab.
 
 - PROD-VERIFIED LIVE (agent-browser, real sonar-docs.vercel.app): the chip renders as the rail's last row ("Mehmaan — is phone par / Settings, login aur AI key"); the chip opens the panel with General selected (aria-current), composer gear confirmed gone; the Account pane on prod carries the REAL Google login button at 44px with the sync truth (Firebase envs live); mobile 390×844: the chip sits at the drawer bottom (bottom edge ~832px/844), the tap closes the drawer and opens the index list, the index hints read the LIVE armed truth ("AccountGoogle se login karein"), drilling into AI Key swaps the title, the back arrow returns to the index; zero console errors across every flow. tsc clean; backend untouched (suite 421 stands). SHIPPED: commit + deploy READY (80s).
+
+## #56 — 2026-11-19 · AUTH: REMOVED, REPLANNED, EXECUTED — the authless local-first app, the backup file, and Golu's voice proven live
+
+- THE MANDATE (user, 2026-11-19): "remove every authentication thing and re plan it because it
+  not fucking working. some scripts are colldiing with that. execute the new plan."
+
+- THE COLLISION WEB (forensics before the nuke): the Firebase Auth SDK chunk was dynamically
+  imported at boot (identity.ts) with onAuthStateChanged + getRedirectResult + an anonymous mint
+  racing cloudSync's OWN firestore chunk import and its restore pushes; FOUR components subscribed
+  onIdentity (SettingsModal, CloudLine, SessionSidebar, cloudSync) and each kick re-armed
+  ensureIdentity; underneath all of it sat the browser-policy dead redirect leg (June 2024) and
+  popup-blocked embedded webviews — the audience's actual browsers. Six shipped iterations
+  (#50-#55) never made Google OAuth survive them. The teacher was right: it is scripts colliding.
+
+- THE LIVE PROBES THAT DECIDED THE REPLAN (2026-11-19): (1) Google OAuth — proven broken across
+  six iterations; the one remaining fix needs the owner's Google Cloud Console edit that has sat
+  undone since #53. (2) Email/password REST — accounts:signUp answered OPERATION_NOT_ALLOWED: the
+  provider is DISABLED at the Firebase project; enabling it is another owner console step. A login
+  that needs a manual console step before its FIRST user is not a login — it is a liability.
+  VERDICT: the only plan executable TODAY with zero owner steps is NO ACCOUNTS AT ALL. The cloud
+  mirror goes with them (Firestore sync was auth's only reason to exist).
+
+- THE REMOVAL (every authentication thing): identity.ts deleted (boot law, warm-kit, Google
+  ladder, anonymous mint, boot events); cloudSync.ts deleted (Firestore SDK mirror, worst-of chip,
+  capped claim offers, restore); CloudLine.tsx + ClaimStrip.tsx deleted (the Google buttons, the
+  sync chip, the offer strip); the /__/auth + /__/firebase proxy rewrites removed from
+  next.config.ts; the firebase dependency removed from package.json — the SDK is OUT of the
+  bundle, zero third-party scripts left in any auth path, nothing left to collide; the
+  startCloudSync wake effect removed from page.tsx.
+
+- THE REPLAN, EXECUTED: local-first is the whole story now (it always was the primary path). The
+  cross-device story is THE BACKUP FILE (lib/backup.ts): one tap builds
+  sonardocs-backup-YYYY-MM-DD.json (every chat record — quota-evicted ones rehydrated from the
+  IndexedDB vault — plus the profile), one tap restores it on any other device. No account, no
+  network, no browser policy can touch it. THE MERGE LAW (inherited from the old cloud mirror):
+  additive only, tombstoned chats never resurrect, newest-wins per record, a restore never
+  deletes; the profile fills only EMPTY fields (a borrowed file never overwrites the teacher's
+  name). Settings' Account section became the BACKUP section (the ChatGPT panel shape kept:
+  desktop rail + mobile drill-down); the glance honestly says "N chats is phone par — koi account
+  nahi, koi cloud nahi"; the download button disables honestly at 0 chats. The sidebar account
+  chip reads the LOCAL profile now (live on the new sd-profile-change event from saveProfile) — a
+  named teacher gets their initial, everyone else the honest "Mehmaan — is phone par".
+
+- GOLO'S EARS, THE LIVE-PROVEN PART (a forensics pass ran production probes + E2E): /voice/speak
+  answered 503 "ClientError" ~100% live — the TTS pinned gemini-2.5-flash-preview-tts on pool key
+  [0] ONLY (no rotation: 1 success in 10 calls while 5 idle keys sat unused), /voice/converse
+  500'd on unhandled SDK errors, and the reply text was NEVER rendered — the teacher heard silence
+  under a static phase line and called it "not listening". FIXED in voice.py: the WHOLE key pool
+  rotates (one attempt per (key, model) pair — the no-auto-retry law holds; the next credential is
+  not a same-request retry) with a TTS model fallback chain whose winner pins per instance;
+  _reply_call wraps its errors as VoiceError (honest 503, never a raw 500). FIXED in GoluCel: the
+  talking line now shows Golu's actual WORDS (the reply text) — silence is no longer the only
+  outcome when speech fails.
+
+- GATES: 421 backend tests green; tsc clean; the served bundle carries ZERO firebase markers
+  (grep of every chunk: signInWithPopup / GoogleAuthProvider / firebaseapp / __/auth — 0 hits).
+
+- PROD-VERIFIED LIVE (agent-browser, sonar-docs.vercel.app, mobile 390x844 + desktop 1440x900):
+  /voice/speak 3/3 x HTTP 200 real WAV (~160KB 24kHz PCM; was 503 ~100%); THE CLOSED LOOP —
+  Golu's own spoken Urdu fed back into /voice/transcribe returns "Assalam-o-Alaikum! Aaj kya
+  parhai hogi?" (200, honest); THE FULL BACKUP ROUND-TRIP: a real chat created (leave application
+  turn), backup exported (9.8KB, kind sonardocs-backup, 1 chat), localStorage wiped (0 keys), the
+  file re-imported through the Settings UI -> the flash "1 chat wapis aa gaye", the glance flips
+  to "1 chat is phone par", the chat row back in the sidebar; zero page errors, zero console
+  noise across every flow; the found-live pluralization nit ("1 chats" on the rail hint) fixed and
+  re-shipped (READY x2: dpl_9TCPzELY... -> dpl_q4nr6e4je...).
+
+- THE HONEST COSTS: old anonymous/Google uids' Firestore mirrors are now unreachable (no login
+  path to them) — that data sits inert at Firebase; the #53 pending OAuth owner step is moot.
+  Nothing on any teacher's device was ever lost: the library was always local first.

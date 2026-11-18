@@ -207,7 +207,7 @@ export default function GoluCel({
   /** The reserved empty seat beside the SonarDocs title — his perch, his home. */
   goluSeatRef: RefObject<HTMLSpanElement | null>;
 }) {
-  const { phase, heard, error, notedSeq } = useVoiceState();
+  const { phase, heard, error, notedSeq, reply } = useVoiceState();
   const active = phase !== "off";
   const [mounted, setMounted] = useState(false);
   const [noted, setNoted] = useState(false);
@@ -524,10 +524,16 @@ export default function GoluCel({
             <p className="mt-0.5 px-3 text-center text-[11.5px] font-semibold text-zinc-500 leading-tight max-w-[86vw] sm:max-w-sm">
               {/* #51: during "talking" the line shows what GOLU says — the
                   teacher's own words used to stay pinned through his whole
-                  reply, so the phase line never showed and nobody could tell
-                  what he actually answered. */}
+                  reply. #56: the line shows Golu's actual WORDS, not a
+                  static phase label — when the spoken engine fails (the
+                  live-proven /voice/speak 503s), the teacher still reads
+                  the answer instead of sitting in silence. */}
               {phase === "talking"
-                ? PHASE_LINE[phase]
+                ? reply
+                  ? reply.length > 110
+                    ? `${reply.slice(0, 110)}…`
+                    : reply
+                  : PHASE_LINE[phase]
                 : heard && (phase === "hearing" || phase === "thinking")
                 ? heard.length > 72
                   ? `${heard.slice(0, 72)}…`

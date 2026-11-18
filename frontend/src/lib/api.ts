@@ -156,6 +156,9 @@ export function getProfile(): TeacherProfile {
 export function saveProfile(profile: TeacherProfile): boolean {
   try {
     window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    // #56: the sidebar's account chip re-reads the profile live on this
+    // event — a name saved in Settings shows on the chip without a reload.
+    window.dispatchEvent(new CustomEvent("sd-profile-change"));
     return true;
   } catch {
     return false; // #51: the caller says so honestly

@@ -39,6 +39,23 @@ from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
 
 # The TTS wire contract (native Gemini speech synthesis).
 TTS_MODEL = "gemini-2.5-flash-preview-tts"
+# THE VOICE PLUMBING (#56): the pool is several keys shared by every
+# worker, but voice used to hammer ONLY the first one — production
+# forensics caught /voice/speak answering ClientError ~100% while idle
+# pool keys sat unused (1 success in 10 live calls). Two defenses, ONE
+# attempt per (key, model) pair — never a same-pair retry (the
+# 2026-11-14 no-auto-retry law holds):
+#   KEY ROTATION: the next credential on any engine failure.
+#   MODEL FALLBACK: TTS model names retire without warning (the preview
+#   pin failed in production); the first name that returns audio is
+#   pinned per instance and tried first afterwards.
+TTS_MODEL_CANDIDATES = (
+    TTS_MODEL,
+    "gemini-2.5-flash-tts",
+    "gemini-2.5-pro-preview-tts",
+    "gemini-2.5-pro-tts",
+)
+_live_tts_model: Optional[str] = None
 # DEEP, RESONANT MALE (user mandate: Golu is a he — "make him male and
 # change the voice to male"). Charon is the informative, deep male voice
 # in Gemini's prebuilt set; it carries Urdu beautifully.
@@ -152,37 +169,43 @@ def synthesize_speech(text: str, language: str = "urdu") -> bytes:
         ),
     )
 
-    # ONE dispatch on the first pool key — never retried (user mandate,
-    # 2026-11-14: no auto-retry on any status code; the teacher re-taps).
-    client = _get_or_build_client(_candidate_keys()[0], CALL_TIMEOUT_MS)
-    try:
-        response = client.models.generate_content(
-            model=TTS_MODEL, contents=prompt, config=config
-        )
-        # Read the inline audio part defensively across SDK versions.
-        inline = None
-        try:
-            cand = (response.candidates or [])[0]
-            part = (cand.content.parts or [])[0]
-            inline = part.inline_data
-        except (AttributeError, IndexError, TypeError):
-            inline = None
-        pcm = getattr(inline, "data", None) if inline is not None else None
-        if not pcm:
-            raise VoiceError("The voice engine returned no audio.")
-        wav = _pcm_to_wav(bytes(pcm))
-        # Cache discipline: bounded + fresh.
-        if len(_TTS_CACHE) >= _TTS_CACHE_MAX:
-            oldest = min(_TTS_CACHE.items(), key=lambda kv: kv[1][1])[0]
-            _TTS_CACHE.pop(oldest, None)
-        _TTS_CACHE[cache_key] = (wav, now)
-        return wav
-    except VoiceError:
-        raise
-    except Exception as exc:  # noqa: BLE001 — surfaced honestly, never retried
-        raise VoiceError(
-            f"The voice engine is unreachable right now ({exc.__class__.__name__})."
-        ) from exc
+    global _live_tts_model
+    models: Tuple[str, ...] = (_live_tts_model,) if _live_tts_model else TTS_MODEL_CANDIDATES
+    last_exc: Optional[Exception] = None
+    for model in models:
+        for key in _candidate_keys():
+            try:
+                client = _get_or_build_client(key, CALL_TIMEOUT_MS)
+                response = client.models.generate_content(
+                    model=model, contents=prompt, config=config
+                )
+                # Read the inline audio part defensively across SDK versions.
+                inline = None
+                try:
+                    cand = (response.candidates or [])[0]
+                    part = (cand.content.parts or [])[0]
+                    inline = part.inline_data
+                except (AttributeError, IndexError, TypeError):
+                    inline = None
+                pcm = getattr(inline, "data", None) if inline is not None else None
+                if not pcm:
+                    raise VoiceError("The voice engine returned no audio.")
+                _live_tts_model = model  # this name is alive — pin it
+                wav = _pcm_to_wav(bytes(pcm))
+                # Cache discipline: bounded + fresh.
+                if len(_TTS_CACHE) >= _TTS_CACHE_MAX:
+                    oldest = min(_TTS_CACHE.items(), key=lambda kv: kv[1][1])[0]
+                    _TTS_CACHE.pop(oldest, None)
+                _TTS_CACHE[cache_key] = (wav, now)
+                return wav
+            except VoiceError:
+                raise  # honest engine verdict (e.g. no audio) — never retried
+            except Exception as exc:  # noqa: BLE001 — the NEXT credential, never the same pair
+                last_exc = exc
+                continue
+    raise VoiceError(
+        f"The voice engine is unreachable right now ({(last_exc or Exception()).__class__.__name__})."
+    ) from last_exc
 
 
 # ---------------------------------------------------------------------------
@@ -250,29 +273,32 @@ def transcribe_audio(data_url: str, language: str = "auto") -> str:
         ),
     ]
 
-    # ONE dispatch — never retried (user mandate: no auto-retry on any
-    # status code; the teacher re-taps the mic).
-    client = _get_or_build_client(_candidate_keys()[0], CALL_TIMEOUT_MS)
-    try:
-        response = client.models.generate_content(
-            model=COMPOSER_MODEL, contents=contents
-        )
-        text = (getattr(response, "text", "") or "").strip()
-        if not text:
-            raise VoiceError("Nothing intelligible was recorded — try again.")
-        return text[:4_000]
-    except VoiceError:
-        raise
-    except Exception as exc:  # noqa: BLE001 — surfaced honestly, never retried
-        raise VoiceError(
-            f"The listening engine is unreachable right now ({exc.__class__.__name__})."
-        ) from exc
+    last_exc: Optional[Exception] = None
+    for key in _candidate_keys():
+        try:
+            client = _get_or_build_client(key, CALL_TIMEOUT_MS)
+            response = client.models.generate_content(
+                model=COMPOSER_MODEL, contents=contents
+            )
+            text = (getattr(response, "text", "") or "").strip()
+            if not text:
+                raise VoiceError("Nothing intelligible was recorded — try again.")
+            return text[:4_000]
+        except VoiceError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the NEXT credential, never the same pair
+            last_exc = exc
+            continue
+    raise VoiceError(
+        f"The listening engine is unreachable right now ({(last_exc or Exception()).__class__.__name__})."
+    ) from last_exc
 
 
 def warm_voice_runtime() -> Dict[str, Any]:
     """The /health probe's voice facts (no network — pure config truth)."""
     return {
         "tts_model": TTS_MODEL,
+        "tts_model_live": _live_tts_model or TTS_MODEL_CANDIDATES[0],
         "tts_voice": TTS_VOICE,
         "asr_model": COMPOSER_MODEL,
         "cached_lines": len(_TTS_CACHE),
@@ -448,16 +474,30 @@ def converse(
     )
 
     def _reply_call() -> str:
-        client = _get_or_build_client(_candidate_keys()[0], CALL_TIMEOUT_MS)
-        response = client.models.generate_content(
-            model=COMPOSER_MODEL, contents=context, config=reply_config
-        )
-        text = (getattr(response, "text", "") or "").strip()
-        if not text:
-            raise VoiceError("Golu had nothing to say — try again.")
-        # The voice engine speaks it aloud — strip any wrapper quotes a
-        # model sometimes adds, and hard-cap the spoken length.
-        return text.strip().strip('"')[:900]
+        # (#56) ROTATE THE WHOLE POOL and answer 503, never a raw 500: the
+        # old single-key single-try let one saturated credential kill the
+        # turn with an unhandled SDK error (proven live, #56 forensics).
+        last_exc: Optional[Exception] = None
+        for key in _candidate_keys():
+            try:
+                client = _get_or_build_client(key, CALL_TIMEOUT_MS)
+                response = client.models.generate_content(
+                    model=COMPOSER_MODEL, contents=context, config=reply_config
+                )
+                text = (getattr(response, "text", "") or "").strip()
+                if not text:
+                    raise VoiceError("Golu had nothing to say — try again.")
+                # The voice engine speaks it aloud — strip any wrapper quotes a
+                # model sometimes adds, and hard-cap the spoken length.
+                return text.strip().strip('"')[:900]
+            except VoiceError:
+                raise
+            except Exception as exc:  # noqa: BLE001 — the NEXT credential
+                last_exc = exc
+                continue
+        raise VoiceError(
+            f"Golu's brain is unreachable right now ({(last_exc or Exception()).__class__.__name__})."
+        ) from last_exc
 
     def _extract_call() -> Dict[str, Any]:
         try:

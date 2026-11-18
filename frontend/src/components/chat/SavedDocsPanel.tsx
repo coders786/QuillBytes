@@ -3,7 +3,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { FolderOpen, Loader2, X } from "lucide-react";
 import { WaBadge } from "@/components/chat/DownloadIcons";
-import CloudLine from "@/components/chat/CloudLine";
 import { isHtmlArtifact, type DocumentArtifact } from "@/lib/api";
 import { listLocalChats, loadLocalChat, restoreChatRecordFromVault } from "@/lib/chatStore";
 
@@ -219,10 +218,6 @@ export default function SavedDocsPanel({
             <X className="w-[18px] h-[18px]" />
           </button>
         </div>
-
-        {/* THE CLOUD LINE (dormant until Firebase envs exist) — honest sync
-            state, the 1-tap Google claim, and the restore banner. */}
-        <CloudLine />
 
         <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll px-3 py-3">
           {rows === null ? (

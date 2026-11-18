@@ -2,9 +2,7 @@
 
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import {
-  BadgeCheck,
   Check,
-  Cloud,
   FileText,
   FolderOpen,
   Loader2,
@@ -17,8 +15,7 @@ import {
   X,
 } from "lucide-react";
 import type { ComposeSessionSummary } from "@/lib/api";
-import { currentIdentity, onIdentity, type CloudIdentity } from "@/lib/identity";
-import { getSyncState, subscribeSync, type SyncState } from "@/lib/cloudSync";
+import { getProfile } from "@/lib/api";
 
 /**
  * SessionSidebar — the chat history AND the library shelf. Desktop:
@@ -98,18 +95,14 @@ export default function SessionSidebar({
   const [draft, setDraft] = useState("");
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
-  // THE ACCOUNT CHIP'S LIVE TRUTH — who is here and whether the cloud
-  // mirror is breathing. The chip re-renders on identity arms and sync
-  // flips; no modal needed for that.
-  const [chipIdentity, setChipIdentity] = useState<CloudIdentity | null>(currentIdentity());
-  const [chipSync, setChipSync] = useState<SyncState>(getSyncState());
+  // THE ACCOUNT CHIP'S LIVE TRUTH (#56) — the LOCAL profile, no account:
+  // the chip shows who the phone belongs to (or the honest Mehmaan) and
+  // re-reads live when Settings saves a name (the sd-profile-change event).
+  const [chipProfile, setChipProfile] = useState(getProfile());
   useEffect(() => {
-    const unId = onIdentity(setChipIdentity);
-    const unSync = subscribeSync(() => setChipSync(getSyncState()));
-    return () => {
-      unId();
-      unSync();
-    };
+    const onProfile = () => setChipProfile(getProfile());
+    window.addEventListener("sd-profile-change", onProfile);
+    return () => window.removeEventListener("sd-profile-change", onProfile);
   }, []);
 
   // Leave rename/confirm mode whenever the list changes underneath us.
@@ -379,48 +372,32 @@ export default function SessionSidebar({
         </div>
       )}
 
-      {/* THE ACCOUNT CHIP (#55, the copied ChatGPT door): the LAST row of
-          the sidebar — avatar, who you are, the cloud truth. Tap = the
-          settings panel. A claimed teacher gets their initial + name; a
-          guest gets the honest "Mehmaan". */}
+      {/* THE ACCOUNT CHIP (#55, the copied ChatGPT door — #56 truth): the
+          LAST row of the sidebar. No account behind it anymore: the chip
+          reads the LOCAL profile — a named teacher gets their initial,
+          everyone else gets the honest "Mehmaan — is phone par". */}
       {onOpenSettings && (
         <div className="px-3 pb-3">
           <button
             onClick={onOpenSettings}
             className="w-full min-h-[52px] px-2.5 py-2 rounded-xl hover:bg-zinc-100 text-left flex items-center gap-2.5 transition"
-            title="Settings — profile, login aur apni AI key"
-            aria-label="Settings kholein — profile aur aap ki apni Gemini key"
+            title="Settings — profile, backup aur apni AI key"
+            aria-label="Settings kholein — profile, backup aur aap ki apni Gemini key"
           >
             <span
-              className={`w-9 h-9 shrink-0 rounded-full text-white text-[13px] font-bold flex items-center justify-center ${
-                chipIdentity && !chipIdentity.anonymous ? "bg-emerald-600" : "bg-zinc-400"
-              }`}
+              className="w-9 h-9 shrink-0 rounded-full text-white text-[13px] font-bold flex items-center justify-center bg-zinc-400"
               aria-hidden="true"
             >
-              {chipIdentity && !chipIdentity.anonymous
-                ? (chipIdentity.name || chipIdentity.email || "A").trim().charAt(0).toUpperCase()
+              {chipProfile.name.trim()
+                ? chipProfile.name.trim().charAt(0).toUpperCase()
                 : <UserRound className="w-[18px] h-[18px]" />}
             </span>
             <span className="flex-1 min-w-0">
-              <span className="block text-[13px] font-bold text-zinc-900 leading-tight truncate flex items-center gap-1">
-                {chipIdentity && !chipIdentity.anonymous
-                  ? chipIdentity.name || chipIdentity.email || "Mera khata"
-                  : "Mehmaan — is phone par"}
-                {chipIdentity && !chipIdentity.anonymous && (
-                  <BadgeCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" aria-label="Google se login" />
-                )}
+              <span className="block text-[13px] font-bold text-zinc-900 leading-tight truncate">
+                {chipProfile.name.trim() || "Mehmaan — is phone par"}
               </span>
-              <span className="block text-[10.5px] text-zinc-400 leading-tight truncate mt-0.5 flex items-center gap-1">
-                <Cloud className="w-3 h-3 shrink-0" />
-                {chipIdentity && !chipIdentity.anonymous
-                  ? chipSync === "synced"
-                    ? "Cloud par mehfooz"
-                    : chipSync === "syncing"
-                    ? "Sync ho raha hai…"
-                    : chipSync === "dormant"
-                    ? "Sync shuru ho raha hai…"
-                    : "Sync rukka hua"
-                  : "Settings, login aur AI key"}
+              <span className="block text-[10.5px] text-zinc-400 leading-tight truncate mt-0.5">
+                {chipProfile.school.trim() || "Settings, backup aur AI key"}
               </span>
             </span>
           </button>

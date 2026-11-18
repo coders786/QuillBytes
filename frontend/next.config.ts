@@ -14,27 +14,10 @@ const BACKEND_ORIGIN = process.env.BACKEND_ORIGIN || "http://localhost:8000";
 const RELATIVE = BACKEND_ORIGIN.startsWith("/");
 
 /**
- * THE AUTH HELPER PROXY (#53) — Firebase's official Option 3 infrastructure,
- * shipped but NOT yet flipped: the redirect flows' fix for non-Firebase-
- * hosted apps. The sign-in helper iframe lives on the authDomain, and
- * browsers (Chrome M115+ since June 24 2024, Safari 16.1+, Firefox 109+)
- * partition/block its third-party storage — the redirect leg dies on
- * modern browsers. Proxying /__/auth/* to firebaseapp.com makes the helper
- * first-party the day authDomain becomes the app domain. THAT flip also
- * needs ONE manual step in Google Cloud Console (the Firebase-managed
- * Google OAuth client must authorize https://<app domain>/__/auth/handler
- * as a redirect URI — proven live: without it Google answers
- * redirect_uri_mismatch and login breaks everywhere). Until the owner adds
- * it, authDomain stays sonar-docs.firebaseapp.com (the OAuth-authorized
- * helper; popup flows work there — top-level popup windows keep their own
- * first-party storage) and this proxy rides along harmlessly.
- * The forwarding must be TRANSPARENT (proxy semantics, never a 302).
+ * (#56) THE FIREBASE AUTH HELPER PROXY IS REMOVED with the whole auth
+ * stack — no Google OAuth round-trips happen anymore, so /__/auth/* and
+ * /__/firebase/* have nothing to forward.
  */
-const AUTH_HELPER_ORIGIN = "https://sonar-docs.firebaseapp.com";
-const AUTH_PROXY = [
-  { source: "/__/auth/:path*", destination: `${AUTH_HELPER_ORIGIN}/__/auth/:path*` },
-  { source: "/__/firebase/:path*", destination: `${AUTH_HELPER_ORIGIN}/__/firebase/:path*` },
-];
 
 const nextConfig: NextConfig = {
   reactStrictMode: true,
@@ -46,7 +29,6 @@ const nextConfig: NextConfig = {
       return [
         { source: "/api/:path*", destination: BACKEND_ORIGIN },
         { source: "/storage/:path*", destination: BACKEND_ORIGIN },
-        ...AUTH_PROXY,
       ];
     }
     return [
@@ -58,7 +40,6 @@ const nextConfig: NextConfig = {
         source: "/storage/:path*",
         destination: `${BACKEND_ORIGIN}/storage/:path*`,
       },
-      ...AUTH_PROXY,
     ];
   },
 };
