@@ -223,6 +223,21 @@ export function useDocHighlight(messages: DocScanMessage[], sessionId: string | 
     [mark, newestKey]
   );
 
+  // The isFresh mirror — the QA probe evaluates the live law at event time.
+  const isFreshRef = useRef<(key: string) => boolean>(() => false);
+  isFreshRef.current = isFresh;
+
+  // THE QA PROBE (the established verification pattern; harmless in
+  // production): __sdHighlight.mark() / .newest() / .fresh(key) — the truth
+  // the glow law sees RIGHT NOW, readable from the console.
+  useEffect(() => {
+    (window as unknown as { __sdHighlight?: unknown }).__sdHighlight = {
+      mark: () => markRef.current,
+      newest: () => newestKeyRef.current,
+      fresh: (key: string) => isFreshRef.current(key),
+    };
+  });
+
   return {
     mark,
     markRef,

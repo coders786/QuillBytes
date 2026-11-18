@@ -2897,7 +2897,11 @@ export default function ChatPage() {
   useIdleWindow(() => {
     if (voice.active || sending || surfaceCoveredRef.current) return;
     if (htmlArtifact && !idleFiredRef.current.has("doc")) {
-      const card = window.document.querySelector<HTMLElement>("[data-doc-card]");
+      // THE LAST match, never the first: two cards of one document share
+      // the data-doc-card id — the teacher should be pointed at the art
+      // they just got, not the version they outgrew.
+      const cards = window.document.querySelectorAll<HTMLElement>("[data-doc-card]");
+      const card = cards.length ? cards[cards.length - 1] : null;
       if (card) {
         idleFiredRef.current.add("doc");
         triggerGuidancePop(card, "Document tayyar hai — bhejein ya save karein.", "emerald", {
