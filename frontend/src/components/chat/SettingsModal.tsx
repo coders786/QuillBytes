@@ -252,7 +252,7 @@ export default function SettingsModal({ open, onClose }: Props) {
                   <button
                     onClick={() => void handleGoogleLogin()}
                     disabled={claimBusy}
-                    className="h-10 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13px] font-bold transition flex items-center gap-2"
+                    className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13px] font-bold transition flex items-center gap-2"
                     aria-label="Google se 1 tap login karein"
                   >
                     {claimBusy ? (
