@@ -23,6 +23,7 @@ import {
   currentIdentity,
   firebaseKit,
   lastClaimFailure,
+  onBootResult,
   onIdentity,
   type CloudIdentity,
 } from "./identity";
@@ -396,6 +397,10 @@ async function attemptClaim(): Promise<void> {
     let msg = "Login nahi hua — thori dair baad dobara koshish karein.";
     if (code.includes("unauthorized-domain")) {
       msg = "Login ruk gaya — is website ka domain abhi Google se verify nahi hua. Humein khabar kar dein.";
+    } else if (code.includes("missing-initial-state")) {
+      // The browser-policy failure the #53 proxy removes; honest if it ever
+      // still appears (storage blocked even same-origin — private mode).
+      msg = "Browser ne login ki wapsi rok di — private mode band kar ke dobara try karein.";
     } else if (code.includes("network") || code.includes("request-pending") || code.includes("timeout")) {
       msg = "Internet ne saath chhoda — connection check kar ke dobara try karein.";
     } else if (code.includes("popup-blocked") || code.includes("redirect-failed") || code.includes("operation-not-supported")) {
@@ -435,6 +440,23 @@ export function startCloudSync(): void {
   started = true;
   window.addEventListener("sd-library-change", onLibraryChange as EventListener);
   onIdentity((id) => void bindAndRestore(id));
+  // #53 THE HONEST RETURN: a Google redirect round-trip that comes back and
+  // FAILS used to be swallowed by the SDK's auto-resolution — the teacher
+  // returned from accounts.google.com and the app said NOTHING (the single
+  // most confusing login experience reported). The boot gate now reports
+  // the failure; one honest line, once.
+  onBootResult((r) => {
+    if (r.ok) return;
+    let msg = "Login poora nahi hua — dobara koshish karein (Settings mein button hai).";
+    if (r.code.includes("user-cancelled") || r.code.includes("cancelled")) {
+      msg = "Login reh gaya adhoora — jab chahen, Google se login karein.";
+    } else if (r.code.includes("unauthorized-domain")) {
+      msg = "Login ruk gaya — is website ka domain abhi Google se verify nahi hua. Humein khabar kar dein.";
+    } else if (r.code.includes("missing-initial-state") || r.code.includes("timeout")) {
+      msg = "Browser ne login ki wapsi rok di — dobara try karein ya Chrome mein kholein.";
+    }
+    flashDeliveryPill(msg, 6500);
+  });
 }
 
 async function bindAndRestore(id: CloudIdentity | null): Promise<void> {

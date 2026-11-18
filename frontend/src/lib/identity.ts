@@ -3,21 +3,56 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 /**
- * THE CLOUD IDENTITY — v3 plan (PLAN-auth-onboarding-v3-free.md), dormant-ready.
+ * THE CLOUD IDENTITY — #53 rebuild ("delete it and do it again, informed").
  *
- * DORMANT BY DEFAULT: until the NEXT_PUBLIC_FIREBASE_* envs exist at build
- * time, every function here resolves to a no-op / null and the firebase
- * chunks are NEVER fetched — zero bytes, zero network calls, zero risk to
- * the shipped zero-gate flow. Activation = set the envs + redeploy
- * (deploy_vercel_v2.py `firebase` action), and this layer comes alive.
+ * WHY THE OLD LOGIN WAS DEAD (the research, then the live probes):
  *
- * Design laws it implements:
- *  - Lazy Registration: an anonymous account is minted silently on first
- *    bind — the teacher is "logged in" from second zero, no UI, no forms.
- *  - anon → linkWithCredential semantics: the Google claim UPGRADES the
- *    same uid, so everything mirrored while anonymous survives the claim.
- *  - Redirect/popup ladder with an honest WebView exit (Google blocks OAuth
- *    inside embedded browsers — the claim defers, never dead-ends).
+ * 1. THE FIREBASE PROJECT IS HEALTHY — probed live: the Google provider is
+ *    enabled (a real popup reaches accounts.google.com with the project's
+ *    OAuth client), anonymous auth is on, sonar-docs.vercel.app is in
+ *    authorizedDomains, the /__/auth/handler serves. Nothing to fix there.
+ *
+ * 2. THE REDIRECT LEG WAS DEAD BY BROWSER POLICY — Firebase's own
+ *    "redirect best practices" doc (firebase.google.com/docs/auth/web/
+ *    redirect-best-practices): since June 24 2024 the SDK's redirect flows
+ *    REQUIRE one of their listed options on Chrome M115+, and earlier on
+ *    Safari 16.1+ / Firefox 109+, because the sign-in helper iframe lives
+ *    on firebaseapp.com and browsers now partition/block that third-party
+ *    storage. For apps NOT hosted on Firebase Hosting the doc's Option 3
+ *    is the fix: transparently reverse-proxy /__/auth/* on the APP origin
+ *    and set authDomain to the app domain. We are on Vercel with NO option
+ *    implemented — and since popups ARE blocked by many mobile browsers,
+ *    the dead redirect leg was the mainline for exactly the audience this
+ *    app serves. Community reports (Oct 2026) name the identical recipe:
+ *    "on Vercel, proxy /__/auth/* to firebaseapp.com with a Next.js
+ *    rewrite, then set authDomain to the app domain".
+ *
+ * 3. THE BOOT RACE — ensureIdentity() used to mint an anonymous session
+ *    the moment the app started, without waiting for the SDK's initial
+ *    auth-state resolution. On the redirect-RETURN page load the check ran
+ *    while currentUser was still unhydrated, so a fresh anonymous account
+ *    was minted IN THE MIDDLE of the incoming Google redirect resolution —
+ *    the teacher came back from Google and the app had quietly replaced
+ *    their login with a guest. The mint is now gated behind
+ *    getRedirectResult(): no anonymous session can ever be minted while a
+ *    Google round-trip is resolving.
+ *
+ * THE REBUILD (the laws it implements):
+ *  - SAME-ORIGIN AUTH HELPER: next.config.ts proxies /__/auth/* and
+ *    /__/firebase/* to sonar-docs.firebaseapp.com, and NEXT_PUBLIC_FIREBASE_
+ *    AUTH_DOMAIN is the app domain — the helper iframe, the handler and
+ *    every storage write are FIRST-PARTY. Popup AND redirect flows now run
+ *    on every modern browser (the official Option 3).
+ *  - BOOT LAW (hydrate -> redirect -> mint): getRedirectResult() is awaited
+ *    before any anonymous mint; a failed redirect return surfaces ONCE as
+ *    an honest boot event (no silent dead ends).
+ *  - LAZY REGISTRATION kept: an anonymous account is minted silently on
+ *    first bind — the teacher is "logged in" from second zero.
+ *  - UID-PRESERVATION kept: the Google claim UPGRADES the same uid via
+ *    linkWith* — everything mirrored while anonymous survives the claim.
+ *  - LADDER kept, now alive: popup first (no page reload), redirect as the
+ *    popup-blocked fallback (first-party now, so it completes), honest
+ *    webview exit, honest error codes.
  */
 
 const FB_CFG = {
@@ -83,6 +118,7 @@ export const firebaseKit = loadKit;
 
 let identity: CloudIdentity | null = null;
 let bound = false;
+let firstAuthState: Promise<void> | null = null;
 const listeners = new Set<(i: CloudIdentity | null) => void>();
 
 async function bindAuthState(): Promise<void> {
@@ -90,47 +126,96 @@ async function bindAuthState(): Promise<void> {
   if (!k || bound) return;
   bound = true;
   const { auth, authMod } = k;
-  authMod.onAuthStateChanged(auth, (user: any) => {
-    identity = user
-      ? {
-          uid: user.uid,
-          anonymous: !!user.isAnonymous,
-          name: user.displayName || null,
-          email: user.email || null,
-        }
-      : null;
-    for (const cb of listeners) cb(identity);
+  // The hydration promise resolves on the SDK's FIRST auth-state event —
+  // the moment `auth.currentUser` becomes trustworthy. Every boot decision
+  // (redirect gate, anon mint) waits for it.
+  firstAuthState = new Promise<void>((resolve) => {
+    authMod.onAuthStateChanged(auth, (user: any) => {
+      identity = user
+        ? {
+            uid: user.uid,
+            anonymous: !!user.isAnonymous,
+            name: user.displayName || null,
+            email: user.email || null,
+          }
+        : null;
+      for (const cb of listeners) cb(identity);
+      resolve();
+    });
   });
+}
+
+/* --------------------------------------------------------------------- */
+/* The boot: resolve any pending Google redirect, THEN mint               */
+/* --------------------------------------------------------------------- */
+
+/** The one-shot boot outcome of a redirect RETURN — fired only when a
+ *  Google round-trip actually came back and FAILED. Normal boots (no
+ *  pending redirect, or a successful one) never fire it. cloudSync
+ *  subscribes to give the teacher an honest line instead of silence. */
+export interface BootResult {
+  ok: boolean;
+  code: string;
+}
+type BootListener = (r: BootResult) => void;
+const bootListeners = new Set<BootListener>();
+export function onBootResult(cb: BootListener): () => void {
+  bootListeners.add(cb);
+  return () => bootListeners.delete(cb);
+}
+
+let bootDone = false;
+
+async function runBoot(): Promise<void> {
+  const k = await loadKit();
+  if (!k) return;
+  await bindAuthState();
+  const { auth, authMod } = k;
+
+  // THE REDIRECT GATE: getRedirectResult waits for SDK initialization,
+  // processes any pending Google round-trip (the link happens here, the
+  // auth-state listener fires with the real user), and THROWS on a failed
+  // return. Only after it settles is it safe to look at (and possibly
+  // mint) the session — the old boot minted anon INSIDE this window and
+  // killed the login.
+  let bootFail = "";
+  try {
+    await authMod.getRedirectResult(auth); // success: auth-state already fired
+  } catch (err: any) {
+    bootFail = String(err?.code || "redirect-unknown");
+    console.warn("[identity] Google redirect return failed", bootFail, err);
+  }
+
+  await firstAuthState;
+
+  if (!auth.currentUser) {
+    try {
+      await authMod.signInAnonymously(auth);
+    } catch (err) {
+      console.warn("[identity] anonymous sign-in failed — local-only session", err);
+    }
+  }
+  for (let i = 0; i < 20 && !identity; i++) {
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  if (bootFail) {
+    for (const cb of bootListeners) cb({ ok: false, code: bootFail });
+  }
+  bootDone = true;
 }
 
 /**
  * Silent sign-in: returns the current (possibly anonymous) identity. When
  * dormant this resolves to null immediately — no SDK, no network.
- *
- * #51 (the twin-account guard): the promise is MEMOIZED while in flight —
- * two subscribers mounting in the same tick (CloudLine + Settings) used to
- * both pass the `!auth.currentUser` check before either sign-in resolved
- * and mint TWO anonymous accounts, one of them permanently orphaned with
- * whatever got mirrored under it in that window.
+ * MEMOIZED while in flight (the twin-account guard, #51): two subscribers
+ * mounting in the same tick used to mint TWO anonymous accounts.
  */
 let ensureInFlight: Promise<CloudIdentity | null> | null = null;
 export function ensureIdentity(): Promise<CloudIdentity | null> {
   if (ensureInFlight) return ensureInFlight;
   ensureInFlight = (async () => {
-    const k = await loadKit();
-    if (!k) return null;
-    await bindAuthState();
-    const { auth, authMod } = k;
-    if (!auth.currentUser) {
-      try {
-        await authMod.signInAnonymously(auth);
-      } catch (err) {
-        console.warn("[identity] anonymous sign-in failed — local-only session", err);
-      }
-    }
-    for (let i = 0; i < 20 && !identity; i++) {
-      await new Promise((r) => setTimeout(r, 100));
-    }
+    if (bootDone) return identity;
+    await runBoot();
     return identity;
   })();
   return ensureInFlight.finally(() => {
@@ -140,11 +225,10 @@ export function ensureIdentity(): Promise<CloudIdentity | null> {
 
 export function onIdentity(cb: (i: CloudIdentity | null) => void): () => void {
   listeners.add(cb);
-  // THE CURRENT TRUTH, IMMEDIATELY (bug bounty fix): the identity can arm
-  // BEFORE a subscriber mounts (the app-start wake now binds it seconds
-  // after load) — a listener that only fires on the NEXT auth-state change
-  // left the Settings' Account section (and any late subscriber) staring
-  // at a stale null forever.
+  // THE CURRENT TRUTH, IMMEDIATELY: the identity can arm BEFORE a subscriber
+  // mounts (the app-start wake binds it seconds after load) — a listener
+  // that only fires on the NEXT auth-state change left late subscribers
+  // staring at a stale null forever.
   if (identity) cb(identity);
   void ensureIdentity();
   return () => {
@@ -179,14 +263,21 @@ export function lastClaimFailure(): string {
 }
 
 /**
- * One-tap Google claim. THE UID-PRESERVATION LAW: an anonymous session is
- * UPGRADED in place via linkWith* (the uid — and everything mirrored under
- * users/{uid}/ — survives the claim); signInWith* replaces the session and
- * strands the anonymous mirror, so it is reserved for the no-session edge
- * and the credential-already-in-use fallback. Popup first (no page reload),
- * redirect as the fallback ladder, and an honest "webview" verdict so the
- * caller can show the Chrome handoff. Nothing re-onboards, nothing is asked
- * twice.
+ * One-tap Google claim — the rebuilt ladder:
+ *
+ *   anon session  -> linkWithPopup    (uid preserved: the mirror survives)
+ *   no session    -> signInWithPopup
+ *   popup blocked -> linkWithRedirect / signInWithRedirect
+ *                    (ALIVE since #53: the helper is same-origin via the
+ *                     next.config proxy, so the return is no longer
+ *                     strangled by third-party storage partitioning)
+ *   google email already owns a Firebase account -> enter THAT account
+ *                    (signInWith*) — the restore law keeps the local
+ *                    library authoritative, never block the teacher
+ *   embedded webview -> honest "webview" verdict, no dead end
+ *
+ * The kit is warmed at app start, so the popup opens inside the tap's
+ * user-gesture window on every browser (the await is memoized).
  */
 export async function claimWithGoogle(): Promise<ClaimResult> {
   const k = await loadKit();
@@ -202,6 +293,11 @@ export async function claimWithGoogle(): Promise<ClaimResult> {
     p.setCustomParameters({ prompt: "select_account" });
     return p;
   };
+
+  // THE HYDRATION GATE: linking requires the REAL currentUser — on a very
+  // fast tap (before the boot hydration) it would be null and the claim
+  // would take the replace-session path. Wait briefly for hydration.
+  if (firstAuthState) await firstAuthState;
 
   const user = auth.currentUser;
   const linking = !!user && !!user.isAnonymous;
@@ -272,9 +368,8 @@ export async function claimWithGoogle(): Promise<ClaimResult> {
 }
 
 /** Logout → back to a fresh anonymous session (the library stays local).
- *  #51: returns whether the sign-out ACTUALLY happened — the callers used
- *  to flash "Logout ho gaya" over a swallowed failure (the teacher still
- *  logged in, told they were out). */
+ *  Returns whether the sign-out ACTUALLY happened — the callers must not
+ *  flash "Logout ho gaya" over a swallowed failure. */
 export async function signOutIdentity(): Promise<boolean> {
   const k = await loadKit();
   if (!k) return false;
