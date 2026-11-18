@@ -148,7 +148,8 @@ export function useDocHighlight(messages: DocScanMessage[], sessionId: string | 
   sessionIdRef.current = sessionId;
 
   /** THE ONE ARRIVAL SIGNAL — call it where a document actually lands for
-   *  the teacher (the turn landing, a mid-turn hot reload, a vision fix).
+   *  the teacher (the turn landing, a vision fix). Opens the fresh glow
+   *  window NOW — call it only when a card can actually paint this tick.
    *  `sessionId` SHOULD be passed by landing call sites: the send flow can
    *  land a turn into a session the view doesn't hold YET (the first
    *  document of a brand-new chat — the view's id is still null when the
@@ -164,6 +165,24 @@ export function useDocHighlight(messages: DocScanMessage[], sessionId: string | 
       };
       markRef.current = m;
       setMark(m);
+      return key;
+    },
+    []
+  );
+
+  /** THE MID-TURN ARM (the live hot reload) — the artifact REALLY changed
+   *  mid-turn, but no card can paint yet (the tool_events ride the final
+   *  session). This arms the vision-QA trigger through the ref mirror
+   *  WITHOUT opening the fresh window: a window opened while no card
+   *  exists just burns down before the landing — the landing's markArrival
+   *  opens the glow when the teacher can actually SEE the card. */
+  const armArrival = useCallback(
+    (key: string, sessionId?: string | null): string => {
+      markRef.current = {
+        key,
+        sessionId: sessionId === undefined ? sessionIdRef.current : sessionId,
+        at: Date.now(),
+      };
       return key;
     },
     []
@@ -242,6 +261,7 @@ export function useDocHighlight(messages: DocScanMessage[], sessionId: string | 
     mark,
     markRef,
     markArrival,
+    armArrival,
     markNewestArrival,
     clearMark,
     newest,

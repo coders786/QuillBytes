@@ -1187,11 +1187,13 @@ export default function ChatPage() {
           : prev
       );
       if (isHtmlArtifact(ev.document)) {
-        // THE ARRIVAL MARK (state, not a ref): mid-turn the card cannot
-        // render yet (the events ride the final session), so the landing
-        // re-marks — the fresh window opens when the teacher can actually
-        // SEE the card. Scoped to the turn's own chat (#51).
-        hl.markArrival(
+        // THE MID-TURN ARM (state-less): the artifact REALLY changed, but
+        // no card can paint yet (the events ride the final session) — arm
+        // the vision-QA trigger only; the landing's markArrival opens the
+        // fresh window when the teacher can SEE the card (a window opened
+        // here would burn down before any card existed). Scoped to the
+        // turn's own chat (#51).
+        hl.armArrival(
           docEventKey(String(ev.document.doc_id), ev.document.current),
           turnTargetIdRef.current ?? turnLaunchViewRef.current
         );
