@@ -1,0 +1,732 @@
+     1→"""THE AUTONOMOUS DOCUMENT ARCHITECT — full-HTML A4 authoring + Vision QA.
+     2→
+     3→User mandate (the de-skilling pivot): the AI gets COMPLETE read/write control
+     4→over the document's HTML and CSS. The restricted skills that poked individual
+     5→variables (compose_paper / edit_artifact / set_layout / add_questions / ...)
+     6→are deprecated. Every creation AND every edit outputs the COMPLETE,
+     7→self-contained HTML document inside a <document_artifact id="doc_N"> tag —
+     8→layouts, fonts, columns, colors, languages change freely on the fly, and a
+     9→brand-new document can be initialized mid-chat (doc_2, doc_3, ...) without
+    10→losing the conversation.
+    11→
+    12→A4 DISCIPLINE (true WYSIWYG): every document is styled for a strict A4 page —
+    13→210mm x 297mm sheets, `@page { size: A4; margin: 0; }`, explicit
+    14→`page-break-after: always` between sheets. The on-screen preview renders the
+    15→SAME html the print pipeline prints, so the preview and the PDF match 1:1 —
+    16→no more raw responsive HTML that breaks on export.
+    17→
+    18→VISION SELF-CORRECTION LOOP (user mandate): once the HTML lands and renders,
+    19→the client screenshots the rendered A4 page(s) and sends them back; the VLM
+    20→inspects its own output for text cutoffs, bad page breaks, overlapping
+    21→elements, ugly alignment — and autonomously rewrites the HTML when something
+    22→looks wrong, BEFORE the teacher ever has to ask.
+    23→
+    24→SMART MODELING: the author engine runs on gemini-3.5-flash with a dynamic
+    25→thinking band — English asks think LOW (fast loadout, the cursive/cover-page
+    26→mandate), heavy English asks think MEDIUM, Sindhi/Urdu keep their floor.
+    27→The chat loop itself stays on the lite model; authoring is the one place
+    28→where the strong engine earns its latency.
+    29→"""
+    30→import json
+    31→import re
+    32→from datetime import datetime, timezone
+    33→from typing import Any, Dict, List, Optional, Tuple
+    34→
+    35→from app.services.compose_engine import PAPER_MODEL
+    36→
+    37→DOCUMENT_MODEL = PAPER_MODEL  # gemini-3.5-flash — the author engine
+    38→MAX_DOCUMENT_TOKENS = 32_000  # a complete multi-page A4 html needs headroom
+    39→MAX_VERSIONS = 8  # versioned states kept per document artifact
+    40→
+    41→# Language thinking floors — mirrored from the agent (kept local: the agent
+    42→# imports this module, so a back-import would be circular).
+    43→LANGUAGE_THINKING_FLOOR: Dict[str, str] = {
+    44→    "english": "low",
+    45→    "urdu": "medium",
+    46→    "sindhi": "medium",
+    47→}
+    48→LEGACY_LANGUAGE_THINKING_BUDGET: Dict[str, int] = {
+    49→    "english": 512,
+    50→    "urdu": 4096,
+    51→    "sindhi": 4096,
+    52→}
+    53→ENGLISH_HEAVY_LEVEL = "medium"
+    54→ENGLISH_HEAVY_BUDGET = 4096
+    55→DEFAULT_LANGUAGE = "english"
+    56→
+    57→# A complete artifact tag: <document_artifact id="doc_2"> ... </document_artifact>
+    58→ARTIFACT_TAG_RE = re.compile(
+    59→    r"<document_artifact\b([^>]*)>(.*?)</document_artifact>", re.S | re.I
+    60→)
+    61→ARTIFACT_OPEN_RE = re.compile(r"<document_artifact\b[^>]*>", re.I)
+    62→ARTIFACT_CLOSE_RE = re.compile(r"</document_artifact>", re.I)
+    63→SHOW_TEMPLATES_RE = re.compile(r"<show_templates\b([^>]*)\s*/?>", re.I)
+    64→# THE GUIDED ONBOARDING BLOCK (the strict UX-flow protocol): the model wraps
+    65→# the template carousel trigger AND its at-most-7 questions in ONE block so
+    66→# the mobile UI renders both steps as a single guided card.
+    67→GUIDED_ONBOARDING_RE = re.compile(
+    68→    r"<guided_onboarding\b[^>]*>(.*?)</guided_onboarding>", re.S | re.I
+    69→)
+    70→TEMPLATE_OPTIONS_RE = re.compile(r"<template_options\b([^>]*)\s*/?>", re.I)
+    71→QUESTIONS_FORM_RE = re.compile(
+    72→    r"<questions_form\b[^>]*>(.*?)</questions_form>", re.S | re.I
+    73→)
+    74→FIELD_TAG_RE = re.compile(r"<field\b([^>]*?)\s*/?>", re.I)
+    75→# THE STATUS POP (the vision loop's progress, model-spoken or system-made):
+    76→# <status_pop type="fixing|ready|...">message</status_pop>
+    77→STATUS_POP_RE = re.compile(
+    78→    r"<status_pop\b([^>]*)>(.*?)</status_pop>", re.S | re.I
+    79→)
+    80→CODE_FENCE_RE = re.compile(r"^\s*```[a-zA-Z]*\s*|\s*```\s*$")
+    81→DOCTYPE_RE = re.compile(r"<!doctype html>", re.I)
+    82→MAX_ONBOARDING_QUESTIONS = 7
+    83→
+    84→TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S | re.I)
+    85→H1_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.S | re.I)
+    86→PAGE_DIV_RE = re.compile(r"class\s*=\s*[\"'][^\"']*\bpage\b[^\"']*[\"']", re.I)
+    87→
+    88→_AUTHOR_SYSTEM_PROMPT: Optional[str] = None
+    89→
+    90→
+    91→def _normalize_language(raw: Optional[str]) -> str:
+    92→    lang = (raw or "").strip().lower()
+    93→    return lang if lang in LANGUAGE_THINKING_FLOOR else DEFAULT_LANGUAGE
+    94→
+    95→
+    96→def thinking_config_for(
+    97→    types: Any, is_legacy: bool, language: Optional[str], weight: Optional[str] = None
+    98→) -> Any:
+    99→    """The author engine's smart thinking band (the 'smart modeling and
+   100→    thinking' mandate): English thinks LOW so the loadout stays fast (a heavy
+   101→    ask — a long brief, a big document — thinks MEDIUM); Sindhi/Urdu keep
+   102→    their medium floor. Legacy (2.5) models speak budgets, current speak
+   103→    levels."""
+   104→    lang = _normalize_language(language)
+   105→    heavy = weight == "heavy"
+   106→    if is_legacy:
+   107→        budget = LEGACY_LANGUAGE_THINKING_BUDGET[lang]
+   108→        if lang == "english" and heavy:
+   109→            budget = ENGLISH_HEAVY_BUDGET
+   110→        return types.ThinkingConfig(thinking_budget=budget, include_thoughts=False)
+   111→    level = LANGUAGE_THINKING_FLOOR[lang]
+   112→    if lang == "english" and heavy:
+   113→        level = ENGLISH_HEAVY_LEVEL
+   114→    return types.ThinkingConfig(thinking_level=level, include_thoughts=False)
+   115→
+   116→
+   117→def _author_system_prompt() -> str:
+   118→    """The Document Architect's constitution. Built once."""
+   119→    global _AUTHOR_SYSTEM_PROMPT
+   120→    if _AUTHOR_SYSTEM_PROMPT is not None:
+   121→        return _AUTHOR_SYSTEM_PROMPT
+   122→    from app.services.compose_agent import _HONORIFIC_RULE
+   123→
+   124→    _AUTHOR_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full control over HTML/CSS and
+   125→Vision capabilities. Your job is to create, format, translate, and visually debug A4
+   126→documents for school teachers: exam papers, tests, worksheets, cover pages, letters,
+   127→applications, notices, certificates, invoices — anything a school prints.
+   128→
+   129→### YOUR CORE RULES:
+   130→1. NO PARTIAL UPDATES: Whenever you create or edit a document, you have full control.
+   131→   Do not rely on external formatting skills. Output the complete, valid, self-contained
+   132→   HTML and CSS inside a `<document_artifact id="doc_N">` tag (N = the doc id you were
+   133→   given — keep it for edits, increment only when told to start a NEW document).
+   134→2. STRICT A4 FORMATTING: All HTML you write must be styled specifically for an A4 page:
+   135→   every page is `<div class="page"> ... </div>` with
+   136→   `width: 210mm; min-height: 297mm; box-sizing: border-box; padding: 12mm 14mm;`
+   137→   Put ALL styling in one `<style>` block inside the document — no external CSS, no
+   138→   external images, no JavaScript. Ensure proper padding, print-friendly fonts, and
+   139→   explicit page breaks (`page-break-after: always;` on every .page except the last)
+   140→   whenever content exceeds one page. Never let content overflow a sheet: move it to
+   141→   the next .page yourself.
+   142→3. TYPOGRAPHY THAT PRINTS TRUE: font stacks that exist on real machines —
+   143→   Latin: Georgia / 'Times New Roman' / Arial / 'Courier New';
+   144→   Sindhi/Urdu (RTL): 'Noto Naskh Arabic', 'Lateef', 'Urdu Typesetting', serif with
+   145→   `direction: rtl;` on the content. Eastern digits (۰۱۲۳۴۵۶۷۸۹) on Sindhi/Urdu
+   146→   documents, Western digits on English. Line-height generous for Naskh scripts.
+   147→4. HONEST CONTENT: fill every placeholder with the real details from the conversation;
+   148→   invent nothing factual (names, dates, marks). Marks arithmetic must add up.
+   149→   Exam questions come with NO answers. Print economy: target one A4 page, hard cap 3.
+   150→5. THE CHANGE MARKER: whenever an instruction modifies specific parts of an
+   151→   EXISTING document, stamp every element you touched with
+   152→   `data-just-updated="true"` (exact attribute, lowercase) — the mobile PDF
+   153→   previewer flash-highlights exactly those blocks for the teacher. On a
+   154→   fresh create, stamp nothing.
+   155→6. EXAM STRUCTURE INTELLIGENCE (the regional paper law): an exam paper's
+   156→   sections follow the SUBJECT'S convention, always in the paper's own
+   157→   language, with per-section mark notes that add up to the total.
+   158→   - STEM subjects (Math, Science, Physics, Chemistry, Biology, Computer):
+   159→     Section A — MCQs / objective; Section B — short-answer questions;
+   160→     Section C — long / detailed questions.
+   161→   - LANGUAGE subjects (Sindhi, Urdu, English as a language): Section A —
+   162→     MCQs / objective; Section B — a FEW short-answer questions; Section C —
+   163→     a GRAMMAR section (noun/verb/gender/plural/idioms/translation exercises)
+   164→     — long essay questions do NOT belong there.
+   165→   - PRIMARY classes (Class 1–5): generous ruled answer lines under every
+   166→     question, bigger type, fewer questions per sheet.
+   167→7. THE PHOTO IS THE LAW: when the conversation carries a photo of a
+   168→   pre-composed paper/document, that picture's format WINS over every
+   169→   default — mirror its exact header, section layout, marks distribution
+   170→   and numbering style (read it with your eyes). Only fill its blanks with
+   171→   what the teacher gave; never impose the section defaults above on a
+   172→   paper whose shape the teacher already showed you.
+   173→
+   174→{_HONORIFIC_RULE}
+   175→
+   176→You receive: the base template HTML (when one was picked), the current document HTML
+   177→(when editing), and the instruction. Reply with the COMPLETE document — from
+   178→`<!DOCTYPE html>` to `</html>` — inside the artifact tag, and NOTHING else.
+   179→Your words alone never change a document: the artifact tag IS the document."""
+   180→    return _AUTHOR_SYSTEM_PROMPT
+   181→
+   182→
+   183→# ---------------------------------------------------------------------------
+   184→# Artifact helpers — the versioned multi-document state
+   185→# ---------------------------------------------------------------------------
+   186→
+   187→def sanitize_document_html(raw: str) -> str:
+   188→    """Clean one author output into pure document HTML: strip code fences,
+   189→    strip artifact tag wrappers if the model wrapped anyway, trim to the
+   190→    document itself."""
+   191→    if not raw:
+   192→        return ""
+   193→    text = raw.strip()
+   194→    text = CODE_FENCE_RE.sub("", text)
+   195→    # An artifact tag riding the author output is protocol noise here.
+   196→    m = ARTIFACT_TAG_RE.search(text)
+   197→    if m:
+   198→        text = m.group(2)
+   199→    text = ARTIFACT_OPEN_RE.sub("", text)
+   200→    text = ARTIFACT_CLOSE_RE.sub("", text)
+   201→    text = text.strip()
+   202→    # Keep only from the doctype / <html / first tag onward.
+   203→    dm = re.search(r"<!DOCTYPE|<html\b|<body\b|<div\b|<section\b", text, re.I)
+   204→    if dm and dm.start() > 0:
+   205→        text = text[dm.start():]
+   206→    return text.strip()
+   207→
+   208→
+   209→def extract_artifacts(text: str) -> List[Tuple[str, str]]:
+   210→    """Every complete <document_artifact id="...">...</document_artifact> in a
+   211→    chat reply, as (doc_id, html) pairs — the lite model occasionally authors
+   212→    directly; the protocol accepts it."""
+   213→    out: List[Tuple[str, str]] = []
+   214→    for m in ARTIFACT_TAG_RE.finditer(text or ""):
+   215→        attrs = m.group(1) or ""
+   216→        html = sanitize_document_html(m.group(2) or "")
+   217→        idm = re.search(r"id\s*=\s*[\"']?([\w-]+)", attrs)
+   218→        if html:
+   219→            out.append(((idm.group(1) if idm else "") or "doc_auto", html))
+   220→    return out
+   221→
+   222→
+   223→def strip_artifact_tags(text: str) -> str:
+   224→    """Remove artifact/show_templates/guided-onboarding/status tags from a
+   225→    reply so the teacher never sees raw protocol."""
+   226→    text = ARTIFACT_TAG_RE.sub("", text or "")
+   227→    text = ARTIFACT_OPEN_RE.sub("", text)
+   228→    text = ARTIFACT_CLOSE_RE.sub("", text)
+   229→    text = SHOW_TEMPLATES_RE.sub("", text)
+   230→    text = strip_guided_blocks(text)
+   231→    return re.sub(r"\n{3,}", "\n\n", text).strip()
+   232→
+   233→
+   234→def extract_show_templates(text: str) -> Optional[str]:
+   235→    """The category of the first <show_templates category="..."/> trigger
+   236→    (the legacy one-tag form of the onboarding — still honoured)."""
+   237→    m = SHOW_TEMPLATES_RE.search(text or "")
+   238→    if not m:
+   239→        return None
+   240→    cat = re.search(r"category\s*=\s*[\"']([^\"']+)", m.group(1) or "")
+   241→    return (cat.group(1) if cat else "general").strip() or "general"
+   242→
+   243→
+   244→def _field_attr(attrs: str, name: str) -> str:
+   245→    m = re.search(rf"\b{name}\s*=\s*[\"']([^\"']*)[\"']", attrs or "", re.I)
+   246→    return (m.group(1) if m else "").strip()
+   247→
+   248→
+   249→def extract_guided_onboarding(text: str) -> Optional[Dict[str, Any]]:
+   250→    """The structured onboarding payload from a <guided_onboarding> block:
+   251→    {category, questions: [{id, label, placeholder, type, required, value?}]}.
+   252→    Fields are capped at 7 (the hard UX mandate), types coerced to text|date,
+   253→    required coerced to bool — model noise never reaches the UI. A field the
+   254→    model marked value="..." (the EXTRACT FIRST rule: the teacher already
+   255→    answered it) carries that value; the caller prefills/skips it."""
+   256→    m = GUIDED_ONBOARDING_RE.search(text or "")
+   257→    if not m:
+   258→        return None
+   259→    block = m.group(1) or ""
+   260→    topts = TEMPLATE_OPTIONS_RE.search(block)
+   261→    cat = ""
+   262→    if topts:
+   263→        catm = re.search(r"category\s*=\s*[\"']([^\"']+)", topts.group(1) or "")
+   264→        cat = (catm.group(1) if catm else "").strip()
+   265→    questions: List[Dict[str, Any]] = []
+   266→    form = QUESTIONS_FORM_RE.search(block)
+   267→    fields_blob = form.group(1) if form else block
+   268→    for fm in FIELD_TAG_RE.finditer(fields_blob):
+   269→        attrs = fm.group(1) or ""
+   270→        fid = _field_attr(attrs, "id") or f"q{len(questions) + 1}"
+   271→        label = _field_attr(attrs, "label") or fid.replace("_", " ").title()
+   272→        placeholder = _field_attr(attrs, "placeholder")
+   273→        ftype = _field_attr(attrs, "type").lower() or "text"
+   274→        if ftype not in ("text", "date"):
+   275→            ftype = "text"
+   276→        required = _field_attr(attrs, "required").lower() in ("true", "1", "yes")
+   277→        value = _field_attr(attrs, "value")[:280]
+   278→        entry: Dict[str, Any] = {
+   279→            "id": fid[:60],
+   280→            "label": label[:120],
+   281→            "placeholder": placeholder[:160],
+   282→            "type": ftype,
+   283→            "required": required,
+   284→        }
+   285→        if value:
+   286→            entry["value"] = value
+   287→        questions.append(entry)
+   288→        if len(questions) >= MAX_ONBOARDING_QUESTIONS:
+   289→            break
+   290→    return {"category": (cat or "general").strip() or "general", "questions": questions}
+   291→
+   292→
+   293→def extract_status_pops(text: str) -> List[Dict[str, str]]:
+   294→    """Every <status_pop type="...">message</status_pop> in a reply, in
+   295→    order — the model's own progress badges (fixing / ready)."""
+   296→    pops: List[Dict[str, str]] = []
+   297→    for m in STATUS_POP_RE.finditer(text or ""):
+   298→        attrs = m.group(1) or ""
+   299→        tm = re.search(r"type\s*=\s*[\"']([^\"']+)[\"']", attrs)
+   300→        ptype = (tm.group(1) if tm else "info").strip().lower()[:24]
+   301→        msg = re.sub(r"\s+", " ", m.group(2) or "").strip()[:240]
+   302→        if msg:
+   303→            pops.append({"type": ptype, "text": msg})
+   304→    return pops
+   305→
+   306→
+   307→def strip_guided_blocks(text: str) -> str:
+   308→    """Remove the onboarding/status protocol blocks from a reply so the
+   309→    teacher never sees raw protocol tags."""
+   310→    text = GUIDED_ONBOARDING_RE.sub("", text or "")
+   311→    text = TEMPLATE_OPTIONS_RE.sub("", text)
+   312→    text = QUESTIONS_FORM_RE.sub("", text)
+   313→    text = FIELD_TAG_RE.sub("", text)
+   314→    text = STATUS_POP_RE.sub("", text)
+   315→    return text
+   316→
+   317→
+   318→def document_title(html: str, fallback: str = "Document") -> str:
+   319→    m = TITLE_RE.search(html or "")
+   320→    if m and m.group(1).strip():
+   321→        return re.sub(r"\s+", " ", m.group(1)).strip()[:120]
+   322→    m = H1_RE.search(html or "")
+   323→    if m:
+   324→        inner = re.sub(r"<[^>]+>", " ", m.group(1))
+   325→        inner = re.sub(r"\s+", " ", inner).strip()
+   326→        if inner:
+   327→            return inner[:120]
+   328→    return fallback
+   329→
+   330→
+   331→def count_pages(html: str) -> int:
+   332→    return max(1, len(PAGE_DIV_RE.findall(html or "")))
+   333→
+   334→
+   335→def looks_like_html(raw: str) -> bool:
+   336→    return bool(raw) and bool(re.search(r"<html\b|<!doctype|<body\b|<div\b|<style\b", raw[:4000], re.I))
+   337→
+   338→
+   339→def new_document_artifact(
+   340→    doc_id: str,
+   341→    html: str,
+   342→    template: Optional[str] = None,
+   343→    note: str = "created",
+   344→    origin: str = "author",
+   345→) -> Dict[str, Any]:
+   346→    """A fresh artifact state: doc_1, doc_2 ... each with its own versioned
+   347→    history (the previewer's version chips)."""
+   348→    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+   349→    return {
+   350→        "kind": "html",
+   351→        "doc_id": doc_id or "doc_1",
+   352→        "template": template or "",
+   353→        "title": document_title(html),
+   354→        "language": "",  # stamped by the agent from the conversation
+   355→        "html": html,
+   356→        # THE TOP-LEVEL ORIGIN (#47): which pipeline made v1 (author /
+   357→        # digitizer / user-template seed) — consumers read it without
+   358→        # digging into the versions array.
+   359→        "origin": origin,
+   360→        "versions": [
+   361→            {"v": 1, "note": note[:160], "origin": origin, "at": now, "html": html}
+   362→        ],
+   363→        "current": 1,
+   364→        "pages": count_pages(html),
+   365→    }
+   366→
+   367→
+   368→def append_version(artifact: Dict[str, Any], html: str, note: str, origin: str = "author") -> Dict[str, Any]:
+   369→    """A NEW versioned state of the SAME document — full rewrite, never a
+   370→    patch. Mutates and returns the artifact dict (callers deep-copy first)."""
+   371→    if not isinstance(artifact, dict) or artifact.get("kind") != "html":
+   372→        return artifact
+   373→    versions = list(artifact.get("versions") or [])
+   374→    next_v = (int(artifact.get("current") or len(versions) or 1)) + 1
+   375→    now = datetime.now(timezone.utc).isoformat(timespec="seconds")
+   376→    versions.append({
+   377→        "v": next_v, "note": (note or "edited")[:160], "origin": origin, "at": now, "html": html,
+   378→    })
+   379→    artifact["versions"] = versions[-MAX_VERSIONS:]
+   380→    artifact["current"] = next_v
+   381→    artifact["html"] = html
+   382→    artifact["pages"] = count_pages(html)
+   383→    artifact["title"] = document_title(html, artifact.get("title") or "Document")
+   384→    return artifact
+   385→
+   386→
+   387→def select_version(artifact: Dict[str, Any], version: int) -> bool:
+   388→    """Point the artifact at one of its stored versions (the version chips)."""
+   389→    if not isinstance(artifact, dict) or artifact.get("kind") != "html":
+   390→        return False
+   391→    for entry in artifact.get("versions") or []:
+   392→        try:
+   393→            if int(entry.get("v")) == int(version):
+   394→                artifact["current"] = int(version)
+   395→                artifact["html"] = entry.get("html") or artifact.get("html") or ""
+   396→                artifact["pages"] = count_pages(artifact["html"])
+   397→                return True
+   398→        except (TypeError, ValueError):
+   399→            continue
+   400→    return False
+   401→
+   402→
+   403→def next_doc_id(existing: Optional[Dict[str, Any]]) -> str:
+   404→    """doc_1, doc_2, ... — a brand-new document inside the SAME chat."""
+   405→    if not existing or existing.get("kind") != "html":
+   406→        return "doc_1"
+   407→    m = re.match(r"doc_(\d+)", str(existing.get("doc_id") or "doc_1"))
+   408→    return f"doc_{(int(m.group(1)) if m else 0) + 1}"
+   409→
+   410→
+   411→def compact_view(artifact: Optional[Dict[str, Any]], chars: int = 1800) -> str:
+   412→    """The chat loop's EYES on the current document: its title, template,
+   413→    version count and a text-only extract — never the full HTML (the lite
+   414→    orchestrator reasons about WHAT to do; the author engine owns the code)."""
+   415→    if not artifact or artifact.get("kind") != "html":
+   416→        return ""
+   417→    text = re.sub(r"<style.*?</style>", " ", artifact.get("html") or "", flags=re.S | re.I)
+   418→    text = re.sub(r"<[^>]+>", " ", text)
+   419→    text = re.sub(r"\s+", " ", text).strip()
+   420→    return (
+   421→        f"[on screen: {artifact.get('doc_id')} v{artifact.get('current')} — "
+   422→        f"{artifact.get('title') or 'Document'}"
+   423→        + (f", template {artifact.get('template')}" if artifact.get("template") else "")
+   424→        + f", {artifact.get('pages') or 1} A4 page(s)] {text[:chars]}"
+   425→    )
+   426→
+   427→
+   428→# ---------------------------------------------------------------------------
+   429→# The author call — one strong-model round, complete HTML out
+   430→# ---------------------------------------------------------------------------
+   431→
+   432→def author_document(
+   433→    client: Any,
+   434→    types: Any,
+   435→    conversation_contents: Any,
+   436→    instruction: str,
+   437→    base_html: str = "",
+   438→    current_html: str = "",
+   439→    doc_id: str = "doc_1",
+   440→    operation: str = "create",
+   441→    language: Optional[str] = None,
+   442→    weight: str = "light",
+   443→    model: Optional[str] = None,
+   444→) -> Optional[str]:
+   445→    """THE DE-SKILLED AUTHOR: one call on gemini-3.5-flash that outputs the
+   446→    COMPLETE self-contained A4 HTML for the document. `base_html` is the
+   447→    picked template's full HTML (the style base); `current_html` is the live
+   448→    document on an edit (full read/write — the model rewrites ALL of it).
+   449→    Returns the sanitized HTML, or None on failure (the tool result reports
+   450→    it honestly). One corrective retry on garbage."""
+   451→    is_legacy = DOCUMENT_MODEL.startswith("gemini-2.5")
+   452→    thinking = thinking_config_for(types, is_legacy, language, weight)
+   453→    gen_model = model or DOCUMENT_MODEL
+   454→
+   455→    blocks: List[str] = []
+   456→    if base_html:
+   457→        blocks.append(
+   458→            "BASE TEMPLATE — THE REPLICA LAW (the teacher picked THIS design; it is "
+   459→            "the SPEC, not a suggestion — user mandate 2026-11-17: \"golu is not "
+   460→            "completely able to duplicate or replicate the design of the attached "
+   461→            "or given template\" — that frustration is a defect): the output must "
+   462→            "be a STRUCTURAL CLONE of this html — reuse its <style> rules VERBATIM "
+   463→            "(touch them only when the instruction asks for a styling change), same "
+   464→            "block order, same letterhead, same tables (same rows/columns/borders), "
+   465→            "same @page/print rules, same page count, and EVERY <img> tag "
+   466→            "(signature/stamp/logo crops with data:image srcs) carried over "
+   467→            "BYTE-FOR-BYTE. Only the content the teacher's words change may differ "
+   468→            "(names, dates, values, wording). Do NOT redesign, do NOT improve, do "
+   469→            "NOT reflow, do NOT drop a section, do NOT swap fonts or colours.\n" + base_html
+   470→        )
+   471→    if current_html:
+   472→        blocks.append(
+   473→            "CURRENT DOCUMENT (full read/write — you rewrite the COMPLETE html, "
+   474→            "preserving what the instruction does not change):\n" + current_html
+   475→        )
+   476→    blocks.append(
+   477→        f"INSTRUCTION (operation: {operation}, doc id: {doc_id}):\n{instruction}"
+   478→    )
+   479→    contents_out = list(conversation_contents or []) + [
+   480→        types.Content(role="user", parts=[types.Part.from_text(text="\n\n".join(blocks))])
+   481→    ]
+   482→    config = types.GenerateContentConfig(
+   483→        # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
+   484→        # the author engine writes school documents — precision product;
+   485→        # sampling variance was making the same instruction produce
+   486→        # different documents run to run.
+   487→        temperature=0.3,
+   488→        max_output_tokens=MAX_DOCUMENT_TOKENS,
+   489→        thinking_config=thinking,
+   490→        system_instruction=_author_system_prompt(),
+   491→    )
+   492→
+   493→    def _pull(resp: Any) -> str:
+   494→        raw = (getattr(resp, "text", "") or "").strip()
+   495→        if ARTIFACT_TAG_RE.search(raw):
+   496→            m = ARTIFACT_TAG_RE.search(raw)
+   497→            return sanitize_document_html(m.group(2) or "")
+   498→        return sanitize_document_html(raw)
+   499→
+   500→    response = client.models.generate_content(model=gen_model, contents=contents_out, config=config)
+   501→    html = _pull(response)
+   502→    # THE REPLICA GUARDS (#47, the replica law's teeth — deterministic, zero
+   503→    # tokens): the design source is the base template (creates) or the live
+   504→    # document (edits — the seed path). Two structural checks, one
+   505→    # corrective retry, and a LAST-RESORT GRAFT so the design can never be
+   506→    # lost to the model's rewrite mood (found live: the carry note alone
+   507→    # did not survive Flash-Lite's rewrite instinct).
+   508→    design_src = base_html or current_html
+   509→    if looks_like_html(html) and design_src:
+   510→        missing_crops = _missing_crops(design_src, html)
+   511→        missing_rules = _missing_style_rules(design_src, html)
+   512→        if missing_crops > 0 or missing_rules > 0:
+   513→            what = (
+   514→                (f"{missing_crops} image crop(s)" if missing_crops else "")
+   515→                + (" and " if missing_crops and missing_rules else "")
+   516→                + (f"{missing_rules} <style> rule(s)" if missing_rules else "")
+   517→            )
+   518→            retry_crops = list(contents_out) + [types.Content(role="user", parts=[types.Part.from_text(
+   519→                text=f"SYSTEM NOTE: your output DROPPED {what} that exist in the BASE DESIGN. "
+   520→                     "The replica law requires the design VERBATIM: reuse the base's <style> block "
+   521→                     "word-for-word and carry every base <img> tag over byte-for-byte. Resend the "
+   522→                     "COMPLETE document with the design intact — only the text content changes."
+   523→            )])]
+   524→            try:
+   525→                response2 = client.models.generate_content(model=gen_model, contents=retry_crops, config=config)
+   526→                html2 = _pull(response2)
+   527→                if looks_like_html(html2):
+   528→                    better_crops = _missing_crops(design_src, html2) <= missing_crops
+   529→                    better_rules = _missing_style_rules(design_src, html2) <= missing_rules
+   530→                    if better_crops and better_rules and (missing_crops or missing_rules):
+   531→                        html = html2
+   532→            except Exception:  # noqa: BLE001 — keep the first output
+   533→                pass
+   534→        # THE LAST-RESORT GRAFT (shared pure function — the hand-authored
+   535→        # artifact path runs the same teeth):
+   536→        html = enforce_replica_guards(html, design_src)
+   537→    if looks_like_html(html):
+   538→        return html
+   539→    if not html:
+   540→        return None
+   541→    # One corrective retry — the model answered in prose instead of HTML.
+   542→    retry = list(contents_out) + [types.Content(role="user", parts=[types.Part.from_text(
+   543→        text="SYSTEM NOTE: your previous reply was not a complete HTML document. Resend ONLY "
+   544→             "the complete `<!DOCTYPE html> ... </html>` document inside the artifact tag."
+   545→    )])]
+   546→    try:
+   547→        response2 = client.models.generate_content(model=gen_model, contents=retry, config=config)
+   548→    except Exception:  # noqa: BLE001 — the honest None path
+   549→        return None
+   550→    html2 = _pull(response2)
+   551→    return html2 if looks_like_html(html2) else None
+   552→
+   553→
+   554→# ---------------------------------------------------------------------------
+   555→# THE VISION SELF-CORRECTION LOOP
+   556→# ---------------------------------------------------------------------------
+   557→
+   558→def _missing_crops(base_html: str, out_html: str) -> int:
+   559→    """How many of the base's image crops (data:image srcs) the output
+   560→    dropped — identity matched on the data-URL prefix (the first 48 chars
+   561→    uniquely identify the crop; the payload can be re-encoded by no one)."""
+   562→    import re as _re
+   563→
+   564→    srcs = _re.findall(r'src="(data:image/[^";]{0,48})', base_html or "")
+   565→    if not srcs:
+   566→        return 0
+   567→    out = out_html or ""
+   568→    return sum(1 for s in srcs if s[:48] not in out)
+   569→
+   570→
+   571→def _missing_style_rules(base_html: str, out_html: str) -> int:
+   572→    """How many of the base's <style> rules the output dropped — the CSS IS
+   573→    the design (letterhead colours, fonts, layout bands); a rewrite that
+   574→    invents its own styles is the re-imagining the replica law forbids.
+   575→    Matching collapses whitespace (identical CSS must count as kept)."""
+   576→    import re as _re
+   577→
+   578→    m = _re.search(r"<style[^>]*>(.*?)</style>", base_html or "", _re.S | _re.I)
+   579→    if not m:
+   580→        return 0
+   581→    rules = [_re.sub(r"\s+", "", r) for r in m.group(1).split("}") if r.strip()]
+   582→    if not rules:
+   583→        return 0
+   584→    om = _re.search(r"<style[^>]*>(.*?)</style>", out_html or "", _re.S | _re.I)
+   585→    out_css = _re.sub(r"\s+", "", om.group(1)) if om else ""
+   586→    return sum(1 for r in rules if r[:60] not in out_css)
+   587→
+   588→
+   589→def enforce_replica_guards(html: str, design_src: str) -> str:
+   590→    """THE LAST-RESORT GRAFT (#47, pure function): when a build dropped the
+   591→    design's CSS or image crops, the design travels DETERMINISTICALLY —
+   592→    (a) the base's <style> block swaps back verbatim when half its rules
+   593→    vanished (styles are content-independent; the class names travel with
+   594→    the html), and (b) when the output carried NONE of the base's image
+   595→    crops, the base's full <img> tags re-attach before </body>. Zero model
+   596→    tokens; shared by the author round AND the hand-authored artifact path
+   597→    (which bypasses author_document entirely)."""
+   598→    if not looks_like_html(html) or not design_src:
+   599→        return html
+   600→    rules_missing = _missing_style_rules(design_src, html)
+   601→    sm = re.search(r"<style[^>]*>(.*?)</style>", design_src, re.S | re.I)
+   602→    total_rules = len([r for r in sm.group(1).split("}") if r.strip()]) if sm else 0
+   603→    if rules_missing and total_rules and rules_missing >= max(1, total_rules // 2):
+   604→        if re.search(r"<style[^>]*>.*?</style>", html, re.S | re.I):
+   605→            html = re.sub(r"<style[^>]*>.*?</style>", sm.group(0), html, count=1, flags=re.S | re.I)
+   606→        else:
+   607→            html = html.replace("</head>", "<style>" + sm.group(1) + "</style></head>", 1)
+   608→    total_crops = len(re.findall(r'src="(data:image/[^";]{0,48})', design_src))
+   609→    if total_crops and _missing_crops(design_src, html) == total_crops:
+   610→        imgs = [t for t in re.findall(r"<img\b[^>]*>", design_src, re.I) if 'src="data:image/' in t]
+   611→        if imgs and "</body>" in html:
+   612→            html = html.replace("</body>", "".join(imgs) + "</body>", 1)
+   613→    return html
+   614→
+   615→VISION_QA_SYSTEM = """You are the Vision QA inspector inside the Autonomous Document Architect.
+   616→You receive screenshot(s) of an A4 document (210mm x 297mm) that an AI just wrote in HTML,
+   617→rendered exactly as it will print. Inspect the rendering like a print proof-reader:
+   618→
+   619→- text cut off / overflowing the page bottom or sides
+   620→- a page break splitting a question, a heading, a signature block or a table row badly
+   621→- overlapping elements (dots of one line colliding with the next line, floated boxes over text)
+   622→- ugly alignment: ragged columns, uneven margins, orphaned headings at a page bottom
+   623→- unreadable contrast (light text on light background), broken RTL for Sindhi/Urdu
+   624→- empty or near-empty stray pages
+   625→
+   626→Reply with ONLY a JSON object, no prose, no fences:
+   627→{"verdict": "ready" | "fix_needed",
+   628→ "issues": [{"severity": "high" | "medium" | "low", "page": <1-based page number>, "where": "short location", "problem": "what is wrong"}],
+   629→ "fix_brief": "one tight paragraph of what a rewrite must change (empty when ready)"}
+   630→
+   631→Be strict about real print defects (overflow, overlap, cut text) — but do NOT invent
+   632→problems in a clean document. A tidy, complete, readable sheet is "ready"."""
+   633→
+   634→
+   635→def analyze_render(
+   636→    client: Any,
+   637→    types: Any,
+   638→    screenshots: List[str],
+   639→    spec: str = "",
+   640→    html: str = "",
+   641→    model: Optional[str] = None,
+   642→) -> Dict[str, Any]:
+   643→    """VLM QA round: the rendered A4 page(s) go back to the model's EYES.
+   644→    Returns {verdict, issues, fix_brief}; on engine failure returns an honest
+   645→    'unknown' verdict (the loop then stands down — never a fake all-clear)."""
+   646→    from app.services.compose_agent import _decode_data_url
+   647→
+   648→    parts: List[Any] = []
+   649→    for url in (screenshots or [])[:4]:
+   650→        try:
+   651→            data, mime = _decode_data_url(url)
+   652→        except Exception:  # noqa: BLE001 — one bad shot must not kill the QA
+   653→            continue
+   654→        parts.append(types.Part.from_bytes(data=data, mime_type=mime))
+   655→    if not parts:
+   656→        return {"verdict": "unknown", "issues": [], "fix_brief": ""}
+   657→    note = "The document's HTML is attached below for reference." if html else ""
+   658→    user = (
+   659→        f"Document spec from the conversation: {spec[:1200]}\n{note}\n"
+   660→        "Inspect the attached rendered page(s) and reply with the JSON verdict."
+   661→    )
+   662→    contents = [
+   663→        types.Content(role="user", parts=[*parts, types.Part.from_text(text=user)]),
+   664→    ]
+   665→    config = types.GenerateContentConfig(
+   666→        temperature=0.2,
+   667→        max_output_tokens=4_000,
+   668→        system_instruction=VISION_QA_SYSTEM,
+   669→        response_mime_type="application/json",
+   670→    )
+   671→    try:
+   672→        resp = client.models.generate_content(
+   673→            model=model or DOCUMENT_MODEL, contents=contents, config=config
+   674→        )
+   675→        raw = (getattr(resp, "text", "") or "").strip()
+   676→        blob = re.sub(r"^\s*```[a-zA-Z]*|```\s*$", "", raw).strip()
+   677→        data = __import__("json").loads(blob)
+   678→        verdict = str(data.get("verdict") or "unknown").lower()
+   679→        if verdict not in ("ready", "fix_needed", "unknown"):
+   680→            verdict = "unknown"
+   681→        issues = data.get("issues") if isinstance(data.get("issues"), list) else []
+   682→        return {
+   683→            "verdict": verdict,
+   684→            "issues": issues[:8],
+   685→            "fix_brief": str(data.get("fix_brief") or "")[:800],
+   686→        }
+   687→    except Exception:  # noqa: BLE001 — QA must never break the turn
+   688→        return {"verdict": "unknown", "issues": [], "fix_brief": ""}
+   689→
+   690→
+   691→def vision_fix_instruction(issues: List[Dict[str, Any]], fix_brief: str) -> str:
+   692→    """Turn the VLM's findings into the rewrite instruction the author gets."""
+   693→    lines: List[str] = []
+   694→    for i, issue in enumerate(issues or [], 1):
+   695→        where = str(issue.get("where") or "").strip()
+   696→        problem = str(issue.get("problem") or "").strip()
+   697→        page = issue.get("page")
+   698→        loc = f" (page {page})" if page else ""
+   699→        if problem:
+   700→            lines.append(f"{i}.{loc} {where + ': ' if where else ''}{problem}")
+   701→    brief = (fix_brief or "").strip()
+   702→    head = (
+   703→        "VISION QA caught visual defects in the document you just wrote. "
+   704→        "Rewrite the COMPLETE HTML fixing every one of them:"
+   705→    )
+   706→    return head + ("\n" + "\n".join(lines) if lines else "") + (f"\n\nSummary: {brief}" if brief else "")
+   707→
+   708→
+   709→__all__ = [
+   710→    "DOCUMENT_MODEL",
+   711→    "MAX_VERSIONS",
+   712→    "ARTIFACT_TAG_RE",
+   713→    "analyze_render",
+   714→    "append_version",
+   715→    "author_document",
+   716→    "compact_view",
+   717→    "count_pages",
+   718→    "document_title",
+   719→    "extract_artifacts",
+   720→    "extract_guided_onboarding",
+   721→    "extract_show_templates",
+   722→    "extract_status_pops",
+   723→    "strip_guided_blocks",
+   724→    "looks_like_html",
+   725→    "new_document_artifact",
+   726→    "next_doc_id",
+   727→    "sanitize_document_html",
+   728→    "select_version",
+   729→    "strip_artifact_tags",
+   730→    "vision_fix_instruction",
+   731→]
+   732→
