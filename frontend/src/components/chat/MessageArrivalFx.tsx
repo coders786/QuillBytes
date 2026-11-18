@@ -3,48 +3,44 @@
 import type { ReactNode } from "react";
 
 /**
- * MessageArrivalFx — THE ARRIVAL CHOREOGRAPHY (user mandate, 2026-11-16):
- * "highlight it by using a monochrome msg circling highlight flash and
- * circle around the msg and the msg is enlarged for 0.5 sec."
+ * MessageArrivalFx — THE ARRIVAL SIGNAL, CALMED (#57 user mandate: "rework
+ * the UI highlighting to be more guiding when new things appear and less
+ * overwhelming because when docs appear they are overwhelming alot. the UI
+ * doesn't look fit or convincing signal").
  *
- * Three monochrome layers, one shot, keyed by `seq` so every landing
- * replays from scratch (the caller mounts it with key={seq}):
- *   1. THE CIRCLE — an ink rounded-rect draws itself around the whole
- *      message (pathLength=100, dashoffset 100 → 0), like a pen circling
- *      the reply, then fades.
- *   2. THE FLASH — a zinc-900 wash blooms over the message and back:
- *      a monochrome highlight flash.
- *   3. THE POP — the message enlarges ~5% and settles, 0.5s total.
+ * The old choreography stacked FIVE simultaneous effects on one landing —
+ * an ink pen circling the whole row, a dark zinc-900 wash blooming over it,
+ * a 5.5% scale pop, the card's own mount pop, and the share button flashing
+ * emerald + pulsing a glow for five seconds. The teacher read noise, not
+ * guidance: nothing pointed anywhere, everything moved at once.
  *
- * All three are short one-shot transform/opacity animations; the circle's
- * stroke-dash draw is the only paint work and it lasts under a second.
- * Honors prefers-reduced-motion (the layers render inert).
+ * THE NEW LAW — ONE QUIET SIGNAL, ONE GUIDE:
+ *  - THE ROW gives ONE soft monochrome breath: a hairline ink ring fades
+ *    in and out around the landing row (~1.4s) over a whisper of tint.
+ *    The row never moves, never scales, nothing flashes dark. It reads as
+ *    "yahan kuch naya aya hai", not as a glitch.
+ *  - THE GUIDE stays where it belongs: the small floating badge over the
+ *    card's primary action (DocumentCard's own) — the one pointer that
+ *    says what to tap next.
+ * Both layers are one-shot opacity/transform animations; honors
+ * prefers-reduced-motion (the layers render inert).
  */
 
 const FX_CSS = `
-  @keyframes sd-arrival-pop {
-    0% { transform: scale(1); }
-    32% { transform: scale(1.055); }
-    100% { transform: scale(1); }
+  @keyframes sd-arrival-ring {
+    0%   { opacity: 0; transform: scale(0.994); }
+    38%  { opacity: 0.7; }
+    100% { opacity: 0; transform: scale(1.004); }
   }
-  @keyframes sd-arrival-flash {
-    0% { opacity: 0; }
-    28% { opacity: 0.16; }
+  @keyframes sd-arrival-tint {
+    0%   { opacity: 0; }
+    30%  { opacity: 0.55; }
     100% { opacity: 0; }
   }
-  @keyframes sd-arrival-circle {
-    0% { stroke-dashoffset: 100; opacity: 1; }
-    62% { stroke-dashoffset: 0; opacity: 1; }
-    100% { stroke-dashoffset: 0; opacity: 0; }
-  }
-  .sd-arrival-pop {
-    animation: sd-arrival-pop 500ms cubic-bezier(0.34, 1.56, 0.64, 1) both;
-    will-change: transform;
-  }
-  .sd-arrival-flash { animation: sd-arrival-flash 500ms ease-out both; }
-  .sd-arrival-circle { animation: sd-arrival-circle 900ms ease-out both; }
+  .sd-arrival-ring { animation: sd-arrival-ring 1400ms ease-in-out both; will-change: opacity, transform; }
+  .sd-arrival-tint { animation: sd-arrival-tint 1400ms ease-out both; }
   @media (prefers-reduced-motion: reduce) {
-    .sd-arrival-pop, .sd-arrival-flash, .sd-arrival-circle { animation: none; }
+    .sd-arrival-ring, .sd-arrival-tint { animation: none; opacity: 0; }
   }
 `;
 
@@ -54,34 +50,32 @@ export default function MessageArrivalFx({
   children: ReactNode;
 }): React.JSX.Element {
   return (
-    <div className="sd-arrival-pop relative flex max-w-full flex-col items-start">
+    <div className="relative flex max-w-full flex-col items-start">
       <style>{FX_CSS}</style>
 
-      {/* THE MONOCHROME FLASH — a zinc wash blooms over the message. */}
+      {/* THE SOFT TINT — a whisper of zinc blooms and settles under the row. */}
       <div
         aria-hidden
-        className="sd-arrival-flash pointer-events-none absolute inset-0 z-10 rounded-2xl bg-zinc-900"
+        className="sd-arrival-tint pointer-events-none absolute inset-0 z-10 rounded-2xl bg-zinc-100"
       />
 
-      {/* THE CIRCLE — the ink pen draws itself around the reply. */}
+      {/* THE INK RING — one calm breath around the landing row; a hairline
+          monochrome stroke, never a drawn pen circle, never a dark wash. */}
       <svg
         aria-hidden
-        className="pointer-events-none absolute -inset-2.5 z-10 overflow-visible"
+        className="pointer-events-none absolute -inset-1.5 z-10 overflow-visible"
       >
         <rect
           x="1%"
           y="4%"
           width="98%"
           height="92%"
-          rx="22"
+          rx="20"
           fill="none"
-          stroke="#18181b"
-          strokeWidth="2.5"
-          strokeLinecap="round"
+          stroke="#a1a1aa"
+          strokeWidth="1.5"
           pathLength={100}
-          strokeDasharray={100}
-          strokeDashoffset={100}
-          className="sd-arrival-circle"
+          className="sd-arrival-ring"
         />
       </svg>
 

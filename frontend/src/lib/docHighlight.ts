@@ -121,8 +121,10 @@ export function arrivalRowIndex(messages: DocScanMessage[], openDoc: boolean): n
   return -1;
 }
 
-/** How long a landed card keeps the fresh glow (the card's own pop, the
- *  emerald action flash and the share glow all fit inside it). */
+/** How long a landed card keeps the fresh window (#57: the calm law — the
+ *  window drives only the tiny "Naya" chip on the card meta line and the
+ *  one floating guide badge over the share button; the old emerald action
+ *  flash and the five-second share glow are gone). */
 export const DOC_GLOW_FRESH_MS = 6500;
 
 /** THE ARRIVAL MARK — state, not a ref: writing it re-renders. */

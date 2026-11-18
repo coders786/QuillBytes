@@ -1183,6 +1183,76 @@ export function paperModelLabel(id: string): string {
   return PAPER_MODELS.find((m) => m.id === id)?.label ?? id;
 }
 
+// ---------------------------------------------------------------------------
+// VOICE model select (#57, user mandate: "add golu model selection for voice
+// also. like the gemini 3.1 live 3.5 flash live preview somthing models") —
+// the brain behind Golu's hands-free voice. TWO families, one picker:
+//   LIVE — a real-time Gemini Live WebSocket opened by the browser itself
+//          (live.ts); needs a Gemini key: the teacher's own BYOK key
+//          first, SonarDocs' built-in key as the fallback. A live pick
+//          that fails to connect degrades to the relay transparently.
+//   RELAY — the deployed conversation plumbing (VAD -> transcribe ->
+//          converse -> speak); needs no key. The pick rides
+//          /voice/converse as `model`; the backend allow-lists it
+//          (voice.VOICE_BRAIN_MODELS) and falls back on unknown names.
+// Unknown ids fall back to Auto on read. A change applies from the NEXT
+// voice session (the engine reads the pick when a session starts).
+// ---------------------------------------------------------------------------
+
+export const VOICE_MODELS: ChatModelOption[] = [
+  { id: "auto", label: "Auto", desc: "proven setup — ghar ka relay dimagh (default)" },
+  { id: "gemini-3.1-live", label: "Live 3.1", desc: "sab naya real-time live dimagh — key chahiye" },
+  { id: "gemini-3.5-flash-live-preview", label: "Flash Live 3.5 (preview)", desc: "Google ka naya live preview — key chahiye" },
+  { id: "gemini-2.0-flash-live-001", label: "Live 2.0", desc: "proven purana live dimagh — key chahiye" },
+  { id: "gemini-3.5-flash", label: "Flash 3.5", desc: "relay — balanced" },
+  { id: "gemini-3.5-flash-lite", label: "Flash-Lite 3.5", desc: "relay — sab tez aur halka" },
+];
+// THE LIVE-CUT LAW (#57): gemini-3.7-flash sat in this picker for one
+// build — then the live probe killed it: /voice/converse with
+// brain=gemini-3.7-flash answered 503 ServerError twice (and hung once)
+// on the deployed key pool, while the default (3.5-flash-lite) and
+// 3.5-flash both answered 200 seconds apart. A picker entry that 503s
+// every turn is a lie, so the pick is OUT of the list; the backend
+// allow-list still carries it (harmless — unknown names fall back) for
+// the day the pool can actually call it.
+
+export const DEFAULT_VOICE_MODEL = VOICE_MODELS[0].id;
+
+const VOICE_MODEL_KEY = "sd_voice_model";
+
+/** TRUE when the picked voice brain is a Gemini Live model (needs a key). */
+export function voiceModelIsLive(id: string): boolean {
+  return id.includes("live");
+}
+
+/** The device's selected voice brain (SSR-safe). */
+export function getVoiceModel(): string {
+  if (typeof window === "undefined") return DEFAULT_VOICE_MODEL;
+  try {
+    const v = window.localStorage.getItem(VOICE_MODEL_KEY);
+    return VOICE_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_VOICE_MODEL;
+  } catch {
+    return DEFAULT_VOICE_MODEL;
+  }
+}
+
+export function setVoiceModel(id: string): void {
+  try {
+    if (VOICE_MODELS.some((m) => m.id === id)) {
+      window.localStorage.setItem(VOICE_MODEL_KEY, id);
+      // The engines' pick is read at session start; the event lets any
+      // live listener (a future in-session indicator) re-read instantly.
+      window.dispatchEvent(new CustomEvent("sd-voice-model-change"));
+    }
+  } catch {
+    /* best-effort — storage may be full or partitioned */
+  }
+}
+
+export function voiceModelLabel(id: string): string {
+  return VOICE_MODELS.find((m) => m.id === id)?.label ?? id;
+}
+
 /** The wire body of one teacher turn — shared by the sync and streaming
  *  send paths. A photo-only turn (empty composer) must send text: null —
  *  the literal empty string hit the backend's field-level min_length and

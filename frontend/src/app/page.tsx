@@ -91,7 +91,9 @@ import {
   CHAT_MODELS,
   DEFAULT_CHAT_MODEL,
   DEFAULT_PAPER_MODEL,
+  DEFAULT_VOICE_MODEL,
   PAPER_MODELS,
+  VOICE_MODELS,
   composeQuestionSet,
   composeTurnBody,
   createComposeSession,
@@ -103,6 +105,7 @@ import {
   forgetSession,
   getChatModel,
   getPaperModel,
+  getVoiceModel,
   isHtmlArtifact,
   isRetryableStatus,
   isSessionGoneError,
@@ -119,6 +122,7 @@ import {
   sessionSummaryOf,
   setChatModel,
   setPaperModel,
+  setVoiceModel,
   sniffPaperLanguage,
   streamComposeTurn,
   StreamTurnError,
@@ -550,6 +554,11 @@ export default function ChatPage() {
   // PAPER model select: the brain that WRITES/EDITS papers and documents —
   // its own picker, its own persistence.
   const [paperModel, setPaperModelState] = useState<string>(DEFAULT_PAPER_MODEL);
+  // VOICE model select (#57, user mandate: "add golu model selection for
+  // voice also"): the brain behind Golu's hands-free voice — a real-time
+  // Gemini Live WebSocket (needs a key) or the relay family. Read by the
+  // voice engine at session START; the picker is the sidebar's third brain.
+  const [voiceModel, setVoiceModelState] = useState<string>(DEFAULT_VOICE_MODEL);
   // The LIVE skill rail (user mandate: show what skills are being used,
   // their progress and current status) — fed by the streaming turn.
   const [skillRows, setSkillRows] = useState<SkillRow[]>([]);
@@ -730,6 +739,7 @@ export default function ChatPage() {
   useEffect(() => {
     setChatModelState(getChatModel());
     setPaperModelState(getPaperModel());
+    setVoiceModelState(getVoiceModel());
   }, []);
 
   // THE TEMPLATE LIBRARY + CATEGORY GRID fetch (once per app open; cached
@@ -3023,6 +3033,28 @@ export default function ChatPage() {
             title="Yeh dimagh papers aur documents likhta aur edit karta hai"
           >
             {PAPER_MODELS.map((m) => (
+              <option key={m.id} value={m.id} title={m.desc}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="block min-w-0 col-span-2">
+          <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
+            Golu voice
+          </span>
+          <select
+            value={voiceModel}
+            onChange={(e) => {
+              setVoiceModelState(e.target.value);
+              setVoiceModel(e.target.value);
+            }}
+            disabled={sending}
+            className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-1.5 text-[11.5px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
+            aria-label="Golu voice — hands-free baat-cheet ka dimagh"
+            title="Golu ke hands-free voice ka dimagh — Live models real-time hain (Gemini key chahiye), relay models ghar ki plumbing par chalte hain. Agli voice session se lago."
+          >
+            {VOICE_MODELS.map((m) => (
               <option key={m.id} value={m.id} title={m.desc}>
                 {m.label}
               </option>

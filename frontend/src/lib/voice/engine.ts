@@ -3,9 +3,12 @@
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import {
   fetchSpeechUrl,
+  getGeminiKey,
   getHeaders,
+  getVoiceModel,
   queuedFetch,
   transcribeAudio,
+  voiceModelIsLive,
 } from "@/lib/api";
 import { createVoiceDsp, type VoiceDspChain } from "@/lib/voice/dsp";
 import {
@@ -235,6 +238,9 @@ class VoiceAgent {
   private liveActive = false;
   private liveBlocked = false;
   private livePush: ((chunk: Float32Array) => void) | null = null;
+  /** The teacher's relay-brain pick (#57) — rides /voice/converse as
+   *  `model`; undefined means the deployed default (Auto / a live pick). */
+  private relayModel: string | undefined = undefined;
 
   bindHooks(hooks: VoiceAgentHooks) {
     this.hooks = hooks;
@@ -284,47 +290,87 @@ class VoiceAgent {
       this.intakes = [];
       setVoiceState({ intakes: [], heard: "", reply: "", error: null });
 
-      // BRAIN SELECTION: real Gemini Live when a key exists (and this
-      // session hasn't already seen it fail); the relay loop over the
-      // deployed Gemini plumbing otherwise. Same hands-free UX.
-      const key = process.env.NEXT_PUBLIC_GEMINI_API_KEY || "";
-      if (key && !this.liveBlocked) {
+      // BRAIN SELECTION (#57 — the teacher's "Golu voice" pick, read at
+      // session START; the picker says "agli voice session se lago"):
+      //   LIVE pick  — the real Gemini Live WebSocket; the teacher's own
+      //                BYOK key first, the built-in key as fallback. No
+      //                key at all says so honestly ONCE and rides the
+      //                relay — the session never hangs on a missing key.
+      //   AUTO pick  — today's law unchanged: the built-in key (if this
+      //                deployment carries one) opens the default Live
+      //                model, otherwise the relay loop.
+      //   RELAY pick — straight to the relay loop; the pick rides
+      //                /voice/converse as `model` (the backend
+      //                allow-lists it; unknown names fall back there).
+      // A live brain that dies mid-session still falls back to the relay
+      // transparently (onFail below) — the hands-free contract never
+      // breaks on a retired model name.
+      const pick = getVoiceModel();
+      const livePick = voiceModelIsLive(pick);
+      this.relayModel = !livePick && pick !== "auto" ? pick : undefined;
+      const envKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY || "";
+      const byokKey = getGeminiKey();
+      const liveCallbacks = {
+        lang: this.hooks?.lang() || "english",
+        system: this.liveSystemPrompt(),
+        chain: this.dsp!,
+        ctx: this.ctx!,
+        onUserText: (t: string) => {
+          this.setPhase("hearing");
+          setVoiceState({ heard: t });
+        },
+        onUserTurnEnd: () => void this.onLiveTurnEnd(),
+        onGoluText: (t: string) => setVoiceState({ reply: t }),
+        onTalkingChange: (talking: boolean) => {
+          if (talking) this.setPhase("talking");
+          else {
+            this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+            this.setPhase("listening");
+          }
+        },
+        onFail: () => {
+          // The live socket died mid-session — fall back to the relay
+          // brain transparently so the teacher is never left hanging.
+          if (this.phase === "off" || this.liveBlocked) return;
+          this.liveBlocked = true;
+          whisperError("Live brain chala gaya — relay par wapas");
+          // #51: stop() resets liveBlocked for the next MANUAL start —
+          // the flag is preserved THROUGH this stop so start() actually
+          // takes the relay. The old order (stop → start) wiped the flag
+          // in between, so the "fallback" rebuilt the live brain and
+          // the session looped: die → stop → start → live → die.
+          const blocked = this.liveBlocked;
+          this.stop();
+          this.liveBlocked = blocked;
+          void this.start();
+        },
+      };
+      if (livePick) {
+        const key = byokKey || envKey;
+        if (!key) {
+          whisperError(
+            "Live dimagh ko Gemini key chahiye — AI Key section mein lagayein, filhaal relay par bol raha hoon"
+          );
+        } else if (!this.liveBlocked) {
+          try {
+            this.livePush = await tryStartLiveSession({
+              model: pick,
+              apiKey: key,
+              ...liveCallbacks,
+            });
+            this.liveActive = true;
+            setVoiceState({ brain: "gemini-live" });
+          } catch {
+            this.liveActive = false;
+            setVoiceState({ brain: "relay" });
+          }
+          if (stale()) return; // #51: cancelled while the live brain spun up
+        }
+      } else if (envKey && !this.liveBlocked) {
         try {
           this.livePush = await tryStartLiveSession({
-            apiKey: key,
-            lang: this.hooks?.lang() || "english",
-            system: this.liveSystemPrompt(),
-            chain: this.dsp!,
-            ctx: this.ctx!,
-            onUserText: (t) => {
-              this.setPhase("hearing");
-              setVoiceState({ heard: t });
-            },
-            onUserTurnEnd: () => void this.onLiveTurnEnd(),
-            onGoluText: (t) => setVoiceState({ reply: t }),
-            onTalkingChange: (talking) => {
-              if (talking) this.setPhase("talking");
-              else {
-                this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
-                this.setPhase("listening");
-              }
-            },
-            onFail: () => {
-              // The live socket died mid-session — fall back to the relay
-              // brain transparently so the teacher is never left hanging.
-              if (this.phase === "off" || this.liveBlocked) return;
-              this.liveBlocked = true;
-              whisperError("Live brain chala gaya — relay par wapas");
-              // #51: stop() resets liveBlocked for the next MANUAL start —
-              // the flag is preserved THROUGH this stop so start() actually
-              // takes the relay. The old order (stop → start) wiped the flag
-              // in between, so the "fallback" rebuilt the live brain and
-              // the session looped: die → stop → start → live → die.
-              const blocked = this.liveBlocked;
-              this.stop();
-              this.liveBlocked = blocked;
-              void this.start();
-            },
+            apiKey: envKey,
+            ...liveCallbacks,
           });
           this.liveActive = true;
           setVoiceState({ brain: "gemini-live" });
@@ -366,6 +412,7 @@ class VoiceAgent {
     this.capturing = false;
     this.history = [];
     this.intakes = [];
+    this.relayModel = undefined;
     voiceAmplitude.current = 0;
     micLevel.current = 0;
     setVoiceState({
@@ -789,6 +836,10 @@ class VoiceAgent {
         paper_language: hooks?.getPaperLanguage() || null,
         panel: hooks?.getPanel().length ? hooks.getPanel() : null,
         intakes: this.intakes,
+        // THE VOICE BRAIN PICK (#57): the teacher's relay pick (a live
+        // pick that fell back to relay rides the deployed default —
+        // undefined drops the key entirely).
+        model: this.relayModel || undefined,
       }),
     });
     if (!res.ok) {

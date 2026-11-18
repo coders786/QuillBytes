@@ -325,6 +325,9 @@ class VoiceConverseIn(BaseModel):
     panel: Optional[List[VoiceConversePanelQuestion]] = None
     intakes: List[Dict[str, str]] = []
     skip_reply: bool = False
+    # THE VOICE BRAIN PICK (#57): the teacher's "Golu voice" choice — the
+    # service allow-lists it; unknown names fall back to the default.
+    model: Optional[str] = None
 
 
 @router.post("/voice/converse")
@@ -348,6 +351,7 @@ def voice_converse(
             session_title=payload.session_title,
             paper_language=payload.paper_language,
             skip_reply=payload.skip_reply,
+            brain_model=payload.model,
         )
     except voice_service.VoiceError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))

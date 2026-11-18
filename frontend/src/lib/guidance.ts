@@ -70,7 +70,19 @@ export function triggerGuidancePop(
   target: string | Element | HTMLElement | null | undefined,
   badgeText?: string,
   statusColor: GuidanceColor = "blue",
-  opts?: { badgeId?: string; flashMs?: number; badgeMs?: number }
+  opts?: {
+    badgeId?: string;
+    flashMs?: number;
+    badgeMs?: number;
+    /** #57 THE CALM GUIDE: `pop: false` skips the 250ms scale pop and
+     *  `flash: false` skips the border/background tint flash — the caller
+     *  keeps only the smart scroll + the floating badge (the one pointer
+     *  that guides). A landing that already pops (the card's own mount
+     *  animation, a green button that a green flash can't highlight) must
+     *  not stack five effects into noise. */
+    pop?: boolean;
+    flash?: boolean;
+  }
 ): HTMLElement | null {
   if (typeof document === "undefined") return null;
   const el = resolveTarget(target);
@@ -93,23 +105,27 @@ export function triggerGuidancePop(
   }
 
   // (2) The Pop — 250ms scale. Restart cleanly if a pop is mid-flight.
-  el.classList.remove("sd-guidance-pop");
-  // force a reflow so the animation replays
-  void el.offsetWidth;
-  el.classList.add("sd-guidance-pop");
-  window.setTimeout(() => el.classList.remove("sd-guidance-pop"), 300);
+  if (opts?.pop !== false) {
+    el.classList.remove("sd-guidance-pop");
+    // force a reflow so the animation replays
+    void el.offsetWidth;
+    el.classList.add("sd-guidance-pop");
+    window.setTimeout(() => el.classList.remove("sd-guidance-pop"), 300);
+  }
 
   // (3) The Split-Second Highlight — 500ms flash, then settle.
-  const prevBoxShadow = el.style.boxShadow;
-  const prevBg = el.style.backgroundColor;
-  el.classList.add("sd-guidance-flash");
-  el.style.boxShadow = `0 0 0 2px ${tint.border}`;
-  el.style.backgroundColor = tint.bg;
-  window.setTimeout(() => {
-    el.classList.remove("sd-guidance-flash");
-    el.style.boxShadow = prevBoxShadow;
-    el.style.backgroundColor = prevBg;
-  }, flashMs);
+  if (opts?.flash !== false) {
+    const prevBoxShadow = el.style.boxShadow;
+    const prevBg = el.style.backgroundColor;
+    el.classList.add("sd-guidance-flash");
+    el.style.boxShadow = `0 0 0 2px ${tint.border}`;
+    el.style.backgroundColor = tint.bg;
+    window.setTimeout(() => {
+      el.classList.remove("sd-guidance-flash");
+      el.style.boxShadow = prevBoxShadow;
+      el.style.backgroundColor = prevBg;
+    }, flashMs);
+  }
 
   // (4) The directional pill badge — floats above the element, points down.
   if (badgeText) {

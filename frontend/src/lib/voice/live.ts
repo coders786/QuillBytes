@@ -23,6 +23,15 @@ import { pcm16ToWav, type VoiceDspChain } from "@/lib/voice/dsp";
 const DEFAULT_LIVE_MODEL =
   process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL || "gemini-2.0-flash-live-001";
 
+/** The Live model ids a teacher may pick (#57 — the "Golu voice" picker).
+ *  A pick that refuses to connect degrades to the relay brain — the
+ *  hands-free contract never breaks on a retired name. */
+export const LIVE_MODEL_IDS = new Set([
+  "gemini-3.1-live",
+  "gemini-3.5-flash-live-preview",
+  "gemini-2.0-flash-live-001",
+]);
+
 /** 24 kHz mono s16le — Gemini Live's fixed output format. */
 const LIVE_OUTPUT_RATE = 24000;
 /** 16 kHz mono s16le — the input we feed it. */
@@ -93,6 +102,8 @@ function chunkToPcmBase64(chunk: Float32Array, srcRate: number): string {
 /** Open the Live session. Resolves with a push(chunk) sink once the socket
  *  is truly open; rejects fast so the engine can fall back to the relay. */
 export async function tryStartLiveSession(opts: {
+  /** The teacher's picked Live model (#57); absent -> the deployed default. */
+  model?: string;
   apiKey: string;
   lang: string;
   system: string;
@@ -105,6 +116,7 @@ export async function tryStartLiveSession(opts: {
   onFail: () => void;
 }): Promise<(chunk: Float32Array) => void> {
   const { apiKey, system, ctx, chain } = opts;
+  const model = opts.model || DEFAULT_LIVE_MODEL;
   const hooks: LiveSessionHooks = {
     onUserText: opts.onUserText,
     onUserTurnEnd: opts.onUserTurnEnd,
@@ -127,7 +139,7 @@ export async function tryStartLiveSession(opts: {
   let talkingCount = 0;
 
   const session = await ai.live.connect({
-    model: DEFAULT_LIVE_MODEL,
+    model,
     config: {
       responseModalities: [Modality.AUDIO],
       systemInstruction: system,

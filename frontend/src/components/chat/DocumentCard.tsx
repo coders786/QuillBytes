@@ -107,11 +107,13 @@ export default function DocumentCard({
     return () => io.disconnect();
   }, []);
 
-  // THE ARRIVAL (the Highlight & Pop system): the card pops (250ms), the
-  // action bar flashes emerald for 500ms, the pill badge points at the
-  // primary button, and the SHARE button glows softly for ~5s — the next
-  // tap should never be a guess. THE TARGETS ARE REFS: this card's own
-  // share button glows, never a same-document sibling's.
+  // THE ARRIVAL (#57 THE CALM GUIDE): the mount pop (animate-pop-in) and
+  // the ONE floating badge over the hero share button are the whole
+  // signal — the old stack (the emerald border flash on a button that is
+  // already green, the 250ms second pop on top of the mount pop, and the
+  // share button pulsing a glow for five seconds) read as noise, not
+  // guidance. THE TARGETS ARE REFS: this card's own badge, never a
+  // same-document sibling's.
   const shareBtnRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!justArrived || framedRef.current) return;
@@ -122,10 +124,10 @@ export default function DocumentCard({
       const share = shareBtnRef.current || rootRef.current;
       triggerGuidancePop(share, "Tayyar! WhatsApp par bhejein ya PDF save karein", "emerald", {
         badgeId: `sd-badge-doc-${docId}-v${version}`,
-        badgeMs: 3200,
+        badgeMs: 3000,
+        pop: false,
+        flash: false,
       });
-      share?.classList.add("sd-glow-soft");
-      window.setTimeout(() => share?.classList.remove("sd-glow-soft"), 5200);
     }, 350);
     return () => window.clearTimeout(t);
   }, [justArrived, docId, version]);
@@ -154,11 +156,22 @@ export default function DocumentCard({
       data-doc-card={docId}
       data-doc-card-key={`${docId}-v${version}`}
     >
-      {/* One quiet meta line — version + when, no chip wall */}
+      {/* One quiet meta line — version + when, no chip wall. THE NAYA
+          MARK (#57): the fresh window's only trace on the card itself — a
+          tiny calm chip that names the new arrival ("convincing signal",
+          not a strobe) and leaves with the fresh window on its own. */}
       <div className="px-3.5 pt-3 pb-2">
         <p className="text-[10.5px] font-semibold text-zinc-400 truncate">
           Doc {docId.replace(/^doc_/, "") || "1"} · v{version}
           {made ? ` · AI ne banaya · ${made}` : ""}
+          {justArrived && (
+            <span
+              className="ml-1.5 inline-flex items-center rounded-full bg-emerald-50 border border-emerald-200 px-1.5 py-px text-[9px] font-bold text-emerald-700 align-middle"
+              role="status"
+            >
+              Naya
+            </span>
+          )}
         </p>
       </div>
 

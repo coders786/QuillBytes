@@ -1455,3 +1455,80 @@ a near-empty read whose registered template carried nothing.
 - THE HONEST COSTS: old anonymous/Google uids' Firestore mirrors are now unreachable (no login
   path to them) — that data sits inert at Firebase; the #53 pending OAuth owner step is moot.
   Nothing on any teacher's device was ever lost: the library was always local first.
+
+## #57 — 2026-11-19 · GOLO'S VOICE GETS ITS OWN MODEL PICKER, AND THE DOC LANDING LEARNS TO WHISPER — the third brain select (Live 3.1 / Flash Live 3.5 preview / Live 2.0 / relay picks) wired end-to-end, the five-effect landing circus cut to one calm ring + one guide, and the live probe that cut Flash 3.7 from the picker before a teacher ever lost a turn to it
+
+- THE TWO MANDATES (user, 2026-11-19): "add golu model selection for voice also. like the gemini
+  3.1 live 3.5 flash live preview somthing models. also rework the UI highlighting to be more
+  guiding when new things appear and less overwhelming becase when docs appear they are
+  overwhelming alot. the UI doesn't look fit or convincing signal."
+
+- THE VOICE BRAIN PICKER (#57-a) — the house pattern, followed to the letter: the sidebar's
+  "The brains" panel already carried two selects (Chat model, Paper engine) with the
+  api.ts registry + sd_chat_model / sd_paper_model persistence law; Golu's voice was the one
+  AI power with no picker. THE THIRD SELECT ("Golu voice", col-span-2) joins the rail + drawer,
+  same shape, same storage law (sd_voice_model, unknown ids fall back to Auto on read). The
+  registry carries TWO families, honestly labeled: LIVE (gemini-3.1-live, gemini-3.5-flash-
+  live-preview, gemini-2.0-flash-live-001 — the real-time browser WebSocket; "key chahiye")
+  and RELAY (gemini-3.5-flash, gemini-3.5-flash-lite — the deployed plumbing; no key needed).
+
+- THE WIRE, END TO END: engine.ts reads the pick at session START (the picker honestly says
+  "agli voice session se lago") — a LIVE pick opens the real Gemini Live WebSocket with the
+  teacher's own BYOK key FIRST (the old code never gave live brains to BYOK teachers — the
+  built-in env key was the only door), the built-in key as fallback, and NO key at all says so
+  once in Roman Urdu ("Live dimagh ko Gemini key chahiye — AI Key section mein lagayein,
+  filhaal relay par bol raha hoon") and rides the relay — a missing key can never hang the
+  session. A RELAY pick rides /voice/converse as `model`; the backend allow-lists it
+  (voice.VOICE_BRAIN_MODELS: 3.5-flash-lite / 3.5-flash / 3.6-flash / 3.7-flash — unknown names
+  fall back to the deployed default, a bad pick can never break the talk) and the SILENT
+  extractor always stays on the cheap default (bookkeeping never needs a stronger brain).
+  AUTO pick = today's law unchanged. The live brain's transparent onFail fallback still holds.
+
+- THE LIVE PROBE THAT CUT FLASH 3.7 FROM THE PICKER: the pass-through shipped, then production
+  answered — /voice/converse with model="totally-not-a-model" -> 200 with a real Golu reply
+  (the fallback law works live), model="gemini-3.5-flash" -> 200, but model="gemini-3.7-flash"
+  -> 503 ServerError TWICE plus one hung probe, while the defaults answered 200 seconds apart.
+  The deployed key pool cannot call 3.7 today; a picker entry that 503s every turn is a lie,
+  so it is OUT of VOICE_MODELS (the backend allow-list keeps it for the day the pool can call
+  it — unknown names degrade harmlessly). THE LESSON APPLIED AGAIN: no picker entry ships on a
+  roster label alone; it ships when production proves it answers.
+
+- THE DOC LANDING, CALMED (#57-b) — the noise inventory, counted: one landing used to fire
+  FIVE simultaneous effects — the ink pen circling the whole row (900ms stroke), a DARK zinc-900
+  wash blooming over it (500ms), a 5.5% scale pop (500ms), the card's own mount pop, and the
+  share button flashing emerald + pulsing a glow for FIVE seconds (sd-glow-soft x3 iterations)
+  — plus a guidance badge somewhere in the pile. The teacher read noise, not guidance; a pen
+  circle around a document reads as a gimmick, not a signal. THE NEW LAW — ONE QUIET SIGNAL,
+  ONE GUIDE: (1) MessageArrivalFx rewritten — one hairline ink ring breathes around the landing
+  row once (fade in, fade out, ~1.4s) over a whisper of zinc tint; the row never moves, never
+  scales, nothing flashes dark — "yahan kuch naya aya hai", not a glitch; (2) DocumentCard's
+  arrival keeps the ONE floating badge ("Tayyar! WhatsApp par bhejein ya PDF save karein", 3s)
+  aimed at the hero action — the emerald flash on a button that is ALREADY green and the
+  five-second glow are deleted, and triggerGuidancePop grew pop/flash opt-outs so the calm
+  callers keep only the smart scroll + badge; (3) THE NAYA CHIP — the fresh window's only trace
+  on the card itself: a tiny emerald "Naya" tag on the meta line that names the new arrival and
+  leaves with the 6.5s window on its own (the convincing signal the teacher asked for — quiet,
+  readable, gone when stale).
+
+- THE CAPTURED CHOREOGRAPHY (agent-browser, prod, mobile 390x844): a real leave-application
+  chat (design pick -> Sawal 1/6 -> "Jo diya hai usi se abhi banayen" -> doc_1 landed), then a
+  live edit turn ("date ki jagah kal ki date likh dein") to replay the landing while polling
+  every 8s — THE LANDING FRAME CAPTURED EXACTLY: {"ring":true,"naya":true,"badge":"Tayyar!
+  WhatsApp par bhejein ya PDF save karein","glow":false,"cards":2}; one poll later everything
+  had settled (ring gone, chip gone, badge dismissed) and the glow NEVER appeared. The old
+  dark-wash / pop classes exist nowhere in the served bundle. Zero page errors, zero console
+  noise across the whole flow.
+
+- PICKER VERIFIED LIVE BOTH SHAPES: mobile drawer and desktop rail both render the three
+  selects; selecting "Flash 3.5" writes sd_voice_model=gemini-3.5-flash, SURVIVES a reload, and
+  the desktop rail reads the same persisted pick. The picker's option list carries exactly six
+  entries (no 3.7). The option list grep on the served bundle: "Golu voice", sd_voice_model,
+  gemini-3.5-flash-live-preview, sd-arrival-ring, "Naya" — all present; the old
+  sd-arrival-flash / sd-arrival-pop classes — gone.
+
+- GATES: 426 backend tests green (421 + the 5 new voice-brain pins: the pick honored, unknown
+  falls back, absent rides default, the endpoint passes brain_model through, the endpoint
+  works without it); tsc clean; two deploys READY (dpl_GWMcHkU2... then the 3.7 cut
+  dpl_kgrntfe1...). THE HONEST COST: a teacher whose device already stored sd_voice_model=
+  "gemini-3.7-flash" from the first build (shipped for minutes, pre-alias) reads back as Auto
+  — the fall-back-on-read law handles it exactly as designed.

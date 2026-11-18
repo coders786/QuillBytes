@@ -242,3 +242,86 @@ def test_warm_voice_runtime_is_pure_config():
     facts = voice.warm_voice_runtime()
     assert facts["tts_model"] == voice.TTS_MODEL
     assert facts["asr_model"]  # the dictation engine is pinned
+    # the #57 voice-brain facts ride the probe too
+    assert voice.COMPOSER_MODEL in facts["brain_models"]
+    assert facts["brain_model_default"] == voice.COMPOSER_MODEL
+
+
+# ---------------------------------------------------------------------------
+# converse — THE VOICE BRAIN PICK (#57)
+# ---------------------------------------------------------------------------
+
+class _RecordingModels:
+    def __init__(self, response):
+        self._response = response
+        self.kwargs_log = []
+
+    def generate_content(self, **kwargs):
+        self.kwargs_log.append(kwargs)
+        return self._response
+
+
+class _RecordingClient:
+    def __init__(self, response):
+        self.models = _RecordingModels(response)
+
+
+def _patch_recording(monkeypatch, response):
+    fake = _RecordingClient(response)
+    monkeypatch.setattr(voice, "_candidate_keys", lambda: ["key-A"])
+    monkeypatch.setattr(voice, "_get_or_build_client", lambda key, ms: fake)
+    return fake
+
+
+def test_converse_honors_brain_model_pick(monkeypatch):
+    fake = _patch_recording(monkeypatch, _FakeResponse(text="acha, samajh gaya"))
+    out = voice.converse([], "class 5 ka quiz chahiye", brain_model="gemini-3.7-flash")
+    assert out["reply"] == "acha, samajh gaya"
+    used = {kw.get("model") for kw in fake.models.kwargs_log}
+    # the teacher's pick answers the turn; the silent extractor stays on
+    # the cheap deployed default
+    assert "gemini-3.7-flash" in used
+    assert voice.COMPOSER_MODEL in used
+
+
+def test_converse_unknown_brain_model_falls_back(monkeypatch):
+    fake = _patch_recording(monkeypatch, _FakeResponse(text="theek hai"))
+    out = voice.converse([], "hello", brain_model="totally-not-a-model")
+    assert out["reply"] == "theek hai"
+    used = {kw.get("model") for kw in fake.models.kwargs_log}
+    assert used == {voice.COMPOSER_MODEL}
+
+
+def test_converse_brain_pick_none_rides_default(monkeypatch):
+    fake = _patch_recording(monkeypatch, _FakeResponse(text="ji"))
+    voice.converse([], "salam")
+    used = {kw.get("model") for kw in fake.models.kwargs_log}
+    assert used == {voice.COMPOSER_MODEL}
+
+
+def test_converse_endpoint_passes_model_pick(client, monkeypatch):
+    captured = {}
+
+    def _fake_converse(**kwargs):
+        captured.update(kwargs)
+        return {"reply": "boley", "intakes": [], "ready": False, "make_request": None}
+
+    monkeypatch.setattr(voice, "converse", _fake_converse)
+    res = client.post("/api/compose/voice/converse", json={
+        "utterance": "salam", "model": "gemini-3.7-flash",
+    })
+    assert res.status_code == 200
+    assert captured["brain_model"] == "gemini-3.7-flash"
+
+
+def test_converse_endpoint_works_without_model(client, monkeypatch):
+    captured = {}
+
+    def _fake_converse(**kwargs):
+        captured.update(kwargs)
+        return {"reply": "boley", "intakes": [], "ready": False, "make_request": None}
+
+    monkeypatch.setattr(voice, "converse", _fake_converse)
+    res = client.post("/api/compose/voice/converse", json={"utterance": "salam"})
+    assert res.status_code == 200
+    assert captured["brain_model"] is None

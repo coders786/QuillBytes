@@ -55,6 +55,19 @@ TTS_MODEL_CANDIDATES = (
     "gemini-2.5-pro-preview-tts",
     "gemini-2.5-pro-tts",
 )
+
+# THE VOICE BRAIN PICK (#57): the relay names a teacher may choose for
+# Golu's hands-free conversation (Settings' "Golu voice" picker sends it
+# on /voice/converse). The live names (gemini-3.1-live,
+# gemini-3.5-flash-live-preview, ...) belong to the browser's WebSocket
+# brain and never reach this service. Unknown / absent -> the deployed
+# default; the silent extractor always rides COMPOSER_MODEL regardless.
+VOICE_BRAIN_MODELS = (
+    "gemini-3.5-flash-lite",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.7-flash",
+)
 _live_tts_model: Optional[str] = None
 # DEEP, RESONANT MALE (user mandate: Golu is a he — "make him male and
 # change the voice to male"). Charon is the informative, deep male voice
@@ -302,6 +315,8 @@ def warm_voice_runtime() -> Dict[str, Any]:
         "tts_voice": TTS_VOICE,
         "asr_model": COMPOSER_MODEL,
         "cached_lines": len(_TTS_CACHE),
+        "brain_models": list(VOICE_BRAIN_MODELS),
+        "brain_model_default": COMPOSER_MODEL,
     }
 
 
@@ -428,15 +443,24 @@ def converse(
     session_title: Optional[str] = None,
     paper_language: Optional[str] = None,
     skip_reply: bool = False,
+    brain_model: Optional[str] = None,
 ) -> Dict[str, Any]:
     """One hands-free turn -> {reply, intakes, ready, make_request}.
 
     The reply call and the silent extraction call run in PARALLEL threads
     (the teacher never waits for the bookkeeping). ONE dispatch each —
-    never retried (user mandate: no auto-retry on any status code)."""
+    never retried (user mandate: no auto-retry on any status code).
+
+    THE VOICE BRAIN PICK (#57, user mandate: "add golu model selection for
+    voice also"): the teacher's chosen relay brain answers the turn. An
+    unknown / absent name falls back to the deployed default — a bad pick
+    never breaks the talk. The SILENT extractor always stays on the cheap
+    default: bookkeeping never needs a stronger brain."""
     clean = " ".join(str(utterance or "").split())
     if not clean:
         raise VoiceError("Nothing was heard — just talk again.")
+
+    brain = brain_model if brain_model in VOICE_BRAIN_MODELS else COMPOSER_MODEL
 
     lang_note = {
         "urdu": "The teacher is speaking Urdu — reply in natural spoken Urdu (Urdu script).",
@@ -482,7 +506,7 @@ def converse(
             try:
                 client = _get_or_build_client(key, CALL_TIMEOUT_MS)
                 response = client.models.generate_content(
-                    model=COMPOSER_MODEL, contents=context, config=reply_config
+                    model=brain, contents=context, config=reply_config
                 )
                 text = (getattr(response, "text", "") or "").strip()
                 if not text:
