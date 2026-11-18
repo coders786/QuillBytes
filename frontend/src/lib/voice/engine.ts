@@ -46,7 +46,9 @@ import { tryStartLiveSession, stopLiveSession } from "@/lib/voice/live";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 
-/** VAD tuning (frames are rAF ticks ≈ 16.7ms). */
+/** VAD tuning (frames are rAF ticks ≈ 16.7ms). #54: retuned for REAL phone
+ *  mics — Pakistani classrooms are NOT quiet rooms; a teacher speaking
+ *  across a desk must still open the ears. */
 const START_FRAMES = 4; // ~65ms of sustained energy opens the ears
 const END_SILENCE_FRAMES = 46; // ~770ms of quiet closes them
 const MIN_SPEECH_FRAMES = 18; // ~300ms minimum to bother the engine
@@ -58,8 +60,16 @@ const MAX_SPEECH_MS = 15_000;
 const BARGE_FRAMES = 20; // ~330ms sustained voice while Golu talks
 const LISTEN_GUARD_MS = 380; // echo-settle guard after Golu finishes
 const PRE_ROLL_MS = 260; // audio kept before the detected onset
-const START_ABS = 0.016; // absolute floor (avoids silent-room chatter)
+const START_ABS = 0.012; // absolute floor (phone mics sit low; AGC or not)
 const BARGE_ABS = 0.028; // barge-in needs MORE energy than a start
+// THE DEAD-MIC DETECTOR (#54): a REAL microphone in a real room NEVER
+// returns digital silence — even taped over, it carries noise. A track
+// that delivers EXACT zero (or near-zero flat) for seconds is not a quiet
+// room, it is a mic that another app is holding, a BT headset that went
+// away, or a driver that granted the permission and then gave nothing —
+// the #1 real-world "Golu is not listening while MIC LIVE shows" shape.
+const ZERO_DEAD_MS = 5_000; // flat-silent for 5s while listening = dead mic
+const ZERO_LIFE_FLOOR = 0.0035; // anything above this counts as life
 // THE SILENCE WATCHDOG (user mandate: "just listen the word or not" — the
 // teacher must never wonder whether the ears are alive): while merely
 // listening, if NOTHING crosses the start gate for this long, say so.
@@ -205,6 +215,8 @@ class VoiceAgent {
   private capturing = false;
   private listenGuardUntil = 0;
   private watchdogAt = 0;
+  private zeroSince = 0; // the dead-mic detector's clock
+  private deadMicSaid = false;
 
   // capture ring
   private chunks: Float32Array[] = [];
@@ -327,6 +339,8 @@ class VoiceAgent {
       // THE CONNECTED PROOF — the mic graph is up, the engine is armed.
       setVoiceState({ micLive: true });
       this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
+      this.zeroSince = 0;
+      this.deadMicSaid = false;
       this.startVadLoop();
     } catch (e) {
       if (seq !== this.startSeq) return; // a deliberate cancel is not an error
@@ -412,12 +426,26 @@ class VoiceAgent {
     });
     this.micSource = ctx.createMediaStreamSource(this.micStream);
 
-    const { VOICE_WORKLET_SRC } = await import("@/lib/voice/dsp");
-    const blobUrl = URL.createObjectURL(
-      new Blob([VOICE_WORKLET_SRC], { type: "application/javascript" })
-    );
-    await ctx.audioWorklet.addModule(blobUrl);
-    URL.revokeObjectURL(blobUrl);
+    // THE WORKLET (#54): load from the SAME-ORIGIN route first — blob:
+    // modules silently fail to register on a band of iOS Safari/Android
+    // WebView versions (permission granted, MIC LIVE lit, ears DEAD); the
+    // blob stays as the fallback for exotic setups where the route is
+    // unreachable.
+    let workletLoaded = false;
+    try {
+      await ctx.audioWorklet.addModule("/voice-worklet.js");
+      workletLoaded = true;
+    } catch {
+      workletLoaded = false;
+    }
+    if (!workletLoaded) {
+      const { VOICE_WORKLET_SRC } = await import("@/lib/voice/dsp");
+      const blobUrl = URL.createObjectURL(
+        new Blob([VOICE_WORKLET_SRC], { type: "application/javascript" })
+      );
+      await ctx.audioWorklet.addModule(blobUrl);
+      URL.revokeObjectURL(blobUrl);
+    }
 
     this.captureNode = new AudioWorkletNode(ctx, "golu-capture");
     this.captureNode.port.onmessage = (ev) => {
@@ -439,6 +467,22 @@ class VoiceAgent {
     this.micData = new Float32Array(this.micAnalyser.fftSize);
     this.micSource.connect(this.micAnalyser);
     this.micSource.connect(this.captureNode);
+
+    // THE TRACK LIE DETECTORS (#54): the OS can mute or kill the track
+    // under a granted permission at any moment (another app took the mic,
+    // a BT headset vanished) — the graph keeps "running" and the VU meter
+    // reads a flat zero. The session must SAY so, not pose as live.
+    for (const track of this.micStream.getAudioTracks()) {
+      track.addEventListener("mute", () => {
+        if (getVoiceState().phase === "off") return;
+        whisperError("Mic doosre app ne pakar liya — usay band kar ke dobara bolein");
+      });
+      track.addEventListener("ended", () => {
+        if (getVoiceState().phase === "off") return;
+        whisperError("Mic band ho gaya — dobara shuru karein");
+        this.stop();
+      });
+    }
 
     this.dsp = await createVoiceDsp(ctx);
     this.dspData = new Float32Array(this.dsp.analyser.fftSize);
@@ -478,6 +522,8 @@ class VoiceAgent {
     this.speechFrames = 0;
     this.capturing = false;
     this.busy = false;
+    this.zeroSince = 0;
+    this.deadMicSaid = false;
   }
 
   // ------------------------------------------------------------------
@@ -510,10 +556,15 @@ class VoiceAgent {
       // listening bars read it in their own rAF; zero React renders).
       micLevel.current += (Math.min(1, rms * 6) - micLevel.current) * 0.35;
 
-      // Adaptive noise floor — learns the room while merely listening.
-      if (this.phase === "listening" || this.phase === "hearing") {
+      // Adaptive noise floor — #54: it learns ONLY while merely listening
+      // (it used to chase the teacher's own speech level during "hearing",
+      // raising the start gate above their next utterance — Golu listened
+      // once and then went deaf in a noisy room). The fall stays instant
+      // (a quiet beat between sentences drops the gate right back); the
+      // rise is slower so a passing door does not deafen the ears.
+      if (this.phase === "listening") {
         if (rms < this.floor) this.floor = rms;
-        else this.floor += (rms - this.floor) * 0.004;
+        else this.floor += (rms - this.floor) * 0.0025;
         this.floor = Math.min(0.05, Math.max(0.002, this.floor));
       }
 
@@ -555,7 +606,26 @@ class VoiceAgent {
         whisperError("Mic zinda hai par awaaz nahi — thora qareeb aa kar bolein");
       }
 
-      const startGate = Math.max(START_ABS, this.floor * 2.4);
+      // THE DEAD-MIC DETECTOR (#54): DIGITAL silence is not a quiet room.
+      // Any real life resets the clock; flat zero for seconds while the
+      // teacher waits means the track is lying (another app holds the mic /
+      // the BT went away / the driver granted and gave nothing). Say the
+      // truth once — not every frame.
+      if (!this.capturing && this.phase === "listening" && !this.deadMicSaid) {
+        if (rms >= ZERO_LIFE_FLOOR) {
+          this.zeroSince = 0;
+        } else {
+          if (!this.zeroSince) this.zeroSince = now;
+          else if (now - this.zeroSince >= ZERO_DEAD_MS) {
+            this.deadMicSaid = true;
+            whisperError(
+              "Mic awaaz nahi de raha — doosra app mic pakre hue hai ya headset nikal gaya. Check kar ke dobara bolein."
+            );
+          }
+        }
+      }
+
+      const startGate = Math.max(START_ABS, this.floor * 2.0);
       const endGate = Math.max(START_ABS * 0.75, this.floor * 1.5);
 
       if (!this.capturing) {
@@ -565,6 +635,7 @@ class VoiceAgent {
             this.capturing = true;
             this.speechFrames = 0;
             this.speechStartAt = now;
+            this.zeroSince = 0; // speech is life — the dead-mic clock rests
             this.startSample = Math.max(
               0,
               this.chunkSamples - Math.ceil((PRE_ROLL_MS / 1000) * ctx.sampleRate)

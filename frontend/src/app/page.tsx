@@ -18,7 +18,6 @@ import {
   Plus,
   RefreshCw,
   Send,
-  Settings,
   ShieldAlert,
   X,
 } from "lucide-react";
@@ -3182,20 +3181,9 @@ export default function ChatPage() {
             <span className="hidden sm:inline">Saved</span>
           </button>
 
-          {/* SETTINGS (profile + Bring your Own Key) — the gear every
-              teacher looks for; icon-only on a phone. */}
-          <button
-            onClick={() => setSettingsOpen(true)}
-            className={`w-9 h-9 sm:w-9 rounded-lg border flex items-center justify-center transition ${
-              settingsOpen
-                ? "border-emerald-300 bg-emerald-50 text-emerald-700"
-                : "border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700"
-            }`}
-            title="Settings — profile & your own Gemini API key"
-            aria-label="Settings kholein — profile aur aap ki apni Gemini key"
-          >
-            <Settings className="w-[17px] h-[17px]" />
-          </button>
+          {/* SETTINGS (#54): the gear MOVED into the composer — the chat
+              window's always-on-screen thumb zone. The header row keeps the
+              chat-first actions (Saved, New) uncramped. */}
 
           <button
             onClick={newPaper}
@@ -4053,6 +4041,7 @@ export default function ChatPage() {
               onOpenCamera={() => setCameraOpen(true)}
               onAttach={(e) => void handleGalleryPick(e)}
               onSpeak={toggleVoice}
+              onOpenSettings={() => setSettingsOpen(true)}
               voiceActive={voice.active}
               hasAttachments={pendingFiles.length > 0}
             />
