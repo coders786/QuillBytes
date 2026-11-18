@@ -76,6 +76,15 @@ export default function DocumentCard({
   const rootRef = useRef<HTMLDivElement | null>(null);
   const thumbRef = useRef<HTMLDivElement | null>(null);
   const framedRef = useRef(false);
+  // THE HIGHLIGHT TARGETS (the rewrite's collision kill): two cards of the
+  // SAME document (v1's card and the v2 card the edit just landed) used to
+  // share the ids `doccard-share-doc_1` / `doccard-pic-doc_1` — and the
+  // arrival pop resolved its glow target with getElementById, which returns
+  // the FIRST match in DOM order: the OLD card glowed while the new card
+  // sat quiet. THE FIRST-GENERATED-DOC HIGHLIGHT BUG, the other half. The
+  // pop now aims through refs (the component's OWN buttons — no id lookup
+  // can cross cards), and the ids that remain (QA hooks) are version-
+  // scoped so two cards can never collide again.
   // THE LAZY THUMBNAIL (2026-11-17, #46 — the mobile memory diet): every
   // card used to keep a LIVE 794×1123 iframe from message zero, so a long
   // chat held N full document renders on a phone and the app got heavy.
@@ -101,24 +110,25 @@ export default function DocumentCard({
   // THE ARRIVAL (the Highlight & Pop system): the card pops (250ms), the
   // action bar flashes emerald for 500ms, the pill badge points at the
   // primary button, and the SHARE button glows softly for ~5s — the next
-  // tap should never be a guess.
+  // tap should never be a guess. THE TARGETS ARE REFS: this card's own
+  // share button glows, never a same-document sibling's.
+  const shareBtnRef = useRef<HTMLButtonElement | null>(null);
   useEffect(() => {
     if (!justArrived || framedRef.current) return;
     framedRef.current = true;
     const t = window.setTimeout(() => {
       // The eyes land on THE hero — the teacher-friendly share (user
       // mandate: WhatsApp is how teachers find their files again).
-      const share = document.getElementById(`doccard-share-${docId}`);
-      const bar = document.getElementById(`doccard-primary-${docId}`);
-      triggerGuidancePop(share || bar || rootRef.current, "Tayyar! WhatsApp par bhejein ya PDF save karein", "emerald", {
-        badgeId: `sd-badge-doc-${docId}`,
+      const share = shareBtnRef.current || rootRef.current;
+      triggerGuidancePop(share, "Tayyar! WhatsApp par bhejein ya PDF save karein", "emerald", {
+        badgeId: `sd-badge-doc-${docId}-v${version}`,
         badgeMs: 3200,
       });
       share?.classList.add("sd-glow-soft");
       window.setTimeout(() => share?.classList.remove("sd-glow-soft"), 5200);
     }, 350);
     return () => window.clearTimeout(t);
-  }, [justArrived, docId]);
+  }, [justArrived, docId, version]);
 
   // The thumbnail scale follows the card's real width (the mini A4 always
   // fills the card edge-to-edge at the 1:1.414 ratio).
@@ -142,6 +152,7 @@ export default function DocumentCard({
       ref={rootRef}
       className="mt-2 w-full max-w-full rounded-2xl border border-zinc-200 bg-white shadow-md overflow-hidden animate-pop-in"
       data-doc-card={docId}
+      data-doc-card-key={`${docId}-v${version}`}
     >
       {/* One quiet meta line — version + when, no chip wall */}
       <div className="px-3.5 pt-3 pb-2">
@@ -208,7 +219,8 @@ export default function DocumentCard({
           label) + one calm helper line that says what each format does. */}
       <div className="p-3 pt-2 space-y-1.5">
         <button
-          id={`doccard-share-${docId}`}
+          id={`doccard-share-${docId}-v${version}`}
+          ref={shareBtnRef}
           onClick={onShare}
           disabled={busy || shareBusy}
           className="w-full h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
@@ -226,7 +238,7 @@ export default function DocumentCard({
         </p>
         <div className="flex gap-2">
           <button
-            id={`doccard-primary-${docId}`}
+            id={`doccard-primary-${docId}-v${version}`}
             onClick={onOpen}
             disabled={busy}
             className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
@@ -236,7 +248,7 @@ export default function DocumentCard({
             <span className="truncate">Kholein</span>
           </button>
           <button
-            id={`doccard-pic-${docId}`}
+            id={`doccard-pic-${docId}-v${version}`}
             onClick={onSavePicture}
             disabled={busy || saveBusy}
             className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"

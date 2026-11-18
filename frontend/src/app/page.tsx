@@ -2100,10 +2100,15 @@ export default function ChatPage() {
           });
           saveLocalChat(appendVisionFixedEvent(session!, res.document!));
           setVision({ state: "fixed", issues: res.issues?.length || 0 });
-          // The fixed card pops into the stream — point at it.
+          // The fixed card pops into the stream — point at it. THE LAST
+          // match, never the first: two cards of one document share the
+          // data-doc-card id, and the FIRST in DOM order is the OLD card.
           window.setTimeout(() => {
+            const fixedCards = window.document.querySelectorAll(
+              `[data-doc-card="${res.document?.doc_id}"]`
+            );
             triggerGuidancePop(
-              window.document.querySelector(`[data-doc-card="${res.document?.doc_id}"]`),
+              fixedCards.length ? fixedCards[fixedCards.length - 1] : null,
               "Auto-fixed ✓ — tap to view",
               "emerald",
               { badgeId: "sd-badge-vision-fixed", badgeMs: 2800 }
