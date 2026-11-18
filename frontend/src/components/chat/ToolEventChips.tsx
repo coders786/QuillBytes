@@ -21,6 +21,14 @@ const FIELD_LABELS: Record<string, string> = {
  * the assistant's reply. Delivery events (pdf_ready / share_requested)
  * render as one-tap ACTION buttons wired to the chat's download / share
  * pipeline. Monochrome throughout — muted zinc, no accent noise.
+ *
+ * #51 (the two-layer law): the chips render in TWO layers — "status" (what
+ * the agent did; the caller auto-dismisses it) and "actions" (the one-tap
+ * export buttons, which NEVER auto-erase: the teacher who was reading the
+ * reply used to lose the PDF button eight seconds after it landed). Each
+ * action also carries its OWN busy flag — a ready file is ready; what runs
+ * is the save, and the label says exactly that ("Ban raha hai…" used to
+ * relabel an already-built file during an unrelated turn).
  */
 export default function ToolEventChips({
   meta,
@@ -28,6 +36,10 @@ export default function ToolEventChips({
   onShare,
   onDownloadFile,
   busy,
+  mode = "all",
+  pdfBusy = false,
+  shareBusy = false,
+  fileBusy = false,
 }: {
   meta: ComposeMessageMeta;
   onDownloadPdf?: () => void;
@@ -35,12 +47,18 @@ export default function ToolEventChips({
   /** One-tap download for a produced file (merge / extract / watermark). */
   onDownloadFile?: (fileId: string, filename?: string) => void;
   busy?: boolean;
+  mode?: "all" | "status" | "actions";
+  pdfBusy?: boolean;
+  shareBusy?: boolean;
+  fileBusy?: boolean;
 }) {
   const events = Array.isArray(meta.tool_events) ? meta.tool_events : [];
   if (events.length === 0) return null;
 
   const hasPdf = events.some((e) => e.type === "pdf_ready");
   const hasShare = events.some((e) => e.type === "share_requested");
+  const showStatus = mode === "all" || mode === "status";
+  const showActions = mode === "all" || mode === "actions";
 
   /** An edit with the WORKER's report renders the full EditTrail — real
    *  before/after, honest rejections. Legacy edit events without a report
@@ -51,7 +69,8 @@ export default function ToolEventChips({
 
   return (
     <div className="flex flex-wrap gap-1 mt-1.5" aria-label="AI ne is baar kya kiya">
-      {events.map((ev, i) => {
+      {showStatus &&
+        events.map((ev, i) => {
         if (ev.type === "pdf_ready" || ev.type === "share_requested") return null; // rendered below
         if (hasTrail(ev)) {
           return <EditTrail key={i} event={ev} />;
@@ -181,48 +200,49 @@ export default function ToolEventChips({
           </span>
         );
       })}
-      {events
-        .filter((e) => e.type === "file_ready" && e.file_id)
-        .map((ev, i) => {
-          const label =
-            ev.kind === "merged"
-              ? "Merged PDF"
-              : ev.kind === "split"
-                ? "Split PDF"
-                : ev.kind === "extracted"
-                  ? "Extracted pages"
-                  : ev.kind === "watermarked"
-                    ? "Watermarked PDF"
-                    : "PDF ready";
-          return (
-            <button
-              key={`f${i}`}
-              onClick={() => ev.file_id && onDownloadFile?.(ev.file_id, ev.filename)}
-              disabled={busy}
-              className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
-              title={ev.filename ? `File save karein — ${ev.filename}` : "File save karein"}
-            >
-              <TrayBadge size={14} className="shrink-0" />
-              {busy ? "Ban raha hai…" : `${label} save karein`}
-            </button>
-          );
-        })}
-      {hasPdf && (
+      {showActions &&
+        events
+          .filter((e) => e.type === "file_ready" && e.file_id)
+          .map((ev, i) => {
+            const label =
+              ev.kind === "merged"
+                ? "Merged PDF"
+                : ev.kind === "split"
+                  ? "Split PDF"
+                  : ev.kind === "extracted"
+                    ? "Extracted pages"
+                    : ev.kind === "watermarked"
+                      ? "Watermarked PDF"
+                      : "PDF ready";
+            return (
+              <button
+                key={`f${i}`}
+                onClick={() => ev.file_id && onDownloadFile?.(ev.file_id, ev.filename)}
+                disabled={busy || fileBusy}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
+                title={ev.filename ? `File save karein — ${ev.filename}` : "File save karein"}
+              >
+                <TrayBadge size={14} className="shrink-0" />
+                {fileBusy ? "Save ho raha hai…" : `${label} save karein`}
+              </button>
+            );
+          })}
+      {showActions && hasPdf && (
         <button
           onClick={onDownloadPdf}
-          disabled={busy}
+          disabled={busy || pdfBusy}
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
           title="PDF save karein — print ke liye best"
         >
           <PdfBadge size={14} className="shrink-0" />
-          {busy ? "Ban raha hai…" : "PDF save karein"}
+          {pdfBusy ? "PDF ban rahi hai…" : "PDF save karein"}
         </button>
       )}
       {/* The html artifact's print path — the EXACT A4 preview prints. */}
-      {events.some((e) => e.type === "pdf_ready" && e.client_print) && (
+      {showActions && events.some((e) => e.type === "pdf_ready" && e.client_print) && (
         <button
           onClick={onDownloadPdf}
-          disabled={busy}
+          disabled={busy || pdfBusy}
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
           title="Print karein — bilkul yehi page print hoga"
         >
@@ -230,10 +250,10 @@ export default function ToolEventChips({
           Print karein
         </button>
       )}
-      {hasShare && (
+      {showActions && hasShare && (
         <button
           onClick={onShare}
-          disabled={busy}
+          disabled={busy || shareBusy}
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
           title="Share karein — WhatsApp, email…"
         >

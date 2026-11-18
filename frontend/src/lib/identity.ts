@@ -106,23 +106,36 @@ async function bindAuthState(): Promise<void> {
 /**
  * Silent sign-in: returns the current (possibly anonymous) identity. When
  * dormant this resolves to null immediately — no SDK, no network.
+ *
+ * #51 (the twin-account guard): the promise is MEMOIZED while in flight —
+ * two subscribers mounting in the same tick (CloudLine + Settings) used to
+ * both pass the `!auth.currentUser` check before either sign-in resolved
+ * and mint TWO anonymous accounts, one of them permanently orphaned with
+ * whatever got mirrored under it in that window.
  */
-export async function ensureIdentity(): Promise<CloudIdentity | null> {
-  const k = await loadKit();
-  if (!k) return null;
-  await bindAuthState();
-  const { auth, authMod } = k;
-  if (!auth.currentUser) {
-    try {
-      await authMod.signInAnonymously(auth);
-    } catch (err) {
-      console.warn("[identity] anonymous sign-in failed — local-only session", err);
+let ensureInFlight: Promise<CloudIdentity | null> | null = null;
+export function ensureIdentity(): Promise<CloudIdentity | null> {
+  if (ensureInFlight) return ensureInFlight;
+  ensureInFlight = (async () => {
+    const k = await loadKit();
+    if (!k) return null;
+    await bindAuthState();
+    const { auth, authMod } = k;
+    if (!auth.currentUser) {
+      try {
+        await authMod.signInAnonymously(auth);
+      } catch (err) {
+        console.warn("[identity] anonymous sign-in failed — local-only session", err);
+      }
     }
-  }
-  for (let i = 0; i < 20 && !identity; i++) {
-    await new Promise((r) => setTimeout(r, 100));
-  }
-  return identity;
+    for (let i = 0; i < 20 && !identity; i++) {
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    return identity;
+  })();
+  return ensureInFlight.finally(() => {
+    ensureInFlight = null;
+  });
 }
 
 export function onIdentity(cb: (i: CloudIdentity | null) => void): () => void {
@@ -258,14 +271,18 @@ export async function claimWithGoogle(): Promise<ClaimResult> {
   }
 }
 
-/** Logout → back to a fresh anonymous session (the library stays local). */
-export async function signOutIdentity(): Promise<void> {
+/** Logout → back to a fresh anonymous session (the library stays local).
+ *  #51: returns whether the sign-out ACTUALLY happened — the callers used
+ *  to flash "Logout ho gaya" over a swallowed failure (the teacher still
+ *  logged in, told they were out). */
+export async function signOutIdentity(): Promise<boolean> {
   const k = await loadKit();
-  if (!k) return;
+  if (!k) return false;
   try {
     await k.authMod.signOut(k.auth);
     await k.authMod.signInAnonymously(k.auth);
+    return true;
   } catch {
-    /* best-effort — the local library is untouched either way */
+    return false;
   }
 }

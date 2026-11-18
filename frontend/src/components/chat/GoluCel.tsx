@@ -522,7 +522,13 @@ export default function GoluCel({
               <MicMeter active={active} />
             </span>
             <p className="mt-0.5 px-3 text-center text-[11.5px] font-semibold text-zinc-500 leading-tight max-w-[86vw] sm:max-w-sm">
-              {heard && (phase === "hearing" || phase === "thinking" || phase === "talking")
+              {/* #51: during "talking" the line shows what GOLU says — the
+                  teacher's own words used to stay pinned through his whole
+                  reply, so the phase line never showed and nobody could tell
+                  what he actually answered. */}
+              {phase === "talking"
+                ? PHASE_LINE[phase]
+                : heard && (phase === "hearing" || phase === "thinking")
                 ? heard.length > 72
                   ? `${heard.slice(0, 72)}…`
                   : heard

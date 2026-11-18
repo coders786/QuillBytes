@@ -27,6 +27,7 @@ import {
   type CloudIdentity,
 } from "./identity";
 import {
+  isDeletedLocally,
   listLocalChats,
   loadLocalChat,
   saveLocalChat,
@@ -124,6 +125,25 @@ function honestFail(): void {
   setSyncState(typeof navigator !== "undefined" && !navigator.onLine ? "offline" : "error");
 }
 
+// THE WORST-OF LAW (#51): the chat record (up to 1MiB) and the roster (a
+// few KB) race to the cloud on every save — the tiny roster landing a beat
+// after a FAILED chat write used to flip the chip green over a document
+// that never reached the cloud. The chip now reads the worst recent
+// outcome of BOTH targets.
+const lastMirror: Record<"chat" | "roster", { ok: boolean; at: number } | null> = {
+  chat: null,
+  roster: null,
+};
+const MIRROR_WINDOW_MS = 8000;
+function settleMirror(target: "chat" | "roster", ok: boolean): void {
+  lastMirror[target] = { ok, at: Date.now() };
+  const failedRecent =
+    (lastMirror.chat && !lastMirror.chat.ok && Date.now() - lastMirror.chat.at < MIRROR_WINDOW_MS) ||
+    (lastMirror.roster && !lastMirror.roster.ok && Date.now() - lastMirror.roster.at < MIRROR_WINDOW_MS);
+  if (failedRecent) honestFail();
+  else setSyncState("synced");
+}
+
 /* --------------------------------------------------------------------- */
 /* Mirrors                                                                */
 /* --------------------------------------------------------------------- */
@@ -140,10 +160,10 @@ async function mirrorRoster(): Promise<void> {
       rows: listLocalChats().slice(0, ROSTER_CAP),
       updatedAt: Date.now(),
     });
-    setSyncState("synced");
+    settleMirror("roster", true);
   } catch (err) {
     console.warn("[cloud] roster mirror failed", err);
-    honestFail();
+    settleMirror("roster", false);
   }
 }
 
@@ -172,10 +192,10 @@ async function mirrorChat(id: string): Promise<void> {
     }
     const ref = k.mod.doc(k.store, "users", k.uid, "chats", id);
     await k.mod.setDoc(ref, { ...payload, mirroredAt: Date.now() });
-    setSyncState("synced");
+    settleMirror("chat", true);
   } catch (err) {
     console.warn("[cloud] chat mirror failed", err);
-    honestFail();
+    settleMirror("chat", false);
   }
 }
 
@@ -230,6 +250,7 @@ async function restoreFromCloud(id: CloudIdentity): Promise<void> {
     //    the teacher's data safety is the push, so it runs regardless.
     let cloudIds = new Set<string>();
     let restored = 0;
+    let pullFailed = false;
     try {
       const rosterSnap = await k.mod.getDoc(k.mod.doc(k.store, "users", id.uid, "roster", "main"));
       const cloudRows: LocalChatIndexEntry[] = rosterSnap.exists()
@@ -237,6 +258,7 @@ async function restoreFromCloud(id: CloudIdentity): Promise<void> {
         : [];
       cloudIds = new Set(cloudRows.map((r) => r.id));
       for (const row of cloudRows.slice(0, ROSTER_CAP)) {
+        if (isDeletedLocally(row.id)) continue; // #51: a deleted chat never resurrects
         const lr = local.find((r) => r.id === row.id);
         const pull = !lr || (row.updated_at || "") > (lr.updated_at || "");
         if (!pull) continue;
@@ -248,18 +270,29 @@ async function restoreFromCloud(id: CloudIdentity): Promise<void> {
         restored++;
       }
     } catch (err) {
+      pullFailed = true;
       console.warn("[cloud] pull failed — pushing the local library anyway", err);
     }
     if (restored > 0) {
-      restoreInfo = { restored, at: new Date().toISOString() };
+      const at = new Date().toISOString();
+      restoreInfo = { restored, at };
       emit(restoreListeners);
+      // #51: the welcome banner EXPIRES — it used to re-announce the same
+      // hours-old restore on every Saved-panel open for the whole session.
+      window.setTimeout(() => {
+        if (restoreInfo && restoreInfo.at === at) {
+          restoreInfo = null;
+          emit(restoreListeners);
+        }
+      }, 6 * 60_000);
     }
 
     // 2) Push the device's legacy/unmirrored records (first bind on a device
-    //    that already used the app pre-cloud). Idempotent setDocs.
+    //    that already used the app pre-cloud). Idempotent setDocs. Deleted
+    //    chats are tombstoned (#51) — they never re-upload.
     let pushed = 0;
     for (const r of local.slice(0, ROSTER_CAP)) {
-      if (!cloudIds.has(r.id)) {
+      if (!cloudIds.has(r.id) && !isDeletedLocally(r.id)) {
         void mirrorChat(r.id);
         pushed++;
       }
@@ -267,6 +300,14 @@ async function restoreFromCloud(id: CloudIdentity): Promise<void> {
     // 3) The roster doc is how OTHER devices discover the pushed records —
     //    write it whenever this bind contributed or received anything.
     if (pushed > 0 || restored > 0) debounced("roster", () => void mirrorRoster(), 1200);
+    // #51 (the green lie): a pull that failed over an EMPTY local library
+    // used to end "synced" — a new-phone teacher on a flaky network stared
+    // at zero chats under a "Cloud par mehfooz" chip. The honest retry
+    // line shows instead.
+    if (pullFailed && local.length === 0 && restored === 0 && pushed === 0) {
+      honestFail();
+      return;
+    }
     setSyncState("synced");
   } catch (err) {
     console.warn("[cloud] restore failed — the local library stays authoritative", err);
@@ -385,15 +426,8 @@ function onLibraryChange(e: Event): void {
   }
 }
 
-async function bindAndRestore(id: CloudIdentity | null): Promise<void> {
-  if (!id) {
-    setSyncState("dormant");
-    return;
-  }
-  await restoreFromCloud(id);
-}
-
 let started = false;
+let everClaimed = false;
 
 /** Idempotent. Dormant-safe: returns immediately without a Firebase config. */
 export function startCloudSync(): void {
@@ -401,6 +435,25 @@ export function startCloudSync(): void {
   started = true;
   window.addEventListener("sd-library-change", onLibraryChange as EventListener);
   onIdentity((id) => void bindAndRestore(id));
+}
+
+async function bindAndRestore(id: CloudIdentity | null): Promise<void> {
+  if (!id) {
+    setSyncState("dormant");
+    return;
+  }
+  if (!id.anonymous) everClaimed = true;
+  // #51 (the logout orphan): a LOGOUT re-binds a fresh anonymous account —
+  // the old flow then "restored" by pushing the ENTIRE local library under
+  // that throwaway uid, stranding a new orphan copy in the cloud on every
+  // logout/login cycle. After a claim has ever existed this app-open, an
+  // anonymous bind IS a logout: the local library is authoritative and
+  // nothing uploads.
+  if (id.anonymous && everClaimed) {
+    setSyncState("synced");
+    return;
+  }
+  await restoreFromCloud(id);
 }
 
 /** The honest retry — CloudLine's "Sync rukka hua" tap. */

@@ -730,13 +730,23 @@ def _stage_teacher_turn(
     turn_images: List[str],
     turn_files: List[Dict[str, Any]],
     template_pick: Optional[str] = None,
+    skip_append: bool = False,
 ) -> List[Dict[str, Any]]:
     """Append the teacher message (+ attachment meta + the TEMPLATE pick),
     sniff the language once, and return the prior history for the agent.
     Shared by the sync and streaming endpoints. The pick is stamped on the
     teacher message meta — the deterministic TEMPLATE gate reads the
-    persisted transcript, never the model's word."""
+    persisted transcript, never the model's word.
+
+    #51 (the regenerate duplicate): a REGENERATE re-runs the ask that is
+    ALREADY the transcript's tail — staging it again put the same teacher
+    message on screen twice, permanently. skip_append stages nothing; the
+    engine still receives the ask as the current user_text."""
     prior = list(s.messages or [])
+    if skip_append:
+        if not s.language and text:
+            s.language = _sniff_language(text)
+        return prior
     meta: Dict[str, Any] = {}
     if turn_images:
         meta["image_data_url"] = turn_images[0]
@@ -804,7 +814,9 @@ def send_compose_message(
     except ValueError as exc:
         # PDF attachment failed validation — nothing is persisted.
         raise HTTPException(status_code=422, detail=str(exc))
-    prior = _stage_teacher_turn(db, s, text, turn_images, turn_files, dto.template)
+    prior = _stage_teacher_turn(
+        db, s, text, turn_images, turn_files, dto.template, skip_append=bool(dto.regenerate)
+    )
     mode = _resolve_mode(s.mode)
     try:
         result = run_agent_turn(
@@ -899,7 +911,9 @@ def send_compose_message_stream(
         if own_key:
             BYOK_KEY_VAR.set(own_key)
         try:
-            prior = _stage_teacher_turn(db, s, text, turn_images, turn_files, dto.template)
+            prior = _stage_teacher_turn(
+                db, s, text, turn_images, turn_files, dto.template, skip_append=bool(dto.regenerate)
+            )
             mode = _resolve_mode(s.mode)
             try:
                 result = run_agent_turn(

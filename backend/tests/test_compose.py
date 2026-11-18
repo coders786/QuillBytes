@@ -408,6 +408,38 @@ def test_api_message_turn_updates_paper(client, fake_agent):
     assert json.dumps(res.json()["document"], sort_keys=True) == snapshot
 
 
+def test_api_regenerate_does_not_duplicate_the_teacher_message(client, fake_agent):
+    # #51 (the regenerate duplicate): a regenerate re-runs the ask that is
+    # ALREADY the transcript's tail — the old staging appended it again, so
+    # the same teacher message sat on screen twice, permanently.
+    sid = client.post(
+        "/api/compose",
+        json={"mode": "instant"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()["id"]
+    fake_agent["script"] = [
+        {"calls": AUTHOR_STEP, "text": ""},
+        {"text": "پرچو تيار آهي"},
+    ]
+    first = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "پرچو ٺاهيو — ڪلاس 5"},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    assert first["document"] is not None
+    assert sum(1 for m in first["messages"] if m["role"] == "teacher") == 1
+
+    fake_agent["script"] = [{"text": "نئون ورژن تيار آهي"}]
+    after = client.post(
+        f"/api/compose/{sid}/messages",
+        json={"text": "پرچو ٺاهيو — ڪلاس 5", "regenerate": True},
+        headers={"x-institution-id": "inst-compose"},
+    ).json()
+    teacher_texts = [m["text"] for m in after["messages"] if m["role"] == "teacher"]
+    assert teacher_texts.count("پرچو ٺاهيو — ڪلاس 5") == 1
+    assert after["messages"][-1]["role"] == "assistant"
+
+
 def test_api_404_is_honest_about_instance_storage(client, fake_agent):
     res = client.get(
         "/api/compose/does-not-exist",

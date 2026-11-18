@@ -246,7 +246,10 @@ export default function A4Preview({
     const idoc = frame?.contentDocument;
     if (!idoc) return [];
     const sheets = Array.from(idoc.querySelectorAll<HTMLElement>(".page"));
-    const targets = (sheets.length ? sheets : [idoc.body]).slice(0, 4);
+    // #51 (the whole document or nothing): the old slice(0, 4) silently
+    // truncated a 5+ page paper — page 5 onward just never reached the PDF
+    // or the gallery, while the chip promised "A4 · 7p". Every page goes.
+    const targets = sheets.length ? sheets : [idoc.body];
     const engineShots = await captureSheetsWithBrowserEngine(
       idoc,
       targets,
@@ -346,9 +349,16 @@ export default function A4Preview({
 
         <div className="flex-1" />
 
-        {/* Version chips — the versioned states, one tap each */}
+        {/* Version chips — the versioned states, one tap each. #51: they
+            used to be desktop-only (hidden below the sm breakpoint) — the
+            mobile doc pane, where mobile-first teachers live, had NO way to
+            see an old version at all. Now they show everywhere, scrollable. */}
         {versions.length > 1 && (
-          <div className="hidden sm:flex items-center gap-1 mr-1" role="tablist" aria-label="Document versions">
+          <div
+            className="flex items-center gap-1 mr-1 overflow-x-auto sd-chat-scroll max-w-[42%]"
+            role="tablist"
+            aria-label="Document versions"
+          >
             {versions.map((v) => (
               <button
                 key={v.v}
@@ -482,7 +492,7 @@ export default function A4Preview({
             title="A4 document preview — exactly what prints"
             srcDoc={doc}
             onLoad={handleLoad}
-            sandbox="allow-same-origin"
+            sandbox="allow-same-origin allow-modals"
             style={{
               width: "794px",
               minHeight: "1123px",

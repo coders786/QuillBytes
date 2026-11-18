@@ -426,8 +426,45 @@ export async function restoreChatRecordFromVault(
 export function deleteLocalChat(id: string): void {
   safeRemove(chatKey(id));
   writeIndex(readIndex().filter((x) => x.id !== id));
+  // THE TOMBSTONE (#51): a chat deleted offline (or whose server DELETE hit
+  // a rotated instance) used to resurrect from the server list or the cloud
+  // restore — deleted forever means deleted forever. The id is remembered
+  // and every later merge/restore filters it.
+  rememberDeletedLocally(id);
   void vaultDeleteQuiet(id);
   notifyLibrary("deleted", id);
+}
+
+// THE TOMBSTONES (#51): the deletion memory, capped so it can never grow
+// unbounded on a device that deletes a lot over years.
+const DELETED_KEY = "sd_deleted_ids";
+const DELETED_CAP = 200;
+
+function rememberDeletedLocally(id: string): void {
+  try {
+    const cur = readDeletedLocally().filter((x) => x !== id);
+    cur.push(id);
+    window.localStorage.setItem(DELETED_KEY, JSON.stringify(cur.slice(-DELETED_CAP)));
+  } catch {
+    /* private mode — the tombstone just won't persist */
+  }
+}
+
+/** True when this chat was deleted on this device — merges and cloud
+ *  restores use it so a deleted chat can never come back. */
+export function isDeletedLocally(id: string): boolean {
+  if (typeof window === "undefined") return false;
+  return readDeletedLocally().includes(id);
+}
+
+function readDeletedLocally(): string[] {
+  try {
+    const raw = window.localStorage.getItem(DELETED_KEY);
+    const arr = raw ? (JSON.parse(raw) as unknown) : [];
+    return Array.isArray(arr) ? (arr as string[]).filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
 }
 
 async function vaultDeleteQuiet(id: string): Promise<void> {
@@ -444,10 +481,15 @@ export function renameLocalChat(id: string, title: string): void {
   const row = roster.find((x) => x.id === id);
   if (!row) return;
   row.title = title;
+  // #51: the rename must WIN the newest-wins pull rule on the other
+  // devices — a title change with a stale timestamp tied the comparison
+  // forever and the phone kept showing the old name.
+  row.updated_at = new Date().toISOString();
   writeIndex(roster);
   const record = loadLocalChat(id);
   if (record) {
     record.title = title;
+    record.updated_at = row.updated_at;
     safeSet(chatKey(id), JSON.stringify(record));
   }
   notifyLibrary("saved", id);

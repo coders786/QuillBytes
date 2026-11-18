@@ -156,7 +156,12 @@ export default function QuestionPanel({
           type="button"
           onClick={() => {
             const txt = buildAnswersText();
-            if (txt) onSubmit(txt);
+            if (txt) {
+              onSubmit(txt);
+              // #51: the draft empties the moment the answers go — a stale
+              // half-panel can never re-send the same answers twice.
+              setAnswers({});
+            }
           }}
           disabled={!canSubmit}
           className="w-full h-11 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-40"

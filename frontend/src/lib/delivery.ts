@@ -37,18 +37,20 @@ export function dataUrlToFile(dataUrl: string, filename: string, mime: string): 
 
 /** Share ANY local file through the system sheet (Web Share API Level 2):
  *  the teacher picks WhatsApp / Email / Drive — the REAL file rides along.
- *  Fallback: automatic download + a WhatsApp text deep-link. */
+ *  Fallback: automatic download + a WhatsApp text deep-link.
+ *  #51: a teacher who backs OUT of the share sheet gets "cancelled" back —
+ *  the callers must NOT celebrate a cancelled action with "Bhej diya!". */
 export async function shareFile(
   file: File,
   title: string,
   opts?: { fallbackText?: string }
-): Promise<"shared" | "downloaded"> {
+): Promise<"shared" | "downloaded" | "cancelled"> {
   if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
     try {
       await navigator.share({ files: [file], title });
       return "shared";
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return "shared"; // teacher cancelled — done
+      if (err instanceof DOMException && err.name === "AbortError") return "cancelled"; // teacher backed out
       // fall through to the fallback
     }
   }
@@ -68,10 +70,10 @@ export async function shareFile(
 export async function saveImageToGallery(
   shots: string[],
   title: string
-): Promise<"shared" | "downloaded"> {
+): Promise<"shared" | "downloaded" | "cancelled"> {
   if (!shots.length) throw new Error("no rendered pages to save");
   const base = safeFileName(title) || "document";
-  const files = shots.slice(0, 4).map((dataUrl, i) =>
+  const files = shots.map((dataUrl, i) =>
     dataUrlToFile(
       dataUrl,
       shots.length === 1 ? `${base}.jpg` : `${base}-page-${i + 1}.jpg`,
@@ -83,7 +85,7 @@ export async function saveImageToGallery(
       await navigator.share({ files, title: `${base} — picture` });
       return "shared";
     } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return "shared";
+      if (err instanceof DOMException && err.name === "AbortError") return "cancelled";
       // fall through to the download fallback
     }
   }
@@ -101,7 +103,7 @@ export async function downloadComposePdf(sessionId: string, title: string): Prom
  *  server-rendered PDF rides the system share sheet: WhatsApp, Email, or
  *  any local app, one tap, the actual file (never just a link). Returns
  *  how it went so the UI can guide the teacher to the file's new home. */
-export async function shareComposePdf(sessionId: string, title: string): Promise<"shared" | "downloaded"> {
+export async function shareComposePdf(sessionId: string, title: string): Promise<"shared" | "downloaded" | "cancelled"> {
   const blob = await pdfBlob(sessionId);
   const file = new File([blob], `${safeFileName(title)}.pdf`, { type: "application/pdf" });
   return shareFile(file, title, { fallbackText: `Here's my paper: ${title}` });

@@ -158,15 +158,24 @@ export default function SavedDocsPanel({
   onShare: (row: SavedDocRow) => void;
 }) {
   const [rows, setRows] = useState<SavedDocRow[] | null>(null);
+  // #51: the collect run token — only the CURRENT panel open may paint.
+  const collectRunRef = useRef(0);
 
   useEffect(() => {
     if (!open) return;
     // Read the library when the panel opens (fresh every time) — sync rows
     // first, then the vault restore pass fills in anything the mobile
     // quota had evicted (the list updates in place when it returns).
+    // #51: the previous open's in-flight vault snapshot used to land AFTER
+    // the new open's fresh list — a quick close/reopen briefly HID a
+    // just-created document. A run token makes only the CURRENT open's
+    // result win.
+    const runToken = ++collectRunRef.current;
     const t = window.setTimeout(() => {
+      if (runToken !== collectRunRef.current) return;
       setRows(collectSavedDocs());
       void collectSavedDocsFull().then((full) => {
+        if (runToken !== collectRunRef.current) return;
         setRows(full);
       });
     }, 60);

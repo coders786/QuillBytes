@@ -128,13 +128,16 @@ export function getGeminiKey(): string {
   }
 }
 
-export function saveGeminiKey(key: string): void {
+export function saveGeminiKey(key: string): boolean {
   try {
     const clean = key.trim();
     if (clean) window.localStorage.setItem(BYOK_KEY_STORAGE, clean);
     else window.localStorage.removeItem(BYOK_KEY_STORAGE);
+    return true;
   } catch {
-    /* private mode — the key just won't persist */
+    // #51: private mode / full storage — the caller must know the save did
+    // NOT happen (the UI used to flash "Saved" over a vanished key).
+    return false;
   }
 }
 
@@ -150,11 +153,12 @@ export function getProfile(): TeacherProfile {
   }
 }
 
-export function saveProfile(profile: TeacherProfile): void {
+export function saveProfile(profile: TeacherProfile): boolean {
   try {
     window.localStorage.setItem(PROFILE_STORAGE_KEY, JSON.stringify(profile));
+    return true;
   } catch {
-    /* private mode */
+    return false; // #51: the caller says so honestly
   }
 }
 
@@ -1286,7 +1290,11 @@ const AGENT_TURN_TIMEOUT_MS = 300_000;
 
 async function agentTurnFetch(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), AGENT_TURN_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, AGENT_TURN_TIMEOUT_MS);
   const onExternalAbort = () => ctrl.abort();
   if (signal) {
     if (signal.aborted) ctrl.abort();
@@ -1295,7 +1303,17 @@ async function agentTurnFetch(url: string, init: RequestInit, signal?: AbortSign
   try {
     return await queuedFetch(url, { ...init, signal: ctrl.signal });
   } catch (e) {
-    if (e instanceof DOMException && e.name === "AbortError") throw agentTurnError();
+    if (e instanceof DOMException && e.name === "AbortError") {
+      // THE SLOW-TURN LAW (#51): the client watchdog fired while the server
+      // may STILL be running the turn — a plain retryable error here made
+      // the visible-retry loop RE-SEND the same turn (a second reply, a
+      // second document version). The timeout lands as an engine-seen
+      // error: honest card, no silent re-send.
+      if (timedOut && !signal?.aborted) {
+        throw new StreamTurnError(agentTurnError().message, { engine: true });
+      }
+      throw agentTurnError();
+    }
     throw e;
   } finally {
     clearTimeout(timer);
@@ -1631,7 +1649,11 @@ export async function streamComposeTurn(
   onToken?: (text: string, reset: boolean) => void
 ): Promise<ComposeSessionState> {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), AGENT_TURN_TIMEOUT_MS);
+  let timedOut = false;
+  const timer = setTimeout(() => {
+    timedOut = true;
+    ctrl.abort();
+  }, AGENT_TURN_TIMEOUT_MS);
   const onExternalAbort = () => ctrl.abort();
   if (signal) {
     if (signal.aborted) ctrl.abort();
@@ -1712,7 +1734,16 @@ export async function streamComposeTurn(
     return finalSession;
   } catch (e) {
     if (e instanceof StreamTurnError) throw e;
-    if (e instanceof DOMException && e.name === "AbortError") throw agentTurnError();
+    if (e instanceof DOMException && e.name === "AbortError") {
+      // THE SLOW-TURN LAW (#51): the 300s watchdog fired while the server
+      // may STILL be running the turn — the old plain error counted as
+      // retryable and the visible-retry loop re-sent it (a duplicate reply
+      // for one ask). Engine-seen = never silently re-sent.
+      if (timedOut && !signal?.aborted) {
+        throw new StreamTurnError(agentTurnError().message, { engine: true });
+      }
+      throw agentTurnError();
+    }
     // A network death AFTER the stream started means the turn may already
     // have run server-side — mark it so the caller never silently re-sends.
     throw new StreamTurnError(

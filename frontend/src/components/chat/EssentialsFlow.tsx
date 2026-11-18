@@ -13,6 +13,7 @@ import {
   RotateCcw,
   ScanLine,
   Sparkles,
+  Undo2,
   type LucideIcon,
 } from "lucide-react";
 
@@ -227,6 +228,24 @@ export default function EssentialsFlow({
     setDone(null);
   };
 
+  /** #51 THE BACK STEP: one wrong tile is no longer a dead end. The last
+   *  answered ask un-answers and the flow rewinds to it (everything after
+   *  it belonged to that answer and drops too); a finished flow rewinds
+   *  the same way instead of forcing the whole walk again. */
+  const goBack = () => {
+    const firstOpen = asks.findIndex((a) => !a.answer);
+    const lastAnswered = firstOpen === -1 ? asks.length - 1 : firstOpen - 1;
+    if (lastAnswered < 0) return;
+    setCustomFor(null);
+    setTyped("");
+    setDone(null);
+    setAsks(
+      asks.slice(0, lastAnswered + 1).map((a, i) =>
+        i === lastAnswered ? { ...a, answer: undefined } : a
+      )
+    );
+  };
+
   /** ONE tile of the type grid — the iOS inset-grouped cell: 44px tall,
    *  hairline border, small icon, one calm label, a real press-down. */
   const typeTile = (c: TypeChoice) => (
@@ -329,6 +348,18 @@ export default function EssentialsFlow({
           </div>
         );
       })}
+
+      {(asks.some((a) => a.answer) || done) && (
+        <button
+          type="button"
+          onClick={goBack}
+          className="-mt-1 ml-1 inline-flex items-center gap-1 text-[11px] font-bold text-zinc-400 hover:text-zinc-900 transition"
+          title="Pichlay sawal par wapas"
+        >
+          <Undo2 className="w-3 h-3" />
+          Ek sawal peeche
+        </button>
+      )}
 
       {done && (
         <div className="flex flex-col items-start animate-fade-up">

@@ -23,7 +23,7 @@ import {
   saveProfile,
   type TeacherProfile,
 } from "@/lib/api";
-import { acceptOfferDirect, startCloudSync } from "@/lib/cloudSync";
+import { acceptOfferDirect, getSyncState, startCloudSync, subscribeSync, type SyncState } from "@/lib/cloudSync";
 import {
   cloudIdentityOn,
   currentIdentity,
@@ -58,8 +58,14 @@ export default function SettingsModal({ open, onClose }: Props) {
   const [savedKey, setSavedKey] = useState("");
   const [showKey, setShowKey] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
+  const [flashMsg, setFlashMsg] = useState("Saved on this device");
+  const [flashBad, setFlashBad] = useState(false);
   const [identity, setIdentity] = useState<CloudIdentity | null>(currentIdentity());
   const [claimBusy, setClaimBusy] = useState(false);
+  // #51: the Account line reads the SAME truth CloudLine shows — the old
+  // static "Cloud par mehfooz — sab phones par sync" contradicted the Saved
+  // panel's "Sync rukka hua" a few inches below it.
+  const [sync, setSync] = useState<SyncState>(getSyncState());
 
   useEffect(() => {
     if (!open) return;
@@ -75,7 +81,11 @@ export default function SettingsModal({ open, onClose }: Props) {
     startCloudSync();
     setIdentity(currentIdentity());
     const un = onIdentity(setIdentity);
-    return un;
+    const unSync = subscribeSync(() => setSync(getSyncState()));
+    return () => {
+      un();
+      unSync();
+    };
   }, [open]);
 
   // Esc closes — the calm exit every dialog owes the teacher.
@@ -90,29 +100,47 @@ export default function SettingsModal({ open, onClose }: Props) {
 
   if (!open) return null;
 
-  const flashSaved = () => {
+  const flashSaved = (msg = "Saved on this device") => {
+    setFlashMsg(msg);
+    setFlashBad(false);
     setSavedFlash(true);
     window.setTimeout(() => setSavedFlash(false), 1800);
   };
 
+  const flashSaveFail = () => {
+    setFlashMsg("Save nahi hua — browser private mode mein hai ya storage bhara hai");
+    setFlashBad(true);
+    setSavedFlash(true);
+    window.setTimeout(() => setSavedFlash(false), 3200);
+  };
+
   const handleSaveProfile = () => {
-    saveProfile({ name: profile.name.trim().slice(0, 80), school: profile.school.trim().slice(0, 120) });
-    flashSaved();
+    if (saveProfile({ name: profile.name.trim().slice(0, 80), school: profile.school.trim().slice(0, 120) })) {
+      flashSaved();
+    } else {
+      flashSaveFail();
+    }
   };
 
   const handleSaveKey = () => {
     const clean = keyDraft.trim();
     if (!clean) return;
-    saveGeminiKey(clean);
-    setSavedKey(clean);
-    setKeyDraft("");
-    flashSaved();
+    if (saveGeminiKey(clean)) {
+      setSavedKey(clean);
+      setKeyDraft("");
+      flashSaved();
+    } else {
+      flashSaveFail();
+    }
   };
 
   const handleRemoveKey = () => {
-    saveGeminiKey("");
-    setSavedKey("");
-    flashSaved();
+    if (saveGeminiKey("")) {
+      setSavedKey("");
+      flashSaved("Key remove ho gayi");
+    } else {
+      flashSaveFail();
+    }
   };
 
   const handleGoogleLogin = async () => {
@@ -255,13 +283,26 @@ export default function SettingsModal({ open, onClose }: Props) {
                           {identity.name || identity.email || "Mera khata"}
                         </p>
                         <p className="text-[11px] text-emerald-700/80 leading-tight flex items-center gap-1">
-                          <Cloud className="w-3 h-3" /> Cloud par mehfooz — sab phones par sync
+                          <Cloud className="w-3 h-3" />
+                          {sync === "syncing"
+                            ? "Sync ho raha hai…"
+                            : sync === "synced"
+                            ? "Cloud par mehfooz — sab phones par sync"
+                            : sync === "offline" || sync === "error"
+                            ? "Sync rukka hua — Saved panel se dobara koshish karein"
+                            : "Sync shuru ho raha hai…"}
                         </p>
                       </div>
                     </div>
                     <button
                       onClick={() => {
-                        void signOutIdentity().then(() => flashSaved());
+                        // #51: a FAILED logout no longer gets the success
+                        // flash (signOutIdentity now tells the truth).
+                        void signOutIdentity().then((ok) =>
+                          ok
+                            ? flashSaved("Logout ho gaya — aap ka data is phone par mehfooz hai")
+                            : flashSaveFail()
+                        );
                       }}
                       className="w-8 h-8 rounded-lg flex items-center justify-center text-emerald-800 hover:bg-emerald-100 transition shrink-0"
                       title="Logout — session khatam karein"
@@ -376,8 +417,13 @@ export default function SettingsModal({ open, onClose }: Props) {
         {/* saved flash */}
         {savedFlash && (
           <div className="sticky bottom-0 px-5 pb-3 pointer-events-none">
-            <div className="mx-auto w-fit rounded-full bg-zinc-900/90 text-white text-[11px] font-semibold px-3 py-1.5 shadow-lg">
-              Saved on this device
+            <div
+              className={`mx-auto w-fit rounded-full text-[11px] font-semibold px-3 py-1.5 shadow-lg ${
+                flashBad ? "bg-red-600/90 text-white" : "bg-zinc-900/90 text-white"
+              }`}
+              role="status"
+            >
+              {flashMsg}
             </div>
           </div>
         )}

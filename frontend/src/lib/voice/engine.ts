@@ -189,6 +189,11 @@ class VoiceAgent {
   private dspData: Float32Array | null = null;
   private rafId = 0;
   private starting = false;
+  // #51: the start-attempt sequence token — a cancel during "starting"
+  // (permission dialog, graph spin-up) bumps it and the in-flight start()
+  // bails at its next checkpoint instead of arming a session nobody asked
+  // for.
+  private startSeq = 0;
 
   // VAD machine
   private floor = 0.006;
@@ -228,13 +233,28 @@ class VoiceAgent {
   }
 
   private setPhase(p: VoicePhase) {
-    if (getVoiceState().phase !== p) setVoiceState({ phase: p });
+    const cur = getVoiceState().phase;
+    if (cur === p) return;
+    if (p === "listening") {
+      // THE WATCHDOG RE-ARMS (#51): it armed ONCE at start(), so every real
+      // turn that ended more than 9s after the session opened fired a false
+      // red "Mic zinda hai par awaaz nahi" right after Golu finished — and
+      // while the error showed, the whole MIC LIVE proof hid itself.
+      this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
+    }
+    setVoiceState({ phase: p });
   }
 
   async toggle(): Promise<void> {
     if (this.phase === "off" && !this.starting) {
       await this.start();
-    } else if (this.phase !== "starting") {
+    } else if (this.phase === "starting" || this.starting) {
+      // #51: a pending start is CANCELLABLE — the composer's "band karne
+      // ke liye tap karein" used to be a lie while the mic-permission
+      // popup hung: every tap was ignored by the engine.
+      this.startSeq += 1;
+      this.stop();
+    } else {
       this.stop();
     }
   }
@@ -243,8 +263,11 @@ class VoiceAgent {
     if (this.starting || this.phase !== "off") return;
     this.starting = true;
     this.setPhase("starting");
+    const seq = ++this.startSeq;
+    const stale = () => seq !== this.startSeq || getVoiceState().phase === "off";
     try {
       await this.ensureAudio();
+      if (stale()) return; // #51: cancelled mid-start — a clean bail
       this.history = [];
       this.intakes = [];
       setVoiceState({ intakes: [], heard: "", reply: "", error: null });
@@ -280,7 +303,14 @@ class VoiceAgent {
               if (this.phase === "off" || this.liveBlocked) return;
               this.liveBlocked = true;
               whisperError("Live brain chala gaya — relay par wapas");
+              // #51: stop() resets liveBlocked for the next MANUAL start —
+              // the flag is preserved THROUGH this stop so start() actually
+              // takes the relay. The old order (stop → start) wiped the flag
+              // in between, so the "fallback" rebuilt the live brain and
+              // the session looped: die → stop → start → live → die.
+              const blocked = this.liveBlocked;
               this.stop();
+              this.liveBlocked = blocked;
               void this.start();
             },
           });
@@ -290,6 +320,7 @@ class VoiceAgent {
           this.liveActive = false;
           setVoiceState({ brain: "relay" });
         }
+        if (stale()) return; // #51: cancelled while the live brain spun up
       }
 
       this.setPhase("listening");
@@ -298,6 +329,7 @@ class VoiceAgent {
       this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
       this.startVadLoop();
     } catch (e) {
+      if (seq !== this.startSeq) return; // a deliberate cancel is not an error
       this.setPhase("off");
       whisperError(
         e instanceof Error && /permission|denied|NotAllowed/i.test(e.message)
@@ -331,6 +363,12 @@ class VoiceAgent {
       error: null,
       micLive: false,
     });
+  }
+
+  /** #51: the suspended-context rescue — iOS Safari suspends the graph on a
+   *  call/background; resuming on return keeps the session honest. */
+  resumeContext() {
+    void this.ctx?.resume().catch(() => undefined);
   }
 
   private liveSystemPrompt(): string {
@@ -481,7 +519,13 @@ class VoiceAgent {
 
       // BARGE-IN — while Golu speaks, sustained human energy kills him
       // mid-word (the AEC keeps his own leakage under the threshold).
+      // #51: the LIVE brain owns interruption server-side (it stops its own
+      // audio on "interrupted") — the local barge machine used to race it:
+      // the phase line flipped to "listening" while Golu's voice KEPT
+      // playing, and the discarded extraction ate the notes dictated
+      // during the barge.
       if (this.phase === "talking") {
+        if (this.liveActive) return;
         if (rms > Math.max(BARGE_ABS, this.floor * 3.2)) {
           this.barge += 1;
           if (this.barge >= BARGE_FRAMES) {
@@ -545,6 +589,11 @@ class VoiceAgent {
           this.below = 0;
         }
         if (now - this.speechStartAt > MAX_SPEECH_MS) {
+          // #51 (the ceiling says what it did): the line above promises
+          // "khatam hone par main samajh lunga" — a mid-word force-cut with
+          // a silently dropped tail used to break that promise without a
+          // word of explanation.
+          whisperError("Lambi baat — pehla hissa bhej diya, baqi agle turn mein");
           this.endUtterance();
         }
       }
@@ -616,7 +665,20 @@ class VoiceAgent {
       }
       const wav = encodeWavDataUrl(resample16k(merged, rate), 16000);
 
-      const text = (await transcribeAudio(wav, this.hooks?.lang() || "english")).trim();
+      // #51 (a hung transcribe can never pin "thinking"): the utterance's
+      // round-trip carries its own ceiling — the only exit from "thinking"
+      // used to be knowing to tap the mic mark again.
+      const text = (
+        await Promise.race([
+          transcribeAudio(wav, this.hooks?.lang() || "english"),
+          new Promise<never>((_, rej) =>
+            window.setTimeout(
+              () => rej(new Error("Voice sunne mein der lag gayi — dobara bolein")),
+              45_000
+            )
+          ),
+        ])
+      ).trim();
       if (token !== this.playToken || getVoiceState().phase === "off") return;
       if (!text) {
         this.setPhase("listening");
@@ -645,6 +707,9 @@ class VoiceAgent {
     const res = await queuedFetch(`${API_BASE}/compose/voice/converse`, {
       method: "POST",
       headers: getHeaders({ "Content-Type": "application/json" }),
+      // #51: a hung converse used to pin "Aap ki baat likh raha hoon…"
+      // forever (the only exit was tapping the mic mark again).
+      signal: AbortSignal.timeout(45_000),
       body: JSON.stringify({
         utterance,
         history: this.history.slice(0, -1), // the utterance rides separately
@@ -722,6 +787,7 @@ class VoiceAgent {
       const res = await queuedFetch(`${API_BASE}/compose/voice/converse`, {
         method: "POST",
         headers: getHeaders({ "Content-Type": "application/json" }),
+        signal: AbortSignal.timeout(45_000), // #51: extraction never pins the session
         body: JSON.stringify({
           utterance: heard,
           history: this.history,
@@ -776,7 +842,12 @@ class VoiceAgent {
       this.busy = false;
       if (token === this.playToken && getVoiceState().phase !== "off") {
         this.listenGuardUntil = performance.now() + 200;
-        this.setPhase("listening");
+        // #51: only a quiet "thinking" returns to listening. The old snap
+        // fired unconditionally — the extraction fetch resolves seconds
+        // later, while the teacher is already SPEAKING again ("hearing",
+        // live transcript on screen) or Golu is already talking — and the
+        // phase line lied while the words on screen vanished.
+        if (getVoiceState().phase === "thinking") this.setPhase("listening");
       }
     }
   }
@@ -807,12 +878,21 @@ class VoiceAgent {
 
     let idx = 0;
     let next: AudioBuffer | null = null;
+    let spoken = 0;
+    let failed = 0;
     const fetchNext = async (): Promise<AudioBuffer | null> => {
       if (idx >= sentences.length) return null;
       const ac = new AbortController();
       this.aborts.add(ac);
       try {
-        const url = await fetchSpeechUrl(sentences[idx], this.hooks?.lang() || "english");
+        // #51: a hung TTS fetch used to pin "Golu bol raha hai" forever
+        // with dead silence (the ceiling below is the rescue).
+        const url = await Promise.race([
+          fetchSpeechUrl(sentences[idx], this.hooks?.lang() || "english"),
+          new Promise<never>((_, rej) =>
+            window.setTimeout(() => rej(new Error("tts timeout")), 20_000)
+          ),
+        ]);
         if (ac.signal.aborted) return null;
         idx += 1;
         return await decode(url);
@@ -831,15 +911,31 @@ class VoiceAgent {
       const buffer = next;
       next = await fetchNext(); // prefetch the next line while this plays
       if (token !== this.playToken || getVoiceState().phase === "off") return;
-      if (!buffer) continue;
+      if (!buffer) {
+        failed += 1;
+        continue;
+      }
+      spoken += 1;
 
       await new Promise<void>((resolve) => {
         const src = ctx.createBufferSource();
         src.buffer = buffer;
         src.connect(dsp.input);
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(cap);
+          resolve();
+        };
+        // #51 (the suspended-context rescue): a phone call or backgrounding
+        // suspends the AudioContext — onended NEVER fires and the phase
+        // line stuck on "Golu bol raha hai" forever. A duration-shaped
+        // deadline is the honest exit.
+        const cap = window.setTimeout(finish, Math.ceil(buffer.duration * 1000) + 6000);
         src.onended = () => {
           if (this.currentSource === src) this.currentSource = null;
-          resolve();
+          finish();
         };
         this.currentSource = src;
         src.start();
@@ -847,12 +943,69 @@ class VoiceAgent {
     }
 
     if (token !== this.playToken || getVoiceState().phase === "off") return;
+    // THE VOICE THAT NEVER CAME (#51): the TTS engine hiccuped on EVERY
+    // sentence — the old flow flashed "talking" with zero audio and slid
+    // back to listening, no error, no words. Say so honestly and let the
+    // browser's own speechSynthesis carry the reply (the contract the
+    // backend's speak route always promised).
+    if (spoken === 0 && failed > 0) {
+      whisperError("Golu ki awaaz nahi aayi — browser ki awaaz se bol raha hoon");
+      await this.speakViaBrowser(text, token);
+      return;
+    }
+    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+    this.setPhase("listening");
+  }
+
+  /** The browser's own voice — the graceful floor under a TTS outage. */
+  private async speakViaBrowser(text: string, token: number): Promise<void> {
+    const synth = typeof window !== "undefined" ? window.speechSynthesis : null;
+    if (!synth) {
+      this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+      this.setPhase("listening");
+      return;
+    }
+    const lang = this.hooks?.lang() || "english";
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang === "urdu" ? "ur-PK" : lang === "sindhi" ? "sd-PK" : "en-US";
+    u.rate = 1;
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(cap);
+        resolve();
+      };
+      const cap = window.setTimeout(finish, 30_000); // the stuck-talking ceiling
+      u.onend = finish;
+      u.onerror = finish;
+      try {
+        synth.cancel();
+        synth.speak(u);
+      } catch {
+        finish();
+      }
+    });
+    if (token !== this.playToken || getVoiceState().phase === "off") return;
     this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
     this.setPhase("listening");
   }
 }
 
 export const voiceAgent = new VoiceAgent();
+
+// THE SUSPENDED-CONTEXT RECOVERY (#51): a phone call or backgrounding
+// suspends the AudioContext (routine on iOS Safari) — Golu went deaf and
+// mute while the badge still said MIC LIVE. On return, the context resumes
+// and the session simply works instead of lying.
+if (typeof window !== "undefined" && typeof document !== "undefined") {
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState !== "visible") return;
+    if (getVoiceState().phase === "off") return;
+    voiceAgent.resumeContext();
+  });
+}
 
 /** React binding — reads the store; hooks ride a ref into the agent. */
 export function useVoiceAgent(hooks: VoiceAgentHooks) {

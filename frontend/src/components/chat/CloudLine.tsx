@@ -39,6 +39,10 @@ export default function CloudLine() {
   const [identity, setIdentity] = useState<CloudIdentity | null>(currentIdentity());
   const [state, setState] = useState<SyncState>(getSyncState());
   const [restore, setRestore] = useState<RestoreInfo | null>(getRestoreInfo());
+  // #51: the login button carries a busy state like Settings does — the old
+  // always-enabled button let a double-tap race the popup and flash
+  // "Login nahi hua" WHILE the first popup was completing.
+  const [claimBusy, setClaimBusy] = useState(false);
 
   useEffect(() => {
     startCloudSync();
@@ -86,18 +90,29 @@ export default function CloudLine() {
         </div>
         {identity.anonymous ? (
           <button
-            onClick={() => void acceptOfferDirect()}
-            className="shrink-0 h-11 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] text-white text-[13px] font-bold transition"
+            onClick={() => {
+              setClaimBusy(true);
+              void acceptOfferDirect().finally(() => setClaimBusy(false));
+            }}
+            disabled={claimBusy}
+            className="shrink-0 h-11 px-3.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-60 text-white text-[13px] font-bold transition flex items-center gap-1.5"
             aria-label="Google se 1 tap login karein — documents hamesha ke liye mehfooz"
           >
+            {claimBusy && <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />}
             Google se login
           </button>
         ) : (
           <button
             onClick={() => {
-              void signOutIdentity().then(() =>
-                flashDeliveryPill("Logout ho gaya — aap ka data is phone par mehfooz hai.", 4500)
-              );
+              // #51: a FAILED logout no longer announces success —
+              // signOutIdentity tells the truth now.
+              void signOutIdentity().then((ok) => {
+                if (ok) {
+                  flashDeliveryPill("Logout ho gaya — aap ka data is phone par mehfooz hai.", 4500);
+                } else {
+                  flashDeliveryPill("Logout nahi hua — internet check kar ke dobara koshish karein.", 4500);
+                }
+              });
             }}
             className="shrink-0 h-11 w-11 rounded-xl flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
             title="Logout"

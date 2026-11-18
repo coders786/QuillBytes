@@ -77,6 +77,7 @@ import {
   buildMemoryIndex,
   deleteLocalChat,
   deriveUniqueChatTitle,
+  isDeletedLocally,
   listLocalChats,
   loadLocalChat,
   renameLocalChat,
@@ -506,6 +507,32 @@ export default function ChatPage() {
    *  works + the chance to pick a different model and send again). */
   const sendAbortRef = useRef<AbortController | null>(null);
   const userCancelRef = useRef(false);
+  // THE TURN-OWNERSHIP LAW (#51 bug bounty): an in-flight turn belongs to
+  // the chat it was launched FROM — opening another chat (or a new one)
+  // mid-turn must never bleed the stream, the reply, or the failure cards
+  // into that chat's view. turnLaunchView holds the launch view's session
+  // id (null = the brand-new-chat view); turnTargetId holds the session the
+  // turn is actually writing to (it moves when a rotation or a fresh-create
+  // mints a new id mid-turn). sessionIdRef mirrors what is ON SCREEN so
+  // every landing and every mid-stream write can ask "is the teacher still
+  // looking at this chat?".
+  const turnLaunchViewRef = useRef<string | null>(null);
+  const turnTargetIdRef = useRef<string | null>(null);
+  const sessionIdRef = useRef<string | null>(null);
+  sessionIdRef.current = session?.id ?? null;
+  const sendingRef = useRef(false);
+  sendingRef.current = sending;
+  // A hands-free voice request that finished while a turn was in flight —
+  // flushed the moment the turn lands (a spoken order never vanishes).
+  const pendingVoiceSubmitRef = useRef<string | null>(null);
+  // Per-chat composer drafts: the words typed (but not sent) in chat A come
+  // back when A reopens — they never ride into chat B's composer.
+  const draftBagRef = useRef<Record<string, { text: string; files: PendingAttachment[] }>>({});
+  const pendingFilesRef = useRef(pendingFiles);
+  pendingFilesRef.current = pendingFiles;
+  // Chats deleted on this device this app-open — the landing's library save
+  // is never allowed to resurrect them.
+  const deletedChatIdsRef = useRef<Set<string>>(new Set());
   /** The artifact version that JUST landed from the engine this app-open —
    *  the vision QA loop's trigger (an old artifact re-opened from the
    *  library must not silently burn a QA round). */
@@ -869,6 +896,14 @@ export default function ChatPage() {
     sendAbortRef.current?.abort();
   }, [sending]);
 
+  /** THE TURN-OWNERSHIP TEST (#51): does the chat the teacher is LOOKING at
+   *  right now belong to the in-flight turn? Every view write a turn makes
+   *  — mid-stream events, the landing, the failure cards — must pass it. */
+  const turnOwnsView = (): boolean =>
+    !sendingRef.current ||
+    sessionIdRef.current === turnLaunchViewRef.current ||
+    (turnTargetIdRef.current !== null && sessionIdRef.current === turnTargetIdRef.current);
+
   // ---- Sessions list -------------------------------------------------------
 
   const refreshSessions = useCallback(async () => {
@@ -898,7 +933,10 @@ export default function ChatPage() {
     setSessionsLoading(false);
     try {
       const server = await listComposeSessions();
-      setSessions(mergeSessionLists(server, locals));
+      // THE TOMBSTONE FILTER (#51): a chat deleted on this device whose
+      // server DELETE failed (offline / rotated instance) is hidden — the
+      // delete button can never be beaten by the next refresh.
+      setSessions(mergeSessionLists(server.filter((r) => !isDeletedLocally(r.id)), locals));
     } catch {
       setSessions(mergeSessionLists([], locals)); // offline / instance rotated — the library keeps chats reachable
     }
@@ -965,6 +1003,10 @@ export default function ChatPage() {
   const htmlArtifact: DocumentArtifact | null = isHtmlArtifact(document)
     ? document
     : null;
+  // #51: the export actions always read the CURRENT truth — a version switch
+  // landing between taps must never leave a stale artifact in the closure.
+  const htmlArtifactRef = useRef<DocumentArtifact | null>(htmlArtifact);
+  htmlArtifactRef.current = htmlArtifact;
   const hasArtifact = !!paper || !!document;
   const lang = useMemo<"sindhi" | "urdu" | "english">(
     () =>
@@ -1111,8 +1153,12 @@ export default function ChatPage() {
       // a paper set still building shows the categories landed so far.
       // An html artifact landing mid-turn is HOT RELOAD: the A4 pane
       // re-renders instantly (the de-skilled architect's every edit).
+      // #51: the hot-reload rides the turn's own chat — never the chat the
+      // teacher switched to mid-turn.
       setSession((prev) =>
-        prev ? { ...prev, paper: ev.paper ?? null, document: ev.document ?? null } : prev
+        prev && (prev.id === turnTargetIdRef.current || prev.id === turnLaunchViewRef.current)
+          ? { ...prev, paper: ev.paper ?? null, document: ev.document ?? null }
+          : prev
       );
       if (isHtmlArtifact(ev.document)) {
         justLandedRef.current = `${ev.document.doc_id}:${ev.document.current}`;
@@ -1163,7 +1209,14 @@ export default function ChatPage() {
     }
     if (ev.type === "final") return;
     if (ev.type === "error") {
-      if (ev.session) setSession(ev.session);
+      // #51: the error's session lands only when the teacher is still on the
+      // turn's chat — never over the chat they switched to.
+      if (
+        ev.session &&
+        (ev.session.id === turnTargetIdRef.current || ev.session.id === turnLaunchViewRef.current)
+      ) {
+        setSession(ev.session);
+      }
       return;
     }
     setSkillRows((prev) => {
@@ -1259,9 +1312,6 @@ export default function ChatPage() {
             )
             .join("; ")}.)`
         : "";
-      // The pins that ride THIS turn — remembered so they clear when the
-      // turn LANDS, not when it leaves.
-      pendingMarkKeysRef.current = orderedMarks.map((mk) => mk.key);
       const turnFiles = files && files.length ? files.slice(0, MAX_ATTACHMENTS) : undefined;
       // Split the tray: photos ride the images list, PDFs ride files.
       const images = (turnFiles || []).filter((f) => f.kind === "image").map((f) => f.data_url);
@@ -1274,6 +1324,16 @@ export default function ChatPage() {
       // the empty-payload guard releases for it; the backend makes text
       // optional on a regenerate turn.
       if (!text && !images.length && !pdfs.length && !isRegenerate) return null;
+      // The pins that ride THIS turn — remembered so they clear when the
+      // turn LANDS, not when it leaves. (#51: recorded only for a turn that
+      // actually starts — a no-op bounce off the guards used to overwrite
+      // the pins the in-flight turn was carrying, and the pin silently
+      // vanished off the sheet.)
+      pendingMarkKeysRef.current = orderedMarks.map((mk) => mk.key);
+      // THE TURN-OWNERSHIP CAPTURE (#51): this turn belongs to the view it
+      // was launched from.
+      turnLaunchViewRef.current = session?.id ?? null;
+      turnTargetIdRef.current = session?.id ?? null;
       // UNIQUE CHAT NAMING (user mandate): the FIRST teacher message of a
       // chat names it — their own words + a date-time stamp, deduped
       // against the whole library. Applied after the turn lands.
@@ -1290,7 +1350,10 @@ export default function ChatPage() {
       // (The pins STAY on the sheet while the turn runs — a failed send
       // used to swallow them; they clear the moment the turn lands.)
       setSending(true);
-      setOptimistic(text || null);
+      // A REGENERATE posts no new words (it re-runs the last ask) — the
+      // optimistic bubble used to DUPLICATE the teacher's message on screen,
+      // and the backend then re-appended it to the transcript for good.
+      setOptimistic(isRegenerate ? null : text || null);
       setOptimisticImage(images[0] ?? null);
       setOptimisticFiles(turnFiles ? turnFiles.map((f) => f.name) : null);
       setSkillRows([]);
@@ -1304,6 +1367,12 @@ export default function ChatPage() {
       setLandedRetries([]);
       setLiveDraft("");
       setLiveClarify(null); // a fresh turn replaces the live clarify card
+      // #51: the previous turn's guided-flow cards (category grid, template
+      // shelf) must never float under the new turn — a failed turn used to
+      // leave them armed, and the retry inherited another conversation's
+      // flow.
+      setLiveOnboarding(null);
+      setLiveTemplates(null);
       const aborter = new AbortController();
       sendAbortRef.current = aborter;
       userCancelRef.current = false;
@@ -1356,6 +1425,7 @@ export default function ChatPage() {
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
+              turnTargetIdRef.current = next.id; // the same chat, new instance id (#51)
               // THE SAME-CHAT PROMISE (user mandate: never a new chat per
               // document): the restore is the SAME chat on a new instance —
               // the rotated id's rows go away so the shelf shows one chat,
@@ -1405,6 +1475,7 @@ export default function ChatPage() {
           rememberSession(sessionSummaryOf(fresh));
           saveLocalChat(fresh); // the library row exists from the first tap
           setUrlSession(fresh.id);
+          turnTargetIdRef.current = fresh.id; // the turn now writes to the minted chat (#51)
           try {
             next = await withVisibleRetries(
               () => streamComposeTurn(fresh.id, body, applySkillEvent, aborter.signal, onToken),
@@ -1428,6 +1499,7 @@ export default function ChatPage() {
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
+              turnTargetIdRef.current = next.id; // the same chat, new instance id (#51)
               try {
                 deleteLocalChat(fresh.id);
                 forgetSession(fresh.id);
@@ -1455,7 +1527,19 @@ export default function ChatPage() {
         }
         let landedKey: string | null = null;
         if (next) {
-          setSession(next);
+          // THE OWNERSHIP GATE (#51): the turn lands on the screen only when
+          // the teacher is still on the chat it was launched from. A turn
+          // whose chat was switched away still saves into the device library
+          // (the work is real) — but nothing it produced may hijack the chat
+          // now on screen, and a deleted chat is never resurrected.
+          const owned = turnOwnsView();
+          const resurrected =
+            deletedChatIdsRef.current.has(next.id) ||
+            (turnLaunchViewRef.current !== null &&
+              deletedChatIdsRef.current.has(turnLaunchViewRef.current));
+          if (owned) {
+            setSession(next);
+          }
           // THE TEMPLATE CAPTURE (#46): the upload-tile turn landed its
           // digitized document — register it as the teacher's reusable
           // template (the vault keeps it; every shelf shows it first).
@@ -1481,7 +1565,7 @@ export default function ChatPage() {
           }
           // THE RIDE RECORD: any announced retries stay on the reply as quiet
           // chips — the bumps happened, the words/document came anyway.
-          setLandedRetries(turnRetriesRef.current);
+          if (owned) setLandedRetries(turnRetriesRef.current);
           // THE MARKER'S QUIET EXIT: the pins that rode THIS turn leave the
           // sheet the moment it lands (pins added mid-turn stay for the
           // next message). A failed send cleared nothing — the anchors
@@ -1491,19 +1575,23 @@ export default function ChatPage() {
             pendingMarkKeysRef.current = [];
             setMarks((prev) => prev.filter((mk) => !ridden.has(mk.key)));
           }
-          setMarkMode(false);
+          if (owned) setMarkMode(false);
           // THE LIBRARY SAVE (user mandate: local storage for memories and
-          // past chats) — every landed turn is on the device from now on.
-          saveLocalChat(next);
+          // past chats) — every landed turn is on the device from now on —
+          // EXCEPT a chat the teacher deleted while this turn ran (#51: the
+          // deleted chat must not grow a new copy behind the trash can).
+          if (!resurrected) saveLocalChat(next);
           if (isHtmlArtifact(next.document)) {
-            // THE PICK IS CONSUMED + the vision QA loop arms for this
-            // version (the effect below screenshots the rendered A4).
-            justLandedRef.current = `${next.document.doc_id}:${next.document.current}`;
-            landedKey = justLandedRef.current;
-            setPickedTemplateId(null);
-            setLiveTemplates(null);
-            setLiveOnboarding(null);
-            setToast("✅ Aap ka document tayyar hai");
+            if (owned) {
+              // THE PICK IS CONSUMED + the vision QA loop arms for this
+              // version (the effect below screenshots the rendered A4).
+              justLandedRef.current = `${next.document.doc_id}:${next.document.current}`;
+              landedKey = justLandedRef.current;
+              setPickedTemplateId(null);
+              setLiveTemplates(null);
+              setLiveOnboarding(null);
+              setToast("✅ Aap ka document tayyar hai");
+            }
           }
           const landedIsDoc = isHtmlArtifact(next.document);
           // THE AWAY BELL + THE ARRIVAL CHOREOGRAPHY: hidden → the title
@@ -1524,19 +1612,21 @@ export default function ChatPage() {
             }
             return Math.max(0, next.messages.length - 1);
           })();
-          const wasHidden = announceLanded({
-            isDoc: landedIsDoc,
-            preview: landedReplyText,
-            onDocClick: () => setDocPaneOpen(true),
-          });
-          const arrival = { index: landedFxIndex, openDoc: landedIsDoc };
-          if (wasHidden) {
-            pendingArrivalRef.current = arrival;
-          } else {
-            fireArrivalFx(arrival);
+          if (owned) {
+            const wasHidden = announceLanded({
+              isDoc: landedIsDoc,
+              preview: landedReplyText,
+              onDocClick: () => setDocPaneOpen(true),
+            });
+            const arrival = { index: landedFxIndex, openDoc: landedIsDoc };
+            if (wasHidden) {
+              pendingArrivalRef.current = arrival;
+            } else {
+              fireArrivalFx(arrival);
+            }
+            // The live onboarding handed over to the persisted message anchor.
+            setLiveOnboarding(null);
           }
-          // The live onboarding handed over to the persisted message anchor.
-          setLiveOnboarding(null);
           if (!hadTeacherMessages && text) {
             // UNIQUE NAMING: name the chat from the teacher's own words +
             // the clock, deduped library-wide; the server's copy follows
@@ -1558,16 +1648,20 @@ export default function ChatPage() {
         }
         return landedKey;
       } catch (e) {
+        // #51: the failure UI belongs to the turn's own chat — a teacher
+        // who switched away mid-turn never sees another chat's failure.
         if (userCancelRef.current) {
-          // USER CANCEL (user mandate: "add a cancel and select different
-          // model"): the words and attachments go back so the teacher can
-          // pick another model and send again. No scary red banner.
-          setInput(text);
-          setPendingFiles(turnFiles ?? []);
-          setError(
-            "Aap ne rok diya — neeche se doosra model chunein aur dobara bhejein."
-          );
-        } else {
+          if (turnOwnsView()) {
+            // USER CANCEL (user mandate: "add a cancel and select different
+            // model"): the words and attachments go back so the teacher can
+            // pick another model and send again. No scary red banner.
+            setInput(text);
+            setPendingFiles(turnFiles ?? []);
+            setError(
+              "Aap ne rok diya — neeche se doosra model chunein aur dobara bhejein."
+            );
+          }
+        } else if (turnOwnsView()) {
           // THE VISIBLE RETRY's last word: the rose card with the verbatim
           // code + the thumb-reach Try Again, right where the ride died —
           // next to (not instead of) the honest banner below the composer.
@@ -1581,6 +1675,11 @@ export default function ChatPage() {
             label: engine ? (code ? "Gemini" : undefined) : "Network",
             failed: true,
           });
+          // #51 (the words never vanish): the failed words go back into the
+          // composer — editable, visible, re-sendable — while the rose card
+          // tells the story of why they stalled.
+          setInput(text);
+          setPendingFiles(turnFiles ?? []);
           setFailedSend({ text, files: turnFiles });
           setError(friendlyError(e));
         }
@@ -1593,6 +1692,10 @@ export default function ChatPage() {
         setSkillRows([]);
         setSkillPhase(null);
         setLiveDraft(""); // the live answer became the landed reply (or the failure cards)
+        // #51: a turn that ended without landing (failure, cancel) leaves NO
+        // guided-flow card behind for the next turn to inherit.
+        setLiveOnboarding(null);
+        setLiveTemplates(null);
         // THE RIDE IS OVER (user mandate, 2026-11-16: "my leave is already
         // generated so why are you even showing me the error"): the amber
         // in-flight cards NEVER outlive the turn. A healed ride's story
@@ -1716,19 +1819,46 @@ export default function ChatPage() {
     [refreshUserTemplates]
   );
 
+  /** #51: a historical card's buttons act on the version the card SHOWS —
+   *  the session switches to it first (the same persisted call the version
+   *  chips make), settles, and the action runs on the now-current artifact.
+   *  The current version needs no switch. The old wiring exported the
+   *  NEWEST version while the teacher was looking at a v1 card. */
+  const withCardVersion = useCallback(
+    async (v: number | undefined, act: () => void) => {
+      const cur = htmlArtifactRef.current;
+      if (!session || v === undefined || !cur || v === cur.current) {
+        act();
+        return;
+      }
+      try {
+        const next = await selectDocumentVersion(session.id, v);
+        setSession((prev) => (prev && prev.id === session.id ? next : prev));
+        saveLocalChat(next);
+        // the capture host re-mounts the switched version before the shot
+        await new Promise((r) => setTimeout(r, 300));
+      } catch {
+        /* act on what is on screen */
+      }
+      act();
+    },
+    [session]
+  );
+
   /** THE INSTANT PDF EXPORT (the spec's [⬇️ Instant Download PDF]): the
    *  sheets come off the SAME capture engine the preview renders — one
    *  engine, zero drift — and bind into a real A4 .pdf client-side. If the
    *  capture hiccups, the honest fallback prints the exact preview. */
-  const instantDownload = useCallback(async () => {
-    if (!htmlArtifact) return;
-    const title = htmlArtifact.title || session?.title || "document";
+  const instantDownload = useCallback(async (art?: DocumentArtifact) => {
+    const target = art || htmlArtifactRef.current;
+    if (!target) return;
+    const title = target.title || session?.title || "document";
     setPdfBusy(true);
     try {
-      const shots =
-        (await captureRef.current?.capturePages(2)) ||
-        (await previewRef.current?.capturePages(2)) ||
-        [];
+      // #51: an EMPTY shot list is a real fallback trigger — the old
+      // `[] || preview` short-circuit made the preview fallback dead code.
+      let shots = (await captureRef.current?.capturePages(2)) || [];
+      if (!shots.length) shots = (await previewRef.current?.capturePages(2)) || [];
       await downloadA4PdfFromShots(shots, title);
       flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
     } catch {
@@ -1740,28 +1870,29 @@ export default function ChatPage() {
     } finally {
       setPdfBusy(false);
     }
-  }, [htmlArtifact, session?.title]);
+  }, [session?.title]);
 
   /** THE PRIMARY SHARE (the spec's big green [Share on WhatsApp / Send
    *  File]): the REAL PDF file — built from the same A4 sheets the preview
    *  renders — rides the system share sheet into WhatsApp, Email or any
    *  local app in one tap. Never a bare link, never a hidden download. */
-  const instantShare = useCallback(async () => {
-    if (!htmlArtifact) return;
-    const title = htmlArtifact.title || session?.title || "document";
+  const instantShare = useCallback(async (art?: DocumentArtifact) => {
+    const target = art || htmlArtifactRef.current;
+    if (!target) return;
+    const title = target.title || session?.title || "document";
     setShareBusy(true);
     try {
-      const shots =
-        (await captureRef.current?.capturePages(2)) ||
-        (await previewRef.current?.capturePages(2)) ||
-        [];
+      let shots = (await captureRef.current?.capturePages(2)) || [];
+      if (!shots.length) shots = (await previewRef.current?.capturePages(2)) || [];
       const blob = buildA4PdfBlob(shots, title);
       const file = new File([blob], a4FileName(title), { type: "application/pdf" });
       const how = await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
       if (how === "downloaded") {
         setToast("PDF save ho gayi — ab WhatsApp khol kar attach karein.");
         flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
-      } else {
+      } else if (how !== "cancelled") {
+        // #51: a cancelled share sheet is not a success — "Bhej diya!" used
+        // to pop when the teacher backed out of the WhatsApp sheet.
         flashDeliveryPill("Bhej diya!", 2500);
       }
     } catch {
@@ -1769,26 +1900,25 @@ export default function ChatPage() {
     } finally {
       setShareBusy(false);
     }
-  }, [htmlArtifact, session?.title]);
+  }, [session?.title]);
 
   /** "SAVE AS PICTURE (TO GALLERY)" (user mandate: teachers know the
    *  Gallery, not the file manager): the A4 pages become high-resolution
    *  JPGs and the system share sheet opens — on a phone, Photos/Gallery
    *  saves them straight to the camera roll. */
-  const instantSavePicture = useCallback(async () => {
-    if (!htmlArtifact) return;
-    const title = htmlArtifact.title || session?.title || "document";
+  const instantSavePicture = useCallback(async (art?: DocumentArtifact) => {
+    const target = art || htmlArtifactRef.current;
+    if (!target) return;
+    const title = target.title || session?.title || "document";
     setSavePicBusy(true);
     try {
-      const shots =
-        (await captureRef.current?.capturePages(2)) ||
-        (await previewRef.current?.capturePages(2)) ||
-        [];
+      let shots = (await captureRef.current?.capturePages(2)) || [];
+      if (!shots.length) shots = (await previewRef.current?.capturePages(2)) || [];
       const how = await saveImageToGallery(shots, title);
       if (how === "downloaded") {
         setToast("Photo save ho gayi — gallery check karein.");
         flashDeliveryPill("Ho gaya! Photo Downloads / gallery mein hai.", 5000);
-      } else {
+      } else if (how !== "cancelled") {
         flashDeliveryPill("Photos chunein — photo gallery mein save hogi.", 4200);
       }
     } catch {
@@ -1796,7 +1926,7 @@ export default function ChatPage() {
     } finally {
       setSavePicBusy(false);
     }
-  }, [htmlArtifact, session?.title]);
+  }, [session?.title]);
 
   // ---- The SAVED DOCUMENTS viewer handlers (re-share an old doc) ----------
 
@@ -1805,16 +1935,14 @@ export default function ChatPage() {
     const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
     setSavedBusy(true);
     try {
-      const shots =
-        (await savedCaptureRef.current?.capturePages(2)) ||
-        (await savedPreviewRef.current?.capturePages(2)) ||
-        [];
+      let shots = (await savedCaptureRef.current?.capturePages(2)) || [];
+      if (!shots.length) shots = (await savedPreviewRef.current?.capturePages(2)) || [];
       const blob = buildA4PdfBlob(shots, title);
       const file = new File([blob], a4FileName(title), { type: "application/pdf" });
       const how = await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
       if (how === "downloaded") {
         flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
-      } else {
+      } else if (how !== "cancelled") {
         flashDeliveryPill("Bhej diya!", 2500);
       }
     } catch {
@@ -1829,15 +1957,13 @@ export default function ChatPage() {
     const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
     setSavedBusy(true);
     try {
-      const shots =
-        (await savedCaptureRef.current?.capturePages(2)) ||
-        (await savedPreviewRef.current?.capturePages(2)) ||
-        [];
+      let shots = (await savedCaptureRef.current?.capturePages(2)) || [];
+      if (!shots.length) shots = (await savedPreviewRef.current?.capturePages(2)) || [];
       const how = await saveImageToGallery(shots, title);
       if (how === "downloaded") {
         setToast("Photo save ho gayi — gallery check karein.");
         flashDeliveryPill("Ho gaya! Photo Downloads / gallery mein hai.", 5000);
-      } else {
+      } else if (how !== "cancelled") {
         flashDeliveryPill("Photos chunein — photo gallery mein save hogi.", 4200);
       }
     } catch {
@@ -1852,10 +1978,8 @@ export default function ChatPage() {
     const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
     setSavedBusy(true);
     try {
-      const shots =
-        (await savedCaptureRef.current?.capturePages(2)) ||
-        (await savedPreviewRef.current?.capturePages(2)) ||
-        [];
+      let shots = (await savedCaptureRef.current?.capturePages(2)) || [];
+      if (!shots.length) shots = (await savedPreviewRef.current?.capturePages(2)) || [];
       await downloadA4PdfFromShots(shots, title);
       flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
     } catch {
@@ -1980,16 +2104,33 @@ export default function ChatPage() {
   }, []);
 
   const newPaper = useCallback(() => {
+    // #51: the draft typed in the chat being left stays THAT chat's —
+    // stashed, restored on return; the new view gets its own bag.
+    draftBagRef.current[sessionIdRef.current ?? "__new__"] = {
+      text: inputRef.current,
+      files: pendingFilesRef.current,
+    };
+    const freshBag = draftBagRef.current["__new__"];
     setSession(null);
     setPaperOpen(false);
     setDocPaneOpen(false); // a new chat starts with the doc panel collapsed
-    setInput("");
+    setInput(freshBag?.text ?? "");
+    setPendingFiles(freshBag?.files ?? []);
     setError(null);
     setFailedSend(null);
     setPages(1);
     setSidebarOpen(false);
     setSkillRows([]);
     setSkillPhase(null);
+    // #51: chat-attached state never crosses into the new chat — a template
+    // picked in chat A used to silently ride chat B's next turn, and the
+    // pins marked on A's sheet rode with it.
+    setPickedTemplateId(null);
+    setMarks([]);
+    setMarkMode(false);
+    setLiveTemplates(null);
+    setLiveOnboarding(null);
+    setLiveClarify(null);
     setUrlSession(null);
     // THE STALE ARRIVAL FIX (2026-11-17): a carried justLanded mark made
     // the FIRST card of the next chat replay the emerald arrival (doc ids
@@ -2001,6 +2142,25 @@ export default function ChatPage() {
     async (id: string) => {
       setSidebarOpen(false);
       if (session?.id === id) return;
+      // #51: the draft stays with the chat it was typed in — stashed for the
+      // chat being left, restored from the chat being opened. The old flow
+      // carried chat A's half-typed message (and attachments) into chat B's
+      // composer, one tap away from sending them to the wrong chat.
+      draftBagRef.current[sessionIdRef.current ?? "__new__"] = {
+        text: inputRef.current,
+        files: pendingFilesRef.current,
+      };
+      const bag = draftBagRef.current[id];
+      setInput(bag?.text ?? "");
+      setPendingFiles(bag?.files ?? []);
+      // #51: template picks, sheet pins and the guided-flow cards belong to
+      // their own chat — none of them may ride into the opened one.
+      setPickedTemplateId(null);
+      setMarks([]);
+      setMarkMode(false);
+      setLiveTemplates(null);
+      setLiveOnboarding(null);
+      setLiveClarify(null);
       setError(null);
       setFailedSend(null);
       setPaperOpen(false);
@@ -2097,6 +2257,18 @@ export default function ChatPage() {
 
   const deleteSession = useCallback(
     async (id: string) => {
+      // THE RESURRECTION GUARD (#51): a chat deleted while its turn is in
+      // flight ENDS that turn and is marked so the landing can never save it
+      // back into the library. The old flow let the stream land and
+      // saveLocalChat() — the deleted chat came back on the shelf.
+      deletedChatIdsRef.current.add(id);
+      if (
+        sendingRef.current &&
+        (id === turnTargetIdRef.current || id === turnLaunchViewRef.current)
+      ) {
+        userCancelRef.current = true;
+        sendAbortRef.current?.abort();
+      }
       deleteComposeSession(id).catch(() => undefined);
       forgetSession(id);
       deleteLocalChat(id); // gone from the device library too
@@ -2305,9 +2477,23 @@ export default function ChatPage() {
     getSessionTitle: () => session?.title || "",
     getPaperLanguage: () => lang,
     onReadySubmit: (text) => {
+      // #51: a spoken request that finishes while a typed turn is in flight
+      // QUEUES for the landing — it used to hit the sending guard and vanish
+      // without a trace (the intakes were already dismantled).
+      if (sendingRef.current) {
+        pendingVoiceSubmitRef.current = text;
+        return;
+      }
       void send(text);
     },
   });
+  useEffect(() => {
+    if (sending) return;
+    const pending = pendingVoiceSubmitRef.current;
+    if (!pending) return;
+    pendingVoiceSubmitRef.current = null;
+    void send(pending);
+  }, [sending, send]);
   const toggleVoice = useCallback(() => {
     // The tilt permission rides the same gesture (iOS needs it) — the cel
     // Golu's light tracking (the terminator sweep) wakes with the voice.
@@ -2579,6 +2765,11 @@ export default function ChatPage() {
 
   const sessionGone = !!error && error.toLowerCase().includes("not found on this server instance");
   const empty = messages.length === 0 && !sending && !optimistic;
+  // THE TURN-OWNERSHIP RENDER GATE (#51): while a turn runs for another chat
+  // (the teacher switched mid-turn), the optimistic bubble, the skill rail,
+  // the live draft and the retry dock belong to THAT other chat — none of
+  // them may paint over the chat on screen.
+  const turnOwned = turnOwnsView();
 
   useEffect(() => {
     // THE HERO STAYS PUT (found live at narrow/zoomed widths): auto-scroll
@@ -2597,12 +2788,15 @@ export default function ChatPage() {
 
   // ---- Render ---------------------------------------------------------------
 
+  const [fileDlBusy, setFileDlBusy] = useState(false);
   const handleDownloadFile = useCallback((fileId: string, filename?: string) => {
+    setFileDlBusy(true);
     downloadComposeFile(fileId, filename)
       .then(() => flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000))
       .catch(() =>
         setError("The file didn't come through — produce it again in the chat.")
-      );
+      )
+      .finally(() => setFileDlBusy(false));
   }, []);
 
   // ---- THE GUIDERS (worklog #38): first-run hints + the verified idle engine
@@ -2701,10 +2895,22 @@ export default function ChatPage() {
   // the library actually changes (sd-library-change) or the panel moves.
   const [libraryTick, setLibraryTick] = useState(0);
   useEffect(() => {
-    const bump = () => setLibraryTick((n) => n + 1);
+    // #51: a cloud restore (Google login) saves chats into the device
+    // library — the shelf must show them the moment they land, not after
+    // the next unrelated mutation. One burst of restores = one debounced
+    // refresh.
+    let refreshTimer: number | null = null;
+    const bump = () => {
+      setLibraryTick((n) => n + 1);
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+      refreshTimer = window.setTimeout(() => void refreshSessions(), 350);
+    };
     window.addEventListener("sd-library-change", bump);
-    return () => window.removeEventListener("sd-library-change", bump);
-  }, []);
+    return () => {
+      window.removeEventListener("sd-library-change", bump);
+      if (refreshTimer) window.clearTimeout(refreshTimer);
+    };
+  }, [refreshSessions]);
   const savedDocsCount = useMemo(() => {
     if (!sidebarCountReady) return 0;
     void libraryTick; // the dependency that makes this honest
@@ -3152,44 +3358,55 @@ export default function ChatPage() {
                             ms={8000}
                             k={`chips-${i}-${(m.meta?.tool_events || []).length}-${messages.length}-${sending ? "s" : "d"}`}
                           >
-                            <ToolEventChips
-                              meta={m.meta ?? {}}
-                              busy={sending}
-                              onDownloadPdf={() => {
-                                if (!session) return;
-                                // THE INSTANT DOWNLOAD (the spec's Section 3):
-                                // the html artifact binds into a real A4 .pdf
-                                // from the same sheets the preview renders —
-                                // one engine, zero drift, no print dialog.
-                                if (htmlArtifact) {
-                                  void instantDownload();
-                                  return;
-                                }
-                                downloadComposePdf(session.id, session.title || "paper")
-                                  .then(() =>
-                                    flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000)
-                                  )
-                                  .catch(() =>
-                                    setError("The PDF didn't come through — try again in a moment.")
-                                  );
-                              }}
-                              onShare={() => {
-                                if (!session) return;
-                                shareComposePdf(session.id, session.title || "paper")
-                                  .then((how) => {
-                                    if (how === "downloaded") {
-                                      flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
-                                    } else {
-                                      flashDeliveryPill("Bhej diya!", 2500);
-                                    }
-                                  })
-                                  .catch(() =>
-                                    setError("Sharing didn't go through — try again in a moment.")
-                                  );
-                              }}
-                              onDownloadFile={handleDownloadFile}
-                            />
+                            {/* #51: only the STATUS layer auto-erases. The
+                                ACTION buttons used to vanish with it — the
+                                teacher reading the reply lost the PDF button
+                                eight seconds later. */}
+                            <ToolEventChips meta={m.meta ?? {}} busy={sending} mode="status" />
                           </AutoDismiss>
+                        )}
+                        {isLast && (
+                          <ToolEventChips
+                            meta={m.meta ?? {}}
+                            busy={sending}
+                            mode="actions"
+                            pdfBusy={pdfBusy}
+                            shareBusy={shareBusy}
+                            fileBusy={fileDlBusy}
+                            onDownloadPdf={() => {
+                              if (!session) return;
+                              // THE INSTANT DOWNLOAD (the spec's Section 3):
+                              // the html artifact binds into a real A4 .pdf
+                              // from the same sheets the preview renders —
+                              // one engine, zero drift, no print dialog.
+                              if (htmlArtifact) {
+                                void instantDownload();
+                                return;
+                              }
+                              downloadComposePdf(session.id, session.title || "paper")
+                                .then(() =>
+                                  flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000)
+                                )
+                                .catch(() =>
+                                  setError("The PDF didn't come through — try again in a moment.")
+                                );
+                            }}
+                            onShare={() => {
+                              if (!session) return;
+                              shareComposePdf(session.id, session.title || "paper")
+                                .then((how) => {
+                                  if (how === "downloaded") {
+                                    flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
+                                  } else if (how !== "cancelled") {
+                                    flashDeliveryPill("Bhej diya!", 2500);
+                                  }
+                                })
+                                .catch(() =>
+                                  setError("Sharing didn't go through — try again in a moment.")
+                                );
+                            }}
+                            onDownloadFile={handleDownloadFile}
+                          />
                         )}
                       </div>
                     )}
@@ -3206,16 +3423,28 @@ export default function ChatPage() {
                         speech, the silent extractor fills the state, and
                         nothing ever asks the teacher to stop talking and
                         click. */}
-                    {m.role === "assistant" && !voice.active &&
-                      panels.map((p, pi) => (
-                        <QuestionPanel
-                          key={`panel-${pi}`}
-                          panel={p.data}
-                          variant={p.variant}
-                          busy={sending}
-                          onSubmit={(txt) => void send(txt)}
-                        />
-                      ))}
+                    {m.role === "assistant" && !voice.active && panels.length > 0 && (
+                      // #51: the interrogation lives ONLY on the conversation's
+                      // tail — an older panel collapses to an honest line, so
+                      // a question form from turns ago can never be answered
+                      // again (scrolling back used to leave every historical
+                      // form alive and submittable).
+                      i === messages.length - 1 ? (
+                        panels.map((p, pi) => (
+                          <QuestionPanel
+                            key={`panel-${pi}`}
+                            panel={p.data}
+                            variant={p.variant}
+                            busy={sending}
+                            onSubmit={(txt) => void send(txt)}
+                          />
+                        ))
+                      ) : (
+                        <div className="mt-1 inline-flex items-center gap-1.5 rounded-full bg-zinc-100 border border-zinc-200 px-3 py-1.5 text-[11px] font-semibold text-zinc-500 max-w-full">
+                          Sawalat pooch liye the — jawab aap bhej chuke hain
+                        </div>
+                      )
+                    )}
 
                     {/* THE LIBRARY CARD (user mandate: a past paper shows on
                         screen from any chat) — recall_paper's match, with
@@ -3278,6 +3507,9 @@ export default function ChatPage() {
                               : (live.versions || []).find((vv) => vv.v === ev.version)?.html || live.html
                             : "";
                           const evKey = `${ev.doc_id}:${ev.version}`;
+                          // #51: the version THIS card shows — the card's
+                          // buttons must act on it, never on the newest one.
+                          const cardV = typeof ev.version === "number" ? ev.version : undefined;
                           // THE NEWEST-DOC LAW: the glow rides the freshest
                           // document event in the transcript (see the
                           // newestDocEventKey memo) — never "whoever is the
@@ -3297,10 +3529,18 @@ export default function ChatPage() {
                                   html={vHtml}
                                   busy={sending}
                                   justArrived={justArrived}
-                                  onOpen={() => setDocPaneOpen(true)}
-                                  onDownload={() => void instantDownload()}
-                                  onShare={() => void instantShare()}
-                                  onSavePicture={() => void instantSavePicture()}
+                                  onOpen={() =>
+                                    void withCardVersion(cardV, () => setDocPaneOpen(true))
+                                  }
+                                  onDownload={() =>
+                                    void withCardVersion(cardV, () => void instantDownload())
+                                  }
+                                  onShare={() =>
+                                    void withCardVersion(cardV, () => void instantShare())
+                                  }
+                                  onSavePicture={() =>
+                                    void withCardVersion(cardV, () => void instantSavePicture())
+                                  }
                                   shareBusy={shareBusy}
                                   saveBusy={savePicBusy}
                                   downloadBusy={pdfBusy}
@@ -3355,7 +3595,7 @@ export default function ChatPage() {
                                 <span className="block text-[11px] text-zinc-500 font-medium">
                                   Doc {String(ev.doc_id).replace(/^doc_/, "") || "1"}
                                   {typeof ev.pages === "number" ? ` · ${ev.pages} page${ev.pages === 1 ? "" : "s"}` : ""}
-                                  {" · tap to open"}
+                                  {" · purana document — tap par current khulega"}
                                 </span>
                               </span>
                             </button>
@@ -3522,7 +3762,7 @@ export default function ChatPage() {
               {/* Optimistic teacher bubble while the engine thinks — the
                   LIVE skill rail (user mandate) rides under it when the
                   stream reports skills; the plain phrase is the fallback. */}
-              {(optimistic || optimisticImage || optimisticFiles) && (
+              {turnOwned && (optimistic || optimisticImage || optimisticFiles) && (
                 <div className="flex flex-col items-end animate-fade-up">
                   {optimistic && (
                     <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-4 py-3 text-[16px] leading-relaxed shadow-sm">
@@ -3584,7 +3824,7 @@ export default function ChatPage() {
               {/* THE LIVE ANSWER (user mandate: the answering UX as fast as
                   possible): Golu's words render HERE, growing token by token
                   while the turn is still working — never after the verdict. */}
-              {sending && liveDraft && (
+              {turnOwned && sending && liveDraft && (
                 <div className="flex flex-col items-start animate-fade-up">
                   <div className="flex items-center mb-0.5">
                     <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
@@ -3693,7 +3933,7 @@ export default function ChatPage() {
                 screen state (empty hero, transcript, mid-turn): a retry
                 story that ends must stay readable, never vanish when the
                 optimistic bubble or the transcript unmounts (found live). */}
-            {(turnRetries.length > 0 || retryFailed) && (
+            {turnOwned && (turnRetries.length > 0 || retryFailed) && (
               <div className="flex flex-col items-stretch gap-1.5">
                 {turnRetries.map((n) => (
                   <RetryCard key={n.key} notice={n} onDismiss={hideRetry} />
@@ -3722,7 +3962,7 @@ export default function ChatPage() {
                 showing — the same Try-Again action must never render twice
                 (a failure used to stack three banners; one honest card
                 beats a wall of alarms). */}
-            {retryPayload && !retryFailed && !retryRowGone && (
+            {turnOwned && retryPayload && !retryFailed && !retryRowGone && (
               <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span className="flex-1 min-w-0 truncate">
@@ -3827,9 +4067,13 @@ export default function ChatPage() {
             onRemoveMark={removeMark}
             onVersionChange={(v) => {
               if (!session) return;
-              selectDocumentVersion(session.id, v)
+              const sid = session.id;
+              selectDocumentVersion(sid, v)
                 .then((next) => {
-                  setSession(next);
+                  // #51: the switched version applies only when THIS chat is
+                  // still on screen — a version fetch resolving after a quick
+                  // chat switch used to swap the opened chat.
+                  setSession((cur) => (cur?.id === sid ? next : cur));
                   saveLocalChat(next);
                 })
                 .catch(() =>
@@ -3973,9 +4217,11 @@ export default function ChatPage() {
                 onRemoveMark={removeMark}
                 onVersionChange={(v) => {
                   if (!session) return;
-                  selectDocumentVersion(session.id, v)
+                  const sid = session.id;
+                  selectDocumentVersion(sid, v)
                     .then((next) => {
-                      setSession(next);
+                      // #51: the same on-screen guard as the desktop pane.
+                      setSession((cur) => (cur?.id === sid ? next : cur));
                       saveLocalChat(next);
                     })
                     .catch(() =>
@@ -4036,12 +4282,15 @@ export default function ChatPage() {
           onPagesChange={setPages}
           onClose={() => setPaperOpen(false)}
           onMakeMain={async (version) => {
-            const next = await selectPaperVersion(session.id, version);
-            setSession(next);
+            const sid = session.id;
+            const next = await selectPaperVersion(sid, version);
+            // #51: the switched paper applies only when THIS chat is still
+            // on screen (the same law as the version chips).
+            setSession((cur) => (cur?.id === sid ? next : cur));
           }}
         />
       )}
-      {sending && !optimistic && !optimisticImage && !optimisticFiles && (
+      {turnOwned && sending && !optimistic && !optimisticImage && !optimisticFiles && (
         <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/85 text-white text-xs font-medium shadow-lg animate-pop-in max-w-[92vw]">
           <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
           <span className="min-w-0 truncate">

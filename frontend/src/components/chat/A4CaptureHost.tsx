@@ -62,10 +62,21 @@ const A4CaptureHost = forwardRef(function A4CaptureHost(
   }, []);
 
   const capturePages = useCallback(async (scale = 1.2): Promise<string[]> => {
+    // THE READY LAW (#51): a version that JUST landed is still mounting in
+    // the iframe — capturing immediately used to screenshot the PREVIOUS
+    // html (the teacher shared a PDF of the old version while the preview
+    // showed the new one) or return nothing. Wait (bounded) for the
+    // load+settle flag before touching the sheets.
+    const deadline = Date.now() + 3000;
+    while (!ready && Date.now() < deadline) {
+      await new Promise((r) => setTimeout(r, 60));
+    }
     const idoc = frameRef.current?.contentDocument;
     if (!idoc) return [];
     const sheets = Array.from(idoc.querySelectorAll<HTMLElement>(".page"));
-    const targets = (sheets.length ? sheets : [idoc.body]).slice(0, 4);
+    // #51 (the whole document or nothing): the old slice(0, 4) silently
+    // truncated every export past page 4. Every page goes.
+    const targets = sheets.length ? sheets : [idoc.body];
     // THE BROWSER-ENGINE RASTER FIRST (#48): the QA screenshots and the
     // instant PDF both come from the SAME engine that renders the preview
     // (SVG foreignObject — real glyph shaping, real bidi). html2canvas's
@@ -107,6 +118,7 @@ const A4CaptureHost = forwardRef(function A4CaptureHost(
   useImperativeHandle(ref, () => ({ capturePages, pageCount }), [
     capturePages,
     pageCount,
+    ready,
   ]);
 
   if (!artifact) return null;
@@ -131,7 +143,7 @@ const A4CaptureHost = forwardRef(function A4CaptureHost(
         title="A4 capture engine — renders the exact sheets the PDF exports"
         srcDoc={doc}
         onLoad={handleLoad}
-        sandbox="allow-same-origin"
+        sandbox="allow-same-origin allow-modals"
         style={{
           width: "794px",
           minHeight: "1123px",
