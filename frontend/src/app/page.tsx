@@ -84,6 +84,12 @@ import {
   saveLocalChat,
 } from "@/lib/chatStore";
 import {
+  appendVisionFixedEvent,
+  arrivalRowIndex,
+  docEventKey,
+  useDocHighlight,
+} from "@/lib/docHighlight";
+import {
   CHAT_MODELS,
   DEFAULT_CHAT_MODEL,
   DEFAULT_PAPER_MODEL,
@@ -533,10 +539,10 @@ export default function ChatPage() {
   // Chats deleted on this device this app-open — the landing's library save
   // is never allowed to resurrect them.
   const deletedChatIdsRef = useRef<Set<string>>(new Set());
-  /** The artifact version that JUST landed from the engine this app-open —
-   *  the vision QA loop's trigger (an old artifact re-opened from the
-   *  library must not silently burn a QA round). */
-  const justLandedRef = useRef<string>("");
+  // THE DOC HIGHLIGHT SYSTEM lives in useDocHighlight (below, with
+  // `messages`) — the arrival mark, the newest law and the fresh glow are
+  // ONE machine now; the old justLanded ref (set at three sites, cleared
+  // by four guards, read without a re-render) is gone.
   const [pages, setPages] = useState(1);
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [elapsed, setElapsed] = useState(0);
@@ -633,30 +639,43 @@ export default function ChatPage() {
   const [docPaneOpen, setDocPaneOpen] = useState(false);
   // THE ARRIVAL CHOREOGRAPHY (user mandate, 2026-11-16): when a doc or a
   // reply lands, the delivering message gets the monochrome circle + flash
-  // + 0.5s pop, and a document then slides the inspector up from below.
+  // + 0.5s pop. THE REWRITE (2026-11-18): the fx carries NO message index
+  // any more — the flash row is DERIVED AT RENDER TIME from the current
+  // transcript (the row holding the newest document event, else the last
+  // assistant row), so a staged turn or a late bubble can never move the
+  // circle onto the wrong message. It carries its SESSION id instead, so a
+  // chat switch inside the 2s window can never draw it in another chat.
   // While the teacher is AWAY the landing arms `pendingArrival` instead —
-  // the moment they come back, the choreography plays in full.
+  // the moment they come back to the SAME chat, the choreography plays in
+  // full (a pending fx for a chat they left is dropped, not replayed).
   const [arrivalFx, setArrivalFx] = useState<{
     seq: number;
-    index: number;
     openDoc: boolean;
+    sessionId: string | null;
   } | null>(null);
-  const pendingArrivalRef = useRef<{ index: number; openDoc: boolean } | null>(null);
-  const fireArrivalFx = useCallback(
-    (fx: { index: number; openDoc: boolean }) => {
-      const seq = Date.now();
-      setArrivalFx({ seq, index: fx.index, openDoc: fx.openDoc });
-      // (2026-11-17) the sheet NO LONGER slides up by itself — the doc
-      // panel stays collapsed until the teacher opens it (the edge arrow,
-      // a doc card, or the notification tap). A panel that erected itself
-      // on every landing — even right after being closed — made no sense.
-      window.setTimeout(() => {
-        setArrivalFx((cur) => (cur && cur.seq === seq ? null : cur));
-      }, 2000);
-    },
-    []
-  );
-  // THE RETURN — visibility/focus flip: play whatever landed while away.
+  const pendingArrivalRef = useRef<{ openDoc: boolean; sessionId: string | null } | null>(null);
+  const fireArrivalFx = useCallback((fx: { openDoc: boolean; sessionId?: string | null }) => {
+    const seq = Date.now();
+    setArrivalFx({
+      seq,
+      openDoc: fx.openDoc,
+      // Landing call sites pass the chat the turn LANDED in (the view may
+      // not hold that id yet — the first document of a brand-new chat);
+      // probes capture the on-screen chat.
+      sessionId: fx.sessionId === undefined ? sessionIdRef.current : fx.sessionId,
+    });
+    // (2026-11-17) the sheet NO LONGER slides up by itself — the doc
+    // panel stays collapsed until the teacher opens it (the edge arrow,
+    // a doc card, or the notification tap). A panel that erected itself
+    // on every landing — even right after being closed — made no sense.
+    window.setTimeout(() => {
+      setArrivalFx((cur) => (cur && cur.seq === seq ? null : cur));
+    }, 2000);
+  }, []);
+  // THE RETURN — visibility/focus flip: play whatever landed while away —
+  // in the chat it landed in, only. The glow re-arms too: a teacher who
+  // missed the landing gets the full choreography (circle + fresh glow on
+  // the doc they just got), not a silently expired window.
   // (window.document — the component shadows the global with the artifact.)
   useEffect(() => {
     const onBack = () => {
@@ -664,7 +683,11 @@ export default function ChatPage() {
       const pending = pendingArrivalRef.current;
       if (!pending) return;
       pendingArrivalRef.current = null;
-      window.setTimeout(() => fireArrivalFx(pending), 350);
+      if (pending.sessionId !== sessionIdRef.current) return;
+      window.setTimeout(() => {
+        if (pending.openDoc) hl.markNewestArrival();
+        fireArrivalFx({ openDoc: pending.openDoc });
+      }, 350);
     };
     window.document.addEventListener("visibilitychange", onBack);
     window.addEventListener("focus", onBack);
@@ -690,9 +713,10 @@ export default function ChatPage() {
   // __sdArrival.fire({index?, openDoc?}) / .pending()
   useEffect(() => {
     (window as unknown as { __sdArrival?: unknown }).__sdArrival = {
+      // The index parameter is accepted for old probes and ignored — the
+      // flash row is derived from the transcript at render time now.
       fire: (fx?: { index?: number; openDoc?: boolean }) => {
-        const idx = fx?.index ?? Math.max(0, messages.length - 1);
-        fireArrivalFx({ index: idx, openDoc: fx?.openDoc ?? false });
+        fireArrivalFx({ openDoc: fx?.openDoc ?? false });
       },
       pending: () => pendingArrivalRef.current,
     };
@@ -967,7 +991,9 @@ export default function ChatPage() {
         const rec = loadLocalChat(sid);
         if (rec) {
           // A restored chat is not a fresh landing — never replay arrival.
-          justLandedRef.current = "";
+          hl.clearMark();
+          setArrivalFx(null);
+          pendingArrivalRef.current = null;
           setSession({
             id: rec.id,
             title: rec.title,
@@ -1161,7 +1187,14 @@ export default function ChatPage() {
           : prev
       );
       if (isHtmlArtifact(ev.document)) {
-        justLandedRef.current = `${ev.document.doc_id}:${ev.document.current}`;
+        // THE ARRIVAL MARK (state, not a ref): mid-turn the card cannot
+        // render yet (the events ride the final session), so the landing
+        // re-marks — the fresh window opens when the teacher can actually
+        // SEE the card. Scoped to the turn's own chat (#51).
+        hl.markArrival(
+          docEventKey(String(ev.document.doc_id), ev.document.current),
+          turnTargetIdRef.current ?? turnLaunchViewRef.current
+        );
         setPickedTemplateId(null); // the pick is consumed
         setLiveTemplates(null);
         setLiveOnboarding(null); // the onboarding card closes — the document is here
@@ -1583,10 +1616,16 @@ export default function ChatPage() {
           if (!resurrected) saveLocalChat(next);
           if (isHtmlArtifact(next.document)) {
             if (owned) {
-              // THE PICK IS CONSUMED + the vision QA loop arms for this
-              // version (the effect below screenshots the rendered A4).
-              justLandedRef.current = `${next.document.doc_id}:${next.document.current}`;
-              landedKey = justLandedRef.current;
+              // THE ARRIVAL MARK — the one glow signal, set as STATE the
+              // same tick the transcript lands (one batched render: the
+              // card and its glow appear together). Scoped to the chat
+              // the turn LANDED in — the view may not hold that id yet
+              // (the first document of a brand-new chat). The vision QA
+              // loop arms off the mark's ref mirror below.
+              landedKey = hl.markArrival(
+                docEventKey(String(next.document.doc_id), next.document.current),
+                next.id
+              );
               setPickedTemplateId(null);
               setLiveTemplates(null);
               setLiveOnboarding(null);
@@ -1606,19 +1645,16 @@ export default function ChatPage() {
             }
             return "";
           })();
-          const landedFxIndex = (() => {
-            for (let k = next.messages.length - 1; k >= 0; k--) {
-              if (next.messages[k].role === "assistant") return k;
-            }
-            return Math.max(0, next.messages.length - 1);
-          })();
           if (owned) {
             const wasHidden = announceLanded({
               isDoc: landedIsDoc,
               preview: landedReplyText,
               onDocClick: () => setDocPaneOpen(true),
             });
-            const arrival = { index: landedFxIndex, openDoc: landedIsDoc };
+            // NO index is captured — the flash row is derived from the
+            // transcript at render time, so a staged turn or a late
+            // bubble can never move it off the reply it belongs to.
+            const arrival = { openDoc: landedIsDoc, sessionId: next.id };
             if (wasHidden) {
               pendingArrivalRef.current = arrival;
             } else {
@@ -2008,8 +2044,12 @@ export default function ChatPage() {
   useEffect(() => {
     const doc = session?.document;
     if (!isHtmlArtifact(doc) || sending) return;
-    const mark = `${doc.doc_id}:${doc.current}`;
-    if (!justLandedRef.current || justLandedRef.current !== mark) return;
+    const mark = docEventKey(String(doc.doc_id), doc.current);
+    // THE MARK'S REF MIRROR + chat scope: an old artifact re-opened from
+    // the library — or another chat with the same restarted doc id — must
+    // not silently burn a QA round.
+    const qaMark = hl.markRef.current;
+    if (!qaMark || !session || qaMark.sessionId !== session.id || qaMark.key !== mark) return;
     // THE CHAIN CAP: the auto-fix loop counts rounds per document; a
     // different doc resets it, and 3 rounds stand down honestly.
     const chain = qaChainRef.current;
@@ -2043,11 +2083,22 @@ export default function ChatPage() {
         if (cancelled) return;
         if (res.verdict === "fixed" && res.document) {
           // Arm for the fixed version FIRST (the state update re-runs this
-          // effect; the mark below keeps it from looping).
-          justLandedRef.current = `${res.document.doc_id}:${res.document.current}`;
-          setSession((prev) =>
-            prev && prev.id === session!.id ? { ...prev, document: res.document ?? null } : prev
+          // effect; the mark keeps it from looping) — and GLOW it: the mark
+          // is STATE now, so the fixed card lights the moment it paints.
+          hl.markArrival(
+            docEventKey(String(res.document.doc_id), res.document.current),
+            session!.id
           );
+          // THE TRANSCRIPT PATCH: the server persisted the vision_fixed
+          // event, but this device's stream still held only the created
+          // event — the card list, the newest law and the glow never saw
+          // the fix until a full refetch. Append it (idempotent), and save
+          // the patched session so the fix also survives a reload.
+          setSession((prev) => {
+            if (!prev || prev.id !== session!.id) return prev;
+            return appendVisionFixedEvent(prev, res.document!);
+          });
+          saveLocalChat(appendVisionFixedEvent(session!, res.document!));
           setVision({ state: "fixed", issues: res.issues?.length || 0 });
           // The fixed card pops into the stream — point at it.
           window.setTimeout(() => {
@@ -2132,10 +2183,14 @@ export default function ChatPage() {
     setLiveOnboarding(null);
     setLiveClarify(null);
     setUrlSession(null);
-    // THE STALE ARRIVAL FIX (2026-11-17): a carried justLanded mark made
-    // the FIRST card of the next chat replay the emerald arrival (doc ids
-    // restart per chat) — and could silently burn a vision-QA round.
-    justLandedRef.current = "";
+    // THE STALE ARRIVAL LAW (the rewrite): a new chat is not a landing —
+    // the arrival mark (chat-scoped), the flash and the pending return
+    // choreography all die here (doc ids restart per chat; a carried mark
+    // lit the FIRST card of the next conversation and could silently burn
+    // a vision-QA round).
+    hl.clearMark();
+    setArrivalFx(null);
+    pendingArrivalRef.current = null;
   }, [setUrlSession]);
 
   const selectSession = useCallback(
@@ -2164,10 +2219,13 @@ export default function ChatPage() {
       setError(null);
       setFailedSend(null);
       setPaperOpen(false);
-      // THE STALE ARRIVAL FIX (2026-11-17): an opened chat is not a fresh
-      // landing — the mark must never replay the arrival (or a QA round)
-      // on a restored artifact.
-      justLandedRef.current = "";
+      // THE STALE ARRIVAL LAW (the rewrite): an opened chat is not a fresh
+      // landing — the mark (chat-scoped), the flash and the pending return
+      // choreography die here; nothing replays an arrival on a restored
+      // artifact, and no QA round burns.
+      hl.clearMark();
+      setArrivalFx(null);
+      pendingArrivalRef.current = null;
       // THE LOCAL-FIRST PAINT (bug bounty fix — "chats loading late on
       // mobiles"): the device library paints INSTANTLY and the network
       // only REFRESHES in the background. The old await-first flow made
@@ -2396,6 +2454,19 @@ export default function ChatPage() {
 
   const messages = session?.messages ?? [];
 
+  // THE DOC HIGHLIGHT SYSTEM — THE COMPLETE REWRITE (2026-11-18): one hook
+  // owns the newest-document law, the chat-scoped arrival mark (STATE — a
+  // ref write never re-rendered, so the old glow only appeared when an
+  // unrelated update happened to paint) and the fresh window. The glow
+  // shows only where mark key, card key and newest key all agree, in the
+  // landing chat, inside the window — nothing to clear, nowhere to race.
+  const hl = useDocHighlight(messages, session?.id ?? null);
+
+  // THE FLASH ROW — derived at render time from the CURRENT transcript
+  // (never a captured index): the row holding the newest document event
+  // for a doc landing, else the last assistant row for a plain reply.
+  const fxRow = arrivalFx ? arrivalRowIndex(messages, arrivalFx.openDoc) : -1;
+
   // THE HANDS-FREE VOICE — the overhaul's heart (mandates #2-#5):
   // Golu is an autonomous listener now. The agent runs VAD → Gemini ASR →
   // /voice/converse (Golu's spoken reply + the SILENT intake extraction)
@@ -2427,49 +2498,11 @@ export default function ChatPage() {
     latestPanelRef.current = latestPanel;
   }, [latestPanel]);
 
-  // THE NEWEST-DOC LAW (bug bounty fix — "highlighting the first generated
-  // doc rather than the new one"): the arrival glow used to ride
-  // `i === messages.length - 1` — but the doc's tool_event can land on a
-  // DIFFERENT message than the transcript's last (event order, staged
-  // turns, the final-session replace), and then the glow MISSED the new
-  // card or lit the old one. The newest document event across the whole
-  // transcript is now computed deterministically — the highlight ALWAYS
-  // lands on the doc the teacher just got.
-  const newestDocEventKey = useMemo(() => {
-    let bestKey = "";
-    let bestTs = -1;
-    messages.forEach((m) => {
-      const evs = (Array.isArray(m.meta?.tool_events) ? m.meta.tool_events : []) as Array<
-        Record<string, unknown>
-      >;
-      for (const e of evs) {
-        const t = e?.type;
-        if (
-          (t === "document_created" || t === "document_edited" || t === "vision_fixed") &&
-          typeof e.doc_id === "string"
-        ) {
-          const ts = typeof e.ts === "string" ? Date.parse(e.ts) || 0 : 0;
-          const key = `${e.doc_id}:${typeof e.version === "number" ? e.version : ""}`;
-          if (ts >= bestTs) {
-            bestKey = key;
-            bestTs = ts;
-          }
-        }
-      }
-    });
-    return bestKey;
-  }, [messages]);
-
-  // A stale arrival mark (the live doc moved on since the landing) must
-  // never light an OLD card — clear it when the newest event moved past it.
-  // Only while idle: mid-turn the newest event LAGS the landing (the events
-  // ride the final session), so the fresh mark must survive the stream.
-  useEffect(() => {
-    if (sending) return;
-    if (justLandedRef.current && newestDocEventKey && justLandedRef.current !== newestDocEventKey) {
-      justLandedRef.current = "";
-    }
-  }, [newestDocEventKey, sending]);
+  // (The newest-doc memo and the stale-mark clearing effect are GONE —
+  // useDocHighlight owns both now: the newest key is scan-ordered (never
+  // ts-ordered — a missing, stale or equal server timestamp used to
+  // reorder the truth), and the glow expires by its own fresh window
+  // instead of being cleared by four guards racing each other.)
 
   const voice = useVoiceAgent({
     lang: () => lang,
@@ -3258,10 +3291,16 @@ export default function ChatPage() {
                     }));
                 const stamp = m.role === "assistant" ? metaStamp(m.meta) : null;
                 const isLast = i === messages.length - 1;
-                // THE ARRIVAL FX rides this row when it is the one that
-                // just landed (circle + flash + pop; seq remounts replay).
+                // THE ARRIVAL FX rides the row the transcript DERIVES as the
+                // landing row (the newest document event for a doc, else the
+                // last assistant row) — only in the chat the fx fired for.
+                // (seq remounts replay; a captured index could be moved by
+                // a staged turn or a late bubble — the old bug.)
                 const fx =
-                  arrivalFx && i === arrivalFx.index && m.role === "assistant"
+                  arrivalFx &&
+                  arrivalFx.sessionId === (session?.id ?? null) &&
+                  i === fxRow &&
+                  m.role === "assistant"
                     ? arrivalFx
                     : null;
                 const inner = (
@@ -3506,16 +3545,19 @@ export default function ChatPage() {
                               ? live.html
                               : (live.versions || []).find((vv) => vv.v === ev.version)?.html || live.html
                             : "";
-                          const evKey = `${ev.doc_id}:${ev.version}`;
                           // #51: the version THIS card shows — the card's
                           // buttons must act on it, never on the newest one.
                           const cardV = typeof ev.version === "number" ? ev.version : undefined;
-                          // THE NEWEST-DOC LAW: the glow rides the freshest
-                          // document event in the transcript (see the
-                          // newestDocEventKey memo) — never "whoever is the
-                          // last message".
-                          const justArrived =
-                            justLandedRef.current === evKey && evKey === newestDocEventKey;
+                          // THE ONE KEY FORMAT — the mark, the newest law
+                          // and this card all speak it (a missing version
+                          // used to split the truth: the memo built
+                          // "doc:" while the card built "doc:undefined",
+                          // so the glow could never fire on such events).
+                          const evKey = docEventKey(String(ev.doc_id), cardV);
+                          // THE GLOW LAW (the rewrite): mark key = card key
+                          // = newest key, in the landing chat, inside the
+                          // fresh window — one predicate (hl.isFresh).
+                          const justArrived = hl.isFresh(evKey);
                           if (vHtml) {
                             return (
                               <Fragment key={`doc-${di}`}>
@@ -3549,7 +3591,7 @@ export default function ChatPage() {
                                     5): the self-correction loop's live progress
                                     rides the newest card — amber while it works,
                                     emerald when verified. */}
-                                {evKey === newestDocEventKey && vision.state !== "idle" && (
+                                {evKey === hl.newestKey && vision.state !== "idle" && (
                                   <AutoDismiss
                                     ms={6000}
                                     k={`${evKey}:${vision.state}:${vision.issues ?? ""}`}
