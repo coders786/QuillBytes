@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Camera, ImagePlus, Send, Settings } from "lucide-react";
+import { Camera, ImagePlus, Send } from "lucide-react";
 import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
 
 /**
@@ -18,11 +18,10 @@ import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
  * just talking, VAD does the rest, barge-in included); tap again to end.
  * No push-to-talk, no Done button, no states to manage.
  *
- * SETTINGS LIVES HERE (#54 — "move the settings button to chat window"):
- * the gear sits in the composer's quiet tool cluster — the one surface
- * that is ALWAYS on screen with the teacher's thumbs on it. The header
- * row lost it (a 36px target fighting Saved + New for a phone thumb); the
- * chat window keeps it one tap from the typing hands.
+ * SETTINGS LEFT THE COMPOSER (#55): the gear that lived here for one
+ * build moved to the SIDEBAR'S BOTTOM — the copied ChatGPT door ("tap
+ * your name at the bottom of the left sidebar"). The composer keeps its
+ * one job: the message + the tools of the message.
  *
  * THE HEIGHT LAW (user mandate: "why is the prompt box so big"): the box is
  * ONE line whenever the value is empty — the inline grow-height is CLEARED,
@@ -39,7 +38,6 @@ export default function Composer({
   onOpenCamera,
   onAttach,
   onSpeak,
-  onOpenSettings,
   disabled,
   hasAttachments,
   voiceActive,
@@ -53,8 +51,6 @@ export default function Composer({
   onAttach: (e: React.ChangeEvent<HTMLInputElement>) => void;
   /** Toggle the hands-free voice session — available at ANY time. */
   onSpeak: () => void;
-  /** #54: settings opened from the chat window's own composer. */
-  onOpenSettings: () => void;
   disabled?: boolean;
   /** Pending PDF attachments — an attachment alone is sendable. */
   hasAttachments?: boolean;
@@ -165,20 +161,6 @@ export default function Composer({
             aria-label="Photo lein"
           >
             <Camera className="w-[18px] h-[18px]" />
-          </button>
-          {/* SETTINGS (#54) — the chat window's own door to profile, login
-              and the AI key: thumb zone, always on screen, never scrolled
-              away with the transcript. A hair of visual separation marks it
-              as the app's door, not a message tool. */}
-          <span aria-hidden className="w-px h-5 bg-zinc-200 mx-0.5" />
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="Settings — profile, login aur apni AI key"
-            aria-label="Settings kholein — profile aur aap ki apni Gemini key"
-          >
-            <Settings className="w-[18px] h-[18px]" />
           </button>
         </div>
       </div>

@@ -4,6 +4,7 @@ import { useEffect, useState } from "react";
 import {
   BadgeCheck,
   CheckCircle2,
+  ChevronRight,
   Cloud,
   Eye,
   EyeOff,
@@ -34,30 +35,28 @@ import {
 } from "@/lib/identity";
 
 /**
- * SettingsModal — THE ONE CALM SETTINGS HOME, remade (#54: "remake the UI
- * and UX logics of settings").
+ * SettingsModal — THE CHATGPT-SHAPE SETTINGS (#55: "move the settings like
+ * chatgpt to the side chats folder bottom, research the UI of Chatgpt and
+ * copy that for settings").
  *
- * THE OLD SHAPE'S UX BUGS (why it was remade):
- *  - three unrelated concerns stacked into ONE long scroll — profile,
- *    login and the API key read as one wall of text; a teacher looking
- *    for ANY one of them scrolled past the other two;
- *  - profile had an explicit Save button at the end of its section —
- *    tap a field, scroll, forget the button, close: the typing was LOST
- *    with no word of warning (the quiet-loss class);
- *  - no identity glance — "who am I here?" needed reading paragraphs.
+ * THE COPIED LAWS (from the researched ChatGPT UI, Oct-Nov 2026 sources):
+ *  - THE PANEL IS SECTIONED: General(profile) / Account / AI Key — the
+ *    same "clear sections" law ChatGPT's panel obeys (their General,
+ *    Personalization, Speech, Data controls, Account).
+ *  - DESKTOP: a modal with a LEFT NAVIGATION RAIL — the section list sits
+ *    on the left, the chosen section's content fills the right pane, and
+ *    the rail row of the open section is visibly active. The copied shape.
+ *  - MOBILE: a SECTION LIST that DRILLS DOWN — rows show icon + label +
+ *    the CURRENT VALUE of that section ("Ayesha" / "Mehmaan" / "Apni key"),
+ *    a tap opens just that section, the header gains a back arrow. The
+ *    copied mobile pattern (their list → page flow).
+ *  - NO HERO BLOCK: ChatGPT's panel opens straight onto the sections; the
+ *    identity glance lives INSIDE the Account section (and every row's
+ *    value hint carries it) — the #54 hero is gone in the faithful copy.
  *
- * THE REMAKE'S LAWS:
- *  - THE HERO GLANCE: the first thing the modal shows is WHO the teacher
- *    is on this device (guest or claimed) and whether the cloud mirror is
- *    alive — one row, no reading.
- *  - THREE TABS, ONE CONCERN EACH (44px targets): Profile / Account /
- *    AI Key. Each pane fits a phone screen without scrolling past its
- *    neighbours; the tab row doubles as the section switcher the old
- *    scroll never had.
- *  - NOTHING QUIETLY LOST: closing with unsaved profile typing AUTO-SAVES
- *    and says so — the edit either lands or the teacher is told why not.
- *  - EVERY LAW KEPT: dormant-safe account section, the honest failure
- *    ladder, BYOK headers, the masked key, Esc to close.
+ * EVERY HONEST LAW KEPT: auto-save-on-close (nothing quietly lost), 44px
+ * targets, the dormant-safe Account section, the BYOK masked key + the
+ * validity hint, Esc to close.
  */
 
 interface Props {
@@ -70,12 +69,6 @@ const inputCls =
 
 type Tab = "profile" | "account" | "key";
 
-const TABS: { id: Tab; label: string; icon: typeof UserRound }[] = [
-  { id: "profile", label: "Profile", icon: UserRound },
-  { id: "account", label: "Account", icon: ShieldCheck },
-  { id: "key", label: "AI Key", icon: KeyRound },
-];
-
 const SYNC_LINE: Record<SyncState, string> = {
   dormant: "Sync shuru ho raha hai…",
   syncing: "Sync ho raha hai…",
@@ -85,7 +78,7 @@ const SYNC_LINE: Record<SyncState, string> = {
 };
 
 export default function SettingsModal({ open, onClose }: Props) {
-  const [tab, setTab] = useState<Tab>("profile");
+  const [tab, setTab] = useState<Tab | null>(null); // null = the index (mobile root)
   const [profile, setProfile] = useState<TeacherProfile>({ name: "", school: "" });
   const [dirty, setDirty] = useState(false);
   const [keyDraft, setKeyDraft] = useState("");
@@ -96,9 +89,6 @@ export default function SettingsModal({ open, onClose }: Props) {
   const [flashBad, setFlashBad] = useState(false);
   const [identity, setIdentity] = useState<CloudIdentity | null>(currentIdentity());
   const [claimBusy, setClaimBusy] = useState(false);
-  // #51: the Account line reads the SAME truth CloudLine shows — the old
-  // static "Cloud par mehfooz — sab phones par sync" contradicted the Saved
-  // panel's "Sync rukka hua" a few inches below it.
   const [sync, setSync] = useState<SyncState>(getSyncState());
 
   useEffect(() => {
@@ -109,11 +99,15 @@ export default function SettingsModal({ open, onClose }: Props) {
     setSavedKey(k);
     setKeyDraft("");
     setShowKey(false);
-    setTab("profile");
-    // THE ACCOUNT SECTION arms the identity (dormant-safe): a teacher who
-    // never opens My Saved Documents still gets a login home here. The
-    // current value syncs immediately (the identity may have armed at app
-    // start, seconds before this modal opened).
+    // THE ENTRY PANE (found live): ChatGPT's desktop panel opens with a
+    // section ALREADY chosen (General) — an empty right pane beside the
+    // rail is not their shape. The mobile list → drill-down keeps the
+    // index as its root.
+    setTab(
+      typeof window !== "undefined" && window.matchMedia("(min-width: 640px)").matches
+        ? "profile"
+        : null
+    );
     startCloudSync();
     setIdentity(currentIdentity());
     const un = onIdentity(setIdentity);
@@ -123,19 +117,6 @@ export default function SettingsModal({ open, onClose }: Props) {
       unSync();
     };
   }, [open]);
-
-  // Esc closes — the calm exit every dialog owes the teacher.
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") close();
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open]);
-
-  if (!open) return null;
 
   const flashSaved = (msg = "Saved on this device") => {
     setFlashMsg(msg);
@@ -165,9 +146,8 @@ export default function SettingsModal({ open, onClose }: Props) {
     return ok;
   };
 
-  /** THE NOTHING-QUIETLY-LOST EXIT (#54): typing left unsaved is saved on
-   *  the way out and the teacher is told — closing can no longer eat a
-   *  name they typed two minutes ago. */
+  /** THE NOTHING-QUIETLY-LOST EXIT (#54 law, kept in the copy): typing
+   *  left unsaved is saved on the way out and the teacher is told. */
   const close = () => {
     if (dirty) persistProfile(true);
     onClose();
@@ -205,9 +185,311 @@ export default function SettingsModal({ open, onClose }: Props) {
     }
   };
 
-  const masked = savedKey.length > 10 ? `${savedKey.slice(0, 6)}…${savedKey.slice(-4)}` : "••••";
+  // Esc closes from anywhere in the drill-down — the calm exit.
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") close();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+
+  if (!open) return null;
+
+  const masked = savedKey.length > 10 ? `${savedKey.slice(0, 6)}…${savedKey.slice(-4)}` : "";
   const showAccount = cloudIdentityOn();
   const claimed = !!identity && !identity.anonymous;
+  const who = claimed
+    ? identity?.name || identity?.email || "Mera khata"
+    : "Mehmaan — is phone par";
+  const initial = claimed
+    ? (identity?.name || identity?.email || "A").trim().charAt(0).toUpperCase()
+    : null;
+
+  /** The mobile index row's VALUE HINT (the copied ChatGPT pattern: every
+   *  row states what it currently holds). */
+  const profileHint = profile.name.trim() || "Aap ka naam";
+  const accountHint = !showAccount
+    ? "Cloud band"
+    : claimed
+    ? SYNC_LINE[sync]
+    : "Google se login karein";
+  const keyHint = savedKey ? "Apni key chalu" : "SonarDocs ka shared key";
+
+  /* ------------------------------------------------------------------ */
+  /* THE SECTION PANES (shared by the desktop rail and the mobile drill)  */
+  /* ------------------------------------------------------------------ */
+
+  const profilePane = (
+    <section aria-label="General" role="tabpanel">
+      <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
+        Aap ka naam school ke documents par likha jayega. Yeh sirf
+        <b> is phone</b> par mehfooz hota hai.
+      </p>
+      <div className="space-y-2.5">
+        <div>
+          <label htmlFor="sd-prof-name" className="block text-[11px] font-semibold text-zinc-500 mb-1">
+            Your name
+          </label>
+          <input
+            id="sd-prof-name"
+            className={inputCls}
+            placeholder="e.g. Ayesha Soomro"
+            value={profile.name}
+            onChange={(e) => {
+              setProfile((p) => ({ ...p, name: e.target.value }));
+              setDirty(true);
+            }}
+            maxLength={80}
+            autoComplete="name"
+          />
+        </div>
+        <div>
+          <label htmlFor="sd-prof-school" className="block text-[11px] font-semibold text-zinc-500 mb-1">
+            School / institution
+          </label>
+          <input
+            id="sd-prof-school"
+            className={inputCls}
+            placeholder="e.g. Government Girls High School, Hyderabad"
+            value={profile.school}
+            onChange={(e) => {
+              setProfile((p) => ({ ...p, school: e.target.value }));
+              setDirty(true);
+            }}
+            maxLength={120}
+            autoComplete="organization"
+          />
+        </div>
+        <button
+          onClick={handleSaveProfile}
+          className={`h-11 px-4 rounded-xl text-white text-xs font-bold transition flex items-center gap-2 ${
+            dirty ? "bg-zinc-900 hover:bg-zinc-700" : "bg-zinc-400 cursor-default"
+          }`}
+          aria-label="Profile save karein"
+        >
+          {dirty ? "Save profile" : "Saved"}
+        </button>
+        <p className="text-[11px] text-zinc-400 leading-snug">
+          Band karne par bhi khula hua naam khud save ho jata hai — kuch chupchap nahi jata.
+        </p>
+      </div>
+    </section>
+  );
+
+  const accountPane = (
+    <section aria-label="Account" role="tabpanel">
+      {/* THE IDENTITY GLANCE — copied: ChatGPT's Account section leads with
+          who you are; the #54 hero lives here now. */}
+      <div
+        className={`flex items-center gap-3 rounded-2xl px-3.5 py-3 mb-3 border ${
+          claimed ? "border-emerald-200 bg-emerald-50" : "border-zinc-200 bg-zinc-50"
+        }`}
+      >
+        <span
+          className={`w-11 h-11 rounded-full text-white text-[16px] font-bold flex items-center justify-center shrink-0 ${
+            claimed ? "bg-emerald-600" : "bg-zinc-400"
+          }`}
+          aria-hidden="true"
+        >
+          {initial || <UserRound className="w-5 h-5" />}
+        </span>
+        <div className="min-w-0">
+          <p className="text-[13.5px] font-bold text-zinc-900 leading-tight truncate flex items-center gap-1.5">
+            {who}
+            {claimed && (
+              <BadgeCheck className="w-4 h-4 text-emerald-600 shrink-0" aria-label="Google se login" />
+            )}
+          </p>
+          <p className="text-[11px] text-zinc-500 leading-tight flex items-center gap-1">
+            <Cloud className="w-3 h-3 text-zinc-400" />
+            {showAccount ? SYNC_LINE[sync] : "Chats sirf is phone par mehfooz"}
+          </p>
+        </div>
+      </div>
+
+      {/* THE ONE-DOOR LAW (found live): the pane's content must never be
+          conditional on the identity having ARMED — the arm is async, and a
+          pane that renders null until it lands is a blank section. Guest or
+          not-yet-armed: the SAME surface, the Google login button. */}
+      {!showAccount ? (
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-zinc-400 shrink-0" />
+          <p className="text-[11.5px] text-zinc-500 leading-snug">
+            Cloud login is build mein chalu nahi — chats is phone par mehfooz hain.
+          </p>
+        </div>
+      ) : !claimed ? (
+        <>
+          <p className="text-[12.5px] leading-relaxed text-zinc-500 mb-3">
+            Abhi aap <b>mehmaan</b> hain — chats sirf <b>is phone</b> par hain. Google se 1 tap
+            login: yahi chats har naye phone par wapis milenge.
+          </p>
+          <button
+            onClick={() => void handleGoogleLogin()}
+            disabled={claimBusy}
+            className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13px] font-bold transition flex items-center gap-2"
+            aria-label="Google se 1 tap login karein"
+          >
+            {claimBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <svg viewBox="0 0 24 24" className="w-4 h-4" aria-hidden="true">
+                <path
+                  fill="currentColor"
+                  d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.12 3.18-7.27 7.19-7.27 2.11 0 3.87.86 4.96 2.05l2.04-1.96C17.46 2.99 14.93 2 12.19 2 7 2 2.36 6.16 2.36 12s4.42 10 9.83 10c5.67 0 9.75-4.06 9.75-9.91 0-.31-.02-.65-.06-.99z"
+                />
+              </svg>
+            )}
+            Google se login
+          </button>
+          <p className="text-[11px] text-zinc-400 leading-snug mt-3">
+            Login se aap ka purana data kuch nahi khota — wahi chats wahi jagah rehte hain.
+          </p>
+        </>
+      ) : (
+        <button
+          onClick={() => {
+            // #51: a FAILED logout no longer gets the success flash
+            // (signOutIdentity now tells the truth).
+            void signOutIdentity().then((ok) =>
+              ok
+                ? flashSaved("Logout ho gaya — aap ka data is phone par mehfooz hai")
+                : flashSaveFail()
+            );
+          }}
+          className="h-11 px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[13px] font-bold transition flex items-center gap-2"
+          aria-label="Logout karein"
+        >
+          <LogOut className="w-4 h-4" />
+          Logout
+        </button>
+      )}
+    </section>
+  );
+
+  const keyPane = (
+    <section aria-label="AI Key" role="tabpanel">
+      <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
+        Apni Google Gemini key lagayein aur har AI turn — chat, papers, OCR digitizer —
+        <span className="font-semibold text-zinc-700"> aap ke quota</span> par chale. Key sirf
+        is device par rehti hai.
+      </p>
+
+      {savedKey ? (
+        <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 mb-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 min-w-0">
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+              <div className="min-w-0">
+                <p className="text-[12px] font-bold text-emerald-800 leading-tight">
+                  Your own key is active
+                </p>
+                <p className="text-[11px] text-emerald-700/80 font-mono truncate">{masked}</p>
+              </div>
+            </div>
+            <button
+              onClick={handleRemoveKey}
+              className="w-11 h-11 rounded-lg flex items-center justify-center text-emerald-700 hover:bg-emerald-100 transition shrink-0"
+              title="Remove your key — back to the SonarDocs key"
+              aria-label="Remove your Gemini key"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      ) : (
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 mb-3 flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-zinc-400 shrink-0" />
+          <p className="text-[11.5px] text-zinc-500 leading-snug">
+            Filhaal AI SonarDocs ke shared key par chal raha hai — apni kabhi bhi laga sakte hain.
+          </p>
+        </div>
+      )}
+
+      <div className="relative">
+        <input
+          id="sd-byok-key"
+          type={showKey ? "text" : "password"}
+          className={inputCls + " pr-10 font-mono text-[12px]"}
+          placeholder="AIza… (paste your Gemini API key)"
+          value={keyDraft}
+          onChange={(e) => setKeyDraft(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && keyDraft.trim()) handleSaveKey();
+          }}
+          maxLength={256}
+          autoComplete="off"
+          spellCheck={false}
+        />
+        <button
+          type="button"
+          onClick={() => setShowKey((v) => !v)}
+          className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition"
+          aria-label={showKey ? "Hide key" : "Show key"}
+        >
+          {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+        </button>
+      </div>
+      {keyDraft.trim() && !geminiKeyLooksValid(keyDraft) && (
+        <p className="text-[11px] text-amber-700 mt-1.5">
+          Hmm — a Gemini key usually starts with <span className="font-mono">AIza</span>. Saving
+          anyway is allowed; Google will honestly refuse an invalid one.
+        </p>
+      )}
+
+      <div className="flex items-center gap-2 mt-3 flex-wrap">
+        <button
+          onClick={handleSaveKey}
+          disabled={!keyDraft.trim()}
+          className="h-11 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition"
+        >
+          Save key
+        </button>
+        <a
+          href="https://aistudio.google.com/apikey"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-xs font-bold flex items-center gap-1.5 transition"
+        >
+          Get a free key
+          <ExternalLink className="w-3.5 h-3.5 text-zinc-400" />
+        </a>
+      </div>
+    </section>
+  );
+
+  const SECTION_DEFS: {
+    id: Tab;
+    label: string;
+    icon: typeof UserRound;
+    hint: () => string;
+    hide?: boolean;
+  }[] = [
+    { id: "profile", label: "General", icon: UserRound, hint: () => profileHint },
+    {
+      id: "account",
+      label: "Account",
+      icon: ShieldCheck,
+      hint: () => accountHint,
+      hide: false, // dormant renders the honest notice, never a silent gap
+    },
+    { id: "key", label: "AI Key", icon: KeyRound, hint: () => keyHint },
+  ];
+
+  const PANE: Record<Tab, React.ReactNode> = {
+    profile: profilePane,
+    account: accountPane,
+    key: keyPane,
+  };
+
+  const PANE_LABEL: Record<Tab, string> = {
+    profile: "General",
+    account: "Account",
+    key: "AI Key",
+  };
 
   return (
     <div
@@ -223,13 +505,60 @@ export default function SettingsModal({ open, onClose }: Props) {
         tabIndex={-1}
       />
       <div
-        className="relative w-full sm:max-w-md max-h-[92vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-zinc-200 animate-pop-in"
+        className="relative w-full sm:max-w-2xl h-[86vh] sm:h-auto sm:max-h-[72vh] flex flex-col sm:flex-row rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-zinc-200 animate-pop-in overflow-hidden"
         style={{ scrollbarWidth: "thin" }}
       >
-        {/* header */}
-        <div className="sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-zinc-100 px-5 pt-3.5 pb-0 rounded-t-3xl">
-          <div className="flex items-center justify-between mb-2.5">
-            <h2 className="text-[15px] font-bold text-zinc-900">Settings</h2>
+        {/* THE DESKTOP LEFT NAV RAIL (the copied ChatGPT shape): the section
+            list owns the left third; the chosen pane fills the right. */}
+        <nav
+          className="hidden sm:flex sm:flex-col w-[220px] shrink-0 border-r border-zinc-100 bg-zinc-50/60 py-3 px-2"
+          aria-label="Settings sections"
+        >
+          <p className="px-3 pt-1 pb-2 text-[15px] font-bold text-zinc-900">Settings</p>
+          {SECTION_DEFS.map(({ id, label, icon: Icon, hint, hide }) =>
+            hide ? null : (
+              <button
+                key={id}
+                onClick={() => setTab(id)}
+                aria-current={tab === id ? "true" : undefined}
+                className={`w-full min-h-[44px] px-3 rounded-xl text-left flex items-center gap-2.5 transition ${
+                  tab === id ? "bg-zinc-200/80 text-zinc-900" : "text-zinc-600 hover:bg-zinc-100"
+                }`}
+                aria-label={`${label} settings`}
+              >
+                <Icon className="w-4 h-4 shrink-0" />
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13px] font-semibold leading-tight">{label}</span>
+                  <span className="block text-[10.5px] text-zinc-400 leading-tight truncate mt-px">
+                    {hint()}
+                  </span>
+                </span>
+              </button>
+            )
+          )}
+        </nav>
+
+        {/* THE RIGHT PANE (desktop) / THE DRILL-DOWN PAGE (mobile). */}
+        <div className="flex-1 min-w-0 min-h-0 flex flex-col">
+          {/* mobile header — back arrow when a section is open (the copied
+              drill-down pattern); desktop header is static. */}
+          <div className="sm:hidden sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-zinc-100 px-3 py-2.5 flex items-center gap-2">
+            {tab !== null ? (
+              <button
+                onClick={() => setTab(null)}
+                className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                aria-label="Wapis settings list par"
+              >
+                <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" aria-hidden="true">
+                  <path d="M15 5l-7 7 7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
+              </button>
+            ) : (
+              <span className="w-9" aria-hidden />
+            )}
+            <h2 className="flex-1 text-[15px] font-bold text-zinc-900">
+              {tab === null ? "Settings" : PANE_LABEL[tab]}
+            </h2>
             <button
               onClick={close}
               className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition"
@@ -239,298 +568,62 @@ export default function SettingsModal({ open, onClose }: Props) {
             </button>
           </div>
 
-          {/* THE HERO GLANCE — who am I here, and is the cloud alive. */}
-          <div className="flex items-center gap-3 pb-3">
-            <span
-              className={`w-10 h-10 rounded-full text-white text-[15px] font-bold flex items-center justify-center shrink-0 ${
-                claimed ? "bg-emerald-600" : "bg-zinc-400"
-              }`}
-              aria-hidden="true"
+          {/* desktop header (no rail here — the rail carries the title). */}
+          <div className="hidden sm:flex items-center justify-between px-5 pt-4 pb-1">
+            <h2 className="text-[15px] font-bold text-zinc-900">
+              {tab === null ? "Settings" : PANE_LABEL[tab]}
+            </h2>
+            <button
+              onClick={close}
+              className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition"
+              aria-label="Close settings"
             >
-              {claimed
-                ? (identity?.name || identity?.email || "A").trim().charAt(0).toUpperCase()
-                : <UserRound className="w-5 h-5" />}
-            </span>
-            <div className="min-w-0">
-              <p className="text-[13px] font-bold text-zinc-900 leading-tight truncate flex items-center gap-1.5">
-                {claimed
-                  ? identity?.name || identity?.email || "Mera khata"
-                  : "Mehmaan — is phone par"}
-                {claimed && (
-                  <BadgeCheck className="w-4 h-4 text-emerald-600 shrink-0" aria-label="Google se login" />
-                )}
-              </p>
-              <p className="text-[11px] text-zinc-500 leading-tight flex items-center gap-1">
-                <Cloud className="w-3 h-3 text-zinc-400" />
-                {showAccount ? SYNC_LINE[sync] : "Chats sirf is phone par mehfooz"}
-              </p>
-            </div>
+              <X className="w-[18px] h-[18px]" />
+            </button>
           </div>
 
-          {/* THE THREE DOORS — one concern each, 44px targets, the active
-              pane obvious at a glance. */}
-          <div className="flex items-stretch gap-1 -mb-px" role="tablist" aria-label="Settings sections">
-            {TABS.map(({ id, label, icon: Icon }) => (
-              <button
-                key={id}
-                role="tab"
-                aria-selected={tab === id}
-                onClick={() => setTab(id)}
-                className={`flex-1 min-h-[44px] rounded-t-xl px-2 text-[12px] font-bold flex items-center justify-center gap-1.5 border-b-2 transition ${
-                  tab === id
-                    ? "text-emerald-700 border-emerald-600 bg-emerald-50/60"
-                    : "text-zinc-500 border-transparent hover:text-zinc-800 hover:bg-zinc-50"
-                }`}
-                aria-label={`${label} settings`}
-              >
-                <Icon className="w-[15px] h-[15px]" />
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* THE PANES — one concern, no scrolling past strangers. */}
-        <div
-          className="flex-1 min-h-0 overflow-y-auto px-5 py-4"
-          style={{ scrollbarWidth: "thin" }}
-        >
-          {tab === "profile" && (
-            <section aria-label="Profile" role="tabpanel">
-              <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
-                Aap ka naam school ke documents par likha jayega. Yeh sirf
-                <b> is phone</b> par mehfooz hota hai.
-              </p>
-              <div className="space-y-2.5">
-                <div>
-                  <label htmlFor="sd-prof-name" className="block text-[11px] font-semibold text-zinc-500 mb-1">
-                    Your name
-                  </label>
-                  <input
-                    id="sd-prof-name"
-                    className={inputCls}
-                    placeholder="e.g. Ayesha Soomro"
-                    value={profile.name}
-                    onChange={(e) => {
-                      setProfile((p) => ({ ...p, name: e.target.value }));
-                      setDirty(true);
-                    }}
-                    maxLength={80}
-                    autoComplete="name"
-                  />
-                </div>
-                <div>
-                  <label htmlFor="sd-prof-school" className="block text-[11px] font-semibold text-zinc-500 mb-1">
-                    School / institution
-                  </label>
-                  <input
-                    id="sd-prof-school"
-                    className={inputCls}
-                    placeholder="e.g. Government Girls High School, Hyderabad"
-                    value={profile.school}
-                    onChange={(e) => {
-                      setProfile((p) => ({ ...p, school: e.target.value }));
-                      setDirty(true);
-                    }}
-                    maxLength={120}
-                    autoComplete="organization"
-                  />
-                </div>
-                <button
-                  onClick={handleSaveProfile}
-                  className={`h-11 px-4 rounded-xl text-white text-xs font-bold transition flex items-center gap-2 ${
-                    dirty ? "bg-zinc-900 hover:bg-zinc-700" : "bg-zinc-400 cursor-default"
-                  }`}
-                  aria-label="Profile save karein"
-                >
-                  {dirty ? "Save profile" : "Saved"}
-                </button>
-                <p className="text-[11px] text-zinc-400 leading-snug">
-                  Band karne par bhi khula hua naam khud save ho jata hai — kuch chupchap nahi jata.
-                </p>
-              </div>
-            </section>
-          )}
-
-          {tab === "account" && showAccount && (
-            <section aria-label="Account" role="tabpanel">
-              {identity && !claimed ? (
-                <>
-                  <p className="text-[12.5px] leading-relaxed text-zinc-500 mb-3">
-                    Abhi aap <b>mehmaan</b> hain — chats sirf <b>is phone</b> par hain. Google se 1 tap
-                    login: yahi chats har naye phone par wapis milenge.
-                  </p>
-                  <button
-                    onClick={() => void handleGoogleLogin()}
-                    disabled={claimBusy}
-                    className="h-11 px-4 rounded-xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13px] font-bold transition flex items-center gap-2"
-                    aria-label="Google se 1 tap login karein"
-                  >
-                    {claimBusy ? (
-                      <Loader2 className="w-4 h-4 animate-spin" />
-                    ) : (
-                      <svg viewBox="0 0 24 24" className="w-4 h-4" aria-hidden="true">
-                        <path
-                          fill="currentColor"
-                          d="M21.35 11.1h-9.17v2.73h6.51c-.33 3.81-3.5 5.44-6.5 5.44C8.36 19.27 5 16.25 5 12c0-4.12 3.18-7.27 7.19-7.27 2.11 0 3.87.86 4.96 2.05l2.04-1.96C17.46 2.99 14.93 2 12.19 2 7 2 2.36 6.16 2.36 12s4.42 10 9.83 10c5.67 0 9.75-4.06 9.75-9.91 0-.31-.02-.65-.06-.99z"
-                        />
-                      </svg>
-                    )}
-                    Google se login
-                  </button>
-                  <p className="text-[11px] text-zinc-400 leading-snug mt-3">
-                    Login se aap ka purana data kuch nahi khota — wahi chats wahi jagah rehte hain.
-                  </p>
-                </>
-              ) : identity ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <span
-                        className="w-9 h-9 rounded-full bg-emerald-600 text-white text-[13px] font-bold flex items-center justify-center shrink-0"
-                        aria-hidden="true"
-                      >
-                        {(identity.name || identity.email || "A").trim().charAt(0).toUpperCase()}
+          <div
+            className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll px-4 sm:px-6 py-4"
+            style={{ scrollbarWidth: "thin" }}
+          >
+            {tab === null ? (
+              /* THE MOBILE INDEX — ChatGPT's list: icon + label + current
+                  value + chevron; a tap drills into one section. */
+              <ul className="divide-y divide-zinc-100 -mx-1" role="tablist" aria-label="Settings sections">
+                {SECTION_DEFS.map(({ id, label, icon: Icon, hint }) => (
+                  <li key={id}>
+                    <button
+                      role="tab"
+                      aria-selected={false}
+                      onClick={() => setTab(id)}
+                      className="w-full min-h-[56px] px-2.5 py-3 flex items-center gap-3 text-left hover:bg-zinc-50 rounded-xl transition"
+                      aria-label={`${label} kholein`}
+                    >
+                      <span className="w-8 h-8 shrink-0 rounded-lg bg-zinc-100 text-zinc-500 flex items-center justify-center">
+                        <Icon className="w-[17px] h-[17px]" />
                       </span>
-                      <div className="min-w-0">
-                        <p className="text-[12.5px] font-bold text-emerald-900 leading-tight truncate">
-                          {identity.name || identity.email || "Mera khata"}
-                        </p>
-                        <p className="text-[11px] text-emerald-700/80 leading-tight flex items-center gap-1">
-                          <Cloud className="w-3 h-3" />
-                          {SYNC_LINE[sync]}
-                        </p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={() => {
-                        // #51: a FAILED logout no longer gets the success
-                        // flash (signOutIdentity now tells the truth).
-                        void signOutIdentity().then((ok) =>
-                          ok
-                            ? flashSaved("Logout ho gaya — aap ka data is phone par mehfooz hai")
-                            : flashSaveFail()
-                        );
-                      }}
-                      className="w-11 h-11 rounded-lg flex items-center justify-center text-emerald-800 hover:bg-emerald-100 transition shrink-0"
-                      title="Logout — session khatam karein"
-                      aria-label="Logout"
-                    >
-                      <LogOut className="w-4 h-4" />
+                      <span className="flex-1 min-w-0">
+                        <span className="block text-[14px] font-semibold text-zinc-900 leading-tight">
+                          {label}
+                        </span>
+                        <span className="block text-[11.5px] text-zinc-400 leading-tight truncate mt-0.5">
+                          {hint()}
+                        </span>
+                      </span>
+                      <ChevronRight className="w-4 h-4 text-zinc-300 shrink-0" />
                     </button>
-                  </div>
-                </div>
-              ) : null}
-            </section>
-          )}
-
-          {tab === "key" && (
-            <section aria-label="Bring your Own Key" role="tabpanel">
-              <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
-                Apni Google Gemini key lagayein aur har AI turn — chat, papers, OCR digitizer —
-                <span className="font-semibold text-zinc-700"> aap ke quota</span> par chale. Key sirf
-                is device par rehti hai.
-              </p>
-
-              {savedKey ? (
-                <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 mb-3">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2 min-w-0">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      <div className="min-w-0">
-                        <p className="text-[12px] font-bold text-emerald-800 leading-tight">
-                          Your own key is active
-                        </p>
-                        <p className="text-[11px] text-emerald-700/80 font-mono truncate">{masked}</p>
-                      </div>
-                    </div>
-                    <button
-                      onClick={handleRemoveKey}
-                      className="w-11 h-11 rounded-lg flex items-center justify-center text-emerald-700 hover:bg-emerald-100 transition shrink-0"
-                      title="Remove your key — back to the SonarDocs key"
-                      aria-label="Remove your Gemini key"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              ) : (
-                <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 mb-3 flex items-center gap-2">
-                  <ShieldCheck className="w-4 h-4 text-zinc-400 shrink-0" />
-                  <p className="text-[11.5px] text-zinc-500 leading-snug">
-                    Filhaal AI SonarDocs ke shared key par chal raha hai — apni kabhi bhi laga sakte hain.
-                  </p>
-                </div>
-              )}
-
-              <div className="relative">
-                <input
-                  id="sd-byok-key"
-                  type={showKey ? "text" : "password"}
-                  className={inputCls + " pr-10 font-mono text-[12px]"}
-                  placeholder="AIza… (paste your Gemini API key)"
-                  value={keyDraft}
-                  onChange={(e) => setKeyDraft(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === "Enter" && keyDraft.trim()) handleSaveKey();
-                  }}
-                  maxLength={256}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-                <button
-                  type="button"
-                  onClick={() => setShowKey((v) => !v)}
-                  className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition"
-                  aria-label={showKey ? "Hide key" : "Show key"}
-                >
-                  {showKey ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-                </button>
-              </div>
-              {keyDraft.trim() && !geminiKeyLooksValid(keyDraft) && (
-                <p className="text-[11px] text-amber-700 mt-1.5">
-                  Hmm — a Gemini key usually starts with <span className="font-mono">AIza</span>. Saving
-                  anyway is allowed; Google will honestly refuse an invalid one.
-                </p>
-              )}
-
-              <div className="flex items-center gap-2 mt-3 flex-wrap">
-                <button
-                  onClick={handleSaveKey}
-                  disabled={!keyDraft.trim()}
-                  className="h-11 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition"
-                >
-                  Save key
-                </button>
-                <a
-                  href="https://aistudio.google.com/apikey"
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-xs font-bold flex items-center gap-1.5 transition"
-                >
-                  Get a free key
-                  <ExternalLink className="w-3.5 h-3.5 text-zinc-400" />
-                </a>
-              </div>
-            </section>
-          )}
-
-          {/* dormant-safe: without a Firebase config the Account tab hides */}
-          {tab === "account" && !showAccount && (
-            <section aria-label="Account" role="tabpanel">
-              <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 flex items-center gap-2">
-                <ShieldCheck className="w-4 h-4 text-zinc-400 shrink-0" />
-                <p className="text-[11.5px] text-zinc-500 leading-snug">
-                  Cloud login is build mein chalu nahi — chats is phone par mehfooz hain.
-                </p>
-              </div>
-            </section>
-          )}
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              PANE[tab]
+            )}
+          </div>
         </div>
 
         {/* saved flash */}
         {savedFlash && (
-          <div className="sticky bottom-0 px-5 pb-3 pointer-events-none">
+          <div className="sticky bottom-0 px-5 pb-3 pointer-events-none self-end">
             <div
               className={`mx-auto w-fit rounded-full text-[11px] font-semibold px-3 py-1.5 shadow-lg ${
                 flashBad ? "bg-red-600/90 text-white" : "bg-zinc-900/90 text-white"

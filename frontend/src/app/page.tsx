@@ -18,6 +18,7 @@ import {
   Plus,
   RefreshCw,
   Send,
+  Settings,
   ShieldAlert,
   X,
 } from "lucide-react";
@@ -3053,6 +3054,7 @@ export default function ChatPage() {
         setSavedOpen(true);
         setSidebarOpen(false);
       }}
+      onOpenSettings={() => setSettingsOpen(true)}
       savedDocsCount={savedDocsCount}
       brains={brainsPanel}
     />
@@ -3070,6 +3072,12 @@ export default function ChatPage() {
       onOpenSavedDocs={() => {
         setSavedOpen(true);
         setSidebarOpen(false);
+      }}
+      onOpenSettings={() => {
+        // THE DRAWER HANDOFF: the chip opens settings and the drawer steps
+        // aside — the panel is the surface, never a stack of two overlays.
+        setSidebarOpen(false);
+        setSettingsOpen(true);
       }}
       savedDocsCount={savedDocsCount}
       brains={brainsPanel}
@@ -3106,11 +3114,22 @@ export default function ChatPage() {
           <div className="flex-1" />
           <button
             onClick={() => setSavedOpen(true)}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition mb-2"
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
             title="My Saved Documents"
             aria-label="My Saved Documents kholein"
           >
             <FolderOpen className="w-[17px] h-[17px]" />
+          </button>
+          {/* THE COLLAPSED-RAIL SETTINGS DOOR (#55, the copied ChatGPT
+              fallback): "a small settings icon in larger viewports when the
+              sidebar is not open" — the strip keeps the door reachable. */}
+          <button
+            onClick={() => setSettingsOpen(true)}
+            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition mb-2"
+            title="Settings kholein"
+            aria-label="Settings kholein — profile aur aap ki apni Gemini key"
+          >
+            <Settings className="w-[17px] h-[17px]" />
           </button>
         </aside>
       ) : (
@@ -4041,7 +4060,6 @@ export default function ChatPage() {
               onOpenCamera={() => setCameraOpen(true)}
               onAttach={(e) => void handleGalleryPick(e)}
               onSpeak={toggleVoice}
-              onOpenSettings={() => setSettingsOpen(true)}
               voiceActive={voice.active}
               hasAttachments={pendingFiles.length > 0}
             />
