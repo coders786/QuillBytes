@@ -146,7 +146,7 @@ def _fake_sdk(monkeypatch, steps, gen_failures=0):
         return fn(object())
 
     def _fake_agent_generate(client, types, contents, system, tools, model=None,
-                             thinking_level="medium", on_token=None, cached_name=None):
+                             thinking_level="medium", on_token=None, cached_name=None, on_thought=None):
         state["gen_calls"] += 1
         if state["gen_calls"] <= gen_failures:
             raise _FakeStatusError(503, "503 UNAVAILABLE")

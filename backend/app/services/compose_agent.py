@@ -56,8 +56,9 @@ import contextvars
 import copy
 import json
 import re
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutureTimeout
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -83,7 +84,9 @@ from app.services import templates_library
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
     emit_retry_event,
+    is_quota_error,
     is_retryable_status,
+    parse_retry_delay,
     run_with_visible_retry,
     upstream_status_code,
 )
@@ -236,6 +239,33 @@ def _emit_progress(progress: Any, event: Dict[str, Any]) -> None:
         progress(event)
     except Exception:  # noqa: BLE001 — progress must never kill a turn
         pass
+
+
+def _start_turn_heartbeat(progress: Any, label: str) -> Optional[threading.Event]:
+    """THE TURN HEARTBEAT (#58): a daemon ticker emitting one self-replacing
+    status event every 6s while the model call is silent — the stream
+    visibly breathes during the long thinking window, so no proxy cuts the
+    connection and the teacher sees the ride is alive ("Golu soch raha hai
+    · 42s"). Returns the stop Event (or None on a non-streaming turn); the
+    caller MUST .set() it in a finally."""
+    if not callable(progress):
+        return None
+    stop = threading.Event()
+    t0 = time.time()
+
+    def _tick() -> None:
+        n = 0
+        while not stop.wait(3.0 if n == 0 else 6.0):
+            n += 1
+            _emit_progress(progress, {
+                "type": "status",
+                "phase": "working",
+                "heartbeat": True,
+                "message": f"{label} · {int(time.time() - t0)}s",
+            })
+
+    threading.Thread(target=_tick, daemon=True).start()
+    return stop
 
 
 def _emit_paper_snapshot(progress: Any, state: Dict[str, Any]) -> None:
@@ -1286,6 +1316,123 @@ _KEY_LEVEL_400_MARKERS = (
 )
 
 
+# THE ENGINE CHAIN (#58 — "kill the bug which is interfering with every
+# single request and giving back 503 error or resource exhausted error"):
+# the live probe caught the production pool 503ing on ONE model
+# (gemini-3.5-flash — the author engine's default) while every other engine
+# answered fine. Per-model capacity failures are the outage class — so a
+# retryable failure hands the attempt to the NEXT model in a health-ordered
+# chain, and the hop is ANNOUNCED on the stream. The chain cursor persists
+# per process (like the key pool's) so consecutive turns start on the model
+# that last answered.
+_ENGINE_CHAIN: List[str] = [
+    "gemini-3.5-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+]
+_ENGINE_CHAIN_CURSOR = {"i": 0}
+
+
+def _healthy_chain(head: Optional[str] = None) -> List[str]:
+    """The chain ordered cursor-first (the model that last answered goes
+    first), with `head` forced to the front when it is a known engine — the
+    teacher's pick / the router's route always rides FIRST; the chain only
+    matters when that engine is sick."""
+    n = len(_ENGINE_CHAIN)
+    ordered = [_ENGINE_CHAIN[(_ENGINE_CHAIN_CURSOR["i"] + k) % n] for k in range(n)]
+    if head in _ENGINE_CHAIN:
+        ordered = [head] + [m for m in ordered if m != head]
+    else:
+        # an unknown head (stale pick) — the chain's own order stands
+        pass
+    return ordered
+
+
+class _EngineChain:
+    """One retry ride's model ladder: attempt 1 rides the routed/picked
+    model; every retryable failure advances to the next chain model (the
+    announce closure advances it so the hop lands BEFORE the next attempt
+    fires — never a silent reroute)."""
+
+    def __init__(self, head: Optional[str]) -> None:
+        self.models = _healthy_chain(head if head in _ENGINE_CHAIN else head)
+        self.idx = 0
+        self.hopped_from: Optional[str] = None
+        self.hopped_to: Optional[str] = None
+
+    @property
+    def current(self) -> str:
+        return self.models[self.idx]
+
+    def advance(self) -> None:
+        """Move to the next engine on a retryable failure (bounded by the
+        chain's length — the last model repeats). Records the hop for the
+        announcement and persists the healthy-first cursor."""
+        if self.idx < len(self.models) - 1:
+            self.hopped_from = self.models[self.idx]
+            self.idx += 1
+            self.hopped_to = self.models[self.idx]
+            try:
+                _ENGINE_CHAIN_CURSOR["i"] = _ENGINE_CHAIN.index(self.current)
+            except ValueError:  # pragma: no cover — the chain is static
+                pass
+
+    def hop_label(self) -> Optional[str]:
+        """"Engine 3.5-flash→3.7-flash" when a hop happened this ride."""
+        if self.hopped_from and self.hopped_to:
+            return f"Engine {self.hopped_from.replace('gemini-', '')}→{self.hopped_to.replace('gemini-', '')}"
+        return None
+
+
+def _chain_announce(progress: Any, chain: "_EngineChain") -> Callable[[Optional[int], int, int], None]:
+    """The visible-retry announce callback for a chain ride: the curated
+    card fires with the verbatim code, and when the failure advanced the
+    chain the card's label carries the hop ("Engine 3.5-flash→3.7-flash").
+    THE STALE-DRAFT NET (#58): the attempt that just died may have streamed
+    partial words — the live draft resets so a fresh attempt never speaks
+    over a dead one's leftovers."""
+    def _announce(code: Optional[int], nxt: int, mx: int) -> None:
+        chain.advance()
+        _emit_progress(progress, {"type": "token", "reset": True})
+        emit_retry_event(progress, chain.hop_label() or "Gemini", code, nxt, mx)
+    return _announce
+
+
+# THE WALL GUARD (#58): the live probe caught the failure class precisely —
+# a capacity-sick model does not always answer 503 fast; on the STREAMING
+# wire it can CONNECT and then produce nothing, silently eating its whole
+# 150s SDK window while the teacher stares at a spinner. One attempt may
+# never eat more than its wall budget: past it, the attempt is declared
+# stalled (a transport-class failure — the engine chain hops) and the next
+# engine takes the turn in. Bounded so three attempts + hops always fit
+# inside the 300s platform window with room for the reply.
+_CHAT_ATTEMPT_BUDGET_PLAIN_S = 75.0
+_CHAT_ATTEMPT_BUDGET_SOURCES_S = 120.0
+
+
+def _run_with_wall_guard(fn: Callable[[], Any], budget_s: float) -> Any:
+    """Run `fn()` on a worker thread with a hard wall-clock budget. Past the
+    budget the attempt raises a code-less transport-class failure (retryable
+    — the visible retry + the engine chain take over); the worker thread
+    itself dies on the SDK's own 150s request timeout (a daemon-life span,
+    never a turn participant again)."""
+    ex = ThreadPoolExecutor(max_workers=1)
+    try:
+        fut = ex.submit(fn)
+        try:
+            return fut.result(timeout=budget_s)
+        except _FutureTimeout:
+            raise RuntimeError(
+                f"Gemini attempt stalled past its {int(budget_s)}s wall guard"
+            ) from None
+    finally:
+        # wait=False: the (possibly still-hung) worker dies on the SDK's own
+        # request timeout; nothing about it joins or blocks this turn.
+        ex.shutdown(wait=False)
+
+
 def _is_key_level_failure(exc: BaseException) -> bool:
     """True when a 400-class error names the KEY (not the payload) as the
     cause — those hop to the next pool key instead of ending the turn."""
@@ -1447,6 +1594,7 @@ def _agent_generate(
     thinking_level: str = COMPOSER_THINKING,
     on_token: Optional[Callable[[str], None]] = None,
     cached_name: Optional[str] = None,
+    on_thought: Optional[Callable[[str], None]] = None,
 ) -> Any:
     """One agent generate call WITH the tools attached. Returns the raw
     response object so callers can read .function_calls and .text.
@@ -1465,13 +1613,22 @@ def _agent_generate(
     faster as possible"): when `on_token` is set the reply STREAMS — every
     visible text delta goes to the callback the moment the wire delivers it
     (through the live pseudo-call scrubber), while the full response is
-    reconstructed for the agent loop."""
+    reconstructed for the agent loop.
+
+    THE LIVE THINKING (#58, user mandate: "stream every thinking block and
+    code execution"): every THOUGHT delta (the model's own reasoning
+    summary) goes to `on_thought` the instant the wire delivers it — the
+    chat renders Golu's live thinking strip from it. include_thoughts is ON
+    for current-generation models (2.5 speaks budgets and never reported
+    thought summaries reliably — stays suppressed there). The thought parts
+    ride the returned parts as-is, so the follow-up request keeps its
+    signatures."""
     is_legacy = model.startswith("gemini-2.5")
     level = thinking_level if thinking_level in ("low", "medium", "high") else COMPOSER_THINKING
     thinking = (
         types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
         if is_legacy
-        else types.ThinkingConfig(thinking_level=level, include_thoughts=False)
+        else types.ThinkingConfig(thinking_level=level, include_thoughts=True)
     )
     config = types.GenerateContentConfig(
         # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
@@ -1514,7 +1671,15 @@ def _agent_generate(
             for part in getattr(content, "parts", None) or []:
                 parts.append(part)  # as-is — signatures survive
                 ptext = getattr(part, "text", None)
-                if ptext and not getattr(part, "thought", False):
+                if ptext and getattr(part, "thought", False):
+                    # THE LIVE THINKING (#58): the reasoning summary streams
+                    # to the teacher's screen the instant it arrives.
+                    if on_thought is not None:
+                        try:
+                            on_thought(ptext)
+                        except Exception:  # noqa: BLE001 — thinking must never kill a turn
+                            pass
+                elif ptext:
                     texts.append(ptext)
                     live = scrubber.feed(ptext)
                     if live:
@@ -1919,18 +2084,30 @@ def _author_candidate(
             operation="edit" if (current is not None and not is_new) else "create",
             language=language,
             weight=weight,
-            model=model,
+            model=author_chain.current,
         )
 
-    html = run_with_visible_retry(
-        lambda: _rotating(_get_or_build_client, _call),
-        # THE VISIBLE RETRY rides the author round too — a 429/5xx while the
-        # document is being written is announced on the stream (the curated
-        # card + the outside notification fire) and the round retries.
-        announce=lambda code, nxt, mx: emit_retry_event(
-            state.get("_progress"), "The author engine", code, nxt, mx
-        ),
-    )
+    # THE ENGINE CHAIN ON THE AUTHOR (#58): the live probe caught the
+    # author engine's DEFAULT model (gemini-3.5-flash) 503ing on the
+    # deployed pool while every other engine answered — every paper-creating
+    # turn died all three attempts on the sick model. The author rides the
+    # chain now: a retryable failure hands the next attempt to the next
+    # engine, announced ("Engine 3.5-flash→3.7-flash").
+    author_chain = _EngineChain(model)
+    author_progress = state.get("_progress")
+    author_hb = _start_turn_heartbeat(author_progress, "Document likha ja raha hai")
+    try:
+        html = run_with_visible_retry(
+            lambda: _rotating(_get_or_build_client, _call),
+            # THE VISIBLE RETRY rides the author round too — a 429/5xx while the
+            # document is being written is announced on the stream (the curated
+            # card + the outside notification fire) and the round retries —
+            # now on the NEXT chain engine, never the same sick model.
+            announce=_chain_announce(author_progress, author_chain),
+        )
+    finally:
+        if author_hb is not None:
+            author_hb.set()
     if not html or not arch.looks_like_html(html):
         return None, "the author engine could not produce a valid document"
     if is_new:
@@ -3785,6 +3962,34 @@ def run_agent_turn(
         if delta:
             _emit_progress(progress, {"type": "token", "text": delta})
 
+    # THE LIVE THINKING (#58, user mandate: "stream every thinking block"):
+    # every thought delta the model reports rides the wire as a thinking
+    # event — the chat renders Golu's live thinking strip from it. The
+    # reset flag opens a fresh thinking block per agent-loop step.
+    def _on_thought(delta: str) -> None:
+        if delta:
+            _emit_progress(progress, {"type": "thinking", "text": delta})
+
+    # THE EPOCH GATE (#58): a wall-guarded attempt's worker thread can
+    # outlive its attempt (the SDK stream waking after the stall) — its
+    # late tokens/thoughts must NEVER pollute the next attempt's draft.
+    # Every attempt takes a fresh epoch; stale-epoch callbacks drop deltas.
+    _gen_epoch = {"i": 0}
+
+    def _scoped_callbacks() -> Tuple[Callable[[str], None], Callable[[str], None]]:
+        epoch = _gen_epoch["i"] + 1
+        _gen_epoch["i"] = epoch
+
+        def tok(delta: str) -> None:
+            if delta and _gen_epoch["i"] == epoch:
+                _on_token(delta)
+
+        def thought(delta: str) -> None:
+            if delta and _gen_epoch["i"] == epoch:
+                _on_thought(delta)
+
+        return tok, thought
+
     streaming = callable(progress)
 
     # THE TURN PREFIX CACHE (user mandate, 2026-11-17: "cache the prompt of
@@ -3802,15 +4007,17 @@ def run_agent_turn(
     _TURN_CACHE_TTL_SECONDS = 900  # one turn's lifetime; storage cost ~zero
     prefix_cache_eligible = bool(image_urls) or bool(files_note) or len(history) >= 6
 
-    def _turn_prefix_cache(client: Any, api_key: str) -> Optional[str]:
+    def _turn_prefix_cache(client: Any, api_key: str, model: Optional[str] = None) -> Optional[str]:
         """Per-key create-once cache of [system + tools + contents[0]] —
         returns the cache name, or None (step 1 / plain talk / API refused:
-        the uncached path always exists)."""
+        the uncached path always exists). `model` rides in because caches
+        are model-bound: a chain hop to another engine cannot reuse the
+        sick engine's cache."""
         if not prefix_cache_eligible or not api_key or len(contents) < 2:
             return None  # step 1 (or plain talk): nothing to reuse yet
         try:
             return get_or_create_context_cache(
-                client, api_key, chat_model_used, system, tools,
+                client, api_key, model or chat_model_used, system, tools,
                 contents=[contents[0]], ttl_seconds=_TURN_CACHE_TTL_SECONDS,
             )
         except Exception:  # noqa: BLE001 — the cache never kills a turn
@@ -3820,14 +4027,30 @@ def run_agent_turn(
         if streaming:
             _emit_progress(progress, {"type": "token", "reset": True})
 
+        # THE ENGINE CHAIN (#58): this step's brain rides the routed/picked
+        # model first; every retryable failure hands the next attempt to the
+        # next chain engine (announced — "Engine 3.5-flash→3.7-flash"). The
+        # chain rebuilds per step so each step starts on the routed model.
+        chat_chain = _EngineChain(chat_model_used)
+
+        # THE TURN HEARTBEAT (#58): the silent window before the model's
+        # first output ran up to 300s with ZERO bytes on the wire — proxies
+        # cut the connection and the teacher got a NET card instead of a
+        # turn. A daemon ticker emits a self-replacing status heartbeat
+        # every 6s until the call returns, so the stream visibly breathes
+        # and the transport never goes quiet long enough to die.
+        _hb_stop = _start_turn_heartbeat(progress, "Golu soch raha hai")
+
         def _gen_attempt(client: Any, api_key: Optional[str] = None, _step: int = _step) -> Any:
-            cached = _turn_prefix_cache(client, api_key or "")
+            tok, thought = _scoped_callbacks()
+            cached = _turn_prefix_cache(client, api_key or "", chat_chain.current)
             try:
                 return _agent_generate(
-                    client, types, contents, system, tools, model=chat_model_used,
+                    client, types, contents, system, tools, model=chat_chain.current,
                     thinking_level=chat_thinking,
-                    on_token=_on_token if streaming else None,
+                    on_token=tok if streaming else None,
                     cached_name=cached,
+                    on_thought=thought,
                 )
             except Exception:
                 if cached is None:
@@ -3837,19 +4060,41 @@ def run_agent_turn(
                 # then the pool walk / visible retry takes over as usual.
                 if streaming:
                     _emit_progress(progress, {"type": "token", "reset": True})
+                tok2, thought2 = _scoped_callbacks()
                 return _agent_generate(
-                    client, types, contents, system, tools, model=chat_model_used,
+                    client, types, contents, system, tools, model=chat_chain.current,
                     thinking_level=chat_thinking,
-                    on_token=_on_token if streaming else None,
+                    on_token=tok2 if streaming else None,
                     cached_name=None,
+                    on_thought=thought2,
                 )
 
-        response = run_with_visible_retry(
-            lambda: _rotating(_get_or_build_client, _gen_attempt, pass_key=True),
-            announce=lambda code, nxt, mx: emit_retry_event(
-                progress, "Gemini", code, nxt, mx
-            ),
-        )
+        try:
+            # THE WALL GUARD (#58): one attempt may never eat the turn — a
+            # stalled (hung) engine is killed at its budget and the chain
+            # hops to the next engine, announced. Budgets: 75s plain talk /
+            # 120s with sources (photos/PDFs think longer before first
+            # token) — three bounded attempts always fit the 300s window.
+            _chat_budget = (
+                _CHAT_ATTEMPT_BUDGET_SOURCES_S
+                if (image_urls or files_note)
+                else _CHAT_ATTEMPT_BUDGET_PLAIN_S
+            )
+            response = run_with_visible_retry(
+                lambda: _rotating(
+                    _get_or_build_client,
+                    lambda client, api_key=None: _run_with_wall_guard(
+                        lambda: _gen_attempt(client, api_key), _chat_budget
+                    ),
+                    pass_key=True,
+                ),
+                announce=_chain_announce(progress, chat_chain),
+            )
+        finally:
+            if _hb_stop is not None:
+                _hb_stop.set()
+        # the chat brain's FINAL engine rides the reply's honesty line
+        chat_model_used = chat_chain.current
         calls = _extract_function_calls(response)
 
         # THE PSEUDO-CALL NET (see the net's header comment): whatever the

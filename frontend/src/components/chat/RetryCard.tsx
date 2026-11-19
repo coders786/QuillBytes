@@ -31,10 +31,14 @@ export interface RetryNotice {
   /** The attempt NOW running (2 of 3, 3 of 3). */
   attempt: number;
   max: number;
-  /** The engine label that spoke ("Gemini", "The author engine", "Network"). */
+  /** The engine label that spoke ("Gemini", "Engine 3.5-flash→3.7-flash",
+   *  "The author engine", "Network"). */
   label?: string;
   /** The ride is over — every announced attempt failed. */
   failed?: boolean;
+  /** The ride's honest words (#58) — the same simple-language line the
+   *  banner below the composer carries, so the card never speaks jargon. */
+  reason?: string;
 }
 
 /** How long an in-flight amber card stays on stage before it leaves on its
@@ -97,9 +101,14 @@ export function RetryCard({
               </span>
             </div>
             <p className="mt-0.5 text-[12.5px] leading-snug text-rose-700">
-              {notice.max} koshish ke baad bhi ruk gaya
-              {notice.label ? ` (${notice.label})` : ""}. Neeche Try Again dabayein
-              ya thori dair baad bhejein.
+              {notice.reason
+                ? notice.reason
+                : <>
+                  {notice.max} koshish ke baad bhi ruk gaya
+                  {notice.label ? ` (${notice.label})` : ""}. Neeche Try Again dabayein
+                  ya thori dair baad bhejein.
+                </>
+              }
             </p>
           </div>
           {onDismiss && (
@@ -153,8 +162,17 @@ export function RetryCard({
             </span>
           </div>
           <p className="mt-0.5 text-[12.5px] leading-snug text-amber-800">
-            {notice.label ? `${notice.label} ne ${notice.code ?? "network masla"} diya` : "Network mein thori si gadbad"}
-            {" — "}khud dobara bhej rahe hain. Koshish {notice.attempt} / {notice.max}.
+            {notice.code === 429
+              ? // THE QUOTA WORDING (#58): "resource exhausted" is a velocity
+                // window, not a network lie — the card says what it is.
+                "Gemini ki quota limit lagi — thora ruk kar khud dobara bhej rahe hain"
+              : notice.label
+                ? `${notice.label} ne ${notice.code ?? "network masla"} diya`
+                : "Network mein thori si gadbad"}
+            {" — "}
+            {notice.code === 429
+              ? `Koshish ${notice.attempt} / ${notice.max}.`
+              : `khud dobara bhej rahe hain. Koshish ${notice.attempt} / ${notice.max}.`}
           </p>
           <div className="mt-1.5 flex items-center gap-1" aria-hidden>
             {dots.map((i) => (

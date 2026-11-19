@@ -1624,7 +1624,7 @@ export async function sendComposeMessage(
  *  (engine=true means the turn already ran server-side — never silently
  *  re-send it). */
 export interface SkillEvent {
-  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding" | "clarify" | "token";
+  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding" | "clarify" | "token" | "thinking";
   phase?: string;
   skill?: string;
   status?: "running" | "done" | "failed" | "blocked";
@@ -1676,6 +1676,14 @@ export interface SkillEvent {
   attempt?: number;
   max_attempts?: number;
   label?: string;
+  /** status/heartbeat events (#58) — the engine's self-replacing liveness
+   *  tick ("Golu soch raha hai · 42s") during the silent thinking window. */
+  heartbeat?: boolean;
+  /** status/heartbeat events — the ticker's current words. */
+  message?: string;
+  /** thinking events (#58, "stream every thinking block") — one live delta
+   *  of the model's reasoning summary; the strip accumulates them. */
+  thinking?: boolean;
 }
 
 /** An error from the streaming path. `status` set = the server answered

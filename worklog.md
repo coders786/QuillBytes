@@ -1532,3 +1532,76 @@ a near-empty read whose registered template carried nothing.
   dpl_kgrntfe1...). THE HONEST COST: a teacher whose device already stored sd_voice_model=
   "gemini-3.7-flash" from the first build (shipped for minutes, pre-alias) reads back as Auto
   — the fall-back-on-read law handles it exactly as designed.
+
+## #58 — 2026-11-19 · THE EVERY-REQUEST KILLER DIES: the live probe that caught gemini-3.5-flash 503ing the deployed pool, the engine chain that hands a sick model's turn to a healthy one (announced, wall-guarded, quota-aware), the streams that can never go silent again (turn heartbeats), and Golu's thinking blocks + author heartbeat streaming live to the chat — "kill the bug which is interfering with every single request and giving back 503 error or resource exhausted error. stream every thinking block and code execution."
+
+User report (prod, screenshots): the digitize read ran 249s fine, then the NEXT message died
+three times as "NET · 3 koshish, phir bhi ruk gaya" — no honest reason anywhere, and separate
+503 / RESOURCE_EXHAUSTED verdicts on other turns.
+
+- THE DIAGNOSIS (all live, no guessing): (1) the deployed key pool is ONE key
+  (gemini_keys.env carries a single credential; _rotating's walk is a no-op) — so per-model
+  capacity failures hit the same key three times in a row; (2) a production model probe
+  through the real compose wire caught gemini-3.5-flash 503ing while flash-lite and 3.7
+  answered fine — and gemini-3.5-flash IS the paper author engine's default and the smart
+  router's urdu/english-with-sources brain, so every paper-creating turn rode a sick model;
+  (3) the compose stream went SILENT during long model calls — proxies cut the quiet
+  connection and the teacher's fetch died as a bare NET (the OCR console never had this bug
+  because its heartbeat already existed); (4) a capacity-sick model on the STREAMING wire
+  doesn't always 503 fast — it CONNECTS and produces nothing, eating its whole 150s SDK
+  window (caught on the 3.5-flash probe: 300s to the platform kill after one hop); (5) the
+  429 "resource exhausted" backoff was 1s/2.5s — all three attempts fired inside the SAME
+  quota window.
+
+- THE ENGINE CHAIN (compose_agent._EngineChain): the routed/picked model always rides FIRST;
+  every retryable failure hands the next attempt to the NEXT model in a health-ordered chain
+  (3.5-flash → 3.7-flash → 3.8-flash → 3.6-flash → flash-lite, cursor persists per instance
+  so the last healthy engine goes first next time). THE HOP IS ANNOUNCED — the curated card
+  fires with the verbatim code and the label "Engine 3.5-flash→3.7-flash", and the stale
+  draft resets so a dead attempt's partial words never bleed into the next attempt. Wired on
+  the chat brain AND the author round (_author_candidate). The OCR extraction loop got the
+  same chain (gemini_provider.EXTRACTION_ENGINE_CHAIN) with the hop in the announcement.
+
+- THE WALL GUARD (#58): a chat attempt may never eat the turn — 75s budget plain talk /
+  120s with sources; past it the attempt is declared stalled (code-less transport failure →
+  retryable → the chain hops) and the leaked worker dies on the SDK's own request timeout.
+  THE EPOCH GATE: every attempt takes a fresh token/thought callback epoch, so a stalled
+  stream that wakes up late can never pollute the next attempt's live draft.
+
+- QUOTA-AWARE BACKOFF (dispatch.py): a 429 parses Google's own retryDelay out of the error
+  body and waits min(parsed, 25s) — never blind-fires into a closed window; other codes keep
+  the snappy blip pause; ±15% jitter so concurrent teachers never retry in lockstep.
+
+- THE TURN HEARTBEAT (compose_agent._start_turn_heartbeat): a daemon ticker emits a
+  self-replacing status event every 6s during every silent model call — chat brain
+  ("Golu soch raha hai · Ns") AND author round ("Document likha ja raha hai · Ns") — so the
+  NDJSON stream visibly breathes, no proxy ever cuts it, and the working row shows the live
+  seconds instead of a frozen spinner.
+
+- THE LIVE THINKING (the mandate): _agent_generate now sends include_thoughts=True (current-
+  generation models; 2.5 stays budget-only) and every thought delta rides the wire as a
+  {"type":"thinking"} event the instant it arrives. THE UI: a calm collapsible "Golu ki soch"
+  strip above the reply draft (muted zinc, capped height, slim scroll, auto-folds the moment
+  the reply's own words start, expandable), and the turn's final reasoning stays reachable as
+  a one-line collapsed chip under the replies. Guiding, never overwhelming. (The SDK's .text
+  getter filters thought parts — the sync path and the follow-up tool loop stay clean;
+  thought signatures ride the parts as-is.)
+
+- THE HONEST FAILURE WORDS: the rose card carries the same simple-language reason the banner
+  does (never machine junk, never a bare NET), and a 429 in-flight card now says what it is —
+  "Gemini ki quota limit lagi — thora ruk kar khud dobara bhej rahe hain" — not a network lie.
+
+- LIVE E2E ON PROD (three probes + a real browser turn): the sick-engine turn (model pick
+  gemini-3.5-flash) LANDED IN 7 SECONDS — 503 → announced hop → healthy engine → final (was:
+  death after three identical attempts); a stalled 3.7-flash attempt was wall-guarded at 75s,
+  hopped to 3.5-flash announced, and the turn LANDED (219s, 36 heartbeats, zero silence);
+  flash-lite control landed in 2-4s with thinking deltas on the wire; the browser turn (real
+  page, teed fetch) carried the thinking delta, the landed chip rendered, and the full paper
+  pipeline landed its card (Class 4 maths test, WhatsApp/PDF actions). The served bundle
+  greps: "Golu ki soch", "quota limit lagi" — both present.
+
+- GATES: 426 backend tests green (the four fakes gained the on_thought kwarg — signature
+  maintenance, zero behavior change); tsc clean; deploy READY (dpl_gcr8zerc…). Note: the
+  deploy ran with the upload-only action — the local gemini_keys.env's single credential is
+  INVALID (401 live) and the deployed env's working pool predates it; the env action must
+  never be re-run until that file carries a valid key.

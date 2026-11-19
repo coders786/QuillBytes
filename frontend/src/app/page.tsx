@@ -3,7 +3,9 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
   Bell,
+  Brain,
   Camera,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Download,
@@ -304,6 +306,40 @@ function friendlyError(e: unknown): string {
 }
 
 /**
+ * THE LANDED THINKING CHIP (#58, user mandate: "stream every thinking
+ * block"): the turn's final reasoning stays reachable as one quiet,
+ * collapsed line under the replies — honest process, zero pressure. A tap
+ * opens the muted strip (capped height, slim scroll); another tap folds it
+ * away. This is the guiding-not-overwhelming half of the mandate: the
+ * process is present for anyone who wants it, invisible for anyone who
+ * doesn't.
+ */
+function LandedThinkingChip({ text }: { text: string }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="w-full max-w-[92%] px-1">
+      <button
+        onClick={() => setOpen((o) => !o)}
+        className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-400 hover:text-zinc-600 transition"
+        aria-expanded={open}
+      >
+        <Brain className="w-3 h-3" aria-hidden />
+        Golu ki soch
+        <ChevronDown
+          className={`w-3 h-3 transition-transform ${open ? "rotate-180" : ""}`}
+          aria-hidden
+        />
+      </button>
+      {open && (
+        <div className="mt-1 max-h-44 overflow-y-auto sd-chat-scroll rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-[12px] leading-relaxed text-zinc-500 whitespace-pre-wrap">
+          {text}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/**
  * displayAssistantText — the display-layer net for OLD history: turns stored
  * before the backend's pseudo-call net may still carry the lite brain's
  * leaked tool-call text ("<call:default_api:save_intake{...}>"). The brain
@@ -567,6 +603,20 @@ export default function ChatPage() {
   // possible"): the reply's own words stream into this draft bubble WHILE
   // the turn runs — the teacher reads as the model writes.
   const [liveDraft, setLiveDraft] = useState("");
+  // THE LIVE THINKING (#58, user mandate: "stream every thinking block"):
+  // the model's reasoning summaries stream in as thinking events and render
+  // in a calm collapsible strip above the reply draft — guiding, never a
+  // wall of text: collapsed by the first reply token, expandable, and the
+  // final strip rides under the landed reply for this turn only.
+  const [liveThinking, setLiveThinking] = useState("");
+  const [thinkingOpen, setThinkingOpen] = useState(true);
+  // THE HEARTBEAT LINE (#58): the engine's self-replacing liveness ticker
+  // ("Golu soch raha hai · 42s") shown in the working row during the silent
+  // thinking window — proof the ride is alive, never a frozen spinner.
+  const [heartbeatMsg, setHeartbeatMsg] = useState<string | null>(null);
+  // The turn's final captured thinking — a collapsed one-line chip under
+  // the landed reply (expandable). In-memory, this turn only.
+  const [landedThinking, setLandedThinking] = useState<string | null>(null);
   // THE VISIBLE RETRY (user mandate: a curated, notified retry UI on every
   // odd status code): the cards for the turn in flight, then the quiet
   // chips that stay on the landed reply. `retryFailed` is the exhausted
@@ -575,6 +625,9 @@ export default function ChatPage() {
   const [landedRetries, setLandedRetries] = useState<RetryNotice[]>([]);
   const [retryFailed, setRetryFailed] = useState<RetryNotice | null>(null);
   const turnRetrySeq = useRef(0);
+  // The thinking text accumulator — a ref so the turn's async flow can
+  // capture the FINAL thinking at landing (state would be stale there).
+  const liveThinkingRef = useRef("");
   // THE LIBRARY VIEW (user mandate: a past paper shows on screen from any
   // chat) — the recalled artifact renders in its own slide-over, the chat
   // underneath stays untouched.
@@ -1122,8 +1175,10 @@ export default function ChatPage() {
   }, []);
 
   /** THE LIVE ANSWER: the reply's words stream in as they are written.
-   *  A reset event clears the draft — a new agent step is speaking. */
+   *  A reset event clears the draft — a new agent step is speaking. The
+   *  first real word also folds the thinking strip (the answer has begun). */
   const onToken = useCallback((text: string, reset: boolean) => {
+    if (!reset && text) setThinkingOpen(false);
     setLiveDraft((prev) => (reset ? "" : prev + text));
   }, []);
 
@@ -1160,6 +1215,17 @@ export default function ChatPage() {
    *  matching open row; an error carrying a session applies it (the
    *  apology turn is already persisted server-side). */
   const applySkillEvent = useCallback((ev: SkillEvent) => {
+    if (ev.type === "thinking") {
+      // THE LIVE THINKING (#58): the model's reasoning summary deltas
+      // accumulate into the thinking strip. Calm by design — no phase
+      // change, no rail row; the strip is its own quiet surface.
+      const delta = ev.text || "";
+      if (delta) {
+        liveThinkingRef.current += delta;
+        setLiveThinking(liveThinkingRef.current);
+      }
+      return;
+    }
     if (ev.type === "status") {
       if (ev.phase === "retry") {
         // THE VISIBLE RETRY — the backend announced a code and is retrying.
@@ -1169,6 +1235,12 @@ export default function ChatPage() {
           ev.max_attempts ?? 3,
           ev.label
         );
+        return;
+      }
+      if (ev.heartbeat) {
+        // THE HEARTBEAT (#58): a self-replacing liveness tick — it updates
+        // the working line in place and NEVER spawns a rail row.
+        setHeartbeatMsg(ev.message || null);
         return;
       }
       setSkillPhase(ev.phase || null);
@@ -1404,6 +1476,13 @@ export default function ChatPage() {
       setRetryFailed(null);
       setLandedRetries([]);
       setLiveDraft("");
+      // THE LIVE THINKING reset (#58): a fresh turn opens a fresh thinking
+      // strip; the last turn's captured thinking goes with its reply.
+      liveThinkingRef.current = "";
+      setLiveThinking("");
+      setThinkingOpen(true);
+      setHeartbeatMsg(null);
+      setLandedThinking(null);
       setLiveClarify(null); // a fresh turn replaces the live clarify card
       // #51: the previous turn's guided-flow cards (category grid, template
       // shelf) must never float under the new turn — a failed turn used to
@@ -1564,6 +1643,14 @@ export default function ChatPage() {
           void refreshSessions();
         }
         let landedKey: string | null = null;
+        // THE THINKING CAPTURE (#58): the turn landed — its live thinking
+        // strip folds into the reply as a collapsed chip (this turn only).
+        if (liveThinkingRef.current.trim()) {
+          setLandedThinking(liveThinkingRef.current.trim());
+          setLiveThinking("");
+          setThinkingOpen(true);
+        }
+        setHeartbeatMsg(null);
         if (next) {
           // THE OWNERSHIP GATE (#51): the turn lands on the screen only when
           // the teacher is still on the chat it was launched from. A turn
@@ -1715,6 +1802,9 @@ export default function ChatPage() {
             max: RETRY_MAX_ATTEMPTS,
             label: engine ? (code ? "Gemini" : undefined) : "Network",
             failed: true,
+            // THE HONEST WORDS (#58): the card carries the same simple-language
+            // line as the banner — never machine junk, never a bare "NET".
+            reason: friendlyError(e),
           });
           // #51 (the words never vanish): the failed words go back into the
           // composer — editable, visible, re-sendable — while the rose card
@@ -1733,6 +1823,7 @@ export default function ChatPage() {
         setSkillRows([]);
         setSkillPhase(null);
         setLiveDraft(""); // the live answer became the landed reply (or the failure cards)
+        setHeartbeatMsg(null); // the heartbeat never outlives the turn
         // #51: a turn that ended without landing (failure, cancel) leaves NO
         // guided-flow card behind for the next turn to inherit.
         setLiveOnboarding(null);
@@ -3844,6 +3935,42 @@ export default function ChatPage() {
                 </div>
               )}
 
+              {/* THE LIVE THINKING STRIP (#58, user mandate: "stream every
+                  thinking block"): the model's reasoning renders AS it
+                  thinks — a calm, collapsible, muted strip. Auto-folds the
+                  moment the reply's own words start (the answer outranks the
+                  process); tap to peek again. Capped height + tiny type: a
+                  guiding signal, never an overwhelming wall. */}
+              {turnOwned && sending && liveThinking.trim() && (
+                <div className="w-full max-w-[92%] animate-fade-up" aria-live="polite">
+                  <button
+                    onClick={() => setThinkingOpen((o) => !o)}
+                    className="flex items-center gap-1.5 px-1 py-1 text-[11px] font-bold uppercase tracking-wide text-zinc-400 hover:text-zinc-600 transition"
+                    aria-expanded={thinkingOpen}
+                  >
+                    <Brain className={thinkingOpen ? "w-3.5 h-3.5" : "w-3.5 h-3.5 opacity-60"} aria-hidden />
+                    {thinkingOpen ? "Golu ki soch" : "Golu ki soch — dekhein"}
+                    <ChevronDown
+                      className={`w-3 h-3 transition-transform ${thinkingOpen ? "rotate-180" : ""}`}
+                      aria-hidden
+                    />
+                  </button>
+                  {thinkingOpen && (
+                    <div className="mt-0.5 max-h-44 overflow-y-auto sd-chat-scroll rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-[12px] leading-relaxed text-zinc-500 whitespace-pre-wrap">
+                      {liveThinking.trim()}
+                      <span className="inline-block w-[2px] h-3 ml-0.5 align-middle bg-zinc-400 animate-pulse" aria-hidden />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* THE LANDED THINKING CHIP (#58): the turn's final reasoning
+                  stays reachable as one quiet, collapsed line under the
+                  replies — honest process, zero pressure. */}
+              {!sending && landedThinking && (
+                <LandedThinkingChip text={landedThinking} />
+              )}
+
               {/* Optimistic teacher bubble while the engine thinks — the
                   LIVE skill rail (user mandate) rides under it when the
                   stream reports skills; the plain phrase is the fallback. */}
@@ -3883,14 +4010,14 @@ export default function ChatPage() {
                           rows={skillRows}
                           phase={skillPhase}
                           elapsed={elapsed}
-                          etaText={workingPhrase(Boolean(optimisticImage))}
+                          etaText={heartbeatMsg || workingPhrase(Boolean(optimisticImage))}
                         />
                       ) : (
                         <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
                           <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
                           <span className="min-w-0 truncate">
-                            {workingPhrase(Boolean(optimisticImage))}
-                            {elapsed > 0 ? ` · ${elapsed}s` : ""}
+                            {heartbeatMsg || workingPhrase(Boolean(optimisticImage))}
+                            {!heartbeatMsg && elapsed > 0 ? ` · ${elapsed}s` : ""}
                           </span>
                         </div>
                       )}
