@@ -4215,6 +4215,7 @@ export default function ChatPage() {
               onAttach={(e) => void handleGalleryPick(e)}
               onSpeak={toggleVoice}
               voiceActive={voice.active}
+              micDead={voice.micDead}
               hasAttachments={pendingFiles.length > 0}
             />
 

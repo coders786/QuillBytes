@@ -41,6 +41,7 @@ export default function Composer({
   disabled,
   hasAttachments,
   voiceActive,
+  micDead,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -56,6 +57,9 @@ export default function Composer({
   hasAttachments?: boolean;
   /** The hands-free session is live — the mark holds the line open. */
   voiceActive?: boolean;
+  /** #61: the mic track is digitally silent — the mark turns RED and the
+   *  placeholder stops claiming Golu can hear. */
+  micDead?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const galleryRef = useRef<HTMLInputElement | null>(null);
@@ -83,25 +87,33 @@ export default function Composer({
       <div className="flex-1 min-w-0 flex items-end rounded-[20px] border border-zinc-300 bg-white focus-within:border-zinc-500 focus-within:ring-2 focus-within:ring-zinc-900/10 transition sd-prompt">
         {/* THE HANDS-FREE TOGGLE — Golu's own voice mark, permanently on
             the left; solid black while the session lives (he is listening
-            right now — talking is enough, barge-in included). */}
+            right now — talking is enough, barge-in included). #61: while
+            the mic track is digitally silent the mark turns RED — the one
+            persistent indication at the exact place the teacher looks. */}
         <button
           type="button"
           onClick={onSpeak}
           disabled={disabled}
           className={`ml-1 self-center w-9 h-9 shrink-0 rounded-full flex items-center justify-center transition disabled:opacity-40 ${
-            voiceActive
+            voiceActive && micDead
+              ? "bg-red-600 text-white shadow-sm animate-pulse-soft"
+              : voiceActive
               ? "bg-zinc-900 text-white shadow-sm"
               : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
           }`}
           id="composer-voice-btn"
           title={
             voiceActive
-              ? "Voice chalu hai — band karne ke liye tap karein"
+              ? micDead
+                ? "Mic khamosh hai — mic check karein ya band karein"
+                : "Voice chalu hai — band karne ke liye tap karein"
               : "Hands-free bolein — Golu sunta aur jawab deta hai"
           }
           aria-label={
             voiceActive
-              ? "Hands-free session band karein"
+              ? micDead
+                ? "Mic khamosh hai — mic check karein"
+                : "Hands-free session band karein"
               : "Hands-free session shuru karein"
           }
           aria-pressed={voiceActive}
@@ -121,7 +133,13 @@ export default function Composer({
             }
           }}
           rows={1}
-          placeholder={voiceActive ? "Yahan bhi likh sakte hain — Golu sun raha hai" : "Kya banana hai?"}
+          placeholder={
+            voiceActive && micDead
+              ? "Mic awaaz nahi de raha — filhaal type karein, ya mic check karein"
+              : voiceActive
+              ? "Yahan bhi likh sakte hain — Golu sun raha hai"
+              : "Kya banana hai?"
+          }
           className="flex-1 min-w-0 resize-none bg-transparent pl-1.5 pr-1 py-2.5 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[104px] overflow-y-auto"
           aria-label="Golu ko message likhein"
         />

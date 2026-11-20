@@ -94,6 +94,12 @@ const CTX_RESUME_MS = 15_000;
 // no live messages either, so silence alone can NOT mean death; the real
 // discriminator is CLEAR local speech answered with NOTHING by the server.
 const LIVE_WITNESS_FRAMES = 90; // ~1.5s of answered-with-nothing speech
+// #61 THE MIC HEAL WINDOW: a dead-track verdict earns ONE automatic
+// re-acquire (a device-selection race, a BT reconnect, another app letting
+// go — a fresh getUserMedia often just fixes it); the red pill behind it
+// lets the teacher demand as many re-checks as they like.
+const HEAL_LIFE_MS = 3_200; // how long a healed stream gets to prove life
+const SUSP_ASK_MS = 4_000; // the mid-session suspension ask cadence
 
 export interface VoicePanelQuestion {
   label: string;
@@ -238,6 +244,12 @@ class VoiceAgent {
   private watchdogAt = 0;
   private zeroSince = 0; // the dead-mic detector's clock
   private deadMicSaid = false;
+  // #61: the mid-session suspension + heal machine
+  private lastLifeAt = 0; // the last tick the analyser saw ANY life
+  private suspAskAt = 0; // the suspension ask's cadence clock
+  private healing = false; // a mic re-check is in flight
+  private healSeq = 0; // cancels a heal whose session died mid-check
+  private deadMicAutoHealed = false; // ONE auto heal per death; the pill is manual
 
   // capture ring
   private chunks: Float32Array[] = [];
@@ -450,6 +462,9 @@ class VoiceAgent {
           } catch {
             this.liveActive = false;
             setVoiceState({ brain: "relay" });
+            // #61: the fallback used to be invisible — the picker said Live
+            // 3.1 while the session quietly rode the relay. One honest line.
+            whisperError("Live dimagh nahi khula — filhaal relay par bol raha hoon");
           }
           if (stale()) return; // #51: cancelled while the live brain spun up
         }
@@ -465,6 +480,7 @@ class VoiceAgent {
         } catch {
           this.liveActive = false;
           setVoiceState({ brain: "relay" });
+          whisperError("Live dimagh nahi khula — filhaal relay par bol raha hoon");
         }
         if (stale()) return; // #51: cancelled while the live brain spun up
       }
@@ -472,10 +488,13 @@ class VoiceAgent {
       window.clearTimeout(ceiling); // armed (or relay fallback armed) — the promise held
       this.setPhase("listening");
       // THE CONNECTED PROOF — the mic graph is up, the engine is armed.
-      setVoiceState({ micLive: true });
+      setVoiceState({ micLive: true, micDead: false, healing: false });
       this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
       this.zeroSince = 0;
       this.deadMicSaid = false;
+      this.lastLifeAt = performance.now();
+      this.suspAskAt = 0;
+      this.deadMicAutoHealed = false;
       this.startVadLoop();
     } catch (e) {
       window.clearTimeout(ceiling);
@@ -511,6 +530,8 @@ class VoiceAgent {
     this.history = [];
     this.intakes = [];
     this.relayModel = undefined;
+    this.healing = false;
+    this.deadMicAutoHealed = false;
     voiceAmplitude.current = 0;
     micLevel.current = 0;
     setVoiceState({
@@ -521,6 +542,8 @@ class VoiceAgent {
       brain: "relay",
       error: null,
       micLive: false,
+      micDead: false,
+      healing: false,
     });
   }
 
@@ -551,10 +574,141 @@ class VoiceAgent {
     this.deadMicSaid = false;
   }
 
+  // ------------------------------------------------------------------
+  // #61 THE DEAD-MIC STATE — a verdict, a self-heal and a retry pill
+  // ------------------------------------------------------------------
+
+  /** The track is delivering digital silence while the session poses as
+   *  live — the exact "no reply, no sending, no output" report. This is a
+   *  STATE (sticky red line, red badge, red mic mark, honest placeholder,
+   *  retry pill), not a 3.8s hiccup; and it earns ONE automatic re-acquire
+   *  before the teacher even finishes reading the line. */
+  private declareMicDead(msg?: string): void {
+    setVoiceState({ micDead: true });
+    whisperError(
+      msg ||
+        "Mic bilkul khamosh hai — kisi aur app ya tab ne mic pakra hai (Zoom, WhatsApp, call), mic mute hai, ya headset ka mic gayab hai. Theek kar ke neeche 'Mic dobara check karein' dabayein — ya filhaal type karein.",
+      true
+    );
+    if (!this.deadMicAutoHealed) {
+      this.deadMicAutoHealed = true;
+      void this.healMic();
+    }
+  }
+
+  /** The teacher's tap on the red pill — as many re-checks as they like. */
+  async retryMic(): Promise<void> {
+    if (this.phase === "off" || this.healing) return;
+    this.deadMicAutoHealed = true; // manual retries own the duty from here
+    await this.healMic();
+  }
+
+  /** Re-acquire the mic IN PLACE (#61) — the ctx, the worklet, the analyser,
+   *  the DSP chain and (if live) the socket all survive; only the silent
+   *  stream is swapped for a fresh getUserMedia. A permission already
+   *  granted needs no gesture, so this runs safely straight from the VAD
+   *  verdict — the exact recovery for a device-selection race, a BT
+   *  reconnect, or another app that just let the mic go. */
+  private async healMic(): Promise<void> {
+    const ctx = this.ctx;
+    const analyser = this.micAnalyser;
+    const capture = this.captureNode;
+    if (!ctx || !analyser || !capture) return;
+    if (this.phase === "off" || this.healing) return;
+    const seq = ++this.healSeq;
+    this.healing = true;
+    setVoiceState({ healing: true });
+    try {
+      // Drop the silent stream; every downstream node survives.
+      try {
+        this.micSource?.disconnect();
+      } catch {
+        /* already dead */
+      }
+      this.micSource = null;
+      this.micStream?.getTracks().forEach((t) => t.stop());
+      this.micStream = null;
+      if (ctx.state !== "running") {
+        await ctx.resume().catch(() => undefined);
+      }
+      const fresh = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true, // Golu hears the room, not himself
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+      if (seq !== this.healSeq || getVoiceState().phase === "off" || this.ctx !== ctx) {
+        fresh.getTracks().forEach((t) => t.stop());
+        return;
+      }
+      this.micStream = fresh;
+      this.micSource = ctx.createMediaStreamSource(fresh);
+      this.micSource.connect(analyser); // the VAD keeps its ears
+      this.micSource.connect(capture); // live/relay keep their feed
+      this.wireTrackGuards(fresh);
+      // Judge the fresh stream by the same law — settle, then listen for
+      // life; a re-armed detector re-declares death if it stays silent.
+      this.zeroSince = 0;
+      this.deadMicSaid = false;
+      const alive = await this.waitForMicLife(HEAL_LIFE_MS);
+      if (seq !== this.healSeq || getVoiceState().phase === "off") return;
+      if (alive && getVoiceState().micDead) {
+        this.deadMicAutoHealed = false;
+        setVoiceState({ micDead: false, error: null });
+        whisperError("Mic wapas aa gaya — bol dein");
+      }
+      // Still silent: the sticky line, the red badge and the pill stay —
+      // the verdict stands until the teacher fixes the device and taps.
+    } catch {
+      /* the re-acquire itself refused — the sticky state says the rest */
+    } finally {
+      if (seq === this.healSeq) {
+        this.healing = false;
+        setVoiceState({ healing: false });
+      }
+    }
+  }
+
+  /** True if the analyser saw life within the window (settle + judge). */
+  private async waitForMicLife(ms: number): Promise<boolean> {
+    await new Promise((r) => window.setTimeout(r, 600)); // stream settle
+    const deadline = performance.now() + ms;
+    while (performance.now() < deadline) {
+      if (performance.now() - this.lastLifeAt < 700) return true;
+      await new Promise((r) => window.setTimeout(r, 200));
+    }
+    return performance.now() - this.lastLifeAt < 700;
+  }
+
+  /** #54/#61: the track lie detectors — the OS can mute or kill the track
+   *  under a granted permission at any moment (another app took the mic, a
+   *  BT headset vanished). MUTE joins the dead-mic STATE (sticky red + the
+   *  one automatic re-check); ENDED ends the session honestly (sticky). */
+  private wireTrackGuards(stream: MediaStream) {
+    for (const track of stream.getAudioTracks()) {
+      track.addEventListener("mute", () => {
+        if (getVoiceState().phase === "off") return;
+        this.declareMicDead(
+          "Mic doosre app ne pakar liya — usay band karein, phir neeche 'Mic dobara check karein' dabayein"
+        );
+      });
+      track.addEventListener("ended", () => {
+        if (getVoiceState().phase === "off") return;
+        whisperError("Mic band ho gaya — dobara tap kar ke shuru karein", true);
+        this.stop();
+      });
+    }
+  }
+
   /** #51: the suspended-context rescue — iOS Safari suspends the graph on a
-   *  call/background; resuming on return keeps the session honest. */
+   *  call/background; resuming on return keeps the session honest.
+   *  #61: called from EVERY pointerdown while a session lives — a tap is a
+   *  gesture, the one currency iOS accepts to wake a mid-session sleeper. */
   resumeContext() {
-    void this.ctx?.resume().catch(() => undefined);
+    if (this.ctx && this.ctx.state !== "running") {
+      void this.ctx.resume().catch(() => undefined);
+    }
   }
 
   private liveSystemPrompt(): string {
@@ -649,21 +803,12 @@ class VoiceAgent {
     this.micSource.connect(this.micAnalyser);
     this.micSource.connect(this.captureNode);
 
-    // THE TRACK LIE DETECTORS (#54): the OS can mute or kill the track
-    // under a granted permission at any moment (another app took the mic,
-    // a BT headset vanished) — the graph keeps "running" and the VU meter
-    // reads a flat zero. The session must SAY so, not pose as live.
-    for (const track of this.micStream.getAudioTracks()) {
-      track.addEventListener("mute", () => {
-        if (getVoiceState().phase === "off") return;
-        whisperError("Mic doosre app ne pakar liya — usay band kar ke dobara bolein");
-      });
-      track.addEventListener("ended", () => {
-        if (getVoiceState().phase === "off") return;
-        whisperError("Mic band ho gaya — dobara shuru karein");
-        this.stop();
-      });
-    }
+    // THE TRACK LIE DETECTORS (#54, rebuilt #61): the OS can mute or kill
+    // the track under a granted permission at any moment (another app took
+    // the mic, a BT headset vanished). MUTE joins the dead-mic STATE now
+    // (sticky red + the one automatic re-check) — a whisper that vanished
+    // in 3.8s posed as live. ENDED ends the session honestly (sticky).
+    this.wireTrackGuards(this.micStream);
 
     this.dsp = await createVoiceDsp(ctx);
     this.dspData = new Float32Array(this.dsp.analyser.fftSize);
@@ -705,6 +850,10 @@ class VoiceAgent {
     this.busy = false;
     this.zeroSince = 0;
     this.deadMicSaid = false;
+    this.healing = false;
+    this.deadMicAutoHealed = false;
+    this.lastLifeAt = 0;
+    this.suspAskAt = 0;
   }
 
   // ------------------------------------------------------------------
@@ -736,6 +885,38 @@ class VoiceAgent {
       // THE EARS' VU METER — the mic level rides the shared ref (the
       // listening bars read it in their own rAF; zero React renders).
       micLevel.current += (Math.min(1, rms * 6) - micLevel.current) * 0.35;
+
+      // #61: ANY life above the dead floor is life — the heal verdict and
+      // the self-recovery below both read this clock.
+      if (rms >= ZERO_LIFE_FLOOR) this.lastLifeAt = now;
+
+      // #61 THE MID-SESSION SUSPENSION GATE: a context that suspends AFTER
+      // the start gate (an iOS interruption, an Android audio-focus loss,
+      // a Windows device swap) reads as digital silence — the dead-mic
+      // clock would blame the MIC for a sleeping ENGINE. Wake attempts +
+      // the honest ask instead; the zero clock rests while suspended.
+      if (ctx.state !== "running") {
+        this.zeroSince = 0;
+        if (now >= this.suspAskAt) {
+          this.suspAskAt = now + SUSP_ASK_MS;
+          void ctx.resume().catch(() => undefined);
+          if (!getVoiceState().micDead) {
+            whisperError("Awaaz engine so gaya hai — screen par kahin tap karein");
+          }
+        }
+        return;
+      }
+
+      // #61 SELF-RECOVERY: the mic was declared dead and then life came
+      // back on its own (the other app let go, the headset reconnected) —
+      // the red state lifts itself the moment the ears hear ANYTHING.
+      if (getVoiceState().micDead && rms >= ZERO_LIFE_FLOOR) {
+        this.deadMicSaid = false;
+        this.zeroSince = 0;
+        this.deadMicAutoHealed = false;
+        setVoiceState({ micDead: false, error: null });
+        whisperError("Mic wapas aa gaya — bol dein");
+      }
 
       // Adaptive noise floor — #54: it learns ONLY while merely listening
       // (it used to chase the teacher's own speech level during "hearing",
@@ -778,14 +959,18 @@ class VoiceAgent {
         /* still settling after a turn — hold the watchdogs */
       } else if (!this.capturing && this.phase === "listening") {
         // Honest ears: nothing crossed the start gate for a while → say
-        // the mic is live but no word is arriving.
-        if (now >= this.watchdogAt) {
+        // the mic is live but no word is arriving. (#61: suppressed while
+        // the dead-mic STATE owns the line — alternating red messages were
+        // noise on top of a lie.)
+        if (now >= this.watchdogAt && !getVoiceState().micDead) {
           this.watchdogAt = now + LISTEN_WATCHDOG_MS;
           whisperError("Mic zinda hai par awaaz nahi — thora qareeb aa kar bolein");
         }
         // DIGITAL silence is not a quiet room: flat zero for seconds means
         // the track is lying (another app holds the mic / the BT went
-        // away / the driver granted and gave nothing). Say it once.
+        // away / the driver granted and gave nothing). #61: the verdict is
+        // a sticky STATE with one automatic self-heal — not a 3.8s hiccup
+        // that vanishes and leaves MIC LIVE posing over dead ears.
         if (!this.deadMicSaid) {
           if (rms >= ZERO_LIFE_FLOOR) {
             this.zeroSince = 0;
@@ -793,9 +978,7 @@ class VoiceAgent {
             if (!this.zeroSince) this.zeroSince = now;
             else if (now - this.zeroSince >= ZERO_DEAD_MS) {
               this.deadMicSaid = true;
-              whisperError(
-                "Mic awaaz nahi de raha — doosra app mic pakre hue hai ya headset nikal gaya. Check kar ke dobara bolein."
-              );
+              this.declareMicDead();
             }
           }
         }
@@ -1290,6 +1473,17 @@ if (typeof window !== "undefined" && typeof document !== "undefined") {
     if (getVoiceState().phase === "off") return;
     voiceAgent.resumeContext();
   });
+  // #61: a tap anywhere is a gesture — the one currency iOS accepts to wake
+  // an engine that suspends MID-session (the #60 gate only covers the
+  // start). The engine itself checks state before touching resume().
+  document.addEventListener(
+    "pointerdown",
+    () => {
+      if (getVoiceState().phase === "off") return;
+      voiceAgent.resumeContext();
+    },
+    true
+  );
 }
 
 /** React binding — reads the store; hooks ride a ref into the agent. */

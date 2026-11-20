@@ -47,6 +47,16 @@ export interface VoiceStoreState {
    *  connected"): true the moment the mic graph is live and the engine is
    *  armed — the UI shows a MIC LIVE badge, not just a silent hope. */
   micLive: boolean;
+  /** #61 THE DEAD-MIC STATE: the track is delivering digital silence while
+   *  the session poses as live — the exact "no reply, no sending, no output"
+   *  report. A STATE, not a 3.8s hiccup: the sticky red line stays, the MIC
+   *  LIVE badge turns red, the composer's mic mark turns red, and a retry
+   *  pill re-checks the mic in place — until life returns or the teacher
+   *  ends the session. */
+  micDead: boolean;
+  /** #61: a mic re-check (the one automatic self-heal or the teacher's retry
+   *  pill) is in flight — the pill shows its spinner. */
+  healing: boolean;
 }
 
 const initial: VoiceStoreState = {
@@ -59,6 +69,8 @@ const initial: VoiceStoreState = {
   readySeq: 0,
   brain: "relay",
   micLive: false,
+  micDead: false,
+  healing: false,
 };
 
 let state: VoiceStoreState = initial;

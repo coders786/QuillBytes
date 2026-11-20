@@ -8,7 +8,9 @@ import {
   useState,
   type RefObject,
 } from "react";
+import { RotateCcw } from "lucide-react";
 import Mascot, { celLight, type MascotMood } from "@/components/chat/Mascot";
+import { voiceAgent } from "@/lib/voice/engine";
 import { micLevel, useVoiceState, voiceAmplitude, type VoicePhase } from "@/lib/voice/store";
 
 /**
@@ -209,7 +211,7 @@ export default function GoluCel({
   /** The reserved empty seat beside the SonarDocs title — his perch, his home. */
   goluSeatRef: RefObject<HTMLSpanElement | null>;
 }) {
-  const { phase, heard, error, notedSeq, reply, micLive } = useVoiceState();
+  const { phase, heard, error, notedSeq, reply, micLive, micDead, healing } = useVoiceState();
   const active = phase !== "off";
   const [mounted, setMounted] = useState(false);
   const [noted, setNoted] = useState(false);
@@ -512,8 +514,11 @@ export default function GoluCel({
             whether a word is being heard — never a silent hope. #60: the
             badge lights only when the graph is truly ARMED (micLive) —
             during "starting" the phase line names the ask instead, so
-            MIC LIVE is never a claim ahead of the truth. */}
-        {active && !error && (
+            MIC LIVE is never a claim ahead of the truth. #61: the dead-mic
+            STATE owns this space instead — red badge, the meter STAYS
+            (the teacher can watch for life while fixing the device), the
+            sticky line and the retry pill below. */}
+        {active && !error && !micDead && (
           <>
             {micLive && (
               <span
@@ -550,10 +555,48 @@ export default function GoluCel({
           </>
         )}
 
+        {/* #61 THE DEAD-MIC STATE — the red badge says the ears are silent,
+            the VU meter STAYS ON (speak and watch: no bars = the device is
+            the problem, not the app), and the pill re-checks the mic in
+            place. The sticky line itself lives in the error block below. */}
+        {active && micDead && (
+          <span
+            className="mt-0.5 inline-flex items-center gap-1.5 rounded-full bg-red-50 border border-red-200 px-2.5 py-1 text-[10px] font-bold text-red-600 shadow-sm"
+            role="status"
+          >
+            <span className="relative flex w-2 h-2">
+              <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-red-400 opacity-60" />
+              <span className="relative inline-flex rounded-full w-2 h-2 bg-red-500" />
+            </span>
+            MIC AWAAZ NAHI
+            <MicMeter active={active} />
+          </span>
+        )}
+
         {error && (
           <p className="mt-0.5 px-3 text-center text-[11.5px] font-semibold text-red-600 leading-tight max-w-[86vw] sm:max-w-sm">
             {error}
           </p>
+        )}
+
+        {/* #61: the retry pill — 44px target, spinner while the re-check
+            runs, as many attempts as the teacher wants. */}
+        {active && micDead && (
+          <button
+            type="button"
+            onClick={() => void voiceAgent.retryMic()}
+            disabled={healing}
+            className="pointer-events-auto mt-1 min-h-[44px] px-4 py-2 inline-flex items-center gap-2 rounded-full bg-red-600 text-white text-[12px] font-bold shadow-md hover:bg-red-700 active:scale-95 transition disabled:opacity-60"
+            title="Mic dobara khol kar check karein"
+            aria-label="Mic dobara check karein"
+          >
+            {healing ? (
+              <span className="w-3.5 h-3.5 border-2 border-white/40 border-t-white rounded-full animate-spin" />
+            ) : (
+              <RotateCcw className="w-3.5 h-3.5" />
+            )}
+            {healing ? "Check kar raha hoon…" : "Mic dobara check karein"}
+          </button>
         )}
 
         {/* THE NOTED WHISPER — the invisible auto-fill's only trace. */}
