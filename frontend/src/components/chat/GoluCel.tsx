@@ -209,7 +209,7 @@ export default function GoluCel({
   /** The reserved empty seat beside the SonarDocs title — his perch, his home. */
   goluSeatRef: RefObject<HTMLSpanElement | null>;
 }) {
-  const { phase, heard, error, notedSeq, reply } = useVoiceState();
+  const { phase, heard, error, notedSeq, reply, micLive } = useVoiceState();
   const active = phase !== "off";
   const [mounted, setMounted] = useState(false);
   const [noted, setNoted] = useState(false);
@@ -509,20 +509,25 @@ export default function GoluCel({
         {/* THE ONE QUIET LINE — the CONNECTED proof (MIC LIVE + the ears'
             VU meter), then the phase, then the teacher's words as heard.
             The user mandate: the voice must SHOW that it is connected and
-            whether a word is being heard — never a silent hope. */}
+            whether a word is being heard — never a silent hope. #60: the
+            badge lights only when the graph is truly ARMED (micLive) —
+            during "starting" the phase line names the ask instead, so
+            MIC LIVE is never a claim ahead of the truth. */}
         {active && !error && (
           <>
-            <span
-              className="mt-0.5 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[10px] font-bold text-emerald-700 shadow-sm"
-              role="status"
-            >
-              <span className="relative flex w-2 h-2">
-                <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
-                <span className="relative inline-flex rounded-full w-2 h-2 bg-emerald-500" />
+            {micLive && (
+              <span
+                className="mt-0.5 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1 text-[10px] font-bold text-emerald-700 shadow-sm"
+                role="status"
+              >
+                <span className="relative flex w-2 h-2">
+                  <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-400 opacity-60" />
+                  <span className="relative inline-flex rounded-full w-2 h-2 bg-emerald-500" />
+                </span>
+                MIC LIVE
+                <MicMeter active={active} />
               </span>
-              MIC LIVE
-              <MicMeter active={active} />
-            </span>
+            )}
             <p className="mt-0.5 px-3 text-center text-[11.5px] font-semibold text-zinc-500 leading-tight max-w-[86vw] sm:max-w-sm">
               {/* #51: during "talking" the line shows what GOLU says — the
                   teacher's own words used to stay pinned through his whole
