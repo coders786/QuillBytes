@@ -59,7 +59,6 @@ import MessageArrivalFx from "@/components/chat/MessageArrivalFx";
 import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
 import { useVoiceAgent, type VoicePanelQuestion } from "@/lib/voice/engine";
 import { triggerGuidancePop } from "@/lib/guidance";
-import { ensureMediaPermission, permissionDeniedMessage } from "@/lib/permissions";
 import ClarifyCard, { type ClarifyQuestion } from "@/components/chat/ClarifyCard";
 import {
   deleteUserTemplate,
@@ -2629,19 +2628,22 @@ export default function ChatPage() {
     void send(pending);
   }, [sending, send]);
   const toggleVoice = useCallback(() => {
-    // The tilt permission rides the same gesture (iOS needs it) — the cel
-    // Golu's light tracking (the terminator sweep) wakes with the voice.
+    // #60 THE GESTURE LAW: the mic session must start INSIDE this tap.
+    // The old flow awaited an ensureMediaPermission() probe first — so the
+    // engine's AudioContext was only created AFTER the permission popup was
+    // answered, outside the user-activation window: on iOS Safari the graph
+    // was born suspended (MIC LIVE lit over dead ears — the teacher spoke,
+    // nothing was captured, nothing sent, no reply), and in in-app WebViews
+    // (WhatsApp/Facebook browsers) the suppressed popup hung the tap forever
+    // with ZERO feedback. The engine itself asks for the mic on this very
+    // tap (its getUserMedia is the first await in start()), shows
+    // "Golu jaag raha hai…" instantly, says a denial honestly (sticky), and
+    // the #51 cancellable start covers a popup that never answers.
+    void voice.toggle();
+    // The tilt ask rides the SAME gesture but AFTER the mic request — on
+    // iOS its system dialog must never steal the mic popup's place (the
+    // mic is the feature; the cel's light-tracking is cosmetics).
     void requestTiltPermission();
-    // THE AT-TAP MIC GATE (2026-11-17, #46): the browser's mic popup pops
-    // on THIS tap, and a denial says so honestly instead of the session
-    // starting dead.
-    void ensureMediaPermission("mic").then((ok) => {
-      if (!ok) {
-        setError(permissionDeniedMessage("mic"));
-        return;
-      }
-      void voice.toggle();
-    });
   }, [voice]);
   // The carousel's anchor: the LAST assistant message that opened the
   // template flow — the cards render under exactly that message.

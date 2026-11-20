@@ -55,6 +55,10 @@ export interface LiveSessionHooks {
   onGoluText: (text: string) => void;
   onTalkingChange: (talking: boolean) => void;
   onFail: () => void;
+  /** #60: bumped on EVERY server message — setupComplete included. Zero
+   *  movement for too long means the socket is deaf (open but dead), and
+   *  the engine's LIVE HEARTBEAT falls back to the relay honestly. */
+  onActivity?: () => void;
 }
 
 interface LiveHandle {
@@ -114,6 +118,8 @@ export async function tryStartLiveSession(opts: {
   onGoluText: (t: string) => void;
   onTalkingChange: (talking: boolean) => void;
   onFail: () => void;
+  /** #60: the heartbeat — see LiveSessionHooks.onActivity. */
+  onActivity?: () => void;
 }): Promise<(chunk: Float32Array) => void> {
   const { apiKey, system, ctx, chain } = opts;
   const model = opts.model || DEFAULT_LIVE_MODEL;
@@ -123,6 +129,7 @@ export async function tryStartLiveSession(opts: {
     onGoluText: opts.onGoluText,
     onTalkingChange: opts.onTalkingChange,
     onFail: opts.onFail,
+    onActivity: opts.onActivity,
   };
 
   // The heavy SDK is dynamic — it never touches the main bundle when no
@@ -152,8 +159,12 @@ export async function tryStartLiveSession(opts: {
       outputAudioTranscription: {},
     },
     callbacks: {
-      onopen: () => openResolve!(),
+      onopen: () => {
+        hooks.onActivity?.(); // the socket opening is life too
+        openResolve!();
+      },
       onmessage: (msg: LiveMessage) => {
+        hooks.onActivity?.(); // #60: EVERY message is a heartbeat (setupComplete arrives as a bare {})
         const sc = msg.serverContent;
         if (!sc) return;
         const said = sc.inputTranscription?.text;

@@ -77,6 +77,23 @@ const ZERO_LIFE_FLOOR = 0.0035; // anything above this counts as life
 // teacher must never wonder whether the ears are alive): while merely
 // listening, if NOTHING crosses the start gate for this long, say so.
 const LISTEN_WATCHDOG_MS = 9_000;
+// THE START CEILING (#60): "starting" is a promise — "Golu jaag raha hai"
+// must become MIC LIVE or an honest reason. A permission popup that never
+// pops (in-app WebViews suppress it; the tap hangs forever with zero
+// feedback — the exact "no reply no sending no output" shape) now bails
+// with the truth instead of posing as awake.
+const START_CEILING_MS = 12_000;
+// THE SUSPENDED-CTX RESCUE WINDOW (#60): iOS Safari births the AudioContext
+// "suspended" whenever it was created outside a user gesture — the graph
+// never runs, MIC LIVE would lie. The engine asks for ONE more tap (a real
+// gesture resumes it) and gives up honestly after this window.
+const CTX_RESUME_MS = 15_000;
+// THE DEAF-LIVE WITNESS (#60): a Live socket that OPENS but never flows (a
+// sick/retired model, a bad key) used to sit as "MIC LIVE" forever — the
+// local watchdogs were skipped for the live brain. A quiet teacher produces
+// no live messages either, so silence alone can NOT mean death; the real
+// discriminator is CLEAR local speech answered with NOTHING by the server.
+const LIVE_WITNESS_FRAMES = 90; // ~1.5s of answered-with-nothing speech
 
 export interface VoicePanelQuestion {
   label: string;
@@ -183,8 +200,9 @@ function splitSentences(text: string): string[] {
   return lines.slice(0, 6);
 }
 
-function whisperError(msg: string) {
+function whisperError(msg: string, sticky = false) {
   setVoiceState({ error: msg });
+  if (sticky) return; // a STATE (denial, dead mic, hung popup) — not a hiccup; the next tap clears it
   window.setTimeout(() => {
     if (getVoiceState().error === msg) setVoiceState({ error: null });
   }, 3800);
@@ -238,6 +256,14 @@ class VoiceAgent {
   private liveActive = false;
   private liveBlocked = false;
   private livePush: ((chunk: Float32Array) => void) | null = null;
+  // #60: the live brain's heartbeat clock — bumped on EVERY server message
+  // (setupComplete, transcriptions, model turns); zero movement means a
+  // deaf socket, not a quiet teacher (a quiet teacher still gets
+  // setupComplete the moment the socket opens).
+  private lastLiveAt = 0;
+  // #60: the local VAD witnessing speech into a live session that never
+  // transcribes it (frames of sustained energy above the start gate).
+  private liveWitness = 0;
   /** The teacher's relay-brain pick (#57) — rides /voice/converse as
    *  `model`; undefined means the deployed default (Auto / a live pick). */
   private relayModel: string | undefined = undefined;
@@ -267,6 +293,13 @@ class VoiceAgent {
     if (this.phase === "off" && !this.starting) {
       await this.start();
     } else if (this.phase === "starting" || this.starting) {
+      // #60: a tap while the engine waits for a RESCUE GESTURE (the
+      // suspended-graph ask) is the rescue itself — resume, don't cancel.
+      // Only a "starting" with a healthy graph is a deliberate cancel.
+      if (this.ctx && this.ctx.state !== "running") {
+        void this.ctx.resume().catch(() => undefined);
+        return; // the suspended-ctx gate in start() finishes the arming
+      }
       // #51: a pending start is CANCELLABLE — the composer's "band karne
       // ke liye tap karein" used to be a lie while the mic-permission
       // popup hung: every tap was ignored by the engine.
@@ -280,15 +313,71 @@ class VoiceAgent {
   async start(): Promise<void> {
     if (this.starting || this.phase !== "off") return;
     this.starting = true;
+    setVoiceState({ error: null }); // a sticky state-error dies with the next attempt
     this.setPhase("starting");
     const seq = ++this.startSeq;
     const stale = () => seq !== this.startSeq || getVoiceState().phase === "off";
+    // THE START CEILING (#60): "starting" for too long is a hung permission
+    // popup (in-app browsers suppress it entirely) — cancel honestly
+    // instead of leaving the teacher staring at "Golu jaag raha hai…".
+    const ceiling = window.setTimeout(() => {
+      if (seq !== this.startSeq) return; // superseded
+      if (getVoiceState().phase !== "starting") return; // already armed or off
+      this.startSeq += 1; // the in-flight start bails at its next checkpoint
+      this.stop();
+      whisperError(
+        "Mic ka popup nahi khula — shayad ye browser mic allow nahi karta. Chrome ya Safari mein kholein.",
+        true
+      );
+    }, START_CEILING_MS);
     try {
       await this.ensureAudio();
       if (stale()) return; // #51: cancelled mid-start — a clean bail
+      // The popup answered (or was instant) — the ceiling's job is done;
+      // the suspended-ctx gate below keeps its own honest clock.
+      window.clearTimeout(ceiling);
+      // THE SUSPENDED-CTX GATE (#60): iOS Safari births the graph "suspended"
+      // when the ctx was created outside a user gesture (a slow permission
+      // popup eats the 5s activation window). A suspended graph = MIC LIVE
+      // lying over dead ears. One honest ask for a tap — a REAL gesture
+      // resumes it — then the session arms.
+      if (this.ctx && this.ctx.state !== "running") {
+        whisperError("Awaaz engine so raha hai — screen par kahin tap karein", true);
+        const resumed = await new Promise<boolean>((resolve) => {
+          const ctx = this.ctx;
+          if (!ctx) return resolve(false);
+          let done = false;
+          const finish = (ok: boolean) => {
+            if (done) return;
+            done = true;
+            window.clearTimeout(giveUp);
+            document.removeEventListener("pointerdown", onDown, true);
+            resolve(ok);
+          };
+          const onDown = () => {
+            void ctx
+              .resume()
+              .then(() => finish(ctx.state === "running"))
+              .catch(() => finish(false));
+          };
+          const giveUp = window.setTimeout(() => finish(ctx.state === "running"), CTX_RESUME_MS);
+          document.addEventListener("pointerdown", onDown, true);
+          // The graph may wake on its own (visibility rescue, autoplay
+          // policy release) — watch it too.
+          const poll = window.setInterval(() => {
+            if (ctx.state === "running") finish(true);
+          }, 400);
+          window.setTimeout(() => window.clearInterval(poll), CTX_RESUME_MS + 100);
+        });
+        if (stale()) return;
+        if (!resumed) {
+          throw new Error("Awaaz engine nahi jaagi — dobara tap karein");
+        }
+        setVoiceState({ error: null }); // the ask was answered — the promise held
+      }
       this.history = [];
       this.intakes = [];
-      setVoiceState({ intakes: [], heard: "", reply: "", error: null });
+      setVoiceState({ intakes: [], heard: "", reply: "" });
 
       // BRAIN SELECTION (#57 — the teacher's "Golu voice" pick, read at
       // session START; the picker says "agli voice session se lago"):
@@ -315,6 +404,11 @@ class VoiceAgent {
         system: this.liveSystemPrompt(),
         chain: this.dsp!,
         ctx: this.ctx!,
+        // #60: every server message is a heartbeat — a deaf socket (open,
+        // never flows) is caught by the LIVE HEARTBEAT in the VAD loop.
+        onActivity: () => {
+          this.lastLiveAt = performance.now();
+        },
         onUserText: (t: string) => {
           this.setPhase("hearing");
           setVoiceState({ heard: t });
@@ -329,20 +423,12 @@ class VoiceAgent {
           }
         },
         onFail: () => {
-          // The live socket died mid-session — fall back to the relay
-          // brain transparently so the teacher is never left hanging.
-          if (this.phase === "off" || this.liveBlocked) return;
-          this.liveBlocked = true;
-          whisperError("Live brain chala gaya — relay par wapas");
-          // #51: stop() resets liveBlocked for the next MANUAL start —
-          // the flag is preserved THROUGH this stop so start() actually
-          // takes the relay. The old order (stop → start) wiped the flag
-          // in between, so the "fallback" rebuilt the live brain and
-          // the session looped: die → stop → start → live → die.
-          const blocked = this.liveBlocked;
-          this.stop();
-          this.liveBlocked = blocked;
-          void this.start();
+          // The live socket died mid-session — fall back WITHOUT tearing the
+          // session down (#60: the old stop()+start() rebuild re-created the
+          // AudioContext outside any gesture — on iOS the rebuilt graph was
+          // born suspended and the "fallback" itself went deaf). The mic,
+          // the graph and the hands-free contract all stay alive.
+          this.liveFallback("Live dimagh chala gaya — relay par wapas");
         },
       };
       if (livePick) {
@@ -359,6 +445,7 @@ class VoiceAgent {
               ...liveCallbacks,
             });
             this.liveActive = true;
+            this.lastLiveAt = performance.now(); // #60: the heartbeat clock starts at connect
             setVoiceState({ brain: "gemini-live" });
           } catch {
             this.liveActive = false;
@@ -373,6 +460,7 @@ class VoiceAgent {
             ...liveCallbacks,
           });
           this.liveActive = true;
+          this.lastLiveAt = performance.now(); // #60: the heartbeat clock starts at connect
           setVoiceState({ brain: "gemini-live" });
         } catch {
           this.liveActive = false;
@@ -381,6 +469,7 @@ class VoiceAgent {
         if (stale()) return; // #51: cancelled while the live brain spun up
       }
 
+      window.clearTimeout(ceiling); // armed (or relay fallback armed) — the promise held
       this.setPhase("listening");
       // THE CONNECTED PROOF — the mic graph is up, the engine is armed.
       setVoiceState({ micLive: true });
@@ -389,12 +478,19 @@ class VoiceAgent {
       this.deadMicSaid = false;
       this.startVadLoop();
     } catch (e) {
+      window.clearTimeout(ceiling);
       if (seq !== this.startSeq) return; // a deliberate cancel is not an error
       this.setPhase("off");
+      // #60: a denial (and a dead engine) is a STATE, not a 3.8s hiccup —
+      // the line stays until the teacher's next tap, so looking away never
+      // erases the only explanation.
       whisperError(
         e instanceof Error && /permission|denied|NotAllowed/i.test(e.message)
-          ? "Microphone permission chahiye — browser mein allow karein"
-          : "Mic nahi khula — ek baar phir try karein"
+          ? "Microphone permission chahiye — browser settings > Site permissions mein allow karein"
+          : /nahi jaagi/i.test(e instanceof Error ? e.message : "")
+          ? "Awaaz engine nahi jaagi — dobara tap karein"
+          : "Mic nahi khula — ek baar phir try karein",
+        true
       );
       this.teardownAudio();
     } finally {
@@ -409,6 +505,8 @@ class VoiceAgent {
     this.livePush = null;
     this.liveActive = false;
     this.liveBlocked = false;
+    this.lastLiveAt = 0;
+    this.liveWitness = 0;
     this.capturing = false;
     this.history = [];
     this.intakes = [];
@@ -424,6 +522,33 @@ class VoiceAgent {
       error: null,
       micLive: false,
     });
+  }
+
+  /** #60: THE IN-PLACE LIVE→RELAY FALLBACK — the mic, the graph and the
+   *  session all stay alive; only the dead live brain is unplugged and the
+   *  relay loop takes over mid-session. (The old fallback tore everything
+   *  down and rebuilt — re-asking the mic and re-creating the AudioContext
+   *  OUTSIDE any user gesture, which on iOS was born suspended: the
+   *  "fallback" itself was the deaf ear.) */
+  private liveFallback(why: string) {
+    if (this.phase === "off" || !this.liveActive || this.liveBlocked) return;
+    this.liveBlocked = true; // no more live attempts this session
+    this.stopPlayback(false);
+    stopLiveSession();
+    this.livePush = null;
+    this.liveActive = false;
+    this.lastLiveAt = 0;
+    this.liveWitness = 0;
+    setVoiceState({ brain: "relay" });
+    whisperError(why);
+    // Re-arm the relay loop on the STILL-RUNNING graph — no re-ask, no gap.
+    this.capturing = false;
+    this.busy = false;
+    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+    this.setPhase("listening");
+    this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
+    this.zeroSince = 0;
+    this.deadMicSaid = false;
   }
 
   /** #51: the suspended-context rescue — iOS Safari suspends the graph on a
@@ -471,6 +596,15 @@ class VoiceAgent {
         autoGainControl: true,
       },
     });
+    // #60: a cancelled start (the ceiling, a second tap) tears the graph
+    // down while this popup still hangs in the air — when the grant finally
+    // lands, it must not wire a stream into a dead context (and the stream
+    // itself must be released, or the mic stays lit at the OS level).
+    if (this.ctx !== ctx) {
+      this.micStream.getTracks().forEach((t) => t.stop());
+      this.micStream = null;
+      throw new Error("start cancelled");
+    }
     this.micSource = ctx.createMediaStreamSource(this.micStream);
 
     // THE WORKLET (#54): load from the SAME-ORIGIN route first — blob:
@@ -636,41 +770,70 @@ class VoiceAgent {
         return;
       }
 
+      // THE SILENCE WATCHDOG + THE DEAD-MIC DETECTOR run for BOTH brains
+      // (#60: the live brain used to skip them via the early return below —
+      // an open-but-deaf live socket sat as "MIC LIVE" forever while the
+      // teacher spoke into nothing. The mic's health is brain-independent.)
+      if (this.phase === "listening" && now < this.listenGuardUntil) {
+        /* still settling after a turn — hold the watchdogs */
+      } else if (!this.capturing && this.phase === "listening") {
+        // Honest ears: nothing crossed the start gate for a while → say
+        // the mic is live but no word is arriving.
+        if (now >= this.watchdogAt) {
+          this.watchdogAt = now + LISTEN_WATCHDOG_MS;
+          whisperError("Mic zinda hai par awaaz nahi — thora qareeb aa kar bolein");
+        }
+        // DIGITAL silence is not a quiet room: flat zero for seconds means
+        // the track is lying (another app holds the mic / the BT went
+        // away / the driver granted and gave nothing). Say it once.
+        if (!this.deadMicSaid) {
+          if (rms >= ZERO_LIFE_FLOOR) {
+            this.zeroSince = 0;
+          } else {
+            if (!this.zeroSince) this.zeroSince = now;
+            else if (now - this.zeroSince >= ZERO_DEAD_MS) {
+              this.deadMicSaid = true;
+              whisperError(
+                "Mic awaaz nahi de raha — doosra app mic pakre hue hai ya headset nikal gaya. Check kar ke dobara bolein."
+              );
+            }
+          }
+        }
+      }
+
       // THE LIVE BRAIN owns turn detection (server-side VAD + interruption);
       // the relay segmentation machine below only runs when relay drives.
-      if (this.liveActive) return;
+      if (this.liveActive) {
+        // THE DEAF-LIVE WITNESS (#60): a quiet teacher produces no live
+        // messages either — silence alone never condemns the socket. But
+        // CLEAR local speech (sustained energy above the start gate) that
+        // the live brain answers with NOTHING for ~1.5s means it is not
+        // listening. A healthy session streams input transcription while
+        // the teacher talks — `lastLiveAt` moves and the witness rests.
+        if (this.phase === "listening" && now >= this.listenGuardUntil) {
+          const startGate = Math.max(START_ABS, this.floor * 2.0);
+          if (rms > startGate) {
+            if (now - this.lastLiveAt < 1200) {
+              this.liveWitness = 0; // the live brain IS answering this speech
+            } else {
+              this.liveWitness += 1;
+              if (this.liveWitness >= LIVE_WITNESS_FRAMES) {
+                this.liveFallback("Live dimagh sun nahi raha — relay par aa raha hoon");
+                return;
+              }
+            }
+          } else {
+            this.liveWitness = Math.max(0, this.liveWitness - 2);
+          }
+        } else {
+          this.liveWitness = 0;
+        }
+        return;
+      }
       if (this.busy || this.phase === "thinking") return;
 
       if (this.phase !== "listening" && this.phase !== "hearing") return;
       if (now < this.listenGuardUntil) return;
-
-      // THE SILENCE WATCHDOG — honest ears (never a dead-looking session):
-      // nothing crossed the start gate for a while → say the mic is live
-      // but no word is arriving. Only while merely listening — never
-      // mid-utterance, never mid-thought.
-      if (!this.capturing && this.phase === "listening" && now >= this.watchdogAt) {
-        this.watchdogAt = now + LISTEN_WATCHDOG_MS;
-        whisperError("Mic zinda hai par awaaz nahi — thora qareeb aa kar bolein");
-      }
-
-      // THE DEAD-MIC DETECTOR (#54): DIGITAL silence is not a quiet room.
-      // Any real life resets the clock; flat zero for seconds while the
-      // teacher waits means the track is lying (another app holds the mic /
-      // the BT went away / the driver granted and gave nothing). Say the
-      // truth once — not every frame.
-      if (!this.capturing && this.phase === "listening" && !this.deadMicSaid) {
-        if (rms >= ZERO_LIFE_FLOOR) {
-          this.zeroSince = 0;
-        } else {
-          if (!this.zeroSince) this.zeroSince = now;
-          else if (now - this.zeroSince >= ZERO_DEAD_MS) {
-            this.deadMicSaid = true;
-            whisperError(
-              "Mic awaaz nahi de raha — doosra app mic pakre hue hai ya headset nikal gaya. Check kar ke dobara bolein."
-            );
-          }
-        }
-      }
 
       const startGate = Math.max(START_ABS, this.floor * 2.0);
       const endGate = Math.max(START_ABS * 0.75, this.floor * 1.5);

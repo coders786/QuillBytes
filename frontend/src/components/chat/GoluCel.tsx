@@ -161,7 +161,9 @@ const PHASE_MOOD: Record<VoicePhase, MascotMood> = {
    proof and the honest "I didn't catch a word" moments. */
 const PHASE_LINE: Record<VoicePhase, string> = {
   off: "",
-  starting: "Golu jaag raha hai…",
+  // #60: names WHAT is actually happening on the first beat — the mic
+  // permission ask (or the graph spin-up). Instant, honest, in-gesture.
+  starting: "Mic khol raha hoon…",
   listening: "Mic chalu hai — Golu sun raha hai, bas bolein",
   hearing: "Sun raha hoon… khatam hone par main samajh lunga",
   thinking: "Aap ki baat likh raha hoon…",
