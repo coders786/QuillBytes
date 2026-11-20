@@ -253,6 +253,105 @@ def test_architect_sanitize_strips_fences_and_wrappers():
     assert not arch.looks_like_html("I could not build the document, sorry.")
 
 
+# THE ONE-COPY GUARD (#59) — the twin letter can never reach the screen.
+# User report (prod): a one-page Urdu letter landed with the SAME letter
+# twice side by side; the teacher asked for it once, centered, zoomable.
+
+_LONG_A = (
+    "السلام علیکم ورحمۃ اللہ وبرکاتہ! امید ہے کہ آپ خیریت سے ہوں گے۔ "
+    "یہ خط آپ کو وقت کی قدر اور آوارہ اور بے مقصد دوستوں کی صحبت سے بچنے کا "
+    "مشورہ دیتا ہے۔ اپنی پڑھائی اور امتحان کی تیاری پر توجہ دیں تاکہ والدین "
+    "اور اساتذہ کو فخر ہو۔ والسلام آپ کا مخلص دوست عبداللہ Beaconhouse School System"
+)
+_LONG_B = (
+    "This second page carries genuinely different content that continues the "
+    "document naturally — extra practice questions, a marking rubric and the "
+    "homework note — with no sentence repeated from the first page at all, "
+    "so the one-copy guard must never touch a healthy two-page document."
+)
+
+
+def _twin_page_html() -> str:
+    return (
+        "<!DOCTYPE html><html><head><style>.page{width:210mm}</style></head>"
+        f"<body><div class=\"page\"><p>{_LONG_A}</p></div>"
+        f"<div class=\"page\"><p>{_LONG_A}</p></div></body></html>"
+    )
+
+
+def test_one_copy_guard_drops_twin_pages():
+    out = arch.dedup_duplicate_pages(_twin_page_html())
+    assert out.count('class="page"') == 1
+    assert out.count(_LONG_A[:40]) == 1
+    # idempotent: a second pass is a no-op
+    assert arch.dedup_duplicate_pages(out) == out
+
+
+def test_one_copy_guard_drops_twin_columns_inside_one_page():
+    # the reported shape: one page, the letter written twice side by side
+    html = (
+        "<!DOCTYPE html><html><body><div class=\"page\">"
+        f"<div style=\"display:flex\"><div class=\"col\">{_LONG_A}</div>"
+        f"<div class=\"col\">{_LONG_A}</div></div></div></body></html>"
+    )
+    out = arch.dedup_duplicate_pages(html)
+    assert out.count(_LONG_A[:40]) == 1
+    assert out.count('class="col"') == 1
+
+
+def test_one_copy_guard_drops_twin_tds_of_a_one_row_table():
+    html = (
+        "<!DOCTYPE html><html><body><div class=\"page\">"
+        f"<table><tr><td>{_LONG_A}</td><td>{_LONG_A}</td></tr></table>"
+        "</div></body></html>"
+    )
+    out = arch.dedup_duplicate_pages(html)
+    assert out.count(_LONG_A[:40]) == 1
+
+
+def test_one_copy_guard_wrapper_div_twin_columns():
+    # twins one level deeper: page > wrapper div > two identical columns
+    html = (
+        "<!DOCTYPE html><html><body><div class=\"page\">"
+        f"<div class=\"wrap\"><section class=\"col\">{_LONG_A}</section>"
+        f"<section class=\"col\">{_LONG_A}</section></div>"
+        "</div></body></html>"
+    )
+    out = arch.dedup_duplicate_pages(html)
+    assert out.count(_LONG_A[:40]) == 1
+
+
+def test_one_copy_guard_healthy_documents_pass_byte_for_byte():
+    healthy = (
+        "<!DOCTYPE html><html><head><style>.page{width:210mm}</style></head>"
+        f"<body><div class=\"page\"><p>{_LONG_A}</p></div>"
+        f"<div class=\"page\"><p>{_LONG_B}</p></div></body></html>"
+    )
+    assert arch.dedup_duplicate_pages(healthy) == healthy
+    # short identical chrome (register rows / ruled lines) is never a twin
+    rows = "".join(
+        "<div class=\"row\">Student Name ____________ Class ____ Roll ____</div>"
+        for _ in range(10)
+    )
+    register = f"<html><body><div class=\"page\">{rows}</div></body></html>"
+    assert arch.dedup_duplicate_pages(register) == register
+
+
+def test_one_copy_guard_rides_the_sanitize_gate():
+    # the lite-author path (extract_artifacts) and the author pull both run
+    # sanitize — the guard must ride it, whatever path produced the html
+    reply = f"<document_artifact id=\"doc_1\">{_twin_page_html()}</document_artifact>"
+    arts = arch.extract_artifacts(reply)
+    assert arts and arts[0][0] == "doc_1"
+    assert arts[0][1].count('class="page"') == 1
+
+
+def test_author_system_prompt_carries_the_one_copy_law():
+    prompt = arch._author_system_prompt()
+    assert "ONE-COPY LAW" in prompt
+    assert "NEVER write the same letter twice" in prompt
+
+
 def test_architect_versioned_states_and_doc_ids():
     art = arch.new_document_artifact("doc_1", GOOD_HTML, template="tpl_letter_official", note="created")
     assert art["kind"] == "html"

@@ -149,6 +149,20 @@ export default function DocumentCard({
 
   const made = madeLabel(madeAt);
 
+  // THE HONEST DOWNLOAD STRIP (#59, user mandate): the teacher must SEE
+  // the file being built — the capture at print resolution can take real
+  // seconds on a multi-page document, and a tiny spinner inside one button
+  // never told anyone anything. One calm strip right under the (now TOP)
+  // action bar names what is happening, and the delivery pill announces
+  // where the file landed when it is done.
+  const busyLine = shareBusy
+    ? "PDF ban rahi hai — WhatsApp ka share sheet khulega…"
+    : saveBusy
+    ? "Photo ban rahi hai — save hone par gallery khulegi…"
+    : downloadBusy
+    ? "PDF file ban rahi hai — thori dair lag sakti hai…"
+    : "";
+
   return (
     <div
       ref={rootRef}
@@ -175,8 +189,96 @@ export default function DocumentCard({
         </p>
       </div>
 
+      {/* THE ACTION BAR AT THE VERY TOP (#59, user mandate: "the download
+          option is placed down at the bottom, people won't easily notice
+          it — move it to the very top"): the green WhatsApp share first,
+          then the quiet trio — visible the moment the card lands, no
+          scrolling past the preview to find their file. */}
+      <div className="px-3.5 pb-1">
+        <button
+          id={`doccard-share-${docId}-v${version}`}
+          ref={shareBtnRef}
+          onClick={onShare}
+          disabled={busy || shareBusy}
+          className="w-full h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
+          title="WhatsApp par bhejein — asli PDF file seedha aap ke phone se"
+        >
+          {shareBusy ? (
+            <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
+          ) : (
+            <WaBadge size={19} className="shrink-0" />
+          )}
+          <span className="truncate">WhatsApp par bhejein</span>
+        </button>
+        <p className="px-0.5 mt-1.5 text-[10.5px] font-semibold text-zinc-400 leading-tight">
+          PDF print ke liye · Photo gallery mein jayegi
+        </p>
+        <div className="mt-1.5 flex gap-2">
+          <button
+            id={`doccard-primary-${docId}-v${version}`}
+            onClick={onOpen}
+            disabled={busy}
+            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="Document kholein — poora A4 view"
+          >
+            <OpenBadge size={17} className="shrink-0" />
+            <span className="truncate">Kholein</span>
+          </button>
+          <button
+            id={`doccard-pic-${docId}-v${version}`}
+            onClick={onSavePicture}
+            disabled={busy || saveBusy}
+            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="Photo save karein — document ki saaf image"
+          >
+            {saveBusy ? (
+              <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
+            ) : (
+              <GalleryBadge size={17} className="shrink-0" />
+            )}
+            <span className="truncate">Photo save</span>
+          </button>
+          <button
+            onClick={onDownload}
+            disabled={busy || downloadBusy}
+            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="PDF save karein — bilkul yehi pages, print ke liye best"
+          >
+            {downloadBusy ? (
+              <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
+            ) : (
+              <PdfBadge size={17} className="shrink-0" />
+            )}
+            <span className="truncate">PDF save</span>
+          </button>
+        </div>
+        {/* THE HONEST DOWNLOAD STRIP (#59): "so the user can tell when
+            something is downloading" — one visible line while the file
+            builds, gone the moment it lands (the pill takes over). */}
+        {busyLine && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-2 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-900"
+          >
+            <span className="w-3.5 h-3.5 border-2 border-emerald-300 border-t-emerald-700 rounded-full animate-spin shrink-0" />
+            <span className="min-w-0">{busyLine}</span>
+          </div>
+        )}
+      </div>
+
+      {/* Title + what changed */}
+      <div className="px-3.5 pt-2.5 pb-1">
+        <p className="text-[16px] font-bold text-zinc-900 leading-snug truncate">{title}</p>
+        {summary ? (
+          <p className="mt-0.5 text-[13px] text-zinc-500 font-medium leading-snug line-clamp-2">
+            {summary}
+          </p>
+        ) : null}
+      </div>
+
       {/* The LIVE mini-A4 thumbnail — the real compiled page 1 */}
-      <div className="px-3.5">
+      <div className="px-3.5 pb-3.5">
         <button
           onClick={onOpen}
           className="block w-full rounded-xl overflow-hidden border border-zinc-200 bg-zinc-50 hover:border-zinc-300 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
@@ -225,70 +327,9 @@ export default function DocumentCard({
         ) : null}
       </div>
 
-      {/* Guided action bar — ONE hero (the green WhatsApp share — how
-          teachers keep their files) and a quiet row for everything else.
-          One thumb, no hunting, no shouting. Custom badge icons (research:
-          NN/g — icons never ride alone; every badge has a Roman-Urdu
-          label) + one calm helper line that says what each format does. */}
-      <div className="p-3 pt-2 space-y-1.5">
-        <button
-          id={`doccard-share-${docId}-v${version}`}
-          ref={shareBtnRef}
-          onClick={onShare}
-          disabled={busy || shareBusy}
-          className="w-full h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
-          title="WhatsApp par bhejein — asli PDF file seedha aap ke phone se"
-        >
-          {shareBusy ? (
-            <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
-          ) : (
-            <WaBadge size={19} className="shrink-0" />
-          )}
-          <span className="truncate">WhatsApp par bhejein</span>
-        </button>
-        <p className="px-0.5 text-[10.5px] font-semibold text-zinc-400 leading-tight">
-          PDF print ke liye · Photo gallery mein jayegi
-        </p>
-        <div className="flex gap-2">
-          <button
-            id={`doccard-primary-${docId}-v${version}`}
-            onClick={onOpen}
-            disabled={busy}
-            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Document kholein — poora A4 view"
-          >
-            <OpenBadge size={17} className="shrink-0" />
-            <span className="truncate">Kholein</span>
-          </button>
-          <button
-            id={`doccard-pic-${docId}-v${version}`}
-            onClick={onSavePicture}
-            disabled={busy || saveBusy}
-            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Photo save karein — document ki saaf image"
-          >
-            {saveBusy ? (
-              <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
-            ) : (
-              <GalleryBadge size={17} className="shrink-0" />
-            )}
-            <span className="truncate">Photo save</span>
-          </button>
-          <button
-            onClick={onDownload}
-            disabled={busy || downloadBusy}
-            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="PDF save karein — bilkul yehi pages, print ke liye best"
-          >
-            {downloadBusy ? (
-              <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
-            ) : (
-              <PdfBadge size={17} className="shrink-0" />
-            )}
-            <span className="truncate">PDF save</span>
-          </button>
-        </div>
-      </div>
+      {/* Guided action bar — MOVED TO THE TOP (#59): the old home at the
+          bottom buried the downloads under the whole card. The hero and
+          the trio live above now; this space carries only the identity. */}
     </div>
   );
 }

@@ -4379,6 +4379,26 @@ export default function ChatPage() {
                   <span className="truncate">PDF</span>
                 </button>
               </div>
+              {/* THE HONEST DOWNLOAD STRIP (#59, user mandate: "so the user
+                  can tell when something is downloading") — the file build
+                  is announced in one calm line right under the trio, gone
+                  when the delivery pill takes over. */}
+              {(shareBusy || savePicBusy || pdfBusy) && (
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="mx-3 mb-2.5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-900"
+                >
+                  <span className="w-3.5 h-3.5 border-2 border-emerald-300 border-t-emerald-700 rounded-full animate-spin shrink-0" />
+                  <span className="min-w-0">
+                    {shareBusy
+                      ? "PDF ban rahi hai — WhatsApp ka share sheet khulega…"
+                      : savePicBusy
+                      ? "Photo ban rahi hai — save hone par gallery khulegi…"
+                      : "PDF file ban rahi hai — thori dair lag sakti hai…"}
+                  </span>
+                </div>
+              )}
             </div>
             <div className="relative flex-1 min-h-0 flex flex-col">
               <VisionPill state={vision.state} issues={vision.issues} />

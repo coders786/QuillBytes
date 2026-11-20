@@ -1605,3 +1605,63 @@ three times as "NET · 3 koshish, phir bhi ruk gaya" — no honest reason anywhe
   deploy ran with the upload-only action — the local gemini_keys.env's single credential is
   INVALID (401 live) and the deployed env's working pool predates it; the env action must
   never be re-run until that file carries a valid key.
+
+## #59 — 2026-11-20 · THE LETTER PRINTED ONCE: the one-copy guard that kills the twin-letter bug at the gate (twin pages, twin columns, twin tds — whatever shape the author wrote), the author's own ONE-COPY LAW, the doc card's downloads moved to the VERY TOP with an honest "file ban rahi hai" strip, and the A4 sheet pinches zoom on a phone — "the letter appears in two places/both sides instead of just once… it should appear only once in the middle and can be zoomed in and zoomed out on… the download option is placed down at the bottom, people won't easily notice it — move it to the very top so it is clearly visible and so the user can tell when something is downloading."
+
+User report (prod, two screenshots + two voice notes, 2026-11-19): (1) an Urdu official
+letter landed TWICE side by side — same salam, same body, same signature, one copy on the
+right and a duplicate on the left — the teacher wanted it ONCE, centered, zoomable; (2) the
+download actions (WhatsApp share / Kholein / Photo save / PDF save) sat at the BOTTOM of the
+document card where nobody finds them, and nothing told the teacher a file was being built.
+
+- THE SOURCE: the author engine (flash-lite) wrote the letter twice inside one artifact —
+  the twin shapes a rewrite mood produces: two .page sheets with the same body, or one page
+  whose flex wrapper / one-row table carries the same letter in two columns. Nothing
+  downstream could tell a photocopy from a document.
+- THE ONE-COPY GUARD (document_architect.py, deterministic, zero tokens): the sanitize gate
+  every author html already passes through now runs dedup_duplicate_pages — (a) any page
+  whose normalized visible text repeats an EARLIER page's (≥120 chars) is dropped; (b) inside
+  every page, any block child whose text repeats an earlier sibling's (≥240 chars — a real
+  letter body, far above register rows / ruled answer lines) is dropped; (c) when a level is
+  clean it recurses into container children (page > wrapper-div > twin columns,
+  page > table > tr > twin tds die too, bounded depth 3). Healthy documents pass
+  byte-for-byte; the pass is idempotent. Wired through sanitize_document_html so BOTH the
+  strong author pull and the lite-orchestrator extract_artifacts path are guarded.
+- THE ONE-COPY LAW (author system prompt rule 8): one letter = one copy on the page — never
+  write the same letter twice (no original + copy, no duplicate pages, no twin columns, no
+  silent "record copy" unless the teacher explicitly asks — and then the copies must be
+  LABELLED نقل / Copy 1, Copy 2). The guard is the law's teeth; the prompt is the law's voice.
+- THE CARD REMAKE (DocumentCard): the guided action bar moved to the VERY TOP — meta line →
+  green WhatsApp share + helper note + [Kholein | Photo save | PDF save] → title + summary →
+  the live mini-A4 thumbnail. The downloads are the first thing the eyes land on when the
+  card arrives; no scrolling past the preview to find their file. All QA hook ids preserved
+  (doccard-share/primary/pic), touch targets unchanged (44px+).
+- THE HONEST DOWNLOAD STRIP (user mandate: "so the user can tell when something is
+  downloading"): while the print-resolution capture builds the file, one calm emerald strip
+  right under the action bar names what is happening — "PDF ban rahi hai — WhatsApp ka share
+  sheet khulega…" / "Photo ban rahi hai — save hone par gallery khulegi…" / "PDF file ban
+  rahi hai — thori dair lag sakti hai…" — and hands over to the delivery pill ("Ho gaya!
+  File Downloads folder / notification mein hai.") the moment the file lands. The tiny
+  spinner-in-a-button was the whole old feedback; nobody ever saw it. The mobile doc panel
+  carries the same strip under its top trio.
+- THE PINCH (#59): the A4 canvas owns the two-finger gesture now — native touch listeners
+  ({passive:false} on the move; React's root touchmove is passive and would never stop the
+  browser), [touch-action:pan-x_pan-y] keeps one-finger scroll with the browser and claims
+  the pinch, the same 0.4–2.5 band as the zoom buttons, double-guarded against degenerate
+  distances. The single centered letter zooms the way a phone zooms: fingers.
+- GATES: 433 backend tests green (426 + the 7 one-copy pins: twin pages dropped + idempotent,
+  twin columns in a flex wrapper, twin tds of a one-row table, wrapper-div twins one level
+  deeper, healthy two-page doc + ten-row register byte-for-byte, the guard riding
+  extract_artifacts, rule 8 present in the system prompt); tsc clean.
+- LIVE E2E ON PROD (agent-browser, mobile 390x844, a real Urdu leave-application chat): the
+  card landed in ~24s and the DOM order reads [META] → [ACTIONS] → [META] → [THUMB] — the
+  downloads ARE the top of the card; tapping PDF save caught the strip live ("PDF file ban
+  rahi hai — thori dair lag sakti hai…") and one poll later the strip was gone with
+  "Ho gaya! File Downloads folder / notification mein hai." on the pill (self-cleared ~5s);
+  the doc panel verified trio-at-top, the pinch wrapper, both zoom buttons; the letter itself
+  is ONE A4 page with "Beaconhouse" appearing exactly once (the guard rode this very turn);
+  a simulated two-finger pinch-out moved the zoom 60% → 115%; zero page errors, zero console
+  errors across the whole flow. The served bundle carries the three strip lines, the
+  touch-action wrapper and #58's "Golu ki soch" untouched.
+- DEPLOY: READY (dpl_ztzqzsbn…, https://sonar-docs-n6rzue69u-coders786s-projects.vercel.app),
+  alias serving 200 before the first probe.

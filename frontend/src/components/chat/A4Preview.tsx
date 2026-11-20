@@ -153,6 +153,10 @@ export default function A4Preview({
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [fit, setFit] = useState(0.5);
   const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
   const [pageCount, setPageCount] = useState(1);
   const [ready, setReady] = useState(false);
   // The iframe's LAYOUT height (it is transform-scaled on screen) — the
@@ -191,6 +195,48 @@ export default function A4Preview({
     const ro = new ResizeObserver(measure);
     ro.observe(el);
     return () => ro.disconnect();
+  }, []);
+
+  // THE PINCH (#59, user mandate: the single letter "can be zoomed in and
+  // zoomed out on" — on a phone that means FINGERS, not tiny +/- buttons):
+  // two fingers on the sheet pinch the zoom between the same 0.4–2.5 band
+  // the buttons use. Native listeners (React's root touchmove is passive,
+  // so preventDefault would never stick) with { passive: false } on the
+  // move; the wrapper's touch-action keeps one-finger scroll with the
+  // browser and claims the pinch for us.
+  useEffect(() => {
+    const el = wrapRef.current;
+    if (!el) return;
+    let pinch: { dist: number; zoom: number } | null = null;
+    const twoDist = (t: TouchList) =>
+      Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+    const onStart = (e: TouchEvent) => {
+      pinch =
+        e.touches.length === 2
+          ? { dist: twoDist(e.touches), zoom: zoomRef.current }
+          : null;
+    };
+    const onMove = (e: TouchEvent) => {
+      if (!pinch || e.touches.length !== 2) return;
+      const d = twoDist(e.touches);
+      if (pinch.dist <= 0 || d <= 0) return;
+      e.preventDefault();
+      const next = Math.min(2.5, Math.max(0.4, pinch.zoom * (d / pinch.dist)));
+      setZoom(+next.toFixed(3));
+    };
+    const onEnd = () => {
+      pinch = null;
+    };
+    el.addEventListener("touchstart", onStart, { passive: true });
+    el.addEventListener("touchmove", onMove, { passive: false });
+    el.addEventListener("touchend", onEnd, { passive: true });
+    el.addEventListener("touchcancel", onEnd, { passive: true });
+    return () => {
+      el.removeEventListener("touchstart", onStart);
+      el.removeEventListener("touchmove", onMove);
+      el.removeEventListener("touchend", onEnd);
+      el.removeEventListener("touchcancel", onEnd);
+    };
   }, []);
 
   // HOT RELOAD: the srcdoc swaps the moment the artifact's html changes.
@@ -473,7 +519,7 @@ export default function A4Preview({
           pin; the shield is the single entry). */}
       <div
         ref={wrapRef}
-        className={`flex-1 min-h-0 overflow-auto sd-chat-scroll px-2 py-3 ${
+        className={`flex-1 min-h-0 overflow-auto sd-chat-scroll px-2 py-3 [touch-action:pan-x_pan-y] ${
           markMode ? "cursor-crosshair select-none" : ""
         }`}
       >
