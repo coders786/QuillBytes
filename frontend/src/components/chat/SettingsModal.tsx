@@ -59,6 +59,8 @@ import { localChatCount } from "@/lib/chatStore";
 interface Props {
   open: boolean;
   onClose: () => void;
+  /** #72: the FIRST MEETING redo door — re-opens the branching wizard. */
+  onRedoProfile?: () => void;
 }
 
 const inputCls =
@@ -66,7 +68,7 @@ const inputCls =
 
 type Tab = "profile" | "backup" | "key";
 
-export default function SettingsModal({ open, onClose }: Props) {
+export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
   const [tab, setTab] = useState<Tab | null>(null); // null = the index (mobile root)
   const [profile, setProfile] = useState<TeacherProfile>({ name: "", school: "" });
   const [dirty, setDirty] = useState(false);
@@ -281,6 +283,16 @@ export default function SettingsModal({ open, onClose }: Props) {
         <p className="text-[11px] text-zinc-400 leading-snug">
           Band karne par bhi khula hua naam khud save ho jata hai — kuch chupchap nahi jata.
         </p>
+        {onRedoProfile && (
+          <button
+            onClick={onRedoProfile}
+            className="min-h-[44px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[12.5px] font-bold transition flex items-center justify-center gap-2"
+            aria-label="Profile ke sawal dobara kholein"
+          >
+            <UserRound className="w-4 h-4 text-zinc-400" />
+            Profile ke sawal dobara kholein
+          </button>
+        )}
       </div>
     </section>
   );

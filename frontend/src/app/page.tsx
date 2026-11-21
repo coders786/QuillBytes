@@ -43,6 +43,7 @@ import { RetryCard, RetryChips, type RetryNotice } from "@/components/chat/Retry
 import SaveFormatCard from "@/components/chat/SaveFormatCard";
 import ReferenceCard from "@/components/chat/ReferenceCard";
 import MemoryStrip from "@/components/chat/MemoryStrip";
+import OnboardingFlow from "@/components/chat/OnboardingFlow";
 import HelpSheet from "@/components/chat/HelpSheet";
 import SettingsModal from "@/components/chat/SettingsModal";
 import SavedDocsPanel, {
@@ -109,6 +110,8 @@ import {
   getChatModel,
   getPaperModel,
   getTeacherMemory,
+  getOnboardingStatus,
+  restartOnboarding,
   isHtmlArtifact,
   isRetryableStatus,
   isSessionGoneError,
@@ -141,6 +144,7 @@ import {
   type LiveDocument,
   type PanelData,
   type SkillEvent,
+  type OnboardingQuestion,
   type TeacherMemoryProfile,
   type TopicRadarItem,
   type TemplateDef,
@@ -651,6 +655,13 @@ export default function ChatPage() {
   // ---- #71: the lean asks --------------------------------------------------
   // THE TEACHER CONTEXT strip: the honest "Golu yaad rakhta hai" line.
   const [teacherMemory, setTeacherMemory] = useState<TeacherMemoryProfile | null>(null);
+  // THE FIRST MEETING (#72): the server-driven branching wizard. `null`
+  // question + checked = the teacher is known (or skipped) — the hero stays
+  // clean. The redo door (Settings) re-opens the wizard floating over
+  // whatever is on screen.
+  const [onboardingQ, setOnboardingQ] = useState<OnboardingQuestion | null>(null);
+  const [onboardingChecked, setOnboardingChecked] = useState(false);
+  const [onboardingRedo, setOnboardingRedo] = useState(false);
   // THE REFERENCE CARD (the lean web search): fires after a paper lands —
   // one per session+topic, never stacked with the format offer.
   const [referenceOffer, setReferenceOffer] = useState<{
@@ -2578,6 +2589,53 @@ export default function ChatPage() {
     };
   }, [session?.updated_at]);
 
+  // THE FIRST MEETING (#72): one status check on mount decides whether the
+  // branching wizard rides the empty hero. A dead wire shows nothing — the
+  // teacher is never blocked by the onboarding.
+  useEffect(() => {
+    let dead = false;
+    getOnboardingStatus().then((out) => {
+      if (dead) return;
+      setOnboardingChecked(true);
+      if (out && !out.done && out.question) setOnboardingQ(out.question);
+    });
+    return () => {
+      dead = true;
+    };
+  }, []);
+
+  // THE WIZARD'S EXITS (#72): completion refreshes the memory strip from
+  // the answer's own profile (zero extra fetches, honest and instant);
+  // skip just clears the stage. The redo door re-opens the wizard floating.
+  const handleOnboardingDone = useCallback(
+    (profile: TeacherMemoryProfile | null) => {
+      setOnboardingQ(null);
+      setOnboardingRedo(false);
+      if (profile && typeof profile === "object") setTeacherMemory(profile);
+      setToast("Golu ab aap ka context yaad rakhta hai — har document isi hisaab se.");
+      window.setTimeout(() => setToast(null), 5200);
+    },
+    []
+  );
+  const handleOnboardingSkip = useCallback(() => {
+    setOnboardingQ(null);
+    setOnboardingRedo(false);
+    getTeacherMemory().then((out) => {
+      if (out?.profile) setTeacherMemory(out.profile);
+    });
+  }, []);
+  const handleRedoProfile = useCallback(() => {
+    setSettingsOpen(false);
+    setOnboardingRedo(true);
+    restartOnboarding().then((out) => {
+      if (out && !out.done && out.question) {
+        setOnboardingQ(out.question);
+      } else {
+        setOnboardingRedo(false); // nothing to re-ask — close honestly
+      }
+    });
+  }, []);
+
   // THE REFERENCE CARD (#71, the lean web search): a landed paper fires ONE
   // on-demand lookup for its topic — open study PDFs + YouTube explainers,
   // metadata only, zero archive. Once per session+topic; documents skip
@@ -3413,10 +3471,23 @@ export default function ChatPage() {
                 {/* THE FIRST-LINE GUIDE (worklog #38, research-shaped): one
                     calm Roman-Urdu sentence that teaches typing with a
                     concrete example. It lives on the empty state only and
-                    retires the moment the conversation starts. */}
-                <p className="mt-2 text-[12.5px] font-semibold text-emerald-700/90 text-center max-w-sm leading-snug">
-                  Salam! Yahan likhein — jaise "Class 4 ki Urdu test banayen".
-                </p>
+                    retires the moment the conversation starts. WHILE THE
+                    FIRST MEETING (#72) is open, THE WIZARD REPLACES it —
+                    the new teacher's first question is "Aap kaun hain?",
+                    not "kya banana hai". */}
+                {onboardingChecked && onboardingQ ? (
+                  <div className="mt-4 w-full max-w-sm">
+                    <OnboardingFlow
+                      initialQuestion={onboardingQ}
+                      onDone={handleOnboardingDone}
+                      onSkip={handleOnboardingSkip}
+                    />
+                  </div>
+                ) : (
+                  <p className="mt-2 text-[12.5px] font-semibold text-emerald-700/90 text-center max-w-sm leading-snug">
+                    Salam! Yahan likhein — jaise "Class 4 ki Urdu test banayen".
+                  </p>
+                )}
 
                 {/* The essentials pop-ups (user mandate: asked in chat,
                     shown as AI messages). */}
@@ -4677,7 +4748,23 @@ export default function ChatPage() {
       />
 
       {/* SETTINGS — profile + Bring your Own Key (one calm home). */}
-      <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+      <SettingsModal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        onRedoProfile={handleRedoProfile}
+      />
+
+      {/* THE FIRST MEETING, REDO MODE (#72): the settings door re-opens the
+          wizard as a floating sheet over whatever was on screen — the
+          teacher fixes their profile without losing their place. */}
+      {onboardingRedo && onboardingQ && (
+        <OnboardingFlow
+          floating
+          initialQuestion={onboardingQ}
+          onDone={handleOnboardingDone}
+          onSkip={handleOnboardingSkip}
+        />
+      )}
 
       {/* THE PLAIN-LANGUAGE GUIDE (#71): one-tap from the sidebar's third
           section — four big steps, Roman Urdu, zero jargon. */}

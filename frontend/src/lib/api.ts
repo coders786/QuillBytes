@@ -1409,6 +1409,11 @@ export interface TeacherMemoryProfile {
   subjects?: string[];
   school_name?: string;
   teacher_name?: string;
+  /** #72 the FIRST MEETING keys (labels via onboardingLabel) */
+  role?: string;
+  school_type?: string;
+  medium?: string;
+  board?: string;
   exam_defaults?: Record<string, string>;
   topics_recent?: string[];
   last_template?: { id?: string; name?: string; at?: string | null } | null;
@@ -1419,6 +1424,12 @@ export interface TeacherMemoryProfile {
     subject?: string;
     when?: string | null;
   }>;
+  onboarding?: {
+    done?: boolean;
+    skipped?: boolean;
+    answered?: string[];
+    redo?: boolean;
+  };
   updated_at?: string | null;
 }
 
@@ -1455,6 +1466,139 @@ export async function updateTeacherMemory(
     if (!res.ok) return null;
     const data = (await res.json()) as { profile?: TeacherMemoryProfile };
     return data?.profile ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/* ==========================================================================
+ * THE FIRST MEETING (#72) — branching onboarding.
+ * One question at a time; every next question is computed by the SERVER from
+ * the answers before it (a home tutor never sees "which school?", a Primary
+ * teacher never sees "which board?", the subject chips change with the
+ * class level chosen a step ago). The answers land in the Teacher Context,
+ * so every future document comes out relevant without Golu re-asking.
+ * ========================================================================== */
+
+export interface OnboardingOption {
+  value: string;
+  label: string;
+}
+
+export interface OnboardingQuestion {
+  id: string;
+  prompt: string;
+  hint: string;
+  kind: "single" | "multi" | "text";
+  options: OnboardingOption[];
+  step: number;
+  total: number;
+}
+
+export interface OnboardingStatusOut {
+  done: boolean;
+  skipped: boolean;
+  question: OnboardingQuestion | null;
+  profile: TeacherMemoryProfile;
+  durable: boolean;
+}
+
+export interface OnboardingAnswerOut {
+  done: boolean;
+  skipped: boolean;
+  saved: boolean;
+  question: OnboardingQuestion | null;
+  profile: TeacherMemoryProfile;
+}
+
+/** THE ROMAN URDU LABELS for the profile's stored keys — the strip and the
+ *  wizard render labels, the wire carries stable keys. */
+export const ONBOARDING_LABELS: Record<string, Record<string, string>> = {
+  role: {
+    school_teacher: "School Teacher",
+    academy_ustad: "Academy/Tuition Ustad",
+    principal: "Principal/Coordinator",
+    home_tutor: "Home Tutor",
+  },
+  school_type: {
+    government: "Government School",
+    private: "Private School",
+    community: "Community School",
+  },
+  class_level: {
+    primary: "Primary (1-5)",
+    middle: "Middle (6-8)",
+    matric: "Matric (9-10)",
+    inter: "Intermediate (11-12)",
+    mixed: "Mixed classes",
+  },
+  board: {
+    karachi: "Karachi Board",
+    sindh: "Sindh Board (Hyderabad)",
+    punjab: "Punjab Board",
+    federal: "Federal Board",
+    aghakhan: "Aga Khan Board",
+    other: "Other Board",
+  },
+  medium: { english: "English", urdu: "Urdu", sindhi: "Sindhi" },
+};
+
+export function onboardingLabel(field: string, key?: string | null): string {
+  if (!key) return "";
+  const map = ONBOARDING_LABELS[field];
+  return map?.[key] ?? key;
+}
+
+export async function getOnboardingStatus(): Promise<OnboardingStatusOut | null> {
+  try {
+    const res = await queuedFetch(`${API_BASE}/onboarding/status`, {
+      headers: getHeaders(),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as OnboardingStatusOut;
+    return data && typeof data === "object" ? data : null;
+  } catch {
+    return null; // the wizard is optional garnish — a dead wire shows nothing
+  }
+}
+
+export async function answerOnboarding(
+  questionId: string,
+  value: string | string[]
+): Promise<OnboardingAnswerOut | null> {
+  try {
+    const res = await queuedFetch(`${API_BASE}/onboarding/answer`, {
+      method: "POST",
+      headers: getHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ question_id: questionId, value }),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as OnboardingAnswerOut;
+  } catch {
+    return null;
+  }
+}
+
+export async function skipOnboarding(): Promise<boolean> {
+  try {
+    const res = await queuedFetch(`${API_BASE}/onboarding/skip`, {
+      method: "POST",
+      headers: getHeaders(),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+export async function restartOnboarding(): Promise<OnboardingAnswerOut | null> {
+  try {
+    const res = await queuedFetch(`${API_BASE}/onboarding/restart`, {
+      method: "POST",
+      headers: getHeaders(),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as OnboardingAnswerOut;
   } catch {
     return null;
   }

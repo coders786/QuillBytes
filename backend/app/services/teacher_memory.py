@@ -37,11 +37,76 @@ from app.services import git_store
 
 log = logging.getLogger(__name__)
 
+# ---------------------------------------------------------------------------
+# THE FIRST MEETING VOCAB (#72) — lives HERE (the base layer) so the
+# onboarding tree and the digest read one vocabulary with no import cycle.
+# Keys are stored in the profile (stable, branchable); labels render.
+# ---------------------------------------------------------------------------
+
+ROLE_OPTIONS = [
+    ("school_teacher", "School teacher hoon"),
+    ("academy_ustad", "Academy / tuition parhata hoon"),
+    ("principal", "Principal / coordinator hoon"),
+    ("home_tutor", "Ghar par tuition parhata hoon"),
+]
+ROLE_LABEL = {
+    "school_teacher": "School Teacher",
+    "academy_ustad": "Academy/Tuition Ustad",
+    "principal": "Principal/Coordinator",
+    "home_tutor": "Home Tutor",
+}
+
+SCHOOL_TYPE_OPTIONS = [
+    ("government", "Government school"),
+    ("private", "Private school"),
+    ("community", "Community / NGO school"),
+]
+SCHOOL_TYPE_LABEL = {
+    "government": "Government School",
+    "private": "Private School",
+    "community": "Community School",
+}
+
+BOARD_OPTIONS = [
+    ("karachi", "Karachi Board (BSEK/BIEK)"),
+    ("sindh", "Sindh Board, Hyderabad"),
+    ("punjab", "Punjab Board"),
+    ("federal", "Federal Board (FBISE)"),
+    ("aghakhan", "Aga Khan Board (AKU-EB)"),
+    ("other", "Koi aur board"),
+]
+BOARD_LABEL = {
+    "karachi": "Karachi Board",
+    "sindh": "Sindh Board (Hyderabad)",
+    "punjab": "Punjab Board",
+    "federal": "Federal Board",
+    "aghakhan": "Aga Khan Board",
+    "other": "Other Board",
+}
+
+MEDIUM_OPTIONS = [
+    ("english", "English medium"),
+    ("urdu", "Urdu medium"),
+    ("sindhi", "Sindhi medium"),
+]
+MEDIUM_LABEL = {"english": "English", "urdu": "Urdu", "sindhi": "Sindhi"}
+
+
+def _display_label(mapping: Dict[str, str], key: Any) -> str:
+    """Key -> label, honest passthrough for anything already stored as a
+    label (pre-wizard learned values never break the digest)."""
+    s = str(key or "").strip()
+    return mapping.get(s, s)
+
 _DOC_NAME = "teacher-memory"
 _MEMO_TTL_S = 300  # one durable read per institution per 5 minutes
 _RECENT_PAPERS_CAP = 6
 _SUBJECTS_CAP = 8
 _TOPICS_CAP = 8
+
+# The #72 onboarding-owned string fields (the profile answers the FIRST
+# MEETING wizard writes; turn-learning never overwrites these).
+ONBOARDING_FIELDS = ("role", "school_type", "medium", "board")
 
 # The in-process durable-read memo {institution_id: (expires, profile)}.
 _MEMO: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -84,10 +149,20 @@ def empty_profile() -> Dict[str, Any]:
         "subjects": [],          # most-used first
         "school_name": "",
         "teacher_name": "",
+        "role": "",              # #72: School Teacher / Academy Ustad / ...
+        "school_type": "",       # #72: Government / Private / Community
+        "medium": "",            # #72: English / Urdu / Sindhi (paper language)
+        "board": "",             # #72: Karachi / Sindh / Punjab / Federal / ...
         "exam_defaults": {},     # exam_type / total_marks / duration / question_style / question_count
         "topics_recent": [],     # newest first
         "last_template": None,   # {id, name, at}
         "recent_papers": [],     # newest first, capped
+        "onboarding": {          # #72: the FIRST MEETING state
+            "done": False,
+            "skipped": False,
+            "answered": [],      # node ids answered (incl. skipped text nodes)
+            "redo": False,       # the redo door re-opened the wizard
+        },
         "updated_at": None,
     }
 
@@ -231,7 +306,18 @@ def digest_for_prompt(profile: Optional[Dict[str, Any]], max_chars: int = 700) -
     if subjects:
         lines.append("Subjects: " + ", ".join(subjects[:5]))
     if prof.get("school_name"):
-        lines.append(f"School: {prof['school_name']}")
+        school_line = f"School: {prof['school_name']}"
+        if prof.get("school_type"):
+            school_line += f" ({_display_label(SCHOOL_TYPE_LABEL, prof['school_type'])})"
+        lines.append(school_line)
+    # #72 the FIRST MEETING facts — medium decides the paper's language, the
+    # board decides its curriculum shape; never re-ask what rides here.
+    if prof.get("role"):
+        lines.append(f"Role: {_display_label(ROLE_LABEL, prof['role'])}")
+    if prof.get("medium"):
+        lines.append(f"Medium of instruction: {_display_label(MEDIUM_LABEL, prof['medium'])} — write the paper in it")
+    if prof.get("board"):
+        lines.append(f"Board: {_display_label(BOARD_LABEL, prof['board'])} — follow its paper pattern")
     d = prof.get("exam_defaults") or {}
     bits = [_clean_str(d.get(k), 40) for k in ("exam_type", "total_marks", "question_style") if _clean_str(d.get(k))]
     if bits:
@@ -264,6 +350,17 @@ def _normalize_profile(prof: Dict[str, Any]) -> Dict[str, Any]:
         out["subjects"] = [_clean_str(s) for s in subs if _clean_str(s)][:_SUBJECTS_CAP]
     out["school_name"] = _clean_str(prof.get("school_name"), 200)
     out["teacher_name"] = _clean_str(prof.get("teacher_name"), 120)
+    for k in ONBOARDING_FIELDS:
+        out[k] = _clean_str(prof.get(k), 60)
+    ob = prof.get("onboarding")
+    ob_out = {"done": False, "skipped": False, "answered": [], "redo": False}
+    if isinstance(ob, dict):
+        ob_out["done"] = bool(ob.get("done"))
+        ob_out["skipped"] = bool(ob.get("skipped"))
+        ob_out["redo"] = bool(ob.get("redo"))
+        if isinstance(ob.get("answered"), list):
+            ob_out["answered"] = [_clean_str(a, 40) for a in ob["answered"] if _clean_str(a)][:20]
+    out["onboarding"] = ob_out
     ed = prof.get("exam_defaults")
     if isinstance(ed, dict):
         out["exam_defaults"] = {
@@ -305,8 +402,19 @@ def _merge_profiles(durable: Dict[str, Any], mirror: Dict[str, Any]) -> Dict[str
     d = _normalize_profile(durable)
     m = _normalize_profile(mirror)
     out = dict(m)
-    for k in ("class_level", "school_name", "teacher_name"):
+    for k in ("class_level", "school_name", "teacher_name") + ONBOARDING_FIELDS:
         out[k] = m.get(k) or d.get(k) or ""
+    # The onboarding flag unions: done anywhere = done (a skip survives a
+    # redeploy the same way an answer does); the answered ledger unions too.
+    ob_m = m.get("onboarding") or {}
+    ob_d = d.get("onboarding") or {}
+    ob_done = bool(ob_m.get("done") or ob_d.get("done"))
+    out["onboarding"] = {
+        "done": ob_done,
+        "skipped": bool(ob_m.get("skipped") or ob_d.get("skipped")),
+        "answered": _uniq(list(ob_m.get("answered") or []) + list(ob_d.get("answered") or []))[:20],
+        "redo": bool(ob_m.get("redo") or ob_d.get("redo")) and not ob_done,
+    }
     out["subjects"] = _uniq(m.get("subjects") or []) + _uniq([s for s in (d.get("subjects") or []) if s not in (m.get("subjects") or [])])
     out["subjects"] = out["subjects"][:_SUBJECTS_CAP]
     ed = dict(d.get("exam_defaults") or {})
@@ -438,11 +546,91 @@ def manual_update(db: Session, institution_id: Optional[str], patch: Dict[str, A
     teacher = _clean_str(patch.get("teacher_name"), 120)
     if teacher:
         profile["teacher_name"] = teacher
+    for k in ONBOARDING_FIELDS:  # #72: the settings door may pin these too
+        v = _clean_str(patch.get(k), 60)
+        if v:
+            profile[k] = v
     if patch.get("reset"):
         profile = empty_profile()
     profile["updated_at"] = _iso(datetime.now(timezone.utc))
     profile = _normalize_profile(profile)
     _mirror_write(db, scope, profile, "manual")
+    _durable_write(scope, profile)
+    with _MEMO_LOCK:
+        _MEMO[scope] = (time.time() + _MEMO_TTL_S, dict(profile))
+    return profile
+
+
+def apply_onboarding(
+    db: Session,
+    institution_id: Optional[str],
+    patch: Dict[str, Any],
+    done: bool = False,
+    skipped: bool = False,
+    answered: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    """THE FIRST MEETING (#72) write-through: one wizard answer (or the
+    completion/skip) lands in the profile, mirror + durable + memo, exactly
+    the path every learned fact already takes. Onboarding answers WIN over
+    everything learned earlier — the teacher said it out loud, once. The
+    `answered` ledger records node ids even when the answer was blank (a
+    skipped text node must advance the walk, never loop it)."""
+    scope = _scope(institution_id)
+    profile = _merge_profiles(_durable_read(scope) or {}, _mirror_read(db, scope) or {})
+
+    for k in ONBOARDING_FIELDS:
+        v = _clean_str(patch.get(k), 60)
+        if v:
+            profile[k] = v
+    school = _clean_str(patch.get("school_name"), 200)
+    if school:
+        profile["school_name"] = school
+    teacher = _clean_str(patch.get("teacher_name"), 120)
+    if teacher:
+        profile["teacher_name"] = teacher
+    klass = _clean_str(patch.get("class_level"), 60)
+    if klass:
+        profile["class_level"] = klass
+    subs = patch.get("subjects")
+    if isinstance(subs, list) and subs:
+        # The wizard's list leads; anything the turns learned joins behind it.
+        learned = [s for s in (profile.get("subjects") or []) if s not in subs]
+        profile["subjects"] = (_uniq([_clean_str(s, 60) for s in subs if _clean_str(s)]) + learned)[:_SUBJECTS_CAP]
+
+    ob = dict(profile.get("onboarding") or {})
+    if done or skipped:
+        ob["done"] = True
+        if skipped:
+            ob["skipped"] = True
+        ob["redo"] = False  # completion ends the redo too
+    answered_ids = list(ob.get("answered") or [])
+    for nid in answered or []:
+        nid = _clean_str(nid, 40)
+        if nid and nid not in answered_ids:
+            answered_ids.append(nid)
+    ob["answered"] = answered_ids[:20]
+    profile["onboarding"] = ob
+    profile["updated_at"] = _iso(datetime.now(timezone.utc))
+    profile = _normalize_profile(profile)
+    _mirror_write(db, scope, profile, "onboarding")
+    _durable_write(scope, profile)
+    with _MEMO_LOCK:
+        _MEMO[scope] = (time.time() + _MEMO_TTL_S, dict(profile))
+    return profile
+
+
+def restart_onboarding(db: Session, institution_id: Optional[str]) -> Dict[str, Any]:
+    """The redo door (#72): the four onboarding-owned facts clear and the
+    wizard re-opens; learned school / name / subjects / class_level stay —
+    a redo, not a wipe."""
+    scope = _scope(institution_id)
+    profile = _merge_profiles(_durable_read(scope) or {}, _mirror_read(db, scope) or {})
+    for k in ONBOARDING_FIELDS:
+        profile[k] = ""
+    profile["onboarding"] = {"done": False, "skipped": False, "answered": [], "redo": True}
+    profile["updated_at"] = _iso(datetime.now(timezone.utc))
+    profile = _normalize_profile(profile)
+    _mirror_write(db, scope, profile, "onboarding")
     _durable_write(scope, profile)
     with _MEMO_LOCK:
         _MEMO[scope] = (time.time() + _MEMO_TTL_S, dict(profile))

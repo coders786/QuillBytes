@@ -1,7 +1,10 @@
 "use client";
 
 import { Brain } from "lucide-react";
-import type { TeacherMemoryProfile } from "@/lib/api";
+import {
+  onboardingLabel,
+  type TeacherMemoryProfile,
+} from "@/lib/api";
 
 /**
  * MemoryStrip — THE TEACHER CONTEXT, MADE HONEST (#71, user mandate:
@@ -10,12 +13,16 @@ import type { TeacherMemoryProfile } from "@/lib/api";
  * chapters"). Memory is automatic, but elders trust what they can SEE:
  * one calm line above the composer naming exactly what Golu remembers.
  * Sparse memory renders nothing — never a lie, never a filler line.
+ * #72: the FIRST MEETING facts (medium/board) ride the strip too — the
+ * wizard's answers are visible the moment they are given.
  */
 export default function MemoryStrip({ profile }: { profile: TeacherMemoryProfile | null }) {
   if (!profile || typeof profile !== "object") return null;
   const bits: string[] = [];
-  if (profile.class_level) bits.push(profile.class_level);
+  if (profile.class_level) bits.push(onboardingLabel("class_level", profile.class_level));
   if (profile.subjects?.length) bits.push(profile.subjects.slice(0, 2).join(", "));
+  if (profile.medium) bits.push(`${onboardingLabel("medium", profile.medium)} medium`);
+  if (profile.board) bits.push(onboardingLabel("board", profile.board));
   if (profile.school_name) bits.push(profile.school_name);
   if (!bits.length) return null;
   return (
