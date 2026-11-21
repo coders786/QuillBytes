@@ -86,7 +86,8 @@ def test_setup_pins_the_model_no_thinking_and_tools():
     setup = voice_service.build_session_setup(language="urdu")
     assert voice_service.LIVE_MODEL == "gemini-3.8-live"
     # THE NO-THINKING LAW — budget 0, thoughts never ride the wire
-    assert setup["thinkingConfig"] == {"thinkingBudget": 0, "includeThoughts": False}
+    # THE NO-THINKING LAW in the 3.x vocabulary — the legal floor
+    assert setup["thinkingConfig"] == {"thinkingLevel": "low", "includeThoughts": False}
     # THE FUNCTION-CALLING LAW — the two document tools ride every session
     names = [d["name"] for d in setup["tools"][0]["functionDeclarations"]]
     assert names == ["note_intake", "make_document_request"]
@@ -166,7 +167,7 @@ def test_create_session_falls_back_to_key_passthrough():
     assert boot["credential"]["value"] == "AIzaPoolKey"
     # same brain config either way — the fallback never downgrades the talk
     assert boot["model"] == "gemini-3.8-live"
-    assert boot["setup"]["thinkingConfig"]["thinkingBudget"] == 0
+    assert boot["setup"]["thinkingConfig"]["thinkingLevel"] == "low"
 
 
 def test_create_session_without_any_key_is_an_honest_verdict():
@@ -255,7 +256,7 @@ def test_voice_session_endpoint_answers_bootstrap(client):
     body = res.json()
     assert body["model"] == "gemini-3.8-live"
     assert body["credential"]["kind"] == "token"
-    assert body["setup"]["thinkingConfig"]["thinkingBudget"] == 0
+    assert body["setup"]["thinkingConfig"]["thinkingLevel"] == "low"
 
 
 def test_voice_tool_endpoint_executes_note_intake(client):
