@@ -189,6 +189,24 @@ export default function ToolEventChips({
             : ev.empty_library
               ? "Library — abhi khali hai"
               : "Library — kuch nahi mila";
+        } else if (ev.type === "source_found") {
+          // THE BOOK RADAR (#66, user mandate: web search the teacher's
+          // named book — PDF, else YouTube, else past papers, all cached
+          // API-side). The chip tells the honest kind AND the honest price:
+          // "(cache)" means this lookup was instant and free.
+          const kindUr =
+            ev.kind === "pdf"
+              ? "PDF"
+              : ev.kind === "youtube"
+                ? "YouTube lessons"
+                : ev.kind === "papers"
+                  ? "Past papers"
+                  : "";
+          chip = ev.found
+            ? `✓ Book source${kindUr ? ` — ${kindUr}` : ""}${ev.cached ? " (cache)" : ""}${ev.title ? `: ${String(ev.title).slice(0, 34)}` : ""}`
+            : ev.kind
+              ? `Book ${kindUr ? kindUr.toLowerCase() : "source"} nahi mila`
+              : "Book web pe nahi mili";
         }
         if (!chip) return null;
         return (

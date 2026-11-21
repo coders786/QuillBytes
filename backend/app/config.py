@@ -25,6 +25,21 @@ class Settings(BaseSettings):
     GEMINI_ZOOM_MAX_CROPS: int = Field(default=8, description="Max zoom re-read crops per page (cost cap)")
     MODEL_IMAGE_FORMAT: str = Field(default="png", description="Format of the model-facing page payload: png (nuqta-safe lossless) or jpeg (legacy)")
 
+    # THE BOOK RADAR (#66, user mandate: web search a book's PDF, fall back
+    # to YouTube lessons / 5-year past papers, CACHE it API-side so repeats
+    # cost nothing). The chain runs once per normalized book query; every
+    # later ask reads the cache.
+    SOURCE_SEARCH_ENABLED: bool = Field(default=True, description="Enable the web book-source resolver (PDF -> YouTube -> past papers)")
+    SOURCE_SEARCH_TIMEOUT_S: int = Field(default=9, description="Per-web-search timeout in seconds")
+    SOURCE_FETCH_TIMEOUT_S: int = Field(default=15, description="Per-page/PDF fetch timeout in seconds")
+    SOURCE_PDF_MAX_BYTES: int = Field(default=12_000_000, description="Max PDF download size (bytes)")
+    SOURCE_PDF_MAX_PAGES: int = Field(default=30, description="Max PDF pages parsed for text extraction")
+    SOURCE_PDF_MAX_CHARS: int = Field(default=14_000, description="Max extracted PDF text chars kept in cache")
+    SOURCE_TTL_PDF_DAYS: int = Field(default=30, description="Cache TTL (days) for resolved book PDFs")
+    SOURCE_TTL_YOUTUBE_DAYS: int = Field(default=14, description="Cache TTL (days) for YouTube source bundles")
+    SOURCE_TTL_PAPERS_DAYS: int = Field(default=30, description="Cache TTL (days) for past-paper bundles")
+    SOURCE_TTL_EMPTY_HOURS: int = Field(default=6, description="Negative-cache TTL (hours) — searches that found nothing")
+
     # Fallback pipeline (local VLM via ocr-service) — used when Gemini is not
     # configured or fails; every fallback use is disclosed in the stream + UI.
     OCR_FALLBACK_ENABLED: bool = Field(default=True, description="Allow local VLM fallback when Gemini unavailable")

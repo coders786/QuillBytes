@@ -2012,3 +2012,56 @@ typing; the camera and the documents stay exactly as they are.
   artifact — centered on 1280px (860px card, true center) and 390px phone,
   DocumentCard's new trio renders, card Kholein -> centered viewer, Escape/X
   close, no console errors. Deployed READY (dpl_o38pm29az…), domain serving.
+
+## #66 — 2026-11-21 · THE BOOK RADAR: web source resolution + the API-side cache — "add a web search capability of finding a book pdf of that specific thing if pdf is not possible than sources from youtube about that book or 5 year for that book and use that source and save that in cache of API to lower recall price than use that source to answer queries or use it's material to call functions or write docs. make the model format aware and faster."
+
+- THE CHAIN (backend/services/book_source.py, new): for the book the
+  teacher names, ONE normalized query runs the fallback ladder — (1) the
+  book's actual PDF on the web (Gemini google-search grounding on the
+  flash-lite brain, DuckDuckGo HTML as the no-key fallback; the first real
+  PDF is downloaded within 12MB/15s caps and parsed with pypdf: real page
+  count, real chapter/section headings from the publisher's own outline,
+  first ~14k chars of true text); (2) no PDF -> YouTube lessons ABOUT the
+  book (up to 6 openable title/link pairs); (3) still nothing -> the "5
+  year" past papers for that subject/class, fetched and kept as excerpts;
+  (4) nothing at all -> an HONEST empty with a 6-hour negative cache so a
+  dead search is never re-burned. YouTube + papers resolve in PARALLEL;
+  every network step is timeout-capped and failure-swallowed — the radar
+  can slow a turn but never kill one (live-fail verified: 18.2s, honest
+  empty, turn intact).
+- THE CACHE IS THE POINT ("lower recall price"): two layers — a warm
+  in-process dict (zero-cost reads) over a new `source_cache` DB table that
+  SURVIVES cold starts (TTL 30d pdf/papers, 14d youtube, 6h empty). The
+  cache key is filler-free and ORDER-STABLE ("Class 6 ki Science ki book
+  se test banao" == "science book class 6" == one row), so the web is
+  touched ONCE per book and every later turn — any teacher, any chat —
+  reads the store at ~0ms. Every cache serve bumps a `hits` counter: the
+  saved-cost story is countable at GET /api/compose/source-cache/stats
+  (entries, by_kind, total_hits, recent — no user data).
+- THE WIRE, format-aware and faster: a TIGHT book-ask regex (book/kitab/
+  textbook/workbook/past papers/purane paper/5 year/board papers — word-
+  boundaries keep notebook/facebook out) fires a DETERMINISTIC PREFETCH in
+  run_agent_turn before the model speaks: cache hit = instant, fresh lookup
+  = the guarded chain, and the resolved digest rides the turn's contents —
+  the model is format-aware from the FIRST token, no tool round trip. The
+  new find_book_source tool (the roster is THIRTEEN now) is the model's own
+  door for explicit/`need`-filtered asks (pdf|video|papers|any); the
+  handler stores the bundle into state and chips the turn. The AUTHOR
+  ENGINE is briefed too: _author_candidate appends the VERIFIED BOOK SOURCE
+  note to the instruction, so documents are written FROM the book's real
+  chapters/exercises/question patterns — never an invented structure
+  (author_note: "use THIS source's REAL chapter names…").
+- THE UI (Roman Urdu, honest price): a source_found event renders a chip —
+  "✓ Book source — PDF (cache): <title>" — the "(cache)" suffix is the
+  teacher-visible price story; misses are honest ("Book web pe nahi mili").
+  SkillRail labels the live lookup "book web pe dhoond rahe hain".
+- VERIFIED: pytest 436 passed (20 new: key normalizer, memory+DB cache
+  layers, hits meter, chain discipline incl. no-fallback-on-PDF-hit and
+  negative cache, DB persistence across "cold starts", expired-row re-
+  resolve, fail-soft search backends, real-pyPDF parse of reportlab bytes,
+  digest/author-note contracts, tool handler found/miss/need-mismatch,
+  prefetch rides+chips, prefetch never without a db, non-book asks never
+  touch the radar; the twelve-tool roster pin is now thirteen); tsc clean.
+  Sandbox live smoke ran the full chain with no key + blocked egress —
+  fail-soft held (empty bundle, negative-cached, turn unharmed); production
+  grounds on the same Gemini host the app already uses.

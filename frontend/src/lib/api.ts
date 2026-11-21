@@ -770,7 +770,12 @@ export interface ComposeToolEvent {
     | "header_changed"
     | "questions_shuffled"
     | "paper_translated"
-    | "recalled";
+    | "recalled"
+    | "source_found";
+  /** source_found — the cache story: true = instant + free lookup. */
+  cached?: boolean;
+  /** source_found — the resolved source's link. */
+  url?: string;
   reason?: string;
   fields?: Record<string, string>;
   /** legacy events — the question COUNT; onboarding_shown — the fields. */
@@ -818,7 +823,9 @@ export interface ComposeToolEvent {
     file_id?: string;
     filename?: string;
     pages?: number;
-    kind?: "merged" | "extracted" | "split" | "watermarked";
+    /** file_ready — the produced file's kind. source_found (#66) — the
+     *  web source's kind: pdf | youtube | papers. */
+    kind?: "merged" | "extracted" | "split" | "watermarked" | "pdf" | "youtube" | "papers";
     /** layout_changed — true when the honesty net applied it on the model's behalf. */
     inferred?: boolean;
     /** asked_details / interrogated — the interrogation panel the teacher
@@ -865,6 +872,9 @@ export interface ComposeToolEvent {
     doc_id?: string;
     version?: number;
     origin?: string;
+    /** source_found (#66) — the deterministic prefetch vs the model's own
+     *  tool call (the chip tells the same honest story either way). */
+    source_origin?: "tool" | "prefetch";
     /** pdf_ready — the html artifact prints from the EXACT A4 preview. */
     client_print?: boolean;
     /** Forward-compatible: the engine may attach other fields. */

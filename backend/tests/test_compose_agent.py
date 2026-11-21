@@ -1,7 +1,7 @@
 """compose_agent — THE AUTONOMOUS DOCUMENT ARCHITECT (the de-skilled engine).
 
 Pins the engine path the API runs for every mode after the pivot:
-- the DE-SKILLED tool roster: exactly TWELVE tools — one document power
+- the DE-SKILLED tool roster: exactly THIRTEEN tools — one document power
   (author_document: full HTML read/write) + eleven honest utilities. The
   restricted skills (compose_paper / edit_artifact / create_document /
   add_questions / remove_questions / set_header / shuffle_questions /
@@ -177,11 +177,12 @@ def _file_state(files, saved=None):
 # tool declarations + roster — THE DE-SKILLED WIRE
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_twelve_functions():
+def test_tools_declare_exactly_thirteen_functions():
     """THE DE-SKILLING MANDATE: the restricted skills are gone. One document
     power (author_document — full HTML read/write) + eleven honest
     utilities + the document digitizer (digitize_document — faithful copies
-    with signatures/stamps/layout). No compose_paper, no edit_artifact, no
+    with signatures/stamps/layout) + THE BOOK RADAR (find_book_source — the
+    cached web source chain, #66). No compose_paper, no edit_artifact, no
     create_document, no surgical workers, no set_layout, no interrogate."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
@@ -194,7 +195,7 @@ def test_tools_declare_exactly_twelve_functions():
         "lookup_memory", "remember_correction",
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
         "run_batch_ocr", "recall_paper",
-        "digitize_document",
+        "digitize_document", "find_book_source",
     }
     by_name = {d.name: d for d in decls}
     # THE DOCUMENT POWER: operation + instruction required; doc_id optional.
@@ -217,6 +218,9 @@ def test_tools_declare_exactly_twelve_functions():
     assert set(by_name["run_batch_ocr"].parameters.required) == set()
     assert set(by_name["open_camera"].parameters.required) == set()
     assert set(by_name["digitize_document"].parameters.required) == set()
+    # THE BOOK RADAR (#66): book_query required, need is the honest enum.
+    assert set(by_name["find_book_source"].parameters.required) == {"book_query"}
+    assert set(by_name["find_book_source"].parameters.properties["need"].enum) == {"any", "pdf", "video", "papers"}
 
 
 def test_model_select_registry_pins_the_teacher_facing_choices():

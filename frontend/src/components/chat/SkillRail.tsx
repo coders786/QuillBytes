@@ -44,6 +44,7 @@ const SKILL_LABELS: Record<string, { en: string; ur: string }> = {
   set_header: { en: "Fixing the header", ur: "header theek ho raha hai" },
   shuffle_questions: { en: "Shuffling questions", ur: "sawal shuffle ho rahe hain" },
   translate_paper: { en: "Translating the paper", ur: "paper translate ho raha hai" },
+  find_book_source: { en: "Finding the book on the web", ur: "book web pe dhoond rahe hain" },
 };
 
 function skillLabel(skill: string): string {

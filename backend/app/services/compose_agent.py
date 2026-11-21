@@ -81,6 +81,7 @@ from app.services import pdf_tools
 from app.services import document_architect as arch
 from app.services import digitizer as dig
 from app.services import templates_library
+from app.services import book_source as bs
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
     emit_retry_event,
@@ -132,6 +133,13 @@ TOOL_DIGITIZE = "digitize_document"
 # paper they made 1 year ago"): searches the DEVICE-LOCAL chat library the
 # client sends each turn; deterministic, zero engine calls.
 TOOL_RECALL_PAPER = "recall_paper"
+# THE BOOK RADAR TOOL (#66, user mandate: "add a web search capability of
+# finding a book pdf of that specific thing if pdf is not possible than
+# sources from youtube about that book or 5 year for that book ... save that
+# in cache of API to lower recall price"): the web source chain — the book's
+# real PDF first, YouTube lessons second, past papers last — every resolve
+# CACHED API-side so the second ask is instant and free.
+TOOL_FIND_BOOK = "find_book_source"
 
 # Photos per turn (camera path AND attach-tray path).
 MAX_IMAGES_PER_TURN = 7
@@ -434,6 +442,15 @@ AGENT_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full HTM
   `<status_pop type="fixing">...</status_pop>` in your reply when YOU know a
   fix is happening. Never claim the layout was verified unless the Vision
   verdict said so.
+- THE BOOK RADAR (#66): when the teacher names a BOOK, textbook, guide,
+  past papers or wants content FROM a specific book, call {TOOL_FIND_BOOK}
+  with book_query = the book in searchable words (title + class + subject +
+  board). The radar finds the book's real PDF — or YouTube lessons about it,
+  or its past papers — and CACHES it: a repeat ask is instant and free.
+  Write the document FROM the source's REAL chapter names, exercise numbers
+  and question patterns (format aware); never invent a different book's
+  structure. Mention the source in one short line ("ye book ke mutabiq
+  hai") — print the link only if they ask where it came from.
 
 ### THE USER (never forget):
 You talk to SCHOOL TEACHERS who are usually not tech-savvy: NEVER mention
@@ -620,6 +637,26 @@ _REGENERATE_NOTE = (
     "instruction to produce a genuinely different take of the CURRENT document "
     "— new arrangement, new wording, same spec. The previous version stays in "
     "the version chips."
+)
+
+# --- THE BOOK RADAR (#66) -----------------------------------------------
+# A tight book-ish ask: real book nouns only — "notebook"/"facebook" never
+# match (word boundaries do the guarding). The deterministic prefetch runs
+# on these words: a cache hit answers in ~0ms; a live lookup is wall-guarded
+# and failure is silent.
+_BOOK_ASK_RE = re.compile(
+    r"\b(books?|kitab|kitabein|kitabon|textbook|textbooks|workbook|handbook|"
+    r"guide\s+book|key\s+book|past\s+papers?|puran[aei]\s+papers?|"
+    r"5\s*years?\s+papers?|five\s+years?\s+papers?|board\s+papers?|pyqs?)\b",
+    re.IGNORECASE,
+)
+
+_BOOK_SOURCE_TURN_NOTE = (
+    "SYSTEM NOTE (Book source loaded, #66): a verified web source for the "
+    "book the teacher named rides below. It is cached API-side — fresh "
+    "searches cost seconds, cache hits cost nothing. Use its REAL chapters, "
+    "exercises and format in anything you write; do not re-ask which book "
+    "they mean.\n\n"
 )
 
 _TEMPLATE_BASE_NOTE = (
@@ -959,6 +996,38 @@ def _build_tools(types: Any) -> List[Any]:
                         ),
                     },
                     required=["query"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_FIND_BOOK,
+                description=(
+                    "THE BOOK RADAR — find the teacher's named book ON THE "
+                    "WEB: its actual PDF first (real chapters, real "
+                    "exercises), else YouTube lessons ABOUT the book, else "
+                    "its past papers (the '5 year' papers). Everything found "
+                    "is CACHED server-side — a repeat ask is instant and "
+                    "free. Call it whenever the teacher names a book/"
+                    "textbook/guide or wants content FROM a specific book, "
+                    "so the document follows the book's real format."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "book_query": types.Schema(
+                            type=t.STRING,
+                            description="The book in searchable words — "
+                            "title + class + subject + board, e.g. 'Sindh "
+                            "Textbook Board Class 6 Science'.",
+                        ),
+                        "need": types.Schema(
+                            type=t.STRING,
+                            enum=["any", "pdf", "video", "papers"],
+                            description="'pdf' = the book's PDF only; "
+                            "'video' = YouTube lessons; 'papers' = past "
+                            "papers; 'any' (default) = the automatic chain.",
+                        ),
+                    },
+                    required=["book_query"],
                 ),
             ),
         ]),
@@ -2046,6 +2115,13 @@ def _author_candidate(
     itself is supplied by the session's template stash)."""
     current, _is_doc = _current_artifact(state)
     is_new = current is None or str(current.get("doc_id") or "") != doc_id
+    # THE FORMAT-AWARE AUTHOR (#66): a verified book source riding the turn
+    # makes the author write FROM the book's real chapters/exercises — the
+    # source digest rides the instruction itself, so the strong engine is
+    # format-aware even though it never saw the chat.
+    _src_note = bs.author_note(state.get("book_sources"))
+    if _src_note:
+        instruction = (instruction + "\n\n" + _src_note)[:8000]
     base_html = state.get("_template_base_html") or ""
     # THE EXAM SAFETY NET (#48): a NEW document whose words (the teacher's
     # ask or the author instruction carrying them) name an exam paper, with
@@ -2208,6 +2284,81 @@ def _execute_tool(
                 "preview hot-reloaded to this version. Confirm in ONE short "
                 "warm sentence; never repeat its contents. Any further change "
                 "is another author_document (operation 'edit') call."
+            ),
+        }
+
+    if name == TOOL_FIND_BOOK:
+        # THE BOOK RADAR (#66): resolve the named book through the cached
+        # web chain and hand the model the compact digest — the model goes
+        # FORMAT-AWARE without ever seeing the machinery.
+        query = str((args or {}).get("book_query") or "").strip()[:400]
+        if not query:
+            return False, {
+                "found": False,
+                "error": (
+                    "book_query is required — pass the book in searchable "
+                    "words (title + class + subject + board)."
+                ),
+            }
+        need = str((args or {}).get("need") or "any").strip().lower()
+        if need not in ("any", "pdf", "video", "papers"):
+            need = "any"
+        try:
+            bundle = bs.resolve_book_source(
+                state.get("_db"),
+                query,
+                institution_id=state.get("_institution_id"),
+                progress=state.get("_progress"),
+            )
+        except Exception as exc:  # noqa: BLE001 — the radar never raises into a turn
+            return False, {"found": False, "error": f"book source lookup failed: {exc.__class__.__name__}"}
+        kind = bundle.get("source_kind") or "none"
+        cached = bundle.get("cache_state") in ("hit_memory", "hit_db")
+        if bundle.get("status") != "ready" or kind == "none":
+            state["tool_events"].append({
+                "type": "source_found", "found": False, "query": query[:120],
+            })
+            return True, {
+                "found": False,
+                "note": (
+                    "No reachable source for that book right now — say so in "
+                    "one short line and offer to build from the teacher's own "
+                    "words or a photo of the book instead."
+                ),
+            }
+        wanted = {"pdf": "pdf", "video": "youtube", "papers": "papers"}.get(need)
+        if wanted and kind != wanted:
+            state["tool_events"].append({
+                "type": "source_found", "found": False, "query": query[:120],
+                "kind": kind,
+            })
+            return True, {
+                "found": False,
+                "kind_found": kind,
+                "note": (
+                    f"The teacher asked for {need} but only a {kind} source "
+                    "was reachable (it is cached now, so the next ask is "
+                    "free). Tell the teacher plainly what WAS found and "
+                    "offer it."
+                ),
+            }
+        state.setdefault("book_sources", []).append(bundle)
+        state["tool_events"].append({
+            "type": "source_found", "found": True, "kind": kind,
+            "title": str(bundle.get("title") or "")[:120],
+            "cached": cached,
+            "url": bundle.get("primary_url"),
+            "source_origin": "tool",
+        })
+        return True, {
+            "found": True,
+            "kind": kind,
+            "cached": cached,
+            "source": bs.digest_for_prompt(bundle, 1600),
+            "note": (
+                "This source is verified and cached. Write FROM its real "
+                "chapter names, exercise numbers and question patterns. Do "
+                "not print the link unless the teacher asks for it."
             ),
         }
 
@@ -3867,6 +4018,33 @@ def run_agent_turn(
         # must build, never re-open the shelf or the type question.
         contents = contents + "\n\n" + _TEMPLATE_BASE_NOTE
 
+    # THE BOOK RADAR PREFETCH (#66): a book-ish ask resolves BEFORE the
+    # model speaks — a cache hit is ~0ms (free), a fresh lookup rides the
+    # guarded chain (PDF -> YouTube || past papers) with every step capped.
+    # The digest rides THIS turn's contents: the model is FORMAT-AWARE from
+    # the first token — no tool round trip, no repeated web price.
+    _book_bundle: Optional[Dict[str, Any]] = None
+    if (
+        db is not None
+        and user_text
+        and _BOOK_ASK_RE.search(user_text)
+        and _settings.SOURCE_SEARCH_ENABLED
+    ):
+        try:
+            _book_bundle = bs.resolve_book_source(
+                db, user_text[:400], institution_id=institution_id, progress=progress
+            )
+        except Exception:  # noqa: BLE001 — the radar never kills a turn
+            _book_bundle = None
+        if (
+            _book_bundle
+            and _book_bundle.get("status") == "ready"
+            and _book_bundle.get("source_kind") != "none"
+        ):
+            contents = contents + "\n\n" + _BOOK_SOURCE_TURN_NOTE + bs.digest_for_prompt(_book_bundle, 1600)
+        else:
+            _book_bundle = None
+
     image_processed = False
     image_urls: List[str] = []
     if image_data_url:
@@ -3920,7 +4098,19 @@ def run_agent_turn(
         "_template_base_html": template_base_html or "",
         "_template_base_id": template_base_id or "",
         "_memory_index": _sanitize_memory_index(memory_index),
+        # THE BOOK RADAR (#66): the resolved web sources riding this turn.
+        "book_sources": [],
     }
+    if _book_bundle is not None:
+        state["book_sources"] = [_book_bundle]
+        state["tool_events"].append({
+            "type": "source_found", "found": True,
+            "kind": _book_bundle.get("source_kind"),
+            "title": str(_book_bundle.get("title") or "")[:120],
+            "cached": _book_bundle.get("cache_state") in ("hit_memory", "hit_db"),
+            "url": _book_bundle.get("primary_url"),
+            "source_origin": "prefetch",
+        })
     # THE SEED-THEN-EDIT REPLICA (#47, user mandate: "golu is not completely
     # able to duplicate or replicate the design of the attached or given
     # template"): a USER TEMPLATE pick rides the DIGITIZED design — that is

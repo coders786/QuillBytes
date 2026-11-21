@@ -5,6 +5,7 @@ from app.models.extraction import ExtractionResult, FieldCorrectionAudit
 from app.models.memory import InstitutionalMemoryEntry
 from app.models.google import GoogleCredential
 from app.models.compose import ComposeSession, ComposeFile
+from app.models.source_cache import SourceCache
 
 __all__ = [
     "Base",
@@ -18,4 +19,5 @@ __all__ = [
     "GoogleCredential",
     "ComposeSession",
     "ComposeFile",
+    "SourceCache",
 ]

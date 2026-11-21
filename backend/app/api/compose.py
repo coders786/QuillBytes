@@ -505,6 +505,16 @@ def list_templates():
     }
 
 
+@router.get("/source-cache/stats")
+def source_cache_stats(db: Session = Depends(get_db)):
+    """THE BOOK RADAR's price story (#66): how many book sources are cached
+    API-side, by kind, and how many cache hits replaced fresh web searches —
+    the saved-cost meter, countable. Ops/health visibility; no user data."""
+    from app.services.book_source import cache_stats
+
+    return cache_stats(db)
+
+
 @router.get("/ping/engine")
 def compose_engine_ping(
     db: Session = Depends(get_db),
