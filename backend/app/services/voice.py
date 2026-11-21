@@ -206,9 +206,12 @@ def build_session_setup(
 ) -> Dict[str, Any]:
     """The LiveConnectConfig the browser sends on ai.live.connect().
 
-    THE NO-THINKING LAW: thinking_budget 0 + include_thoughts False — the
-    realtime talk carries zero reasoning latency (the teacher's own pick).
-    THE FUNCTION-CALLING LAW: the two document tools ride every session.
+    THE NO-THINKING LAW: the teacher's own mandate — realtime talk carries
+    zero reasoning latency. The codebase's own compatibility law applies
+    (legacy 2.5 models speak budgets; current 3.x models speak LEVELS — a
+    budget on a 3.x model is a 400): gemini-3.8-live is current-gen, so the
+    off-switch rides the legal floor, thinkingLevel "low". THE
+    FUNCTION-CALLING LAW: the two document tools ride every session.
     Captions ride both ways (input = the teacher's words on screen,
     output = Golu's spoken words — a muted phone still works)."""
     return {
@@ -220,7 +223,7 @@ def build_session_setup(
             panel=panel,
             intakes=intakes,
         ),
-        "thinkingConfig": {"thinkingBudget": 0, "includeThoughts": False},
+        "thinkingConfig": {"thinkingLevel": "low", "includeThoughts": False},
         "speechConfig": {
             "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GOLO_VOICE}},
         },
@@ -664,7 +667,15 @@ def converse_turn(
     config = types.GenerateContentConfig(
         temperature=0.5,
         max_output_tokens=320,
-        thinking_config=types.ThinkingConfig(thinking_budget=0, include_thoughts=False),
+        # THE NO-THINKING LAW + the compatibility law: legacy (2.5) models
+        # speak budgets (0 = off), current 3.x models speak LEVELS — a
+        # budget on a 3.x model is a 400 (caught live on prod, #62). The
+        # realtime conversation rides the floor: level "low".
+        thinking_config=(
+            types.ThinkingConfig(thinking_budget=0, include_thoughts=False)
+            if COMPOSER_MODEL.startswith("gemini-2.5")
+            else types.ThinkingConfig(thinking_level="low", include_thoughts=False)
+        ),
         system_instruction=build_system_prompt(
             language=language,
             session_title=session_title,
@@ -673,8 +684,6 @@ def converse_turn(
             intakes=intakes,
         ),
         tools=[types.Tool(function_declarations=VOICE_TOOL_DECLARATIONS)],
-        # The history rides so the brain keeps the conversation thread.
-        # (Spoken turns only — the same shape the Live session holds.)
     )
 
     # The recent turns weave into the prompt text (the SDK's generateContent
