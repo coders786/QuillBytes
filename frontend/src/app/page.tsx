@@ -8,7 +8,6 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
-  Download,
   FileDown,
   FileText,
   FolderOpen,
@@ -674,12 +673,13 @@ export default function ChatPage() {
   } | null>(null);
   // THE INSTANT PDF EXPORT — busy while the sheets capture + bind.
   const [pdfBusy, setPdfBusy] = useState(false);
-  // THE ONE DOC PANEL (user mandate, 2026-11-17): ONE state drives the
-  // document panel on EVERY device — collapsed by DEFAULT everywhere, and
-  // it NEVER opens itself (the old code erected the sheet on every
-  // landing, even right after the teacher closed it). The mid-right edge
-  // arrow is the single toggle; the teacher's own taps (a doc card, a
-  // notification) are the only other openers.
+  // THE ONE DOC VIEWER (#65, user mandate: "every doc should open from
+  // middle"): ONE state drives the CENTERED document viewer on EVERY
+  // device — collapsed by DEFAULT everywhere, and it NEVER opens itself
+  // (the old code erected the sheet on every landing, even right after
+  // the teacher closed it). The mid-right edge arrow is the single
+  // toggle; the teacher's own taps (a doc card, a notification) are the
+  // only other openers. The viewer rises from the middle of the screen.
   const [docPaneOpen, setDocPaneOpen] = useState(false);
   // THE ARRIVAL CHOREOGRAPHY (user mandate, 2026-11-16): when a doc or a
   // reply lands, the delivering message gets the monochrome circle + flash
@@ -858,7 +858,7 @@ export default function ChatPage() {
     return () => mq.removeEventListener("change", apply);
   }, []);
 
-  // ESCAPE is a universal close: the doc panel, the phone drawer.
+  // ESCAPE is a universal close: the centered doc viewer, the phone drawer.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key !== "Escape") return;
@@ -869,8 +869,7 @@ export default function ChatPage() {
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
-  // THE MARKER's wiring — shared by both panel mounts (desktop column,
-  // mobile slide-over): the six-pin cap SPEAKS UP instead of dropping
+  // THE MARKER's wiring — the ONE centered doc viewer mounts it once: the six-pin cap SPEAKS UP instead of dropping
   // pins silently, and removal is by stable key.
   const addMark = useCallback(
     (spot: MarkSpot) => {
@@ -4033,255 +4032,198 @@ export default function ChatPage() {
         </footer>
       </div>
 
-      {/* THE ONE DOC PANEL — DESKTOP MOUNT (user mandate, 2026-11-17):
-          the strict 210mm x 297mm WYSIWYG column, opened ONLY by the
-          teacher — the mid-right edge arrow or a doc-card tap. Collapsed
-          by default on every device; it never erects itself. The old slim
-          strip and its dead chevron are gone — the edge arrow replaced
-          them (ONE toggle, ONE place). */}
-      {htmlArtifact && docPaneOpen && isWide && (
-        <aside
-          className="flex w-[44%] xl:w-[42%] shrink-0 border-l border-zinc-300 flex-col min-h-0 relative animate-slide-in-right"
-          aria-label="A4 document preview — exactly what prints"
+      {/* THE ONE DOC VIEWER — CENTER STAGE (#65, user mandate: "every
+          doc should open from middle"): ONE centered dialog on EVERY
+          device — no side column, no right slide-over. The sheet rises
+          from the MIDDLE of the screen (dim backdrop + pop-in), the A4
+          column keeps its 1:1 print contract, and the share trio sits on
+          top on every device (the desktop column never had it). Backdrop
+          tap, the X, the edge arrow and Escape all close it; the
+          collapse/erect logic is ONE state everywhere. */}
+      {htmlArtifact && docPaneOpen && (
+        <div
+          className="fixed inset-0 z-[55]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Document preview — screen ke darmiyan"
         >
-          <VisionPill state={vision.state} issues={vision.issues} />
-          {/* THE BIG FRIENDLY TIP — on the desktop column too (it used to
-              live only on the old overlay): shown once per document, gone
-              again in five seconds. */}
-          {inspectorTip && (
-            <div
-              role="status"
-              className="absolute z-30 inset-x-2 mx-auto top-2 max-w-md rounded-2xl border-2 border-emerald-300 bg-emerald-50 shadow-lg px-4 py-3 animate-pop-in"
-            >
-              <div className="flex items-start gap-2.5">
-                <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-                <p className="flex-1 min-w-0 text-[14px] font-bold text-emerald-900 leading-snug">
-                  Document khul gaya! Tip: Baar baar dhundne ke liye isay 'Share on WhatsApp' se bhej kar rakh lein.
-                </p>
-                <button
-                  onClick={dismissInspectorTip}
-                  className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-emerald-500 hover:text-emerald-800 hover:bg-emerald-100 transition"
-                  title="Got it"
-                  aria-label="Dismiss the tip"
-                >
-                  <X className="w-4 h-4" />
-                </button>
+          <button
+            className="absolute inset-0 bg-black/50 animate-fade-in"
+            onClick={() => setDocPaneOpen(false)}
+            aria-label="Document band karein"
+          />
+          <div className="absolute inset-0 flex items-center justify-center p-0 sm:p-6 pointer-events-none">
+            <div className="relative pointer-events-auto w-full sm:w-[min(860px,94vw)] h-full sm:h-[calc(100vh-3rem)] sm:rounded-2xl bg-zinc-200 shadow-2xl flex flex-col overflow-hidden animate-pop-in">
+              {/* The header wraps into two calm rows — identity up top,
+                  the share trio below at full tap width (elder-friendly:
+                  big labeled buttons, no bare glyphs). */}
+              <div className="shrink-0 bg-white border-b border-zinc-200">
+                <div className="flex items-center gap-2 px-3 h-12">
+                  <button
+                    onClick={() => setDocPaneOpen(false)}
+                    className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                    title="Back to the chat"
+                    aria-label="Document band karein"
+                  >
+                    <X className="w-5 h-5" />
+                  </button>
+                  <span className="text-[15px] font-bold text-zinc-900 truncate min-w-0 flex-1">
+                    {htmlArtifact.title || "Document"}
+                  </span>
+                  <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
+                    Doc {String(htmlArtifact.doc_id).replace(/^doc_/, "")} · v{htmlArtifact.current}
+                  </span>
+                </div>
+                {/* THE TEACHER-FRIENDLY SHARE TRIO (user mandate): WhatsApp
+                    first — the big green button is the one the eyes go to. */}
+                <div className="flex items-center gap-2 px-3 pb-2.5">
+                  <button
+                    onClick={() => void instantShare()}
+                    disabled={sending || shareBusy}
+                    className="flex-1 min-w-0 h-10 rounded-lg bg-green-600 hover:bg-green-700 text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                    title="WhatsApp par bhejein — asli PDF file"
+                  >
+                    {shareBusy ? (
+                      <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
+                    ) : (
+                      <MessageCircle className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="truncate">WhatsApp</span>
+                  </button>
+                  <button
+                    onClick={() => void instantSavePicture()}
+                    disabled={sending || savePicBusy}
+                    className="flex-1 min-w-0 h-10 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                    title="Photo save karein — gallery mein chali jayegi"
+                  >
+                    {savePicBusy ? (
+                      <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
+                    ) : (
+                      <ImageDown className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="truncate">Gallery</span>
+                  </button>
+                  <button
+                    onClick={() => void instantDownload()}
+                    disabled={pdfBusy || sending}
+                    className="flex-1 min-w-0 h-10 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                    title="PDF save karein — bilkul yehi pages"
+                  >
+                    {pdfBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <FileDown className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="truncate">PDF</span>
+                  </button>
+                </div>
+                {/* THE HONEST DOWNLOAD STRIP (#59, user mandate: "so the user
+                    can tell when something is downloading") — the file build
+                    is announced in one calm line right under the trio, gone
+                    when the delivery pill takes over. */}
+                {(shareBusy || savePicBusy || pdfBusy) && (
+                  <div
+                    role="status"
+                    aria-live="polite"
+                    className="mx-3 mb-2.5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-900"
+                  >
+                    <span className="w-3.5 h-3.5 border-2 border-emerald-300 border-t-emerald-700 rounded-full animate-spin shrink-0" />
+                    <span className="min-w-0">
+                      {shareBusy
+                        ? "PDF ban rahi hai — WhatsApp ka share sheet khulega…"
+                        : savePicBusy
+                        ? "Photo ban rahi hai — save hone par gallery khulegi…"
+                        : "PDF file ban rahi hai — thori dair lag sakti hai…"}
+                    </span>
+                  </div>
+                )}
+              </div>
+              <div className="relative flex-1 min-h-0 flex flex-col">
+                <VisionPill state={vision.state} issues={vision.issues} />
+                {/* THE BIG FRIENDLY TIP (user mandate) — shown once per
+                    document the first time it opens, gone again in five
+                    seconds. Positioned without any transform (a transform
+                    here fought the pop-in animation and slid the banner
+                    half off the phone screen). */}
+                {inspectorTip && (
+                  <div
+                    role="status"
+                    className="absolute z-30 inset-x-2 mx-auto top-2 max-w-md rounded-2xl border-2 border-emerald-300 bg-emerald-50 shadow-lg px-4 py-3 animate-pop-in"
+                  >
+                    <div className="flex items-start gap-2.5">
+                      <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
+                      <p className="flex-1 min-w-0 text-[14px] font-bold text-emerald-900 leading-snug">
+                        Document khul gaya! Tip: Baar baar dhundne ke liye isay 'Share on WhatsApp' se bhej kar rakh lein.
+                      </p>
+                      <button
+                        onClick={dismissInspectorTip}
+                        className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-emerald-500 hover:text-emerald-800 hover:bg-emerald-100 transition"
+                        title="Got it"
+                        aria-label="Dismiss the tip"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                )}
+                {sending && (
+                  <div
+                    className="absolute inset-0 z-20 bg-white/60 animate-pulse flex items-center justify-center pointer-events-none"
+                    aria-hidden="true"
+                  >
+                    <span className="px-4 py-2 rounded-full bg-zinc-900/85 text-white text-[12px] font-bold">
+                      Redrawing the A4…
+                    </span>
+                  </div>
+                )}
+                <A4Preview
+                  ref={previewRef}
+                  artifact={htmlArtifact}
+                  busy={sending}
+                  markMode={markMode}
+                  marks={marks}
+                  onToggleMarks={() => setMarkMode((v) => !v)}
+                  onAddMark={addMark}
+                  onRemoveMark={removeMark}
+                  onVersionChange={(v) => {
+                    if (!session) return;
+                    const sid = session.id;
+                    selectDocumentVersion(sid, v)
+                      .then((next) => {
+                        // #51: the switched version applies only when THIS
+                        // chat is still on screen — a version fetch resolving
+                        // after a quick chat switch used to swap the chat.
+                        setSession((cur) => (cur?.id === sid ? next : cur));
+                        saveLocalChat(next);
+                      })
+                      .catch(() =>
+                        setError("Woh version nahi khula — thori dair baad dobara koshish karein.")
+                      );
+                  }}
+                />
               </div>
             </div>
-          )}
-          <A4Preview
-            ref={previewRef}
-            artifact={htmlArtifact}
-            busy={sending}
-            markMode={markMode}
-            marks={marks}
-            onToggleMarks={() => setMarkMode((v) => !v)}
-            onAddMark={addMark}
-            onRemoveMark={removeMark}
-            onVersionChange={(v) => {
-              if (!session) return;
-              const sid = session.id;
-              selectDocumentVersion(sid, v)
-                .then((next) => {
-                  // #51: the switched version applies only when THIS chat is
-                  // still on screen — a version fetch resolving after a quick
-                  // chat switch used to swap the opened chat.
-                  setSession((cur) => (cur?.id === sid ? next : cur));
-                  saveLocalChat(next);
-                })
-                .catch(() =>
-                  setError("Woh version nahi khula — thori dair baad dobara koshish karein.")
-                );
-            }}
-          />
-        </aside>
+          </div>
+        </div>
       )}
 
       {/* THE CAPTURE ENGINE — the offscreen A4 renderer the vision QA and
           the instant PDF always use, whatever is open on screen. */}
       <A4CaptureHost ref={captureRef} artifact={htmlArtifact} />
 
-      {/* THE ONE DOC PANEL — MOBILE MOUNT (the same panel as a right-side
-          slide-over — no more full-screen takeover): header + share trio +
-          the true A4 canvas with the Mark tool. Backdrop tap, the X, the
-          edge arrow and Escape all close it; the collapse/erect logic is
-          ONE state on every device now. */}
-      {htmlArtifact && docPaneOpen && !isWide && (
-        <div
-          className="fixed inset-0 z-[55]"
-          role="dialog"
-          aria-label="Document panel"
-        >
-          <button
-            className="absolute inset-0 bg-black/35 animate-fade-in"
-            onClick={() => setDocPaneOpen(false)}
-            aria-label="Document panel band karein"
-          />
-          <div className="absolute right-0 top-0 bottom-0 w-full max-w-[560px] bg-zinc-200 shadow-2xl animate-slide-in-right flex flex-col">
-            {/* The header wraps into two calm rows on a phone — identity
-                up top, the share trio below at full tap width. */}
-            <div className="shrink-0 bg-white border-b border-zinc-200">
-              <div className="flex items-center gap-2 px-3 h-12">
-                <button
-                  onClick={() => setDocPaneOpen(false)}
-                  className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-                  title="Back to the chat"
-                  aria-label="Document panel band karein"
-                >
-                  <X className="w-5 h-5" />
-                </button>
-                <span className="text-[15px] font-bold text-zinc-900 truncate min-w-0 flex-1">
-                  {htmlArtifact.title || "Document"}
-                </span>
-                <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
-                  Doc {String(htmlArtifact.doc_id).replace(/^doc_/, "")} · v{htmlArtifact.current}
-                </span>
-              </div>
-              {/* THE TEACHER-FRIENDLY SHARE TRIO (user mandate): WhatsApp
-                  first — the big green button is the one the eyes go to. */}
-              <div className="flex items-center gap-2 px-3 pb-2.5">
-                <button
-                  onClick={() => void instantShare()}
-                  disabled={sending || shareBusy}
-                  className="flex-1 min-w-0 h-10 rounded-lg bg-green-600 hover:bg-green-700 text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-                  title="WhatsApp par bhejein — asli PDF file"
-                >
-                  {shareBusy ? (
-                    <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
-                  ) : (
-                    <MessageCircle className="w-4 h-4 shrink-0" />
-                  )}
-                  <span className="truncate">WhatsApp</span>
-                </button>
-                <button
-                  onClick={() => void instantSavePicture()}
-                  disabled={sending || savePicBusy}
-                  className="flex-1 min-w-0 h-10 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-                  title="Photo save karein — gallery mein chali jayegi"
-                >
-                  {savePicBusy ? (
-                    <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
-                  ) : (
-                    <ImageDown className="w-4 h-4 shrink-0" />
-                  )}
-                  <span className="truncate">Gallery</span>
-                </button>
-                <button
-                  onClick={() => void instantDownload()}
-                  disabled={pdfBusy || sending}
-                  className="flex-1 min-w-0 h-10 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-                  title="PDF save karein — bilkul yehi pages"
-                >
-                  {pdfBusy ? (
-                    <Loader2 className="w-4 h-4 animate-spin shrink-0" />
-                  ) : (
-                    <Download className="w-4 h-4 shrink-0" />
-                  )}
-                  <span className="truncate">PDF</span>
-                </button>
-              </div>
-              {/* THE HONEST DOWNLOAD STRIP (#59, user mandate: "so the user
-                  can tell when something is downloading") — the file build
-                  is announced in one calm line right under the trio, gone
-                  when the delivery pill takes over. */}
-              {(shareBusy || savePicBusy || pdfBusy) && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="mx-3 mb-2.5 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-[12px] font-semibold text-emerald-900"
-                >
-                  <span className="w-3.5 h-3.5 border-2 border-emerald-300 border-t-emerald-700 rounded-full animate-spin shrink-0" />
-                  <span className="min-w-0">
-                    {shareBusy
-                      ? "PDF ban rahi hai — WhatsApp ka share sheet khulega…"
-                      : savePicBusy
-                      ? "Photo ban rahi hai — save hone par gallery khulegi…"
-                      : "PDF file ban rahi hai — thori dair lag sakti hai…"}
-                  </span>
-                </div>
-              )}
-            </div>
-            <div className="relative flex-1 min-h-0 flex flex-col">
-              <VisionPill state={vision.state} issues={vision.issues} />
-              {/* THE BIG FRIENDLY TIP (user mandate) — shown once per
-                  document the first time it opens, gone again in five
-                  seconds. Positioned without any transform (a transform
-                  here fought the pop-in animation and slid the banner
-                  half off the phone screen). */}
-              {inspectorTip && (
-                <div
-                  role="status"
-                  className="absolute z-30 inset-x-2 mx-auto top-2 max-w-md rounded-2xl border-2 border-emerald-300 bg-emerald-50 shadow-lg px-4 py-3 animate-pop-in"
-                >
-                  <div className="flex items-start gap-2.5">
-                    <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-                    <p className="flex-1 min-w-0 text-[14px] font-bold text-emerald-900 leading-snug">
-                      Document khul gaya! Tip: Baar baar dhundne ke liye isay 'Share on WhatsApp' se bhej kar rakh lein.
-                    </p>
-                    <button
-                      onClick={dismissInspectorTip}
-                      className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-emerald-500 hover:text-emerald-800 hover:bg-emerald-100 transition"
-                      title="Got it"
-                      aria-label="Dismiss the tip"
-                    >
-                      <X className="w-4 h-4" />
-                    </button>
-                  </div>
-                </div>
-              )}
-              {sending && (
-                <div
-                  className="absolute inset-0 z-20 bg-white/60 animate-pulse flex items-center justify-center pointer-events-none"
-                  aria-hidden="true"
-                >
-                  <span className="px-4 py-2 rounded-full bg-zinc-900/85 text-white text-[12px] font-bold">
-                    Redrawing the A4…
-                  </span>
-                </div>
-              )}
-              <A4Preview
-                ref={previewRef}
-                artifact={htmlArtifact}
-                busy={sending}
-                markMode={markMode}
-                marks={marks}
-                onToggleMarks={() => setMarkMode((v) => !v)}
-                onAddMark={addMark}
-                onRemoveMark={removeMark}
-                onVersionChange={(v) => {
-                  if (!session) return;
-                  const sid = session.id;
-                  selectDocumentVersion(sid, v)
-                    .then((next) => {
-                      // #51: the same on-screen guard as the desktop pane.
-                      setSession((cur) => (cur?.id === sid ? next : cur));
-                      saveLocalChat(next);
-                    })
-                    .catch(() =>
-                      setError("Woh version nahi khula — thori dair baad dobara koshish karein.")
-                    );
-                }}
-              />
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* THE EDGE ARROW (user mandate, 2026-11-17: "use an arrow for
-          opening and closing the side chat panel and keep the arrow
-          centered on middle right always"): ONE toggle for the document
-          panel, pinned to the right edge at the vertical center, on EVERY
-          device for as long as a document exists. It sits ABOVE the open
-          panel, so it can never be lost behind it: closed, the chevron
-          points left (pull the panel out); open, it points right (push it
-          away). The old per-pane toggle buttons are gone — one arrow, one
-          place, always. */}
+      {/* THE EDGE ARROW (#65 retune): ONE toggle for the doc viewer,
+          pinned to the right edge at the vertical center, on EVERY device
+          for as long as a document exists. The viewer itself now rises
+          from the CENTER of the screen; the arrow stays the fixed,
+          always-findable handle — closed, the chevron points left (pull
+          the document out); open, it points right (put it away). It sits
+          ABOVE the open viewer, so it can never be lost behind it. */}
       {htmlArtifact && (
         <button
           onClick={() => setDocPaneOpen((v) => !v)}
           aria-expanded={docPaneOpen}
-          aria-label={docPaneOpen ? "Document panel band karein" : "Document panel kholein"}
-          title={docPaneOpen ? "Document panel band karein" : "Document panel kholein"}
+          aria-label={docPaneOpen ? "Document band karein" : "Document center mein kholein"}
+          title={docPaneOpen ? "Document band karein" : "Document center mein kholein"}
           className="fixed right-0 top-1/2 -translate-y-1/2 z-[56] h-16 w-7 rounded-l-xl border border-r-0 border-zinc-300 bg-white/95 shadow-lg flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-white transition animate-fade-in"
         >
           {docPaneOpen ? (

@@ -1,6 +1,6 @@
 "use client";
 
-import { PdfBadge, PrintBadge, TrayBadge, WaBadge } from "@/components/chat/DownloadIcons";
+import { Download, FileDown, MessageCircle, Printer } from "lucide-react";
 import type { ComposeMessageMeta } from "@/lib/api";
 import EditTrail from "@/components/chat/EditTrail";
 
@@ -222,7 +222,7 @@ export default function ToolEventChips({
                 className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
                 title={ev.filename ? `File save karein — ${ev.filename}` : "File save karein"}
               >
-                <TrayBadge size={14} className="shrink-0" />
+                <Download className="w-3.5 h-3.5 shrink-0" />
                 {fileBusy ? "Save ho raha hai…" : `${label} save karein`}
               </button>
             );
@@ -234,7 +234,7 @@ export default function ToolEventChips({
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-60 transition"
           title="PDF save karein — print ke liye best"
         >
-          <PdfBadge size={14} className="shrink-0" />
+          <FileDown className="w-3.5 h-3.5 shrink-0" />
           {pdfBusy ? "PDF ban rahi hai…" : "PDF save karein"}
         </button>
       )}
@@ -246,7 +246,7 @@ export default function ToolEventChips({
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
           title="Print karein — bilkul yehi page print hoga"
         >
-          <PrintBadge size={14} className="shrink-0" />
+          <Printer className="w-3.5 h-3.5 shrink-0" />
           Print karein
         </button>
       )}
@@ -257,7 +257,7 @@ export default function ToolEventChips({
           className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-bold bg-white text-zinc-700 border border-zinc-300 hover:bg-zinc-100 disabled:opacity-60 transition"
           title="Share karein — WhatsApp, email…"
         >
-          <WaBadge size={14} className="shrink-0" />
+          <MessageCircle className="w-3.5 h-3.5 shrink-0" />
           Share karein
         </button>
       )}

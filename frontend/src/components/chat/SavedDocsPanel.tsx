@@ -1,8 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen, Loader2, X } from "lucide-react";
-import { WaBadge } from "@/components/chat/DownloadIcons";
+import { FolderOpen, Loader2, MessageCircle, X } from "lucide-react";
 import { isHtmlArtifact, type DocumentArtifact } from "@/lib/api";
 import { listLocalChats, loadLocalChat, restoreChatRecordFromVault } from "@/lib/chatStore";
 
@@ -262,7 +261,7 @@ export default function SavedDocsPanel({
                         title="WhatsApp par bhejein — asli PDF file"
                         aria-label="WhatsApp par bhejein — share this PDF"
                       >
-                        <WaBadge size={19} />
+                        <MessageCircle className="w-5 h-5" />
                       </button>
                     </div>
                   </li>

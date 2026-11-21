@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { GalleryBadge, OpenBadge, PdfBadge, WaBadge } from "@/components/chat/DownloadIcons";
+import { FileDown, FileText, ImageDown, MessageCircle } from "lucide-react";
 import { triggerGuidancePop } from "@/lib/guidance";
 
 /**
@@ -206,7 +206,7 @@ export default function DocumentCard({
           {shareBusy ? (
             <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0" />
           ) : (
-            <WaBadge size={19} className="shrink-0" />
+            <MessageCircle className="w-5 h-5 shrink-0" />
           )}
           <span className="truncate">WhatsApp par bhejein</span>
         </button>
@@ -221,7 +221,7 @@ export default function DocumentCard({
             className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
             title="Document kholein — poora A4 view"
           >
-            <OpenBadge size={17} className="shrink-0" />
+            <FileText className="w-[18px] h-[18px] shrink-0" />
             <span className="truncate">Kholein</span>
           </button>
           <button
@@ -234,7 +234,7 @@ export default function DocumentCard({
             {saveBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
-              <GalleryBadge size={17} className="shrink-0" />
+              <ImageDown className="w-[18px] h-[18px] shrink-0" />
             )}
             <span className="truncate">Photo save</span>
           </button>
@@ -247,7 +247,7 @@ export default function DocumentCard({
             {downloadBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
-              <PdfBadge size={17} className="shrink-0" />
+              <FileDown className="w-[18px] h-[18px] shrink-0" />
             )}
             <span className="truncate">PDF save</span>
           </button>

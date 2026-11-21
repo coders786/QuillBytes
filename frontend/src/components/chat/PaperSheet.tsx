@@ -1,8 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Loader2, X } from "lucide-react";
-import { PdfBadge, PrintBadge, WaBadge } from "@/components/chat/DownloadIcons";
+import { Check, FileDown, Loader2, MessageCircle, Printer, X } from "lucide-react";
 import ComposerPaper from "@/components/ComposerPaper";
 import DocumentPaper from "@/components/DocumentPaper";
 import { isHtmlArtifact, sniffPaperLanguage } from "@/lib/api";
@@ -131,7 +130,7 @@ export default function PaperSheet({
           className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
           title={htmlDoc ? "Print karein — bilkul yehi page print hoga" : "PDF save karein — print ke liye best"}
         >
-          {busy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : htmlDoc ? <PrintBadge size={16} /> : <PdfBadge size={16} />}
+          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : htmlDoc ? <Printer className="w-4 h-4" /> : <FileDown className="w-4 h-4" />}
           <span className="hidden sm:inline">{htmlDoc ? "Print" : "PDF save karein"}</span>
         </button>
         <button
@@ -149,7 +148,7 @@ export default function PaperSheet({
           className="h-9 px-3 rounded-lg border border-zinc-300 text-zinc-700 hover:bg-zinc-100 text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
           title="Share karein — WhatsApp, email…"
         >
-          <WaBadge size={16} />
+          <MessageCircle className="w-4 h-4" />
           <span className="hidden sm:inline">Share karein</span>
         </button>
         <button
@@ -158,7 +157,7 @@ export default function PaperSheet({
           title="Print karein — PDF khul kar print hoga"
           aria-label="Print karein — PDF khul kar print hoga"
         >
-          <PrintBadge size={16} />
+          <Printer className="w-4 h-4" />
         </button>
         <button
           onClick={onClose}
