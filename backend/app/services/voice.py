@@ -659,8 +659,17 @@ def converse_turn(
         types.Part.from_bytes(data=audio, mime_type=mime),
         types.Part.from_text(
             text=(
-                "This is one utterance spoken by the teacher. Listen to it "
-                "and answer as Golu. " + _intakes_block(intakes or [])
+                "This is ONE utterance the teacher just SPOKE. Answer as "
+                "Golu in one to three spoken sentences (no lists, no "
+                "markdown). BUT FIRST, before your words: EVERY fact in "
+                "the utterance that answers a pending question or defines "
+                "the document (class, subject, topic, language, marks, "
+                "counts...) MUST be recorded — call note_intake once per "
+                "fact, using the pending question's exact label and one of "
+                "its options when one matches. When ALL pending questions "
+                "are now answered, ALSO call make_document_request with "
+                "one short request line a document engine can act on. "
+                "Never re-ask anything already answered. " + _intakes_block(intakes or [])
             )
         ),
     ]
