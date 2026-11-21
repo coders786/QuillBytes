@@ -56,6 +56,18 @@ _STUDY_MARKERS = (
     "practice", "pdf",
 )
 
+# THE PROBE HINTS (#71): the grounding prompt sharpens what each probe is
+# really hunting — the generic "list result links" under-serves both.
+_WS_HINT = (
+    "Prefer direct links to worksheets, exercise sheets, question banks, "
+    "solved papers or study-notes pages for this exact class and subject."
+)
+_YT_HINT = (
+    "Prefer YouTube video links (youtube.com/watch URLs) of lectures and "
+    "explanations about this exact topic, in a language Pakistani teachers "
+    "can use (English or Urdu)."
+)
+
 
 def _norm_part(v: Optional[str], cap: int = 60) -> str:
     return re.sub(r"\s+", " ", str(v or "").strip())[:cap]
@@ -132,9 +144,36 @@ def _classify(results: List[Dict[str, str]]) -> Tuple[List[Dict[str, Any]], List
     return pdfs[:4], vids[:4]
 
 
-def _search_once(db: Any, key: str, query_ws: str, query_yt: str, institution_id: Optional[str]) -> Dict[str, Any]:
-    from app.services.book_source import search_web  # late import: no cycle
+def _one_probe(query: str, hint: str) -> List[Dict[str, Any]]:
+    """THE REAL PROBE (module-level so tests can monkeypatch it): Gemini
+    grounding FIRST (hinted), the DDG HTML endpoint as the fallback."""
+    from app.services.book_source import _search_via_ddg, _search_via_gemini
 
+    try:
+        out = _search_via_gemini(
+            query, 8,
+            prompt_hint=(
+                "Strongly prefer links whose pages exist and match the "
+                "intent. " + hint
+            ),
+        )
+    except Exception:  # noqa: BLE001 — the radar never raises
+        out = []
+    if out:
+        return out
+    try:
+        return _search_via_ddg(query, 8)
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _search_once(db: Any, key: str, query_ws: str, query_yt: str, institution_id: Optional[str]) -> Dict[str, Any]:
+    """THE PROBES: Gemini grounding FIRST with a probe-specific hint (the
+    generic 'list result links' prompt under-serves both intents — videos
+    need youtube.com/watch URLs, worksheets need study-material pages),
+    the DDG HTML endpoint as the no-key/miss fallback. The hint rides an
+    additive book_source._search_via_gemini parameter — the #66 callers
+    stay byte-identical."""
     pdfs: List[Dict[str, Any]] = []
     vids: List[Dict[str, Any]] = []
     timeout_s = max(4, int(settings.SOURCE_SEARCH_TIMEOUT_S))
@@ -144,15 +183,15 @@ def _search_once(db: Any, key: str, query_ws: str, query_yt: str, institution_id
         ws_results: List[Dict[str, Any]] = []
         yt_results: List[Dict[str, Any]] = []
         with ThreadPoolExecutor(max_workers=2) as pool:
-            f_ws = pool.submit(search_web, query_ws, 8)
-            f_yt = pool.submit(search_web, query_yt, 8)
+            f_ws = pool.submit(_one_probe, query_ws, _WS_HINT)
+            f_yt = pool.submit(_one_probe, query_yt, _YT_HINT)
             try:
-                ws_results = f_ws.result(timeout=timeout_s + 2)
+                ws_results = f_ws.result(timeout=timeout_s + 4)
             except _FutureTimeout:
                 ws_results = []
                 f_ws.cancel()
             try:
-                yt_results = f_yt.result(timeout=timeout_s + 2)
+                yt_results = f_yt.result(timeout=timeout_s + 4)
             except _FutureTimeout:
                 yt_results = []
                 f_yt.cancel()

@@ -58,15 +58,17 @@ def _yt_results():
 
 @pytest.fixture
 def stubbed_web(monkeypatch):
+    """The probe seam (tr._one_probe) — the topic radar's only web touch.
+    Dispatches on the query's intent word, exactly like the real hints do."""
     calls = {"n": 0}
 
-    def fake_search(query, max_results=8):
+    def fake_probe(query, hint=""):
         calls["n"] += 1
         if "youtube" in query:
             return _yt_results()
         return _ws_results()
 
-    monkeypatch.setattr("app.services.book_source.search_web", fake_search)
+    monkeypatch.setattr(tr, "_one_probe", fake_probe)
     return calls
 
 
@@ -135,11 +137,11 @@ def test_second_resolve_is_a_cache_hit_with_no_web_call(db_session, mirror_only,
 def test_negative_cache_stops_the_burn(db_session, mirror_only, monkeypatch):
     calls = {"n": 0}
 
-    def empty_search(query, max_results=8):
+    def empty_probe(query, hint=""):
         calls["n"] += 1
         return []
 
-    monkeypatch.setattr("app.services.book_source.search_web", empty_search)
+    monkeypatch.setattr(tr, "_one_probe", empty_probe)
     out1 = tr.resolve_topic_radar(db_session, "Deeply Obscure Topic")
     assert out1["status"] == "empty"
     out2 = tr.resolve_topic_radar(db_session, "Deeply Obscure Topic")
@@ -156,7 +158,7 @@ def test_transient_failure_recovers_before_negative_cache(db_session, mirror_onl
     a search backend's bad moment must not silence a topic for hours."""
     calls = {"n": 0}
 
-    def flaky_search(query, max_results=8):
+    def flaky_probe(query, hint=""):
         calls["n"] += 1
         if calls["n"] <= 2:
             return []  # the first PAIR hiccup-s dead
@@ -164,7 +166,7 @@ def test_transient_failure_recovers_before_negative_cache(db_session, mirror_onl
             return _yt_results()
         return _ws_results()
 
-    monkeypatch.setattr("app.services.book_source.search_web", flaky_search)
+    monkeypatch.setattr(tr, "_one_probe", flaky_probe)
     out = tr.resolve_topic_radar(db_session, "Force and Motion", class_level="Class 9", subject="Physics")
     assert out["status"] == "ready"
     assert len(out["videos"]) >= 1
@@ -176,10 +178,10 @@ def test_empty_rows_expire_fast_not_days(db_session, mirror_only, monkeypatch):
     ready-bundle days — the web must get its re-probe soon."""
     from datetime import datetime, timedelta, timezone
 
-    def empty_search(query, max_results=8):
+    def empty_probe(query, hint=""):
         return []
 
-    monkeypatch.setattr("app.services.book_source.search_web", empty_search)
+    monkeypatch.setattr(tr, "_one_probe", empty_probe)
     tr.resolve_topic_radar(db_session, "Obscure Again Topic")
     row = db_session.query(SourceCache).filter(SourceCache.cache_key.like("obscure again%")).first()
     assert row is not None and row.status == "empty"
@@ -194,10 +196,10 @@ def test_guard_rails(db_session, mirror_only):
 
 
 def test_search_failure_never_raises(db_session, mirror_only, monkeypatch):
-    def boom(query, max_results=8):
+    def boom(query, hint=""):
         raise RuntimeError("the wire is dead")
 
-    monkeypatch.setattr("app.services.book_source.search_web", boom)
+    monkeypatch.setattr(tr, "_one_probe", boom)
     out = tr.resolve_topic_radar(db_session, "Force and Motion")
     assert out["status"] in ("empty", "ready")
     assert isinstance(out["videos"], list) and isinstance(out["pdfs"], list)

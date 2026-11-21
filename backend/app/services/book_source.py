@@ -139,10 +139,13 @@ def _strip_html(raw: str, max_chars: int = 3800) -> str:
 # search backends: Gemini grounding (the real Google index) -> DDG HTML
 # ---------------------------------------------------------------------------
 
-def _search_via_gemini(query: str, max_results: int) -> List[Dict[str, str]]:
+def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> List[Dict[str, str]]:
     """Google Search grounding on the SAME cheap lite brain. Returns
     [{title, url, snippet}] parsed from the grounding chunks; failures are
-    swallowed (the DDG fallback answers next)."""
+    swallowed (the DDG fallback answers next). `prompt_hint` lets a caller
+    (the #71 topic radar) sharpen what the grounding should surface — the
+    default empty hint keeps the behavior byte-identical for every
+    existing caller."""
     try:
         genai, types = _ensure_sdk()
         keys = _candidate_keys()
@@ -158,6 +161,7 @@ def _search_via_gemini(query: str, max_results: int) -> List[Dict[str, str]]:
                         f"Search the web and list real, working result links "
                         f"for: {query}. Return the top {max_results} results "
                         f"with their exact URLs."
+                        + (f" {prompt_hint}" if prompt_hint else "")
                     ),
                     config=types.GenerateContentConfig(
                         tools=[types.Tool(google_search=types.GoogleSearch())],
