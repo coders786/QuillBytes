@@ -121,24 +121,38 @@ def _search_once(db: Any, key: str, query_ws: str, query_yt: str, institution_id
     vids: List[Dict[str, Any]] = []
     timeout_s = max(4, int(settings.SOURCE_SEARCH_TIMEOUT_S))
 
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        f_ws = pool.submit(search_web, query_ws, 8)
-        f_yt = pool.submit(search_web, query_yt, 8)
-        try:
-            ws_results = f_ws.result(timeout=timeout_s + 2)
-        except _FutureTimeout:  # noqa: PERF203 — one dead probe never kills the other
-            ws_results = []
-            f_ws.cancel()
-        try:
-            yt_results = f_yt.result(timeout=timeout_s + 2)
-        except _FutureTimeout:
-            yt_results = []
-            f_yt.cancel()
-        except Exception:  # noqa: BLE001
-            yt_results = []
+    def _probe_pair() -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+        """Both probes, parallel; one dead probe never kills the other."""
+        ws_results: List[Dict[str, Any]] = []
+        yt_results: List[Dict[str, Any]] = []
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            f_ws = pool.submit(search_web, query_ws, 8)
+            f_yt = pool.submit(search_web, query_yt, 8)
+            try:
+                ws_results = f_ws.result(timeout=timeout_s + 2)
+            except _FutureTimeout:
+                ws_results = []
+                f_ws.cancel()
+            try:
+                yt_results = f_yt.result(timeout=timeout_s + 2)
+            except _FutureTimeout:
+                yt_results = []
+                f_yt.cancel()
+            except Exception:  # noqa: BLE001
+                yt_results = []
+        return list(ws_results or []), list(yt_results or [])
+
+    # THE TRANSIENT GUARD (#71): a fully-empty pair is retried ONCE before
+    # the negative cache swallows it — search backends do hiccup, and a
+    # transient failure must not silence a topic for hours.
+    ws_results, yt_results = _probe_pair()
+    if not ws_results and not yt_results:
+        time.sleep(0.8)
+        ws_results, yt_results = _probe_pair()
+
     try:
-        pdfs, vids = _classify(list(ws_results or []))
-        _p2, _v2 = _classify(list(yt_results or []))
+        pdfs, vids = _classify(ws_results)
+        _p2, _v2 = _classify(yt_results)
         seen = {v["url"] for v in vids}
         for v in _v2:
             if v["url"] not in seen and len(vids) < 4:
@@ -229,7 +243,14 @@ def _db_store(db: Any, key: str, bundle: Dict[str, Any], institution_id: Optiona
         }
         row.content_text = None   # THE ZERO-BLOAT LAW: never page text
         row.format_notes = None   # never format dumps — metadata only
-        row.expires_at = now + timedelta(days=settings.SOURCE_TTL_YOUTUBE_DAYS)
+        # THE TTL LAW (#71): an EMPTY topic row is a NEGATIVE cache — the
+        # web must be re-probed soon (6h, the shared empty TTL), never held
+        # for days like a ready bundle. A ready row rides the YouTube TTL.
+        row.expires_at = now + (
+            timedelta(hours=settings.SOURCE_TTL_EMPTY_HOURS)
+            if (bundle.get("status") or "ready") == "empty"
+            else timedelta(days=settings.SOURCE_TTL_YOUTUBE_DAYS)
+        )
         db.commit()
     except Exception:  # noqa: BLE001 — the cache never kills a response
         db.rollback()

@@ -558,6 +558,7 @@ def topic_radar_search(
     topic: str = Query(..., min_length=3, max_length=200),
     class_level: str = Query("", max_length=60),
     subject: str = Query("", max_length=60),
+    force: bool = Query(False, description="Re-probe the web even when a cached answer exists"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
 ) -> Dict[str, Any]:
@@ -576,6 +577,7 @@ def topic_radar_search(
         class_level=class_level,
         subject=subject,
         institution_id=institution_id,
+        force=force,
     )
 
 

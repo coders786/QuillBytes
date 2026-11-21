@@ -145,7 +145,47 @@ def test_negative_cache_stops_the_burn(db_session, mirror_only, monkeypatch):
     out2 = tr.resolve_topic_radar(db_session, "Deeply Obscure Topic")
     assert out2["status"] == "empty"
     assert out2["cached"] is True
-    assert calls["n"] == 2  # two probes once, then the negative cache answers
+    # BOTH probes fire TWICE — the transient guard retries a fully-empty
+    # pair once before the negative cache swallows it — then the cache
+    # answers alone (no more probes on the second resolve).
+    assert calls["n"] == 4
+
+
+def test_transient_failure_recovers_before_negative_cache(db_session, mirror_only, monkeypatch):
+    """The wire hiccups on the first pair; the retry rescues the topic —
+    a search backend's bad moment must not silence a topic for hours."""
+    calls = {"n": 0}
+
+    def flaky_search(query, max_results=8):
+        calls["n"] += 1
+        if calls["n"] <= 2:
+            return []  # the first PAIR hiccup-s dead
+        if "youtube" in query:
+            return _yt_results()
+        return _ws_results()
+
+    monkeypatch.setattr("app.services.book_source.search_web", flaky_search)
+    out = tr.resolve_topic_radar(db_session, "Force and Motion", class_level="Class 9", subject="Physics")
+    assert out["status"] == "ready"
+    assert len(out["videos"]) >= 1
+    assert calls["n"] == 4  # two hiccup probes + one rescue pair
+
+
+def test_empty_rows_expire_fast_not_days(db_session, mirror_only, monkeypatch):
+    """The negative-cache TTL law: an empty topic row lives HOURS, never the
+    ready-bundle days — the web must get its re-probe soon."""
+    from datetime import datetime, timedelta, timezone
+
+    def empty_search(query, max_results=8):
+        return []
+
+    monkeypatch.setattr("app.services.book_source.search_web", empty_search)
+    tr.resolve_topic_radar(db_session, "Obscure Again Topic")
+    row = db_session.query(SourceCache).filter(SourceCache.cache_key.like("obscure again%")).first()
+    assert row is not None and row.status == "empty"
+    exp = row.expires_at.replace(tzinfo=timezone.utc) if row.expires_at.tzinfo is None else row.expires_at
+    horizon = datetime.now(timezone.utc) + timedelta(hours=tr.settings.SOURCE_TTL_EMPTY_HOURS + 1)
+    assert exp <= horizon
 
 
 def test_guard_rails(db_session, mirror_only):
