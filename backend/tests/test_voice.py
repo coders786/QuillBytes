@@ -1,327 +1,289 @@
-"""voice — the talking face (Urdu TTS for the mascot's lipsync + the
-universal dictation fix).
+"""voice — THE LIVE SESSION AUTHORITY (#62, the from-scratch rebuild).
 
-Pins the wire contract with every model call patched:
-- synthesize_speech: PCM -> a playable WAV (the classic 44-byte header),
-  cache-first so repeated interrogation lines never re-burn the engine,
-  honest VoiceError when the engine returns nothing playable.
-- transcribe_audio: recording -> verbatim transcript; input problems stay
-  ValueError (router -> friendly 422), engine hiccups are VoiceError (503).
-- The /api/compose/voice endpoints: 200 audio/wav, 503 degradation, 422 on
-  a bad recording.
+Pins the new one-wire contract with every model call faked:
+- build_session_setup: gemini-3.8-live, THE NO-THINKING LAW
+  (thinking_budget 0), THE FUNCTION-CALLING LAW (the two document tools),
+  Golu's male voice, captions both ways, the session facts woven in.
+- create_session: an EPHEMERAL TOKEN minted server-side (the API key never
+  reaches the browser); token refusal on every credential falls back to
+  the honest key passthrough; no key at all is a VoiceError (503).
+- execute_tool: note_intake merges case-insensitively and counts what is
+  still pending; make_document_request assembles the exact 'request line +
+  Label: value rows' shape the compose pipeline has always eaten; unknown
+  tools answer {ok: False}; empty request lines are VoiceError.
+- The /api/compose/voice endpoints: session bootstrap + tool execution,
+  503 degradation, and the BYOK header riding the token mint.
 """
 
 import pytest
+from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 
 from app.database import Base, get_db
 from app.main import app
-from app.services import voice
+from app.services import voice as voice_service
+from google.genai import types as real_sdk_types
 
 
 # ---------------------------------------------------------------------------
 # fixtures / fakes
 # ---------------------------------------------------------------------------
 
-class _FakeInline:
-    def __init__(self, data):
-        self.data = data
-
-
-class _FakePart:
-    def __init__(self, data=None, text=None):
-        self.inline_data = _FakeInline(data) if data is not None else None
-        self.text = text
-
-
-class _FakeContent:
-    def __init__(self, parts):
-        self.parts = parts
-
-
-class _FakeCandidate:
-    def __init__(self, content):
-        self.content = content
-
-
-class _FakeResponse:
-    def __init__(self, parts=None, text=None):
-        self.candidates = [_FakeCandidate(_FakeContent(parts or []))]
-        self.text = text
-
-
-class _FakeModels:
-    def __init__(self, response):
-        self._response = response
-        self.calls = 0
-
-    def generate_content(self, **kwargs):
-        self.calls += 1
-        return self._response
-
-
-class _FakeClient:
-    def __init__(self, response):
-        self.models = _FakeModels(response)
-
-
 @pytest.fixture()
-def client(db_session):
-    def _override_get_db():
-        try:
-            yield db_session
-        finally:
-            pass
+def client(tmp_path):
+    from sqlalchemy import create_engine
+    from sqlalchemy.orm import sessionmaker
 
-    app.dependency_overrides[get_db] = _override_get_db
+    engine = create_engine(f"sqlite:///{tmp_path}/voice.db", connect_args={"check_same_thread": False})
+    TestingSession = sessionmaker(bind=engine, autoflush=False)
+    Base.metadata.create_all(bind=engine)
+
+    def _override():
+        try:
+            db = TestingSession()
+            yield db
+        finally:
+            db.close()
+
+    app.dependency_overrides[get_db] = _override
     with TestClient(app) as c:
         yield c
     app.dependency_overrides.pop(get_db, None)
 
 
-def _patch_engine(monkeypatch, response):
-    fake = _FakeClient(response)
-    monkeypatch.setattr(voice, "_candidate_keys", lambda: ["key-A"])
-    monkeypatch.setattr(voice, "_get_or_build_client", lambda key, ms: fake)
-    voice._TTS_CACHE.clear()
-    return fake
+class _FakeToken:
+    def __init__(self, name):
+        self.name = name
+        self.expire_time = None
+
+
+class _FakeAuthTokens:
+    def __init__(self, result=None, exc=None):
+        self._result = result
+        self._exc = exc
+        self.calls = []
+
+    def create(self, *, config=None):
+        self.calls.append(config)
+        if self._exc is not None:
+            raise self._exc
+        return self._result
+
+
+PANEL = [
+    {"label": "Class", "options": ["Class 4", "Class 5", "Class 6"]},
+    {"label": "Subject", "options": ["Maths", "Science"]},
+]
 
 
 # ---------------------------------------------------------------------------
-# the WAV wrapper
+# build_session_setup — the brain contract
 # ---------------------------------------------------------------------------
 
-def test_pcm_to_wav_builds_the_classic_header():
-    pcm = b"\x01\x02" * 100
-    wav = voice._pcm_to_wav(pcm)
-    assert wav[:4] == b"RIFF"
-    assert wav[8:12] == b"WAVE"
-    assert wav[12:16] == b"fmt "
-    assert wav[36:40] == b"data"
-    # little-endian facts: PCM(1), mono(1), 24kHz, 16-bit
-    import struct
-    riff_size, = struct.unpack("<I", wav[4:8])
-    fmt_size, = struct.unpack("<I", wav[16:20])
-    audio_fmt, channels, rate, byte_rate, block, bits = struct.unpack(
-        "<HHIIHH", wav[20:36]
+def test_setup_pins_the_model_no_thinking_and_tools():
+    setup = voice_service.build_session_setup(language="urdu")
+    assert voice_service.LIVE_MODEL == "gemini-3.8-live"
+    # THE NO-THINKING LAW — budget 0, thoughts never ride the wire
+    assert setup["thinkingConfig"] == {"thinkingBudget": 0, "includeThoughts": False}
+    # THE FUNCTION-CALLING LAW — the two document tools ride every session
+    names = [d["name"] for d in setup["tools"][0]["functionDeclarations"]]
+    assert names == ["note_intake", "make_document_request"]
+    # audio out, captions both ways, Golu is a he
+    assert setup["responseModalities"] == ["AUDIO"]
+    assert setup["inputAudioTranscription"] == {}
+    assert setup["outputAudioTranscription"] == {}
+    assert (
+        setup["speechConfig"]["voiceConfig"]["prebuiltVoiceConfig"]["voiceName"]
+        == voice_service.GOLO_VOICE
     )
-    data_size, = struct.unpack("<I", wav[40:44])
-    assert riff_size == 36 + len(pcm)
-    assert (fmt_size, audio_fmt, channels) == (16, 1, 1)
-    assert rate == voice.TTS_SAMPLE_RATE
-    assert (byte_rate, block, bits) == (voice.TTS_SAMPLE_RATE * 2, 2, 16)
-    assert data_size == len(pcm)
-    assert wav[44:] == pcm
+    # the personality is the system instruction
+    assert "You are Golu" in setup["systemInstruction"]
 
 
-# ---------------------------------------------------------------------------
-# synthesize_speech
-# ---------------------------------------------------------------------------
-
-def test_synthesize_speech_returns_wav_and_caches(monkeypatch):
-    pcm = b"\x03\x04" * 500
-    fake = _patch_engine(monkeypatch, _FakeResponse(parts=[_FakePart(data=pcm)]))
-    wav1 = voice.synthesize_speech("Assalam-o-Alaikum! Kis subject ka paper banana hai?", "urdu")
-    wav2 = voice.synthesize_speech("Assalam-o-Alaikum! Kis subject ka paper banana hai?", "urdu")
-    assert wav1.startswith(b"RIFF") and wav1[44:] == pcm
-    assert wav1 == wav2
-    assert fake.models.calls == 1  # the cache served the repeat
-    # a different line misses the cache
-    voice.synthesize_speech("Kis class ke liye?", "urdu")
-    assert fake.models.calls == 2
-
-
-def test_synthesize_speech_no_audio_is_honest(monkeypatch):
-    _patch_engine(monkeypatch, _FakeResponse(parts=[]))
-    with pytest.raises(voice.VoiceError):
-        voice.synthesize_speech("kuch bolo", "urdu")
-
-
-def test_synthesize_speech_rejects_empty_and_caps_length():
-    with pytest.raises(voice.VoiceError):
-        voice.synthesize_speech("   ", "urdu")
-    # one spoken turn, never a whole paper
-    assert voice.TTS_MAX_CHARS == 400
-
-
-# ---------------------------------------------------------------------------
-# transcribe_audio
-# ---------------------------------------------------------------------------
-
-def test_transcribe_audio_round_trip(monkeypatch):
-    fake = _patch_engine(
-        monkeypatch, _FakeResponse(text="السلام علیکم، میں کلاس پانچ کا paper بنانا چاہتا ہوں")
+def test_setup_wove_the_session_facts_in():
+    setup = voice_service.build_session_setup(
+        language="roman-urdu",
+        session_title="Class 6 maths",
+        paper_language="english",
+        panel=PANEL,
+        intakes=[{"label": "Class", "value": "Class 5"}],
     )
-    import base64 as _b64
-    url = "data:audio/webm;base64," + _b64.b64encode(b"\x00\x00\x00\x00").decode()
-    text = voice.transcribe_audio(url, "urdu")
-    assert text.startswith("السلام")
-    assert fake.models.calls == 1
+    prompt = setup["systemInstruction"]
+    assert "- Class [options: Class 4, Class 5, Class 6]" in prompt
+    assert "ANSWERED SO FAR" in prompt and "Class: Class 5" in prompt
+    assert "THE DOCUMENT THEY ARE WORKING ON: Class 6 maths" in prompt
+    assert "Latin-letter Urdu-English mix" in prompt
 
 
-def test_transcribe_bad_inputs_are_value_errors():
-    import base64 as _b64
-    good = _b64.b64encode(b"\x00\x00").decode()
-    with pytest.raises(ValueError):
-        voice.transcribe_audio("http://not-a-data-url", "auto")
-    with pytest.raises(ValueError):
-        voice.transcribe_audio("data:video/avi;base64," + good, "auto")
-    with pytest.raises(ValueError):
-        voice.transcribe_audio("data:audio/webm;base64,", "auto")  # empty payload
-
-
-def test_transcribe_engine_hiccup_is_voice_error(monkeypatch):
-    class _Boom:
-        class models:  # noqa: N801
-            @staticmethod
-            def generate_content(**kwargs):
-                raise RuntimeError("transient-looking network death")
-
-    # a RuntimeError is not classified transient -> VoiceError immediately
-    monkeypatch.setattr(voice, "_candidate_keys", lambda: ["key-A"])
-    monkeypatch.setattr(voice, "_get_or_build_client", lambda key, ms: _Boom())
-    import base64 as _b64
-    url = "data:audio/webm;base64," + _b64.b64encode(b"\x00\x00").decode()
-    with pytest.raises(voice.VoiceError):
-        voice.transcribe_audio(url, "auto")
-
-
-# ---------------------------------------------------------------------------
-# the /api/compose/voice endpoints
-# ---------------------------------------------------------------------------
-
-def test_speak_endpoint_serves_wav(client, monkeypatch):
-    pcm = b"\x05\x06" * 300
-    monkeypatch.setattr(
-        voice, "synthesize_speech",
-        lambda text, language="urdu": voice._pcm_to_wav(pcm),
+def test_setup_survives_empty_and_garbage_facts():
+    setup = voice_service.build_session_setup(
+        panel=[{"label": "", "options": []}, {"options": ["x"]}],
+        intakes=[{"label": "", "value": "x"}, "junk", None],
     )
-    res = client.post("/api/compose/voice/speak", json={
-        "text": "Kis class ke liye?", "language": "urdu",
-    })
+    assert "(no pending questions right now" in setup["systemInstruction"]
+    assert "(nothing yet)" in setup["systemInstruction"]
+
+
+# ---------------------------------------------------------------------------
+# create_session — the credential contract
+# ---------------------------------------------------------------------------
+
+def test_create_session_mints_an_ephemeral_token():
+    fake = _FakeAuthTokens(_FakeToken("tok-live-123"))
+
+    class _FakeClient:
+        auth_tokens = fake
+
+    with patch.object(voice_service, "_get_or_build_client", return_value=_FakeClient()), \
+         patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaTestKey"]):
+        boot = voice_service.create_session(language="urdu", panel=PANEL)
+
+    assert boot["model"] == "gemini-3.8-live"
+    assert boot["credential"]["kind"] == "token"
+    assert boot["credential"]["value"] == "tok-live-123"
+    assert "thinkingConfig" in boot["setup"]
+    # the raw API key never rides the response when a token exists
+    assert "AIzaTestKey" not in str(boot)
+    # the mint asked for a one-use token
+    assert fake.calls and fake.calls[0].uses == voice_service.TOKEN_USES
+
+
+def test_create_session_falls_back_to_key_passthrough():
+    fake = _FakeAuthTokens(exc=RuntimeError("authTokens unavailable"))
+
+    class _FakeClient:
+        auth_tokens = fake
+
+    with patch.object(voice_service, "_get_or_build_client", return_value=_FakeClient()), \
+         patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaPoolKey"]):
+        boot = voice_service.create_session()
+
+    assert boot["credential"]["kind"] == "key"
+    assert boot["credential"]["value"] == "AIzaPoolKey"
+    # same brain config either way — the fallback never downgrades the talk
+    assert boot["model"] == "gemini-3.8-live"
+    assert boot["setup"]["thinkingConfig"]["thinkingBudget"] == 0
+
+
+def test_create_session_without_any_key_is_an_honest_verdict():
+    with patch.object(voice_service, "_candidate_keys", return_value=[""]), \
+         patch("app.services.compose_engine._candidate_keys", return_value=[""]):
+        with pytest.raises(voice_service.VoiceError):
+            voice_service.create_session()
+
+
+# ---------------------------------------------------------------------------
+# execute_tool — the stateless document powers
+# ---------------------------------------------------------------------------
+
+def test_note_intake_merges_case_insensitively():
+    out = voice_service.execute_tool(
+        "note_intake",
+        {"label": "class", "value": "Class 6"},
+        panel=PANEL,
+        intakes=[{"label": "Class", "value": "Class 5"}],
+    )
+    assert out["ok"] is True and out["noted"] is True
+    assert out["intakes"] == [{"label": "Class", "value": "Class 6"}]
+    assert out["remaining"] == 1  # Subject still open
+
+
+def test_note_intake_new_label_appends_and_counts():
+    out = voice_service.execute_tool(
+        "note_intake", {"label": "Topic", "value": "Fractions"}, panel=PANEL, intakes=[]
+    )
+    assert out["ok"] and len(out["intakes"]) == 1
+    assert out["remaining"] == 2
+
+
+def test_note_intake_garbage_is_refused_not_crashed():
+    out = voice_service.execute_tool("note_intake", {"label": "", "value": "  "})
+    assert out["ok"] is False
+    out2 = voice_service.execute_tool("note_intake", None)
+    assert out2["ok"] is False
+
+
+def test_make_document_request_assembles_the_compose_shape():
+    out = voice_service.execute_tool(
+        "make_document_request",
+        {"request_line": "Class 6 maths fractions quiz, 10 marks"},
+        panel=PANEL,
+        intakes=[
+            {"label": "Class", "value": "Class 6"},
+            {"label": "Subject", "value": "Maths"},
+        ],
+    )
+    assert out["ok"] is True and out["ready"] is True
+    assert out["request_text"] == (
+        "Class 6 maths fractions quiz, 10 marks\nClass: Class 6\nSubject: Maths"
+    )
+
+
+def test_make_document_request_empty_line_is_an_honest_error():
+    with pytest.raises(voice_service.VoiceError):
+        voice_service.execute_tool("make_document_request", {"request_line": "   "})
+
+
+def test_unknown_tool_answers_ok_false():
+    out = voice_service.execute_tool("delete_everything", {})
+    assert out == {"ok": False, "error": "unknown tool delete_everything"}
+
+
+# ---------------------------------------------------------------------------
+# the wire — /api/compose/voice/session + /voice/tool
+# ---------------------------------------------------------------------------
+
+def test_voice_session_endpoint_answers_bootstrap(client):
+    fake = _FakeAuthTokens(_FakeToken("tok-endpoint-1"))
+
+    class _FakeClient:
+        auth_tokens = fake
+
+    with patch.object(voice_service, "_get_or_build_client", return_value=_FakeClient()), \
+         patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaEndp"]):
+        res = client.post(
+            "/api/compose/voice/session",
+            json={"language": "urdu", "session_title": "Class 5 science", "panel": PANEL},
+        )
+
     assert res.status_code == 200
-    assert res.headers["content-type"].startswith("audio/wav")
-    assert res.content.startswith(b"RIFF")
+    body = res.json()
+    assert body["model"] == "gemini-3.8-live"
+    assert body["credential"]["kind"] == "token"
+    assert body["setup"]["thinkingConfig"]["thinkingBudget"] == 0
 
 
-def test_speak_endpoint_degrades_to_503(client, monkeypatch):
-    def _boom(text, language="urdu"):
-        raise voice.VoiceError("The voice engine is busy — try again in a moment.")
+def test_voice_tool_endpoint_executes_note_intake(client):
+    res = client.post(
+        "/api/compose/voice/tool",
+        json={
+            "name": "note_intake",
+            "args": {"label": "Class", "value": "Class 4"},
+            "panel": PANEL,
+            "intakes": [],
+        },
+    )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["ok"] is True and body["noted"] is True
+    assert body["intakes"] == [{"label": "Class", "value": "Class 4"}]
 
-    monkeypatch.setattr(voice, "synthesize_speech", _boom)
-    res = client.post("/api/compose/voice/speak", json={"text": "hello"})
+
+def test_voice_tool_endpoint_503s_on_an_empty_request(client):
+    res = client.post(
+        "/api/compose/voice/tool",
+        json={"name": "make_document_request", "args": {"request_line": ""}},
+    )
     assert res.status_code == 503
-    assert "voice engine" in res.json()["detail"]
+    assert "empty" in res.json()["detail"].lower()
 
 
-def test_transcribe_endpoint_returns_text(client, monkeypatch):
-    monkeypatch.setattr(
-        voice, "transcribe_audio",
-        lambda data_url, language="auto": "کلاس پانچ",
-    )
-    res = client.post("/api/compose/voice/transcribe", json={
-        "audio_data_url": "data:audio/webm;base64,AAAA", "language": "urdu",
-    })
-    assert res.status_code == 200
-    assert res.json() == {"text": "کلاس پانچ"}
-
-
-def test_transcribe_endpoint_rejects_bad_recording_with_422(client, monkeypatch):
-    def _bad(data_url, language="auto"):
-        raise ValueError("Unsupported recording type — use the microphone button to record")
-
-    monkeypatch.setattr(voice, "transcribe_audio", _bad)
-    res = client.post("/api/compose/voice/transcribe", json={
-        "audio_data_url": "data:video/avi;base64,AAAA",
-    })
-    assert res.status_code == 422
-    assert "recording" in res.json()["detail"]
-
-
-def test_warm_voice_runtime_is_pure_config():
-    facts = voice.warm_voice_runtime()
-    assert facts["tts_model"] == voice.TTS_MODEL
-    assert facts["asr_model"]  # the dictation engine is pinned
-    # the #57 voice-brain facts ride the probe too
-    assert voice.COMPOSER_MODEL in facts["brain_models"]
-    assert facts["brain_model_default"] == voice.COMPOSER_MODEL
-
-
-# ---------------------------------------------------------------------------
-# converse — THE VOICE BRAIN PICK (#57)
-# ---------------------------------------------------------------------------
-
-class _RecordingModels:
-    def __init__(self, response):
-        self._response = response
-        self.kwargs_log = []
-
-    def generate_content(self, **kwargs):
-        self.kwargs_log.append(kwargs)
-        return self._response
-
-
-class _RecordingClient:
-    def __init__(self, response):
-        self.models = _RecordingModels(response)
-
-
-def _patch_recording(monkeypatch, response):
-    fake = _RecordingClient(response)
-    monkeypatch.setattr(voice, "_candidate_keys", lambda: ["key-A"])
-    monkeypatch.setattr(voice, "_get_or_build_client", lambda key, ms: fake)
-    return fake
-
-
-def test_converse_honors_brain_model_pick(monkeypatch):
-    fake = _patch_recording(monkeypatch, _FakeResponse(text="acha, samajh gaya"))
-    out = voice.converse([], "class 5 ka quiz chahiye", brain_model="gemini-3.7-flash")
-    assert out["reply"] == "acha, samajh gaya"
-    used = {kw.get("model") for kw in fake.models.kwargs_log}
-    # the teacher's pick answers the turn; the silent extractor stays on
-    # the cheap deployed default
-    assert "gemini-3.7-flash" in used
-    assert voice.COMPOSER_MODEL in used
-
-
-def test_converse_unknown_brain_model_falls_back(monkeypatch):
-    fake = _patch_recording(monkeypatch, _FakeResponse(text="theek hai"))
-    out = voice.converse([], "hello", brain_model="totally-not-a-model")
-    assert out["reply"] == "theek hai"
-    used = {kw.get("model") for kw in fake.models.kwargs_log}
-    assert used == {voice.COMPOSER_MODEL}
-
-
-def test_converse_brain_pick_none_rides_default(monkeypatch):
-    fake = _patch_recording(monkeypatch, _FakeResponse(text="ji"))
-    voice.converse([], "salam")
-    used = {kw.get("model") for kw in fake.models.kwargs_log}
-    assert used == {voice.COMPOSER_MODEL}
-
-
-def test_converse_endpoint_passes_model_pick(client, monkeypatch):
-    captured = {}
-
-    def _fake_converse(**kwargs):
-        captured.update(kwargs)
-        return {"reply": "boley", "intakes": [], "ready": False, "make_request": None}
-
-    monkeypatch.setattr(voice, "converse", _fake_converse)
-    res = client.post("/api/compose/voice/converse", json={
-        "utterance": "salam", "model": "gemini-3.7-flash",
-    })
-    assert res.status_code == 200
-    assert captured["brain_model"] == "gemini-3.7-flash"
-
-
-def test_converse_endpoint_works_without_model(client, monkeypatch):
-    captured = {}
-
-    def _fake_converse(**kwargs):
-        captured.update(kwargs)
-        return {"reply": "boley", "intakes": [], "ready": False, "make_request": None}
-
-    monkeypatch.setattr(voice, "converse", _fake_converse)
-    res = client.post("/api/compose/voice/converse", json={"utterance": "salam"})
-    assert res.status_code == 200
-    assert captured["brain_model"] is None
+def test_voice_session_without_key_answers_503(client):
+    with patch.object(voice_service, "_candidate_keys", return_value=[]), \
+         patch("app.services.compose_engine._candidate_keys", return_value=[]):
+        res = client.post("/api/compose/voice/session", json={"language": "urdu"})
+    assert res.status_code == 503

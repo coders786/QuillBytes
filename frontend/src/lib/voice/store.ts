@@ -41,8 +41,10 @@ export interface VoiceStoreState {
   /** Bumps when the background extractor declares the doc READY and the
    *  submission has been dispatched through the normal chat pipeline. */
   readySeq: number;
-  /** Which brain is driving the session. */
-  brain: "relay" | "gemini-live";
+  /** Which brain is driving the session — THE ONE WIRE (#62): always the
+   *  Gemini Live session the backend bootstrapped. Kept for call-site
+   *  compat; the old relay value no longer exists. */
+  brain: "gemini-live";
   /** THE CONNECTED PROOF (user mandate: "it should point that it's
    *  connected"): true the moment the mic graph is live and the engine is
    *  armed — the UI shows a MIC LIVE badge, not just a silent hope. */
@@ -67,7 +69,7 @@ const initial: VoiceStoreState = {
   intakes: [],
   notedSeq: 0,
   readySeq: 0,
-  brain: "relay",
+  brain: "gemini-live",
   micLive: false,
   micDead: false,
   healing: false,

@@ -1,15 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import {
-  fetchSpeechUrl,
-  getGeminiKey,
-  getHeaders,
-  getVoiceModel,
-  queuedFetch,
-  transcribeAudio,
-  voiceModelIsLive,
-} from "@/lib/api";
+import { runVoiceTool, startVoiceSession } from "@/lib/api";
 import { createVoiceDsp, type VoiceDspChain } from "@/lib/voice/dsp";
 import {
   getVoiceState,
@@ -23,7 +15,7 @@ import {
 import { tryStartLiveSession, stopLiveSession } from "@/lib/voice/live";
 
 /**
- * engine — THE HANDS-FREE VOICE AGENT (overhaul mandates #2 + #4):
+ * engine — THE HANDS-FREE VOICE AGENT, rebuilt on THE ONE WIRE (#62).
  *
  * "Autonomous bidirectional AI — Golu must act as an autonomous human
  *  listener, capable of fluid conversation, active listening, and handling
@@ -32,74 +24,59 @@ import { tryStartLiveSession, stopLiveSession } from "@/lib/voice/live";
  *  and continuous using automatic VAD — the user speaks naturally at any
  *  time."
  *
- * So there is NO push-to-talk, NO Done button, NO stop switch, NO state
- * the teacher must manage. The agent runs a continuous loop:
+ * The old build ran TWO brains (a browser Live socket + a three-round-trip
+ * relay) glued by fallbacks — production almost always fell to the relay,
+ * whose every step could 503: the exact "no reply no sending no output"
+ * the teacher kept reporting. The rebuild has ONE brain: the Gemini Live
+ * API ("gemini-3.8-live" — the teacher's own pick) whose session the
+ * BACKEND bootstraps (ephemeral token, thinking OFF, the two document
+ * tools ON). The mic PCM streams up; the audio, the captions, the
+ * turn detection, the interruption and the function calls stream down.
  *
- *   mic → [VAD: adaptive noise floor + hysteresis] → utterance captured
- *        → Gemini ASR → /voice/converse (Golu's reply + SILENT intake
- *        extraction) → sentence queue → Gemini TTS → DSP character chain
- *        → speakers → (ears stay open — a sustained voice BARGES IN,
- *        killing the queue mid-word and returning to listening)
+ *   mic → capture worklet → Live PCM up
+ *   Live down → captions (heard/reply) + audio through Golu's DSP → speakers
+ *   Live toolCall → POST /voice/tool → state fill + (ready) the compose dispatch
  *
- * Brains: the Gemini Flash LIVE API (full duplex, server-side VAD +
- * interruption) when a key is configured, otherwise the same relay loop
- * over the deployed Gemini plumbing — identical UX, identical hands-free
- * contract, identical DSP voice.
+ * WHAT STAYED (the #54–#61 wins the teacher can see): the gesture law (the
+ * mic opens inside the tap), the start ceiling, the suspended-context gate,
+ * the sticky errors, the dead-mic STATE with the VU meter + the one auto
+ * heal + the retry pill, the track lie detectors, the silence watchdogs.
+ * The mic's health is brain-independent truth.
  */
 
-const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
-
-/** VAD tuning (frames are rAF ticks ≈ 16.7ms). #54: retuned for REAL phone
- *  mics — Pakistani classrooms are NOT quiet rooms; a teacher speaking
- *  across a desk must still open the ears. */
-const START_FRAMES = 4; // ~65ms of sustained energy opens the ears
-const END_SILENCE_FRAMES = 46; // ~770ms of quiet closes them
-const MIN_SPEECH_FRAMES = 18; // ~300ms minimum to bother the engine
-// THE 15s UTTERANCE CEILING (user mandate: the voice must never look
-// stuck): a noisy room (or a continuous TV) used to hold the "hearing"
-// phase for up to 45s before the force-process fired — a teacher staring
-// at "…" with nothing happening. 15s is one long natural thought.
-const MAX_SPEECH_MS = 15_000;
-const BARGE_FRAMES = 20; // ~330ms sustained voice while Golu talks
+// VAD / honesty tuning (frames are rAF ticks ≈ 16.7ms) — the #54 tuning for
+// REAL phone mics: Pakistani classrooms are NOT quiet rooms.
 const LISTEN_GUARD_MS = 380; // echo-settle guard after Golu finishes
-const PRE_ROLL_MS = 260; // audio kept before the detected onset
+// THE SILENCE WATCHDOG: while merely listening, if NOTHING crosses the
+// start gate for this long, say so — the ears are alive, the room is quiet.
+const LISTEN_WATCHDOG_MS = 9_000;
 const START_ABS = 0.012; // absolute floor (phone mics sit low; AGC or not)
-const BARGE_ABS = 0.028; // barge-in needs MORE energy than a start
 // THE DEAD-MIC DETECTOR (#54): a REAL microphone in a real room NEVER
 // returns digital silence — even taped over, it carries noise. A track
 // that delivers EXACT zero (or near-zero flat) for seconds is not a quiet
 // room, it is a mic that another app is holding, a BT headset that went
-// away, or a driver that granted the permission and then gave nothing —
-// the #1 real-world "Golu is not listening while MIC LIVE shows" shape.
+// away, or a driver that granted the permission and then gave nothing.
 const ZERO_DEAD_MS = 5_000; // flat-silent for 5s while listening = dead mic
 const ZERO_LIFE_FLOOR = 0.0035; // anything above this counts as life
-// THE SILENCE WATCHDOG (user mandate: "just listen the word or not" — the
-// teacher must never wonder whether the ears are alive): while merely
-// listening, if NOTHING crosses the start gate for this long, say so.
-const LISTEN_WATCHDOG_MS = 9_000;
 // THE START CEILING (#60): "starting" is a promise — "Golu jaag raha hai"
 // must become MIC LIVE or an honest reason. A permission popup that never
-// pops (in-app WebViews suppress it; the tap hangs forever with zero
-// feedback — the exact "no reply no sending no output" shape) now bails
-// with the truth instead of posing as awake.
+// pops (in-app WebViews suppress it entirely) bails with the truth.
 const START_CEILING_MS = 12_000;
 // THE SUSPENDED-CTX RESCUE WINDOW (#60): iOS Safari births the AudioContext
 // "suspended" whenever it was created outside a user gesture — the graph
-// never runs, MIC LIVE would lie. The engine asks for ONE more tap (a real
-// gesture resumes it) and gives up honestly after this window.
+// never runs, MIC LIVE would lie. The engine asks for ONE more tap.
 const CTX_RESUME_MS = 15_000;
-// THE DEAF-LIVE WITNESS (#60): a Live socket that OPENS but never flows (a
-// sick/retired model, a bad key) used to sit as "MIC LIVE" forever — the
-// local watchdogs were skipped for the live brain. A quiet teacher produces
-// no live messages either, so silence alone can NOT mean death; the real
-// discriminator is CLEAR local speech answered with NOTHING by the server.
-const LIVE_WITNESS_FRAMES = 90; // ~1.5s of answered-with-nothing speech
 // #61 THE MIC HEAL WINDOW: a dead-track verdict earns ONE automatic
-// re-acquire (a device-selection race, a BT reconnect, another app letting
-// go — a fresh getUserMedia often just fixes it); the red pill behind it
-// lets the teacher demand as many re-checks as they like.
+// re-acquire; the red pill behind it lets the teacher demand more.
 const HEAL_LIFE_MS = 3_200; // how long a healed stream gets to prove life
-const SUSP_ASK_MS = 4_000; // the mid-session suspension ask cadence
+const SUSP_ASK_MS = 4_000; // the suspension ask's cadence
+// #60 THE DEAF-LIVE WITNESS: a Live socket that OPENS but never flows
+// (a sick model, a refused credential) sat as "MIC LIVE" forever. Silence
+// alone never condemns it (a quiet teacher sends no messages) — CLEAR local
+// speech answered with NOTHING is the honest discriminator.
+const LIVE_WITNESS_FRAMES = 90; // ~1.5s of answered-with-nothing speech
+// THE START GATE for the witness — same shape the ears use.
+const WITNESS_GATE = 0.016;
 
 export interface VoicePanelQuestion {
   label: string;
@@ -112,98 +89,16 @@ export interface VoiceAgentHooks {
   getPanel: () => VoicePanelQuestion[];
   getSessionTitle: () => string;
   getPaperLanguage: () => string;
-  /** The silent extractor says READY — dispatch through the normal chat
-   *  pipeline (the document engine does the rest; zero UI cards). */
+  /** The make_document_request tool says READY — dispatch through the
+   *  normal chat pipeline (the document engine does the rest; zero UI
+   *  cards, the conversation never stops). */
   onReadySubmit: (text: string) => void;
 }
-
-type Turn = { role: "teacher" | "golu"; text: string };
 
 function rmsOf(data: Float32Array): number {
   let sum = 0;
   for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
   return Math.sqrt(sum / data.length);
-}
-
-/** Linear resample to 16 kHz mono — the ASR contract. */
-function resample16k(input: Float32Array, srcRate: number): Float32Array {
-  if (Math.abs(srcRate - 16000) < 1) return input;
-  const ratio = srcRate / 16000;
-  const outLen = Math.max(1, Math.floor(input.length / ratio));
-  const out = new Float32Array(outLen);
-  for (let i = 0; i < outLen; i++) {
-    const pos = i * ratio;
-    const i0 = Math.floor(pos);
-    const frac = pos - i0;
-    const a = input[i0] ?? 0;
-    const b = input[Math.min(input.length - 1, i0 + 1)] ?? 0;
-    out[i] = a + (b - a) * frac;
-  }
-  return out;
-}
-
-function encodeWavDataUrl(samples: Float32Array, rate: number): string {
-  const buf = new ArrayBuffer(44 + samples.length * 2);
-  const v = new DataView(buf);
-  const str = (off: number, s: string) => {
-    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
-  };
-  str(0, "RIFF");
-  v.setUint32(4, 36 + samples.length * 2, true);
-  str(8, "WAVE");
-  str(12, "fmt ");
-  v.setUint32(16, 16, true);
-  v.setUint16(20, 1, true);
-  v.setUint16(22, 1, true);
-  v.setUint32(24, rate, true);
-  v.setUint32(28, rate * 2, true);
-  v.setUint16(32, 2, true);
-  v.setUint16(34, 16, true);
-  str(36, "data");
-  v.setUint32(40, samples.length * 2, true);
-  for (let i = 0; i < samples.length; i++) {
-    const s = Math.max(-1, Math.min(1, samples[i]));
-    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
-  }
-  // Chunked base64 (btoa chokes on large single shots on some engines).
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  const CH = 0x8000;
-  for (let i = 0; i < bytes.length; i += CH) {
-    bin += String.fromCharCode.apply(
-      null,
-      bytes.subarray(i, i + CH) as unknown as number[]
-    );
-  }
-  return `data:audio/wav;base64,${btoa(bin)}`;
-}
-
-/** Urdu-aware sentence splitter — ۔ ؟ ! . all end a spoken line. */
-function splitSentences(text: string): string[] {
-  const parts = text
-    .replace(/\s+/g, " ")
-    .split(/(?<=[۔؟!?.])\s+/)
-    .map((s) => s.trim())
-    .filter(Boolean);
-  const lines: string[] = [];
-  for (const p of parts) {
-    if (p.length <= 390) {
-      lines.push(p);
-      continue;
-    }
-    // Very long clause — split on commas so TTS never truncates mid-thought.
-    let cur = "";
-    for (const piece of p.split(/(?<=[،,;؛])\s+/)) {
-      if ((cur + " " + piece).trim().length > 380) {
-        if (cur) lines.push(cur.trim());
-        cur = piece;
-      } else {
-        cur = `${cur} ${piece}`.trim();
-      }
-    }
-    if (cur.trim()) lines.push(cur.trim());
-  }
-  return lines.slice(0, 6);
 }
 
 function whisperError(msg: string, sticky = false) {
@@ -232,14 +127,9 @@ class VoiceAgent {
   // for.
   private startSeq = 0;
 
-  // VAD machine
+  // the ears' machine
   private floor = 0.006;
   private above = 0;
-  private below = 0;
-  private barge = 0;
-  private speechFrames = 0;
-  private speechStartAt = 0;
-  private capturing = false;
   private listenGuardUntil = 0;
   private watchdogAt = 0;
   private zeroSince = 0; // the dead-mic detector's clock
@@ -251,34 +141,20 @@ class VoiceAgent {
   private healSeq = 0; // cancels a heal whose session died mid-check
   private deadMicAutoHealed = false; // ONE auto heal per death; the pill is manual
 
-  // capture ring
-  private chunks: Float32Array[] = [];
-  private chunkSamples = 0;
-  private startSample = 0;
-
-  // playback
-  private playToken = 0;
-  private currentSource: AudioBufferSourceNode | null = null;
-  private aborts = new Set<AbortController>();
-
-  // conversation
-  private history: Turn[] = [];
-  private intakes: VoiceIntake[] = [];
-  private busy = false;
-  private liveActive = false;
-  private liveBlocked = false;
-  private livePush: ((chunk: Float32Array) => void) | null = null;
   // #60: the live brain's heartbeat clock — bumped on EVERY server message
   // (setupComplete, transcriptions, model turns); zero movement means a
-  // deaf socket, not a quiet teacher (a quiet teacher still gets
-  // setupComplete the moment the socket opens).
+  // deaf socket, not a quiet teacher.
   private lastLiveAt = 0;
-  // #60: the local VAD witnessing speech into a live session that never
+  // #60: the local witness of speech into a live session that never
   // transcribes it (frames of sustained energy above the start gate).
   private liveWitness = 0;
-  /** The teacher's relay-brain pick (#57) — rides /voice/converse as
-   *  `model`; undefined means the deployed default (Auto / a live pick). */
-  private relayModel: string | undefined = undefined;
+
+  // the ONE WIRE
+  private livePush: ((chunk: Float32Array) => void) | null = null;
+  private liveActive = false;
+
+  // the session's own facts (the tool bookkeeping reads them)
+  private intakes: VoiceIntake[] = [];
 
   bindHooks(hooks: VoiceAgentHooks) {
     this.hooks = hooks;
@@ -294,8 +170,7 @@ class VoiceAgent {
     if (p === "listening") {
       // THE WATCHDOG RE-ARMS (#51): it armed ONCE at start(), so every real
       // turn that ended more than 9s after the session opened fired a false
-      // red "Mic zinda hai par awaaz nahi" right after Golu finished — and
-      // while the error showed, the whole MIC LIVE proof hid itself.
+      // red "Mic zinda hai par awaaz nahi" right after Golu finished.
       this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
     }
     setVoiceState({ phase: p });
@@ -387,107 +262,94 @@ class VoiceAgent {
         }
         setVoiceState({ error: null }); // the ask was answered — the promise held
       }
-      this.history = [];
       this.intakes = [];
       setVoiceState({ intakes: [], heard: "", reply: "" });
 
-      // BRAIN SELECTION (#57 — the teacher's "Golu voice" pick, read at
-      // session START; the picker says "agli voice session se lago"):
-      //   LIVE pick  — the real Gemini Live WebSocket; the teacher's own
-      //                BYOK key first, the built-in key as fallback. No
-      //                key at all says so honestly ONCE and rides the
-      //                relay — the session never hangs on a missing key.
-      //   AUTO pick  — today's law unchanged: the built-in key (if this
-      //                deployment carries one) opens the default Live
-      //                model, otherwise the relay loop.
-      //   RELAY pick — straight to the relay loop; the pick rides
-      //                /voice/converse as `model` (the backend
-      //                allow-lists it; unknown names fall back there).
-      // A live brain that dies mid-session still falls back to the relay
-      // transparently (onFail below) — the hands-free contract never
-      // breaks on a retired model name.
-      const pick = getVoiceModel();
-      const livePick = voiceModelIsLive(pick);
-      this.relayModel = !livePick && pick !== "auto" ? pick : undefined;
-      const envKey = process.env.NEXT_PUBLIC_GEMINI_API_KEY || "";
-      const byokKey = getGeminiKey();
-      const liveCallbacks = {
-        lang: this.hooks?.lang() || "english",
-        system: this.liveSystemPrompt(),
-        chain: this.dsp!,
-        ctx: this.ctx!,
-        // #60: every server message is a heartbeat — a deaf socket (open,
-        // never flows) is caught by the LIVE HEARTBEAT in the VAD loop.
-        onActivity: () => {
-          this.lastLiveAt = performance.now();
-        },
-        onUserText: (t: string) => {
-          this.setPhase("hearing");
-          setVoiceState({ heard: t });
-        },
-        onUserTurnEnd: () => void this.onLiveTurnEnd(),
-        onGoluText: (t: string) => setVoiceState({ reply: t }),
-        onTalkingChange: (talking: boolean) => {
-          if (talking) this.setPhase("talking");
-          else {
-            this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
-            this.setPhase("listening");
-          }
-        },
-        onFail: () => {
-          // The live socket died mid-session — fall back WITHOUT tearing the
-          // session down (#60: the old stop()+start() rebuild re-created the
-          // AudioContext outside any gesture — on iOS the rebuilt graph was
-          // born suspended and the "fallback" itself went deaf). The mic,
-          // the graph and the hands-free contract all stay alive.
-          this.liveFallback("Live dimagh chala gaya — relay par wapas");
-        },
-      };
-      if (livePick) {
-        const key = byokKey || envKey;
-        if (!key) {
-          whisperError(
-            "Live dimagh ko Gemini key chahiye — AI Key section mein lagayein, filhaal relay par bol raha hoon"
-          );
-        } else if (!this.liveBlocked) {
-          try {
-            this.livePush = await tryStartLiveSession({
-              model: pick,
-              apiKey: key,
-              ...liveCallbacks,
-            });
-            this.liveActive = true;
-            this.lastLiveAt = performance.now(); // #60: the heartbeat clock starts at connect
-            setVoiceState({ brain: "gemini-live" });
-          } catch {
-            this.liveActive = false;
-            setVoiceState({ brain: "relay" });
-            // #61: the fallback used to be invisible — the picker said Live
-            // 3.1 while the session quietly rode the relay. One honest line.
-            whisperError("Live dimagh nahi khula — filhaal relay par bol raha hoon");
-          }
-          if (stale()) return; // #51: cancelled while the live brain spun up
-        }
-      } else if (envKey && !this.liveBlocked) {
-        try {
-          this.livePush = await tryStartLiveSession({
-            apiKey: envKey,
-            ...liveCallbacks,
-          });
-          this.liveActive = true;
-          this.lastLiveAt = performance.now(); // #60: the heartbeat clock starts at connect
-          setVoiceState({ brain: "gemini-live" });
-        } catch {
-          this.liveActive = false;
-          setVoiceState({ brain: "relay" });
-          whisperError("Live dimagh nahi khula — filhaal relay par bol raha hoon");
-        }
-        if (stale()) return; // #51: cancelled while the live brain spun up
+      // THE ONE WIRE (#62): the backend owns the brain. The bootstrap
+      // answers {model, setup, credential} — the ephemeral token mints
+      // server-side, the API key never reaches the browser — and the
+      // socket opens on the very facts of this session (title, language,
+      // panel, answered intakes). NO env key, NO build-time config: the
+      // first tap works on every deployment the backend can reach.
+      const hooks = this.hooks;
+      let bootstrap;
+      try {
+        bootstrap = await startVoiceSession({
+          language: hooks?.lang() || "english",
+          session_title: hooks?.getSessionTitle() || null,
+          paper_language: hooks?.getPaperLanguage() || null,
+          panel: hooks?.getPanel() || [],
+          intakes: [],
+        });
+      } catch (e) {
+        // The bootstrap's own words are teacher-facing Roman Urdu (the 503
+        // detail rides straight through) — say them and end honestly.
+        whisperError(
+          e instanceof Error && e.message
+            ? e.message
+            : "Golu ka live dimagh khula hi nahi — thori dair baad try karein",
+          true
+        );
+        this.teardownAudio();
+        this.setPhase("off");
+        return;
       }
+      if (stale()) return; // cancelled while the bootstrap spun
 
-      window.clearTimeout(ceiling); // armed (or relay fallback armed) — the promise held
+      try {
+        this.livePush = await tryStartLiveSession({
+          apiKey: bootstrap.credential.value,
+          model: bootstrap.model,
+          setup: bootstrap.setup,
+          ctx: this.ctx!,
+          chain: this.dsp!,
+          onActivity: () => {
+            this.lastLiveAt = performance.now();
+          },
+          onUserText: (t: string) => {
+            // The teacher's words, live on screen — the proof the ears work.
+            this.setPhase("hearing");
+            setVoiceState({ heard: t });
+          },
+          onGoluText: (t: string) => setVoiceState({ reply: t }),
+          onTalkingChange: (talking: boolean) => {
+            if (talking) this.setPhase("talking");
+            else {
+              this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+              this.setPhase("listening");
+            }
+          },
+          onToolCall: (name, args, callId) => this.runToolCall(name, args, callId),
+          onFail: () => {
+            // THE ONE WIRE, HONESTLY DEAD: no relay to fall back to, no
+            // silent pretending — say what died and end the session (the
+            // teacher's next tap starts a fresh one; the mic machinery
+            // already told them if the DEVICE was the problem).
+            if (this.phase === "off" || !this.liveActive) return;
+            whisperError(
+              "Live dimagh band ho gaya — dobara tap kar ke shuru karein",
+              true
+            );
+            this.stop();
+          },
+        });
+        this.liveActive = true;
+        this.lastLiveAt = performance.now(); // the heartbeat clock starts at connect
+        setVoiceState({ brain: "gemini-live" });
+      } catch {
+        whisperError(
+          "Live dimagh khula hi nahi — dobara tap karein, ya filhaal type karein",
+          true
+        );
+        this.teardownAudio();
+        this.setPhase("off");
+        return;
+      }
+      if (stale()) return; // cancelled while the socket spun up
+
+      window.clearTimeout(ceiling); // armed — the promise held
       this.setPhase("listening");
-      // THE CONNECTED PROOF — the mic graph is up, the engine is armed.
+      // THE CONNECTED PROOF — the mic graph is up, the wire is open.
       setVoiceState({ micLive: true, micDead: false, healing: false });
       this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
       this.zeroSince = 0;
@@ -518,18 +380,12 @@ class VoiceAgent {
   }
 
   stop() {
-    this.stopPlayback(false);
     this.teardownAudio();
     stopLiveSession();
     this.livePush = null;
     this.liveActive = false;
-    this.liveBlocked = false;
     this.lastLiveAt = 0;
     this.liveWitness = 0;
-    this.capturing = false;
-    this.history = [];
-    this.intakes = [];
-    this.relayModel = undefined;
     this.healing = false;
     this.deadMicAutoHealed = false;
     voiceAmplitude.current = 0;
@@ -539,7 +395,7 @@ class VoiceAgent {
       heard: "",
       reply: "",
       intakes: [],
-      brain: "relay",
+      brain: "gemini-live",
       error: null,
       micLive: false,
       micDead: false,
@@ -547,31 +403,56 @@ class VoiceAgent {
     });
   }
 
-  /** #60: THE IN-PLACE LIVE→RELAY FALLBACK — the mic, the graph and the
-   *  session all stay alive; only the dead live brain is unplugged and the
-   *  relay loop takes over mid-session. (The old fallback tore everything
-   *  down and rebuilt — re-asking the mic and re-creating the AudioContext
-   *  OUTSIDE any user gesture, which on iOS was born suspended: the
-   *  "fallback" itself was the deaf ear.) */
-  private liveFallback(why: string) {
-    if (this.phase === "off" || !this.liveActive || this.liveBlocked) return;
-    this.liveBlocked = true; // no more live attempts this session
-    this.stopPlayback(false);
-    stopLiveSession();
-    this.livePush = null;
-    this.liveActive = false;
-    this.lastLiveAt = 0;
-    this.liveWitness = 0;
-    setVoiceState({ brain: "relay" });
-    whisperError(why);
-    // Re-arm the relay loop on the STILL-RUNNING graph — no re-ask, no gap.
-    this.capturing = false;
-    this.busy = false;
-    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
-    this.setPhase("listening");
-    this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
-    this.zeroSince = 0;
-    this.deadMicSaid = false;
+  // ------------------------------------------------------------------
+  // THE TOOLS — the function-calling law, executed where the facts live
+  // ------------------------------------------------------------------
+
+  /** One Live function call → POST /voice/tool (the merge + the request
+   *  assembly are the backend's, deterministic and stateless) + the local
+   *  state fill + the compose dispatch when the request is ready. */
+  private async runToolCall(
+    name: string,
+    args: Record<string, unknown>,
+    _callId: string
+  ): Promise<Record<string, unknown>> {
+    const hooks = this.hooks;
+    try {
+      const out = (await runVoiceTool({
+        name,
+        args,
+        panel: hooks?.getPanel() || [],
+        intakes: this.intakes,
+      })) as {
+        ok?: boolean;
+        noted?: boolean;
+        intakes?: VoiceIntake[];
+        ready?: boolean;
+        request_text?: string;
+      };
+      if (Array.isArray(out.intakes)) {
+        this.intakes = out.intakes;
+        setVoiceState({ intakes: [...this.intakes] });
+        if (out.noted) {
+          setVoiceState({ notedSeq: getVoiceState().notedSeq + 1 });
+        }
+      }
+      if (out.ready && out.request_text && hooks) {
+        // THE INVISIBLE SUBMISSION — the same "Label: value" lines the
+        // question cards would have produced, sent through the normal
+        // pipeline. The teacher never broke the conversation.
+        this.intakes = [];
+        setVoiceState({ intakes: [], readySeq: getVoiceState().readySeq + 1 });
+        hooks.onReadySubmit(out.request_text);
+      }
+      return out as Record<string, unknown>;
+    } catch (e) {
+      // The tool verdict rides back into the session honestly — Golu can
+      // say the paperwork hiccuped, the talk never stops.
+      return {
+        ok: false,
+        error: e instanceof Error ? e.message : "tool hiccup",
+      };
+    }
   }
 
   // ------------------------------------------------------------------
@@ -604,11 +485,11 @@ class VoiceAgent {
   }
 
   /** Re-acquire the mic IN PLACE (#61) — the ctx, the worklet, the analyser,
-   *  the DSP chain and (if live) the socket all survive; only the silent
-   *  stream is swapped for a fresh getUserMedia. A permission already
-   *  granted needs no gesture, so this runs safely straight from the VAD
-   *  verdict — the exact recovery for a device-selection race, a BT
-   *  reconnect, or another app that just let the mic go. */
+   *  the DSP chain and the live socket all survive; only the silent stream
+   *  is swapped for a fresh getUserMedia. A permission already granted
+   *  needs no gesture, so this runs safely straight from the VAD verdict —
+   *  the exact recovery for a device-selection race, a BT reconnect, or
+   *  another app that just let the mic go. */
   private async healMic(): Promise<void> {
     const ctx = this.ctx;
     const analyser = this.micAnalyser;
@@ -644,8 +525,8 @@ class VoiceAgent {
       }
       this.micStream = fresh;
       this.micSource = ctx.createMediaStreamSource(fresh);
-      this.micSource.connect(analyser); // the VAD keeps its ears
-      this.micSource.connect(capture); // live/relay keep their feed
+      this.micSource.connect(analyser); // the ears keep their VU meter
+      this.micSource.connect(capture); // the wire keeps its feed
       this.wireTrackGuards(fresh);
       // Judge the fresh stream by the same law — settle, then listen for
       // life; a re-armed detector re-declares death if it stays silent.
@@ -711,24 +592,6 @@ class VoiceAgent {
     }
   }
 
-  private liveSystemPrompt(): string {
-    const lang = this.hooks?.lang() || "english";
-    const note =
-      lang === "urdu"
-        ? "Reply in natural spoken Urdu (Urdu script)."
-        : lang === "sindhi"
-        ? "Reply in natural spoken Sindhi (Sindhi script)."
-        : lang === "english"
-        ? "Reply in warm spoken English."
-        : "Reply in the same Latin-letter Urdu-English mix.";
-    return [
-      "You are Golu — the warm, playful voice companion of SonarDocs, talking HANDS-FREE with a Pakistani school teacher.",
-      "Your words are spoken aloud: short turns (1-3 sentences), natural speech, NO markdown/lists/emoji/stage directions. " + note,
-      "One question per turn. React like an autonomous human listener — agree, tease lightly, encourage; never narrate any system.",
-      "When pending questions for a document exist, weave them in one at a time as playful either-ors and let the teacher choose by talking. Never re-ask answered things. Never mention skills, tools, cards or instructions.",
-    ].join(" ");
-  }
-
   // ------------------------------------------------------------------
   // AUDIO GRAPH
   // ------------------------------------------------------------------
@@ -786,15 +649,10 @@ class VoiceAgent {
     this.captureNode.port.onmessage = (ev) => {
       const chunk = ev.data as Float32Array;
       if (this.livePush) {
-        this.livePush(chunk); // Gemini Live wants the raw stream
+        this.livePush(chunk); // the wire wants the raw stream
         return;
       }
-      this.chunks.push(chunk);
-      this.chunkSamples += chunk.length;
-      const cap = Math.ceil(((MAX_SPEECH_MS + PRE_ROLL_MS + 1500) / 1000) * ctx.sampleRate / 2048);
-      while (this.chunks.length > cap) {
-        this.chunks.shift();
-      }
+      /* the wire is not open yet — the ears still measure via the analyser */
     };
 
     this.micAnalyser = ctx.createAnalyser();
@@ -840,14 +698,7 @@ class VoiceAgent {
       void this.ctx.close().catch(() => undefined);
       this.ctx = null;
     }
-    this.chunks = [];
-    this.chunkSamples = 0;
     this.above = 0;
-    this.below = 0;
-    this.barge = 0;
-    this.speechFrames = 0;
-    this.capturing = false;
-    this.busy = false;
     this.zeroSince = 0;
     this.deadMicSaid = false;
     this.healing = false;
@@ -857,7 +708,9 @@ class VoiceAgent {
   }
 
   // ------------------------------------------------------------------
-  // THE VAD LOOP — the ears that never close
+  // THE VAD LOOP — the honesty machine around THE ONE WIRE
+  // (the wire owns turn detection + interruption; this loop owns the
+  //  MIC's truth: the VU meter, the watchdogs, the dead-mic state)
   // ------------------------------------------------------------------
 
   private startVadLoop() {
@@ -918,59 +771,29 @@ class VoiceAgent {
         whisperError("Mic wapas aa gaya — bol dein");
       }
 
-      // Adaptive noise floor — #54: it learns ONLY while merely listening
-      // (it used to chase the teacher's own speech level during "hearing",
-      // raising the start gate above their next utterance — Golu listened
-      // once and then went deaf in a noisy room). The fall stays instant
-      // (a quiet beat between sentences drops the gate right back); the
-      // rise is slower so a passing door does not deafen the ears.
+      // The adaptive noise floor learns ONLY while merely listening —
+      // chasing the teacher's own speech level would raise the start gate
+      // above their next utterance. The #60 deaf-live witness uses it too.
       if (this.phase === "listening") {
         if (rms < this.floor) this.floor = rms;
         else this.floor += (rms - this.floor) * 0.0025;
         this.floor = Math.min(0.05, Math.max(0.002, this.floor));
       }
 
-      // BARGE-IN — while Golu speaks, sustained human energy kills him
-      // mid-word (the AEC keeps his own leakage under the threshold).
-      // #51: the LIVE brain owns interruption server-side (it stops its own
-      // audio on "interrupted") — the local barge machine used to race it:
-      // the phase line flipped to "listening" while Golu's voice KEPT
-      // playing, and the discarded extraction ate the notes dictated
-      // during the barge.
-      if (this.phase === "talking") {
-        if (this.liveActive) return;
-        if (rms > Math.max(BARGE_ABS, this.floor * 3.2)) {
-          this.barge += 1;
-          if (this.barge >= BARGE_FRAMES) {
-            this.barge = 0;
-            this.bargeIn();
-          }
-        } else {
-          this.barge = Math.max(0, this.barge - 1);
-        }
+      if (this.phase === "listening" && now < this.listenGuardUntil) {
+        /* still settling after a turn — hold the watchdogs */
         return;
       }
 
-      // THE SILENCE WATCHDOG + THE DEAD-MIC DETECTOR run for BOTH brains
-      // (#60: the live brain used to skip them via the early return below —
-      // an open-but-deaf live socket sat as "MIC LIVE" forever while the
-      // teacher spoke into nothing. The mic's health is brain-independent.)
-      if (this.phase === "listening" && now < this.listenGuardUntil) {
-        /* still settling after a turn — hold the watchdogs */
-      } else if (!this.capturing && this.phase === "listening") {
-        // Honest ears: nothing crossed the start gate for a while → say
-        // the mic is live but no word is arriving. (#61: suppressed while
-        // the dead-mic STATE owns the line — alternating red messages were
-        // noise on top of a lie.)
+      // THE SILENCE WATCHDOG + THE DEAD-MIC DETECTOR — the mic's health is
+      // brain-independent truth: an armed session over a silent track is a
+      // perfectly-working pipeline with nothing flowing into it, and the
+      // teacher deserves the verdict, not the silence.
+      if (this.phase === "listening") {
         if (now >= this.watchdogAt && !getVoiceState().micDead) {
           this.watchdogAt = now + LISTEN_WATCHDOG_MS;
           whisperError("Mic zinda hai par awaaz nahi — thora qareeb aa kar bolein");
         }
-        // DIGITAL silence is not a quiet room: flat zero for seconds means
-        // the track is lying (another app holds the mic / the BT went
-        // away / the driver granted and gave nothing). #61: the verdict is
-        // a sticky STATE with one automatic self-heal — not a 3.8s hiccup
-        // that vanishes and leaves MIC LIVE posing over dead ears.
         if (!this.deadMicSaid) {
           if (rms >= ZERO_LIFE_FLOOR) {
             this.zeroSince = 0;
@@ -984,480 +807,35 @@ class VoiceAgent {
         }
       }
 
-      // THE LIVE BRAIN owns turn detection (server-side VAD + interruption);
-      // the relay segmentation machine below only runs when relay drives.
-      if (this.liveActive) {
-        // THE DEAF-LIVE WITNESS (#60): a quiet teacher produces no live
-        // messages either — silence alone never condemns the socket. But
-        // CLEAR local speech (sustained energy above the start gate) that
-        // the live brain answers with NOTHING for ~1.5s means it is not
-        // listening. A healthy session streams input transcription while
-        // the teacher talks — `lastLiveAt` moves and the witness rests.
-        if (this.phase === "listening" && now >= this.listenGuardUntil) {
-          const startGate = Math.max(START_ABS, this.floor * 2.0);
-          if (rms > startGate) {
-            if (now - this.lastLiveAt < 1200) {
-              this.liveWitness = 0; // the live brain IS answering this speech
-            } else {
-              this.liveWitness += 1;
-              if (this.liveWitness >= LIVE_WITNESS_FRAMES) {
-                this.liveFallback("Live dimagh sun nahi raha — relay par aa raha hoon");
-                return;
-              }
-            }
-          } else {
-            this.liveWitness = Math.max(0, this.liveWitness - 2);
-          }
-        } else {
-          this.liveWitness = 0;
-        }
-        return;
-      }
-      if (this.busy || this.phase === "thinking") return;
-
-      if (this.phase !== "listening" && this.phase !== "hearing") return;
-      if (now < this.listenGuardUntil) return;
-
-      const startGate = Math.max(START_ABS, this.floor * 2.0);
-      const endGate = Math.max(START_ABS * 0.75, this.floor * 1.5);
-
-      if (!this.capturing) {
+      // THE DEAF-LIVE WITNESS (#60): a quiet teacher produces no live
+      // messages either — silence alone never condemns the socket. But
+      // CLEAR local speech (sustained energy above the start gate) that
+      // the wire answers with NOTHING for ~1.5s means it is not listening.
+      // A healthy session streams input transcription while the teacher
+      // talks — `lastLiveAt` moves and the witness rests.
+      if (this.phase === "listening") {
+        const startGate = Math.max(START_ABS, this.floor * 2.0, WITNESS_GATE);
         if (rms > startGate) {
-          this.above += 1;
-          if (this.above >= START_FRAMES) {
-            this.capturing = true;
-            this.speechFrames = 0;
-            this.speechStartAt = now;
-            this.zeroSince = 0; // speech is life — the dead-mic clock rests
-            this.startSample = Math.max(
-              0,
-              this.chunkSamples - Math.ceil((PRE_ROLL_MS / 1000) * ctx.sampleRate)
-            );
-            this.setPhase("hearing");
-            // A fresh utterance clears the stale transcript — the words on
-            // screen are always THIS attempt's words.
-            if (getVoiceState().heard) setVoiceState({ heard: "" });
-            this.below = 0;
+          if (now - this.lastLiveAt < 1200) {
+            this.liveWitness = 0; // the wire IS answering this speech
+          } else {
+            this.liveWitness += 1;
+            if (this.liveWitness >= LIVE_WITNESS_FRAMES) {
+              this.liveWitness = 0;
+              whisperError(
+                "Live dimagh sun nahi raha — dobara tap kar ke shuru karein, ya filhaal type karein",
+                true
+              );
+              this.stop();
+              return;
+            }
           }
         } else {
-          this.above = 0;
-        }
-      } else {
-        this.speechFrames += 1;
-        if (rms < endGate) {
-          this.below += 1;
-          if (this.below >= END_SILENCE_FRAMES) {
-            this.endUtterance();
-          }
-        } else {
-          this.below = 0;
-        }
-        if (now - this.speechStartAt > MAX_SPEECH_MS) {
-          // #51 (the ceiling says what it did): the line above promises
-          // "khatam hone par main samajh lunga" — a mid-word force-cut with
-          // a silently dropped tail used to break that promise without a
-          // word of explanation.
-          whisperError("Lambi baat — pehla hissa bhej diya, baqi agle turn mein");
-          this.endUtterance();
+          this.liveWitness = Math.max(0, this.liveWitness - 2);
         }
       }
     };
     this.rafId = requestAnimationFrame(tick);
-  }
-
-  /** Golu stops mid-word; the teacher's voice takes the floor. */
-  private bargeIn() {
-    this.stopPlayback(true);
-    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
-    this.capturing = false;
-    this.setPhase("listening");
-  }
-
-  private stopPlayback(_barge: boolean) {
-    this.playToken += 1;
-    this.currentSource?.stop();
-    this.currentSource = null;
-    this.aborts.forEach((a) => a.abort());
-    this.aborts.clear();
-    voiceAmplitude.current = 0;
-  }
-
-  // ------------------------------------------------------------------
-  // UTTERANCE → MEANING → VOICE
-  // ------------------------------------------------------------------
-
-  private endUtterance() {
-    const ctx = this.ctx;
-    if (!ctx) return;
-    this.capturing = false;
-    this.below = 0;
-    if (this.speechFrames < MIN_SPEECH_FRAMES) {
-      this.setPhase("listening");
-      return;
-    }
-
-    // Slice the ring buffer: pre-roll + speech + a little tail.
-    const endSample = this.chunkSamples;
-    const collected: Float32Array[] = [];
-    let pos = Math.max(0, this.chunkSamples - this.chunks.length * 2048);
-    for (const chunk of this.chunks) {
-      const cStart = pos;
-      const cEnd = pos + chunk.length;
-      pos = cEnd;
-      if (cEnd <= this.startSample || cStart >= endSample) continue;
-      const from = Math.max(0, this.startSample - cStart);
-      const to = Math.min(chunk.length, endSample - cStart);
-      if (to > from) collected.push(chunk.subarray(from, to));
-    }
-    this.setPhase("thinking");
-    void this.processUtterance(collected, ctx.sampleRate);
-  }
-
-  private async processUtterance(parts: Float32Array[], rate: number) {
-    const token = ++this.playToken;
-    try {
-      const total = parts.reduce((n, p) => n + p.length, 0);
-      if (total < rate * 0.22) {
-        this.setPhase("listening");
-        return;
-      }
-      const merged = new Float32Array(total);
-      let off = 0;
-      for (const p of parts) {
-        merged.set(p, off);
-        off += p.length;
-      }
-      const wav = encodeWavDataUrl(resample16k(merged, rate), 16000);
-
-      // #51 (a hung transcribe can never pin "thinking"): the utterance's
-      // round-trip carries its own ceiling — the only exit from "thinking"
-      // used to be knowing to tap the mic mark again.
-      const text = (
-        await Promise.race([
-          transcribeAudio(wav, this.hooks?.lang() || "english"),
-          new Promise<never>((_, rej) =>
-            window.setTimeout(
-              () => rej(new Error("Voice sunne mein der lag gayi — dobara bolein")),
-              45_000
-            )
-          ),
-        ])
-      ).trim();
-      if (token !== this.playToken || getVoiceState().phase === "off") return;
-      if (!text) {
-        this.setPhase("listening");
-        return;
-      }
-      setVoiceState({ heard: text });
-      this.history.push({ role: "teacher", text });
-      if (this.history.length > 12) this.history.shift();
-
-      await this.converseTurn(text, token);
-      if (token !== this.playToken || getVoiceState().phase === "off") return;
-    } catch (e) {
-      if (token !== this.playToken || getVoiceState().phase === "off") return;
-      whisperError(
-        e instanceof Error && e.message
-          ? e.message
-          : "Voice hiccup — thori der baad try karein"
-      );
-      this.setPhase("listening");
-    }
-  }
-
-  /** One conversation turn: Golu's reply + the SILENT extraction. */
-  private async converseTurn(utterance: string, token: number) {
-    const hooks = this.hooks;
-    const res = await queuedFetch(`${API_BASE}/compose/voice/converse`, {
-      method: "POST",
-      headers: getHeaders({ "Content-Type": "application/json" }),
-      // #51: a hung converse used to pin "Aap ki baat likh raha hoon…"
-      // forever (the only exit was tapping the mic mark again).
-      signal: AbortSignal.timeout(45_000),
-      body: JSON.stringify({
-        utterance,
-        history: this.history.slice(0, -1), // the utterance rides separately
-        language: hooks?.lang() || "english",
-        session_title: hooks?.getSessionTitle() || null,
-        paper_language: hooks?.getPaperLanguage() || null,
-        panel: hooks?.getPanel().length ? hooks.getPanel() : null,
-        intakes: this.intakes,
-        // THE VOICE BRAIN PICK (#57): the teacher's relay pick (a live
-        // pick that fell back to relay rides the deployed default —
-        // undefined drops the key entirely).
-        model: this.relayModel || undefined,
-      }),
-    });
-    if (!res.ok) {
-      throw new Error(
-        res.status === 503
-          ? "Golu ka dimagh busy hai — thori dair baad"
-          : `Golu couldn't answer (${res.status})`
-      );
-    }
-    const data = (await res.json()) as {
-      reply: string;
-      intakes: VoiceIntake[];
-      ready: boolean;
-      make_request: string | null;
-    };
-    if (token !== this.playToken || getVoiceState().phase === "off") return;
-
-    // SILENT STATE FILL — no cards, no prompts; the doc state just grows.
-    let changed = false;
-    for (const intake of data.intakes || []) {
-      const label = (intake.label || "").trim();
-      const value = (intake.value || "").trim();
-      if (!label || !value) continue;
-      const existing = this.intakes.findIndex(
-        (i) => i.label.toLowerCase() === label.toLowerCase()
-      );
-      if (existing >= 0) {
-        if (this.intakes[existing].value !== value) {
-          this.intakes[existing] = { label, value };
-          changed = true;
-        }
-      } else {
-        this.intakes.push({ label, value });
-        changed = true;
-      }
-    }
-    if (changed) {
-      setVoiceState({ intakes: [...this.intakes], notedSeq: getVoiceState().notedSeq + 1 });
-    }
-
-    if (data.ready && data.make_request && hooks) {
-      // THE INVISIBLE SUBMISSION — the same "Label: value" lines the
-      // question cards would have produced, sent through the normal
-      // pipeline. The teacher never broke the conversation.
-      const lines = this.intakes.map((i) => `${i.label}: ${i.value}`);
-      const text = [data.make_request, ...lines].join("\n");
-      this.intakes = [];
-      setVoiceState({ intakes: [], readySeq: getVoiceState().readySeq + 1 });
-      hooks.onReadySubmit(text);
-    }
-
-    this.history.push({ role: "golu", text: data.reply });
-    if (this.history.length > 12) this.history.shift();
-    setVoiceState({ reply: data.reply });
-    await this.speakReply(data.reply, token);
-  }
-
-  /** The live brain's turn ended → extraction only (Golu already spoke). */
-  private async onLiveTurnEnd() {
-    const heard = getVoiceState().heard;
-    if (!heard || this.busy) return;
-    const token = ++this.playToken;
-    this.busy = true;
-    try {
-      this.setPhase("thinking");
-      const hooks = this.hooks;
-      const res = await queuedFetch(`${API_BASE}/compose/voice/converse`, {
-        method: "POST",
-        headers: getHeaders({ "Content-Type": "application/json" }),
-        signal: AbortSignal.timeout(45_000), // #51: extraction never pins the session
-        body: JSON.stringify({
-          utterance: heard,
-          history: this.history,
-          language: hooks?.lang() || "english",
-          session_title: hooks?.getSessionTitle() || null,
-          paper_language: hooks?.getPaperLanguage() || null,
-          panel: hooks?.getPanel().length ? hooks.getPanel() : null,
-          intakes: this.intakes,
-          skip_reply: true,
-        }),
-      });
-      if (res.ok && token === this.playToken) {
-        const data = (await res.json()) as {
-          intakes: VoiceIntake[];
-          ready: boolean;
-          make_request: string | null;
-        };
-        let changed = false;
-        for (const intake of data.intakes || []) {
-          const label = (intake.label || "").trim();
-          const value = (intake.value || "").trim();
-          if (!label || !value) continue;
-          const existing = this.intakes.findIndex(
-            (i) => i.label.toLowerCase() === label.toLowerCase()
-          );
-          if (existing >= 0) {
-            if (this.intakes[existing].value !== value) {
-              this.intakes[existing] = { label, value };
-              changed = true;
-            }
-          } else {
-            this.intakes.push({ label, value });
-            changed = true;
-          }
-        }
-        if (changed) {
-          setVoiceState({ intakes: [...this.intakes], notedSeq: getVoiceState().notedSeq + 1 });
-        }
-        if (data.ready && data.make_request && hooks) {
-          const lines = this.intakes.map((i) => `${i.label}: ${i.value}`);
-          const text = [data.make_request, ...lines].join("\n");
-          this.intakes = [];
-          setVoiceState({ intakes: [], readySeq: getVoiceState().readySeq + 1 });
-          hooks.onReadySubmit(text);
-        }
-      }
-      this.history.push({ role: "teacher", text: heard });
-      if (this.history.length > 12) this.history.shift();
-    } catch {
-      /* extraction is bookkeeping — the conversation never stops for it */
-    } finally {
-      this.busy = false;
-      if (token === this.playToken && getVoiceState().phase !== "off") {
-        this.listenGuardUntil = performance.now() + 200;
-        // #51: only a quiet "thinking" returns to listening. The old snap
-        // fired unconditionally — the extraction fetch resolves seconds
-        // later, while the teacher is already SPEAKING again ("hearing",
-        // live transcript on screen) or Golu is already talking — and the
-        // phase line lied while the words on screen vanished.
-        if (getVoiceState().phase === "thinking") this.setPhase("listening");
-      }
-    }
-  }
-
-  // ------------------------------------------------------------------
-  // GOLO SPEAKS — sentence queue through the character-voice DSP
-  // ------------------------------------------------------------------
-
-  private async speakReply(text: string, token: number) {
-    const ctx = this.ctx;
-    const dsp = this.dsp;
-    if (!ctx || !dsp) return;
-    const sentences = splitSentences(text);
-    if (!sentences.length) {
-      this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
-      this.setPhase("listening");
-      return;
-    }
-
-    const decode = async (url: string): Promise<AudioBuffer | null> => {
-      try {
-        const blob = await (await fetch(url)).blob();
-        return await ctx.decodeAudioData(await blob.arrayBuffer());
-      } catch {
-        return null;
-      }
-    };
-
-    let idx = 0;
-    let next: AudioBuffer | null = null;
-    let spoken = 0;
-    let failed = 0;
-    const fetchNext = async (): Promise<AudioBuffer | null> => {
-      if (idx >= sentences.length) return null;
-      const ac = new AbortController();
-      this.aborts.add(ac);
-      try {
-        // #51: a hung TTS fetch used to pin "Golu bol raha hai" forever
-        // with dead silence (the ceiling below is the rescue).
-        const url = await Promise.race([
-          fetchSpeechUrl(sentences[idx], this.hooks?.lang() || "english"),
-          new Promise<never>((_, rej) =>
-            window.setTimeout(() => rej(new Error("tts timeout")), 20_000)
-          ),
-        ]);
-        if (ac.signal.aborted) return null;
-        idx += 1;
-        return await decode(url);
-      } catch {
-        idx += 1;
-        return null;
-      } finally {
-        this.aborts.delete(ac);
-      }
-    };
-
-    next = await fetchNext();
-    this.setPhase("talking");
-
-    while (next && token === this.playToken && getVoiceState().phase !== "off") {
-      const buffer = next;
-      next = await fetchNext(); // prefetch the next line while this plays
-      if (token !== this.playToken || getVoiceState().phase === "off") return;
-      if (!buffer) {
-        failed += 1;
-        continue;
-      }
-      spoken += 1;
-
-      await new Promise<void>((resolve) => {
-        const src = ctx.createBufferSource();
-        src.buffer = buffer;
-        src.connect(dsp.input);
-        let done = false;
-        const finish = () => {
-          if (done) return;
-          done = true;
-          window.clearTimeout(cap);
-          resolve();
-        };
-        // #51 (the suspended-context rescue): a phone call or backgrounding
-        // suspends the AudioContext — onended NEVER fires and the phase
-        // line stuck on "Golu bol raha hai" forever. A duration-shaped
-        // deadline is the honest exit.
-        const cap = window.setTimeout(finish, Math.ceil(buffer.duration * 1000) + 6000);
-        src.onended = () => {
-          if (this.currentSource === src) this.currentSource = null;
-          finish();
-        };
-        this.currentSource = src;
-        src.start();
-      });
-    }
-
-    if (token !== this.playToken || getVoiceState().phase === "off") return;
-    // THE VOICE THAT NEVER CAME (#51): the TTS engine hiccuped on EVERY
-    // sentence — the old flow flashed "talking" with zero audio and slid
-    // back to listening, no error, no words. Say so honestly and let the
-    // browser's own speechSynthesis carry the reply (the contract the
-    // backend's speak route always promised).
-    if (spoken === 0 && failed > 0) {
-      whisperError("Golu ki awaaz nahi aayi — browser ki awaaz se bol raha hoon");
-      await this.speakViaBrowser(text, token);
-      return;
-    }
-    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
-    this.setPhase("listening");
-  }
-
-  /** The browser's own voice — the graceful floor under a TTS outage. */
-  private async speakViaBrowser(text: string, token: number): Promise<void> {
-    const synth = typeof window !== "undefined" ? window.speechSynthesis : null;
-    if (!synth) {
-      this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
-      this.setPhase("listening");
-      return;
-    }
-    const lang = this.hooks?.lang() || "english";
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = lang === "urdu" ? "ur-PK" : lang === "sindhi" ? "sd-PK" : "en-US";
-    u.rate = 1;
-    await new Promise<void>((resolve) => {
-      let done = false;
-      const finish = () => {
-        if (done) return;
-        done = true;
-        window.clearTimeout(cap);
-        resolve();
-      };
-      const cap = window.setTimeout(finish, 30_000); // the stuck-talking ceiling
-      u.onend = finish;
-      u.onerror = finish;
-      try {
-        synth.cancel();
-        synth.speak(u);
-      } catch {
-        finish();
-      }
-    });
-    if (token !== this.playToken || getVoiceState().phase === "off") return;
-    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
-    this.setPhase("listening");
   }
 }
 

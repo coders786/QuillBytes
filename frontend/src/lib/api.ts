@@ -1184,45 +1184,34 @@ export function paperModelLabel(id: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// VOICE model select (#57, user mandate: "add golu model selection for voice
-// also. like the gemini 3.1 live 3.5 flash live preview somthing models") —
-// the brain behind Golu's hands-free voice. TWO families, one picker:
-//   LIVE — a real-time Gemini Live WebSocket opened by the browser itself
-//          (live.ts); needs a Gemini key: the teacher's own BYOK key
-//          first, SonarDocs' built-in key as the fallback. A live pick
-//          that fails to connect degrades to the relay transparently.
-//   RELAY — the deployed conversation plumbing (VAD -> transcribe ->
-//          converse -> speak); needs no key. The pick rides
-//          /voice/converse as `model`; the backend allow-lists it
-//          (voice.VOICE_BRAIN_MODELS) and falls back on unknown names.
-// Unknown ids fall back to Auto on read. A change applies from the NEXT
-// voice session (the engine reads the pick when a session starts).
+// VOICE model select (#57, rebuilt #62 — THE ONE WIRE): the brain behind
+// Golu's hands-free voice. The old two-family picker (LIVE + the relay
+// trio) is gone: every pick is the Gemini Live API now, and the BACKEND
+// owns the model name + the credential (the bootstrap mints an ephemeral
+// token; the browser only opens the socket it configures). "auto" rides
+// the backend's deployed default (gemini-3.8-live — the teacher's pick);
+// the explicit entry is the same wire spelled out. Unknown ids fall back
+// to Auto on read. A change applies from the NEXT voice session.
 // ---------------------------------------------------------------------------
 
 export const VOICE_MODELS: ChatModelOption[] = [
-  { id: "auto", label: "Auto", desc: "proven setup — ghar ka relay dimagh (default)" },
-  { id: "gemini-3.1-live", label: "Live 3.1", desc: "sab naya real-time live dimagh — key chahiye" },
-  { id: "gemini-3.5-flash-live-preview", label: "Flash Live 3.5 (preview)", desc: "Google ka naya live preview — key chahiye" },
-  { id: "gemini-2.0-flash-live-001", label: "Live 2.0", desc: "proven purana live dimagh — key chahiye" },
-  { id: "gemini-3.5-flash", label: "Flash 3.5", desc: "relay — balanced" },
-  { id: "gemini-3.5-flash-lite", label: "Flash-Lite 3.5", desc: "relay — sab tez aur halka" },
+  { id: "auto", label: "Live 3.8 (Golu)", desc: "naya real-time live dimagh — default" },
+  { id: "gemini-3.8-live", label: "Live 3.8", desc: "gemini-3.8-live — same wire, explicit pick" },
 ];
-// THE LIVE-CUT LAW (#57): gemini-3.7-flash sat in this picker for one
-// build — then the live probe killed it: /voice/converse with
-// brain=gemini-3.7-flash answered 503 ServerError twice (and hung once)
-// on the deployed key pool, while the default (3.5-flash-lite) and
-// 3.5-flash both answered 200 seconds apart. A picker entry that 503s
-// every turn is a lie, so the pick is OUT of the list; the backend
-// allow-list still carries it (harmless — unknown names fall back) for
-// the day the pool can actually call it.
+// THE ONE WIRE (#62): the old relay trio (transcribe → converse → speak)
+// and the retired Live names are gone — every pick is the Gemini Live API;
+// "auto" resolves to the backend's deployed default (gemini-3.8-live), the
+// explicit entry is the same wire spelled out. The BACKEND owns the model
+// name and the key now — the browser only opens the socket the bootstrap
+// configures, so a retired name can never strand a session again.
 
 export const DEFAULT_VOICE_MODEL = VOICE_MODELS[0].id;
 
 const VOICE_MODEL_KEY = "sd_voice_model";
 
-/** TRUE when the picked voice brain is a Gemini Live model (needs a key). */
-export function voiceModelIsLive(id: string): boolean {
-  return id.includes("live");
+/** #62: every pick is the Live wire now — kept for call-site compat. */
+export function voiceModelIsLive(_id: string): boolean {
+  return true;
 }
 
 /** The device's selected voice brain (SSR-safe). */
@@ -1869,39 +1858,96 @@ export async function deleteComposeSession(sessionId: string): Promise<void> {
 }
 
 // ---------------------------------------------------------------------------
-// VOICE — the talking face (user mandate: a mascot with lipsync, talking
-// back and forth in Urdu). Gemini TTS for the mascot's voice; Gemini ASR
-// for the universal dictation fix (the old Web Speech mic simply did not
-// exist on Firefox/Safari and mangled Urdu — recording + server-side
-// transcription works everywhere MediaRecorder works).
+// VOICE — THE LIVE SESSION AUTHORITY (#62): the browser opens the socket
+// the backend's bootstrap configures (gemini-3.8-live, thinking off, the
+// two document tools on). The API key itself stays server-side: the
+// bootstrap answers with an EPHEMERAL TOKEN (uses=1) — or, when the token
+// endpoint refuses, the honest key passthrough flagged kind:"key".
 // ---------------------------------------------------------------------------
 
-/** One spoken line as a playable object URL (audio/wav). Throws on any
- *  failure — the caller falls back to browser speechSynthesis so the
- *  mascot never goes mute. */
-export async function fetchSpeechUrl(text: string, language: string): Promise<string> {
-  const res = await queuedFetch(`${API_BASE}/compose/voice/speak`, {
-    method: "POST",
-    headers: getHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ text, language }),
-  });
-  if (!res.ok) throw new Error(`voice engine unavailable (${res.status})`);
-  const blob = await res.blob();
-  if (!blob.size) throw new Error("voice engine returned no audio");
-  return URL.createObjectURL(blob);
+/** The wire shape of POST /voice/session. */
+export interface VoiceSessionBootstrap {
+  model: string;
+  /** The LiveConnectConfig — sent on ai.live.connect() verbatim. */
+  setup: Record<string, unknown>;
+  credential: { value: string; kind: "token" | "key" };
+  expires_at: string | null;
 }
 
-/** One recording -> its verbatim transcript (Sindhi / Urdu / Roman Urdu /
- *  English — in the script it was spoken). Raises the caller's Error with
- *  the teacher-friendly detail on bad input (422) or engine hiccups (503). */
-export async function transcribeAudio(dataUrl: string, language: string): Promise<string> {
-  const res = await queuedFetch(`${API_BASE}/compose/voice/transcribe`, {
+/** The voice session's brain facts — the bootstrap weaves them into Golu's
+ *  prompt and the tools' bookkeeping. */
+export interface VoiceSessionFacts {
+  language: string;
+  session_title?: string | null;
+  paper_language?: string | null;
+  panel?: Array<{ label: string; options: string[] }> | null;
+  intakes?: Array<{ label: string; value: string }>;
+}
+
+/** One bootstrap -> the full Live session contract. Throws with the
+ *  teacher-friendly reason on any failure (503 body is honest Roman Urdu). */
+export async function startVoiceSession(facts: VoiceSessionFacts): Promise<VoiceSessionBootstrap> {
+  const res = await queuedFetch(`${API_BASE}/compose/voice/session`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ audio_data_url: dataUrl, language }),
+    signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({
+      language: facts.language,
+      session_title: facts.session_title || null,
+      paper_language: facts.paper_language || null,
+      panel: facts.panel?.length ? facts.panel : null,
+      intakes: facts.intakes || [],
+    }),
   });
-  const body = await composeJson<{ text: string }>(res);
-  return (body.text || "").trim();
+  if (!res.ok) {
+    let detail = `voice session refused (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      /* the status line carries the rest */
+    }
+    throw new Error(detail);
+  }
+  const body = (await res.json()) as VoiceSessionBootstrap;
+  if (!body?.credential?.value || !body?.model || !body?.setup) {
+    throw new Error("voice session ne adhoora jawab diya");
+  }
+  return body;
+}
+
+/** One Live function call -> its response (rides back into
+ *  sendToolResponse). Deterministic + stateless: the call carries the
+ *  panel/intakes as the browser knows them; the backend merges and
+ *  returns the new state. */
+export async function runVoiceTool(payload: {
+  name: string;
+  args: Record<string, unknown>;
+  panel?: Array<{ label: string; options: string[] }> | null;
+  intakes?: Array<{ label: string; value: string }>;
+}): Promise<Record<string, unknown>> {
+  const res = await queuedFetch(`${API_BASE}/compose/voice/tool`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    signal: AbortSignal.timeout(15_000),
+    body: JSON.stringify({
+      name: payload.name,
+      args: payload.args || {},
+      panel: payload.panel?.length ? payload.panel : null,
+      intakes: payload.intakes || [],
+    }),
+  });
+  if (!res.ok) {
+    let detail = `voice tool refused (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      /* keep the status line */
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as Record<string, unknown>;
 }
 
 // ---------------------------------------------------------------------------

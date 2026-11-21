@@ -2567,15 +2567,16 @@ export default function ChatPage() {
   // for a doc landing, else the last assistant row for a plain reply.
   const fxRow = arrivalFx ? arrivalRowIndex(messages, arrivalFx.openDoc) : -1;
 
-  // THE HANDS-FREE VOICE — the overhaul's heart (mandates #2-#5):
-  // Golu is an autonomous listener now. The agent runs VAD → Gemini ASR →
-  // /voice/converse (Golu's spoken reply + the SILENT intake extraction)
-  // → TTS through the DSP character chain, with barge-in throughout. The
-  // document engine's pending panel questions ride INTO the conversation
-  // so Golu can weave them in verbally — and the visual question cards
-  // are suppressed while the voice session lives (zero-UI mandate). When
-  // the silent extractor declares the request complete, the answers
-  // dispatch through the NORMAL send() pipeline invisibly.
+  // THE HANDS-FREE VOICE — THE ONE WIRE (#62, rebuilt from scratch):
+  // Golu is an autonomous listener on the Gemini Live API the BACKEND
+  // bootstraps (gemini-3.8-live, thinking off, the two document tools on,
+  // an ephemeral token — no build-time key). The mic streams up; the
+  // audio, the captions and the barge-in stream down. The document
+  // engine's pending panel questions ride INTO the session prompt so Golu
+  // can weave them in verbally — and the visual question cards are
+  // suppressed while the voice session lives (zero-UI mandate). When
+  // Golu's make_document_request tool fires, the answers dispatch through
+  // the NORMAL send() pipeline invisibly.
   const latestPanelRef = useRef<VoicePanelQuestion[]>([]);
   const latestPanel = useMemo<VoicePanelQuestion[]>(() => {
     for (let i = messages.length - 1; i >= 0; i--) {
@@ -3145,7 +3146,7 @@ export default function ChatPage() {
             disabled={sending}
             className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-1.5 text-[11.5px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
             aria-label="Golu voice — hands-free baat-cheet ka dimagh"
-            title="Golu ke hands-free voice ka dimagh — Live models real-time hain (Gemini key chahiye), relay models ghar ki plumbing par chalte hain. Agli voice session se lago."
+            title="Golu ka live dimagh (gemini-3.8-live) — real-time baat, beech mein bolne par Golu ruk jata hai, aur bolte hi documents ban jate hain. Agli voice session se lago."
           >
             {VOICE_MODELS.map((m) => (
               <option key={m.id} value={m.id} title={m.desc}>

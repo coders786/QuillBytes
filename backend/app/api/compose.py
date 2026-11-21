@@ -12,7 +12,7 @@ Teachers can send photos (data URLs, multimodal turns), sessions can be
 listed / renamed / deleted, and the current paper can be exported as PDF.
 """
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from typing import Any, Dict, List, Optional, Tuple
@@ -292,111 +292,69 @@ def _title_from_paper(s: ComposeSession, paper: Dict[str, Any]) -> None:
 
 
 # ---------------------------------------------------------------------------
-# VOICE — the talking face (stateless, session-free): Urdu TTS for the
-# mascot's lipsync and Gemini ASR for the universal dictation fix.
+# VOICE — THE LIVE SESSION AUTHORITY (the #62 from-scratch rebuild): one
+# wire to the Gemini Live API. The bootstrap mints the browser's ephemeral
+# token + issues the session config (gemini-3.8-live, thinking OFF, the two
+# document tools ON); the tool endpoint executes the Live session's function
+# calls. The socket itself is browser-held — serverless cannot hold one.
 # ---------------------------------------------------------------------------
 
-class VoiceSpeakIn(BaseModel):
-    text: str
-    language: str = "urdu"
-
-
-class VoiceTranscribeIn(BaseModel):
-    audio_data_url: str
-    language: str = "auto"
-
-
-class VoiceConverseTurn(BaseModel):
-    role: str = "teacher"  # "teacher" | "golu"
-    text: str = ""
-
-
-class VoiceConversePanelQuestion(BaseModel):
-    label: str
-    options: List[str] = []
-
-
-class VoiceConverseIn(BaseModel):
-    utterance: str
-    history: List[VoiceConverseTurn] = []
+class VoiceSessionIn(BaseModel):
     language: str = "english"
     session_title: Optional[str] = None
     paper_language: Optional[str] = None
-    panel: Optional[List[VoiceConversePanelQuestion]] = None
+    panel: Optional[List[Dict[str, Any]]] = None
     intakes: List[Dict[str, str]] = []
-    skip_reply: bool = False
-    # THE VOICE BRAIN PICK (#57): the teacher's "Golu voice" choice — the
-    # service allow-lists it; unknown names fall back to the default.
-    model: Optional[str] = None
 
 
-@router.post("/voice/converse")
-def voice_converse(
-    payload: VoiceConverseIn,
+class VoiceToolIn(BaseModel):
+    name: str
+    args: Dict[str, Any] = {}
+    panel: Optional[List[Dict[str, Any]]] = None
+    intakes: List[Dict[str, str]] = []
+
+
+@router.post("/voice/session")
+def voice_session(
+    payload: VoiceSessionIn,
     x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ) -> Dict[str, Any]:
-    """One hands-free conversation turn. Golu's spoken reply + the SILENT
-    intake extraction (background auto-fill — no UI cards) in one call.
-    The teacher talks, Golu talks back; the document state fills itself."""
+    """One bootstrap -> {model, setup, credential, expires_at}. The browser
+    opens the Live socket with what this returns; the API key stays
+    server-side (ephemeral token, uses=1) unless the token endpoint refuses
+    and the honest key-passthrough fallback rides."""
     own_key = _sanitize_user_key(x_gemini_key)
     if own_key:
         BYOK_KEY_VAR.set(own_key)
     try:
-        return voice_service.converse(
-            history=[t.model_dump() for t in payload.history],
-            utterance=payload.utterance,
+        return voice_service.create_session(
             language=payload.language,
-            panel=[q.model_dump() for q in payload.panel] if payload.panel else None,
-            intakes=payload.intakes,
             session_title=payload.session_title,
             paper_language=payload.paper_language,
-            skip_reply=payload.skip_reply,
-            brain_model=payload.model,
+            panel=payload.panel,
+            intakes=payload.intakes,
         )
     except voice_service.VoiceError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
 
 
-@router.post("/voice/speak")
-def voice_speak(
-    payload: VoiceSpeakIn,
-    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
-) -> Response:
-    """One spoken line as audio/wav — the mascot's voice. Browsers that
-    can't reach the engine fall back to speechSynthesis client-side, so a
-    503 here degrades gracefully, never silently."""
-    own_key = _sanitize_user_key(x_gemini_key)
-    if own_key:
-        BYOK_KEY_VAR.set(own_key)
+@router.post("/voice/tool")
+def voice_tool(
+    payload: VoiceToolIn,
+) -> Dict[str, Any]:
+    """One Live function call -> its response. Deterministic, stateless:
+    the call carries the panel + intakes as the browser knows them; the
+    merge and the ready-request assembly happen here and the new state
+    rides back so the browser stays in sync."""
     try:
-        wav = voice_service.synthesize_speech(payload.text, payload.language)
+        return voice_service.execute_tool(
+            name=payload.name,
+            args=payload.args,
+            panel=payload.panel,
+            intakes=payload.intakes,
+        )
     except voice_service.VoiceError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
-    return Response(
-        content=wav,
-        media_type="audio/wav",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
-
-
-@router.post("/voice/transcribe")
-def voice_transcribe(
-    payload: VoiceTranscribeIn,
-    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
-) -> Dict[str, str]:
-    """One recording -> its verbatim transcript (Sindhi / Urdu / Roman Urdu
-    / English). The dictation fix: works on every browser that can record,
-    not just the ones shipping Web Speech."""
-    own_key = _sanitize_user_key(x_gemini_key)
-    if own_key:
-        BYOK_KEY_VAR.set(own_key)
-    try:
-        text = voice_service.transcribe_audio(payload.audio_data_url, payload.language)
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
-    except voice_service.VoiceError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
-    return {"text": text}
 
 
 @router.post("", response_model=ComposeSessionOut, status_code=status.HTTP_201_CREATED)

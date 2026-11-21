@@ -536,10 +536,10 @@ export default function GoluCel({
             <p className="mt-0.5 px-3 text-center text-[11.5px] font-semibold text-zinc-500 leading-tight max-w-[86vw] sm:max-w-sm">
               {/* #51: during "talking" the line shows what GOLU says — the
                   teacher's own words used to stay pinned through his whole
-                  reply. #56: the line shows Golu's actual WORDS, not a
-                  static phase label — when the spoken engine fails (the
-                  live-proven /voice/speak 503s), the teacher still reads
-                  the answer instead of sitting in silence. */}
+                  reply. #56/#62: the line shows Golu's actual WORDS (the
+                  Live output transcription — his captions), not a static
+                  phase label — even when the speakers fail, the teacher
+                  still reads the answer instead of sitting in silence. */}
               {phase === "talking"
                 ? reply
                   ? reply.length > 110

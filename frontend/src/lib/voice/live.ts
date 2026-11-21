@@ -4,38 +4,37 @@ import type { Session } from "@google/genai";
 import { pcm16ToWav, type VoiceDspChain } from "@/lib/voice/dsp";
 
 /**
- * live — THE GEMINI FLASH LIVE PATH (overhaul mandate #2):
- * "Integrate the Gemini Live API (Multimodal Live) for real-time,
- *  low-latency, back-and-forth voice interaction... autonomous human
- *  listener... handling mid-sentence interruptions (barge-in) naturally."
+ * live — THE ONE WIRE (#62, the from-scratch rebuild).
  *
- * When a `NEXT_PUBLIC_GEMINI_API_KEY` is configured, the session opens a
- * real WebSocket to the Multimodal Live API: the teacher's PCM stream
- * flows UP continuously, Gemini's server-side VAD detects turns, its own
- * interruption signal (`serverContent.interrupted`) is the true barge-in,
- * and its audio answer streams DOWN into the same DSP character-voice
- * chain as the relay. Input/output transcriptions ride along, so the UI
- * and the silent intake extractor see exactly the same events as the
- * relay brain produces. Any failure degrades to the relay brain — the
- * hands-free contract never breaks.
+ * The old system had TWO brains (a browser Live socket gated on a build-time
+ * env key + a three-round-trip relay trio) glued together with fallback
+ * spaghetti — production almost always rode the relay, which is the exact
+ * "no reply no sending no output" shape the teacher kept reporting.
+ *
+ * The rebuilt contract: the BACKEND owns the brain. POST /voice/session
+ * answers {model, setup, credential} — gemini-3.8-live, thinking OFF, the
+ * two document tools ON, captions both ways — and mints an EPHEMERAL TOKEN
+ * so the API key never leaves the server. This module opens that ONE
+ * WebSocket, streams the mic PCM up, and plays everything that comes down:
+ *
+ *   inputTranscription  → the teacher's words on screen (live transcript)
+ *   outputTranscription → Golu's spoken words as captions (a muted phone works)
+ *   modelTurn audio     → the character-voice DSP chain → speakers
+ *   interrupted         → the true barge-in (server-side VAD cut him off)
+ *   toolCall            → the document tools (POST /voice/tool) → sendToolResponse
+ *   turnComplete        → the turn's bookkeeping ends
+ *
+ * Any failure here rejects fast (the 5s open ceiling) or calls onFail —
+ * the engine gives ONE honest verdict and ends the session. No relays,
+ * no silent fallbacks: one wire, one truth.
  */
-
-const DEFAULT_LIVE_MODEL =
-  process.env.NEXT_PUBLIC_GEMINI_LIVE_MODEL || "gemini-2.0-flash-live-001";
-
-/** The Live model ids a teacher may pick (#57 — the "Golu voice" picker).
- *  A pick that refuses to connect degrades to the relay brain — the
- *  hands-free contract never breaks on a retired name. */
-export const LIVE_MODEL_IDS = new Set([
-  "gemini-3.1-live",
-  "gemini-3.5-flash-live-preview",
-  "gemini-2.0-flash-live-001",
-]);
 
 /** 24 kHz mono s16le — Gemini Live's fixed output format. */
 const LIVE_OUTPUT_RATE = 24000;
 /** 16 kHz mono s16le — the input we feed it. */
 const LIVE_INPUT_RATE = 16000;
+/** A socket that cannot OPEN in 5s is a verdict, not a wait. */
+const OPEN_CEILING_MS = 5000;
 
 interface LiveMessage {
   serverContent?: {
@@ -47,17 +46,30 @@ interface LiveMessage {
     interrupted?: boolean;
     turnComplete?: boolean;
   };
+  toolCall?: {
+    functionCalls?: Array<{
+      id?: string;
+      name?: string;
+      args?: Record<string, unknown>;
+    }>;
+  };
 }
 
 export interface LiveSessionHooks {
   onUserText: (text: string) => void;
-  onUserTurnEnd: () => void;
   onGoluText: (text: string) => void;
   onTalkingChange: (talking: boolean) => void;
+  /** One Live function call → its response dict. The engine executes it
+   *  (POST /voice/tool + local state + the compose dispatch when ready). */
+  onToolCall: (
+    name: string,
+    args: Record<string, unknown>,
+    id: string
+  ) => Promise<Record<string, unknown>>;
   onFail: () => void;
-  /** #60: bumped on EVERY server message — setupComplete included. Zero
+  /** Bumped on EVERY server message — setupComplete included. Zero
    *  movement for too long means the socket is deaf (open but dead), and
-   *  the engine's LIVE HEARTBEAT falls back to the relay honestly. */
+   *  the engine's LIVE HEARTBEAT says so honestly. */
   onActivity?: () => void;
 }
 
@@ -103,43 +115,40 @@ function chunkToPcmBase64(chunk: Float32Array, srcRate: number): string {
   return btoa(bin);
 }
 
-/** Open the Live session. Resolves with a push(chunk) sink once the socket
- *  is truly open; rejects fast so the engine can fall back to the relay. */
+/** Open THE ONE WIRE. Resolves with a push(chunk) sink once the socket is
+ *  truly open; rejects fast so the engine can deliver its honest verdict. */
 export async function tryStartLiveSession(opts: {
-  /** The teacher's picked Live model (#57); absent -> the deployed default. */
-  model?: string;
+  /** The bootstrap credential (an ephemeral token — or the passthrough key). */
   apiKey: string;
-  lang: string;
-  system: string;
+  /** The resolved brain (gemini-3.8-live — the backend owns the name). */
+  model: string;
+  /** The bootstrap's LiveConnectConfig — sent verbatim. */
+  setup: Record<string, unknown>;
   ctx: AudioContext;
   chain: VoiceDspChain;
   onUserText: (t: string) => void;
-  onUserTurnEnd: () => void;
   onGoluText: (t: string) => void;
   onTalkingChange: (talking: boolean) => void;
+  onToolCall: (
+    name: string,
+    args: Record<string, unknown>,
+    id: string
+  ) => Promise<Record<string, unknown>>;
   onFail: () => void;
-  /** #60: the heartbeat — see LiveSessionHooks.onActivity. */
   onActivity?: () => void;
 }): Promise<(chunk: Float32Array) => void> {
-  const { apiKey, system, ctx, chain } = opts;
-  const model = opts.model || DEFAULT_LIVE_MODEL;
-  const hooks: LiveSessionHooks = {
-    onUserText: opts.onUserText,
-    onUserTurnEnd: opts.onUserTurnEnd,
-    onGoluText: opts.onGoluText,
-    onTalkingChange: opts.onTalkingChange,
-    onFail: opts.onFail,
-    onActivity: opts.onActivity,
-  };
+  const { apiKey, model, setup, ctx, chain } = opts;
 
-  // The heavy SDK is dynamic — it never touches the main bundle when no
-  // key is configured (the overwhelmingly common production case).
+  // The heavy SDK is dynamic — it never touches the main bundle until a
+  // voice session actually opens.
   const { GoogleGenAI, Modality } = await import("@google/genai");
   const ai = new GoogleGenAI({ apiKey });
 
-  let openResolve: () => void;
-  const opened = new Promise<void>((res) => {
+  let openResolve: (() => void) | undefined;
+  let openReject: ((why: Error) => void) | undefined;
+  const opened = new Promise<void>((res, rej) => {
     openResolve = res;
+    openReject = rej;
   });
   let outText = "";
   let inText = "";
@@ -147,72 +156,76 @@ export async function tryStartLiveSession(opts: {
 
   const session = await ai.live.connect({
     model,
-    config: {
-      responseModalities: [Modality.AUDIO],
-      systemInstruction: system,
-      speechConfig: {
-        voiceConfig: {
-          prebuiltVoiceConfig: { voiceName: "Charon" }, // Golu is a he — deep
-        },
-      },
-      inputAudioTranscription: {},
-      outputAudioTranscription: {},
-    },
+    // THE SETUP IS THE BACKEND'S — thinking off, the document tools, Golu's
+    // voice, the captions. The browser never invents brain config.
+    config: { ...setup, responseModalities: [Modality.AUDIO] },
     callbacks: {
       onopen: () => {
-        hooks.onActivity?.(); // the socket opening is life too
-        openResolve!();
+        opts.onActivity?.(); // the socket opening is life too
+        openResolve?.();
       },
       onmessage: (msg: LiveMessage) => {
-        hooks.onActivity?.(); // #60: EVERY message is a heartbeat (setupComplete arrives as a bare {})
+        opts.onActivity?.(); // EVERY message is a heartbeat (setupComplete arrives as a bare {})
         const sc = msg.serverContent;
-        if (!sc) return;
-        const said = sc.inputTranscription?.text;
-        if (said) {
-          inText += said;
-          hooks.onUserText(inText.trim());
+        if (sc) {
+          const said = sc.inputTranscription?.text;
+          if (said) {
+            inText += said;
+            opts.onUserText(inText.trim());
+          }
+          const spoken = sc.outputTranscription?.text;
+          if (spoken) {
+            outText += spoken;
+            opts.onGoluText(outText.trim());
+          }
+          const audio = sc.modelTurn?.parts?.find((p) => p.inlineData?.data)
+            ?.inlineData;
+          if (audio?.data) {
+            talkingCount += 1;
+            opts.onTalkingChange(true);
+            void playLiveAudio(audio.data, ctx, chain, () => {
+              talkingCount = Math.max(0, talkingCount - 1);
+              if (talkingCount === 0) opts.onTalkingChange(false);
+            });
+          }
+          if (sc.interrupted) {
+            // THE TRUE BARGE-IN — Gemini's own VAD heard the teacher and cut
+            // the model off; we drop our queue instantly.
+            stopQueue();
+            talkingCount = 0;
+            opts.onTalkingChange(false);
+          }
+          if (sc.turnComplete) {
+            inText = "";
+            outText = "";
+          }
         }
-        const spoken = sc.outputTranscription?.text;
-        if (spoken) {
-          outText += spoken;
-          hooks.onGoluText(outText.trim());
-        }
-        const audio = sc.modelTurn?.parts?.find((p) => p.inlineData?.data)
-          ?.inlineData;
-        if (audio?.data) {
-          talkingCount += 1;
-          hooks.onTalkingChange(true);
-          void playLiveAudio(audio.data, ctx, chain, () => {
-            talkingCount = Math.max(0, talkingCount - 1);
-            if (talkingCount === 0) hooks.onTalkingChange(false);
-          });
-        }
-        if (sc.interrupted) {
-          // THE TRUE BARGE-IN — Gemini's own VAD heard the teacher and cut
-          // the model off; we drop our queue instantly.
-          stopQueue();
-          talkingCount = 0;
-          hooks.onTalkingChange(false);
-        }
-        if (sc.turnComplete) {
-          if (inText.trim()) hooks.onUserTurnEnd();
-          inText = "";
-          outText = "";
+        // THE FUNCTION-CALLING LAW — the model wants a document power.
+        const calls = msg.toolCall?.functionCalls || [];
+        if (calls.length) {
+          void runToolCalls(calls, session, opts);
         }
       },
       onerror: () => {
-        hooks.onFail();
+        openReject?.(new Error("live socket error"));
+        opts.onFail();
       },
       onclose: () => {
-        hooks.onFail();
+        openReject?.(new Error("live socket closed"));
+        opts.onFail();
       },
     },
+  }).catch((err) => {
+    // ai.live.connect itself refused (a retired name, a bad credential) —
+    // surface the fast verdict the open ceiling would have said anyway.
+    openReject?.(err instanceof Error ? err : new Error("live connect refused"));
+    throw err;
   });
 
   await Promise.race([
     opened,
     new Promise((_, rej) =>
-      window.setTimeout(() => rej(new Error("live open timeout")), 5000)
+      window.setTimeout(() => rej(new Error("live open timeout")), OPEN_CEILING_MS)
     ),
   ]);
 
@@ -231,6 +244,40 @@ export async function tryStartLiveSession(opts: {
       /* a dropped chunk never breaks the session */
     }
   };
+}
+
+/** One function call batch → POST /voice/tool per call → sendToolResponse.
+ *  The ENGINE does the bookkeeping (state updates + the compose dispatch
+ *  when ready); this layer only ferries the answers back into the session. */
+async function runToolCalls(
+  calls: NonNullable<LiveMessage["toolCall"]>["functionCalls"],
+  session: Session,
+  opts: { onToolCall: LiveSessionHooks["onToolCall"] }
+) {
+  const responses: Array<{ id?: string; response: Record<string, unknown> }> = [];
+  for (const call of calls || []) {
+    const id = call?.id || "";
+    const name = call?.name || "";
+    if (!id || !name) continue;
+    let response: Record<string, unknown> = { ok: false, error: "tool failed" };
+    try {
+      response = await opts.onToolCall(
+        name,
+        (call.args as Record<string, unknown>) || {},
+        id
+      );
+    } catch {
+      /* an honest {ok:false} rides back — the talk continues */
+    }
+    responses.push({ id, response });
+  }
+  try {
+    if (responses.length) {
+      session.sendToolResponse({ functionResponses: responses });
+    }
+  } catch {
+    /* a dead socket says so through onFail */
+  }
 }
 
 // ---- the DOWN audio queue (all through Golu's DSP chain) ----------------
