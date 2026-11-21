@@ -81,6 +81,7 @@ store existing before they ship.
 ## 3. Ship order (each phase = one deploy + one worklog entry)
 
 ```
+P0  Prompt Diet & Paper Hygiene      (SHIPPED #69 — cheaper + cleaner turns now)
 P1  Saved Templates + Format Copier   (asks 1+7; establishes durable store)
 P2  Board Blueprints                  (ask 8; pure data + validation, fast)
 P3  Variant Packs                     (ask 3; reuses jobs SSE infra)
@@ -89,6 +90,29 @@ P5  Editor structural moves           (ask 2 remainder; SheetEditor)
 P6  Print-perfect pagination          (ask 5; pipeline + preview)
 P7  Teams & Approval                  (ask 6; auth + workflow, largest)
 ```
+
+### P0 — Prompt Diet & Paper Hygiene — SHIPPED (#69, 2026-11-21)
+Two mandates landed in one release: (a) "discard brand names and signatures
+from question papers" and (b) "reduce the tokens in the system prompt and
+optimize it for more intelligence."
+- THE DIET (measured, chars -> ~chars/4 tokens): AGENT_SYSTEM_PROMPT
+  17,775 -> 9,425 (-47%, ~2,100 tokens saved on EVERY chat turn); author
+  constitution 4,430 -> 3,307 (-25%); engine prompt 3,734 -> 3,097; the
+  engine's two mode addenda now share ONE `_INTAKE_RULES` constitution
+  instead of carrying two copies of the intake law. Every pinned test
+  anchor survived. Prompt-caching-friendly: the system prompts stay
+  byte-stable across turns (no volatile interpolation).
+- ENGINEERING METHODS over prompt prose: the junk problem moved OUT of
+  tokens INTO deterministic code — `sanitize_generated_paper()` in
+  paper_rules.py runs after every engine turn (header brand + examiner
+  remarks stripped, student-field/signature/blank lines removed from
+  texts, junk rows dropped with honest marks adjustment); the render-time
+  `is_answer_line` filter now also strips student fields and signatures
+  from DIGITIZED paper exports; the compose schema no longer even teaches
+  an institution field (junk cannot be emitted); prompts carry one
+  compact CLEAN PAPER rule as the source-side backstop.
+- The digitizer stays verbatim by mandate — extraction untouched; only
+  composed papers get sanitized and only exports get filtered.
 
 Rationale: P1 kills the biggest daily pain (re-explaining the format every
 time) and lays the durable store every later phase needs. P2 is high-wow /
@@ -101,6 +125,11 @@ benefits from everything else being stable.
 ---
 
 ### P1 — Saved Templates & Format Copier
+
+> PREREQUISITE (explicit task): provision managed Postgres and set
+> `DATABASE_URL` (Neon/Supabase pooled URL) before shipping; SQLite stays
+> the local-dev fallback. `ensure_schema_upgrades()` gains the additive
+> columns for every new durable table.
 
 - **DB (durable)** `saved_templates`: id, institution_id (idx), name,
   kind (paper | document), header_json (school name, logo url/b64 +
@@ -273,7 +302,20 @@ benefits from everything else being stable.
 - **Name collision**: the new multi-variant feature is "Variant Pack",
   never "batch" — batches is the digitizer.
 
-## 5. Ledger
+## 5. Phase ledger (effort / impact / dependency)
+
+| Phase | Effort | Impact | Depends on |
+|---|---|---|---|
+| P0 diet+hygiene | S | High (every turn) | none — SHIPPED |
+| P1 templates+copier | M | High (daily pain) | Postgres provisioned |
+| P2 board blueprints | S | High (zero-setup wow) | none |
+| P3 variant packs | M | High (bulk value) | none (jobs SSE exists) |
+| P4 bank + dup guard | M | High (trust) | durable store |
+| P5 editor moves | S | Medium | none (#67 base) |
+| P6 pagination | M | Medium | P5 landed first |
+| P7 teams + approval | L | Medium-High (orgs) | durable store + all stable |
+
+## 6. Ledger
 
 This document is worklog #68 (the planning ship). P1..P7 each land their
 own numbered worklog entry as they ship, in the order above.

@@ -298,7 +298,10 @@ def test_split_reply_unchanged_marker():
 def test_run_compose_turn_returns_meta(fake_engine):
     result = compose_engine.run_compose_turn(None, [], "ڪلاس 5 جو سنڌي پرچو ٺاهيو")
     assert result["changed"] is True
-    assert result["paper"]["header"]["institution_name_verbatim"] == "پبلس اسڪول"
+    # #69 THE CLEAN-PAPER MANDATE: a composed paper never stores a school/brand
+    # name — the deterministic hygiene pass strips it before storage
+    assert result["paper"]["header"]["institution_name_verbatim"] is None
+    assert "header_brand_removed" in result["meta"]["hygiene"]
     assert result["meta"]["engine"] == "gemini-3.5-flash-lite"
     assert result["meta"]["thinking"] == "medium"
     assert result["meta"]["code_execution"] is False
