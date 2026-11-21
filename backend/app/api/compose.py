@@ -11,7 +11,7 @@ the same agent; mode only shapes the opening behaviour.
 Teachers can send photos (data URLs, multimodal turns), sessions can be
 listed / renamed / deleted, and the current paper can be exported as PDF.
 """
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -355,6 +355,36 @@ def voice_tool(
         )
     except voice_service.VoiceError as exc:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
+
+
+@router.post("/voice/probe-stream")
+async def voice_probe_stream(request: Request) -> StreamingResponse:
+    """THE REQUEST-STREAMING PROBE (#62): answers one question before the
+    server-held Live bridge is trusted — does the platform deliver the
+    request body INCREMENTALLY (chunks arrive while the browser is still
+    sending), or does it buffer the whole body first? The bridge is only
+    real-time if the chunks stream. The response reports each chunk's
+    arrival time as it happens."""
+    import asyncio
+    import json as _json
+    import time as _time
+
+    async def gen():
+        yield b'{"t":"open"}\n'
+        idx = 0
+        start = _time.time()
+        try:
+            async for chunk in request.stream():
+                idx += 1
+                ev = {"t": "chunk", "idx": idx, "at": round(_time.time() - start, 3), "bytes": len(chunk)}
+                yield (_json.dumps(ev) + "\n").encode()
+                if idx >= 10:
+                    break
+        except Exception as exc:  # noqa: BLE001 — the probe reports honestly
+            yield (_json.dumps({"t": "error", "err": exc.__class__.__name__}) + "\n").encode()
+        yield (_json.dumps({"t": "done", "n": idx}) + "\n").encode()
+
+    return StreamingResponse(gen(), media_type="application/x-ndjson")
 
 
 @router.post("", response_model=ComposeSessionOut, status_code=status.HTTP_201_CREATED)
