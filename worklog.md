@@ -2153,3 +2153,33 @@ preview + margins/answer-lines) -> P7 teams and approval (email-code
 auth, teacher/hod/principal, review states + per-question comments).
 Each phase ships through the standing law (tsc, pytest, deploy script,
 prod curl) and lands its own numbered entry - P1 starts next.
+
+## #69 - 2026-11-21 - the junk diet: clean papers + leaner, smarter prompts
+TWO mandates, one release. (1) THE CLEAN-PAPER MANDATE: brand names,
+signatures and student fields ("Products Paper RAZA  ط: ______" from the
+wild) can no longer ride a question paper - the compose schema no longer
+teaches an institution field (junk cannot be emitted), one compact CLEAN
+PAPER rule rides every paper-producing prompt (compose engine, agent,
+author), and sanitize_generated_paper() in paper_rules.py deterministically
+strips header brand + examiner remarks, student-field lines (naam/Name/
+Roll/Seat/Student + the mangled single-letter "ط: ___"), signature/
+invigilator lines (dastakhat/Signature with authority-word prefixes,
+word-boundary guarded so "design"/"assignments" never match) and blank-fill
+lines from every composed paper on every engine turn - junk rows dropped
+with honest marks adjustment; the render-time is_answer_line filter now
+strips the same junk from DIGITIZED-paper exports (student identity never
+reaches any export - transcription itself stays verbatim by mandate;
+"مطلب: ______" fill-in questions and "Class: 5" real values never match).
+(2) THE PROMPT DIET, measured (chars, ~chars/4 tokens): AGENT_SYSTEM_PROMPT
+17,775 -> 9,425 (-47%, ~2.1k tokens off EVERY chat turn), author
+constitution 4,430 -> 3,307 (-25%), engine prompt 3,734 -> 3,097, chat
+addendum now shares the ONE _INTAKE_RULES intake constitution with
+interview mode (the law stated twice is stated once); prompts restructured
+constraint-first with deduped extract-first/truth rules; every pinned test
+anchor survived byte-for-byte; prompts stay byte-stable across turns
+(prompt-cache friendly). Engineering over prose: mechanical rules moved
+INTO deterministic code. pytest 446 passed (10 new hygiene tests), tsc
+clean; deploy READY dpl_5Ktc9rgTwoKmX4GiA4vVvtWxr7HC (~80s); prod verified
+(health 200, templates 200, engine ping 200 - the compressed prompt loads
+with the full tool roster); ROADMAP.md gains shipped P0 + P1 Postgres
+prerequisite + the effort/impact/dependency phase ledger.
