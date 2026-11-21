@@ -1,0 +1,1081 @@
+     1→"""edit_ops — the DETERMINISTIC conversational-edit worker.
+     2→
+     3→WHY THIS EXISTS (found live in production, twice): the old edit path asked
+     4→the strong engine to re-emit the ENTIRE artifact JSON for every change —
+     5→"change the date to 25 March" cost a full paper regeneration. Three failure
+     6→modes shipped with it:
+     7→  1. Truncation — output tokens shared with thinking; a Sindhi/Urdu paper's
+     8→     Arabic-script JSON is token-heavy, the response got cut, JSON parse
+     9→     failed, the teacher heard "edit hiccup" every time.
+    10→  2. Drift — untouched questions got reworded or dropped by the rewrite.
+    11→  3. SILENT FAKE SUCCESS — the engine returned the artifact UNCHANGED and the
+    12→     tool still reported edited=True; the teacher's screen never moved.
+    13→
+    14→THE FIX (user mandate: "make it work and test until it is working"): the
+    15→engine now answers with TINY structured edit ops (or a full rewrite only for
+    16→generative changes) and THIS module applies them with pure Python — real
+    17→mutations, real before/after, honest rejections. No regeneration for
+    18→surgical edits, nothing to truncate, nothing to drift.
+    19→
+    20→Op catalog (the wire contract taught to the engine — see
+    21→compose_agent._structured_edit_call):
+    22→
+    23→  {"op": "set_header",        "field": "date_or_session", "value": "25 March"}
+    24→  {"op": "edit_question",     "match": "3" | "substring of the question text",
+    25→                              "text": str|null, "marks": num|null,
+    26→                              "options": [str]|null, "translation": str|null,
+    27→                              "number": str|null}
+    28→  {"op": "add_question",      "text": str, "marks": num|null,
+    29→                              "options": [str]|null, "section": str|null,
+    30→                              "after": str|null}
+    31→  {"op": "remove_question",   "match": "3" | "substring"}
+    32→  {"op": "keep_questions",    "match": ["1", "4", "economy"]|null,
+    33→                              "only": "mcq"|"descriptive"|null,
+    34→                              "renumber": true|false — keep ONLY the matching
+    35→                              questions, remove EVERYTHING else ("MCQs only",
+    36→                              "sirf economy ke MCQs rakho"), drop the emptied
+    37→                              sections, renumber 1..N in the paper's own digit
+    38→                              style, recompute the total
+    39→  {"op": "remove_questions",  "match": [...]|null, "only": ...|null — remove
+    40→                              EVERY matching question in one honest sweep
+    41→  {"op": "rename_section",    "match": "A", "title": str|null,
+    42→                              "instructions": str|null}
+    43→  {"op": "replace_text",      "find": str, "replace": str}
+    44→  {"op": "set_total_marks",   "value": num}
+    45→
+    46→  Documents:
+    47→  {"op": "set_document_field","field": "title|school_name|date_line|to_line|"
+    48→                              "from_line|subject_line|salutation|closing",
+    49→                              "value": str}
+    50→  {"op": "replace_paragraph", "find": str, "text": str}
+    51→  {"op": "add_paragraph",     "text": str, "after": str|null (null = append)}
+    52→  {"op": "remove_paragraph",  "find": str}
+    53→
+    54→Every application is deterministic and every op reports applied (with a
+    55→human detail) or rejected (with an honest reason) — the agent relays the
+    56→REAL outcome, never a guess.
+    57→"""
+    58→from __future__ import annotations
+    59→
+    60→import copy
+    61→import json
+    62→import random
+    63→import re
+    64→from typing import Any, Dict, List, Optional, Tuple
+    65→
+    66→# ---------------------------------------------------------------------------
+    67→# constants — the wire vocabulary
+    68→# ---------------------------------------------------------------------------
+    69→
+    70→PAPER_HEADER_FIELDS = (
+    71→    "institution_name_verbatim",
+    72→    "institution_name_normalized",
+    73→    "exam_title",
+    74→    "class_or_grade",
+    75→    "subject_name",
+    76→    "date_or_session",
+    77→)
+    78→
+    79→DOCUMENT_FIELDS = (
+    80→    "title",
+    81→    "school_name",
+    82→    "date_line",
+    83→    "to_line",
+    84→    "from_line",
+    85→    "subject_line",
+    86→    "salutation",
+    87→    "closing",
+    88→)
+    89→
+    90→PAPER_OPS = (
+    91→    "set_header",
+    92→    "edit_question",
+    93→    "add_question",
+    94→    "remove_question",
+    95→    "keep_questions",
+    96→    "remove_questions",
+    97→    "rename_section",
+    98→    "replace_text",
+    99→    "set_total_marks",
+   100→)
+   101→
+   102→DOCUMENT_OPS = (
+   103→    "set_document_field",
+   104→    "replace_paragraph",
+   105→    "add_paragraph",
+   106→    "remove_paragraph",
+   107→    "replace_text",
+   108→)
+   109→
+   110→# Eastern + Arabic-Indic digits -> ASCII (question-number matching must
+   111→# survive "سوال ۳" vs "3").
+   112→_DIGIT_MAP = str.maketrans("۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789")
+   113→
+   114→
+   115→_EASTERN_DIGITS = "۰۱۲۳۴۵۶۷۸۹"
+   116→
+   117→
+   118→def _norm(text: Any) -> str:
+   119→    """Match-normalize: digit-folded, case-folded, whitespace-collapsed."""
+   120→    return " ".join(str(text or "").translate(_DIGIT_MAP).split()).casefold()
+   121→
+   122→
+   123→def _clean_str(value: Any) -> Optional[str]:
+   124→    if value is None:
+   125→        return None
+   126→    s = str(value).strip()
+   127→    return s or None
+   128→
+   129→
+   130→def _clean_marks(value: Any) -> Optional[float]:
+   131→    if value is None or isinstance(value, bool):
+   132→        return None
+   133→    try:
+   134→        f = float(value)
+   135→    except (TypeError, ValueError):
+   136→        return None
+   137→    if f != f or f < 0:  # NaN / negative
+   138→        return None
+   139→    return int(f) if f == int(f) else f
+   140→
+   141→
+   142→def artifact_sig(artifact: Any) -> str:
+   143→    """Canonical signature of an artifact — the change-detector. Two dumps
+   144→    equal in content produce equal signatures regardless of key order."""
+   145→    return json.dumps(artifact or {}, sort_keys=True, ensure_ascii=False)
+   146→
+   147→
+   148→def artifacts_differ(before: Any, after: Any) -> bool:
+   149→    return artifact_sig(before) != artifact_sig(after)
+   150→
+   151→
+   152→# ---------------------------------------------------------------------------
+   153→# matching helpers — find sections and questions without any model
+   154→# ---------------------------------------------------------------------------
+   155→
+   156→def _iter_items(artifact: Dict[str, Any]) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+   157→    """(section, item) pairs in order — sections/items always dicts here."""
+   158→    out: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+   159→    for sec in artifact.get("sections") or []:
+   160→        if not isinstance(sec, dict):
+   161→            continue
+   162→        for item in sec.get("items") or []:
+   163→            if isinstance(item, dict):
+   164→                out.append((sec, item))
+   165→    return out
+   166→
+   167→
+   168→def _find_question(artifact: Dict[str, Any], match: str) -> Optional[Dict[str, Any]]:
+   169→    """A question by number (exact, digit-folded) first, then a unique
+   170→    case-folded substring of its text. Returns the ITEM dict (mutated in
+   171→    place by the caller) or None."""
+   172→    needle = _norm(match)
+   173→    if not needle:
+   174→        return None
+   175→    items = _iter_items(artifact)
+   176→    for _sec, item in items:  # exact number match wins
+   177→        if _norm(item.get("question_number")) == needle:
+   178→            return item
+   179→    hits = [
+   180→        item
+   181→        for _sec, item in items
+   182→        if needle in _norm(item.get("question_text_verbatim"))
+   183→    ]
+   184→    return hits[0] if len(hits) == 1 else None
+   185→
+   186→
+   187→def _find_section(artifact: Dict[str, Any], match: str) -> Optional[Dict[str, Any]]:
+   188→    needle = _norm(match)
+   189→    if not needle:
+   190→        return None
+   191→    sections = [s for s in (artifact.get("sections") or []) if isinstance(s, dict)]
+   192→    for sec in sections:  # exact title wins
+   193→        if _norm(sec.get("section_title")) == needle:
+   194→            return sec
+   195→    hits = [
+   196→        s
+   197→        for s in sections
+   198→        if needle in _norm(s.get("section_title"))
+   199→        or needle in _norm(s.get("section_instructions"))
+   200→    ]
+   201→    return hits[0] if len(hits) == 1 else None
+   202→
+   203→
+   204→def _recompute_total_marks(artifact: Dict[str, Any]) -> Optional[float]:
+   205→    """total_marks = the sum of the questions' marks — the paper's own hard
+   206→    rule, enforced deterministically. None when the paper carries no marks."""
+   207→    total = 0.0
+   208→    seen = False
+   209→    for _sec, item in _iter_items(artifact):
+   210→        m = _clean_marks(item.get("assigned_marks"))
+   211→        if m is not None:
+   212→            seen = True
+   213→            total += m
+   214→    if not seen:
+   215→        return None
+   216→    return int(total) if total == int(total) else total
+   217→
+   218→
+   219→# ---------------------------------------------------------------------------
+   220→# bulk keep / remove — the filter semantics ("MCQs only", "sirf economy ke
+   221→# MCQs rakho"). The old op set could only remove questions ONE fragile match
+   222→# at a time; a missed match silently kept the wrong topic on the page.
+   223→# ---------------------------------------------------------------------------
+   224→
+   225→def _bulk_match_items(
+   226→    items: List[Tuple[Dict[str, Any], Dict[str, Any]]],
+   227→    tokens: List[str],
+   228→    only: Optional[str],
+   229→) -> List[Tuple[Dict[str, Any], Dict[str, Any]]]:
+   230→    """Every (section, item) matching ANY token (exact question number, or a
+   231→    substring of the question text when the token carries letters — so "1"
+   232→    means question 1, never every question containing a 1) and the `only`
+   233→    item-type filter (mcq = has options, descriptive = none)."""
+   234→    folds = [_norm(t) for t in tokens if _norm(t)]
+   235→    out: List[Tuple[Dict[str, Any], Dict[str, Any]]] = []
+   236→    for sec, item in items:
+   237→        is_mcq = len(item.get("options") or []) >= 2
+   238→        if only == "mcq" and not is_mcq:
+   239→            continue
+   240→        if only == "descriptive" and is_mcq:
+   241→            continue
+   242→        if not folds:
+   243→            out.append((sec, item))  # only= drives the selection alone
+   244→            continue
+   245→        num = _norm(item.get("question_number"))
+   246→        text = _norm(item.get("question_text_verbatim"))
+   247→        for tok in folds:
+   248→            if num and num == tok:  # exact number (digit-folded)
+   249→                out.append((sec, item))
+   250→                break
+   251→            if any(ch.isalpha() for ch in tok) and tok in text:
+   252→                out.append((sec, item))
+   253→                break
+   254→    return out
+   255→
+   256→
+   257→def _detect_numbering_convention(all_items: List[Tuple[Dict[str, Any], Dict[str, Any]]]) -> bool:
+   258→    """TRUE = the paper restarts numbering per section (Section B: 1, 2…);
+   259→    FALSE = one global run (Section B continues 6, 7…). Read from the
+   260→    ORIGINAL numbers BEFORE the removal — the first numbered item of each
+   261→    later section votes: 1 means restart, anything else means continue."""
+   262→    prev_sec: Optional[Dict[str, Any]] = None
+   263→    for sec, item in all_items:
+   264→        q = _norm(item.get("question_number"))
+   265→        if not q or not q.isdigit():
+   266→            continue
+   267→        if prev_sec is None:
+   268→            prev_sec = sec
+   269→            continue
+   270→        if sec is not prev_sec:
+   271→            return int(q) == 1  # this later section restarts / continues
+   272→        prev_sec = sec
+   273→    return False
+   274→
+   275→
+   276→def _renumber_items(
+   277→    artifact: Dict[str, Any],
+   278→    style_source: List[Dict[str, Any]],
+   279→    per_section: bool = False,
+   280→) -> None:
+   281→    """Renumber the surviving questions 1..N — continuing the paper's OWN
+   282→    convention (per-section restart or one global run) and its OWN digit
+   283→    style (eastern digits stay eastern). Unnumbered items (or-lines,
+   284→    sub-parts) keep their shape."""
+   285→    eastern = any(
+   286→        any(ch in _EASTERN_DIGITS for ch in str(it.get("question_number") or ""))
+   287→        for it in style_source
+   288→    )
+   289→
+   290→    def _styled(n: int) -> str:
+   291→        digits = str(n)
+   292→        if eastern:
+   293→            digits = "".join(_EASTERN_DIGITS[int(d)] for d in digits if d.isdigit())
+   294→        return digits
+   295→
+   296→    counter = 0
+   297→    for sec in artifact.get("sections") or []:
+   298→        if not isinstance(sec, dict):
+   299→            continue
+   300→        if per_section:
+   301→            counter = 0  # the paper restarts each section — honour it
+   302→        for it in sec.get("items") or []:
+   303→            if not isinstance(it, dict):
+   304→                continue
+   305→            if not str(it.get("question_number") or "").strip():
+   306→                continue
+   307→            counter += 1
+   308→            it["question_number"] = _styled(counter)
+   309→
+   310→
+   311→def _drop_emptied_sections(artifact: Dict[str, Any]) -> None:
+   312→    sections = [
+   313→        s
+   314→        for s in (artifact.get("sections") or [])
+   315→        if isinstance(s, dict) and (s.get("items") or [])
+   316→    ]
+   317→    artifact["sections"] = sections
+   318→
+   319→
+   320→def _bulk_op_request(op: Dict[str, Any], out: Dict[str, Any], kind: str) -> Optional[Tuple[List[str], Optional[str]]]:
+   321→    """Parse + validate the shared keep/remove request shape. Returns
+   322→    (tokens, only) or None after appending an honest rejection."""
+   323→    raw_match = op.get("match")
+   324→    if isinstance(raw_match, list):
+   325→        tokens = [str(m) for m in raw_match if str(m or "").strip()]
+   326→    else:
+   327→        tokens = [str(raw_match)] if str(raw_match or "").strip() else []
+   328→    only_raw = str(op.get("only") or "").strip().lower()
+   329→    only = only_raw or None
+   330→    if only not in (None, "mcq", "descriptive"):
+   331→        out["rejected"].append({
+   332→            "op": kind,
+   333→            "reason": "only must be 'mcq' or 'descriptive'",
+   334→        })
+   335→        return None
+   336→    if not tokens and only is None:
+   337→        out["rejected"].append({
+   338→            "op": kind,
+   339→            "reason": "say which questions — match (numbers/text) or only (mcq/descriptive)",
+   340→        })
+   341→        return None
+   342→    return tokens, only
+   343→
+   344→
+   345→# ---------------------------------------------------------------------------
+   346→# the applier — pure, total, honest
+   347→# ---------------------------------------------------------------------------
+   348→
+   349→def apply_edit_ops(
+   350→    artifact: Any,
+   351→    ops: Any,
+   352→    is_document: bool = False,
+   353→) -> Dict[str, Any]:
+   354→    """Apply a list of edit ops to a COPY of the artifact. NEVER raises and
+   355→    NEVER mutates the input — the session's stored dict must never be
+   356→    touched in place (SQLAlchemy skips silent in-place updates).
+   357→
+   358→    Returns {"artifact": new|None, "applied": [...], "rejected": [...]}:
+   359→      applied  — [{"op", "detail"}] with a human before/after detail each
+   360→      rejected — [{"op", "reason"}] with the honest reason each
+   361→    "artifact" is None only when the input artifact itself is unusable.
+   362→    """
+   363→    out: Dict[str, Any] = {"artifact": None, "applied": [], "rejected": []}
+   364→    if not isinstance(artifact, dict):
+   365→        out["rejected"].append({"op": "*", "reason": "no artifact to edit"})
+   366→        return out
+   367→    if not isinstance(ops, list):
+   368→        out["rejected"].append({"op": "*", "reason": "ops is not a list"})
+   369→        return out
+   370→
+   371→    working = copy.deepcopy(artifact)
+   372→    allowed = set(DOCUMENT_OPS if is_document else PAPER_OPS)
+   373→    explicit_total: Optional[float] = None
+   374→    marks_touched = False
+   375→
+   376→    for raw in ops:
+   377→        op = raw if isinstance(raw, dict) else {}
+   378→        kind = str(op.get("op") or "").strip()
+   379→        if kind not in allowed:
+   380→            out["rejected"].append({
+   381→                "op": kind or "?",
+   382→                "reason": (
+   383→                    "unknown op for this artifact kind"
+   384→                    if kind
+   385→                    else "op has no name"
+   386→                ),
+   387→            })
+   388→            continue
+   389→        try:
+   390→            if kind == "set_header":
+   391→                field = str(op.get("field") or "").strip()
+   392→                if field == "total_marks":
+   393→                    value = _clean_marks(op.get("value"))
+   394→                    if value is None:
+   395→                        out["rejected"].append({
+   396→                            "op": kind, "reason": "total_marks needs a number",
+   397→                        })
+   398→                        continue
+   399→                    explicit_total = value
+   400→                    header = working.setdefault("header", {})
+   401→                    header["total_marks"] = value
+   402→                    out["applied"].append({
+   403→                        "op": kind,
+   404→                        "detail": f"total marks -> {value}",
+   405→                    })
+   406→                    continue
+   407→                if field not in PAPER_HEADER_FIELDS:
+   408→                    out["rejected"].append({
+   409→                        "op": kind,
+   410→                        "reason": f"unknown header field '{field}'",
+   411→                    })
+   412→                    continue
+   413→                value = _clean_str(op.get("value"))
+   414→                header = working.setdefault("header", {})
+   415→                old = header.get(field)
+   416→                if (old or None) == (value or None):
+   417→                    out["rejected"].append({
+   418→                        "op": kind,
+   419→                        "reason": f"{field} is already '{value}'",
+   420→                    })
+   421→                    continue
+   422→                header[field] = value
+   423→                out["applied"].append({
+   424→                    "op": kind,
+   425→                    "detail": f"{field}: '{old}' -> '{value}'",
+   426→                })
+   427→
+   428→            elif kind == "edit_question":
+   429→                item = _find_question(working, str(op.get("match") or ""))
+   430→                if item is None:
+   431→                    out["rejected"].append({
+   432→                        "op": kind,
+   433→                        "reason": f"question '{op.get('match')}' not found",
+   434→                    })
+   435→                    continue
+   436→                changes: List[str] = []
+   437→                if "number" in op and _clean_str(op.get("number")):
+   438→                    new_no = _clean_str(op.get("number"))
+   439→                    if _norm(new_no) != _norm(item.get("question_number")):
+   440→                        changes.append(
+   441→                            f"number '{item.get('question_number')}' -> '{new_no}'"
+   442→                        )
+   443→                        item["question_number"] = new_no
+   444→                if "text" in op and _clean_str(op.get("text")):
+   445→                    new_text = _clean_str(op.get("text"))
+   446→                    if _norm(new_text) != _norm(item.get("question_text_verbatim")):
+   447→                        changes.append("text rewritten")
+   448→                        item["question_text_verbatim"] = new_text
+   449→                if "translation" in op:
+   450→                    new_tr = _clean_str(op.get("translation"))
+   451→                    if _norm(new_tr) != _norm(item.get("translation_verbatim")):
+   452→                        changes.append("translation updated")
+   453→                        item["translation_verbatim"] = new_tr
+   454→                if "options" in op:
+   455→                    raw_opts = op.get("options")
+   456→                    if isinstance(raw_opts, list):
+   457→                        clean = [
+   458→                            _clean_str(o) for o in raw_opts if _clean_str(o)
+   459→                        ]
+   460→                        if clean != list(item.get("options") or []):
+   461→                            changes.append(
+   462→                                f"options -> {len(clean)} ({', '.join(clean[:2])}...)"
+   463→                                if clean
+   464→                                else "options cleared"
+   465→                            )
+   466→                            item["options"] = clean
+   467→                if "marks" in op:
+   468→                    value = _clean_marks(op.get("marks"))
+   469→                    if value is None:
+   470→                        out["rejected"].append({
+   471→                            "op": kind, "reason": "marks needs a number",
+   472→                        })
+   473→                        if not changes:
+   474→                            continue
+   475→                    elif value != _clean_marks(item.get("assigned_marks")):
+   476→                        changes.append(f"marks -> {value}")
+   477→                        item["assigned_marks"] = value
+   478→                        marks_touched = True
+   479→                if changes:
+   480→                    label = item.get("question_number") or "question"
+   481→                    out["applied"].append({
+   482→                        "op": kind,
+   483→                        "detail": f"{label}: " + ", ".join(changes),
+   484→                    })
+   485→                else:
+   486→                    out["rejected"].append({
+   487→                        "op": kind,
+   488→                        "reason": "nothing new to set (values already equal)",
+   489→                    })
+   490→
+   491→            elif kind == "add_question":
+   492→                text = _clean_str(op.get("text"))
+   493→                if not text:
+   494→                    out["rejected"].append({
+   495→                        "op": kind, "reason": "the new question has no text",
+   496→                    })
+   497→                    continue
+   498→                new_item: Dict[str, Any] = {
+   499→                    "item_type": "question_answer",
+   500→                    "question_text_verbatim": text,
+   501→                    "options": [
+   502→                        _clean_str(o)
+   503→                        for o in (op.get("options") or [])
+   504→                        if _clean_str(o)
+   505→                    ],
+   506→                    "assigned_marks": _clean_marks(op.get("marks")),
+   507→                    "question_number": _clean_str(op.get("number")),
+   508→                }
+   509→                if not new_item["options"]:
+   510→                    new_item["options"] = []
+   511→                section = None
+   512→                sec_ref = _clean_str(op.get("section"))
+   513→                if sec_ref:
+   514→                    section = _find_section(working, sec_ref)
+   515→                    if section is None:
+   516→                        out["rejected"].append({
+   517→                            "op": kind,
+   518→                            "reason": f"section '{sec_ref}' not found",
+   519→                        })
+   520→                        continue
+   521→                if section is None:
+   522→                    sections = [
+   523→                        s
+   524→                        for s in (working.get("sections") or [])
+   525→                        if isinstance(s, dict)
+   526→                    ]
+   527→                    if sections:
+   528→                        section = sections[-1]
+   529→                    else:
+   530→                        section = {
+   531→                            "section_title": "Questions",
+   532→                            "section_instructions": None,
+   533→                            "items": [],
+   534→                        }
+   535→                        working["sections"] = [section]
+   536→                after_ref = _clean_str(op.get("after"))
+   537→                items = section.setdefault("items", [])
+   538→                idx = len(items)
+   539→                if after_ref:
+   540→                    anchor = _find_question(working, after_ref)
+   541→                    if anchor is not None:
+   542→                        for i, it in enumerate(items):
+   543→                            if it is anchor:
+   544→                                idx = i + 1
+   545→                                break
+   546→                # Renumber nothing — the teacher's numbering is content; the
+   547→                # new question takes the number the op gave it (or none).
+   548→                items.insert(idx, new_item)
+   549→                marks_touched = marks_touched or new_item["assigned_marks"] is not None
+   550→                out["applied"].append({
+   551→                    "op": kind,
+   552→                    "detail": (
+   553→                        f"added '{text[:48]}'"
+   554→                        + (f" ({new_item['assigned_marks']} marks)" if new_item["assigned_marks"] is not None else "")
+   555→                        + f" at position {idx + 1}"
+   556→                    ),
+   557→                })
+   558→
+   559→            elif kind == "remove_question":
+   560→                item = _find_question(working, str(op.get("match") or ""))
+   561→                if item is None:
+   562→                    out["rejected"].append({
+   563→                        "op": kind,
+   564→                        "reason": f"question '{op.get('match')}' not found",
+   565→                    })
+   566→                    continue
+   567→                label = item.get("question_number") or (item.get("question_text_verbatim") or "")[:40]
+   568→                for sec in working.get("sections") or []:
+   569→                    if not isinstance(sec, dict):
+   570→                        continue
+   571→                    items = sec.get("items") or []
+   572→                    if item in items:
+   573→                        items.remove(item)
+   574→                        break
+   575→                marks_touched = marks_touched or item.get("assigned_marks") is not None
+   576→                out["applied"].append({
+   577→                    "op": kind, "detail": f"removed question {label}",
+   578→                })
+   579→
+   580→            elif kind in ("keep_questions", "remove_questions"):
+   581→                req = _bulk_op_request(op, out, kind)
+   582→                if req is None:
+   583→                    continue
+   584→                tokens, only = req
+   585→                all_items = _iter_items(working)
+   586→                per_section = _detect_numbering_convention(all_items)
+   587→                matches = _bulk_match_items(all_items, tokens, only)
+   588→                match_ids = {id(it) for _s, it in matches}
+   589→                if kind == "keep_questions":
+   590→                    if not matches:
+   591→                        shown = ", ".join(tokens[:3]) or (only or "")
+   592→                        out["rejected"].append({
+   593→                            "op": kind,
+   594→                            "reason": f"no question matches '{shown}' — nothing was removed",
+   595→                        })
+   596→                        continue
+   597→                    keep_ids = match_ids
+   598→                    # STYLE comes from the WHOLE paper, not the survivors — a
+   599→                    # removal must never flip the paper's digit script (found
+   600→                    # live: removing the only eastern-numbered question
+   601→                    # silently switched the whole paper to ASCII digits).
+   602→                    style_source = [it for _s, it in all_items]
+   603→                else:
+   604→                    if not matches:
+   605→                        shown = ", ".join(tokens[:3]) or (only or "")
+   606→                        out["rejected"].append({
+   607→                            "op": kind,
+   608→                            "reason": f"no question matches '{shown}'",
+   609→                        })
+   610→                        continue
+   611→                    keep_ids = {id(it) for _s, it in all_items} - match_ids
+   612→                    style_source = [it for _s, it in all_items]
+   613→                removed = 0
+   614→                removed_marks = False
+   615→                for sec in working.get("sections") or []:
+   616→                    if not isinstance(sec, dict):
+   617→                        continue
+   618→                    before_n = len(sec.get("items") or [])
+   619→                    sec["items"] = [
+   620→                        it
+   621→                        for it in (sec.get("items") or [])
+   622→                        if isinstance(it, dict) and id(it) in keep_ids
+   623→                    ]
+   624→                    removed += before_n - len(sec["items"])
+   625→                removed_marks = any(
+   626→                    it.get("assigned_marks") is not None
+   627→                    for _s, it in all_items
+   628→                    if id(it) not in keep_ids
+   629→                )
+   630→                _drop_emptied_sections(working)
+   631→                if op.get("renumber") is not False and (style_source or removed):
+   632→                    _renumber_items(working, style_source, per_section)
+   633→                marks_touched = marks_touched or removed_marks
+   634→                total_now = sum(
+   635→                    len(s.get("items") or [])
+   636→                    for s in (working.get("sections") or [])
+   637→                    if isinstance(s, dict)
+   638→                )
+   639→                if kind == "keep_questions":
+   640→                    detail = (
+   641→                        f"kept {len(matches)} of {len(all_items)} questions "
+   642→                        f"({removed} removed)"
+   643→                    )
+   644→                else:
+   645→                    detail = (
+   646→                        f"removed {len(matches)} questions ({total_now} remain)"
+   647→                    )
+   648→                out["applied"].append({"op": kind, "detail": detail})
+   649→
+   650→            elif kind == "rename_section":
+   651→                sec = _find_section(working, str(op.get("match") or ""))
+   652→                if sec is None:
+   653→                    out["rejected"].append({
+   654→                        "op": kind,
+   655→                        "reason": f"section '{op.get('match')}' not found",
+   656→                    })
+   657→                    continue
+   658→                changes = []
+   659→                new_title = _clean_str(op.get("title"))
+   660→                if new_title and _norm(new_title) != _norm(sec.get("section_title")):
+   661→                    changes.append(f"title -> '{new_title}'")
+   662→                    sec["section_title"] = new_title
+   663→                if "instructions" in op:
+   664→                    new_ins = _clean_str(op.get("instructions"))
+   665→                    if _norm(new_ins) != _norm(sec.get("section_instructions")):
+   666→                        changes.append(f"instructions -> '{new_ins}'")
+   667→                        sec["section_instructions"] = new_ins
+   668→                if changes:
+   669→                    out["applied"].append({
+   670→                        "op": kind, "detail": ", ".join(changes),
+   671→                    })
+   672→                else:
+   673→                    out["rejected"].append({
+   674→                        "op": kind, "reason": "nothing new to set",
+   675→                    })
+   676→
+   677→            elif kind == "replace_text":
+   678→                find = str(op.get("find") or "").strip()
+   679→                repl = str(op.get("replace") or "")
+   680→                if not find:
+   681→                    out["rejected"].append({
+   682→                        "op": kind, "reason": "find is empty",
+   683→                    })
+   684→                    continue
+   685→                count = _replace_everywhere(working, find, repl)
+   686→                if count:
+   687→                    out["applied"].append({
+   688→                        "op": kind,
+   689→                        "detail": f"'{find}' -> '{repl}' ({count} place{'s' if count != 1 else ''})",
+   690→                    })
+   691→                else:
+   692→                    out["rejected"].append({
+   693→                        "op": kind,
+   694→                        "reason": f"'{find}' not found in the artifact",
+   695→                    })
+   696→
+   697→            elif kind == "set_total_marks":
+   698→                value = _clean_marks(op.get("value"))
+   699→                if value is None:
+   700→                    out["rejected"].append({
+   701→                        "op": kind, "reason": "value needs a number",
+   702→                    })
+   703→                    continue
+   704→                explicit_total = value
+   705→                working.setdefault("header", {})["total_marks"] = value
+   706→                out["applied"].append({
+   707→                    "op": kind, "detail": f"total marks -> {value}",
+   708→                })
+   709→
+   710→            elif kind == "set_document_field":
+   711→                field = str(op.get("field") or "").strip()
+   712→                if field not in DOCUMENT_FIELDS:
+   713→                    out["rejected"].append({
+   714→                        "op": kind,
+   715→                        "reason": f"unknown document field '{field}'",
+   716→                    })
+   717→                    continue
+   718→                value = _clean_str(op.get("value"))
+   719→                if (working.get(field) or None) == (value or None):
+   720→                    out["rejected"].append({
+   721→                        "op": kind,
+   722→                        "reason": f"{field} is already '{value}'",
+   723→                    })
+   724→                    continue
+   725→                out["applied"].append({
+   726→                    "op": kind,
+   727→                    "detail": f"{field}: '{working.get(field)}' -> '{value}'",
+   728→                })
+   729→                working[field] = value or None
+   730→
+   731→            elif kind in ("replace_paragraph", "add_paragraph", "remove_paragraph"):
+   732→                _apply_paragraph_op(working, kind, op, out)
+   733→
+   734→        except Exception as exc:  # noqa: BLE001 — one bad op never kills the batch
+   735→            out["rejected"].append({
+   736→                "op": kind or "?", "reason": f"worker error: {exc}",
+   737→            })
+   738→
+   739→    # MARKS DISCIPLINE — the paper's hard rule, enforced here: any op that
+   740→    # touched question marks recomputes total_marks, UNLESS the ops also set
+   741→    # it explicitly (the teacher said "make it out of 50" — that wins).
+   742→    if marks_touched and explicit_total is None:
+   743→        recomputed = _recompute_total_marks(working)
+   744→        if recomputed is not None:
+   745→            working.setdefault("header", {})["total_marks"] = recomputed
+   746→            out["applied"].append({
+   747→                "op": "recompute_total",
+   748→                "detail": f"total marks recomputed -> {recomputed}",
+   749→            })
+   750→
+   751→    out["artifact"] = working
+   752→    return out
+   753→
+   754→
+   755→# ---------------------------------------------------------------------------
+   756→# BULK WORKER POWERS — the top-level chat skills (add_questions /
+   757→# shuffle_questions) apply through the same deterministic discipline as the
+   758→# op applier: pure Python, real mutations, honest reports, never touching
+   759→# the caller's dict.
+   760→# ---------------------------------------------------------------------------
+   761→
+   762→def append_items(
+   763→    artifact: Any,
+   764→    items: Any,
+   765→    section: Optional[str] = None,
+   766→) -> Dict[str, Any]:
+   767→    """Bulk-append NEW question items (the add_questions skill's worker).
+   768→
+   769→    `items` is a list of engine-written dicts ({question_text_verbatim,
+   770→    options, assigned_marks}); THIS module owns placement, numbering and the
+   771→    marks total. The paper renumbers 1..N in its OWN digit style and its OWN
+   772→    convention (per-section restart or one global run), and total_marks is
+   773→    recomputed — the same discipline the bulk remove ops apply.
+   774→
+   775→    Returns {"artifact", "applied", "rejected"} exactly like apply_edit_ops
+   776→    (artifact None only when the input itself is unusable)."""
+   777→    out: Dict[str, Any] = {"artifact": None, "applied": [], "rejected": []}
+   778→    if not isinstance(artifact, dict):
+   779→        out["rejected"].append({"op": "append_items", "reason": "no paper to add to"})
+   780→        return out
+   781→    clean: List[Dict[str, Any]] = []
+   782→    if isinstance(items, list):
+   783→        for entry in items:
+   784→            if not isinstance(entry, dict):
+   785→                continue
+   786→            text = _clean_str(entry.get("question_text_verbatim"))
+   787→            if not text:
+   788→                continue
+   789→            options = [
+   790→                _clean_str(o)
+   791→                for o in (entry.get("options") or [])
+   792→                if _clean_str(o)
+   793→            ]
+   794→            clean.append({
+   795→                "item_type": "question_answer",
+   796→                "question_text_verbatim": text,
+   797→                "options": options,
+   798→                "assigned_marks": _clean_marks(entry.get("assigned_marks")),
+   799→                "question_number": None,
+   800→                "translation_verbatim": _clean_str(entry.get("translation_verbatim")),
+   801→            })
+   802→    if not clean:
+   803→        out["rejected"].append({
+   804→            "op": "append_items",
+   805→            "reason": "no usable new questions came back",
+   806→        })
+   807→        return out
+   808→
+   809→    working = copy.deepcopy(artifact)
+   810→    target = None
+   811→    if section:
+   812→        target = _find_section(working, section)
+   813→        if target is None:
+   814→            out["rejected"].append({
+   815→                "op": "append_items",
+   816→                "reason": f"section '{section}' not found",
+   817→            })
+   818→            return out
+   819→    if target is None:
+   820→        sections = [s for s in (working.get("sections") or []) if isinstance(s, dict)]
+   821→        if sections:
+   822→            target = sections[-1]
+   823→        else:
+   824→            target = {
+   825→                "section_title": "Questions",
+   826→                "section_instructions": None,
+   827→                "items": [],
+   828→            }
+   829→            working["sections"] = [target]
+   830→
+   831→    # Placement: appended AFTER the target section's last numbered question
+   832→    # but BEFORE any trailing unnumbered or-lines — simplest honest rule that
+   833→    # keeps numbering sane: insert right after the last numbered item.
+   834→    bucket = target.setdefault("items", [])
+   835→    insert_at = len(bucket)
+   836→    paper_numbers = any(
+   837→        isinstance(it, dict) and str(it.get("question_number") or "").strip()
+   838→        for _sec, it in _iter_items(working)
+   839→    )
+   840→    if paper_numbers:
+   841→        # The paper numbers its questions — the new ones JOIN the run (a
+   842→        # temporary number each, so the renumberer styles them like the
+   843→        # rest; unnumbered papers stay unnumbered).
+   844→        base = 1000
+   845→        for i, new_item in enumerate(clean):
+   846→            new_item["question_number"] = str(base + i)
+   847→    for i in range(len(bucket) - 1, -1, -1):
+   848→        it = bucket[i]
+   849→        if isinstance(it, dict) and str(it.get("question_number") or "").strip():
+   850→            insert_at = i + 1
+   851→            break
+   852→    for offset, new_item in enumerate(clean):
+   853→        bucket.insert(insert_at + offset, new_item)
+   854→
+   855→    all_items = _iter_items(working)
+   856→    per_section = _detect_numbering_convention(all_items)
+   857→    _renumber_items(working, [it for _s, it in all_items], per_section)
+   858→    recomputed = _recompute_total_marks(working)
+   859→    if recomputed is not None:
+   860→        working.setdefault("header", {})["total_marks"] = recomputed
+   861→        out["applied"].append({
+   862→            "op": "recompute_total",
+   863→            "detail": f"total marks recomputed -> {recomputed}",
+   864→        })
+   865→    out["applied"].insert(0, {
+   866→        "op": "append_items",
+   867→        "detail": (
+   868→            f"added {len(clean)} question{'s' if len(clean) != 1 else ''} "
+   869→            f"to '{target.get('section_title') or 'the paper'}'"
+   870→        ),
+   871→    })
+   872→    out["artifact"] = working
+   873→    return out
+   874→
+   875→
+   876→def shuffle_items(artifact: Any, seed: int = 0) -> Dict[str, Any]:
+   877→    """Shuffle the question order WITHIN each section (the shuffle_questions
+   878→    skill's worker — the anti-cheating ask: several printed copies of the same
+   879→    paper, each with a different order). Seeded => reproducible in tests;
+   880→    content, marks and the numbering convention are preserved exactly, the
+   881→    paper just re-numbers the shuffled run."""
+   882→    out: Dict[str, Any] = {"artifact": None, "applied": [], "rejected": []}
+   883→    if not isinstance(artifact, dict):
+   884→        out["rejected"].append({"op": "shuffle_items", "reason": "no paper to shuffle"})
+   885→        return out
+   886→    working = copy.deepcopy(artifact)
+   887→    all_items = _iter_items(working)
+   888→    per_section = _detect_numbering_convention(all_items)
+   889→    rng = random.Random(seed)
+   890→    shuffled = 0
+   891→    for sec in working.get("sections") or []:
+   892→        if not isinstance(sec, dict):
+   893→            continue
+   894→        items = [it for it in (sec.get("items") or []) if isinstance(it, dict)]
+   895→        if len(items) < 2:
+   896→            continue
+   897→        rng.shuffle(items)
+   898→        sec["items"] = items
+   899→        shuffled += len(items)
+   900→    if not shuffled:
+   901→        out["rejected"].append({
+   902→            "op": "shuffle_items",
+   903→            "reason": "no section has two or more questions to shuffle",
+   904→        })
+   905→        return out
+   906→    _renumber_items(working, [it for _s, it in _iter_items(working)], per_section)
+   907→    out["applied"].append({
+   908→        "op": "shuffle_items",
+   909→        "detail": f"shuffled {shuffled} questions into a new order",
+   910→    })
+   911→    out["artifact"] = working
+   912→    return out
+   913→
+   914→
+   915→def _apply_paragraph_op(
+   916→    doc: Dict[str, Any],
+   917→    kind: str,
+   918→    op: Dict[str, Any],
+   919→    out: Dict[str, Any],
+   920→) -> None:
+   921→    """The document body is a list of paragraph strings — the three body ops
+   922→    are index/contains surgery on that list."""
+   923→    body = doc.get("body")
+   924→    if not isinstance(body, list):
+   925→        body = []
+   926→        doc["body"] = body
+   927→
+   928→    def _find_para(needle: str) -> Optional[int]:
+   929→        n = _norm(needle)
+   930→        if not n:
+   931→            return None
+   932→        exact = [i for i, p in enumerate(body) if _norm(p) == n]
+   933→        if exact:
+   934→            return exact[0]
+   935→        hits = [i for i, p in enumerate(body) if n in _norm(p)]
+   936→        return hits[0] if len(hits) == 1 else None
+   937→
+   938→    if kind == "replace_paragraph":
+   939→        text = _clean_str(op.get("text"))
+   940→        idx = _find_para(str(op.get("find") or ""))
+   941→        if idx is None:
+   942→            out["rejected"].append({
+   943→                "op": kind,
+   944→                "reason": f"paragraph '{op.get('find')}' not found",
+   945→            })
+   946→            return
+   947→        if not text:
+   948→            out["rejected"].append({
+   949→                "op": kind, "reason": "replacement text is empty",
+   950→            })
+   951→            return
+   952→        old = body[idx]
+   953→        if _norm(old) == _norm(text):
+   954→            out["rejected"].append({
+   955→                "op": kind, "reason": "paragraph is already that text",
+   956→            })
+   957→            return
+   958→        body[idx] = text
+   959→        out["applied"].append({
+   960→            "op": kind,
+   961→            "detail": f"'{str(old)[:40]}...' -> '{text[:40]}...'",
+   962→        })
+   963→
+   964→    elif kind == "add_paragraph":
+   965→        text = _clean_str(op.get("text"))
+   966→        if not text:
+   967→            out["rejected"].append({
+   968→                "op": kind, "reason": "the new paragraph is empty",
+   969→            })
+   970→            return
+   971→        after = _clean_str(op.get("after"))
+   972→        idx = len(body)
+   973→        if after:
+   974→            anchor = _find_para(after)
+   975→            if anchor is None:
+   976→                out["rejected"].append({
+   977→                    "op": kind,
+   978→                    "reason": f"paragraph '{after}' not found",
+   979→                })
+   980→                return
+   981→            idx = anchor + 1
+   982→        body.insert(idx, text)
+   983→        out["applied"].append({
+   984→            "op": kind, "detail": f"paragraph added at position {idx + 1}",
+   985→        })
+   986→
+   987→    else:  # remove_paragraph
+   988→        idx = _find_para(str(op.get("find") or ""))
+   989→        if idx is None:
+   990→            out["rejected"].append({
+   991→                "op": kind,
+   992→                "reason": f"paragraph '{op.get('find')}' not found",
+   993→            })
+   994→            return
+   995→        removed = body.pop(idx)
+   996→        out["applied"].append({
+   997→            "op": kind, "detail": f"removed '{str(removed)[:48]}'",
+   998→        })
+   999→
+  1000→
+  1001→def _replace_everywhere(node: Any, find: str, repl: str) -> int:
+  1002→    """Replace find->replace IN PLACE across EVERY string of the artifact
+  1003→    (skipping the volatile metadata keys — layout/paper_set are the
+  1004→    teacher's look and version choices, never prose). Case-sensitive on the
+  1005→    raw text (Sindhi/Urdu have no case; Latin finds are usually quoted
+  1006→    verbatim by the engine). Returns the number of replacements."""
+  1007→    SKIP_KEYS = {"layout", "paper_set", "main_index", "template"}
+  1008→    count = 0
+  1009→    if isinstance(node, dict):
+  1010→        for k, v in node.items():
+  1011→            if k in SKIP_KEYS:
+  1012→                continue
+  1013→            if isinstance(v, str):
+  1014→                if find in v:
+  1015→                    count += v.count(find)
+  1016→                    node[k] = v.replace(find, repl)
+  1017→            else:
+  1018→                count += _replace_everywhere(v, find, repl)
+  1019→    elif isinstance(node, list):
+  1020→        for i, v in enumerate(node):
+  1021→            if isinstance(v, str):
+  1022→                if find in v:
+  1023→                    count += v.count(find)
+  1024→                    node[i] = v.replace(find, repl)
+  1025→            else:
+  1026→                count += _replace_everywhere(v, find, repl)
+  1027→    return count
+  1028→
+  1029→
+  1030→def describe_report(report: Dict[str, Any]) -> str:
+  1031→    """One human line for the tool result / chip: what REALLY moved."""
+  1032→    applied = report.get("applied") or []
+  1033→    rejected = report.get("rejected") or []
+  1034→    parts = [a.get("detail", "") for a in applied if isinstance(a, dict)]
+  1035→    line = "; ".join(p for p in parts if p)
+  1036→    if rejected and not applied:
+  1037→        reasons = "; ".join(
+  1038→            r.get("reason", "") for r in rejected[:3] if isinstance(r, dict)
+  1039→        )
+  1040→        line = f"nothing applied — {reasons}"
+  1041→    elif rejected:
+  1042→        line += f" ({len(rejected)} op(s) rejected)"
+  1043→    return line[:400]
+  1044→
+  1045→
+  1046→# The wire contract string the engine prompt teaches (kept next to the
+  1047→# applier so the two can never drift apart in review).
+  1048→EDIT_OPS_SHAPE = (
+  1049→    'EITHER a surgical patch: {"mode": "ops", "ops": [ ... ]} with ops drawn '
+  1050→    "from —\n"
+  1051→    '  {"op": "set_header", "field": "institution_name_verbatim|exam_title|'
+  1052→    'class_or_grade|subject_name|date_or_session", "value": str}\n'
+  1053→    '  {"op": "edit_question", "match": "<question number or unique text '
+  1054→    'substring>", "text": str|null, "marks": number|null, "options": '
+  1055→    '["..."]|null, "translation": str|null, "number": str|null} (include ONLY '
+  1056→    "the fields that change)\n"
+  1057→    '  {"op": "add_question", "text": str, "marks": number|null, "options": '
+  1058→    '["..."]|null, "section": str|null, "after": str|null}\n'
+  1059→    '  {"op": "remove_question", "match": "<number or substring>"}\n'
+  1060→    '  {"op": "keep_questions", "match": ["<number or unique text substring>", '
+  1061→    '...]|null, "only": "mcq"|"descriptive"|null, "renumber": true|false} — keep '
+  1062→    "ONLY the questions that match ANY of the match tokens (or the whole mcq/"
+  1063→    "descriptive type when only= is given) and REMOVE everything else; the "
+  1064→    'worker renumbers and recomputes the total. This is THE op for "MCQs only", '
+  1065→    '"sirf economy ke MCQs rakho", "keep only the questions I listed": pick the '
+  1066→    "matches yourself from the paper (numbers are safest), never one-op-per-"
+  1067→    "question removal\n"
+  1068→    '  {"op": "remove_questions", "match": [...]|null, "only": "mcq"|'
+  1069→    '"descriptive"|null} — remove EVERY matching question in one sweep ("remove '
+  1070→    'all geography questions")\n'
+  1071→    '  {"op": "rename_section", "match": "<title or substring>", "title": '
+  1072→    "str|null, \"instructions\": str|null}\n"
+  1073→    '  {"op": "replace_text", "find": str, "replace": str}\n'
+  1074→    '  {"op": "set_total_marks", "value": number}\n'
+  1075→    "OR, when the change needs NEW authored content across many questions "
+  1076→    '(make them harder, add 5 questions, rewrite the tone), a full rewrite: '
+  1077→    '{"mode": "rewrite", "artifact": <the complete updated '
+  1078→    'artifact JSON>}. Choose "ops" whenever the change touches specific, '
+  1079→    "nameable places — it is exact and loses nothing."
+  1080→)
+  1081→
