@@ -2284,8 +2284,35 @@ Gemini 3.5 Live Transcribe" — the mic subsystem was removed COMPLETELY in
 asks are the contract. If speak-back is wanted again, it is a fresh
 numbered order, not a silent rebuild.
 
-GATES: pytest 481 passed (22 new: the teacher-memory learning/digest/
-durable-mirror-memo/reset suite + the topic-radar key/classification/
-zero-bloat/negative-cache/hit-meter suite, all offline); tsc --noEmit
-clean; ROADMAP gains section 7 (the lean asks, shipped) + the P1.5 ledger
-row. Next per the ship order: P2 board blueprints.
+PROD HARDENING (two live-caught addenda, shipped in the same entry):
+(1) the topic radar's transient guard — a fully-empty probe pair retries
+ONCE before the negative cache swallows it, and an empty topic row now
+expires in HOURS (SOURCE_TTL_EMPTY_HOURS) instead of riding the ready
+bundle's 14-day TTL; force=true lets an honest retry re-probe past a
+cached answer; (2) the probes now HUNT what they mean: probe-specific
+hints ride Gemini grounding through an additive prompt_hint parameter on
+book_source._search_via_gemini (#66 callers byte-identical, DDG fallback,
+tr._one_probe the single injectable seam) — the generic "list result
+links" prompt under-served both intents; the study-material classifier
+widened (worksheet/notes/exercises/MCQs/sample-paper/solved/practice
+titles count, not just raw .pdf URLs).
+
+GATES: pytest 483 passed (24 new across the teacher-memory and topic-radar
+suites, all offline, zero live network); tsc --noEmit clean; deploy READY
+(~65s) x3 (the entry + both addenda); PRODUCTION verified end-to-end —
+teacher-memory PUT -> GET durable:true (digest 221 chars) -> the JSON doc
+read back byte-level off the store-data branch (store/{scope}/
+teacher-memory.json) -> DELETE reset landed ("teacher memory reset"
+commit) -> GET honest empty; topic-radar cache hit path live (repeat =
+cached:true, zero web calls), ready probes returned 4 YouTube lessons on
+two topics; the grounding backend was quota-throttled during the last
+verification window (chat wire ping ok — environmental, the 6h negative
+TTL self-heals); BROWSER-verified on the real site: the rail renders the
+three flat sections (56px Naya Question Paper, Haal ke Papers with 60px
+rows + always-visible Kholein/Copy/Hataein, Saved Format + Madad Chahiye
+doors 52px, the Mehmaan chip 56px), the HelpSheet opens/closes with its
+four steps, Kholein opens a chat, Copy created "Physics Ch 4 Test — Copy"
+in one tap and opened it, two-tap delete removed rows, and the mobile
+drawer carries the same sections with every measured target 44-56px.
+ROADMAP gains section 7 (the lean asks, shipped) + the P1.5 ledger row.
+Next per the ship order: P2 board blueprints.
