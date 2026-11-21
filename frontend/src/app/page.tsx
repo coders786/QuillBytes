@@ -3524,23 +3524,12 @@ export default function ChatPage() {
                 {/* THE FIRST-LINE GUIDE (worklog #38, research-shaped): one
                     calm Roman-Urdu sentence that teaches typing with a
                     concrete example. It lives on the empty state only and
-                    retires the moment the conversation starts. WHILE THE
-                    FIRST MEETING (#72) is open, THE WIZARD REPLACES it —
-                    the new teacher's first question is "Aap kaun hain?",
-                    not "kya banana hai". */}
-                {onboardingChecked && onboardingQ ? (
-                  <div className="mt-4 w-full max-w-sm">
-                    <OnboardingFlow
-                      initialQuestion={onboardingQ}
-                      onDone={handleOnboardingDone}
-                      onSkip={handleOnboardingSkip}
-                    />
-                  </div>
-                ) : (
-                  <p className="mt-2 text-[12.5px] font-semibold text-emerald-700/90 text-center max-w-sm leading-snug">
-                    Salam! Yahan likhein — jaise "Class 4 ki Urdu test banayen".
-                  </p>
-                )}
+                    retires the moment the conversation starts. THE FIRST
+                    MEETING (#74) is the FULL-SCREEN TAKEOVER rendered at
+                    the page's top level — the hero stays calm behind it. */}
+                <p className="mt-2 text-[12.5px] font-semibold text-emerald-700/90 text-center max-w-sm leading-snug">
+                  Salam! Yahan likhein — jaise "Class 4 ki Urdu test banayen".
+                </p>
 
                 {/* The essentials pop-ups (user mandate: asked in chat,
                     shown as AI messages). */}
@@ -4819,6 +4808,18 @@ export default function ChatPage() {
         onClose={() => setSettingsOpen(false)}
         onRedoProfile={handleRedoProfile}
       />
+
+      {/* THE FIRST MEETING, FIRST TIME = THE FULL-SCREEN TAKEOVER (#74): the
+          researched big-company pattern — nothing behind the wizard, one
+          question per screen, the progress bar honest, back and skip both
+          live. The redo door below keeps its floating sheet. */}
+      {!onboardingRedo && onboardingChecked && onboardingQ && (
+        <OnboardingFlow
+          initialQuestion={onboardingQ}
+          onDone={handleOnboardingDone}
+          onSkip={handleOnboardingSkip}
+        />
+      )}
 
       {/* THE FIRST MEETING, REDO MODE (#72): the settings door re-opens the
           wizard as a floating sheet over whatever was on screen — the

@@ -1,7 +1,8 @@
-"""api/onboarding — THE FIRST MEETING endpoints (#72).
+"""api/onboarding — THE FIRST MEETING endpoints (#72, #74).
 
 GET    /api/onboarding/status   -> {done, question, profile, durable}
 POST   /api/onboarding/answer   {question_id, value} -> next question or done
+POST   /api/onboarding/back     -> one step back: the last answer unwrites
 POST   /api/onboarding/skip     -> done (an honest skip, never a lie)
 POST   /api/onboarding/restart  -> the redo door (the wizard re-opens)
 
@@ -57,6 +58,14 @@ def onboarding_skip(
     institution_id: str = Depends(_inst),
 ) -> Dict[str, Any]:
     return ob.skip(db, institution_id)
+
+
+@router.post("/back")
+def onboarding_back(
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(_inst),
+) -> Dict[str, Any]:
+    return ob.back(db, institution_id)
 
 
 @router.post("/restart")

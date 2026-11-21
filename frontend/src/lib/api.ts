@@ -1409,11 +1409,15 @@ export interface TeacherMemoryProfile {
   subjects?: string[];
   school_name?: string;
   teacher_name?: string;
-  /** #72 the FIRST MEETING keys (labels via onboardingLabel) */
+  /** #72 the FIRST MEETING keys (labels via onboardingLabel); #74 widens
+   *  the vocabulary — the typist's work focus and the worker's own words. */
   role?: string;
   school_type?: string;
   medium?: string;
   board?: string;
+  work_focus?: string;
+  role_other?: string;
+  doc_kinds?: string[];
   exam_defaults?: Record<string, string>;
   topics_recent?: string[];
   last_template?: { id?: string; name?: string; at?: string | null } | null;
@@ -1519,6 +1523,10 @@ export const ONBOARDING_LABELS: Record<string, Record<string, string>> = {
     academy_ustad: "Academy/Tuition Ustad",
     principal: "Principal/Coordinator",
     home_tutor: "Home Tutor",
+    student: "Student",
+    typist: "Typist/Computer Operator",
+    lawyer: "Advocate/Lawyer",
+    other: "Other Work",
   },
   school_type: {
     government: "Government School",
@@ -1541,6 +1549,12 @@ export const ONBOARDING_LABELS: Record<string, Record<string, string>> = {
     other: "Other Board",
   },
   medium: { english: "English", urdu: "Urdu", sindhi: "Sindhi" },
+  work_focus: {
+    papers: "School/College Papers",
+    applications: "Applications & Letters",
+    notes: "Notes & Handouts",
+    mixed: "Mixed Typing Work",
+  },
 };
 
 export function onboardingLabel(field: string, key?: string | null): string {
@@ -1588,6 +1602,23 @@ export async function skipOnboarding(): Promise<boolean> {
     return res.ok;
   } catch {
     return false;
+  }
+}
+
+/** THE BACK DOOR (#74, the big-company law — a misclick must never cost
+ *  the whole walk): one step back unwrites the last answer server-side and
+ *  returns the re-asked question. A dead wire returns null (the wizard
+ *  stays put — never goes forward on a failed back). */
+export async function backOnboarding(): Promise<OnboardingAnswerOut | null> {
+  try {
+    const res = await queuedFetch(`${API_BASE}/onboarding/back`, {
+      method: "POST",
+      headers: getHeaders(),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as OnboardingAnswerOut;
+  } catch {
+    return null;
   }
 }
 

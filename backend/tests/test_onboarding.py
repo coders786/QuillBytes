@@ -109,7 +109,10 @@ def test_fresh_profile_first_question_is_who(db_session, mirror_only):
     assert q["step"] == 1
     assert q["kind"] == "single"
     values = [o["value"] for o in q["options"]]
-    assert values == ["school_teacher", "academy_ustad", "principal", "home_tutor"]
+    assert values == [
+        "school_teacher", "academy_ustad", "principal", "home_tutor",
+        "student", "typist", "lawyer", "other",
+    ]
 
 
 def test_school_teacher_walk_order(db_session, mirror_only):
@@ -410,3 +413,179 @@ def test_api_restart_door(db_session, mirror_only):
         assert body["profile"]["role"] == ""
     finally:
         app.dependency_overrides.pop(get_db, None)
+
+
+# ---------------------------------------------------------------------------
+# #74 THE WIDER PAKISTAN — student, typist, advocate, and every other kaam;
+# and the BACK DOOR (a misclick must never cost the whole walk)
+# ---------------------------------------------------------------------------
+
+def test_student_branch_walk(db_session, mirror_only):
+    """The student reads their OWN class, names their school, meets the
+    board at matric, and picks subjects — but never the school-type."""
+    r1 = ob.answer(db_session, "inst-ob", "who", "student")
+    assert r1["question"]["id"] == "school"           # no teach_place
+    assert "parhte hain" in r1["question"]["prompt"]  # the student's voice
+    r2 = ob.answer(db_session, "inst-ob", "school", "Govt Degree College")
+    assert r2["question"]["id"] == "level"
+    assert "parhte hain" in r2["question"]["prompt"]
+    r3 = ob.answer(db_session, "inst-ob", "level", "matric")
+    assert r3["question"]["id"] == "board"
+    r4 = ob.answer(db_session, "inst-ob", "board", "karachi")
+    assert r4["question"]["id"] == "medium"
+    r5 = ob.answer(db_session, "inst-ob", "medium", "english")
+    assert r5["question"]["id"] == "subjects"
+    r6 = ob.answer(db_session, "inst-ob", "subjects", ["physics", "math"])
+    assert r6["question"]["id"] == "name"
+    assert r6["profile"]["subjects"] == ["Physics", "Math"]
+    assert r6["profile"]["class_level"] == "matric"
+
+
+def test_student_primary_level_skips_board(db_session, mirror_only):
+    ob.answer(db_session, "inst-ob", "who", "student")
+    ob.answer(db_session, "inst-ob", "school", "Little Angels")
+    r = ob.answer(db_session, "inst-ob", "level", "primary")
+    assert r["question"]["id"] == "medium"  # no board for primary
+
+
+def test_typist_branch_walk(db_session, mirror_only):
+    """The typist's keyboard has no classroom: work kind -> shop name ->
+    language -> name. No school-type, no level, no board, no subjects."""
+    r1 = ob.answer(db_session, "inst-ob", "who", "typist")
+    assert r1["question"]["id"] == "typist_work"
+    r2 = ob.answer(db_session, "inst-ob", "typist_work", "papers")
+    assert r2["question"]["id"] == "school"
+    assert "Dukaan / office" in r2["question"]["prompt"]
+    r3 = ob.answer(db_session, "inst-ob", "school", "Ravi Typing Center")
+    assert r3["question"]["id"] == "medium"
+    assert "documents" in r3["question"]["prompt"]     # the typist's voice
+    r4 = ob.answer(db_session, "inst-ob", "medium", "urdu")
+    assert r4["question"]["id"] == "name"
+    r5 = ob.answer(db_session, "inst-ob", "name", "Imran Bhai")
+    assert r5["done"] is True
+    prof = r5["profile"]
+    assert prof["work_focus"] == "papers"
+    assert prof["role"] == "typist"
+    digest = tm.digest(db_session, "inst-ob")
+    assert "Office/Shop: Ravi Typing Center" in digest
+    assert "Main typing work: School/College Papers" in digest
+    assert "Class:" not in digest and "Subjects:" not in digest
+
+
+def test_lawyer_branch_walk(db_session, mirror_only):
+    """The advocate names their shelf, then their chamber — no classroom."""
+    r1 = ob.answer(db_session, "inst-ob", "who", "lawyer")
+    assert r1["question"]["id"] == "lawyer_docs" and r1["question"]["kind"] == "multi"
+    values = [o["value"] for o in r1["question"]["options"]]
+    assert "arzi" in values and "mukhtarnama" in values
+    r2 = ob.answer(db_session, "inst-ob", "lawyer_docs", ["arzi", "notice"])
+    assert r2["question"]["id"] == "school"
+    assert "Chamber" in r2["question"]["prompt"]
+    r3 = ob.answer(db_session, "inst-ob", "school", "Malir Kacheri Chamber")
+    assert r3["question"]["id"] == "medium"
+    r4 = ob.answer(db_session, "inst-ob", "medium", "english")
+    assert r4["question"]["id"] == "name"
+    r5 = ob.answer(db_session, "inst-ob", "name", "Advocate Saleem")
+    assert r5["done"] is True
+    prof = r5["profile"]
+    assert prof["doc_kinds"] == ["Arzi / application", "Legal notice"]  # labels
+    digest = tm.digest(db_session, "inst-ob")
+    assert "Chamber: Malir Kacheri Chamber" in digest
+    assert "Documents they make: Arzi / application, Legal notice" in digest
+    assert "Class:" not in digest and "Board:" not in digest
+
+
+def test_other_branch_walk(db_session, mirror_only):
+    """Every other kaam speaks for itself: own words -> own shelf."""
+    r1 = ob.answer(db_session, "inst-ob", "who", "other")
+    assert r1["question"]["id"] == "other_work" and r1["question"]["kind"] == "text"
+    r2 = ob.answer(db_session, "inst-ob", "other_work", "Clerk jo office ke forms banata hai")
+    assert r2["question"]["id"] == "worker_docs"
+    values = [o["value"] for o in r2["question"]["options"]]
+    assert "resumes" in values and "applications" in values
+    r3 = ob.answer(db_session, "inst-ob", "worker_docs", ["applications", "forms"])
+    assert r3["question"]["id"] == "school"
+    r4 = ob.answer(db_session, "inst-ob", "school", "")
+    assert r4["question"]["id"] == "medium"
+    r5 = ob.answer(db_session, "inst-ob", "medium", "urdu")
+    assert r5["question"]["id"] == "name"
+    r6 = ob.answer(db_session, "inst-ob", "name", "Naseem")
+    assert r6["done"] is True
+    prof = r6["profile"]
+    assert prof["role_other"] == "Clerk jo office ke forms banata hai"
+    assert prof["doc_kinds"] == ["Applications / arzi", "Forms"]
+    digest = tm.digest(db_session, "inst-ob")
+    assert "Work: Clerk jo office ke forms banata hai" in digest
+    assert "Documents they make: Applications / arzi, Forms" in digest
+
+
+def test_back_unwrites_the_last_answer(db_session, mirror_only):
+    """THE BACK DOOR — one step back UNWRITES one answer: the level answer
+    clears, so the walk re-asks it honestly (not just re-shows)."""
+    ob.answer(db_session, "inst-ob", "who", "school_teacher")
+    ob.answer(db_session, "inst-ob", "teach_place", "government")
+    ob.answer(db_session, "inst-ob", "school", "GBHS City")
+    r = ob.answer(db_session, "inst-ob", "level", "matric")
+    assert r["question"]["id"] == "board"
+    b = ob.back(db_session, "inst-ob")
+    assert b["done"] is False
+    assert b["question"]["id"] == "level"              # the walk steps back
+    assert b["profile"]["class_level"] == ""           # ...and UNWRITES
+    assert "level" not in (b["profile"]["onboarding"]["answered"] or [])
+    # re-answering differently works — the old answer is really gone
+    r2 = ob.answer(db_session, "inst-ob", "level", "primary")
+    assert r2["question"]["id"] == "medium"            # primary: no board
+
+
+def test_back_from_who_reopens_the_first_question(db_session, mirror_only):
+    ob.answer(db_session, "inst-ob", "who", "home_tutor")
+    b = ob.back(db_session, "inst-ob")
+    assert b["question"]["id"] == "who"
+    assert b["profile"]["role"] == ""
+
+
+def test_back_on_fresh_profile_changes_nothing(db_session, mirror_only):
+    b = ob.back(db_session, "inst-ob")
+    assert b["question"]["id"] == "who"
+    assert b["profile"]["onboarding"]["answered"] == []
+
+
+def test_back_across_a_multi_shelf_empties_it(db_session, mirror_only):
+    """A multi answer (the advocate's shelf) unwrites to an EMPTY list —
+    the re-asked question must never come pre-ticked."""
+    ob.answer(db_session, "inst-ob", "who", "lawyer")
+    ob.answer(db_session, "inst-ob", "lawyer_docs", ["arzi"])
+    b = ob.back(db_session, "inst-ob")
+    assert b["question"]["id"] == "lawyer_docs"
+    assert b["profile"]["doc_kinds"] == []
+
+
+def test_api_back_door(db_session, mirror_only):
+    app.dependency_overrides[get_db] = lambda: db_session
+    try:
+        client = TestClient(app)
+        headers = {"x-institution-id": "inst-api3"}
+        client.post("/api/onboarding/answer", json={"question_id": "who", "value": "student"}, headers=headers)
+        bk = client.post("/api/onboarding/back", headers=headers)
+        assert bk.status_code == 200
+        body = bk.json()
+        assert body["done"] is False
+        assert body["question"]["id"] == "who"
+        assert body["profile"]["role"] == ""
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def test_restart_door_also_clears_the_wider_shelves(db_session, mirror_only):
+    """#74: the redo clears work_focus / role_other / doc_kinds with the
+    rest of the wizard's facts."""
+    for qid, val in [("who", "typist"), ("typist_work", "papers"),
+                     ("school", "Ravi Center"), ("medium", "urdu"),
+                     ("name", "Imran")]:
+        ob.answer(db_session, "inst-ob", qid, val)
+    r = ob.restart(db_session, "inst-ob")
+    prof = r["profile"]
+    assert prof["work_focus"] == ""
+    assert prof["role_other"] == ""
+    assert prof["doc_kinds"] == []
+    assert prof["school_name"] == "Ravi Center"  # learned facts survive

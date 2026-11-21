@@ -48,13 +48,64 @@ ROLE_OPTIONS = [
     ("academy_ustad", "Academy / tuition parhata hoon"),
     ("principal", "Principal / coordinator hoon"),
     ("home_tutor", "Ghar par tuition parhata hoon"),
+    # THE WIDER PAKISTAN (#74): Golu's documents are not only exams — the
+    # typist types them, the student reads them, the advocate drafts them,
+    # and every other kaam still needs an arzi, a letter, a CV.
+    ("student", "Student hoon"),
+    ("typist", "Typist / computer operator hoon"),
+    ("lawyer", "Advocate / lawyer hoon"),
+    ("other", "Koi aur kaam karta hoon"),
 ]
 ROLE_LABEL = {
     "school_teacher": "School Teacher",
     "academy_ustad": "Academy/Tuition Ustad",
     "principal": "Principal/Coordinator",
     "home_tutor": "Home Tutor",
+    "student": "Student",
+    "typist": "Typist/Computer Operator",
+    "lawyer": "Advocate/Lawyer",
+    "other": "Other Work",
 }
+
+# The TEACHER-SHAPED questions (level, subjects, board) only meet the
+# education personas — the typist never sees "kaunse subjects parhati hain?".
+EDU_ROLES = frozenset({"school_teacher", "academy_ustad", "principal", "home_tutor", "student"})
+
+WORK_FOCUS_OPTIONS = [
+    ("papers", "School/college ke papers"),
+    ("applications", "Applications aur letters"),
+    ("notes", "Notes aur handouts"),
+    ("mixed", "Sab kuch thora thora"),
+]
+WORK_FOCUS_LABEL = {
+    "papers": "School/College Papers",
+    "applications": "Applications & Letters",
+    "notes": "Notes & Handouts",
+    "mixed": "Mixed Typing Work",
+}
+
+# The advocate's shelf (stored as LABELS — they ride the digest verbatim,
+# same storage law as subjects).
+DOC_KINDS_OPTIONS = [
+    ("arzi", "Arzi / application"),
+    ("affidavit", "Affidavit"),
+    ("mukhtarnama", "Mukhtarnama / power of attorney"),
+    ("notice", "Legal notice"),
+    ("agreement", "Iqrarnama / agreement"),
+    ("other_legal", "Koi aur legal draft"),
+]
+DOC_KINDS_LABEL = {k: v for k, v in DOC_KINDS_OPTIONS}
+
+# Every other kaam's shelf — the arzi-letter-CV world.
+DOC_KINDS_WORKER_OPTIONS = [
+    ("applications", "Applications / arzi"),
+    ("letters", "Khat / letters"),
+    ("resumes", "CV / resume"),
+    ("reports", "Report / documentation"),
+    ("notes", "Notes ya material"),
+    ("forms", "Forms"),
+]
+DOC_KINDS_WORKER_LABEL = {k: v for k, v in DOC_KINDS_WORKER_OPTIONS}
 
 SCHOOL_TYPE_OPTIONS = [
     ("government", "Government school"),
@@ -105,8 +156,9 @@ _SUBJECTS_CAP = 8
 _TOPICS_CAP = 8
 
 # The #72 onboarding-owned string fields (the profile answers the FIRST
-# MEETING wizard writes; turn-learning never overwrites these).
-ONBOARDING_FIELDS = ("role", "school_type", "medium", "board")
+# MEETING wizard writes; turn-learning never overwrites these). #74 widens
+# the vocabulary: the typist's work kind and the worker's own words.
+ONBOARDING_FIELDS = ("role", "school_type", "medium", "board", "work_focus", "role_other")
 
 # The in-process durable-read memo {institution_id: (expires, profile)}.
 _MEMO: Dict[str, Tuple[float, Dict[str, Any]]] = {}
@@ -153,6 +205,9 @@ def empty_profile() -> Dict[str, Any]:
         "school_type": "",       # #72: Government / Private / Community
         "medium": "",            # #72: English / Urdu / Sindhi (paper language)
         "board": "",             # #72: Karachi / Sindh / Punjab / Federal / ...
+        "work_focus": "",        # #74: the typist's main work kind
+        "role_other": "",        # #74: the worker's own words for their kaam
+        "doc_kinds": [],         # #74: the advocate's / worker's document shelf
         "exam_defaults": {},     # exam_type / total_marks / duration / question_style / question_count
         "topics_recent": [],     # newest first
         "last_template": None,   # {id, name, at}
@@ -297,23 +352,46 @@ def digest(db: Session, institution_id: Optional[str]) -> str:
 
 def digest_for_prompt(profile: Optional[Dict[str, Any]], max_chars: int = 700) -> str:
     """A few plain lines the model reads as the teacher's standing context.
-    Sparse profile -> "" (never spends tokens on noise)."""
+    Sparse profile -> "" (never spends tokens on noise). #74: the lines are
+    ROLE-AWARE — the advocate reads "Chamber", the typist reads "Office",
+    the student reads their class, and every non-teacher persona gets one
+    line telling the model what documents this person actually makes."""
     prof = _normalize_profile(profile or {})
+    role = prof.get("role")
+    # #74 the class/subjects lines are the EDUCATION personas' lines — but a
+    # profile the turns learned BEFORE the wizard (role unknown, "") keeps
+    # them: the old behavior is the safe default, never a regression.
+    edu_or_unknown = (not role) or role in EDU_ROLES
     lines: List[str] = []
-    if prof.get("class_level"):
+    if prof.get("class_level") and edu_or_unknown:
         lines.append(f"Class: {prof['class_level']}")
     subjects = [s for s in (prof.get("subjects") or []) if s]
-    if subjects:
+    if subjects and edu_or_unknown:
         lines.append("Subjects: " + ", ".join(subjects[:5]))
     if prof.get("school_name"):
-        school_line = f"School: {prof['school_name']}"
+        # #74 one field, many doors: the label speaks the reader's language.
+        place = "School"
+        if role == "lawyer":
+            place = "Chamber"
+        elif role == "typist":
+            place = "Office/Shop"
+        elif role == "student":
+            place = "School/College"
+        school_line = f"{place}: {prof['school_name']}"
         if prof.get("school_type"):
             school_line += f" ({_display_label(SCHOOL_TYPE_LABEL, prof['school_type'])})"
         lines.append(school_line)
     # #72 the FIRST MEETING facts — medium decides the paper's language, the
     # board decides its curriculum shape; never re-ask what rides here.
-    if prof.get("role"):
-        lines.append(f"Role: {_display_label(ROLE_LABEL, prof['role'])}")
+    if role:
+        lines.append(f"Role: {_display_label(ROLE_LABEL, role)}")
+    if prof.get("role_other"):
+        lines.append(f"Work: {prof['role_other']}")
+    if prof.get("work_focus"):
+        lines.append(f"Main typing work: {_display_label(WORK_FOCUS_LABEL, prof['work_focus'])}")
+    dks = [d for d in (prof.get("doc_kinds") or []) if d]
+    if dks:
+        lines.append("Documents they make: " + ", ".join(dks[:6]))
     if prof.get("medium"):
         lines.append(f"Medium of instruction: {_display_label(MEDIUM_LABEL, prof['medium'])} — write the paper in it")
     if prof.get("board"):
@@ -352,6 +430,9 @@ def _normalize_profile(prof: Dict[str, Any]) -> Dict[str, Any]:
     out["teacher_name"] = _clean_str(prof.get("teacher_name"), 120)
     for k in ONBOARDING_FIELDS:
         out[k] = _clean_str(prof.get(k), 60)
+    dks = prof.get("doc_kinds")
+    if isinstance(dks, list):
+        out["doc_kinds"] = [_clean_str(d, 60) for d in dks if _clean_str(d)][:_SUBJECTS_CAP]
     ob = prof.get("onboarding")
     ob_out = {"done": False, "skipped": False, "answered": [], "redo": False}
     if isinstance(ob, dict):
@@ -596,6 +677,12 @@ def apply_onboarding(
         # The wizard's list leads; anything the turns learned joins behind it.
         learned = [s for s in (profile.get("subjects") or []) if s not in subs]
         profile["subjects"] = (_uniq([_clean_str(s, 60) for s in subs if _clean_str(s)]) + learned)[:_SUBJECTS_CAP]
+    dks = patch.get("doc_kinds")
+    if isinstance(dks, list) and dks:
+        # #74 the advocate's / worker's document shelf — the wizard's list
+        # leads, the same law subjects follow.
+        learned_dk = [d for d in (profile.get("doc_kinds") or []) if d not in dks]
+        profile["doc_kinds"] = (_uniq([_clean_str(d, 60) for d in dks if _clean_str(d)]) + learned_dk)[:_SUBJECTS_CAP]
 
     ob = dict(profile.get("onboarding") or {})
     if done or skipped:
@@ -619,14 +706,53 @@ def apply_onboarding(
     return profile
 
 
+def revert_onboarding_answer(
+    db: Session,
+    institution_id: Optional[str],
+    field: str,
+    kind: str,
+) -> Dict[str, Any]:
+    """THE BACK DOOR (#74, the big-company law: DocuSign ships Skip AND
+    Back) — one step back must UNDO one answer, not just re-show it. The
+    last answered node id pops off the ledger and the field it wrote clears
+    (a multi shelf empties, a string returns to ""), so the re-answered
+    question writes fresh and the walk never lies. The caller (the tree)
+    supplies field+kind — this layer owns no node definitions, so no cycle."""
+    scope = _scope(institution_id)
+    profile = _merge_profiles(_durable_read(scope) or {}, _mirror_read(db, scope) or {})
+    ob = dict(profile.get("onboarding") or {})
+    answered = [a for a in (ob.get("answered") or []) if _clean_str(a, 40)]
+    popped = answered.pop() if answered else None
+    ob["answered"] = answered[:20]
+    ob["done"] = False
+    ob["skipped"] = False
+    profile["onboarding"] = ob
+    if popped and field:
+        # The undo must UNWRITE, not just re-ask: a stale field would steer
+        # the walk down the OLD branch (and _answered() would skip the node
+        # the ledger just forgot). Clearing `role` too is safe — the walk
+        # ALWAYS starts from the top of the tree, so an empty role simply
+        # re-opens "Aap kaun hain?" before any branch predicate is read.
+        profile[field] = [] if kind == "multi" else ""
+    profile["updated_at"] = _iso(datetime.now(timezone.utc))
+    profile = _normalize_profile(profile)
+    _mirror_write(db, scope, profile, "onboarding")
+    _durable_write(scope, profile)
+    with _MEMO_LOCK:
+        _MEMO[scope] = (time.time() + _MEMO_TTL_S, dict(profile))
+    return profile
+
+
 def restart_onboarding(db: Session, institution_id: Optional[str]) -> Dict[str, Any]:
-    """The redo door (#72): the four onboarding-owned facts clear and the
+    """The redo door (#72): the onboarding-owned facts clear and the
     wizard re-opens; learned school / name / subjects / class_level stay —
-    a redo, not a wipe."""
+    a redo, not a wipe. #74: the typist's work focus, the worker's own
+    words and the document shelf clear with the rest of the wizard's."""
     scope = _scope(institution_id)
     profile = _merge_profiles(_durable_read(scope) or {}, _mirror_read(db, scope) or {})
     for k in ONBOARDING_FIELDS:
         profile[k] = ""
+    profile["doc_kinds"] = []
     profile["onboarding"] = {"done": False, "skipped": False, "answered": [], "redo": True}
     profile["updated_at"] = _iso(datetime.now(timezone.utc))
     profile = _normalize_profile(profile)

@@ -2449,3 +2449,75 @@ button, whose tap threw no error; the wizard's inline mic dictated "New
 Era Public School" into the school-name question and the memory strip
 showed it instantly ("Golu yaad rakhta hai: New Era Public School").
 Next per the ship order: P2 board blueprints.
+
+## #74 — 2026-11-22 · THE BIG-COMPANY TAKEOVER: the first meeting goes full-screen and Golu meets the whole of Pakistan — student, typist, advocate, aur har kaam
+
+User mandate: "full screen first time onboarding questions like big
+companies do so research those and make it frictionless. also find anyone
+also typist or student or any worker like lawyer and more branched
+thoughts.." — two orders in one breath: the #72 wizard's FORM becomes the
+researched big-company takeover, and its PERSONAS stop at the school gate.
+
+THE RESEARCH (live, cited in the session): Appcues/Growth.Design/NN/g
+teardowns of Notion, Duolingo, Grammarly, Slack, DocuSign — the shared
+laws, each now STRUCTURAL in OnboardingFlow.tsx: (1) FULL-SCREEN TAKEOVER,
+one question per screen — Clay's one-question forms lift completion
+60-70%; the wizard is `fixed inset-0` rendered at the page's top level
+(the hero stays calm behind it), the redo door keeps its #72 floating
+sheet; (2) THE PROGRESS BAR STAYS HONEST — a full-bleed emerald bar fed by
+the SERVER's branch math, so a skipped branch SHORTENS the bar (relief,
+not dread); (3) BACK SHIPS WITH SKIP — DocuSign's law, and the back is
+HONEST: POST /api/onboarding/back pops the last answered node off the
+ledger and tm.revert_onboarding_answer UNWRITES its field (multi shelves
+empty to [], strings return to ""), so the re-ask never lies and the
+branches never route on a stale answer; the walk's top-down order makes
+clearing even `role` safe (an empty role simply re-opens "Aap kaun hain?");
+(4) SINGLE-SELECT ADVANCES INSTANTLY (Duolingo's one easy tap), multi
+keeps its Continue (Grammarly), text keeps Enter + autofocus + the #73
+mic; (5) the completion CELEBRATES full-screen (found live: the first
+build's done-card rendered beside the app instead of over it — caught in
+the browser loop, fixed to fixed inset-0).
+
+THE WIDER PAKISTAN (#74 personas): the who-question now carries EIGHT
+faces, each a lucide icon on Notion-style cards — school_teacher,
+academy_ustad, principal, home_tutor AND student, typist, lawyer, other.
+Every persona gets its OWN branch, backed by the answer before it (the
+Appcues law: a welcome survey that doesn't change the next screen is a
+tax): the STUDENT reads "Aap kis class mein parhte hain?" and "Kaunsa
+board follow karte ho?" (one node, many voices — prompts/hints are now
+callables of the profile); the TYPIST is asked "Aap ka zyada tar kaam kya
+hoti hai?" (work_focus) then their DUKAAN, and never sees level/board/
+subjects; the ADVOCATE picks their shelf (arzi, affidavit, mukhtarnama,
+notice, iqrarnama) then their CHAMBER; EVERY OTHER KAAM speaks in its own
+words (role_other) then picks its shelf (applications, letters, CVs,
+reports, forms). THE DIGEST SPEAKS THE PERSONA: School:/Chamber:/Office-
+Shop:/School-College: labels per role, "Work:" and "Main typing work:"
+and "Documents they make:" lines for the non-teacher personas, and the
+class/subjects lines gate on EDU_ROLES while a role-unknown profile (the
+turns learned before the wizard) keeps them — the old behavior is the
+safe default, never a regression. The MemoryStrip and the completion card
+lead with the persona's own face; ONBOARDING_FIELDS gains work_focus and
+role_other (the settings door's redo clears them and doc_kinds too).
+
+GATES: pytest 515 passed (11 new: the four persona walks, the back door's
+unwrite incl. the multi shelf and the who-node, back on a fresh profile,
+the API back door, the redo's wider clear, primary-student-no-board);
+tsc --noEmit clean; deploy READY (~65s); BROWSER-verified on
+localhost:3100 (frontend :3100 + uvicorn :8000) desktop 1280px AND mobile
+390px: the takeover covers everything, the who-grid renders 8 icon cards,
+"Student hoon" walked school->level->board->medium->subjects->name with
+the student's own phrasing, Wapas from the level question returned to the
+school question AND unwrote it server-side (answered ledger [who] only,
+school_name ""), the typist walk ended "Typist/Computer Operator ·
+School/College Papers · Urdu" with the digest reading "Office/Shop: Ravi
+Typing Center" + "Main typing work: School/College Papers" and NO Class/
+Subjects noise, the advocate walk ended "Advocate/Lawyer · Arzi /
+application, Legal notice · English", the worker's own words ("Clerk jo
+office ke forms banata hai") landed in role_other with their doc shelf,
+"Baad mein" closed the takeover and KEPT the learned facts (skipped:
+true, doc_kinds intact), the redo door re-opened the wizard as the
+floating sheet over the app, and the browser console/page-error log
+stayed CLEAN (the #73 hydration law holds). PROD verified by curl:
+8 personas on /status, the student branch's phrasing, the back door's
+unwrite, the lawyer shelf -> "Chamber ka naam kya hai?", the honest skip,
+homepage 200. Next per the ship order: P2 board blueprints.

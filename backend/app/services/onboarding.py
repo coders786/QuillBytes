@@ -43,6 +43,14 @@ ROLE_LABEL = tm.ROLE_LABEL
 SCHOOL_TYPE_LABEL = tm.SCHOOL_TYPE_LABEL
 BOARD_LABEL = tm.BOARD_LABEL
 MEDIUM_LABEL = tm.MEDIUM_LABEL
+# #74 the wider Pakistan: the typist's work kinds, the advocate's shelf,
+# every other kaam's documents — one vocabulary, the base layer's law.
+WORK_FOCUS = tm.WORK_FOCUS_OPTIONS
+DOC_KINDS_LAWYER = tm.DOC_KINDS_OPTIONS
+DOC_KINDS_WORKER = tm.DOC_KINDS_WORKER_OPTIONS
+DOC_KINDS_LABEL = tm.DOC_KINDS_LABEL
+DOC_KINDS_WORKER_LABEL = tm.DOC_KINDS_WORKER_LABEL
+EDU_ROLES = tm.EDU_ROLES
 
 # The subject chips BRANCH on the level answered one step before — the
 # primary teacher sees primary subjects, the matric teacher sees the science
@@ -98,6 +106,14 @@ def _role_key(profile: Dict[str, Any]) -> str:
     return str(profile.get("role") or "").strip()
 
 
+def _txt(value: Any, profile: Dict[str, Any]) -> str:
+    """A node's prompt/hint may be a plain string OR a callable of the
+    profile — the SAME question speaks each persona's language (#74): the
+    student is asked "parhte ho?", the teacher "parhati hain?", the
+    advocate about their chamber. One node, many voices."""
+    return str(value(profile)) if callable(value) else str(value)
+
+
 # ---------------------------------------------------------------------------
 # the tree — each node: id, profile field, Roman Urdu prompt, kind, options
 # (or a callable of the profile), and `applies` = the BRANCH predicate
@@ -110,8 +126,8 @@ class _Node:
         self,
         node_id: str,
         field: str,
-        prompt: str,
-        hint: str,
+        prompt: Any,
+        hint: Any,
         kind: str,
         options: Any,
         applies: Callable[[Dict[str, Any]], bool],
@@ -119,8 +135,8 @@ class _Node:
     ) -> None:
         self.id = node_id
         self.field = field          # the Teacher Context field this answer feeds
-        self.prompt = prompt        # Roman Urdu, shown big
-        self.hint = hint            # one calm explaining line
+        self.prompt = prompt        # Roman Urdu, shown big (str or fn(profile))
+        self.hint = hint            # one calm explaining line (str or fn(profile))
         self.kind = kind            # single | multi | text
         self.options = options      # [(value, label)] or callable(profile) -> same
         self.applies = applies      # THE BRANCH: profile -> show this node?
@@ -130,9 +146,11 @@ class _Node:
 _NODES: List[_Node] = [
     # STORAGE LAW: single-choice nodes store the KEY (stable, branchable —
     # the predicates read back exactly what the store wrote); labels render
-    # in the digest/UI only. Subjects store LABELS: they merge with the
-    # turn-learned subjects, which are labels too — one vocabulary.
-    # 1. WHO THEY ARE — the mandate's first question, always first.
+    # in the digest/UI only. Subjects and doc-kinds store LABELS: they merge
+    # with the turn-learned values, which are labels too — one vocabulary.
+    # 1. WHO THEY ARE — the mandate's first question, always first. #74:
+    #    the wider Pakistan answers too — student, typist, advocate, and
+    #    every other kaam.
     _Node(
         "who", "role",
         "Aap kaun hain?",
@@ -149,54 +167,103 @@ _NODES: List[_Node] = [
         "single", SCHOOL_TYPES,
         applies=lambda p: _role_key(p) in ("school_teacher", "principal"),
     ),
-    # 3. SCHOOL NAME — home tutors skip (no school to name).
+    # 2b. THE TYPIST'S WORK (#74) — what the keyboard mostly makes.
+    _Node(
+        "typist_work", "work_focus",
+        "Aap ka zyada tar kaam kya hota hai?",
+        "Golu wahi documents sab se tayyar rakhega.",
+        "single", WORK_FOCUS,
+        applies=lambda p: _role_key(p) == "typist",
+    ),
+    # 2c. THE WORKER'S OWN WORDS (#74) — no fixed shelf fits every kaam,
+    #     so the profile learns the kaam in the person's own words.
+    _Node(
+        "other_work", "role_other",
+        "Aap ka kaam kya hai?",
+        "Jaise: clerk, dukaandar, data entry — Golu isi hisaab se documents banayega.",
+        "text", [],
+        applies=lambda p: _role_key(p) == "other",
+    ),
+    # 2d. THE ADVOCATE'S SHELF (#74) — the drafts the chamber lives on.
+    _Node(
+        "lawyer_docs", "doc_kinds",
+        "Kaunse documents zyada banane hote hain?",
+        "Jitne chahein chunein — Golu wahi drafts tayyar rakhega.",
+        "multi", DOC_KINDS_LAWYER,
+        applies=lambda p: _role_key(p) == "lawyer",
+        store=lambda vals: [DOC_KINDS_LABEL.get(str(v), str(v)) for v in vals if str(v).strip()],
+    ),
+    # 2e. EVERY OTHER KAAM'S SHELF (#74) — the arzi-letter-CV world.
+    _Node(
+        "worker_docs", "doc_kinds",
+        "Kaunse documents chahiye hote hain?",
+        "Jitne chahein chunein — Golu wahi tayyar rakhega.",
+        "multi", DOC_KINDS_WORKER,
+        applies=lambda p: _role_key(p) == "other",
+        store=lambda vals: [DOC_KINDS_WORKER_LABEL.get(str(v), str(v)) for v in vals if str(v).strip()],
+    ),
+    # 3. THE PLACE'S NAME — one field, many voices: the school, the academy,
+    #    the typist's shop, the advocate's chamber, the student's college.
     _Node(
         "school", "school_name",
-        "School / academy ka naam kya hai?",
-        "Yehi naam papers ke sir par chhapega — blank chhor dein to bhi chalega.",
+        lambda p: {
+            "lawyer": "Chamber ka naam kya hai?",
+            "typist": "Dukaan / office ka naam kya hai?",
+            "student": "Aap kis school/college mein parhte hain?",
+        }.get(_role_key(p), "School / academy ka naam kya hai?"),
+        "Yehi naam documents ke sir par chhapega — blank chhor dein to bhi chalega.",
         "text", [],
         applies=lambda p: _role_key(p) != "home_tutor",
     ),
-    # 4. THE LEVEL — drives everything downstream.
+    # 4. THE LEVEL — drives everything downstream. Only the EDUCATION
+    #    personas meet it (#74): the typist's keyboard and the advocate's
+    #    chamber have no class room.
     _Node(
         "level", "class_level",
-        "Kaunse class ke students parhati hain?",
+        lambda p: "Aap kis class mein parhte hain?" if _role_key(p) == "student"
+        else "Kaunse class ke students parhati hain?",
         "Isi se papers ki mushkil aur pattern tay hogi.",
         "single", LEVELS,
-        applies=lambda p: True,
+        applies=lambda p: _role_key(p) in EDU_ROLES,
     ),
     # 5. THE BOARD — branches ON the level: senior classes follow a board,
     #    primary/middle follow the school's own judgment.
     _Node(
         "board", "board",
-        "Kaunsa board follow karte hain?",
+        lambda p: "Kaunsa board follow karte ho?" if _role_key(p) == "student"
+        else "Kaunsa board follow karte hain?",
         "Past papers aur paper pattern isi board ke mutabiq banenge.",
         "single", BOARDS,
         applies=lambda p: _level_key(p) in BOARD_LEVELS,
     ),
     # 6. THE MEDIUM — decides what language every paper is WRITTEN in.
+    #    One node, many voices (#74): the typist's keyboard, the advocate's
+    #    drafts and the worker's letters all live in a language too.
     _Node(
         "medium", "medium",
-        "Parhai kis zubaan mein hoti hai?",
-        "Golu papers isi zubaan mein likhega — English, Urdu ya Sindhi.",
+        lambda p: "Aap ke documents kis zubaan mein hote hain?" if _role_key(p) in ("typist", "lawyer", "other")
+        else "Parhai kis zubaan mein hoti hai?",
+        "Golu documents isi zubaan mein likhega — English, Urdu ya Sindhi.",
         "single", MEDIUMS,
         applies=lambda p: True,
     ),
     # 7. THE SUBJECTS — multi-select, the chips branch on the level answer.
+    #    Education personas only (#74) — the typist picks their WORK above.
     _Node(
         "subjects", "subjects",
-        "Kaunse subjects parhati hain?",
+        lambda p: "Aap ke kaunse subjects hain?" if _role_key(p) == "student"
+        else "Kaunse subjects parhati hain?",
         "Jitne chahein chunein — Golu inhi ke papers banayega.",
         "multi",
         lambda p: SUBJECTS_BY_LEVEL.get(_level_key(p), SUBJECTS_BY_LEVEL["mixed"]),
-        applies=lambda p: True,
+        applies=lambda p: _role_key(p) in EDU_ROLES,
         store=lambda vals: [SUBJECT_LABEL.get(str(v), str(v)) for v in vals if str(v).strip()],
     ),
     # 8. THE NAME — last, personal, optional.
     _Node(
         "name", "teacher_name",
         "Aap ka naam kya hai?",
-        "Ustad ka naam papers par aa sakta hai — na likhein to bhi chalega.",
+        "Naam documents par aa sakta hai — na likhein to bhi chalega.",
         "text", [],
         applies=lambda p: True,
     ),
@@ -234,8 +301,8 @@ def _question_out(profile: Dict[str, Any], node: _Node) -> Dict[str, Any]:
     opts = node.options(profile) if callable(node.options) else node.options
     return {
         "id": node.id,
-        "prompt": node.prompt,
-        "hint": node.hint,
+        "prompt": _txt(node.prompt, profile),
+        "hint": _txt(node.hint, profile),
         "kind": node.kind,
         "options": [{"value": v, "label": l} for v, l in opts],
         "step": step,       # the human step number (1-based)
@@ -328,6 +395,35 @@ def skip(db: Any, institution_id: Optional[str]) -> Dict[str, Any]:
     the wizard stops ambushing."""
     profile = tm.apply_onboarding(db, institution_id, {}, skipped=True)
     return {"done": True, "skipped": True, "question": None, "profile": profile}
+
+
+def back(db: Any, institution_id: Optional[str]) -> Dict[str, Any]:
+    """THE BACK DOOR (#74, the big-company law — DocuSign ships Skip AND
+    Back; a misclick must never cost the whole walk): the LAST answered
+    node pops off the ledger and its field unwrites, so the walk re-asks
+    it honestly. An empty ledger returns the current question unchanged —
+    step 1 has no back, and the UI hides the button there anyway."""
+    profile, durable = tm.snapshot(db, institution_id)
+    ob = profile.get("onboarding") or {}
+    answered = [a for a in (ob.get("answered") or []) if str(a).strip()]
+    if not answered:
+        node = _first_question(profile)
+        return {
+            "done": False, "skipped": False,
+            "question": _question_out(profile, node) if node else None,
+            "profile": profile, "durable": durable,
+        }
+    last_id = answered[-1]
+    node = _NODE_BY_ID.get(last_id)
+    field = node.field if node else ""
+    kind = node.kind if node else ""
+    profile = tm.revert_onboarding_answer(db, institution_id, field, kind)
+    nxt = _first_question(profile)
+    if nxt is None:
+        return {"done": True, "skipped": False, "question": None, "profile": profile,
+                "durable": tm.snapshot(db, institution_id)[1]}
+    return {"done": False, "skipped": False, "question": _question_out(profile, nxt),
+            "profile": profile, "durable": tm.snapshot(db, institution_id)[1]}
 
 
 def restart(db: Any, institution_id: Optional[str]) -> Dict[str, Any]:
