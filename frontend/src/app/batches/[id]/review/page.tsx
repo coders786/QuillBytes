@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -39,13 +39,16 @@ import {
   storageUrl,
   downloadBatchPdf,
   saveBatchPdfToDrive,
+  detectFormat,
+  fetchBatchExtractions,
 } from "@/lib/api";
 import { BackendImage } from "@/components/BackendImage";
-import type { BackendHealth, ModelOption } from "@/lib/api";
+import type { BackendHealth, ModelOption, FormatSuggestion } from "@/lib/api";
 import LiveOcrConsole from "@/components/LiveOcrConsole";
 import { UncertainText, UncertaintyPanel } from "@/components/UncertaintyLayer";
 import GoogleDocsPanel from "@/components/GoogleDocsPanel";
 import PaperPreview from "@/components/PaperPreview";
+import SaveFormatCard from "@/components/chat/SaveFormatCard";
 import { Batch, DocumentPage, ExamPaperExtraction, UncertaintyItem, ValidationIssue, CertaintyReport } from "@/lib/types";
 import LegacyHeader from "@/components/chat/LegacyHeader";
 import LegacyFooter from "@/components/chat/LegacyFooter";
@@ -71,6 +74,30 @@ const FALLBACK_MODELS: ModelOption[] = [
 
 function modelLabel(m: ModelOption): string {
   return m.note ? `${m.id} — ${m.note}` : m.id;
+}
+
+/** THE APPROVED TRANSCRIPTION TEXT (P1): one page's extraction flattened
+ *  into plain text — header lines, section titles + instructions, question
+ *  texts with their marks. The format copier's detect endpoint reads THIS. */
+function extractionToText(sd: ExamPaperExtraction | null | undefined): string {
+  if (!sd) return "";
+  const lines: string[] = [];
+  const h = sd.header || ({} as ExamPaperExtraction["header"]);
+  if (h.institution_name_verbatim) lines.push(String(h.institution_name_verbatim));
+  if (h.exam_title) lines.push(String(h.exam_title));
+  if (h.class_or_grade) lines.push(String(h.class_or_grade));
+  if (h.subject_name) lines.push(String(h.subject_name));
+  if (typeof h.total_marks === "number") lines.push(`Total marks: ${h.total_marks}`);
+  for (const sec of sd.sections || []) {
+    if (sec.section_title) lines.push(String(sec.section_title));
+    if (sec.section_instructions) lines.push(String(sec.section_instructions));
+    for (const it of sec.items || []) {
+      const marks =
+        typeof it.assigned_marks === "number" ? ` (${it.assigned_marks} marks)` : "";
+      if (it.question_text_verbatim) lines.push(`${it.question_text_verbatim}${marks}`);
+    }
+  }
+  return lines.join("\n");
 }
 
 /** PYTHON CERTAINTY (SURITY) REPORT panel — renders the deterministic
@@ -212,6 +239,13 @@ export default function BatchReviewPage() {
   const [originalValue, setOriginalValue] = useState("");
   const [promoteToMemory, setPromoteToMemory] = useState(false);
   const [memoryCategory, setMemoryCategory] = useState("handwriting_confusion");
+  // THE FORMAT COPIER (P1): after approve, the approved transcription rides
+  // detectFormat({text}) — one dismissible offer to save this paper's
+  // format. Once per batch (the ref never re-arms for the same id).
+  const [formatOffer, setFormatOffer] = useState<FormatSuggestion | null>(null);
+  const [formatDetecting, setFormatDetecting] = useState(false);
+  const [formatDetectError, setFormatDetectError] = useState<string | null>(null);
+  const formatOfferBatchRef = useRef<string | null>(null);
 
   useEffect(() => {
     loadBatch();
@@ -425,9 +459,43 @@ export default function BatchReviewPage() {
     try {
       await approveBatch(batch.id);
       await loadBatch();
+      void offerSavedFormat(batch.id); // the copier's offer — never blocks
       alert("Batch successfully approved! You can now generate the Sindhi PDF.");
     } catch (e: any) {
       alert(e.message);
+    }
+  }
+
+  /** THE FORMAT COPIER (P1): right after a batch is approved, every page's
+   *  approved extraction is concatenated and rides detectFormat({text}) —
+   *  one honest offer to keep this paper's format ("aik dafa format save
+   *  karein"). Fire-and-forget with a loading line; a 422 carries the
+   *  friendly Roman Urdu detail and surfaces verbatim, never a crash. */
+  async function offerSavedFormat(batchId: string) {
+    if (formatOfferBatchRef.current === batchId || formatDetecting) return;
+    formatOfferBatchRef.current = batchId;
+    setFormatDetectError(null);
+    setFormatDetecting(true);
+    try {
+      const pages = await fetchBatchExtractions(batchId);
+      const text = (pages || [])
+        .map((p) => extractionToText(p.structured_data))
+        .filter((t) => t.trim().length > 0)
+        .join("\n\n");
+      if (!text.trim()) {
+        setFormatDetectError("Is batch mein approved text nahi mila — format detect nahi ho saka.");
+        return;
+      }
+      const suggestion = await detectFormat({ text });
+      setFormatOffer(suggestion);
+    } catch (e: unknown) {
+      setFormatDetectError(
+        e instanceof Error && e.message
+          ? e.message
+          : "Format detect nahi ho saka — dobara koshish karein."
+      );
+    } finally {
+      setFormatDetecting(false);
     }
   }
 
@@ -831,6 +899,34 @@ export default function BatchReviewPage() {
             &times;
           </button>
         </div>
+      )}
+
+      {/* THE FORMAT COPIER (P1): after approval, one offer to keep this
+          paper's format — the honest loading line, then the save card. */}
+      {formatDetecting && (
+        <div
+          className="p-3 rounded-lg bg-slate-50 border border-slate-200 text-slate-600 text-xs flex items-center gap-2"
+          role="status"
+        >
+          <RefreshCw className="w-4 h-4 animate-spin flex-shrink-0" />
+          <span>Format parh rahe hain...</span>
+        </div>
+      )}
+      {!formatDetecting && formatDetectError && (
+        <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-amber-800 text-xs flex items-start gap-2">
+          <Info className="w-4 h-4 flex-shrink-0 mt-0.5" />
+          <span className="min-w-0 break-words">{formatDetectError}</span>
+          <button
+            onClick={() => setFormatDetectError(null)}
+            className="ml-auto text-amber-500 hover:text-amber-800 font-bold px-1"
+            aria-label="Dismiss"
+          >
+            &times;
+          </button>
+        </div>
+      )}
+      {!formatDetecting && formatOffer && (
+        <SaveFormatCard suggestion={formatOffer} onDismiss={() => setFormatOffer(null)} />
       )}
 
       {extractError && (

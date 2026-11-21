@@ -6,6 +6,7 @@ from app.models.memory import InstitutionalMemoryEntry
 from app.models.google import GoogleCredential
 from app.models.compose import ComposeSession, ComposeFile
 from app.models.source_cache import SourceCache
+from app.models.saved_template import SavedTemplate
 
 __all__ = [
     "Base",
@@ -20,4 +21,5 @@ __all__ = [
     "ComposeSession",
     "ComposeFile",
     "SourceCache",
+    "SavedTemplate",
 ]

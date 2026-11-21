@@ -1351,7 +1351,10 @@ export async function createComposeSession(
   model?: string,
   paperModel?: string,
   memoryIndex?: Array<Record<string, unknown>>,
-  template?: string
+  template?: string,
+  /** THE USER TEMPLATE'S OWN HTML (#46 + the P1 saved copies): rides only
+   *  when the pick is `user:<id>` — the library can never know that id. */
+  templateHtml?: string
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(`${API_BASE}/compose`, {
     method: "POST",
@@ -1367,6 +1370,9 @@ export async function createComposeSession(
       ...(paperModel ? { paper_model: paperModel } : {}),
       ...(memoryIndex && memoryIndex.length ? { memory_index: memoryIndex } : {}),
       ...(template ? { template } : {}),
+      ...(template && template.startsWith("user:") && templateHtml
+        ? { template_base_html: templateHtml }
+        : {}),
     }),
   });
   return composeJson<ComposeSessionState>(res);
@@ -1590,7 +1596,10 @@ export async function sendComposeMessage(
   signal?: AbortSignal,
   regenerate?: boolean,
   memoryIndex?: Array<Record<string, unknown>>,
-  template?: string
+  template?: string,
+  /** THE USER TEMPLATE'S OWN HTML (#46 + the P1 saved copies): rides only
+   *  when the pick is `user:<id>` — the library can never know that id. */
+  templateHtml?: string
 ): Promise<ComposeSessionState> {
   const res = await agentTurnFetch(
     `${API_BASE}/compose/${sessionId}/messages`,
@@ -1598,7 +1607,7 @@ export async function sendComposeMessage(
       method: "POST",
       headers: getHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify(
-        composeTurnBody(text, images, files, model, paperModel, regenerate, memoryIndex, template)
+        composeTurnBody(text, images, files, model, paperModel, regenerate, memoryIndex, template, templateHtml)
       ),
     },
     signal
@@ -2000,4 +2009,138 @@ export async function selectDocumentVersion(
   version: number
 ): Promise<ComposeSessionState> {
   return selectPaperVersion(sessionId, version);
+}
+
+// ---------------------------------------------------------------------------
+// SAVED TEMPLATES (P1) — THE FORMAT COPIER. A photo (or an approved batch's
+// transcription) is detected into a format suggestion, the teacher saves it
+// once, and every later document starts from it in one tap. These live on
+// the SERVER (durable across devices) — they complement the #46 user
+// templates that live in the device's IndexedDB vault. NO AUTO-RETRY: every
+// response surfaces exactly as the server returned it.
+// ---------------------------------------------------------------------------
+
+/** One saved format copy exactly as the server ships it. sections_json is
+ *  left loose (`unknown`) on purpose — the format summary's shape belongs to
+ *  the detect endpoint, and the gallery never reaches inside it. */
+export interface SavedTemplateRecord {
+  id: string;
+  institution_id: string;
+  name: string;
+  kind: "paper" | "document";
+  header_json: object | null;
+  fonts_json: object | null;
+  sections_json: unknown;
+  styling_json: object | null;
+  base_html: string | null;
+  source: "manual" | "copied";
+  source_session_id: string | null;
+  source_batch_id: string | null;
+  use_count: number;
+  last_used_at: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+/** One detected section of the format summary (POST /templates/detect). */
+export interface FormatSuggestionSection {
+  title: string;
+  instructions?: string;
+  marks_hint?: string;
+  question_style?: string;
+}
+
+/** The detect endpoint's suggestion — the SaveFormatCard renders this and
+ *  the Save karein button posts it straight back as a saved template. */
+export interface FormatSuggestion {
+  name_suggestion: string;
+  kind: "paper" | "document";
+  header: Record<string, unknown>;
+  fonts: Record<string, unknown>;
+  sections: FormatSuggestionSection[];
+  styling: Record<string, unknown>;
+  base_html: string | null;
+  confidence: number;
+  notes_roman_urdu: string;
+  engine: "model" | "rules";
+}
+
+export interface CreateSavedTemplatePayload {
+  name: string;
+  kind: "paper" | "document";
+  header_json?: Record<string, unknown> | null;
+  fonts_json?: Record<string, unknown> | null;
+  sections_json?: unknown;
+  styling_json?: Record<string, unknown> | null;
+  base_html?: string | null;
+  source?: "manual" | "copied";
+  source_session_id?: string | null;
+  source_batch_id?: string | null;
+}
+
+/** The teacher's saved format copies, newest-relevant order from the server.
+ *  `durable: false` = the store backend is unreachable and the copy lives
+ *  device-local only — the gallery says so honestly. */
+export async function fetchSavedTemplates(
+  kind?: "paper" | "document"
+): Promise<{ templates: SavedTemplateRecord[]; durable: boolean; count: number }> {
+  const qs = kind ? `?kind=${encodeURIComponent(kind)}` : "";
+  const res = await queuedFetch(`${API_BASE}/templates${qs}`, {
+    headers: getHeaders(),
+  });
+  return composeJson<{ templates: SavedTemplateRecord[]; durable: boolean; count: number }>(res);
+}
+
+/** Save a format copy. `source: "copied"` marks the ones the copier detected
+ *  (a photo or an approved batch); "manual" is the teacher's own entry. */
+export async function createSavedTemplate(
+  payload: CreateSavedTemplatePayload
+): Promise<{ template: SavedTemplateRecord; durable: boolean }> {
+  const res = await queuedFetch(`${API_BASE}/templates`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  return composeJson<{ template: SavedTemplateRecord; durable: boolean }>(res);
+}
+
+/** Delete one saved format copy — the gallery confirms first, then calls. */
+export async function deleteSavedTemplate(id: string): Promise<void> {
+  const res = await queuedFetch(`${API_BASE}/templates/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+    headers: getHeaders(),
+  });
+  await composeJson<{ ok: boolean }>(res);
+}
+
+/** The pick bump: the teacher used this format — use_count/last_used_at move
+ *  so the gallery can show "3 dafa use ho chuka" honestly. */
+export async function useSavedTemplate(
+  id: string
+): Promise<{ template: SavedTemplateRecord; durable: boolean }> {
+  const res = await queuedFetch(`${API_BASE}/templates/${encodeURIComponent(id)}/use`, {
+    method: "POST",
+    headers: getHeaders(),
+  });
+  return composeJson<{ template: SavedTemplateRecord; durable: boolean }>(res);
+}
+
+/** THE FORMAT DETECT: a page photo (image_data_url) or an approved paper's
+ *  transcription (text) in, a format suggestion out. A 422 carries the
+ *  friendly Roman Urdu detail ("ye paper nahi lagta") — composeJson puts it
+ *  on the Error message, so callers surface it verbatim, never crash. */
+export async function detectFormat(payload: {
+  image_data_url?: string;
+  text?: string;
+}): Promise<FormatSuggestion> {
+  const res = await queuedFetch(`${API_BASE}/templates/detect`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  const data = await composeJson<{ suggestion: FormatSuggestion; engine: string }>(res);
+  if (!data || !data.suggestion || typeof data.suggestion !== "object") {
+    throw new Error("Format detect ka jawab adhoora tha — dobara koshish karein.");
+  }
+  return data.suggestion;
 }

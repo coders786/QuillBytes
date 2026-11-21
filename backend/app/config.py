@@ -56,6 +56,19 @@ class Settings(BaseSettings):
     STORAGE_DIR: str = Field(default="./storage/uploads", description="Directory for uploaded images")
     GENERATED_PDF_DIR: str = Field(default="./storage/pdfs", description="Directory for generated PDFs")
 
+    # THE DURABLE STORE (P1, ROADMAP durability law): templates / bank /
+    # reviews must survive a redeploy. The sandbox cannot provision managed
+    # Postgres (the Vercel token is project-scoped; storage APIs are 403), so
+    # the durable truth lives in GitHub: JSON scope documents on the
+    # store-data branch of the main repo, written through the Contents API
+    # with optimistic locking. The token is injected at DEPLOY time (from the
+    # persistent credential store, the same way the Gemini pool rides) — it
+    # never enters the repo. Empty token = GitStore disabled = local
+    # SQLite-mirror-only mode (dev + tests), an honest degradation.
+    GITHUB_STORE_TOKEN: str = Field(default="", description="PAT for the GitStore durable layer (deploy-time injected)")
+    GITHUB_STORE_REPO: str = Field(default="", description="owner/name of the repo carrying the store-data branch")
+    GITHUB_STORE_BRANCH: str = Field(default="store-data", description="branch holding the durable JSON documents")
+
     # Application
     SECRET_KEY: str = Field(default="development-secret-key-change-in-production", description="App secret key")
     ALLOWED_ORIGINS: str = Field(default="http://localhost:3000,http://127.0.0.1:3000", description="CORS allowed origins")

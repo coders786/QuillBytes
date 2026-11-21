@@ -12,6 +12,7 @@ import {
   FileText,
   FolderOpen,
   ImageDown,
+  LayoutTemplate,
   Loader2,
   Menu,
   MessageCircle,
@@ -39,6 +40,7 @@ import PaperSheet from "@/components/chat/PaperSheet";
 import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
 import { RetryCard, RetryChips, type RetryNotice } from "@/components/chat/RetryCard";
+import SaveFormatCard from "@/components/chat/SaveFormatCard";
 import SettingsModal from "@/components/chat/SettingsModal";
 import SavedDocsPanel, {
   collectSavedDocs,
@@ -47,6 +49,7 @@ import SavedDocsPanel, {
 import SessionSidebar from "@/components/chat/SessionSidebar";
 import SkillRail, { type SkillRow } from "@/components/chat/SkillRail";
 import TemplateCarousel from "@/components/chat/TemplateCarousel";
+import TemplateGallery from "@/components/chat/TemplateGallery";
 import TemplateQuestionModal, {
   parsePrefilled,
   type ModalQuestion,
@@ -93,6 +96,7 @@ import {
   composeTurnBody,
   createComposeSession,
   deleteComposeSession,
+  detectFormat,
   fetchComposeCategories,
   fetchComposeSession,
   fetchComposeTemplates,
@@ -128,6 +132,7 @@ import {
   type ComposeSessionState,
   type ComposeSessionSummary,
   type DocumentArtifact,
+  type FormatSuggestion,
   type LiveDocument,
   type PanelData,
   type SkillEvent,
@@ -624,6 +629,18 @@ export default function ChatPage() {
   // document lands, then it is consumed.
   const [templates, setTemplates] = useState<TemplateDef[]>([]);
   const [pickedTemplateId, setPickedTemplateId] = useState<string | null>(null);
+  // THE SAVED TEMPLATES (P1): the server-side format copies. savedTemplateHtml
+  // is the picked copy's own base_html — it rides the turn exactly like the
+  // #46 upload's html; savedDoorOpen is the "Saved Templates" panel;
+  // formatOffer is the photo-turn's detect result (one card above the
+  // composer, never stacked — formatOfferRef mirrors it for the send closure).
+  const [savedTemplateHtml, setSavedTemplateHtml] = useState<string | null>(null);
+  const [savedDoorOpen, setSavedDoorOpen] = useState(false);
+  const [formatOffer, setFormatOffer] = useState<{
+    suggestion: FormatSuggestion;
+    sourceImage: string | null;
+  } | null>(null);
+  const formatOfferRef = useRef(false);
   // THE CATEGORY GRID (Stage 1 of the fixed flow — a category pick may ONLY
   // surface its own 4 templates): the canonical list from the server.
   const [categories, setCategories] = useState<ComposeCategory[]>([]);
@@ -1249,6 +1266,7 @@ export default function ChatPage() {
           turnTargetIdRef.current ?? turnLaunchViewRef.current
         );
         setPickedTemplateId(null); // the pick is consumed
+        setSavedTemplateHtml(null); // the saved copy's html rides once
         setLiveTemplates(null);
         setLiveOnboarding(null); // the onboarding card closes — the document is here
         setLiveClarify(null); // the clarify card closes — the document is here
@@ -1469,6 +1487,21 @@ export default function ChatPage() {
       const aborter = new AbortController();
       sendAbortRef.current = aborter;
       userCancelRef.current = false;
+      // THE TEMPLATE PICK (the strict UX flow): the tapped design rides the
+      // turn; opts.template wins (the pick tap sets state + sends in one
+      // tick — the closure here would still hold the OLD id).
+      const turnTemplate =
+        (opts && opts.template !== undefined ? opts.template : pickedTemplateId) || undefined;
+      // THE SAVED TEMPLATE'S OWN HTML (P1): a "user:saved-<id>" pick rides
+      // the saved copy's base_html — the same law as the #46 upload's html.
+      const turnTemplateHtml =
+        pendingUserTplRef.current?.html ||
+        (turnTemplate && turnTemplate.startsWith("user:saved-")
+          ? savedTemplateHtml || undefined
+          : undefined);
+      // THE FORMAT COPIER GUARD (P1): a turn that rode a saved-template pick
+      // never re-detects the photo — the format came from the copy itself.
+      const turnUsedSavedPick = !!turnTemplate && turnTemplate.startsWith("user:saved-");
       const body = composeTurnBody(
         text ? text + markNote : text,
         images.length ? images : undefined,
@@ -1477,13 +1510,8 @@ export default function ChatPage() {
         paperModel,
         isRegenerate,
         memoryIndex,
-        // THE TEMPLATE PICK (the strict UX flow): the tapped design rides
-        // the turn; the server resolves its full HTML for the author engine.
-        // opts.template wins (the pick tap sets state + sends in one tick —
-        // the closure here would still hold the OLD id).
-        (opts && opts.template !== undefined ? opts.template : pickedTemplateId) || undefined,
-        // THE USER TEMPLATE'S OWN HTML (#46): rides only for a user:<id> pick.
-        pendingUserTplRef.current?.html
+        turnTemplate,
+        turnTemplateHtml
       );
       // consumed: the html rides THIS turn only
       pendingUserTplRef.current = null;
@@ -1514,7 +1542,8 @@ export default function ChatPage() {
                 chatModel,
                 paperModel,
                 memoryIndex,
-                pickedTemplateId || undefined
+                pickedTemplateId || undefined,
+                turnTemplateHtml
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
@@ -1547,7 +1576,8 @@ export default function ChatPage() {
                 aborter.signal,
                 isRegenerate,
                 memoryIndex,
-                pickedTemplateId || undefined
+                pickedTemplateId || undefined,
+                turnTemplateHtml
               );
             }
           }
@@ -1588,7 +1618,8 @@ export default function ChatPage() {
                 chatModel,
                 paperModel,
                 memoryIndex,
-                pickedTemplateId || undefined
+                pickedTemplateId || undefined,
+                turnTemplateHtml
               );
               rememberSession(sessionSummaryOf(next));
               setUrlSession(next.id);
@@ -1612,7 +1643,8 @@ export default function ChatPage() {
                 aborter.signal,
                 isRegenerate,
                 memoryIndex,
-                pickedTemplateId || undefined
+                pickedTemplateId || undefined,
+                turnTemplateHtml
               );
             }
           }
@@ -1664,6 +1696,31 @@ export default function ChatPage() {
               }
             });
           }
+          // THE FORMAT COPIER (P1): a photo turn that rode NO saved-template
+          // pick offers to keep that page's format — the detect runs OUTSIDE
+          // the turn (never awaited, the landing is never blocked), at most
+          // once per landing, and never while an offer is still on screen.
+          if (images.length > 0 && !turnUsedSavedPick && !formatOfferRef.current) {
+            formatOfferRef.current = true;
+            const firstImage = images[0];
+            void detectFormat({ image_data_url: firstImage })
+              .then((suggestion) => {
+                // a dismiss during the detect never resurrects the offer
+                if (!formatOfferRef.current) return;
+                setFormatOffer({ suggestion, sourceImage: firstImage });
+              })
+              .catch((e) => {
+                // THE HONEST HINT (no auto-retry): a 422 carries the friendly
+                // Roman Urdu detail — surface it in the toast, never crash.
+                formatOfferRef.current = false;
+                setToast(
+                  e instanceof Error && e.message
+                    ? e.message
+                    : "Format detect nahi ho saka."
+                );
+                window.setTimeout(() => setToast(null), 5200);
+              });
+          }
           // THE RIDE RECORD: any announced retries stay on the reply as quiet
           // chips — the bumps happened, the words/document came anyway.
           if (owned) setLandedRetries(turnRetriesRef.current);
@@ -1695,6 +1752,7 @@ export default function ChatPage() {
                 next.id
               );
               setPickedTemplateId(null);
+              setSavedTemplateHtml(null);
               setLiveTemplates(null);
               setLiveOnboarding(null);
               setToast("✅ Aap ka document tayyar hai");
@@ -1816,7 +1874,7 @@ export default function ChatPage() {
         stopRetryTitlePulse(); // the tab title goes back to being a title
       }
     },
-    [session, sending, chatModel, paperModel, pickedTemplateId, marks, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
+    [session, sending, chatModel, paperModel, pickedTemplateId, savedTemplateHtml, marks, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
   );
 
   // ---- The template pick (STEP 1 of the strict UX flow) ---------------------
@@ -1844,6 +1902,7 @@ export default function ChatPage() {
   const buildOwnDesign = useCallback(() => {
     if (sending) return;
     setPickedTemplateId(null);
+    setSavedTemplateHtml(null);
     void send(
       "Build your own design — plan the layout yourself from what I already told you. Don't use any template.",
       undefined,
@@ -2254,6 +2313,9 @@ export default function ChatPage() {
     // picked in chat A used to silently ride chat B's next turn, and the
     // pins marked on A's sheet rode with it.
     setPickedTemplateId(null);
+    setSavedTemplateHtml(null); // a pick never crosses into the new chat
+    setFormatOffer(null); // the copier's offer belongs to the old chat
+    formatOfferRef.current = false;
     setMarks([]);
     setMarkMode(false);
     setLiveTemplates(null);
@@ -2288,6 +2350,9 @@ export default function ChatPage() {
       // #51: template picks, sheet pins and the guided-flow cards belong to
       // their own chat — none of them may ride into the opened one.
       setPickedTemplateId(null);
+      setSavedTemplateHtml(null); // a pick never crosses into the opened chat
+      setFormatOffer(null); // the copier's offer belongs to the old chat
+      formatOfferRef.current = false;
       setMarks([]);
       setMarkMode(false);
       setLiveTemplates(null);
@@ -4018,6 +4083,52 @@ export default function ChatPage() {
               </button>
             )}
 
+            {formatOffer && (
+              <SaveFormatCard
+                suggestion={formatOffer.suggestion}
+                sourceImage={formatOffer.sourceImage ?? undefined}
+                onSaved={(t) => {
+                  setToast(
+                    `Format save ho gaya — ab har baar ek tap mein yahi format ("${t.name}")`
+                  );
+                  window.setTimeout(() => setToast(null), 5200);
+                  setFormatOffer(null);
+                  formatOfferRef.current = false;
+                }}
+                onDismiss={() => {
+                  setFormatOffer(null);
+                  formatOfferRef.current = false;
+                }}
+                onUseNow={(s) => {
+                  if (s.base_html && s.base_html.trim()) {
+                    setPickedTemplateId("user:saved-format");
+                    setSavedTemplateHtml(s.base_html);
+                  } else {
+                    setToast("Design nahi bana — sirf format summary save hogi.");
+                    window.setTimeout(() => setToast(null), 5200);
+                  }
+                  setFormatOffer(null);
+                  formatOfferRef.current = false;
+                }}
+              />
+            )}
+
+            {/* THE TEMPLATE DOOR (P1): the teacher's saved format copies —
+                one chip, one modal; a pick rides the next turn like any
+                template pick. */}
+            <div className="flex justify-center">
+              <button
+                onClick={() => setSavedDoorOpen((o) => !o)}
+                className="inline-flex items-center gap-1.5 h-11 px-4 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-zinc-500 hover:text-zinc-900 text-[12px] font-bold transition"
+                aria-expanded={savedDoorOpen}
+                aria-haspopup="dialog"
+                title="Save kiye hue formats — har baar sirf ek tap"
+              >
+                <LayoutTemplate className="w-3.5 h-3.5" />
+                Saved Templates
+              </button>
+            </div>
+
             <Composer
               value={input}
               onChange={setInput}
@@ -4031,6 +4142,58 @@ export default function ChatPage() {
           </div>
         </footer>
       </div>
+
+      {/* THE TEMPLATE DOOR (P1): the saved formats open in ONE centered
+          dialog — the backdrop tap and the X close it; the compact gallery
+          lives inside, and its Use tap rides the pick. */}
+      {savedDoorOpen && (
+        <div
+          className="fixed inset-0 z-[60]"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Saved Templates"
+        >
+          <button
+            className="absolute inset-0 bg-black/50 animate-fade-in"
+            onClick={() => setSavedDoorOpen(false)}
+            aria-label="Panel band karein"
+          />
+          <div className="absolute inset-0 flex items-end sm:items-center justify-center pointer-events-none">
+            <div className="relative pointer-events-auto w-full sm:w-[min(760px,94vw)] max-h-[85vh] rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl flex flex-col overflow-hidden animate-pop-in">
+              <div className="shrink-0 flex items-center gap-2 px-4 h-12 border-b border-zinc-200">
+                <LayoutTemplate className="w-4 h-4 text-zinc-500 shrink-0" />
+                <span className="text-[14px] font-bold text-zinc-900 min-w-0 flex-1 truncate">
+                  Saved Templates
+                </span>
+                <button
+                  onClick={() => setSavedDoorOpen(false)}
+                  className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                  title="Band karein"
+                  aria-label="Panel band karein"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll p-3 sm:p-4">
+                <TemplateGallery
+                  compact
+                  onUse={(t) => {
+                    setPickedTemplateId(`user:saved-${t.id}`);
+                    setSavedTemplateHtml(
+                      t.base_html && t.base_html.trim() ? t.base_html : null
+                    );
+                    setSavedDoorOpen(false);
+                    setToast(
+                      `"${t.name}" format chun liya — ab jo bhi banen, yahi format banega`
+                    );
+                    window.setTimeout(() => setToast(null), 5200);
+                  }}
+                />
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* THE ONE DOC VIEWER — CENTER STAGE (#65, user mandate: "every
           doc should open from middle"): ONE centered dialog on EVERY

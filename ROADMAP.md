@@ -78,11 +78,20 @@ fallback). Compose/batch rows deliberately stay per-instance — that is a
 product decision, not an accident. Phases P1, P4 and P7 depend on this
 store existing before they ship.
 
+P1 IMPLEMENTATION NOTE (#70): "managed Postgres" was not provisionable
+from the machine (project-scoped Vercel token, no external signups), so the
+durable store SHIPPED as GitStore — the main repo's `store-data` branch
+carrying JSON scope documents through the Contents API with optimistic
+locking. The law is satisfied (templates survive redeploys; prod-verified),
+and the portable-types rule means a real DATABASE_URL upgrade later is
+drop-in: the SQLite mirror becomes primary, GitStore becomes the backup
+export. P4/P7 can ride the same layer.
+
 ## 3. Ship order (each phase = one deploy + one worklog entry)
 
 ```
 P0  Prompt Diet & Paper Hygiene      (SHIPPED #69 — cheaper + cleaner turns now)
-P1  Saved Templates + Format Copier   (asks 1+7; establishes durable store)
+P1  Saved Templates + Format Copier   (SHIPPED #70 — asks 1+7; durable store LIVE)
 P2  Board Blueprints                  (ask 8; pure data + validation, fast)
 P3  Variant Packs                     (ask 3; reuses jobs SSE infra)
 P4  Question Bank + Duplicate Guard   (ask 4; compose hooks)
@@ -124,12 +133,31 @@ benefits from everything else being stable.
 
 ---
 
-### P1 — Saved Templates & Format Copier
+### P1 — Saved Templates & Format Copier — SHIPPED (#70, 2026-11-21)
 
-> PREREQUISITE (explicit task): provision managed Postgres and set
-> `DATABASE_URL` (Neon/Supabase pooled URL) before shipping; SQLite stays
-> the local-dev fallback. `ensure_schema_upgrades()` gains the additive
-> columns for every new durable table.
+> PREREQUISITE — RESOLVED WITH A DECISION: the sandbox could not provision
+> managed Postgres (the Vercel token is project-scoped — storage APIs 403;
+> Neon/Supabase need external signups). The durable truth therefore lives in
+> GITHUB: JSON scope documents on the `store-data` branch of the main repo,
+> written through the Contents API with optimistic locking (`services/
+> git_store.py`), one doc per institution ("roster-in-one-doc" — the cloud
+> identity plan's own pattern). SQLite stays the local mirror + dev/test
+> mode; every response carries `durable` so the UI discloses exactly what
+> was promised. Postgres remains the written v2 upgrade — all column types
+> are portable, the mirror becomes primary the day a DATABASE_URL lands.
+
+WHAT SHIPPED: `saved_templates` model + mirror sync (`template_store.py`);
+`api/templates.py` router (save / list / edit / delete / `use` with counter
+bumps / `detect`); `format_copier.py` — one flash-lite vision-or-text call
+that copies the SAMPLE'S FORMAT (header band, sections, styling) into a
+summary + a compact A4 html skeleton, with a rule-based fallback and honest
+`engine`/`confidence` fields; frontend `TemplateGallery.tsx`, `/templates`
+route, `SaveFormatCard.tsx` ("Ye format save karein?" [Save karein] [Nahi,
+sirf abhi use karein] [Abhi nahi]) on BOTH paths — auto-fired after photo
+turns in the composer and after digitizer approve; LegacyHeader "Saved
+Templates" door; Use rides the #46 `user:` + `template_base_html` pipeline
+so zero engine surgery was needed. Prod gate: save -> list -> use -> delete
+came back `durable: true` at every step and the JSON landed on the branch.
 
 - **DB (durable)** `saved_templates`: id, institution_id (idx), name,
   kind (paper | document), header_json (school name, logo url/b64 +
@@ -306,8 +334,8 @@ benefits from everything else being stable.
 
 | Phase | Effort | Impact | Depends on |
 |---|---|---|---|
-| P0 diet+hygiene | S | High (every turn) | none — SHIPPED |
-| P1 templates+copier | M | High (daily pain) | Postgres provisioned |
+| P0 diet+hygiene | S | High (every turn) | none — SHIPPED #69 |
+| P1 templates+copier | M | High (daily pain) | durable store — SHIPPED #70 (GitStore) |
 | P2 board blueprints | S | High (zero-setup wow) | none |
 | P3 variant packs | M | High (bulk value) | none (jobs SSE exists) |
 | P4 bank + dup guard | M | High (trust) | durable store |
@@ -319,3 +347,4 @@ benefits from everything else being stable.
 
 This document is worklog #68 (the planning ship). P1..P7 each land their
 own numbered worklog entry as they ship, in the order above.
+P1 shipped as #70 (2026-11-21) with the GitStore decision recorded above.

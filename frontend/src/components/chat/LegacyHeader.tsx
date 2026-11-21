@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { Database, FileText, Layers, ShieldCheck, Sparkles } from "lucide-react";
+import { Database, FileText, Layers, LayoutTemplate, ShieldCheck, Sparkles } from "lucide-react";
 import SettingsGear from "@/components/chat/SettingsGear";
 
 /**
@@ -44,6 +44,13 @@ export default function LegacyHeader() {
           >
             <Layers className="w-4 h-4 text-slate-500" />
             Batches
+          </Link>
+          <Link
+            href="/templates"
+            className="px-2 sm:px-3 py-2 rounded-md text-sm font-medium text-slate-700 hover:text-slate-900 hover:bg-slate-100 flex items-center gap-1.5 transition-colors"
+          >
+            <LayoutTemplate className="w-4 h-4 text-slate-500" />
+            <span className="hidden sm:inline">Saved</span> Templates
           </Link>
           <Link
             href="/memory"

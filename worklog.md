@@ -2183,3 +2183,44 @@ clean; deploy READY dpl_5Ktc9rgTwoKmX4GiA4vVvtWxr7HC (~80s); prod verified
 (health 200, templates 200, engine ping 200 - the compressed prompt loads
 with the full tool roster); ROADMAP.md gains shipped P0 + P1 Postgres
 prerequisite + the effort/impact/dependency phase ledger.
+
+## #70 - 2026-11-21 - P1: saved templates + the format copier (the durable store ships)
+ASK 1 + ASK 7 of the seven-feature brief, shipped as one release. THE
+DURABLE STORE first, because the ROADMAP law says templates must live
+longer than a redeploy: managed Postgres was not provisionable from this
+machine (the Vercel token is project-scoped - storage APIs 403; Neon/
+Supabase need external signups), so the durable truth went where the
+project's recovery law already lives - GITHUB. services/git_store.py
+writes JSON scope documents (store/templates/{institution}.json on the
+store-data branch, provisioned and probe-verified) through the Contents
+API with sha optimistic locking and a bounded read-modify-write retry;
+the SQLite saved_templates table is the per-instance mirror (fast lists,
+dev/test mode); every response carries `durable` so the UI discloses
+exactly what was promised, and a store outage degrades to local-only
+honestly instead of lying. Portable column types throughout - the day a
+real DATABASE_URL exists, the mirror becomes primary and GitStore becomes
+the backup export. P4/P7 can ride the same layer.
+THE FORMAT COPIER: services/format_copier.py - ONE flash-lite call
+(vision on a photo, text on the digitizer's approved transcription) that
+copies the SAMPLE'S FORMAT, not its content: header band, sections with
+marks hints, styling, plus a compact A4 html skeleton that reproduces the
+look. Rule-based fallback + honest engine/confidence fields; a 422 with
+Roman Urdu words when the sample is not a paper. The SaveFormatCard
+("Ye format save karein?" [Save karein] [Nahi, sirf abhi use karein]
+[Abhi nahi]) fires on BOTH paths the ROADMAP named - auto after photo
+turns in the composer (once per turn, never stacked, chat-scoped) and
+after digitizer approve. Saved templates surface in /templates
+(TemplateGallery: use/delete/use-count "3 dafa use ho chuka", two-tap
+delete, durable honesty line) and the LegacyHeader "Saved Templates" door.
+USE NEEDS ZERO ENGINE SURGERY: tapping Use rides the #46 pipeline - the
+client sends template="user:saved-<id>" + template_base_html from the
+record, exactly how uploaded designs already ride, through BOTH the
+stream and sync send paths and the instance-rotation restore.
+GATES: pytest 459 passed (13 new: mirror CRUD, scope separation, use
+bumps, durable doc writes via a stubbed Contents API, store-outage
+fallback, path sanitization, detector rules + coercion bounds), tsc
+clean; deploy READY (~65s); PROD round trip - save/list/use/delete all
+returned durable:true, the JSON landed on the store-data branch, and
+detect on the sample OCR text ran the REAL model (3 sections, an A4
+skeleton, engine:"model"); / and /templates serve 200. Next: P2 board
+blueprints per the ship order.
