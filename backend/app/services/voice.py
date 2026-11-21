@@ -57,7 +57,12 @@ import time
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Tuple
 
-from app.services.compose_engine import CALL_TIMEOUT_MS, COMPOSER_MODEL, _candidate_keys
+from app.services.compose_engine import (
+    BYOK_KEY_VAR,
+    CALL_TIMEOUT_MS,
+    COMPOSER_MODEL,
+    _candidate_keys,
+)
 from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
 
 logger = logging.getLogger("sd.voice")
@@ -73,8 +78,17 @@ GOLO_VOICE = "Charon"
 TOKEN_USES = 1
 TOKEN_EXPIRY_MINUTES = 30
 
-# The spoken turn budget — Golu talks, he does not read essays.
-GOLO_MAX_SPOKEN_CHARS = 900
+# The spoken turn budget — Golu talks, he does not read essays. #63: the
+# cap rides UNDER the TTS engine's own 400-char floor, so the caption a
+# teacher reads is EXACTLY the audio they hear — the old 900-char cap let
+# the reply text show words the TTS silently cut mid-sentence.
+GOLO_MAX_SPOKEN_CHARS = 380
+# The turn's output budget (#63): thinkingLevel "low" SPENDS the same
+# maxOutputTokens budget on 3.x models — the old 320 left the tool args
+# and the spoken reply squeezed into scraps, the classic "heard everything,
+# said nothing" shape. 1024 fits thinking-at-the-floor + three tool calls
+# + a full spoken turn.
+TURN_MAX_OUTPUT_TOKENS = 1024
 
 MAX_PANEL_QUESTIONS = 24
 MAX_INTAKES = 40
@@ -233,6 +247,30 @@ def build_session_setup(
     }
 
 
+# The turn's THIRD tool (wire 2 only — the Live wire transcribes natively):
+# the brain must say what it heard BEFORE it replies, so the teacher's own
+# words reach the screen in the geo-fallback mode too (the #62 friction law
+# #10 — "the teacher's words appear as they are heard" — had a hole: wire 2
+# returned no transcript and the hearing line stayed blank forever).
+TURN_HEARD_TOOL: Dict[str, Any] = {
+    "name": "hear_transcript",
+    "description": (
+        "Say the EXACT words you heard in the teacher's audio utterance, "
+        "verbatim, before you reply. Call this FIRST, exactly once."
+    ),
+    "parameters": {
+        "type": "OBJECT",
+        "properties": {
+            "transcript": {
+                "type": "STRING",
+                "description": "The utterance's words, verbatim, in the language spoken.",
+            },
+        },
+        "required": ["transcript"],
+    },
+}
+
+
 # ---------------------------------------------------------------------------
 # THE SESSION BOOTSTRAP — config + a browser-safe credential
 # ---------------------------------------------------------------------------
@@ -300,17 +338,32 @@ def create_session(
             last_exc = exc
             logger.warning("voice token mint refused (%s) — trying the next credential", exc.__class__.__name__)
 
-    # THE HONEST FALLBACK: token endpoint dead but the deployment holds a
-    # key — the browser opens the same socket with the key itself (the
-    # pre-token behavior). BYOK rides first via _candidate_keys.
-    logger.error("voice token mint failed on every credential — falling back to key passthrough (%s)",
-                 (last_exc or Exception()).__class__.__name__)
+    # THE HONEST FALLBACK (#63, the leak closed): the token endpoint died.
+    # The old code handed the browser keys[0] — which, with no BYOK key
+    # set, was THE DEPLOYMENT'S OWN POOL KEY, shipped straight to the
+    # client. A teacher's own key (BYOK) may ride the browser — it is
+    # already theirs. The platform's key NEVER does: the bootstrap answers
+    # kind "none" and the engine arms STRAIGHT into the one-call turn mode,
+    # whose brain and voice run server-side with the key that never leaves.
+    own_key = (BYOK_KEY_VAR.get() or "").strip()
+    logger.error("voice token mint failed on every credential (%s) — %s",
+                 (last_exc or Exception()).__class__.__name__,
+                 "BYOK passthrough" if own_key else "browser wire off (turn mode owns the talk)")
+    if own_key:
+        return {
+            "model": LIVE_MODEL,
+            "setup": setup,
+            "credential": {"value": own_key, "kind": "key"},
+            "api_version": None,
+            "expires_at": None,
+        }
     return {
         "model": LIVE_MODEL,
         "setup": setup,
-        "credential": {"value": keys[0], "kind": "key"},
+        "credential": {"value": "", "kind": "none"},
         "api_version": None,
         "expires_at": None,
+        "browser_wire": False,
     }
 
 
@@ -367,12 +420,19 @@ def execute_tool(
 
     note_intake          -> {ok, noted, intakes, remaining}
     make_document_request -> {ok, ready, request_text, intakes}
+    hear_transcript      -> {ok, heard} (wire 2's transcript tool)
 
     The panel answers get mapped onto the pending questions' exact labels —
     the request line that lands in the chat reads like the typed answer
     cards always produced."""
     clean_name = str(name or "").strip()
     clean_args = args if isinstance(args, dict) else {}
+
+    if clean_name == "hear_transcript":
+        heard = _clean_value(str(clean_args.get("transcript") or ""))
+        if not heard:
+            return {"ok": False, "error": "the transcript was empty"}
+        return {"ok": True, "heard": heard[:600]}
 
     if clean_name == "note_intake":
         label = _clean_label(str(clean_args.get("label") or ""))
@@ -406,6 +466,29 @@ def execute_tool(
     return {"ok": False, "error": f"unknown tool {clean_name}"}
 
 
+def _history_block(history: Optional[List[Dict[str, Any]]]) -> str:
+    """The recent conversation, woven WHERE THE MODEL CAN READ IT (#63).
+
+    The old turn built this block and then only echoed it back as a
+    response note — the brain itself never saw it, so in the turn mode
+    (the DEFAULT brain for every teacher Google's region wall refuses)
+    Golu had total amnesia turn-to-turn."""
+    turns = []
+    for m in (history or [])[-8:]:
+        if not isinstance(m, dict):
+            continue
+        who = "TEACHER" if m.get("role") == "teacher" else "GOLO"
+        body = str(m.get("text") or "").strip()
+        if body:
+            turns.append(f"{who}: {body}")
+    if not turns:
+        return ""
+    return (
+        "RECENT CONVERSATION (for continuity only — never repeat it aloud, "
+        "never re-answer it, just carry it):\n" + "\n".join(turns)
+    )
+
+
 def warm_voice_runtime() -> Dict[str, Any]:
     """The /health probe's voice facts (no network — pure config truth)."""
     return {
@@ -414,8 +497,11 @@ def warm_voice_runtime() -> Dict[str, Any]:
         "turn_model": COMPOSER_MODEL,
         "tts_model": TTS_MODEL,
         "golo_voice": GOLO_VOICE,
-        "thinking": "off",
+        # THE HONEST WORD (#63): "off" was a lie — the legal no-thinking
+        # floor on 3.x models is thinkingLevel "low"; say exactly that.
+        "thinking": "low (the 3.x no-thinking floor)",
         "tools": [t["name"] for t in VOICE_TOOL_DECLARATIONS],
+        "turn_tools": [t["name"] for t in VOICE_TOOL_DECLARATIONS] + [TURN_HEARD_TOOL["name"]],
         "token_uses": TOKEN_USES,
         "token_expiry_minutes": TOKEN_EXPIRY_MINUTES,
     }
@@ -572,7 +658,11 @@ def synthesize_speech(text: str, language: str = "urdu") -> bytes:
                     inline = None
                 pcm = getattr(inline, "data", None) if inline is not None else None
                 if not pcm:
-                    raise VoiceError("The voice engine returned no audio.")
+                    # #63: an empty response (a quota, a refusal, a hiccup)
+                    # is a ROTATION signal, not a verdict — the old code
+                    # raised straight through and one bad candidate killed
+                    # a turn the next key would have spoken.
+                    raise RuntimeError("no audio in the voice engine's reply")
                 _live_tts_model = model  # this name is alive — pin it
                 wav = _pcm_to_wav(bytes(pcm))
                 if len(_TTS_CACHE) >= _TTS_CACHE_MAX:
@@ -580,13 +670,11 @@ def synthesize_speech(text: str, language: str = "urdu") -> bytes:
                     _TTS_CACHE.pop(oldest, None)
                 _TTS_CACHE[cache_key] = (wav, now)
                 return wav
-            except VoiceError:
-                raise  # honest engine verdict (e.g. no audio) — never retried
-            except Exception as exc:  # noqa: BLE001 — the NEXT credential
+            except Exception as exc:  # noqa: BLE001 — the NEXT candidate
                 last_exc = exc
                 continue
     raise VoiceError(
-        f"The voice engine is unreachable right now ({(last_exc or Exception()).__class__.__name__})."
+        f"Golu ki awaaz engine tak nahi pahunch rahi ({(last_exc or Exception()).__class__.__name__}) — thori dair baad try karein."
     ) from last_exc
 
 
@@ -626,8 +714,8 @@ _TURN_CONFIRMATIONS = {
     "english": ("Noted.", "Building it — keep talking."),
 }
 _TURN_NOTHING = {
-    "urdu": "Maaf kijiye — kuch samajh nahi aaya. Thora saaf bolein.",
-    "sindhi": "Maaf kijo — kuch samajh na aayo. Thora saaf boleoday.",
+    "urdu": "معاف کیجیے — کچھ سمجھ نہیں آیا۔ ذرا صاف بولیں۔",
+    "sindhi": "معاف ڪجو — ڪجهه سمجهه ۾ نه آيو. ٿورو صاف ٻوليو.",
     "roman-urdu": "Maaf kijiye — kuch samajh nahi aaya. Thora saaf bolein.",
     "english": "Sorry — I didn't catch that. Please say it a bit clearer.",
 }
@@ -655,27 +743,38 @@ def converse_turn(
     lang = language if language in ("urdu", "sindhi", "english", "roman-urdu") else "english"
     confirm_no, confirm_ready = _TURN_CONFIRMATIONS.get(lang, _TURN_CONFIRMATIONS["english"])
 
+    # THE MEMORY LAW (#63): the recent turns ride INTO the brain call —
+    # the old code built this block and then never sent it (amnesia).
+    history_block = _history_block(history)
+
     contents = [
         types.Part.from_bytes(data=audio, mime_type=mime),
         types.Part.from_text(
             text=(
                 "This is ONE utterance the teacher just SPOKE. Answer as "
                 "Golu in one to three spoken sentences (no lists, no "
-                "markdown). BUT FIRST, before your words: EVERY fact in "
-                "the utterance that answers a pending question or defines "
-                "the document (class, subject, topic, language, marks, "
-                "counts...) MUST be recorded — call note_intake once per "
-                "fact, using the pending question's exact label and one of "
-                "its options when one matches. When ALL pending questions "
-                "are now answered, ALSO call make_document_request with "
-                "one short request line a document engine can act on. "
-                "Never re-ask anything already answered. " + _intakes_block(intakes or [])
+                "markdown). BUT FIRST, before your words: call "
+                "hear_transcript ONCE with the exact words you heard, then "
+                "EVERY fact in the utterance that answers a pending "
+                "question or defines the document (class, subject, topic, "
+                "language, marks, counts...) MUST be recorded — call "
+                "note_intake once per fact, using the pending question's "
+                "exact label and one of its options when one matches. When "
+                "ALL pending questions are now answered, ALSO call "
+                "make_document_request with one short request line a "
+                "document engine can act on. Never re-ask anything already "
+                "answered. "
+                + (history_block + " " if history_block else "")
+                + _intakes_block(intakes or [])
             )
         ),
     ]
     config = types.GenerateContentConfig(
         temperature=0.5,
-        max_output_tokens=320,
+        # #63: the thinking-at-the-floor tokens SPEND this budget on 3.x —
+        # 320 squeezed the tool args and the reply into scraps (empty and
+        # truncated replies). 1024 fits the whole turn.
+        max_output_tokens=TURN_MAX_OUTPUT_TOKENS,
         # THE NO-THINKING LAW + the compatibility law: legacy (2.5) models
         # speak budgets (0 = off), current 3.x models speak LEVELS — a
         # budget on a 3.x model is a 400 (caught live on prod, #62). The
@@ -692,18 +791,10 @@ def converse_turn(
             panel=panel,
             intakes=intakes,
         ),
-        tools=[types.Tool(function_declarations=VOICE_TOOL_DECLARATIONS)],
+        tools=[types.Tool(
+            function_declarations=VOICE_TOOL_DECLARATIONS + [TURN_HEARD_TOOL]
+        )],
     )
-
-    # The recent turns weave into the prompt text (the SDK's generateContent
-    # has no Live-style thread, so the context rides the system prompt +
-    # this block).
-    turns = []
-    for m in (history or [])[-8:]:
-        who = "TEACHER" if m.get("role") == "teacher" else "GOLO"
-        body = str(m.get("text") or "").strip()
-        if body:
-            turns.append(f"{who}: {body}")
 
     last_exc: Optional[Exception] = None
     for key in _candidate_keys():
@@ -718,10 +809,13 @@ def converse_turn(
 
             # THE FUNCTION-CALLING LAW, executed server-side: the merge and
             # the request assembly are the same deterministic powers the
-            # Live session's tool endpoint serves.
+            # Live session's tool endpoint serves. hear_transcript's words
+            # ride out as the turn's `heard` — the teacher's own words on
+            # screen (the wire-1 input transcription, rebuilt for wire 2).
             merged: List[Dict[str, str]] = list(intakes or [])
             ready = False
             request_text: Optional[str] = None
+            heard: Optional[str] = None
             for part in parts:
                 fc = getattr(part, "function_call", None)
                 if fc is None:
@@ -729,7 +823,9 @@ def converse_turn(
                 args = getattr(fc, "args", None) or {}
                 name = str(getattr(fc, "name", "") or "")
                 result = execute_tool(name, dict(args), panel=panel, intakes=merged)
-                if result.get("intakes") is not None:
+                if result.get("heard"):
+                    heard = result["heard"]
+                if result.get("intakes") is not None and name != "hear_transcript":
                     merged = result["intakes"]
                 if result.get("ready") and result.get("request_text"):
                     ready = True
@@ -749,10 +845,10 @@ def converse_turn(
             return {
                 "reply": reply,
                 "audio_wav_b64": base64.b64encode(wav).decode("ascii"),
+                "heard": heard,
                 "intakes": merged,
                 "ready": ready,
                 "request_text": request_text,
-                "history_note": "\n".join(turns) or None,
             }
         except VoiceError:
             raise

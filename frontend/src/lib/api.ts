@@ -1861,8 +1861,10 @@ export async function deleteComposeSession(sessionId: string): Promise<void> {
 // VOICE — THE LIVE SESSION AUTHORITY (#62): the browser opens the socket
 // the backend's bootstrap configures (gemini-3.8-live, thinking off, the
 // two document tools on). The API key itself stays server-side: the
-// bootstrap answers with an EPHEMERAL TOKEN (uses=1) — or, when the token
-// endpoint refuses, the honest key passthrough flagged kind:"key".
+// bootstrap answers with an EPHEMERAL TOKEN (uses=1); when the token
+// endpoint refuses, a BYOK key may ride back (it is already the teacher's)
+// — and with neither, kind "none" arms the turn mode, whose brain and
+// voice run server-side. NO platform key ever reaches the browser (#63).
 // ---------------------------------------------------------------------------
 
 /** The wire shape of POST /voice/session. */
@@ -1870,9 +1872,12 @@ export interface VoiceSessionBootstrap {
   model: string;
   /** The LiveConnectConfig — sent on ai.live.connect() verbatim. */
   setup: Record<string, unknown>;
-  credential: { value: string; kind: "token" | "key" };
+  /** "token" = the ephemeral mint; "key" = the teacher's own BYOK key
+   *  (never the platform's); "none" = no browser credential — the engine
+   *  arms STRAIGHT into the one-call turn mode (#63). */
+  credential: { value: string; kind: "token" | "key" | "none" };
   /** The SDK's apiVersion law — "v1alpha" for ephemeral tokens, null for
-   *  the key passthrough (the SDK default applies). */
+   *  the key passthrough and the none kind (the SDK default applies). */
   api_version: string | null;
   expires_at: string | null;
 }
@@ -1890,7 +1895,7 @@ export interface VoiceSessionFacts {
 /** One bootstrap -> the full Live session contract. Throws with the
  *  teacher-friendly reason on any failure (503 body is honest Roman Urdu). */
 export async function startVoiceSession(facts: VoiceSessionFacts): Promise<VoiceSessionBootstrap> {
-  const res = await queuedFetch(`${API_BASE}/compose/voice/session`, {
+  const res = await fetch(`${API_BASE}/compose/voice/session`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
     signal: AbortSignal.timeout(15_000),
@@ -1929,7 +1934,7 @@ export async function runVoiceTool(payload: {
   panel?: Array<{ label: string; options: string[] }> | null;
   intakes?: Array<{ label: string; value: string }>;
 }): Promise<Record<string, unknown>> {
-  const res = await queuedFetch(`${API_BASE}/compose/voice/tool`, {
+  const res = await fetch(`${API_BASE}/compose/voice/tool`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
     signal: AbortSignal.timeout(15_000),
@@ -1958,6 +1963,9 @@ export async function runVoiceTool(payload: {
 export interface VoiceTurnResult {
   reply: string;
   audio_wav_b64: string;
+  /** The words the brain heard — wire 2's rebuild of wire 1's input
+   *  transcription (the teacher's own words on screen, #63). */
+  heard?: string | null;
   intakes?: Array<{ label: string; value: string }>;
   ready?: boolean;
   request_text?: string | null;
@@ -1976,7 +1984,7 @@ export async function voiceTurn(payload: {
   intakes?: Array<{ label: string; value: string }>;
   history?: Array<{ role: string; text: string }>;
 }): Promise<VoiceTurnResult> {
-  const res = await queuedFetch(`${API_BASE}/compose/voice/turn`, {
+  const res = await fetch(`${API_BASE}/compose/voice/turn`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
     signal: AbortSignal.timeout(45_000),

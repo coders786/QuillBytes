@@ -153,6 +153,8 @@ def test_create_session_mints_an_ephemeral_token():
 
 
 def test_create_session_falls_back_to_key_passthrough():
+    """#63: the passthrough is BYOK-ONLY — the teacher's own key may ride
+    the browser (it is already theirs); the POOL key never does."""
     fake = _FakeAuthTokens(exc=RuntimeError("authTokens unavailable"))
 
     class _FakeClient:
@@ -160,12 +162,46 @@ def test_create_session_falls_back_to_key_passthrough():
 
     with patch.object(voice_service, "_get_or_build_client", return_value=_FakeClient()), \
          patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
-         patch.object(voice_service, "_candidate_keys", return_value=["AIzaPoolKey"]):
-        boot = voice_service.create_session()
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaOwnKey"]):
+        byok_token = voice_service.BYOK_KEY_VAR.set("AIzaOwnKey")
+        try:
+            boot = voice_service.create_session()
+        finally:
+            voice_service.BYOK_KEY_VAR.reset(byok_token)
 
     assert boot["credential"]["kind"] == "key"
-    assert boot["credential"]["value"] == "AIzaPoolKey"
+    assert boot["credential"]["value"] == "AIzaOwnKey"
     # same brain config either way — the fallback never downgrades the talk
+    assert boot["model"] == "gemini-3.8-live"
+    assert boot["setup"]["thinkingConfig"]["thinkingLevel"] == "low"
+
+
+def test_create_session_never_ships_the_pool_key():
+    """#63 THE LEAK CLOSED: with no token and no BYOK key the old code
+    handed the browser the deployment's own pool key verbatim. Now the
+    bootstrap answers kind "none" and the browser wire is simply off —
+    the turn mode's brain and voice run server-side with the key that
+    never leaves."""
+    fake = _FakeAuthTokens(exc=RuntimeError("authTokens unavailable"))
+
+    class _FakeClient:
+        auth_tokens = fake
+
+    with patch.object(voice_service, "_get_or_build_client", return_value=_FakeClient()), \
+         patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaPoolSecret"]):
+        byok_token = voice_service.BYOK_KEY_VAR.set("")
+        try:
+            boot = voice_service.create_session()
+        finally:
+            voice_service.BYOK_KEY_VAR.reset(byok_token)
+
+    assert boot["credential"]["kind"] == "none"
+    assert boot["credential"]["value"] == ""
+    assert boot["browser_wire"] is False
+    # THE POOL KEY NEVER RIDES THE RESPONSE
+    assert "AIzaPoolSecret" not in str(boot)
+    # the brain config still rides — the turn mode speaks the same talk
     assert boot["model"] == "gemini-3.8-live"
     assert boot["setup"]["thinkingConfig"]["thinkingLevel"] == "low"
 
@@ -232,6 +268,34 @@ def test_make_document_request_empty_line_is_an_honest_error():
 def test_unknown_tool_answers_ok_false():
     out = voice_service.execute_tool("delete_everything", {})
     assert out == {"ok": False, "error": "unknown tool delete_everything"}
+
+
+def test_hear_transcript_returns_the_words_the_brain_heard():
+    """#63: wire 2's transcript tool — the teacher's own words reach the
+    screen in the geo-fallback mode too."""
+    out = voice_service.execute_tool(
+        "hear_transcript", {"transcript": "  Class six ke liye   maths ka test banayein "}
+    )
+    assert out["ok"] is True
+    assert out["heard"] == "Class six ke liye maths ka test banayein"
+    out2 = voice_service.execute_tool("hear_transcript", {"transcript": "   "})
+    assert out2["ok"] is False
+
+
+def test_history_block_weaves_the_recent_turns():
+    """#63 THE AMNESIA FIX: the recent conversation rides INTO the brain
+    call — the old code built the block and then never sent it."""
+    history = [
+        {"role": "teacher", "text": "Class 6 ka test chahiye"},
+        {"role": "golu", "text": "Acha! Kitne marks?"},
+        "junk",
+        {"role": "teacher", "text": "  "},
+    ]
+    block = voice_service._history_block(history)
+    assert "TEACHER: Class 6 ka test chahiye" in block
+    assert "GOLO: Acha! Kitne marks?" in block
+    assert voice_service._history_block([]) == ""
+    assert voice_service._history_block(None) == ""
 
 
 # ---------------------------------------------------------------------------
@@ -358,20 +422,48 @@ def test_converse_turn_text_reply_comes_back_spoken():
     wav = b"RIFF" + b"x" * 8000
     data_url = "data:audio/wav;base64," + b64.b64encode(wav).decode()
     resp = _FakeTurnResponse([_FakePart(text="Acha! Class 6 ka quiz banata hoon.")])
-    with patch.object(voice_service, "_get_or_build_client", return_value=_brain_client_response(resp)), \
+    seen: dict = {}
+
+    class _SpyModels:
+        def generate_content(self, **kwargs):
+            seen["contents"] = kwargs.get("contents")
+            seen["config"] = kwargs.get("config")
+            return resp
+
+    class _SpyClient:
+        models = _SpyModels()
+
+    with patch.object(voice_service, "_get_or_build_client", return_value=_SpyClient()), \
          patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
          patch.object(voice_service, "_candidate_keys", return_value=["AIzaT1"]), \
          _wire_tts():
-        out = voice_service.converse_turn(data_url, language="urdu")
+        out = voice_service.converse_turn(
+            data_url,
+            language="urdu",
+            history=[
+                {"role": "teacher", "text": "Class 6 ka test chahiye"},
+                {"role": "golu", "text": "Kitne marks?"},
+            ],
+        )
     assert out["reply"].startswith("Acha!")
     assert out["audio_wav_b64"]  # the inline voice rides the same response
     assert out["ready"] is False and out["request_text"] is None
+    # THE AMNESIA FIX — the history is INSIDE the brain call, not echoed back
+    prompt_text = seen["contents"][1].text
+    assert "TEACHER: Class 6 ka test chahiye" in prompt_text
+    assert "GOLO: Kitne marks?" in prompt_text
+    # the output budget fits thinking-at-the-floor + tools + the spoken reply
+    assert seen["config"].max_output_tokens == voice_service.TURN_MAX_OUTPUT_TOKENS
+    # the turn's tools carry the transcript tool too
+    tool_names = [d.name for d in seen["config"].tools[0].function_declarations]
+    assert tool_names == ["note_intake", "make_document_request", "hear_transcript"]
 
 
 def test_converse_turn_executes_tool_calls_server_side():
     import base64 as b64
     data_url = "data:audio/wav;base64," + b64.b64encode(b"RIFF" + b"x" * 8000).decode()
     resp = _FakeTurnResponse([
+        _FakePart(fc=_FakeFC("hear_transcript", {"transcript": "Class 6 maths quiz"})),
         _FakePart(fc=_FakeFC("note_intake", {"label": "Class", "value": "Class 6"})),
         _FakePart(fc=_FakeFC("make_document_request", {"request_line": "Class 6 maths quiz"})),
     ])
@@ -383,6 +475,8 @@ def test_converse_turn_executes_tool_calls_server_side():
         out = voice_service.converse_turn(data_url, panel=panel, intakes=[])
     assert out["ready"] is True
     assert out["request_text"] == "Class 6 maths quiz\nClass: Class 6"
+    # the teacher's words ride back — wire 2's own input transcription
+    assert out["heard"] == "Class 6 maths quiz"
     # the tool-only turn still SAYS something (the deterministic confirmation)
     assert out["reply"]
 
@@ -420,6 +514,7 @@ def test_voice_turn_endpoint_answers_inline(client):
     body = res.json()
     assert body["reply"].startswith("Ji bilkul")
     assert body["audio_wav_b64"]
+    assert body["heard"] is None  # no transcript tool fired — honest null
     assert base64.b64decode(body["audio_wav_b64"]).startswith(b"RIFF")
 
 
@@ -429,3 +524,49 @@ def test_voice_turn_endpoint_422s_on_a_bad_recording(client):
         json={"audio_data_url": "not-a-data-url"},
     )
     assert res.status_code == 422
+
+
+# ---------------------------------------------------------------------------
+# #63 — the TTS rotation (an empty candidate rotates, never a verdict)
+# ---------------------------------------------------------------------------
+
+def test_synthesize_speech_rotates_past_an_empty_candidate():
+    class _NoAudio:
+        candidates = []
+
+    class _Inline:
+        data = b"\x01\x02"
+
+    class _Part:
+        inline_data = _Inline()
+
+    class _Content:
+        parts = [_Part()]
+
+    class _Candidate:
+        content = _Content()
+
+    class _Audio:
+        candidates = [_Candidate()]
+
+    calls = {"n": 0}
+
+    class _RotatingModels:
+        def generate_content(self, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _NoAudio()  # the first candidate answers NOTHING
+            return _Audio()  # the second speaks
+
+    class _RotatingClient:
+        models = _RotatingModels()
+
+    voice_service._live_tts_model = None  # the pin is fresh for this probe
+    with patch.object(voice_service, "_get_or_build_client", return_value=_RotatingClient()), \
+         patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaK1"]):
+        wav = voice_service.synthesize_speech("Bol do Golu", "urdu")
+    assert wav.startswith(b"RIFF")
+    assert calls["n"] == 2  # the empty candidate was a rotation, not a verdict
+    # the FIRST working name is pinned (the second candidate answered)
+    assert voice_service._live_tts_model == voice_service.TTS_MODEL_CANDIDATES[1]

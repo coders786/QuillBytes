@@ -220,6 +220,13 @@ class VoiceAgent {
   // survive a geo-refused socket; only the brain swaps. The #60/#61
   // in-place fallback law, now with a working destination.
   private wire2 = false;
+  // #63 THE ONE REJOIN: a mid-session wire death earns ONE automatic
+  // reconnect with a FRESH bootstrap (the ephemeral token is uses=1 — the
+  // old socket could never be rejoined, so every ~10-min Live session cap
+  // or network blip silently downgraded the teacher to turn mode forever).
+  // One rejoin — a second death means the wire is sick HERE, turn mode owns it.
+  private liveRejoins = 0;
+  private reconnecting = false;
 
   // the turn machine (wire 2 only — the wire owns turn detection upstream)
   private below = 0;
@@ -379,53 +386,63 @@ class VoiceAgent {
       }
       if (stale()) return; // cancelled while the bootstrap spun
 
-      try {
-        this.livePush = await tryStartLiveSession({
-          apiKey: bootstrap.credential.value,
-          model: bootstrap.model,
-          setup: bootstrap.setup,
-          apiVersion: bootstrap.api_version,
-          ctx: this.ctx!,
-          chain: this.dsp!,
-          onActivity: () => {
-            this.lastLiveAt = performance.now();
-          },
-          onUserText: (t: string) => {
-            // The teacher's words, live on screen — the proof the ears work.
-            this.setPhase("hearing");
-            setVoiceState({ heard: t });
-          },
-          onGoluText: (t: string) => setVoiceState({ reply: t }),
-          onTalkingChange: (talking: boolean) => {
-            if (talking) this.setPhase("talking");
-            else {
-              this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
-              this.setPhase("listening");
-            }
-          },
-          onToolCall: (name, args, callId) => this.runToolCall(name, args, callId),
-          onFail: () => {
-            // THE ONE WIRE DIED MID-SESSION (a geo-refusal, a sick model):
-            // the mic, the graph and the session state all SURVIVE — the
-            // one-call turn mode takes over IN PLACE (the #60/#61 law; the
-            // old rebuild-only fallback re-asked the mic and went deaf on
-            // iOS). One honest line, then the turns flow.
-            this.fallBackToTurns("Live dimagh band ho gaya — ab turn-by-turn baat ho rahi hai");
-          },
-        });
-        this.liveActive = true;
-        this.lastLiveAt = performance.now(); // the heartbeat clock starts at connect
-        setVoiceState({ brain: "gemini-live" });
-      } catch {
-        // THE GEO-HONEST FALLBACK (#62): Google refuses the Live socket in a
-        // band of regions (WS close 1007, "User location is not supported")
-        // — the exact "voice is not working at all" the teacher kept
-        // reporting. The session does NOT die here: the same mic graph
-        // arms into the one-call turn mode and the hands-free conversation
-        // rides on (same tools, same voice, same honest states).
+      if (bootstrap.credential.kind === "none") {
+        // THE LEAK CLOSED (#63): no token AND no BYOK key — the platform's
+        // key NEVER rides the browser (the old fallback shipped the pool
+        // key verbatim). The turn mode owns the talk: its brain and voice
+        // run server-side where the key already lives. Same mic, same
+        // session, same honest states — the browser wire is simply off.
         this.fallBackToTurns(
-          "Live dimagh is region par nahi khulta — turn-by-turn baat chalu hai"
+          "Browser wire band hai — turn-by-turn baat chalu hai (dimagh server par hai)"
         );
+      } else {
+        try {
+          this.livePush = await tryStartLiveSession({
+            apiKey: bootstrap.credential.value,
+            model: bootstrap.model,
+            setup: bootstrap.setup,
+            apiVersion: bootstrap.api_version,
+            ctx: this.ctx!,
+            chain: this.dsp!,
+            onActivity: () => {
+              this.lastLiveAt = performance.now();
+            },
+            onUserText: (t: string) => {
+              // The teacher's words, live on screen — the proof the ears work.
+              this.setPhase("hearing");
+              setVoiceState({ heard: t });
+            },
+            onGoluText: (t: string) => setVoiceState({ reply: t }),
+            onTalkingChange: (talking: boolean) => {
+              if (talking) this.setPhase("talking");
+              else {
+                this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+                this.setPhase("listening");
+              }
+            },
+            onToolCall: (name, args, callId) => this.runToolCall(name, args, callId),
+            onFail: (why?: string) => {
+              // THE ONE WIRE DIED MID-SESSION (a blip, a sick instance): ONE
+              // automatic rejoin with a fresh bootstrap before the turn mode
+              // takes over — the mic, the graph and the session state all
+              // survive either way (the #60/#61 law).
+              void this.rejoinLive(why);
+            },
+          });
+          this.liveActive = true;
+          this.lastLiveAt = performance.now(); // the heartbeat clock starts at connect
+          setVoiceState({ brain: "gemini-live" });
+        } catch {
+          // THE GEO-HONEST FALLBACK (#62): Google refuses the Live socket in a
+          // band of regions (WS close 1007, "User location is not supported")
+          // — the exact "voice is not working at all" the teacher kept
+          // reporting. The session does NOT die here: the same mic graph
+          // arms into the one-call turn mode and the hands-free conversation
+          // rides on (same tools, same voice, same honest states).
+          this.fallBackToTurns(
+            "Live dimagh is region par nahi khulta — turn-by-turn baat chalu hai"
+          );
+        }
       }
       if (stale()) return; // cancelled while the socket spun up
 
@@ -469,6 +486,8 @@ class VoiceAgent {
     this.wire2 = false;
     this.lastLiveAt = 0;
     this.liveWitness = 0;
+    this.liveRejoins = 0;
+    this.reconnecting = false;
     this.healing = false;
     this.deadMicAutoHealed = false;
     this.capturing = false;
@@ -551,6 +570,79 @@ class VoiceAgent {
   // WIRE 2 — THE ONE-CALL TURN MODE (the geo-honest fallback)
   // ------------------------------------------------------------------
 
+  /** #63 THE ONE REJOIN: a mid-session wire death earns ONE automatic
+   *  reconnect with a FRESH bootstrap (the ephemeral token was uses=1, so
+   *  the old code could never rejoin — every blip or the ~10-min Live cap
+   *  silently downgraded the session to turn mode for good). A second
+   *  death means the wire is sick HERE: turn mode owns the rest of the
+   *  talk, no loops. The mic graph never tears down either way. */
+  private async rejoinLive(why?: string): Promise<void> {
+    if (why) console.warn("[voice] live wire died:", why);
+    if (this.phase === "off" || this.wire2 || this.reconnecting) return;
+    if (this.liveRejoins >= 1) {
+      this.fallBackToTurns("Live dimagh band ho gaya — ab turn-by-turn baat ho rahi hai");
+      return;
+    }
+    this.liveRejoins += 1;
+    this.reconnecting = true;
+    whisperError("Live dimagh toot gaya — dobara jor raha hoon");
+    try {
+      const hooks = this.hooks;
+      const bootstrap = await startVoiceSession({
+        language: hooks?.lang() || "english",
+        session_title: hooks?.getSessionTitle() || null,
+        paper_language: hooks?.getPaperLanguage() || null,
+        panel: hooks?.getPanel() || [],
+        intakes: [],
+      });
+      if (getVoiceState().phase === "off" || this.wire2) return; // a stop won the race
+      if (bootstrap.credential.kind === "none") throw new Error("no browser credential");
+      const push = await tryStartLiveSession({
+        apiKey: bootstrap.credential.value,
+        model: bootstrap.model,
+        setup: bootstrap.setup,
+        apiVersion: bootstrap.api_version,
+        ctx: this.ctx!,
+        chain: this.dsp!,
+        onActivity: () => {
+          this.lastLiveAt = performance.now();
+        },
+        onUserText: (t: string) => {
+          this.setPhase("hearing");
+          setVoiceState({ heard: t });
+        },
+        onGoluText: (t: string) => setVoiceState({ reply: t }),
+        onTalkingChange: (talking: boolean) => {
+          if (talking) this.setPhase("talking");
+          else {
+            this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+            this.setPhase("listening");
+          }
+        },
+        onToolCall: (name, args, callId) => this.runToolCall(name, args, callId),
+        onFail: (w?: string) => {
+          void this.rejoinLive(w); // the rejoin budget decides: turn mode next
+        },
+      });
+      if (getVoiceState().phase === "off") {
+        stopLiveSession(); // armed into a session that was stopped mid-spin
+        return;
+      }
+      this.livePush = push;
+      this.liveActive = true;
+      this.lastLiveAt = performance.now();
+      whisperError("Live dimagh dobara jud gaya — bolte rahein");
+    } catch {
+      if (getVoiceState().phase !== "off" && !this.wire2) {
+        this.fallBackToTurns(
+          "Live dimagh dobara nahi jud saka — turn-by-turn baat chalu hai"
+        );
+      }
+    } finally {
+      this.reconnecting = false;
+    }
+  }
+
   /** Swap the brain IN PLACE: the mic graph, the analyser, the DSP chain
    *  and the session state all survive; only the transport changes (the
    *  Live socket unplugs, the one-call turn machine plugs in). One honest
@@ -563,6 +655,7 @@ class VoiceAgent {
     this.wire2 = true;
     this.lastLiveAt = 0;
     this.liveWitness = 0;
+    this.reconnecting = false;
     this.capturing = false;
     this.busy = false;
     this.chunks = [];
@@ -633,9 +726,16 @@ class VoiceAgent {
       });
       if (token !== this.playToken || getVoiceState().phase === "off") return;
 
-      const heard = getVoiceState().heard;
-      if (heard) this.pushHistory("teacher", heard);
-      setVoiceState({ heard: "", reply: data.reply });
+      // #63: the words the brain heard ride BACK (wire 2's rebuild of wire
+      // 1's input transcription) — the teacher sees their own words and the
+      // conversation memory finally holds the TEACHER side too.
+      const heard = typeof data.heard === "string" && data.heard ? data.heard : "";
+      if (heard) {
+        this.pushHistory("teacher", heard);
+        setVoiceState({ heard, reply: data.reply });
+      } else {
+        setVoiceState({ reply: data.reply });
+      }
 
       if (Array.isArray(data.intakes)) {
         this.intakes = data.intakes;
@@ -651,11 +751,19 @@ class VoiceAgent {
       await this.playInlineWav(data.audio_wav_b64, token);
     } catch (e) {
       if (token !== this.playToken || getVoiceState().phase === "off") return;
-      whisperError(
-        e instanceof Error && e.message
-          ? e.message
-          : "Voice hiccup — thori der baad try karein"
-      );
+      // #63: browser/engine error text NEVER speaks English at the teacher —
+      // the abort/timeout/network shapes get their own Roman Urdu verdicts.
+      const name = e instanceof DOMException ? e.name : "";
+      const msg = e instanceof Error && e.message ? e.message : "";
+      if (name === "TimeoutError" || name === "AbortError" || /abort/i.test(msg)) {
+        whisperError("Golu late ho gaya — ye turn adhoora reh gaya. Dobara bolein.");
+      } else if (/failed to fetch|networkerror|network error|load failed/i.test(msg)) {
+        whisperError("Internet ne saath chhoda — check karein, phir dobara bolein.");
+      } else {
+        whisperError(
+          msg || "Voice hiccup — thori der baad try karein"
+        );
+      }
       this.setPhase("listening");
     }
   }

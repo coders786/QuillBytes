@@ -66,7 +66,11 @@ export interface LiveSessionHooks {
     args: Record<string, unknown>,
     id: string
   ) => Promise<Record<string, unknown>>;
-  onFail: () => void;
+  /** The wire died UN-invited (never fires for an intentional stop — the
+   *  #63 closing flag). The optional close verdict carries the WS close
+   *  code/reason when the browser gave one (the geo wall is close 1007
+   *  with a location reason — finally readable instead of guessed). */
+  onFail: (why?: string) => void;
   /** Bumped on EVERY server message — setupComplete included. Zero
    *  movement for too long means the socket is deaf (open but dead), and
    *  the engine's LIVE HEARTBEAT says so honestly. */
@@ -78,8 +82,14 @@ interface LiveHandle {
 }
 
 let active: LiveHandle | null = null;
+/** #63 THE CLOSING FLAG: an intentional stop (the teacher's tap) closes
+ *  the socket, which fires onclose/onerror — the engine used to read its
+ *  OWN teardown as a dead wire and flash the fallback verdict. Closing is
+ *  OUR decision; only an un-invited death reaches onFail. */
+let closing = false;
 
 export function stopLiveSession() {
+  closing = true;
   if (active) {
     try {
       active.session.close();
@@ -137,7 +147,7 @@ export async function tryStartLiveSession(opts: {
     args: Record<string, unknown>,
     id: string
   ) => Promise<Record<string, unknown>>;
-  onFail: () => void;
+  onFail: (why?: string) => void;
   onActivity?: () => void;
 }): Promise<(chunk: Float32Array) => void> {
   const { apiKey, model, setup, ctx, chain } = opts;
@@ -151,6 +161,7 @@ export async function tryStartLiveSession(opts: {
     apiKey,
     ...(opts.apiVersion ? { httpOptions: { apiVersion: opts.apiVersion } } : {}),
   });
+  closing = false; // a fresh wire — the closing flag is only for teardowns
 
   let openResolve: (() => void) | undefined;
   let openReject: ((why: Error) => void) | undefined;
@@ -198,9 +209,12 @@ export async function tryStartLiveSession(opts: {
           }
           if (sc.interrupted) {
             // THE TRUE BARGE-IN — Gemini's own VAD heard the teacher and cut
-            // the model off; we drop our queue instantly.
+            // the model off; we drop our queue instantly. #63: the interrupted
+            // turn's partial caption clears too — the old code only reset on
+            // turnComplete, so the next caption appended to the cut words.
             stopQueue();
             talkingCount = 0;
+            outText = "";
             opts.onTalkingChange(false);
           }
           if (sc.turnComplete) {
@@ -214,13 +228,23 @@ export async function tryStartLiveSession(opts: {
           void runToolCalls(calls, session, opts);
         }
       },
-      onerror: () => {
+      onerror: (e) => {
+        if (closing) return; // our own teardown is not a death
         openReject?.(new Error("live socket error"));
-        opts.onFail();
+        opts.onFail(closeVerdict(e?.message));
       },
-      onclose: () => {
+      onclose: (e) => {
+        if (closing) return; // our own teardown is not a death
+        // #63: the close verdict is READ, not guessed — code 1007/1008 with
+        // a location reason is the geo wall, 1011 a sick server, and the
+        // reason text rides to the engine for the honest line.
+        const verdict = closeVerdict(
+          e && typeof e.code === "number"
+            ? `close ${e.code}${e.reason ? `: ${e.reason}` : ""}`
+            : undefined
+        );
         openReject?.(new Error("live socket closed"));
-        opts.onFail();
+        opts.onFail(verdict);
       },
     },
   }).catch((err) => {
@@ -254,6 +278,12 @@ export async function tryStartLiveSession(opts: {
   };
 }
 
+/** The wire's own verdict, when the browser gave one (#63). */
+function closeVerdict(raw?: string): string | undefined {
+  const text = (raw || "").trim();
+  return text || undefined;
+}
+
 /** One function call batch → POST /voice/tool per call → sendToolResponse.
  *  The ENGINE does the bookkeeping (state updates + the compose dispatch
  *  when ready); this layer only ferries the answers back into the session. */
@@ -262,11 +292,14 @@ async function runToolCalls(
   session: Session,
   opts: { onToolCall: LiveSessionHooks["onToolCall"] }
 ) {
-  const responses: Array<{ id?: string; response: Record<string, unknown> }> = [];
+  const responses: Array<{ id?: string; name?: string; response: Record<string, unknown> }> = [];
   for (const call of calls || []) {
-    const id = call?.id || "";
     const name = call?.name || "";
-    if (!id || !name) continue;
+    if (!name) continue;
+    // #63: a call WITHOUT an id used to be skipped forever — no response
+    // ever rode back and the model hung waiting (the deaf-live shape). A
+    // missing id is OURS to fabricate; the answer must always ride home.
+    const id = call?.id || `fc_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     let response: Record<string, unknown> = { ok: false, error: "tool failed" };
     try {
       response = await opts.onToolCall(
@@ -277,7 +310,7 @@ async function runToolCalls(
     } catch {
       /* an honest {ok:false} rides back — the talk continues */
     }
-    responses.push({ id, response });
+    responses.push({ id, name, response });
   }
   try {
     if (responses.length) {
