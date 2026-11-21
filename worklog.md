@@ -2065,3 +2065,67 @@ typing; the camera and the documents stay exactly as they are.
   Sandbox live smoke ran the full chain with no key + blocked egress —
   fail-soft held (empty bundle, negative-cached, turn unharmed); production
   grounds on the same Gemini host the app already uses.
+
+## #67 — 2026-11-21 · THE SHEET FINALLY EDITS — THE IN-APP EDITOR WITH WORD SURGERY: the artifact flips from a pure viewer into an editable sheet (html in place, doc/paper field by field), and Golu's AI help writes ONLY the selected words — never a whole-page regeneration — "add in app editor and only certain words writing not the whole page generation. again."
+
+- THE LAW FLIPPED (page.tsx said it in ink: "The sheet is never an editor —
+  the chat is where changes are asked for"): that law is DEAD. PaperSheet
+  carries an "Edit karein" door (PencilLine, elder-clear Roman Urdu label)
+  for every live artifact kind; inside, the header becomes "App editor" with
+  the promise badge ("sirf select kiye lafz AI se badalte hain"), and the X
+  doubles as the Rad (cancel) door.
+- THREE SHAPES, ONE EDITOR (frontend/src/components/chat/SheetEditor.tsx,
+  new ~1310 lines):
+  1. html (the Architect A4 artifact) edits IN PLACE — the same
+     true-WYSIWYG iframe flips to designMode on load ("THE FLIP"); the
+     teacher types directly on the sheet, caret and all. Save reads the
+     document back OUT of the iframe, strips the preview chrome
+     (style[data-sd-frame]/[data-sd-print]) and lands as a NEW VERSION
+     (origin "editor", note "App editor") — the version history is the
+     audit trail, nothing else moves.
+  2. legacy SchoolDocument — every flat field becomes a labeled editable
+     box (school, title, date, to/from, subject, salutation, closing,
+     signature, cc) plus body paragraphs and bullets with add/remove; raw
+     storage keeps the layout knobs alive (the validated-model strip trap
+     the pdf path already documented).
+  3. exam paper — header fields, section titles/instructions and per-
+     question cards (number, text, options with add/remove, marks,
+     translation) all editable; the full artifact clone round-trips, so
+     layout/paper_set/uncertainties survive untouched.
+  RTL honored everywhere (Sindhi letters + Arabic-block sniff per shape);
+  16px inputs (no iOS zoom); >=44px touch targets; safe-area-aware sticky
+  save bar ("Save karein" / "Rad karein").
+- THE WORD SURGERY (backend/app/services/word_editor.py, new): the mandate
+  IS the contract. The teacher selects a few words, says what to do ("asan
+  lafz", "professional", "chhota", "sahi karo" chips or free text), and ONE
+  tiny flash-lite call answers with ONLY the replacement words — span in,
+  span out, no artifact JSON, nothing to truncate or drift. Guards refuse
+  the non-surgical: empty/oversized selections (422), a reply that grows
+  past 6x the span or 6 lines (the page-regeneration tell — honest 503),
+  quote/label wrapper junk stripped, the span re-marked inside a windowed
+  context so repeated words resolve correctly. The CLIENT splices the
+  replacement into the selected range — the rest of the page is untouched
+  BY CONSTRUCTION. POST /api/compose/edit-selection is sessionless (pure
+  text service, fastest AI path in the app, no DB row touched).
+- THE SHARED AI BAR (in every mode, thumb-docked): live selection preview
+  (600ms DOM poll — textarea selectionStart and iframe getSelection alike),
+  the standing promise in writing — "Golu sirf select kiye lafz likhta hai
+  — poora page dobara KABHI nahi banta" — mousedown-preventDefault so the
+  selection never dies on the button, one-step "Wapas" undo for every
+  applied edit (field restore / native iframe undo), honest inline errors.
+- THE SAVE (PATCH /api/compose/{id}/artifact, deterministic, NO model call
+  anywhere): exactly one of paper | document | html per save (pydantic
+  validator), paper validated against ExamPaperExtraction, document stored
+  RAW, html appended as the next version; a plain chat line lands in the
+  trail ("App editor se save ho gaya — download ab nayi sheet degi") and
+  the refreshed session replaces the on-screen chat under the same
+  turn-ownership law as the version swap. 409 when html is saved onto a
+  session without an A4 document.
+- VERIFIED: tsc clean; pytest 436 passed (no regressions); local TestClient
+  smoke walked every contract (422 long selection, honest 503 no-key, raw
+  doc save 200, html save -> v2 origin editor, 409 without artifact, 422
+  two-kinds + garbage paper, chat trail notice). PRODUCTION: deploy READY
+  dpl_Ax2Azi6hqwALrePyKNRCrJBseUKX (~65s); /api/health green; the REAL word
+  surgery returned exactly {"replacement":"very difficult and hard"} for a
+  five-word selection — three words in, three words out, page untouched;
+  artifact save round trip landed v2/origin-editor on a live session.

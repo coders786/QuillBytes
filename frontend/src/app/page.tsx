@@ -4247,6 +4247,7 @@ export default function ChatPage() {
           pages={recallPages}
           onPagesChange={setRecallPages}
           onClose={() => setRecallView(null)}
+          onArtifactSaved={setRecallView}
         />
       )}
       {paperOpen && session && hasArtifact && (
@@ -4262,6 +4263,12 @@ export default function ChatPage() {
             // #51: the switched paper applies only when THIS chat is still
             // on screen (the same law as the version chips).
             setSession((cur) => (cur?.id === sid ? next : cur));
+          }}
+          onArtifactSaved={(next) => {
+            // THE IN-APP EDITOR's save door (#67): the edited sheet replaces
+            // the live session only when THIS chat is still on screen — the
+            // same ownership law as the version swap above.
+            setSession((cur) => (cur?.id === next.id ? next : cur));
           }}
         />
       )}

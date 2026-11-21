@@ -1,9 +1,10 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, FileDown, Loader2, MessageCircle, Printer, X } from "lucide-react";
+import { Check, FileDown, Loader2, MessageCircle, PencilLine, Printer, X } from "lucide-react";
 import ComposerPaper from "@/components/ComposerPaper";
 import DocumentPaper from "@/components/DocumentPaper";
+import SheetEditor from "@/components/chat/SheetEditor";
 import { isHtmlArtifact, sniffPaperLanguage } from "@/lib/api";
 import { flashDeliveryPill } from "@/lib/guiders";
 import type { ComposeSessionState, SchoolDocument } from "@/lib/api";
@@ -30,6 +31,7 @@ export default function PaperSheet({
   onClose,
   onPagesChange,
   onMakeMain,
+  onArtifactSaved,
 }: {
   session: ComposeSessionState;
   composing: boolean;
@@ -37,11 +39,19 @@ export default function PaperSheet({
   onClose: () => void;
   onPagesChange: (p: number) => void;
   onMakeMain?: (version: number) => Promise<void>;
+  /** THE IN-APP EDITOR's save door (#67): the parent swaps in the refreshed
+   *  session so the preview, the download and the chat all serve the edited
+   *  sheet. */
+  onArtifactSaved?: (s: ComposeSessionState) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [swapping, setSwapping] = useState(false);
   const [verIdx, setVerIdx] = useState(0);
+  // THE EDITOR MODE (#67, user mandate: "add in app editor and only certain
+  // words writing not the whole page generation"): the sheet flips between
+  // pure artifact view and the in-app editor.
+  const [editing, setEditing] = useState(false);
 
   const paperSet = session.paper?.paper_set ?? null;
   const mainIndex = session.paper?.main_index ?? 0;
@@ -59,6 +69,10 @@ export default function PaperSheet({
   // THE ARCHITECT ARTIFACT (a recalled chat / legacy open path): its A4
   // preview renders right here with the same 1:1 print contract.
   const htmlDoc = isHtmlArtifact(session.document) ? session.document : null;
+  // THE EDITOR DOOR (#67): any live artifact edits in place now — the
+  // sheet is not "never an editor" anymore. The teacher types on the sheet
+  // itself, and Golu's help stays surgical: selected words only.
+  const canEdit = !!htmlDoc || !!doc || !!session.paper;
   const a4Ref = useRef<HTMLIFrameElement | null>(null);
   const printA4 = useCallback(() => {
     const frame = a4Ref.current;
@@ -111,10 +125,29 @@ export default function PaperSheet({
   return (
     <div className="fixed inset-0 z-50 bg-white flex flex-col animate-pop-in" role="dialog" aria-label="Paper preview">
       <header className="h-12 shrink-0 flex items-center gap-2 px-3 sm:px-4 border-b border-zinc-200 bg-white">
-        <h2 className="flex-1 min-w-0 truncate font-bold text-sm text-zinc-900">{title}</h2>
-        <span className={`hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${badge}`}>
-          {effectivePages <= 1 ? "1 page ✓" : `≈ ${effectivePages} pages`}
-        </span>
+        <h2 className="flex-1 min-w-0 truncate font-bold text-sm text-zinc-900">
+          {editing ? "App editor" : title}
+        </h2>
+        {editing ? (
+          <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border bg-zinc-100 text-zinc-700 border-zinc-200">
+            sirf select kiye lafz AI se badalte hain
+          </span>
+        ) : (
+          <>
+            <span className={`hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${badge}`}>
+              {effectivePages <= 1 ? "1 page ✓" : `≈ ${effectivePages} pages`}
+            </span>
+            {canEdit && (
+              <button
+                onClick={() => setEditing(true)}
+                className="h-9 px-3 rounded-lg border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white text-xs font-bold flex items-center gap-1.5 transition"
+                title="App editor — seedha sheet par likhein; Golu sirf select kiye lafz badlega, poora page kabhi nahi banayega"
+                aria-label="App editor kholen"
+              >
+                <PencilLine className="w-4 h-4" />
+                <span className="hidden sm:inline">Edit karein</span>
+              </button>
+            )}
         <button
           onClick={() => {
             if (htmlDoc) {
@@ -159,17 +192,25 @@ export default function PaperSheet({
         >
           <Printer className="w-4 h-4" />
         </button>
+          </>
+        )}
         <button
-          onClick={onClose}
+          onClick={() => {
+            if (editing) {
+              setEditing(false);
+            } else {
+              onClose();
+            }
+          }}
           className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-          title="Wapis chat par"
-          aria-label="Paper preview band karein"
+          title={editing ? "App editor band karein — tabdeeliyan rad" : "Wapis chat par"}
+          aria-label={editing ? "App editor band karein" : "Paper preview band karein"}
         >
           <X className="w-5 h-5" />
         </button>
       </header>
 
-      {versions && !doc && (
+      {versions && !doc && !editing && (
         // The paper-set tab row — one tab per category; the main version
         // carries the badge, a non-main tab offers the deterministic swap.
         <div className="shrink-0 flex items-center gap-1.5 px-3 sm:px-4 py-2 border-b border-zinc-200 bg-zinc-50 overflow-x-auto">
@@ -203,6 +244,19 @@ export default function PaperSheet({
         </div>
       )}
 
+      {editing ? (
+        // THE IN-APP EDITOR (#67): the sheet itself, editable — html edits
+        // in place (designMode), the doc/paper shapes edit field by field;
+        // the AI word bar writes ONLY the selected words, never the page.
+        <SheetEditor
+          session={session}
+          onClose={() => setEditing(false)}
+          onSaved={(next) => {
+            onArtifactSaved?.(next);
+            setEditing(false);
+          }}
+        />
+      ) : (
       <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll bg-zinc-100 px-2 sm:px-6 py-4 sm:py-6">
         <div className="max-w-3xl mx-auto">
           {htmlDoc ? (
@@ -228,6 +282,7 @@ export default function PaperSheet({
           )}
         </div>
       </div>
+      )}
 
       {failed && (
         <div className="shrink-0 px-4 py-2 bg-red-50 border-t border-red-200 text-red-800 text-xs font-medium text-center">

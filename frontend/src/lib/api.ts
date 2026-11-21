@@ -1518,6 +1518,63 @@ export async function renameComposeSession(
   return composeJson<ComposeSessionState>(res);
 }
 
+// ---------------------------------------------------------------------------
+// THE IN-APP EDITOR (#67, user mandate: "add in app editor and only certain
+// words writing not the whole page generation") — two doors:
+//   editDocSelection  — word surgery: selection in, REPLACEMENT WORDS out.
+//                       The backend returns only the new words; the caller
+//                       splices them into the selected range, so the rest of
+//                       the page is untouched by construction — never a
+//                       whole-page regeneration.
+//   saveComposeArtifact — the edited sheet replaces the live artifact
+//                       (deterministic persistence; an html save lands as a
+//                       new version of the Architect artifact).
+// ---------------------------------------------------------------------------
+
+export interface ArtifactSavePayload {
+  paper?: unknown;
+  document?: unknown;
+  html?: string;
+  note?: string;
+}
+
+/** THE WORD SURGERY. `text` = the field/paragraph the selection lives in
+ *  (context only), `selection` = the exact selected words, `instruction` =
+ *  what to do with them ("asan lafz"…). Answers ONLY the replacement. */
+export async function editDocSelection(
+  text: string,
+  selection: string,
+  instruction: string,
+  language?: string
+): Promise<string> {
+  const res = await fetch(`${API_BASE}/compose/edit-selection`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify({
+      text: (text || "").slice(0, 8000),
+      selection,
+      instruction: (instruction || "").slice(0, 400) || null,
+      language: language || null,
+    }),
+  });
+  const out = await composeJson<{ replacement: string }>(res);
+  return out.replacement;
+}
+
+/** Save the in-app editor's result: exactly one of paper | document | html.
+ *  Returns the refreshed session (the sheet every download/print serves). */
+export async function saveComposeArtifact(
+  sessionId: string,
+  payload: ArtifactSavePayload
+): Promise<ComposeSessionState> {
+  const res = await queuedFetch(`${API_BASE}/compose/${sessionId}/artifact`, {
+    method: "PATCH",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    body: JSON.stringify(payload),
+  });
+  return composeJson<ComposeSessionState>(res);
+}
+
 /** Send a teacher turn. Attach ANY number of photos (downscaled JPEG data
  *  URLs — camera captures AND picked images ride the same list) and/or PDF
  *  files (the pdf-manipulation skills' input) — text may be empty when only
