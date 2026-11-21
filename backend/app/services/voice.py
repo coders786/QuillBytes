@@ -280,6 +280,11 @@ def create_session(
                     "model": LIVE_MODEL,
                     "setup": setup,
                     "credential": {"value": value, "kind": "token"},
+                    # THE SDK'S OWN LAW (the browser console says it verbatim):
+                    # ephemeral token support rides v1alpha only — the JS side
+                    # MUST construct GoogleGenAI with this apiVersion before
+                    # connecting. The key passthrough keeps the default.
+                    "api_version": "v1alpha",
                     "expires_at": expires.isoformat() if isinstance(expires, datetime) else None,
                 }
             last_exc = VoiceError("empty token")
@@ -298,6 +303,7 @@ def create_session(
         "model": LIVE_MODEL,
         "setup": setup,
         "credential": {"value": keys[0], "kind": "key"},
+        "api_version": None,
         "expires_at": None,
     }
 

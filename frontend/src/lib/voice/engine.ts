@@ -301,6 +301,7 @@ class VoiceAgent {
           apiKey: bootstrap.credential.value,
           model: bootstrap.model,
           setup: bootstrap.setup,
+          apiVersion: bootstrap.api_version,
           ctx: this.ctx!,
           chain: this.dsp!,
           onActivity: () => {

@@ -124,6 +124,9 @@ export async function tryStartLiveSession(opts: {
   model: string;
   /** The bootstrap's LiveConnectConfig — sent verbatim. */
   setup: Record<string, unknown>;
+  /** The bootstrap's apiVersion law ("v1alpha" for tokens — the SDK's own
+   *  requirement; null for the key passthrough = the SDK default). */
+  apiVersion?: string | null;
   ctx: AudioContext;
   chain: VoiceDspChain;
   onUserText: (t: string) => void;
@@ -140,9 +143,14 @@ export async function tryStartLiveSession(opts: {
   const { apiKey, model, setup, ctx, chain } = opts;
 
   // The heavy SDK is dynamic — it never touches the main bundle until a
-  // voice session actually opens.
+  // voice session actually opens. THE APIVERSION LAW (the SDK's own console
+  // warning): ephemeral tokens ride v1alpha only — the backend's bootstrap
+  // owns the version; the key passthrough rides the default.
   const { GoogleGenAI, Modality } = await import("@google/genai");
-  const ai = new GoogleGenAI({ apiKey });
+  const ai = new GoogleGenAI({
+    apiKey,
+    ...(opts.apiVersion ? { httpOptions: { apiVersion: opts.apiVersion } } : {}),
+  });
 
   let openResolve: (() => void) | undefined;
   let openReject: ((why: Error) => void) | undefined;

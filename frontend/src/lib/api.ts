@@ -1871,6 +1871,9 @@ export interface VoiceSessionBootstrap {
   /** The LiveConnectConfig — sent on ai.live.connect() verbatim. */
   setup: Record<string, unknown>;
   credential: { value: string; kind: "token" | "key" };
+  /** The SDK's apiVersion law — "v1alpha" for ephemeral tokens, null for
+   *  the key passthrough (the SDK default applies). */
+  api_version: string | null;
   expires_at: string | null;
 }
 
