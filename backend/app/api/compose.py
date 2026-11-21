@@ -11,7 +11,7 @@ the same agent; mode only shapes the opening behaviour.
 Teachers can send photos (data URLs, multimodal turns), sessions can be
 listed / renamed / deleted, and the current paper can be exported as PDF.
 """
-from fastapi import APIRouter, Depends, HTTPException, Header, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
 from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
@@ -314,6 +314,16 @@ class VoiceToolIn(BaseModel):
     intakes: List[Dict[str, str]] = []
 
 
+class VoiceTurnIn(BaseModel):
+    audio_data_url: str
+    language: str = "english"
+    session_title: Optional[str] = None
+    paper_language: Optional[str] = None
+    panel: Optional[List[Dict[str, Any]]] = None
+    intakes: List[Dict[str, str]] = []
+    history: List[Dict[str, Any]] = []
+
+
 @router.post("/voice/session")
 def voice_session(
     payload: VoiceSessionIn,
@@ -357,34 +367,33 @@ def voice_tool(
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
 
 
-@router.post("/voice/probe-stream")
-async def voice_probe_stream(request: Request) -> StreamingResponse:
-    """THE REQUEST-STREAMING PROBE (#62): answers one question before the
-    server-held Live bridge is trusted — does the platform deliver the
-    request body INCREMENTALLY (chunks arrive while the browser is still
-    sending), or does it buffer the whole body first? The bridge is only
-    real-time if the chunks stream. The response reports each chunk's
-    arrival time as it happens."""
-    import asyncio
-    import json as _json
-    import time as _time
-
-    async def gen():
-        yield b'{"t":"open"}\n'
-        idx = 0
-        start = _time.time()
-        try:
-            async for chunk in request.stream():
-                idx += 1
-                ev = {"t": "chunk", "idx": idx, "at": round(_time.time() - start, 3), "bytes": len(chunk)}
-                yield (_json.dumps(ev) + "\n").encode()
-                if idx >= 10:
-                    break
-        except Exception as exc:  # noqa: BLE001 — the probe reports honestly
-            yield (_json.dumps({"t": "error", "err": exc.__class__.__name__}) + "\n").encode()
-        yield (_json.dumps({"t": "done", "n": idx}) + "\n").encode()
-
-    return StreamingResponse(gen(), media_type="application/x-ndjson")
+@router.post("/voice/turn")
+def voice_turn(
+    payload: VoiceTurnIn,
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+) -> Dict[str, Any]:
+    """THE ONE-CALL TURN (wire 2, the geo-honest fallback): one buffered
+    utterance -> one audio-in brain call carrying the same two document
+    tools -> tool calls executed server-side -> the reply spoken by TTS
+    and returned INLINE. The conversation never needs the browser socket
+    Google's region policy refuses."""
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
+    try:
+        return voice_service.converse_turn(
+            audio_data_url=payload.audio_data_url,
+            language=payload.language,
+            session_title=payload.session_title,
+            paper_language=payload.paper_language,
+            panel=payload.panel,
+            intakes=payload.intakes,
+            history=payload.history,
+        )
+    except ValueError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
+    except voice_service.VoiceError as exc:
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
 
 
 @router.post("", response_model=ComposeSessionOut, status_code=status.HTTP_201_CREATED)

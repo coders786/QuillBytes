@@ -15,6 +15,7 @@ Pins the new one-wire contract with every model call faked:
   503 degradation, and the BYOK header riding the token mint.
 """
 
+import base64
 import pytest
 from unittest.mock import patch
 
@@ -287,3 +288,143 @@ def test_voice_session_without_key_answers_503(client):
          patch("app.services.compose_engine._candidate_keys", return_value=[]):
         res = client.post("/api/compose/voice/session", json={"language": "urdu"})
     assert res.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# WIRE 2 — the one-call TURN (the geo-honest fallback)
+# ---------------------------------------------------------------------------
+
+class _FakeFC:
+    def __init__(self, name, args):
+        self.name = name
+        self.args = args
+
+
+class _FakePart:
+    def __init__(self, text=None, fc=None, inline=None):
+        self.text = text
+        self.function_call = fc
+        self.inline_data = inline
+
+
+class _FakeTurnContent:
+    def __init__(self, parts):
+        self.parts = parts
+
+
+class _FakeTurnCandidate:
+    def __init__(self, content):
+        self.content = content
+
+
+class _FakeTurnResponse:
+    def __init__(self, parts):
+        self.candidates = [_FakeTurnCandidate(_FakeTurnContent(parts))]
+
+    @property
+    def text(self):
+        chunks = [p.text for p in self.candidates[0].content.parts if p.text]
+        return " ".join(chunks) if chunks else None
+
+
+class _FakeAudioInline:
+    def __init__(self, data):
+        self.data = data
+
+
+def _wire_tts():
+    """Patch the TTS call so a turn never needs the real voice engine."""
+    return patch.object(
+        voice_service,
+        "synthesize_speech",
+        return_value=b"RIFFfake",
+    )
+
+
+def _brain_client_response(parts):
+    class _Models:
+        def generate_content(self, **kwargs):
+            return parts
+
+    class _Client:
+        models = _Models()
+
+    return _Client()
+
+
+def test_converse_turn_text_reply_comes_back_spoken():
+    import base64 as b64
+    wav = b"RIFF" + b"x" * 8000
+    data_url = "data:audio/wav;base64," + b64.b64encode(wav).decode()
+    resp = _FakeTurnResponse([_FakePart(text="Acha! Class 6 ka quiz banata hoon.")])
+    with patch.object(voice_service, "_get_or_build_client", return_value=_brain_client_response(resp)), \
+         patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaT1"]), \
+         _wire_tts():
+        out = voice_service.converse_turn(data_url, language="urdu")
+    assert out["reply"].startswith("Acha!")
+    assert out["audio_wav_b64"]  # the inline voice rides the same response
+    assert out["ready"] is False and out["request_text"] is None
+
+
+def test_converse_turn_executes_tool_calls_server_side():
+    import base64 as b64
+    data_url = "data:audio/wav;base64," + b64.b64encode(b"RIFF" + b"x" * 8000).decode()
+    resp = _FakeTurnResponse([
+        _FakePart(fc=_FakeFC("note_intake", {"label": "Class", "value": "Class 6"})),
+        _FakePart(fc=_FakeFC("make_document_request", {"request_line": "Class 6 maths quiz"})),
+    ])
+    panel = [{"label": "Class", "options": ["Class 6"]}]
+    with patch.object(voice_service, "_get_or_build_client", return_value=_brain_client_response(resp)), \
+         patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaT2"]), \
+         _wire_tts():
+        out = voice_service.converse_turn(data_url, panel=panel, intakes=[])
+    assert out["ready"] is True
+    assert out["request_text"] == "Class 6 maths quiz\nClass: Class 6"
+    # the tool-only turn still SAYS something (the deterministic confirmation)
+    assert out["reply"]
+
+
+def test_converse_turn_empty_brain_is_an_honest_nothing():
+    import base64 as b64
+    data_url = "data:audio/wav;base64," + b64.b64encode(b"RIFF" + b"x" * 8000).decode()
+    resp = _FakeTurnResponse([_FakePart(text="")])
+    with patch.object(voice_service, "_get_or_build_client", return_value=_brain_client_response(resp)), \
+         patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaT3"]), \
+         _wire_tts():
+        with pytest.raises(voice_service.VoiceError):
+            voice_service.converse_turn(data_url)
+
+
+def test_converse_turn_bad_audio_is_valueerror():
+    with pytest.raises(ValueError):
+        voice_service.converse_turn("not-a-data-url")
+
+
+def test_voice_turn_endpoint_answers_inline(client):
+    import base64 as b64
+    data_url = "data:audio/wav;base64," + b64.b64encode(b"RIFF" + b"x" * 8000).decode()
+    resp = _FakeTurnResponse([_FakePart(text="Ji bilkul — note kar liya.")])
+    with patch.object(voice_service, "_get_or_build_client", return_value=_brain_client_response(resp)), \
+         patch.object(voice_service, "_ensure_sdk", return_value=(object(), real_sdk_types)), \
+         patch.object(voice_service, "_candidate_keys", return_value=["AIzaT4"]), \
+         _wire_tts():
+        res = client.post(
+            "/api/compose/voice/turn",
+            json={"audio_data_url": data_url, "language": "urdu"},
+        )
+    assert res.status_code == 200
+    body = res.json()
+    assert body["reply"].startswith("Ji bilkul")
+    assert body["audio_wav_b64"]
+    assert base64.b64decode(body["audio_wav_b64"]).startswith(b"RIFF")
+
+
+def test_voice_turn_endpoint_422s_on_a_bad_recording(client):
+    res = client.post(
+        "/api/compose/voice/turn",
+        json={"audio_data_url": "not-a-data-url"},
+    )
+    assert res.status_code == 422

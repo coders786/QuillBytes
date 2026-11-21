@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import { runVoiceTool, startVoiceSession } from "@/lib/api";
+import { runVoiceTool, startVoiceSession, voiceTurn } from "@/lib/api";
 import { createVoiceDsp, type VoiceDspChain } from "@/lib/voice/dsp";
 import {
   getVoiceState,
@@ -77,6 +77,15 @@ const SUSP_ASK_MS = 4_000; // the suspension ask's cadence
 const LIVE_WITNESS_FRAMES = 90; // ~1.5s of answered-with-nothing speech
 // THE START GATE for the witness — same shape the ears use.
 const WITNESS_GATE = 0.016;
+// ---- WIRE 2 (the one-call turn): the #54 VAD tuning for REAL phone mics.
+const START_FRAMES = 4; // ~65ms of sustained energy opens the ears
+const END_SILENCE_FRAMES = 46; // ~770ms of quiet closes them
+const MIN_SPEECH_FRAMES = 18; // ~300ms minimum to bother the engine
+const MAX_SPEECH_MS = 15_000; // one long natural thought, then a force-cut
+const PRE_ROLL_MS = 260; // audio kept before the detected onset
+const BARGE_FRAMES = 20; // ~330ms sustained voice while Golu talks
+const BARGE_ABS = 0.028; // barge-in needs MORE energy than a start
+const BROWSER_TTS_TIMEOUT_MS = 30_000; // the stuck-talking ceiling
 
 export interface VoicePanelQuestion {
   label: string;
@@ -95,10 +104,65 @@ export interface VoiceAgentHooks {
   onReadySubmit: (text: string) => void;
 }
 
+type Turn = { role: "teacher" | "golu"; text: string };
+
 function rmsOf(data: Float32Array): number {
   let sum = 0;
   for (let i = 0; i < data.length; i++) sum += data[i] * data[i];
   return Math.sqrt(sum / data.length);
+}
+
+/** Linear resample to 16 kHz mono — the turn's audio contract. */
+function resample16k(input: Float32Array, srcRate: number): Float32Array {
+  if (Math.abs(srcRate - 16000) < 1) return input;
+  const ratio = srcRate / 16000;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const frac = pos - i0;
+    const a = input[i0] ?? 0;
+    const b = input[Math.min(input.length - 1, i0 + 1)] ?? 0;
+    out[i] = a + (b - a) * frac;
+  }
+  return out;
+}
+
+function encodeWavDataUrl(samples: Float32Array, rate: number): string {
+  const buf = new ArrayBuffer(44 + samples.length * 2);
+  const v = new DataView(buf);
+  const str = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) v.setUint8(off + i, s.charCodeAt(i));
+  };
+  str(0, "RIFF");
+  v.setUint32(4, 36 + samples.length * 2, true);
+  str(8, "WAVE");
+  str(12, "fmt ");
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate * 2, true);
+  v.setUint16(32, 2, true);
+  v.setUint32(34, 16, true);
+  str(36, "data");
+  v.setUint32(40, samples.length * 2, true);
+  for (let i = 0; i < samples.length; i++) {
+    const s = Math.max(-1, Math.min(1, samples[i]));
+    v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+  }
+  // Chunked base64 (btoa chokes on large single shots on some engines).
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  const CH = 0x8000;
+  for (let i = 0; i < bytes.length; i += CH) {
+    bin += String.fromCharCode.apply(
+      null,
+      bytes.subarray(i, i + CH) as unknown as number[]
+    );
+  }
+  return `data:audio/wav;base64,${btoa(bin)}`;
 }
 
 function whisperError(msg: string, sticky = false) {
@@ -152,6 +216,25 @@ class VoiceAgent {
   // the ONE WIRE
   private livePush: ((chunk: Float32Array) => void) | null = null;
   private liveActive = false;
+  // WIRE 2 — the one-call turn mode: the mic graph and the session state
+  // survive a geo-refused socket; only the brain swaps. The #60/#61
+  // in-place fallback law, now with a working destination.
+  private wire2 = false;
+
+  // the turn machine (wire 2 only — the wire owns turn detection upstream)
+  private below = 0;
+  private capturing = false;
+  private speechFrames = 0;
+  private speechStartAt = 0;
+  private barge = 0;
+  private busy = false;
+  private chunks: Float32Array[] = [];
+  private chunkSamples = 0;
+  private startSample = 0;
+  private playToken = 0;
+  private currentSource: AudioBufferSourceNode | null = null;
+  private aborts = new Set<AbortController>();
+  private history: Turn[] = [];
 
   // the session's own facts (the tool bookkeeping reads them)
   private intakes: VoiceIntake[] = [];
@@ -322,29 +405,27 @@ class VoiceAgent {
           },
           onToolCall: (name, args, callId) => this.runToolCall(name, args, callId),
           onFail: () => {
-            // THE ONE WIRE, HONESTLY DEAD: no relay to fall back to, no
-            // silent pretending — say what died and end the session (the
-            // teacher's next tap starts a fresh one; the mic machinery
-            // already told them if the DEVICE was the problem).
-            if (this.phase === "off" || !this.liveActive) return;
-            whisperError(
-              "Live dimagh band ho gaya — dobara tap kar ke shuru karein",
-              true
-            );
-            this.stop();
+            // THE ONE WIRE DIED MID-SESSION (a geo-refusal, a sick model):
+            // the mic, the graph and the session state all SURVIVE — the
+            // one-call turn mode takes over IN PLACE (the #60/#61 law; the
+            // old rebuild-only fallback re-asked the mic and went deaf on
+            // iOS). One honest line, then the turns flow.
+            this.fallBackToTurns("Live dimagh band ho gaya — ab turn-by-turn baat ho rahi hai");
           },
         });
         this.liveActive = true;
         this.lastLiveAt = performance.now(); // the heartbeat clock starts at connect
         setVoiceState({ brain: "gemini-live" });
       } catch {
-        whisperError(
-          "Live dimagh khula hi nahi — dobara tap karein, ya filhaal type karein",
-          true
+        // THE GEO-HONEST FALLBACK (#62): Google refuses the Live socket in a
+        // band of regions (WS close 1007, "User location is not supported")
+        // — the exact "voice is not working at all" the teacher kept
+        // reporting. The session does NOT die here: the same mic graph
+        // arms into the one-call turn mode and the hands-free conversation
+        // rides on (same tools, same voice, same honest states).
+        this.fallBackToTurns(
+          "Live dimagh is region par nahi khulta — turn-by-turn baat chalu hai"
         );
-        this.teardownAudio();
-        this.setPhase("off");
-        return;
       }
       if (stale()) return; // cancelled while the socket spun up
 
@@ -385,10 +466,20 @@ class VoiceAgent {
     stopLiveSession();
     this.livePush = null;
     this.liveActive = false;
+    this.wire2 = false;
     this.lastLiveAt = 0;
     this.liveWitness = 0;
     this.healing = false;
     this.deadMicAutoHealed = false;
+    this.capturing = false;
+    this.busy = false;
+    this.chunks = [];
+    this.chunkSamples = 0;
+    this.history = [];
+    this.playToken += 1;
+    this.currentSource = null;
+    this.aborts.forEach((a) => a.abort());
+    this.aborts.clear();
     voiceAmplitude.current = 0;
     micLevel.current = 0;
     setVoiceState({
@@ -454,6 +545,225 @@ class VoiceAgent {
         error: e instanceof Error ? e.message : "tool hiccup",
       };
     }
+  }
+
+  // ------------------------------------------------------------------
+  // WIRE 2 — THE ONE-CALL TURN MODE (the geo-honest fallback)
+  // ------------------------------------------------------------------
+
+  /** Swap the brain IN PLACE: the mic graph, the analyser, the DSP chain
+   *  and the session state all survive; only the transport changes (the
+   *  Live socket unplugs, the one-call turn machine plugs in). One honest
+   *  line says what happened — then the hands-free conversation rides on. */
+  private fallBackToTurns(why: string) {
+    if (this.phase === "off" || this.wire2) return;
+    stopLiveSession();
+    this.livePush = null;
+    this.liveActive = false;
+    this.wire2 = true;
+    this.lastLiveAt = 0;
+    this.liveWitness = 0;
+    this.capturing = false;
+    this.busy = false;
+    this.chunks = [];
+    this.chunkSamples = 0;
+    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+    whisperError(why);
+    this.setPhase("listening");
+    this.watchdogAt = performance.now() + LISTEN_WATCHDOG_MS;
+    this.zeroSince = 0;
+    this.deadMicSaid = false;
+  }
+
+  /** The utterance is complete: slice the capture ring (pre-roll + speech
+   *  + a little tail) and hand it to the one-call turn. */
+  private endUtterance() {
+    const ctx = this.ctx;
+    if (!ctx) return;
+    this.capturing = false;
+    this.below = 0;
+    if (this.speechFrames < MIN_SPEECH_FRAMES) {
+      this.setPhase("listening");
+      return;
+    }
+    const endSample = this.chunkSamples;
+    const collected: Float32Array[] = [];
+    let pos = Math.max(0, this.chunkSamples - this.chunks.length * 2048);
+    for (const chunk of this.chunks) {
+      const cStart = pos;
+      const cEnd = pos + chunk.length;
+      pos = cEnd;
+      if (cEnd <= this.startSample || cStart >= endSample) continue;
+      const from = Math.max(0, this.startSample - cStart);
+      const to = Math.min(chunk.length, endSample - cStart);
+      if (to > from) collected.push(chunk.subarray(from, to));
+    }
+    this.setPhase("thinking");
+    void this.processUtterance(collected, ctx.sampleRate);
+  }
+
+  /** One buffered utterance -> ONE POST -> the reply (text + its voice,
+   *  inline). The function-calling tools already executed server-side; the
+   *  state fill and the compose dispatch happen right here. */
+  private async processUtterance(parts: Float32Array[], rate: number) {
+    const token = ++this.playToken;
+    try {
+      const total = parts.reduce((n, p) => n + p.length, 0);
+      if (total < rate * 0.22) {
+        this.setPhase("listening");
+        return;
+      }
+      const merged = new Float32Array(total);
+      let off = 0;
+      for (const p of parts) {
+        merged.set(p, off);
+        off += p.length;
+      }
+      const wav = encodeWavDataUrl(resample16k(merged, rate), 16000);
+
+      const hooks = this.hooks;
+      const data = await voiceTurn({
+        audio_data_url: wav,
+        language: hooks?.lang() || "english",
+        session_title: hooks?.getSessionTitle() || null,
+        paper_language: hooks?.getPaperLanguage() || null,
+        panel: hooks?.getPanel() || [],
+        intakes: this.intakes,
+        history: this.history,
+      });
+      if (token !== this.playToken || getVoiceState().phase === "off") return;
+
+      const heard = getVoiceState().heard;
+      if (heard) this.pushHistory("teacher", heard);
+      setVoiceState({ heard: "", reply: data.reply });
+
+      if (Array.isArray(data.intakes)) {
+        this.intakes = data.intakes;
+        setVoiceState({ intakes: [...this.intakes] });
+      }
+      if (data.ready && data.request_text && hooks) {
+        this.intakes = [];
+        setVoiceState({ intakes: [], readySeq: getVoiceState().readySeq + 1 });
+        hooks.onReadySubmit(data.request_text);
+      }
+
+      this.pushHistory("golu", data.reply);
+      await this.playInlineWav(data.audio_wav_b64, token);
+    } catch (e) {
+      if (token !== this.playToken || getVoiceState().phase === "off") return;
+      whisperError(
+        e instanceof Error && e.message
+          ? e.message
+          : "Voice hiccup — thori der baad try karein"
+      );
+      this.setPhase("listening");
+    }
+  }
+
+  /** Golu's inline voice: the TTS WAV rode the turn's response — decode and
+   *  speak it through the character-voice DSP chain. A total audio failure
+   *  falls to the browser's own speechSynthesis (the teacher still hears). */
+  private async playInlineWav(b64: string, token: number): Promise<void> {
+    const ctx = this.ctx;
+    const dsp = this.dsp;
+    if (!ctx || !dsp) return;
+    this.setPhase("talking");
+    let played = false;
+    try {
+      const bin = atob(b64);
+      const bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const buffer = await ctx.decodeAudioData(bytes.buffer);
+      if (token !== this.playToken || getVoiceState().phase === "off") return;
+      played = true;
+      await new Promise<void>((resolve) => {
+        const src = ctx.createBufferSource();
+        src.buffer = buffer;
+        src.connect(dsp.input);
+        let done = false;
+        const finish = () => {
+          if (done) return;
+          done = true;
+          window.clearTimeout(cap);
+          resolve();
+        };
+        // #51: a suspended context never fires onended — a duration-shaped
+        // deadline is the honest exit.
+        const cap = window.setTimeout(finish, Math.ceil(buffer.duration * 1000) + 6000);
+        src.onended = () => {
+          if (this.currentSource === src) this.currentSource = null;
+          finish();
+        };
+        this.currentSource = src;
+        src.start();
+      });
+    } catch {
+      /* the browser voice carries the reply below */
+    }
+    if (token !== this.playToken || getVoiceState().phase === "off") return;
+    if (!played) {
+      whisperError("Golu ki awaaz nahi aayi — browser ki awaaz se bol raha hoon");
+      await this.speakViaBrowser(getVoiceState().reply, token);
+      return;
+    }
+    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+    this.setPhase("listening");
+  }
+
+  /** The browser's own voice — the graceful floor under a TTS outage. */
+  private async speakViaBrowser(text: string, token: number): Promise<void> {
+    const synth = typeof window !== "undefined" ? window.speechSynthesis : null;
+    if (!synth) {
+      this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+      this.setPhase("listening");
+      return;
+    }
+    const lang = this.hooks?.lang() || "english";
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = lang === "urdu" ? "ur-PK" : lang === "sindhi" ? "sd-PK" : "en-US";
+    u.rate = 1;
+    await new Promise<void>((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        window.clearTimeout(cap);
+        resolve();
+      };
+      const cap = window.setTimeout(finish, BROWSER_TTS_TIMEOUT_MS);
+      u.onend = finish;
+      u.onerror = finish;
+      try {
+        synth.cancel();
+        synth.speak(u);
+      } catch {
+        finish();
+      }
+    });
+    if (token !== this.playToken || getVoiceState().phase === "off") return;
+    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+    this.setPhase("listening");
+  }
+
+  /** Golu stops mid-word; the teacher's voice takes the floor (wire 2's
+   *  local barge-in — the wire owns interruption upstream, this one is for
+   *  the turn mode). */
+  private bargeIn() {
+    this.playToken += 1;
+    this.currentSource?.stop();
+    this.currentSource = null;
+    this.aborts.forEach((a) => a.abort());
+    this.aborts.clear();
+    voiceAmplitude.current = 0;
+    this.listenGuardUntil = performance.now() + LISTEN_GUARD_MS;
+    this.capturing = false;
+    this.setPhase("listening");
+  }
+
+  private pushHistory(role: "teacher" | "golu", text: string) {
+    if (!text) return;
+    this.history.push({ role, text });
+    if (this.history.length > 12) this.history.shift();
   }
 
   // ------------------------------------------------------------------
@@ -650,10 +960,16 @@ class VoiceAgent {
     this.captureNode.port.onmessage = (ev) => {
       const chunk = ev.data as Float32Array;
       if (this.livePush) {
-        this.livePush(chunk); // the wire wants the raw stream
+        this.livePush(chunk); // wire 1 wants the raw stream
         return;
       }
-      /* the wire is not open yet — the ears still measure via the analyser */
+      // WIRE 2: the capture ring for the one-call turn machine.
+      this.chunks.push(chunk);
+      this.chunkSamples += chunk.length;
+      const cap = Math.ceil(((MAX_SPEECH_MS + PRE_ROLL_MS + 1500) / 1000) * ctx.sampleRate / 2048);
+      while (this.chunks.length > cap) {
+        this.chunks.shift();
+      }
     };
 
     this.micAnalyser = ctx.createAnalyser();
@@ -813,8 +1129,10 @@ class VoiceAgent {
       // CLEAR local speech (sustained energy above the start gate) that
       // the wire answers with NOTHING for ~1.5s means it is not listening.
       // A healthy session streams input transcription while the teacher
-      // talks — `lastLiveAt` moves and the witness rests.
-      if (this.phase === "listening") {
+      // talks — `lastLiveAt` moves and the witness rests. (#62: the verdict
+      // now falls back IN PLACE to the one-call turn mode — the session
+      // never dies for a dead socket.)
+      if (this.liveActive && this.phase === "listening") {
         const startGate = Math.max(START_ABS, this.floor * 2.0, WITNESS_GATE);
         if (rms > startGate) {
           if (now - this.lastLiveAt < 1200) {
@@ -823,16 +1141,80 @@ class VoiceAgent {
             this.liveWitness += 1;
             if (this.liveWitness >= LIVE_WITNESS_FRAMES) {
               this.liveWitness = 0;
-              whisperError(
-                "Live dimagh sun nahi raha — dobara tap kar ke shuru karein, ya filhaal type karein",
-                true
+              this.fallBackToTurns(
+                "Live dimagh sun nahi raha — turn-by-turn baat par aa raha hoon"
               );
-              this.stop();
               return;
             }
           }
         } else {
           this.liveWitness = Math.max(0, this.liveWitness - 2);
+        }
+      }
+
+      // ---- WIRE 2: the turn machine (the wire owns turns upstream; this
+      // segmentation runs ONLY in the one-call turn mode). ----
+      if (this.wire2) {
+        // BARGE-IN — while Golu speaks, sustained human energy cuts him
+        // mid-word (the AEC keeps his own leakage under the threshold).
+        if (this.phase === "talking") {
+          if (rms > Math.max(BARGE_ABS, this.floor * 3.2)) {
+            this.barge += 1;
+            if (this.barge >= BARGE_FRAMES) {
+              this.barge = 0;
+              this.bargeIn();
+            }
+          } else {
+            this.barge = Math.max(0, this.barge - 1);
+          }
+          return;
+        }
+        if (this.busy || this.phase === "thinking") return;
+        if (this.phase !== "listening" && this.phase !== "hearing") return;
+
+        const startGate = Math.max(START_ABS, this.floor * 2.0);
+        const endGate = Math.max(START_ABS * 0.75, this.floor * 1.5);
+
+        if (!this.capturing) {
+          if (rms > startGate) {
+            this.above += 1;
+            if (this.above >= START_FRAMES) {
+              this.capturing = true;
+              this.speechFrames = 0;
+              this.speechStartAt = now;
+              this.zeroSince = 0; // speech is life — the dead-mic clock rests
+              const ctx2 = this.ctx;
+              if (ctx2) {
+                this.startSample = Math.max(
+                  0,
+                  this.chunkSamples - Math.ceil((PRE_ROLL_MS / 1000) * ctx2.sampleRate)
+                );
+              }
+              this.setPhase("hearing");
+              // A fresh utterance clears the stale transcript — the words on
+              // screen are always THIS attempt's words.
+              if (getVoiceState().heard) setVoiceState({ heard: "" });
+              this.below = 0;
+            }
+          } else {
+            this.above = 0;
+          }
+        } else {
+          this.speechFrames += 1;
+          if (rms < endGate) {
+            this.below += 1;
+            if (this.below >= END_SILENCE_FRAMES) {
+              this.endUtterance();
+            }
+          } else {
+            this.below = 0;
+          }
+          if (now - this.speechStartAt > MAX_SPEECH_MS) {
+            // #51 (the ceiling says what it did): a mid-word force-cut with
+            // a silently dropped tail never breaks the promise silently.
+            whisperError("Lambi baat — pehla hissa bhej diya, baqi agle turn mein");
+            this.endUtterance();
+          }
         }
       }
     };

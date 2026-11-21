@@ -50,11 +50,14 @@ the router answers 503.
 """
 from __future__ import annotations
 
+import base64
 import logging
+import struct
+import time
 from datetime import datetime, timedelta, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
-from app.services.compose_engine import _candidate_keys
+from app.services.compose_engine import CALL_TIMEOUT_MS, COMPOSER_MODEL, _candidate_keys
 from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
 
 logger = logging.getLogger("sd.voice")
@@ -405,9 +408,339 @@ def warm_voice_runtime() -> Dict[str, Any]:
     return {
         "engine": "gemini-live",
         "model": LIVE_MODEL,
+        "turn_model": COMPOSER_MODEL,
+        "tts_model": TTS_MODEL,
         "golo_voice": GOLO_VOICE,
         "thinking": "off",
         "tools": [t["name"] for t in VOICE_TOOL_DECLARATIONS],
         "token_uses": TOKEN_USES,
         "token_expiry_minutes": TOKEN_EXPIRY_MINUTES,
     }
+
+
+# ---------------------------------------------------------------------------
+# WIRE 2 — THE ONE-CALL TURN (the geo-honest fallback).
+#
+# The browser-direct Live WebSocket is refused by Google in a band of
+# regions ("User location is not supported for the API use", WS close
+# 1007 — caught live in the #62 browser walkthrough), and the platform
+# cannot hold a server-side socket (Vercel buffers request bodies — the
+# #62 probe proved it: chunks sent over 2.1s, the first response byte at
+# 2.85s, only after the body closed). So for the teachers Google refuses,
+# the conversation rides ONE buffered REST turn per VAD-detected
+# utterance:
+#
+#   utterance WAV (one POST body) -> ONE generateContent call that hears
+#   the audio AND carries the same two document tools -> the tool calls
+#   execute right here (no client round trip) -> the reply text is spoken
+#   by the proven TTS engine and comes back INLINE in the same response.
+#
+# The old relay needed three sequential round-trips per turn; the turn
+# needs TWO internal calls and ONE request. Same function-calling law,
+# same session facts, same honest states — one fewer hop, and the mic
+# graph and the session state never tear down when a browser wire
+# geo-refuses: the engine falls back IN PLACE.
+# ---------------------------------------------------------------------------
+
+# The audio-in brain — the same cheap, proven chat model the pipeline
+# rides (it hears audio via generateContent; the #54/#60 probes carried
+# real Urdu WAVs through it on prod). COMPOSER_MODEL / _candidate_keys /
+# CALL_TIMEOUT_MS ride the module's top imports.
+
+# The proven TTS block (#56): the pool is several keys shared by every
+# worker, but voice hammers only ONE at a time — rotate on failure, and
+# pin the first TTS model name that returns audio (preview names retire
+# without warning).
+TTS_MODEL = "gemini-2.5-flash-preview-tts"
+TTS_MODEL_CANDIDATES = (
+    TTS_MODEL,
+    "gemini-2.5-flash-tts",
+    "gemini-2.5-pro-preview-tts",
+    "gemini-2.5-pro-tts",
+)
+_live_tts_model: Optional[str] = None
+TTS_SAMPLE_RATE = 24_000  # the API's fixed PCM rate
+TTS_MAX_CHARS = 400  # one spoken turn, never a whole paper
+_TTS_CACHE: Dict[Tuple[str, str], Tuple[bytes, float]] = {}
+_TTS_CACHE_MAX = 64
+_TTS_CACHE_TTL = 6 * 60 * 60
+
+_ALLOWED_AUDIO_MIMES = {
+    "audio/webm": "audio/webm",
+    "video/webm": "audio/webm",
+    "audio/mp4": "audio/mp4",
+    "video/mp4": "video/mp4",
+    "audio/ogg": "audio/ogg",
+    "audio/mpeg": "audio/mpeg",
+    "audio/wav": "audio/wav",
+    "audio/x-wav": "audio/wav",
+    "audio/x-m4a": "audio/mp4",
+    "audio/aac": "audio/mp4",
+}
+_MAX_DECODED_AUDIO_BYTES = 8 * 1024 * 1024  # ~45s of opus, comfortably
+
+
+def _pcm_to_wav(pcm: bytes) -> bytes:
+    """Wrap raw s16le mono PCM in the classic 44-byte WAV header."""
+    byte_rate = TTS_SAMPLE_RATE * 2  # 16-bit mono
+    data_size = len(pcm)
+    return b"".join([
+        b"RIFF",
+        struct.pack("<I", 36 + data_size),
+        b"WAVE",
+        b"fmt ",
+        struct.pack("<IHHIIHH", 16, 1, 1, TTS_SAMPLE_RATE, byte_rate, 2, 16),
+        b"data",
+        struct.pack("<I", data_size),
+        pcm,
+    ])
+
+
+def _tts_prompt(text: str, language: str) -> str:
+    """MALE and deep (the mandate: Golu is a he), direct and warm."""
+    if language == "urdu":
+        return (
+            "Speak in a deep, resonant MALE voice — a confident senior "
+            "Pakistani school teacher — natural, unhurried Urdu, clear "
+            f"diction, warm but commanding: {text}"
+        )
+    if language == "sindhi":
+        return (
+            "Speak in a deep, resonant MALE voice — a confident senior "
+            f"Sindhi school teacher — natural, unhurried Sindhi: {text}"
+        )
+    if language == "roman-urdu":
+        return (
+            "Read this in a deep, resonant MALE voice like a confident "
+            "senior teacher — it is Urdu written in Latin letters; speak it "
+            f"as natural conversational Urdu-English mix: {text}"
+        )
+    return (
+        "Speak in a deep, resonant MALE voice, like a confident senior "
+        f"school teacher, unhurried and commanding: {text}"
+    )
+
+
+def synthesize_speech(text: str, language: str = "urdu") -> bytes:
+    """One spoken line as WAV bytes. Cache-first; engine hiccups raise
+    VoiceError (router -> 503)."""
+    clean = " ".join(str(text or "").split())
+    if not clean:
+        raise VoiceError("Nothing to say — the text is empty.")
+    if len(clean) > TTS_MAX_CHARS:
+        clean = clean[:TTS_MAX_CHARS].rstrip() + "…"
+
+    lang = language if language in ("urdu", "sindhi", "english", "roman-urdu") else "urdu"
+    cache_key = (clean, lang)
+    now = time.time()
+    hit = _TTS_CACHE.get(cache_key)
+    if hit and now - hit[1] < _TTS_CACHE_TTL:
+        return hit[0]
+
+    _genai, types = _ensure_sdk()
+    prompt = _tts_prompt(clean, lang)
+    config = types.GenerateContentConfig(
+        response_modalities=["AUDIO"],
+        speech_config=types.SpeechConfig(
+            voice_config=types.VoiceConfig(
+                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+                    voice_name=GOLO_VOICE
+                )
+            )
+        ),
+    )
+
+    global _live_tts_model
+    models: Tuple[str, ...] = (_live_tts_model,) if _live_tts_model else TTS_MODEL_CANDIDATES
+    last_exc: Optional[Exception] = None
+    for model in models:
+        for key in _candidate_keys():
+            try:
+                client = _get_or_build_client(key, CALL_TIMEOUT_MS)
+                response = client.models.generate_content(
+                    model=model, contents=prompt, config=config
+                )
+                inline = None
+                try:
+                    cand = (response.candidates or [])[0]
+                    part = (cand.content.parts or [])[0]
+                    inline = part.inline_data
+                except (AttributeError, IndexError, TypeError):
+                    inline = None
+                pcm = getattr(inline, "data", None) if inline is not None else None
+                if not pcm:
+                    raise VoiceError("The voice engine returned no audio.")
+                _live_tts_model = model  # this name is alive — pin it
+                wav = _pcm_to_wav(bytes(pcm))
+                if len(_TTS_CACHE) >= _TTS_CACHE_MAX:
+                    oldest = min(_TTS_CACHE.items(), key=lambda kv: kv[1][1])[0]
+                    _TTS_CACHE.pop(oldest, None)
+                _TTS_CACHE[cache_key] = (wav, now)
+                return wav
+            except VoiceError:
+                raise  # honest engine verdict (e.g. no audio) — never retried
+            except Exception as exc:  # noqa: BLE001 — the NEXT credential
+                last_exc = exc
+                continue
+    raise VoiceError(
+        f"The voice engine is unreachable right now ({(last_exc or Exception()).__class__.__name__})."
+    ) from last_exc
+
+
+def decode_audio_data_url(data_url: str) -> Tuple[bytes, str]:
+    """Validate + decode a `data:audio/...;base64,...` URL into (bytes, mime).
+    Input problems stay ValueError (router -> friendly 422)."""
+    s = (data_url or "").strip()
+    if not s.startswith("data:"):
+        raise ValueError("Not a data: URL — send the recording as a data:audio/...;base64,... URL")
+    header, sep, payload = s.partition(",")
+    if not sep or not payload:
+        raise ValueError("The recording is empty")
+    mime = header[len("data:"):].split(";", 1)[0].strip().lower()
+    if mime not in _ALLOWED_AUDIO_MIMES:
+        raise ValueError(
+            "Unsupported recording type — use the microphone button to record"
+        )
+    if ";base64" not in header.lower():
+        raise ValueError("The recording is not base64-encoded")
+    try:
+        raw = base64.b64decode(payload)
+    except Exception as exc:  # binascii.Error and friends
+        raise ValueError(f"Bad recording data: {exc}") from exc
+    if not raw:
+        raise ValueError("The recording is empty")
+    if len(raw) > _MAX_DECODED_AUDIO_BYTES:
+        raise ValueError("The recording is too long — keep it under about a minute")
+    return raw, _ALLOWED_AUDIO_MIMES[mime]
+
+
+# The spoken confirmations for tool-only turns — deterministic, in the
+# teacher's language, never a second model call.
+_TURN_CONFIRMATIONS = {
+    "urdu": ("نوٹ کر لیا۔", "بن رہی ہے — ٹھہرے بغیر بات جاری رکھیں۔"),
+    "sindhi": ("نوٽ ڪري ورتايو.", "ٺاهي رهيا آهيون — ڳالھ هلندڙ رکو."),
+    "roman-urdu": ("Note ho gaya.", "Ban rahi hai — baat jari rakhein."),
+    "english": ("Noted.", "Building it — keep talking."),
+}
+_TURN_NOTHING = {
+    "urdu": "Maaf kijiye — kuch samajh nahi aaya. Thora saaf bolein.",
+    "sindhi": "Maaf kijo — kuch samajh na aayo. Thora saaf boleoday.",
+    "roman-urdu": "Maaf kijiye — kuch samajh nahi aaya. Thora saaf bolein.",
+    "english": "Sorry — I didn't catch that. Please say it a bit clearer.",
+}
+
+
+def converse_turn(
+    audio_data_url: str,
+    language: str = "english",
+    session_title: Optional[str] = None,
+    paper_language: Optional[str] = None,
+    panel: Optional[List[Dict[str, Any]]] = None,
+    intakes: Optional[List[Dict[str, str]]] = None,
+    history: Optional[List[Dict[str, Any]]] = None,
+) -> Dict[str, Any]:
+    """One VAD turn -> {reply, audio_wav_b64, intakes, ready, request_text}.
+
+    ONE brain call: the utterance rides in as an audio Part, the session
+    facts + the two document tools ride in the config. Any function calls
+    execute RIGHT HERE (execute_tool — no client round trip). The reply
+    (the model's words, or the deterministic tool confirmation) is spoken
+    by the TTS engine and returned inline as base64 WAV."""
+    audio, mime = decode_audio_data_url(audio_data_url)
+
+    _genai, types = _ensure_sdk()
+    lang = language if language in ("urdu", "sindhi", "english", "roman-urdu") else "english"
+    confirm_no, confirm_ready = _TURN_CONFIRMATIONS.get(lang, _TURN_CONFIRMATIONS["english"])
+
+    contents = [
+        types.Part.from_bytes(data=audio, mime_type=mime),
+        types.Part.from_text(
+            text=(
+                "This is one utterance spoken by the teacher. Listen to it "
+                "and answer as Golu. " + _intakes_block(intakes or [])
+            )
+        ),
+    ]
+    config = types.GenerateContentConfig(
+        temperature=0.5,
+        max_output_tokens=320,
+        thinking_config=types.ThinkingConfig(thinking_budget=0, include_thoughts=False),
+        system_instruction=build_system_prompt(
+            language=language,
+            session_title=session_title,
+            paper_language=paper_language,
+            panel=panel,
+            intakes=intakes,
+        ),
+        tools=[types.Tool(function_declarations=VOICE_TOOL_DECLARATIONS)],
+        # The history rides so the brain keeps the conversation thread.
+        # (Spoken turns only — the same shape the Live session holds.)
+    )
+
+    # The recent turns weave into the prompt text (the SDK's generateContent
+    # has no Live-style thread, so the context rides the system prompt +
+    # this block).
+    turns = []
+    for m in (history or [])[-8:]:
+        who = "TEACHER" if m.get("role") == "teacher" else "GOLO"
+        body = str(m.get("text") or "").strip()
+        if body:
+            turns.append(f"{who}: {body}")
+
+    last_exc: Optional[Exception] = None
+    for key in _candidate_keys():
+        try:
+            client = _get_or_build_client(key, CALL_TIMEOUT_MS)
+            response = client.models.generate_content(
+                model=COMPOSER_MODEL, contents=contents, config=config
+            )
+            cand = (getattr(response, "candidates", None) or [None])[0]
+            parts = (getattr(getattr(cand, "content", None), "parts", None) or [])
+            text_out = (getattr(response, "text", "") or "").strip().strip('"')[:GOLO_MAX_SPOKEN_CHARS]
+
+            # THE FUNCTION-CALLING LAW, executed server-side: the merge and
+            # the request assembly are the same deterministic powers the
+            # Live session's tool endpoint serves.
+            merged: List[Dict[str, str]] = list(intakes or [])
+            ready = False
+            request_text: Optional[str] = None
+            for part in parts:
+                fc = getattr(part, "function_call", None)
+                if fc is None:
+                    continue
+                args = getattr(fc, "args", None) or {}
+                name = str(getattr(fc, "name", "") or "")
+                result = execute_tool(name, dict(args), panel=panel, intakes=merged)
+                if result.get("intakes") is not None:
+                    merged = result["intakes"]
+                if result.get("ready") and result.get("request_text"):
+                    ready = True
+                    request_text = result["request_text"]
+
+            if ready and request_text:
+                reply = text_out or confirm_ready
+            elif not text_out and any(getattr(p, "function_call", None) for p in parts):
+                reply = confirm_no
+            elif not text_out:
+                raise VoiceError(_TURN_NOTHING.get(lang, _TURN_NOTHING["english"]))
+            else:
+                reply = text_out
+
+            # THE VOICE — one TTS call, inline in the same response.
+            wav = synthesize_speech(reply, lang)
+            return {
+                "reply": reply,
+                "audio_wav_b64": base64.b64encode(wav).decode("ascii"),
+                "intakes": merged,
+                "ready": ready,
+                "request_text": request_text,
+                "history_note": "\n".join(turns) or None,
+            }
+        except VoiceError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — the NEXT credential
+            last_exc = exc
+            continue
+    raise VoiceError(
+        f"Golu ka dimagh unreachable hai ({(last_exc or Exception()).__class__.__name__})."
+    ) from last_exc

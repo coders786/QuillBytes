@@ -1953,6 +1953,56 @@ export async function runVoiceTool(payload: {
   return (await res.json()) as Record<string, unknown>;
 }
 
+/** The wire-2 one-call turn's response: the reply text AND its voice come
+ *  back inline (the TTS rode the same request server-side). */
+export interface VoiceTurnResult {
+  reply: string;
+  audio_wav_b64: string;
+  intakes?: Array<{ label: string; value: string }>;
+  ready?: boolean;
+  request_text?: string | null;
+}
+
+/** THE ONE-CALL TURN (wire 2, the geo-honest fallback): one buffered VAD
+ *  utterance -> the audio-in brain (same function-calling tools, thinking
+ *  off) -> tool calls executed server-side -> the reply spoken inline.
+ *  One POST for the whole conversational turn. */
+export async function voiceTurn(payload: {
+  audio_data_url: string;
+  language: string;
+  session_title?: string | null;
+  paper_language?: string | null;
+  panel?: Array<{ label: string; options: string[] }> | null;
+  intakes?: Array<{ label: string; value: string }>;
+  history?: Array<{ role: string; text: string }>;
+}): Promise<VoiceTurnResult> {
+  const res = await queuedFetch(`${API_BASE}/compose/voice/turn`, {
+    method: "POST",
+    headers: getHeaders({ "Content-Type": "application/json" }),
+    signal: AbortSignal.timeout(45_000),
+    body: JSON.stringify({
+      audio_data_url: payload.audio_data_url,
+      language: payload.language,
+      session_title: payload.session_title || null,
+      paper_language: payload.paper_language || null,
+      panel: payload.panel?.length ? payload.panel : null,
+      intakes: payload.intakes || [],
+      history: (payload.history || []).slice(-8),
+    }),
+  });
+  if (!res.ok) {
+    let detail = `Golu ka dimagh busy hai (${res.status})`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = String(body.detail);
+    } catch {
+      /* the status line carries the rest */
+    }
+    throw new Error(detail);
+  }
+  return (await res.json()) as VoiceTurnResult;
+}
+
 // ---------------------------------------------------------------------------
 // THE TEMPLATE LIBRARY (the strict UX flow) + THE VISION SELF-CORRECTION LOOP
 // ---------------------------------------------------------------------------
