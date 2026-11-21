@@ -1,0 +1,789 @@
+     1→"""THE BOOK RADAR (#66) — web source resolution + API-side cache.
+     2→
+     3→User mandate: "add a web search capability of finding a book pdf of that
+     4→specific thing if pdf is not possible than sources from youtube about that
+     5→book or 5 year for that book and use that source and save that in cache of
+     6→API to lower recall price than use that source to answer queries or use it's
+     7→material to call functions or write docs. make the model format aware and
+     8→faster."
+     9→
+    10→THE CHAIN, per normalized book query:
+    11→    1. CACHE (in-process dict -> source_cache DB row). A hit answers at ~0ms
+    12→       and ~0 cost — this is the "lower recall price": the web is touched
+    13→       ONCE per book, every later turn reads the store.
+    14→    2. PDF SEARCH: the web is searched for the book's actual PDF; the first
+    15→       downloadable hit is fetched and parsed with pypdf — real chapter
+    16→       names, real exercise text, the book's true FORMAT.
+    17→    3. YOUTUBE FALLBACK: no PDF? The best lessons ABOUT the book are
+    18→       collected (title/channel/link pairs — real material a teacher can
+    19→       open, real context the model can cite).
+    20→    4. PAST-PAPERS FALLBACK ("5 year for that book"): still nothing? The
+    21→       past papers for that subject/class are fetched and their text kept.
+    22→
+    23→Every network step is timeout-capped and failure-swallowed — a dead
+    24→connection must never kill a teacher's turn. The fallback steps 3+4 run
+    25→in PARALLEL (the "faster" mandate); digests fed to the model are COMPACT
+    26→(the "format aware" mandate — the model learns the book's true structure
+    27→without token bloat).
+    28→"""
+    29→import io
+    30→import logging
+    31→import re
+    32→import threading
+    33→import time
+    34→import urllib.parse
+    35→from concurrent.futures import ThreadPoolExecutor
+    36→from concurrent.futures import TimeoutError as _FutureTimeout
+    37→from datetime import datetime, timedelta, timezone
+    38→from typing import Any, Callable, Dict, List, Optional, Tuple
+    39→
+    40→import httpx
+    41→
+    42→from app.config import settings
+    43→from app.models.source_cache import SourceCache
+    44→from app.services.compose_engine import _candidate_keys
+    45→from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
+    46→
+    47→log = logging.getLogger("sonardocs.book_source")
+    48→
+    49→_USER_AGENT = (
+    50→    "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
+    51→    "(KHTML, like Gecko) Chrome/125.0 Mobile Safari/537.36"
+    52→)
+    53→_PDF_BYTES_CAP = 12_000_000
+    54→_MEM_CAP = 256
+    55→
+    56→# The warm layer: cache_key -> (expires_epoch, bundle). Survives across
+    57→# turns on a live instance; the DB row survives across cold starts.
+    58→_MEM: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+    59→_MEM_LOCK = threading.Lock()
+    60→
+    61→# A normal search model — grounding rides the SAME cheap brain, so a
+    62→# source lookup costs a fraction of a cent, once per book.
+    63→_SEARCH_MODEL = "gemini-3.5-flash-lite"
+    64→
+    65→
+    66→# ---------------------------------------------------------------------------
+    67→# cache key
+    68→# ---------------------------------------------------------------------------
+    69→
+    70→_BOOK_FILLER_RE = re.compile(
+    71→    r"\b(please|plz|muje|mujhe|mujhay|mera|meri|hamari|hamare|banao|banayen|"
+    72→    r"bana|banaen|dein|do|dijiye|chahiye|chahiya|kar|karna|kardo|ke|ka|ki|ko|"
+    73→    r"se|liye|from|for|of|the|a|an|about|on|wali|wala|wale|need|want|find|"
+    74→    r"search|dhoondo|dhoond|dhundo|karo|karen|make|making|ready|tayyar|"
+    75→    # task nouns are noise too — the key names the BOOK, not the ask
+    76→    r"test|tests|paper|papers|exam|exams|quiz|worksheet|assignment|"
+    77→    r"purana|purani|purane|nayi|naya|pdf|pdfs|download|read|parho)\b",
+    78→    re.IGNORECASE,
+    79→)
+    80→
+    81→
+    82→def normalize_book_key(query: str) -> str:
+    83→    """The dedup key: lowercase, filler-free, order-stable. 'Class 6 ki
+    84→    Science ki book se test banao' and 'science book class 6' must land on
+    85→    ONE cache row — that is the whole economy of the radar."""
+    86→    q = (query or "").strip().lower()
+    87→    if not q:
+    88→        return ""
+    89→    q = re.sub(r"[^\w\s]", " ", q)
+    90→    q = _BOOK_FILLER_RE.sub(" ", q)
+    91→    words = [w for w in q.split() if w]
+    92→    # keep it bounded — a key is an address, not an essay
+    93→    words = words[:14]
+    94→    # order-stable: same words in any order -> same key
+    95→    return " ".join(sorted(set(words)))
+    96→
+    97→
+    98→# ---------------------------------------------------------------------------
+    99→# network primitives (every one capped + failure-swallowed)
+   100→# ---------------------------------------------------------------------------
+   101→
+   102→def _fetch(
+   103→    url: str,
+   104→    *,
+   105→    timeout_s: Optional[int] = None,
+   106→    max_bytes: int = _PDF_BYTES_CAP,
+   107→) -> Optional[httpx.Response]:
+   108→    """One GET with the caps. Returns None on ANY failure — callers decide
+   109→    whether that means 'try the next candidate' or 'give up quietly'."""
+   110→    try:
+   111→        with httpx.Client(
+   112→            timeout=httpx.Timeout(timeout_s or settings.SOURCE_FETCH_TIMEOUT_S),
+   113→            follow_redirects=True,
+   114→            headers={"User-Agent": _USER_AGENT, "Accept": "*/*"},
+   115→        ) as client:
+   116→            resp = client.get(url)
+   117→            if resp.status_code >= 400:
+   118→                return None
+   119→            if len(resp.content) > max_bytes:
+   120→                return None
+   121→            return resp
+   122→    except Exception:  # noqa: BLE001 — the radar never raises into a turn
+   123→        return None
+   124→
+   125→
+   126→def _strip_html(raw: str, max_chars: int = 3800) -> str:
+   127→    """Tags out, whitespace in — the honest text of a past-papers page."""
+   128→    txt = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", raw)
+   129→    txt = re.sub(r"(?s)<[^>]+>", " ", txt)
+   130→    txt = re.sub(r"&nbsp;?", " ", txt)
+   131→    txt = re.sub(r"&amp;", "&", txt)
+   132→    txt = re.sub(r"&quot;?", '"', txt)
+   133→    txt = re.sub(r"&#\d+;", " ", txt)
+   134→    txt = re.sub(r"\s+", " ", txt).strip()
+   135→    return txt[:max_chars]
+   136→
+   137→
+   138→# ---------------------------------------------------------------------------
+   139→# search backends: Gemini grounding (the real Google index) -> DDG HTML
+   140→# ---------------------------------------------------------------------------
+   141→
+   142→def _search_via_gemini(query: str, max_results: int) -> List[Dict[str, str]]:
+   143→    """Google Search grounding on the SAME cheap lite brain. Returns
+   144→    [{title, url, snippet}] parsed from the grounding chunks; failures are
+   145→    swallowed (the DDG fallback answers next)."""
+   146→    try:
+   147→        genai, types = _ensure_sdk()
+   148→        keys = _candidate_keys()
+   149→        if not keys:
+   150→            return []
+   151→        last_exc: Optional[BaseException] = None
+   152→        for key in keys[:3]:
+   153→            try:
+   154→                client = _get_or_build_client(key, settings.SOURCE_SEARCH_TIMEOUT_S * 1000)
+   155→                resp = client.models.generate_content(
+   156→                    model=_SEARCH_MODEL,
+   157→                    contents=(
+   158→                        f"Search the web and list real, working result links "
+   159→                        f"for: {query}. Return the top {max_results} results "
+   160→                        f"with their exact URLs."
+   161→                    ),
+   162→                    config=types.GenerateContentConfig(
+   163→                        tools=[types.Tool(google_search=types.GoogleSearch())],
+   164→                        temperature=0.0,
+   165→                    ),
+   166→                )
+   167→                out: List[Dict[str, str]] = []
+   168→                seen: set = set()
+   169→                cands = list(getattr(resp, "candidates", None) or [])
+   170→                for cand in cands:
+   171→                    gm = getattr(cand, "grounding_metadata", None)
+   172→                    chunks = list(getattr(gm, "grounding_chunks", None) or [])
+   173→                    for ch in chunks:
+   174→                        web = getattr(ch, "grounding_web", None) or getattr(ch, "web", None)
+   175→                        uri = str(getattr(web, "uri", "") or "")
+   176→                        title = str(getattr(web, "title", "") or "")
+   177→                        if uri and uri not in seen:
+   178→                            seen.add(uri)
+   179→                            out.append({"title": title, "url": uri, "snippet": ""})
+   180→                        if len(out) >= max_results:
+   181→                            break
+   182→                    if len(out) >= max_results:
+   183→                        break
+   184→                if out:
+   185→                    return out
+   186→                # grounding gave no chunks — the reply text may still carry links
+   187→                text = str(getattr(resp, "text", "") or "")
+   188→                for m in re.finditer(r"https?://[^\s\)\]\"']+", text):
+   189→                    uri = m.group(0).rstrip(".,;")
+   190→                    if uri not in seen:
+   191→                        seen.add(uri)
+   192→                        out.append({"title": "", "url": uri, "snippet": ""})
+   193→                if out:
+   194→                    return out[:max_results]
+   195→            except Exception as exc:  # noqa: BLE001 — walk the key pool
+   196→                last_exc = exc
+   197→                continue
+   198→        if last_exc is not None:
+   199→            log.warning("gemini source search failed: %s", last_exc.__class__.__name__)
+   200→    except Exception:  # noqa: BLE001
+   201→        pass
+   202→    return []
+   203→
+   204→
+   205→_DDG_RESULT_RE = re.compile(
+   206→    r"<a[^>]+class=\"result__a\"[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>", re.DOTALL
+   207→)
+   208→
+   209→
+   210→def _search_via_ddg(query: str, max_results: int) -> List[Dict[str, str]]:
+   211→    """The no-key fallback: DuckDuckGo's HTML endpoint, parsed with one
+   212→    regex. DuckDuckGo redirects wrap the real URL — the uddg param is the
+   213→    truth."""
+   214→    resp = _fetch(
+   215→        "https://html.duckduckgo.com/html/?q=" + urllib.parse.quote(query),
+   216→        timeout_s=settings.SOURCE_SEARCH_TIMEOUT_S,
+   217→        max_bytes=3_000_000,
+   218→    )
+   219→    if resp is None:
+   220→        return []
+   221→    out: List[Dict[str, str]] = []
+   222→    seen: set = set()
+   223→    for m in _ddg_result_iter(resp.text):
+   224→        href, title = m
+   225→        real = href
+   226→        if "uddg=" in href:
+   227→            try:
+   228→                real = urllib.parse.unquote(href.split("uddg=")[1].split("&")[0])
+   229→            except Exception:  # noqa: BLE001
+   230→                real = href
+   231→        if not real.startswith("http"):
+   232→            continue
+   233→        if real in seen:
+   234→            continue
+   235→        seen.add(real)
+   236→        out.append({"title": _strip_html(title, 140), "url": real, "snippet": ""})
+   237→        if len(out) >= max_results:
+   238→            break
+   239→    return out
+   240→
+   241→
+   242→def _ddg_result_iter(text: str):
+   243→    for m in _DDG_RESULT_RE.finditer(text):
+   244→        yield m.group(1), m.group(2)
+   245→
+   246→
+   247→def search_web(query: str, max_results: int = 8) -> List[Dict[str, str]]:
+   248→    """The unified search: Gemini grounding first (the real index, Pakistan-
+   249→    relevant), the DDG HTML endpoint second. Both fail soft."""
+   250→    for backend in (_search_via_gemini, _search_via_ddg):
+   251→        results = backend(query, max_results)
+   252→        if results:
+   253→            return results
+   254→    return []
+   255→
+   256→
+   257→# ---------------------------------------------------------------------------
+   258→# the three finders
+   259→# ---------------------------------------------------------------------------
+   260→
+   261→def _looks_like_pdf_url(url: str) -> bool:
+   262→    u = url.lower().split("?")[0]
+   263→    return u.endswith(".pdf")
+   264→
+   265→
+   266→def _parse_pdf(data: bytes) -> Dict[str, Any]:
+   267→    """pypdf pass: the book's real text + its real chapter headings. This is
+   268→    what makes the model FORMAT-AWARE — it writes from the book's own
+   269→    structure, not from a guess."""
+   270→    out: Dict[str, Any] = {"text": "", "chapters": [], "pages": 0}
+   271→    try:
+   272→        from pypdf import PdfReader
+   273→
+   274→        reader = PdfReader(io.BytesIO(data))
+   275→        out["pages"] = len(reader.pages)
+   276→        # real outlines first — the publisher's own table of contents
+   277→        try:
+   278→            def _walk(ol, depth=0):
+   279→                for item in ol:
+   280→                    if isinstance(item, list):
+   281→                        if depth < 3:
+   282→                            _walk(item, depth + 1)
+   283→                        continue
+   284→                    title = str(getattr(item, "title", "") or "").strip()
+   285→                    if title and len(title) > 1:
+   286→                        out["chapters"].append(title[:90])
+   287→            _walk(reader.outline)
+   288→        except Exception:  # noqa: BLE001
+   289→            pass
+   290→        parts: List[str] = []
+   291→        total = 0
+   292→        for i, page in enumerate(reader.pages[: max(1, settings.SOURCE_PDF_MAX_PAGES)]):
+   293→            try:
+   294→                t = page.extract_text() or ""
+   295→            except Exception:  # noqa: BLE001 — a torn page never kills the read
+   296→                t = ""
+   297→            if t:
+   298→                parts.append(t)
+   299→                total += len(t)
+   300→                if total >= settings.SOURCE_PDF_MAX_CHARS:
+   301→                    break
+   302→        text = "\n".join(parts)[: settings.SOURCE_PDF_MAX_CHARS]
+   303→        out["text"] = text
+   304→        if not out["chapters"]:
+   305→            heads = re.findall(
+   306→                r"(?m)^\s*((?:Chapter|Unit|Lesson|Exercise|Sabaq|Sabak)\s*[\w\u0600-\u06FF]{0,12}[^\n]{0,70})",
+   307→                text,
+   308→                re.IGNORECASE,
+   309→            )
+   310→            seen: set = set()
+   311→            for h in heads:
+   312→                h = re.sub(r"\s+", " ", h).strip()
+   313→                if h and h.lower() not in seen:
+   314→                    seen.add(h.lower())
+   315→                    out["chapters"].append(h[:90])
+   316→        out["chapters"] = out["chapters"][:16]
+   317→    except Exception:  # noqa: BLE001 — encrypted/corrupt PDFs are a fact of life
+   318→        pass
+   319→    return out
+   320→
+   321→
+   322→def find_pdf(query: str) -> Optional[Dict[str, Any]]:
+   323→    """The FIRST choice: the book's own PDF, downloaded and parsed."""
+   324→    results = search_web(f"{query} textbook pdf", 8)
+   325→    pdf_results = [r for r in results if _looks_like_pdf_url(r["url"])]
+   326→    if not pdf_results:
+   327→        pdf_results = results  # some hosts serve PDFs without the extension
+   328→    for r in pdf_results[:4]:
+   329→        url = r["url"]
+   330→        resp = _fetch(url, max_bytes=settings.SOURCE_PDF_MAX_BYTES)
+   331→        if resp is None:
+   332→            continue
+   333→        ctype = str(resp.headers.get("content-type", ""))
+   334→        body = resp.content or b""
+   335→        if not (ctype.startswith("application/pdf") or body[:5] == b"%PDF-"):
+   336→            continue
+   337→        parsed = _parse_pdf(body)
+   338→        text = parsed.get("text") or ""
+   339→        if len(text) < 400 and not parsed.get("chapters"):
+   340→            continue  # a scanned shell with no readable text is not material
+   341→        title = (r.get("title") or "").strip() or url.split("/")[-1][:120]
+   342→        return {
+   343→            "source_kind": "pdf",
+   344→            "status": "ready",
+   345→            "title": title[:300],
+   346→            "primary_url": url,
+   347→            "urls": [url],
+   348→            "content_text": text,
+   349→            "format_notes": _format_notes(parsed, title),
+   350→            "material": [],
+   351→        }
+   352→    return None
+   353→
+   354→
+   355→def _format_notes(parsed: Dict[str, Any], title: str) -> str:
+   356→    chapters = parsed.get("chapters") or []
+   357→    notes = f"PDF pages: {parsed.get('pages', 0)}"
+   358→    if chapters:
+   359→        notes += "; chapters/sections: " + " | ".join(chapters[:12])
+   360→    return notes[:900]
+   361→
+   362→
+   363→_YT_RE = re.compile(r"(?:youtube\.com/watch\?(?:.*&)?v=|youtu\.be/)([\w\-]{6,})", re.IGNORECASE)
+   364→
+   365→
+   366→def find_youtube(query: str) -> Optional[Dict[str, Any]]:
+   367→    """Fallback 1: real lessons ABOUT the book — openable, citable."""
+   368→    results = search_web(f"youtube {query} lecture lesson", 10)
+   369→    items: List[Dict[str, Any]] = []
+   370→    seen: set = set()
+   371→    for r in results:
+   372→        m = _YT_RE.search(r["url"])
+   373→        if not m:
+   374→            continue
+   375→        vid = m.group(1)
+   376→        if vid in seen:
+   377→            continue
+   378→        seen.add(vid)
+   379→        items.append({
+   380→            "kind": "youtube",
+   381→            "title": (r.get("title") or "YouTube lesson").strip()[:200],
+   382→            "url": f"https://www.youtube.com/watch?v={vid}",
+   383→            "channel": "",
+   384→            "excerpt": (r.get("snippet") or "")[:220],
+   385→        })
+   386→        if len(items) >= 6:
+   387→            break
+   388→    if not items:
+   389→        return None
+   390→    titles = " | ".join(i["title"][:60] for i in items[:4])
+   391→    return {
+   392→        "source_kind": "youtube",
+   393→        "status": "ready",
+   394→        "title": f"YouTube lessons: {titles}"[:300],
+   395→        "primary_url": items[0]["url"],
+   396→        "urls": [i["url"] for i in items],
+   397→        "content_text": "",
+   398→        "format_notes": "video lessons about this book — no PDF was reachable",
+   399→        "material": items,
+   400→    }
+   401→
+   402→
+   403→def find_papers(query: str) -> Optional[Dict[str, Any]]:
+   404→    """Fallback 2 — the '5 year for that book' branch: past papers for the
+   405→    subject/class, fetched and kept as excerpts."""
+   406→    results = search_web(f"{query} past papers 5 years solved", 8)
+   407→    candidates = [
+   408→        r for r in results
+   409→        if not _YT_RE.search(r["url"]) and not _looks_like_pdf_url(r["url"])
+   410→    ]
+   411→    items: List[Dict[str, Any]] = []
+   412→    for r in candidates[:3]:
+   413→        resp = _fetch(r["url"], max_bytes=2_500_000)
+   414→        if resp is None:
+   415→            continue
+   416→        ctype = str(resp.headers.get("content-type", ""))
+   417→        if "html" not in ctype and "text" not in ctype:
+   418→            continue
+   419→        excerpt = _strip_html(resp.text if isinstance(resp.text, str) else "", 3600)
+   420→        if len(excerpt) < 300:
+   421→            continue
+   422→        items.append({
+   423→            "kind": "papers",
+   424→            "title": (r.get("title") or r["url"])[:200],
+   425→            "url": r["url"],
+   426→            "excerpt": excerpt,
+   427→        })
+   428→        if len(items) >= 2:
+   429→            break
+   430→    if not items:
+   431→        # even link-only results beat nothing — the teacher can open them
+   432→        if candidates:
+   433→            return {
+   434→                "source_kind": "papers",
+   435→                "status": "ready",
+   436→                "title": "Past papers links",
+   437→                "primary_url": candidates[0]["url"],
+   438→                "urls": [c["url"] for c in candidates[:5]],
+   439→                "content_text": "",
+   440→                "format_notes": "past-paper pages for this subject/class (links only)",
+   441→                "material": [
+   442→                    {"kind": "papers", "title": c.get("title") or c["url"], "url": c["url"], "excerpt": ""}
+   443→                    for c in candidates[:5]
+   444→                ],
+   445→            }
+   446→        return None
+   447→    return {
+   448→        "source_kind": "papers",
+   449→        "status": "ready",
+   450→        "title": "Past papers (last years)",
+   451→        "primary_url": items[0]["url"],
+   452→        "urls": [i["url"] for i in items],
+   453→        "content_text": "\n\n---\n\n".join(i["excerpt"] for i in items)[:8000],
+   454→        "format_notes": "past papers of this subject/class — real question patterns",
+   455→        "material": items,
+   456→    }
+   457→
+   458→
+   459→# ---------------------------------------------------------------------------
+   460→# TTL + persistence
+   461→# ---------------------------------------------------------------------------
+   462→
+   463→def _ttl_for(kind: str, status: str) -> timedelta:
+   464→    if status == "empty":
+   465→        return timedelta(hours=settings.SOURCE_TTL_EMPTY_HOURS)
+   466→    if kind == "pdf":
+   467→        return timedelta(days=settings.SOURCE_TTL_PDF_DAYS)
+   468→    if kind == "youtube":
+   469→        return timedelta(days=settings.SOURCE_TTL_YOUTUBE_DAYS)
+   470→    return timedelta(days=settings.SOURCE_TTL_PAPERS_DAYS)
+   471→
+   472→
+   473→def _as_aware(dt: Optional[datetime]) -> Optional[datetime]:
+   474→    if dt is None:
+   475→        return None
+   476→    return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)
+   477→
+   478→
+   479→def _mem_put(key: str, bundle: Dict[str, Any]) -> None:
+   480→    exp = time.time() + _ttl_for(
+   481→        bundle.get("source_kind") or "none", bundle.get("status") or "ready"
+   482→    ).total_seconds()
+   483→    with _MEM_LOCK:
+   484→        _MEM[key] = (exp, bundle)
+   485→        if len(_MEM) > _MEM_CAP:
+   486→            # evict the stalest third — a warm store, not a hoard
+   487→            now = time.time()
+   488→            stale = [k for k, (e, _) in _MEM.items() if e <= now]
+   489→            for k in stale:
+   490→                _MEM.pop(k, None)
+   491→            if len(_MEM) > _MEM_CAP:
+   492→                for k, _ in sorted(_MEM.items(), key=lambda kv: kv[1][0])[: _MEM_CAP // 3]:
+   493→                    _MEM.pop(k, None)
+   494→
+   495→
+   496→def _db_lookup(db: Any, key: str) -> Optional[SourceCache]:
+   497→    if db is None:
+   498→        return None
+   499→    try:
+   500→        row = (
+   501→            db.query(SourceCache)
+   502→            .filter(SourceCache.cache_key == key)
+   503→            .order_by(SourceCache.updated_at.desc())
+   504→            .first()
+   505→        )
+   506→    except Exception:  # noqa: BLE001 — a sick DB must never kill a turn
+   507→        return None
+   508→    return row
+   509→
+   510→
+   511→def _db_store(db: Any, key: str, bundle: Dict[str, Any], institution_id: Optional[str]) -> None:
+   512→    if db is None:
+   513→        return
+   514→    try:
+   515→        now = datetime.now(timezone.utc)
+   516→        exp = now + _ttl_for(
+   517→            bundle.get("source_kind") or "none", bundle.get("status") or "ready"
+   518→        )
+   519→        row = (
+   520→            db.query(SourceCache)
+   521→            .filter(SourceCache.cache_key == key)
+   522→            .order_by(SourceCache.updated_at.desc())
+   523→            .first()
+   524→        )
+   525→        if row is None:
+   526→            row = SourceCache(
+   527→                cache_key=key,
+   528→                institution_id=institution_id,
+   529→                query=str(bundle.get("query") or "")[:400],
+   530→            )
+   531→            db.add(row)
+   532→        row.source_kind = bundle.get("source_kind") or "none"
+   533→        row.status = bundle.get("status") or "ready"
+   534→        row.title = str(bundle.get("title") or "")[:400]
+   535→        row.primary_url = str(bundle.get("primary_url") or "")[:1000]
+   536→        row.payload = bundle
+   537→        row.content_text = str(bundle.get("content_text") or "")[: settings.SOURCE_PDF_MAX_CHARS + 2000]
+   538→        row.format_notes = str(bundle.get("format_notes") or "")
+   539→        row.expires_at = exp
+   540→        row.updated_at = now
+   541→        db.commit()
+   542→    except Exception:  # noqa: BLE001
+   543→        try:
+   544→            db.rollback()
+   545→        except Exception:  # noqa: BLE001
+   546→            pass
+   547→
+   548→
+   549→def _resolve_network(query: str, progress: Optional[Callable[[Dict[str, Any]], None]]) -> Optional[Dict[str, Any]]:
+   550→    """The live chain: PDF first, then YouTube and past papers in PARALLEL.
+   551→    The wall budget is honored by the executor timeout; every finder fails
+   552→    soft on its own."""
+   553→    def _emit(msg: str) -> None:
+   554→        if progress is not None:
+   555→            try:
+   556→                progress({"type": "status", "phase": "engine", "message": msg})
+   557→            except Exception:  # noqa: BLE001
+   558→                pass
+   559→
+   560→    def _pdf_job() -> Optional[Dict[str, Any]]:
+   561→        _emit("Golu web pe book ka PDF dhoond raha hai…")
+   562→        return find_pdf(query)
+   563→
+   564→    # THE WALL BUDGET: the executor timeout bounds the TURN, and the
+   565→    # shutdown(wait=False) refuses to join a hung worker — inner timeouts
+   566→    # (search 9s, fetch 15s) are the true caps; an orphan finishing late
+   567→    # writes nothing (its future is abandoned).
+   568→    budget = min(22.0, max(12.0, float(settings.SOURCE_SEARCH_TIMEOUT_S) * 3))
+   569→    pool = ThreadPoolExecutor(max_workers=1)
+   570→    try:
+   571→        pdf_bundle = pool.submit(_pdf_job).result(timeout=budget)
+   572→    except _FutureTimeout:
+   573→        pdf_bundle = None
+   574→    finally:
+   575→        pool.shutdown(wait=False)
+   576→    if pdf_bundle:
+   577→        return pdf_bundle
+   578→
+   579→    def _yt_job() -> Optional[Dict[str, Any]]:
+   580→        return find_youtube(query)
+   581→
+   582→    def _papers_job() -> Optional[Dict[str, Any]]:
+   583→        return find_papers(query)
+   584→
+   585→    _emit("PDF nahi mili — YouTube lessons aur past papers dekh rahe hain…")
+   586→    yt: Optional[Dict[str, Any]] = None
+   587→    papers: Optional[Dict[str, Any]] = None
+   588→    pool = ThreadPoolExecutor(max_workers=2)
+   589→    f_yt = pool.submit(_yt_job)
+   590→    f_pp = pool.submit(_papers_job)
+   591→    try:
+   592→        yt = f_yt.result(timeout=budget)
+   593→    except _FutureTimeout:
+   594→        pass
+   595→    try:
+   596→        papers = f_pp.result(timeout=budget)
+   597→    except _FutureTimeout:
+   598→        pass
+   599→    finally:
+   600→        pool.shutdown(wait=False)
+   601→    return yt or papers
+   602→
+   603→
+   604→# ---------------------------------------------------------------------------
+   605→# THE PUBLIC RESOLVER
+   606→# ---------------------------------------------------------------------------
+   607→
+   608→def resolve_book_source(
+   609→    db: Any,
+   610→    query: str,
+   611→    institution_id: Optional[str] = None,
+   612→    progress: Optional[Callable[[Dict[str, Any]], None]] = None,
+   613→    allow_network: bool = True,
+   614→) -> Dict[str, Any]:
+   615→    """One lookup: warm memory -> DB row -> the live web chain. The returned
+   616→    bundle always carries `cache_state` so the agent can tell the teacher
+   617→    the honest cost story (fresh search vs cache hit)."""
+   618→    started = time.time()
+   619→    key = normalize_book_key(query)
+   620→    base = {
+   621→        "cache_key": key,
+   622→        "query": (query or "").strip()[:400],
+   623→        "source_kind": "none",
+   624→        "status": "empty",
+   625→        "title": "",
+   626→        "primary_url": "",
+   627→        "urls": [],
+   628→        "content_text": "",
+   629→        "format_notes": "",
+   630→        "material": [],
+   631→        "hits": 0,
+   632→    }
+   633→    if not key:
+   634→        return {**base, "cache_state": "disabled", "elapsed_ms": 0}
+   635→
+   636→    now = time.time()
+   637→    with _MEM_LOCK:
+   638→        entry = _MEM.get(key)
+   639→        if entry and entry[0] > now:
+   640→            b = dict(entry[1])
+   641→            b["hits"] = int(b.get("hits") or 0) + 1
+   642→            b["cache_state"] = "hit_memory"
+   643→            b["elapsed_ms"] = int((time.time() - started) * 1000)
+   644→            _MEM[key] = (entry[0], b)
+   645→            return b
+   646→
+   647→    row = _db_lookup(db, key)
+   648→    if row is not None:
+   649→        exp = _as_aware(row.expires_at)
+   650→        fresh = exp is None or exp > datetime.now(timezone.utc)
+   651→        if fresh and (row.status == "ready" or row.status == "empty"):
+   652→            b = row.to_bundle()
+   653→            row.hits = int(row.hits or 0) + 1
+   654→            b["hits"] = row.hits
+   655→            try:
+   656→                db.commit()
+   657→            except Exception:  # noqa: BLE001
+   658→                try:
+   659→                    db.rollback()
+   660→                except Exception:  # noqa: BLE001
+   661→                    pass
+   662→            b["cache_state"] = "hit_db"
+   663→            b["elapsed_ms"] = int((time.time() - started) * 1000)
+   664→            _mem_put(key, b)
+   665→            return b
+   666→
+   667→    if not allow_network or not settings.SOURCE_SEARCH_ENABLED:
+   668→        return {**base, "cache_state": "disabled", "elapsed_ms": int((time.time() - started) * 1000)}
+   669→
+   670→    bundle = _resolve_network((query or "").strip()[:400], progress)
+   671→    if not bundle:
+   672→        bundle = {
+   673→            "source_kind": "none",
+   674→            "status": "empty",
+   675→            "title": "",
+   676→            "primary_url": "",
+   677→            "urls": [],
+   678→            "content_text": "",
+   679→            "format_notes": "",
+   680→            "material": [],
+   681→        }
+   682→    bundle = {**base, **bundle}
+   683→    bundle["cache_state"] = "fresh"
+   684→    bundle["elapsed_ms"] = int((time.time() - started) * 1000)
+   685→    _mem_put(key, bundle)
+   686→    _db_store(db, key, bundle, institution_id)
+   687→    return bundle
+   688→
+   689→
+   690→# ---------------------------------------------------------------------------
+   691→# prompt-facing digests (FORMAT-AWARE + compact — the model learns the
+   692→# book's true structure without token bloat)
+   693→# ---------------------------------------------------------------------------
+   694→
+   695→def digest_for_prompt(bundle: Dict[str, Any], max_chars: int = 1600) -> str:
+   696→    kind = bundle.get("source_kind") or "none"
+   697→    if kind == "none" or bundle.get("status") != "ready":
+   698→        return ""
+   699→    title = (bundle.get("title") or "").strip()[:160]
+   700→    lines = [f"SOURCE ({kind}, cached API-side): {title}"]
+   701→    if bundle.get("primary_url"):
+   702→        lines.append(f"LINK: {bundle['primary_url']}")
+   703→    notes = (bundle.get("format_notes") or "").strip()
+   704→    if notes:
+   705→        lines.append(f"FORMAT: {notes[:600]}")
+   706→    text = (bundle.get("content_text") or "").strip()
+   707→    if text:
+   708→        lines.append("BOOK TEXT (real pages):")
+   709→        lines.append(text[: max(400, max_chars // 2)])
+   710→    for m in (bundle.get("material") or [])[:6]:
+   711→        if not isinstance(m, dict):
+   712→            continue
+   713→        piece = f"- [{m.get('kind') or kind}] {str(m.get('title') or '')[:110]}"
+   714→        if m.get("url"):
+   715→            piece += f" — {m['url']}"
+   716→        exc = str(m.get("excerpt") or "").strip()
+   717→        if exc:
+   718→            piece += f" :: {exc[:200]}"
+   719→        lines.append(piece)
+   720→    digest = "\n".join(lines)
+   721→    return digest[:max_chars]
+   722→
+   723→
+   724→def author_note(bundles: Any) -> str:
+   725→    """The FORMAT-AWARE authoring note: when a verified book source rides
+   726→    the turn, the author engine writes FROM the book's real chapters,
+   727→    exercises and paper patterns — not from its imagination."""
+   728→    if not bundles:
+   729→        return ""
+   730→    if isinstance(bundles, dict):
+   731→        bundles = [bundles]
+   732→    parts: List[str] = []
+   733→    for b in list(bundles)[-2:]:
+   734→        if isinstance(b, dict) and b.get("source_kind") not in (None, "none"):
+   735→            d = digest_for_prompt(b, 1200)
+   736→            if d:
+   737→                parts.append(d)
+   738→    if not parts:
+   739→        return ""
+   740→    return (
+   741→        "VERIFIED BOOK SOURCE (web, cached — use its REAL structure): the "
+   742→        "teacher's named book was found online. When writing the document, "
+   743→        "use THIS source's real chapter names, exercise numbers, question "
+   744→        "patterns and terminology — never invent a different book's "
+   745→        "structure. If the ask maps to the source's material, follow it.\n"
+   746→        + "\n\n".join(parts)
+   747→    )[:2600]
+   748→
+   749→
+   750→def cache_stats(db: Any) -> Dict[str, Any]:
+   751→    """The price story, countable: how many books are cached, how many
+   752→    web fetches their hits replaced."""
+   753→    try:
+   754→        rows = list(db.query(SourceCache).all())
+   755→    except Exception:  # noqa: BLE001
+   756→        rows = []
+   757→    by_kind: Dict[str, int] = {}
+   758→    total_hits = 0
+   759→    recent: List[Dict[str, Any]] = []
+   760→    for r in rows:
+   761→        k = r.source_kind or "none"
+   762→        by_kind[k] = by_kind.get(k, 0) + 1
+   763→        total_hits += int(r.hits or 0)
+   764→        recent.append((r.updated_at or r.created_at, r))
+   765→    recent.sort(key=lambda t: t[0] or datetime.min.replace(tzinfo=timezone.utc), reverse=True)
+   766→    return {
+   767→        "entries": len(rows),
+   768→        "by_kind": by_kind,
+   769→        "total_hits": total_hits,
+   770→        "recent": [
+   771→            {
+   772→                "cache_key": r.cache_key,
+   773→                "query": r.query,
+   774→                "source_kind": r.source_kind,
+   775→                "status": r.status,
+   776→                "title": r.title,
+   777→                "hits": r.hits,
+   778→                "updated_at": str(r.updated_at or ""),
+   779→            }
+   780→            for _, r in recent[:8]
+   781→        ],
+   782→    }
+   783→
+   784→
+   785→def reset_caches() -> None:
+   786→    """Tests only: wipe the warm layer."""
+   787→    with _MEM_LOCK:
+   788→        _MEM.clear()
+   789→
