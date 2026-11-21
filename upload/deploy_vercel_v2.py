@@ -178,6 +178,16 @@ if __name__ == '__main__':
     gemini_pool = ','.join(ordered)
 
     if action in ('all', 'env'):
+        # THE DURABLE STORE (P1): the GitStore PAT is read from the persistent
+        # credential store at DEPLOY time — it rides only as an encrypted
+        # Vercel env var and never enters the repo. Key match rule is the
+        # standing recovery law: the entry whose KEY contains 'full access'.
+        store_token = ''
+        try:
+            _gh = json.load(open('/home/z/my-project/upload/github_tokens.json')).get('github', {})
+            store_token = next((v for k, v in _gh.items() if isinstance(v, str) and 'full access' in k), '')
+        except Exception as e:
+            print(f'  github_tokens.json unreadable ({e}) — GitStore stays local-only')
         set_env({
             'BACKEND_ORIGIN': '/api/index',
             'NEXT_PUBLIC_API_URL': '/api',
@@ -193,7 +203,11 @@ if __name__ == '__main__':
             'GEMINI_THINKING_LEVEL': 'medium',
             'GEMINI_MEDIA_RESOLUTION': 'high',
             'GEMINI_ENABLE_CODE_EXECUTION': 'true',
+            'GITHUB_STORE_TOKEN': store_token,
+            'GITHUB_STORE_REPO': 'coders786/SonarDocs-AntigravityVer',
         })
+        if not store_token:
+            print('  WARNING: GITHUB_STORE_TOKEN empty — saved templates degrade to local-only')
     if action in ('all', 'firebase'):
         # The cloud identity activation switch (PLAN-auth-onboarding-v3-free.md).
         # Reads KEY=VALUE lines from upload/firebase.env (the teacher-owner's
@@ -215,6 +229,34 @@ if __name__ == '__main__':
             print('no firebase.env — the cloud identity layer stays dormant (expected)')
     if action in ('all', 'unlink'):
         unlink_git()
+    if action in ('all', 'store'):
+        # The GitStore branch must exist before any Contents-API write can
+        # land (the API does not create refs). Idempotent: skips when present.
+        _gh = json.load(open('/home/z/my-project/upload/github_tokens.json')).get('github', {})
+        store_token = next((v for k, v in _gh.items() if isinstance(v, str) and 'full access' in k), '')
+        import urllib.request as _ur, urllib.error as _ue
+        def gh(method, path, body=None):
+            data = json.dumps(body).encode() if body is not None else None
+            req = _ur.Request('https://api.github.com' + path, data=data, method=method)
+            req.add_header('Authorization', 'Bearer ' + store_token)
+            req.add_header('Accept', 'application/vnd.github+json')
+            if data: req.add_header('Content-Type', 'application/json')
+            try:
+                with _ur.urlopen(req, timeout=30) as r:
+                    t = r.read().decode()
+                    return r.status, (json.loads(t) if t.strip().startswith(('{', '[')) else t)
+            except _ue.HTTPError as e:
+                try: return e.code, json.loads(e.read().decode())
+                except Exception: return e.code, 'x'
+        REPO_GH = 'coders786/SonarDocs-AntigravityVer'
+        c, _b = gh('GET', f'/repos/{REPO_GH}/branches/store-data')
+        if c == 200:
+            print('store branch store-data: present')
+        else:
+            c2, ref = gh('GET', f'/repos/{REPO_GH}/git/ref/heads/main')
+            c3, new = gh('POST', f'/repos/{REPO_GH}/git/refs',
+                         {'ref': 'refs/heads/store-data', 'sha': ref['object']['sha']})
+            print('store branch create:', c3)
     if action in ('all', 'deploy'):
         u = deploy()
         print('URL:', f'https://{u}' if u else None)
