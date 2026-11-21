@@ -9,15 +9,7 @@ import {
   useState,
   type Ref,
 } from "react";
-import {
-  Check,
-  Eye,
-  Loader2,
-  PenLine,
-  Printer,
-  ZoomIn,
-  ZoomOut,
-} from "lucide-react";
+import { Check, Eye, Loader2, PenLine, Printer, ZoomIn, ZoomOut } from "@/components/icons";
 import html2canvas from "html2canvas";
 import { captureSheetsWithBrowserEngine } from "@/lib/a4Raster";
 import type { DocumentArtifact } from "@/lib/api";

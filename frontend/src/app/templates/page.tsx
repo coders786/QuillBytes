@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { LayoutTemplate, MessageCircle } from "lucide-react";
+import { LayoutTemplate, MessageCircle } from "@/components/icons";
 import TemplateGallery from "@/components/chat/TemplateGallery";
 import LegacyHeader from "@/components/chat/LegacyHeader";
 import LegacyFooter from "@/components/chat/LegacyFooter";

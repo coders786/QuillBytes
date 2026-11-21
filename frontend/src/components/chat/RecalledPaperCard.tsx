@@ -1,6 +1,6 @@
 "use client";
 
-import { FileText, FolderOpen, History } from "lucide-react";
+import { FileText, FolderOpen, History } from "@/components/icons";
 import type { ComposeToolEvent } from "@/lib/api";
 
 /**

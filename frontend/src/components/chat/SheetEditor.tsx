@@ -8,18 +8,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  AlertTriangle,
-  Check,
-  Loader2,
-  MousePointerClick,
-  PencilLine,
-  PlusCircle,
-  Save,
-  Trash2,
-  Undo2,
-  Wand2,
-} from "lucide-react";
+import { AlertTriangle, Check, Loader2, MousePointerClick, PencilLine, PlusCircle, Save, Trash2, Undo2, Wand2 } from "@/components/icons";
 import {
   editDocSelection,
   isHtmlArtifact,

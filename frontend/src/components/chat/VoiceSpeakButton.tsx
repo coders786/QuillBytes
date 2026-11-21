@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Volume2 } from "lucide-react";
+import { Volume2 } from "@/components/icons";
 import { isSpeaking, speak, stopSpeaking, voiceTtsSupported } from "@/lib/voice";
 
 /**

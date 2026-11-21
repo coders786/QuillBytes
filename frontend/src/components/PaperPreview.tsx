@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { Printer, Code2, X, FileText, Loader2 } from "lucide-react";
+import { Printer, Code2, X, FileText, Loader2 } from "@/components/icons";
 import { fetchBatchExtractions, downloadBatchHtml, type BatchPageExtraction } from "@/lib/api";
 import type { ExamPaperExtraction, ExamItem, ExamTable } from "@/lib/types";
 

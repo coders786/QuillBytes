@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ListChecks, SendHorizontal } from "lucide-react";
+import { ListChecks, SendHorizontal } from "@/components/icons";
 import type { PanelData, PanelQuestion } from "@/lib/api";
 
 /**

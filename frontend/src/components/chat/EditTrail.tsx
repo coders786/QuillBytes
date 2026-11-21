@@ -1,23 +1,7 @@
 "use client";
 
 import { useMemo } from "react";
-import {
-  AlertTriangle,
-  ArrowRight,
-  CheckCircle2,
-  FilePenLine,
-  Filter,
-  ListPlus,
-  MinusCircle,
-  PencilLine,
-  PlusCircle,
-  Replace,
-  ScanSearch,
-  Sigma,
-  Tag,
-  Trash2,
-  Type,
-} from "lucide-react";
+import { AlertTriangle, ArrowRight, CheckCircle2, FilePenLine, Filter, ListPlus, MinusCircle, PencilLine, PlusCircle, Replace, ScanSearch, Sigma, Tag, Trash2, Type } from "@/components/icons";
 import type { ComposeMessageMeta } from "@/lib/api";
 
 /**

@@ -1,20 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import {
-  BookOpenCheck,
-  Check,
-  Copy,
-  FileText,
-  LifeBuoy,
-  Loader2,
-  PanelLeftClose,
-  Plus,
-  Search,
-  Trash2,
-  UserRound,
-  X,
-} from "lucide-react";
+import { BookOpenCheck, Check, Copy, FileText, LifeBuoy, Loader2, PanelLeftClose, Plus, Search, Trash2, UserRound, X } from "@/components/icons";
 import type { ComposeSessionSummary } from "@/lib/api";
 import { getProfile } from "@/lib/api";
 

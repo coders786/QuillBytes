@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect } from "react";
-import { Camera, Download, FileEdit, Mic, Plus, X } from "lucide-react";
+import { Camera, Download, FileEdit, Mic, Plus, X } from "@/components/icons";
 
 /**
  * HelpSheet — THE PLAIN-LANGUAGE GUIDE (#71, user mandate: "a

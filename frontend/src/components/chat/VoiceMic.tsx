@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Mic, MicOff, Square, ShieldAlert } from "lucide-react";
+import { Mic, MicOff, Square, ShieldAlert } from "@/components/icons";
 import {
   VoiceEngine,
   VOICE_LANGS,

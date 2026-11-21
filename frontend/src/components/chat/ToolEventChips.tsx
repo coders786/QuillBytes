@@ -1,6 +1,6 @@
 "use client";
 
-import { Download, FileDown, MessageCircle, Printer } from "lucide-react";
+import { Download, FileDown, MessageCircle, Printer } from "@/components/icons";
 import type { ComposeMessageMeta } from "@/lib/api";
 import EditTrail from "@/components/chat/EditTrail";
 

@@ -1,22 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import {
-  CheckCircle2,
-  ChevronRight,
-  Download,
-  ExternalLink,
-  Eye,
-  EyeOff,
-  FileJson,
-  KeyRound,
-  Loader2,
-  ShieldCheck,
-  Trash2,
-  Upload,
-  UserRound,
-  X,
-} from "lucide-react";
+import { CheckCircle2, ChevronRight, Download, ExternalLink, Eye, EyeOff, FileJson, KeyRound, Loader2, ShieldCheck, Trash2, Upload, UserRound, X } from "@/components/icons";
 import {
   geminiKeyLooksValid,
   getGeminiKey,

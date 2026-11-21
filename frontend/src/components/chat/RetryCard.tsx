@@ -22,7 +22,7 @@
  */
 
 import { useEffect, useState } from "react";
-import { AlertTriangle, Loader2, RefreshCw, WifiOff, X } from "lucide-react";
+import { AlertTriangle, Loader2, RefreshCw, WifiOff, X } from "@/components/icons";
 
 export interface RetryNotice {
   key: string;

@@ -1,15 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ExternalLink,
-  FileText,
-  Loader2,
-  PlugZap,
-  Trash2,
-} from "lucide-react";
+import { AlertTriangle, CheckCircle2, ExternalLink, FileText, Loader2, PlugZap, Trash2 } from "@/components/icons";
 import {
   disconnectGoogle,
   exportBatchToGoogleDocs,

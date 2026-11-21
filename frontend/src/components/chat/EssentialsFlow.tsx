@@ -1,21 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import {
-  BookOpen,
-  ClipboardList,
-  CornerDownLeft,
-  FileSignature,
-  FileText,
-  Files,
-  Mail,
-  NotebookPen,
-  RotateCcw,
-  ScanLine,
-  Sparkles,
-  Undo2,
-  type LucideIcon,
-} from "lucide-react";
+import { BookOpen, ClipboardList, CornerDownLeft, FileSignature, FileText, Files, Mail, NotebookPen, RotateCcw, ScanLine, Sparkles, Undo2, type SonarIcon } from "@/components/icons";
 
 /**
  * EssentialsFlow — the NO-VOICE interrogation (user mandate: "add in chat
@@ -56,7 +42,7 @@ interface Ask {
 interface TypeChoice {
   id: TypeId;
   label: string;
-  icon: LucideIcon;
+  icon: SonarIcon;
 }
 
 type TypeId =

@@ -1,16 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  CalendarDays,
-  CheckCircle2,
-  ChevronLeft,
-  ChevronRight,
-  Loader2,
-  SkipForward,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { CalendarDays, CheckCircle2, ChevronLeft, ChevronRight, Loader2, SkipForward, Sparkles, X } from "@/components/icons";
 import type { TemplateDef } from "@/lib/api";
 import { triggerGuidancePop } from "@/lib/guidance";
 

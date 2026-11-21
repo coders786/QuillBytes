@@ -1,13 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import {
-  Copy,
-  FileText,
-  LayoutTemplate,
-  Loader2,
-  X,
-} from "lucide-react";
+import { Copy, FileText, LayoutTemplate, Loader2, X } from "@/components/icons";
 import {
   createSavedTemplate,
   type FormatSuggestion,

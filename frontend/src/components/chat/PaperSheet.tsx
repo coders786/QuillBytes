@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, FileDown, Loader2, MessageCircle, PencilLine, Printer, X } from "lucide-react";
+import { Check, FileDown, Loader2, MessageCircle, PencilLine, Printer, X } from "@/components/icons";
 import ComposerPaper from "@/components/ComposerPaper";
 import DocumentPaper from "@/components/DocumentPaper";
 import SheetEditor from "@/components/chat/SheetEditor";

@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, Loader2, Pause, X } from "lucide-react";
+import { Check, Loader2, Pause, X } from "@/components/icons";
 
 /**
  * SkillRail — the LIVE answer to "show what skills being used and their

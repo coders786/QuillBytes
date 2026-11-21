@@ -2521,3 +2521,48 @@ stayed CLEAN (the #73 hydration law holds). PROD verified by curl:
 8 personas on /status, the student branch's phrasing, the back door's
 unwrite, the lawyer shelf -> "Chamber ka naam kya hai?", the honest skip,
 homepage 200. Next per the ship order: P2 board blueprints.
+
+## #75 — 2026-11-22 · THE HOUSE INK: every icon and logo is now a custom-made SVG — lucide is gone, Golu is the mark
+
+The user mandate was one line: "use custom made svgs for icons and logos." That meant the
+whole lucide-react dependency (113 distinct icons across 39 files) had to be REPLACED by a
+hand-drawn set, and the brand needed a real logo instead of text-and-generic-file-in-a-box.
+
+THE SONAR INK SET (`frontend/src/components/icons.tsx`, ~1,400 lines, zero dependencies):
+one design language for the whole app — a 24-grid, stroke 1.8, round caps and joins,
+currentColor strokes, filled dots for points, and the recurring signature: the SONAR ARC,
+the pulse that named the app (Sparkles, Send, Mic, Zap carry it; utility icons stay quiet).
+All 113 icons were drawn fresh on the grid — FileText's fold, the Scale's two pans and pivot
+dot, the Settings gear (circle + hub + 8 stubs), RefreshCw's twin arcs with honest arrowhead
+corners matched to arc endpoints, BadgeCheck's 8-scallop seal (arc chain around a 45° ring),
+Brain's two lobes closing on their own midlines, Palette with its thumb hole and four paint
+dots, the Loader2 gap-arc that spins under animate-spin. The public API mirrors lucide's
+(`size` prop + every SVG prop via className), so the swap moved ZERO call-sites —
+`scripts/swap_icons.py` rewrote all 39 import lines, mapped `type LucideIcon` →
+`type SonarIcon` (EssentialsFlow's persona typing), and verified every name against the
+export list before writing (it aborted rather than guess). One codemod bug was caught by
+tsc, not by hope: CameraOverlay's `Image as ImageIcon` alias was collapsed and shadowed the
+DOM `new Image()` — the alias restored, and `Image` stays importable under any name.
+`bun remove lucide-react` closed the door: the set is now the ONLY icon source in the app.
+
+THE HOUSE MARK (`frontend/src/components/brand.tsx`): GoluMark is drawn — an ink squircle
+(#121216, survives any surface), Golu's emerald dome face (#10b981) with two glinting eyes,
+a confident smile, and the two sonar arcs (#34d399/#10b981) radiating from his head — the
+badge that scales from favicon to completion card. SonarLogo is the lockup (mark + word).
+It shipped in four places: the chat header beside "SonarDocs" (h-7), LegacyHeader on the
+advanced pages (replacing the generic emerald box with a FileText inside — the mascot IS
+the logo now), the onboarding wizard's sparkle badge, and `src/app/icon.svg` — the favicon
+redrawn as Golu (hand-written SVG mirroring brand.tsx, `/icon.svg` compiles and serves).
+
+GATES: tsc --noEmit clean; pytest 515 passed (backend untouched, gate run anyway per the
+ship chain); lucide references grep to ZERO across src/ and api/; BROWSER-verified locally
+(frontend :3100 + uvicorn :8000) desktop 1280px AND mobile 390px: the takeover renders the
+8 persona cards with the custom set (School, BookOpen, UserCog, Home, GraduationCap,
+Keyboard, Scale, Briefcase), skip lands in the app with Golu in the header, skill cards /
+composer (ImagePlus, Camera, Mic, Send) / Saved panel / Settings modal all carry the set,
+console and page-error log CLEAN. The honest 422 path (sandbox has no GEMINI key) rendered
+its AlertTriangle/ShieldAlert/RefreshCw cards correctly — environment, not regression.
+PROD verified by curl: homepage 200, backend healthy with gemini_configured true, the new
+Golu icon.svg serving live, onboarding status responding — and browser-checked on
+https://sonar-docs.vercel.app: the wizard renders the full custom set and GoluMark sits in
+the header of production itself. Next per the ship order: P2 board blueprints.

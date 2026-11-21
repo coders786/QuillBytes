@@ -1,5 +1,6 @@
 import Link from "next/link";
-import { Database, FileText, Layers, LayoutTemplate, ShieldCheck, Sparkles } from "lucide-react";
+import { Database, Layers, LayoutTemplate, ShieldCheck, Sparkles } from "@/components/icons";
+import { GoluMark } from "@/components/brand";
 import SettingsGear from "@/components/chat/SettingsGear";
 
 /**
@@ -13,9 +14,9 @@ export default function LegacyHeader() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
         <div className="flex items-center space-x-3">
           <Link href="/" className="flex items-center space-x-2">
-            <div className="w-9 h-9 rounded-lg bg-emerald-600 flex items-center justify-center text-white shadow-md">
-              <FileText className="w-5 h-5" />
-            </div>
+            {/* THE HOUSE MARK (custom SVG): Golu replaces the generic
+                file-in-a-box — the mascot IS the logo on the advanced pages. */}
+            <GoluMark className="w-9 h-9 shrink-0 shadow-md rounded-lg" />
             <div className="flex flex-col">
               <span className="font-bold text-lg text-slate-900 tracking-tight flex items-center gap-1.5">
                 SonarDocs

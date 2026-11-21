@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import { FolderOpen, Loader2, MessageCircle, X } from "lucide-react";
+import { FolderOpen, Loader2, MessageCircle, X } from "@/components/icons";
 import { isHtmlArtifact, type DocumentArtifact } from "@/lib/api";
 import { listLocalChats, loadLocalChat, restoreChatRecordFromVault } from "@/lib/chatStore";
 

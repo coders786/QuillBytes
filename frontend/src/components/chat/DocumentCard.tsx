@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FileDown, FileText, ImageDown, MessageCircle } from "lucide-react";
+import { FileDown, FileText, ImageDown, MessageCircle } from "@/components/icons";
 import { triggerGuidancePop } from "@/lib/guidance";
 
 /**

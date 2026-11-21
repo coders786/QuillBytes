@@ -1,20 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useRef, useState } from "react";
-import {
-  ArrowLeft,
-  BadgeCheck,
-  Check,
-  FileText,
-  FolderUp,
-  LayoutGrid,
-  Loader2,
-  Palette,
-  Sparkles,
-  Trash2,
-  Upload,
-  X,
-} from "lucide-react";
+import { ArrowLeft, BadgeCheck, Check, FileText, FolderUp, LayoutGrid, Loader2, Palette, Sparkles, Trash2, Upload, X } from "@/components/icons";
 import type { TemplateDef } from "@/lib/api";
 import { triggerGuidancePop } from "@/lib/guidance";
 import type { UserTemplate } from "@/lib/userTemplates";

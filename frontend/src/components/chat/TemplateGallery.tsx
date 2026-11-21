@@ -1,14 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
-import {
-  CalendarDays,
-  Copy,
-  Loader2,
-  RefreshCw,
-  Trash2,
-  Zap,
-} from "lucide-react";
+import { CalendarDays, Copy, Loader2, RefreshCw, Trash2, Zap } from "@/components/icons";
 import {
   deleteSavedTemplate,
   fetchSavedTemplates,

@@ -1,12 +1,6 @@
 "use client";
 
-import {
-  FileText,
-  Loader2,
-  PlayCircle,
-  Sparkles,
-  X,
-} from "lucide-react";
+import { FileText, Loader2, PlayCircle, Sparkles, X } from "@/components/icons";
 import type { TopicRadarItem } from "@/lib/api";
 
 /**

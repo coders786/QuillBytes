@@ -1,7 +1,7 @@
 "use client";
 
 import { Fragment, useMemo } from "react";
-import { Highlighter, MousePointerClick } from "lucide-react";
+import { Highlighter, MousePointerClick } from "@/components/icons";
 import type { UncertaintyItem } from "@/lib/types";
 
 /**

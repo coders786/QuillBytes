@@ -2,15 +2,7 @@
 
 import { useState, useEffect } from "react";
 import Link from "next/link";
-import {
-  Database,
-  Plus,
-  Search,
-  Edit2,
-  Trash2,
-  RefreshCw,
-  Save,
-} from "lucide-react";
+import { Database, Plus, Search, Edit2, Trash2, RefreshCw, Save } from "@/components/icons";
 import {
   fetchMemories,
   createMemory,

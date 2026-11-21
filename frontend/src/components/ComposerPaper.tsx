@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FileDown, Loader2 } from "lucide-react";
+import { FileDown, Loader2 } from "@/components/icons";
 import type { ExamPaperExtraction, ExamItem } from "@/lib/types";
 import type { PaperLayout } from "@/lib/api";
 

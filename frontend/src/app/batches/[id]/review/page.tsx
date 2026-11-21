@@ -3,30 +3,7 @@
 import { useState, useEffect, useRef } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import {
-  ArrowLeft,
-  RefreshCw,
-  CheckCircle2,
-  AlertTriangle,
-  ZoomIn,
-  ZoomOut,
-  Maximize2,
-  FileText,
-  FileCheck,
-  Save,
-  Download,
-  Database,
-  Sparkles,
-  Info,
-  Terminal,
-  ExternalLink,
-  HardDriveUpload,
-  BookOpen,
-  Ban,
-  RotateCcw,
-  ScanSearch,
-  BrainCircuit,
-} from "lucide-react";
+import { ArrowLeft, RefreshCw, CheckCircle2, AlertTriangle, ZoomIn, ZoomOut, Maximize2, FileText, FileCheck, Save, Download, Database, Sparkles, Info, Terminal, ExternalLink, HardDriveUpload, BookOpen, Ban, RotateCcw, ScanSearch, BrainCircuit } from "@/components/icons";
 import {
   fetchBatch,
   fetchPageExtraction,

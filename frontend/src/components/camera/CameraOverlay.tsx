@@ -14,7 +14,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ChangeEvent, JSX } from "react";
-import { CameraOff, Image as ImageIcon, Loader2, X, Zap } from "lucide-react";
+import { CameraOff, Image as ImageIcon, Loader2, X, Zap } from "@/components/icons";
 import { requestOrientationPermission, useCameraGuidance } from "@/hooks/useCameraGuidance";
 import type { GuidanceChecks } from "@/hooks/useCameraGuidance";
 

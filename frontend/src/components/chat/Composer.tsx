@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Camera, ImagePlus, Send } from "lucide-react";
+import { Camera, ImagePlus, Send } from "@/components/icons";
 import VoiceMic from "./VoiceMic";
 import type { VoiceCommand } from "@/lib/voice";
 

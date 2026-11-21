@@ -1,20 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import {
-  BookOpen,
-  Briefcase,
-  Check,
-  ChevronLeft,
-  GraduationCap,
-  Home,
-  Keyboard,
-  Loader2,
-  Scale,
-  School,
-  Sparkles,
-  UserCog,
-} from "lucide-react";
+import { BookOpen, Briefcase, Check, ChevronLeft, GraduationCap, Home, Keyboard, Loader2, Scale, School, Sparkles, UserCog } from "@/components/icons";
 import {
   answerOnboarding,
   backOnboarding,

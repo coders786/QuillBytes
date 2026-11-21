@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useRef } from "react";
-import { Check, LayoutTemplate, Loader2 } from "lucide-react";
+import { Check, LayoutTemplate, Loader2 } from "@/components/icons";
 import type { TemplateDef } from "@/lib/api";
 
 /**

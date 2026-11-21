@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { HelpCircle, Send } from "lucide-react";
+import { HelpCircle, Send } from "@/components/icons";
 
 /**
  * ClarifyCard — THE FREE CLARITY CARD (2026-11-17, #46).

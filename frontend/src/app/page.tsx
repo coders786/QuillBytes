@@ -1,29 +1,8 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import {
-  Bell,
-  Brain,
-  Camera,
-  ChevronDown,
-  ChevronLeft,
-  ChevronRight,
-  FileDown,
-  FileText,
-  FolderOpen,
-  ImageDown,
-  LayoutTemplate,
-  Loader2,
-  Menu,
-  MessageCircle,
-  PanelLeftOpen,
-  Plus,
-  RefreshCw,
-  Send,
-  Settings,
-  ShieldAlert,
-  X,
-} from "lucide-react";
+import { Bell, Brain, Camera, ChevronDown, ChevronLeft, ChevronRight, FileDown, FileText, FolderOpen, ImageDown, LayoutTemplate, Loader2, Menu, MessageCircle, PanelLeftOpen, Plus, RefreshCw, Send, Settings, ShieldAlert, X } from "@/components/icons";
+import { GoluMark } from "@/components/brand";
 import CameraOverlay from "@/components/camera/CameraOverlay";
 import A4Preview, {
   type A4Mark,
@@ -3450,8 +3429,10 @@ export default function ChatPage() {
 
           {/* MOBILE SCALE (research pass): the identity block flexes — the
               title takes the free space instead of fighting fixed neighbors,
-              so it can never truncate to "SonarD..." on a narrow phone. */}
+              so it can never truncate to "SonarD..." on a narrow phone.
+              THE HOUSE MARK (custom SVG): Golu himself sits beside the name. */}
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            <GoluMark className="h-7 w-7 shrink-0" />
             <div className="min-w-0">
               <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
                 SonarDocs
