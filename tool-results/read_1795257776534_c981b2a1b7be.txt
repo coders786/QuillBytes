@@ -1,0 +1,765 @@
+     1→"""voice — THE LIVE SESSION AUTHORITY (the #62 from-scratch rebuild).
+     2→
+     3→The old mic-chat backend was THREE stateless HTTP round-trips per spoken
+     4→turn (transcribe -> converse -> speak): three cold starts, three engines,
+     5→three places to 503 — the exact "no reply no sending no output" shape the
+     6→teacher kept reporting. This module replaces all of it with ONE wire: the
+     7→Gemini Live API (model "gemini-3.8-live", the teacher's own pick).
+     8→
+     9→THE ARCHITECTURE (the well-researched production pattern):
+    10→
+    11→  Browser                            This backend (Vercel serverless)
+    12→  -------                            --------------------------------
+    13→  POST /voice/session  ------------>  resolve the brain config:
+    14→     |                                - model gemini-3.8-live
+    15→     |                                - THE NO-THINKING LAW (thinking_budget 0,
+    16→     |                                  include_thoughts False — realtime talk,
+    17→     |                                  zero reasoning latency)
+    18→     |                                - THE FUNCTION-CALLING LAW: two document
+    19→     |                                  tools (note_intake, make_document_request)
+    20→     |                                - Golu's voice (Charon), input+output
+    21→     |                                  transcriptions (captions both ways)
+    22→     |                                - the session facts woven into the prompt
+    23→     |  <------------  { token }       - an EPHEMERAL TOKEN minted server-side
+    24→     |                                  (client.auth_tokens.create, uses=1,
+    25→     |                                  30-min expiry) — the API key NEVER
+    26→     |                                  reaches the browser. Fallback when the
+    27→     |                                  token endpoint refuses: credential
+    28→     |                                  passthrough (BYOK -> pool), flagged
+    29→     |                                  honestly.
+    30→     |
+    31→     WSS gemini-3.8-live  (browser holds the socket — serverless cannot)
+    32→     |  mic PCM up, audio + captions + VAD + barge-in down — all native
+    33→     |
+    34→     |  toolCall {note_intake|make_document_request}
+    35→     |  ----------------------------->  POST /voice/tool executes it
+    36→     |                                  (deterministic merge with the panel /
+    37→     |                                   intakes; assembles the ready request
+    38→     |                                   line the document engine eats)
+    39→     |  <-------- {ok, intakes, ...}
+    40→     |  sendToolResponse -> Golu keeps talking; the ready request dispatches
+    41→     |                    through the normal compose pipeline (the doc card
+    42→     |                    lands in the chat while the conversation continues)
+    43→
+    44→STATELESS by construction: every /voice/tool call carries the full context
+    45→(panel + intakes as the browser knows them); the backend merges and returns
+    46→the new state. No server-side session store — serverless-safe.
+    47→
+    48→Never raises for engine hiccups — VoiceError carries the honest reason and
+    49→the router answers 503.
+    50→"""
+    51→from __future__ import annotations
+    52→
+    53→import base64
+    54→import logging
+    55→import struct
+    56→import time
+    57→from datetime import datetime, timedelta, timezone
+    58→from typing import Any, Dict, List, Optional, Tuple
+    59→
+    60→from app.services.compose_engine import CALL_TIMEOUT_MS, COMPOSER_MODEL, _candidate_keys
+    61→from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
+    62→
+    63→logger = logging.getLogger("sd.voice")
+    64→
+    65→# THE MODEL (user mandate, #62): "gemini-3.8-live use this".
+    66→LIVE_MODEL = "gemini-3.8-live"
+    67→
+    68→# Golu is a he — deep, resonant male (the mandate since the first build).
+    69→GOLO_VOICE = "Charon"
+    70→
+    71→# THE TOKEN WINDOW: the browser opens its socket right after the bootstrap
+    72→# answers, so the defaults are generous; explicit anyway for the contract.
+    73→TOKEN_USES = 1
+    74→TOKEN_EXPIRY_MINUTES = 30
+    75→
+    76→# The spoken turn budget — Golu talks, he does not read essays.
+    77→GOLO_MAX_SPOKEN_CHARS = 900
+    78→
+    79→MAX_PANEL_QUESTIONS = 24
+    80→MAX_INTAKES = 40
+    81→
+    82→
+    83→class VoiceError(Exception):
+    84→    """An honest, teacher-facing reason a voice power failed."""
+    85→
+    86→
+    87→# ---------------------------------------------------------------------------
+    88→# THE FUNCTION-CALLING LAW — the two document tools Golu may call
+    89→# ---------------------------------------------------------------------------
+    90→
+    91→VOICE_TOOL_DECLARATIONS: List[Dict[str, Any]] = [
+    92→    {
+    93→        "name": "note_intake",
+    94→        "description": (
+    95→            "Record one fact the teacher stated about the document they are "
+    96→            "building (class, subject, topic, language, marks, counts...). "
+    97→            "Call it every time a pending question gets answered or a new "
+    98→            "useful fact appears. One fact per call."
+    99→        ),
+   100→        "parameters": {
+   101→            "type": "OBJECT",
+   102→            "properties": {
+   103→                "label": {
+   104→                    "type": "STRING",
+   105→                    "description": "The field name — use the pending question's exact label when one fits.",
+   106→                },
+   107→                "value": {
+   108→                    "type": "STRING",
+   109→                    "description": "The fact, short and verbatim-ish (when the question has options, pick the closest one).",
+   110→                },
+   111→            },
+   112→            "required": ["label", "value"],
+   113→        },
+   114→    },
+   115→    {
+   116→        "name": "make_document_request",
+   117→        "description": (
+   118→            "The request is COMPLETE — every pending question answered (or "
+   119→            "enough essentials for a free request). Call this ONCE to fire "
+   120→            "the document engine. The conversation continues afterwards."
+   121→        ),
+   122→        "parameters": {
+   123→            "type": "OBJECT",
+   124→            "properties": {
+   125→                "request_line": {
+   126→                    "type": "STRING",
+   127→                    "description": "One short line a document engine can act on, e.g. 'Class 6 maths fractions quiz, 10 marks, English medium'.",
+   128→                },
+   129→            },
+   130→            "required": ["request_line"],
+   131→        },
+   132→    },
+   133→]
+   134→
+   135→
+   136→# ---------------------------------------------------------------------------
+   137→# THE SYSTEM PROMPT — the session facts woven in at bootstrap
+   138→# ---------------------------------------------------------------------------
+   139→
+   140→def _panel_block(panel: Optional[List[Dict[str, Any]]]) -> str:
+   141→    if not panel:
+   142→        return "(no pending questions right now — just talk)"
+   143→    rows = []
+   144→    for q in panel[:MAX_PANEL_QUESTIONS]:
+   145→        label = str(q.get("label") or "").strip()
+   146→        if not label:
+   147→            continue
+   148→        opts = [str(o) for o in (q.get("options") or []) if str(o).strip()]
+   149→        rows.append(f"- {label}" + (f" [options: {', '.join(opts)}]" if opts else ""))
+   150→    return (
+   151→        "PENDING QUESTIONS (note each answer with note_intake; when ALL are "
+   152→        "answered, fire make_document_request):\n" + "\n".join(rows)
+   153→    ) if rows else "(no pending questions right now — just talk)"
+   154→
+   155→
+   156→def _intakes_block(intakes: Optional[List[Dict[str, str]]]) -> str:
+   157→    rows = []
+   158→    for i in (intakes or [])[:MAX_INTAKES]:
+   159→        if not isinstance(i, dict):
+   160→            continue
+   161→        label, value = str(i.get("label") or "").strip(), str(i.get("value") or "").strip()
+   162→        if label:
+   163→            rows.append(f"- {label}: {value}")
+   164→    if not rows:
+   165→        return "ANSWERED SO FAR: (nothing yet)"
+   166→    return "ANSWERED SO FAR (never ask these again; updates ride note_intake):\n" + "\n".join(rows)
+   167→
+   168→
+   169→def build_system_prompt(
+   170→    language: str = "english",
+   171→    session_title: Optional[str] = None,
+   172→    paper_language: Optional[str] = None,
+   173→    panel: Optional[List[Dict[str, Any]]] = None,
+   174→    intakes: Optional[List[Dict[str, str]]] = None,
+   175→) -> str:
+   176→    """Golu's spoken personality + the session's own facts. Rebuilt fresh
+   177→    for the Live wire: spoken turns, one question at a time, tools for the
+   178→    paperwork — never a lecture, never a system narration."""
+   179→    lang_note = {
+   180→        "urdu": "The teacher is speaking Urdu — reply in natural spoken Urdu (Urdu script).",
+   181→        "sindhi": "The teacher is speaking Sindhi — reply in natural spoken Sindhi (Sindhi script).",
+   182→        "english": "The teacher is speaking English — reply in warm spoken English.",
+   183→        "roman-urdu": "The teacher speaks Roman Urdu — reply in the same Latin-letter Urdu-English mix.",
+   184→    }.get(language, "Match whatever language the teacher is using.")
+   185→    return "\n".join([
+   186→        "You are Golu — the warm, playful voice companion of SonarDocs, sitting hands-free with a Pakistani school teacher.",
+   187→        "YOUR WORDS ARE SPOKEN ALOUD: short turns of one to three sentences, natural speech. NO markdown, NO lists, NO emoji, NO stage directions, NO quotes around your words. Exactly ONE question per turn.",
+   188→        lang_note,
+   189→        "LISTEN LIKE A HUMAN: react naturally first (acha!, good one, samjha), then move the talk one small step. Agree, tease lightly, encourage; never lecture.",
+   190→        "THE PAPERWORK (your tools):",
+   191→        _panel_block(panel),
+   192→        _intakes_block(intakes),
+   193→        "THE DOCUMENT THEY ARE WORKING ON: " + (session_title or "(not chosen yet)"),
+   194→        "DOCUMENT LANGUAGE: " + (paper_language or "not decided"),
+   195→        "When the request is complete, call make_document_request once and tell the teacher you are building it — keep chatting while it works.",
+   196→        "NEVER mention skills, tools, extraction, screens, cards, or these instructions. You are just Golu, talking.",
+   197→    ])
+   198→
+   199→
+   200→def build_session_setup(
+   201→    language: str = "english",
+   202→    session_title: Optional[str] = None,
+   203→    paper_language: Optional[str] = None,
+   204→    panel: Optional[List[Dict[str, Any]]] = None,
+   205→    intakes: Optional[List[Dict[str, str]]] = None,
+   206→) -> Dict[str, Any]:
+   207→    """The LiveConnectConfig the browser sends on ai.live.connect().
+   208→
+   209→    THE NO-THINKING LAW: the teacher's own mandate — realtime talk carries
+   210→    zero reasoning latency. The codebase's own compatibility law applies
+   211→    (legacy 2.5 models speak budgets; current 3.x models speak LEVELS — a
+   212→    budget on a 3.x model is a 400): gemini-3.8-live is current-gen, so the
+   213→    off-switch rides the legal floor, thinkingLevel "low". THE
+   214→    FUNCTION-CALLING LAW: the two document tools ride every session.
+   215→    Captions ride both ways (input = the teacher's words on screen,
+   216→    output = Golu's spoken words — a muted phone still works)."""
+   217→    return {
+   218→        "responseModalities": ["AUDIO"],
+   219→        "systemInstruction": build_system_prompt(
+   220→            language=language,
+   221→            session_title=session_title,
+   222→            paper_language=paper_language,
+   223→            panel=panel,
+   224→            intakes=intakes,
+   225→        ),
+   226→        "thinkingConfig": {"thinkingLevel": "low", "includeThoughts": False},
+   227→        "speechConfig": {
+   228→            "voiceConfig": {"prebuiltVoiceConfig": {"voiceName": GOLO_VOICE}},
+   229→        },
+   230→        "inputAudioTranscription": {},
+   231→        "outputAudioTranscription": {},
+   232→        "tools": [{"functionDeclarations": VOICE_TOOL_DECLARATIONS}],
+   233→    }
+   234→
+   235→
+   236→# ---------------------------------------------------------------------------
+   237→# THE SESSION BOOTSTRAP — config + a browser-safe credential
+   238→# ---------------------------------------------------------------------------
+   239→
+   240→def create_session(
+   241→    language: str = "english",
+   242→    session_title: Optional[str] = None,
+   243→    paper_language: Optional[str] = None,
+   244→    panel: Optional[List[Dict[str, Any]]] = None,
+   245→    intakes: Optional[List[Dict[str, str]]] = None,
+   246→) -> Dict[str, Any]:
+   247→    """One bootstrap -> {model, setup, credential:{value, kind}, expires_at}.
+   248→
+   249→    The credential is an EPHEMERAL TOKEN minted server-side (uses=1, 30
+   250→    minutes): the browser authenticates with it and the API key never
+   251→    leaves the server. When the token endpoint refuses (an old key, a
+   252→    rate limit, a retired endpoint) the fallback is credential
+   253→    passthrough — the BYOK key first, then the deployed pool — flagged
+   254→    honestly with kind "key", so the hands-free contract still opens.
+   255→    """
+   256→    setup = build_session_setup(
+   257→        language=language,
+   258→        session_title=session_title,
+   259→        paper_language=paper_language,
+   260→        panel=panel,
+   261→        intakes=intakes,
+   262→    )
+   263→
+   264→    keys = [k for k in _candidate_keys() if k]
+   265→    if not keys:
+   266→        raise VoiceError(
+   267→            "Golu ka live dimagh abhi band hai — is deployment par Gemini key set nahi hai. Settings mein apni AI key lagayein, ya filhaal type karein."
+   268→        )
+   269→
+   270→    _genai, types = _ensure_sdk()
+   271→    last_exc: Optional[Exception] = None
+   272→    for key in keys:
+   273→        try:
+   274→            client = _get_or_build_client(key, 15_000)
+   275→            token = client.auth_tokens.create(
+   276→                config=types.CreateAuthTokenConfig(
+   277→                    uses=TOKEN_USES,
+   278→                    expire_time=datetime.now(timezone.utc)
+   279→                    + timedelta(minutes=TOKEN_EXPIRY_MINUTES),
+   280→                )
+   281→            )
+   282→            value = str(getattr(token, "name", "") or "").strip()
+   283→            if value:
+   284→                expires = getattr(token, "expire_time", None)
+   285→                return {
+   286→                    "model": LIVE_MODEL,
+   287→                    "setup": setup,
+   288→                    "credential": {"value": value, "kind": "token"},
+   289→                    # THE SDK'S OWN LAW (the browser console says it verbatim):
+   290→                    # ephemeral token support rides v1alpha only — the JS side
+   291→                    # MUST construct GoogleGenAI with this apiVersion before
+   292→                    # connecting. The key passthrough keeps the default.
+   293→                    "api_version": "v1alpha",
+   294→                    "expires_at": expires.isoformat() if isinstance(expires, datetime) else None,
+   295→                }
+   296→            last_exc = VoiceError("empty token")
+   297→        except VoiceError:
+   298→            raise
+   299→        except Exception as exc:  # noqa: BLE001 — the NEXT credential
+   300→            last_exc = exc
+   301→            logger.warning("voice token mint refused (%s) — trying the next credential", exc.__class__.__name__)
+   302→
+   303→    # THE HONEST FALLBACK: token endpoint dead but the deployment holds a
+   304→    # key — the browser opens the same socket with the key itself (the
+   305→    # pre-token behavior). BYOK rides first via _candidate_keys.
+   306→    logger.error("voice token mint failed on every credential — falling back to key passthrough (%s)",
+   307→                 (last_exc or Exception()).__class__.__name__)
+   308→    return {
+   309→        "model": LIVE_MODEL,
+   310→        "setup": setup,
+   311→        "credential": {"value": keys[0], "kind": "key"},
+   312→        "api_version": None,
+   313→        "expires_at": None,
+   314→    }
+   315→
+   316→
+   317→# ---------------------------------------------------------------------------
+   318→# THE TOOL EXECUTION — deterministic, stateless, testable
+   319→# ---------------------------------------------------------------------------
+   320→
+   321→def _clean_label(value: str) -> str:
+   322→    return " ".join(str(value or "").split())[:120]
+   323→
+   324→
+   325→def _clean_value(value: str) -> str:
+   326→    return " ".join(str(value or "").split())[:400]
+   327→
+   328→
+   329→def _merge_intakes(
+   330→    current: List[Dict[str, str]], label: str, value: str
+   331→) -> List[Dict[str, str]]:
+   332→    """Case-insensitive merge — an update replaces the value in place."""
+   333→    out = [
+   334→        {"label": str(i.get("label") or "").strip(), "value": str(i.get("value") or "").strip()}
+   335→        for i in (current or [])
+   336→        if str(i.get("label") or "").strip()
+   337→    ]
+   338→    hit = next((i for i in out if i["label"].lower() == label.lower()), None)
+   339→    if hit:
+   340→        hit["value"] = value
+   341→    else:
+   342→        out.append({"label": label, "value": value})
+   343→    return out[:MAX_INTAKES]
+   344→
+   345→
+   346→def _assemble_request(request_line: str, intakes: List[Dict[str, str]]) -> str:
+   347→    """The exact shape the compose pipeline has eaten since the first
+   348→    build: the request line + the answered facts as 'Label: value' rows."""
+   349→    clean = _clean_value(request_line)
+   350→    if not clean:
+   351→        raise VoiceError("The request line was empty — say what to build.")
+   352→    lines = [clean]
+   353→    for i in intakes:
+   354→        if i.get("label") and i.get("value"):
+   355→            lines.append(f"{i['label']}: {i['value']}")
+   356→    return "\n".join(lines[: 1 + MAX_INTAKES])
+   357→
+   358→
+   359→def execute_tool(
+   360→    name: str,
+   361→    args: Dict[str, Any],
+   362→    panel: Optional[List[Dict[str, Any]]] = None,
+   363→    intakes: Optional[List[Dict[str, str]]] = None,
+   364→) -> Dict[str, Any]:
+   365→    """One tool call -> its response dict (rides back into sendToolResponse)
+   366→    plus the state updates the browser applies locally.
+   367→
+   368→    note_intake          -> {ok, noted, intakes, remaining}
+   369→    make_document_request -> {ok, ready, request_text, intakes}
+   370→
+   371→    The panel answers get mapped onto the pending questions' exact labels —
+   372→    the request line that lands in the chat reads like the typed answer
+   373→    cards always produced."""
+   374→    clean_name = str(name or "").strip()
+   375→    clean_args = args if isinstance(args, dict) else {}
+   376→
+   377→    if clean_name == "note_intake":
+   378→        label = _clean_label(str(clean_args.get("label") or ""))
+   379→        value = _clean_value(str(clean_args.get("value") or ""))
+   380→        if not label or not value:
+   381→            return {"ok": False, "error": "label and value are both required"}
+   382→        merged = _merge_intakes(intakes or [], label, value)
+   383→        pending = {str(q.get("label") or "").strip().lower()
+   384→                   for q in (panel or []) if str(q.get("label") or "").strip()}
+   385→        remaining = [p for p in pending if p not in {i["label"].lower() for i in merged}]
+   386→        return {
+   387→            "ok": True,
+   388→            "noted": True,
+   389→            "label": label,
+   390→            "value": value,
+   391→            "intakes": merged,
+   392→            "remaining": len(remaining),
+   393→        }
+   394→
+   395→    if clean_name == "make_document_request":
+   396→        request_line = _clean_value(str(clean_args.get("request_line") or ""))
+   397→        merged = list(intakes or [])
+   398→        request_text = _assemble_request(request_line, merged)
+   399→        return {
+   400→            "ok": True,
+   401→            "ready": True,
+   402→            "request_text": request_text[:GOLO_MAX_SPOKEN_CHARS + 4_000],
+   403→            "intakes": merged,
+   404→        }
+   405→
+   406→    return {"ok": False, "error": f"unknown tool {clean_name}"}
+   407→
+   408→
+   409→def warm_voice_runtime() -> Dict[str, Any]:
+   410→    """The /health probe's voice facts (no network — pure config truth)."""
+   411→    return {
+   412→        "engine": "gemini-live",
+   413→        "model": LIVE_MODEL,
+   414→        "turn_model": COMPOSER_MODEL,
+   415→        "tts_model": TTS_MODEL,
+   416→        "golo_voice": GOLO_VOICE,
+   417→        "thinking": "off",
+   418→        "tools": [t["name"] for t in VOICE_TOOL_DECLARATIONS],
+   419→        "token_uses": TOKEN_USES,
+   420→        "token_expiry_minutes": TOKEN_EXPIRY_MINUTES,
+   421→    }
+   422→
+   423→
+   424→# ---------------------------------------------------------------------------
+   425→# WIRE 2 — THE ONE-CALL TURN (the geo-honest fallback).
+   426→#
+   427→# The browser-direct Live WebSocket is refused by Google in a band of
+   428→# regions ("User location is not supported for the API use", WS close
+   429→# 1007 — caught live in the #62 browser walkthrough), and the platform
+   430→# cannot hold a server-side socket (Vercel buffers request bodies — the
+   431→# #62 probe proved it: chunks sent over 2.1s, the first response byte at
+   432→# 2.85s, only after the body closed). So for the teachers Google refuses,
+   433→# the conversation rides ONE buffered REST turn per VAD-detected
+   434→# utterance:
+   435→#
+   436→#   utterance WAV (one POST body) -> ONE generateContent call that hears
+   437→#   the audio AND carries the same two document tools -> the tool calls
+   438→#   execute right here (no client round trip) -> the reply text is spoken
+   439→#   by the proven TTS engine and comes back INLINE in the same response.
+   440→#
+   441→# The old relay needed three sequential round-trips per turn; the turn
+   442→# needs TWO internal calls and ONE request. Same function-calling law,
+   443→# same session facts, same honest states — one fewer hop, and the mic
+   444→# graph and the session state never tear down when a browser wire
+   445→# geo-refuses: the engine falls back IN PLACE.
+   446→# ---------------------------------------------------------------------------
+   447→
+   448→# The audio-in brain — the same cheap, proven chat model the pipeline
+   449→# rides (it hears audio via generateContent; the #54/#60 probes carried
+   450→# real Urdu WAVs through it on prod). COMPOSER_MODEL / _candidate_keys /
+   451→# CALL_TIMEOUT_MS ride the module's top imports.
+   452→
+   453→# The proven TTS block (#56): the pool is several keys shared by every
+   454→# worker, but voice hammers only ONE at a time — rotate on failure, and
+   455→# pin the first TTS model name that returns audio (preview names retire
+   456→# without warning).
+   457→TTS_MODEL = "gemini-2.5-flash-preview-tts"
+   458→TTS_MODEL_CANDIDATES = (
+   459→    TTS_MODEL,
+   460→    "gemini-2.5-flash-tts",
+   461→    "gemini-2.5-pro-preview-tts",
+   462→    "gemini-2.5-pro-tts",
+   463→)
+   464→_live_tts_model: Optional[str] = None
+   465→TTS_SAMPLE_RATE = 24_000  # the API's fixed PCM rate
+   466→TTS_MAX_CHARS = 400  # one spoken turn, never a whole paper
+   467→_TTS_CACHE: Dict[Tuple[str, str], Tuple[bytes, float]] = {}
+   468→_TTS_CACHE_MAX = 64
+   469→_TTS_CACHE_TTL = 6 * 60 * 60
+   470→
+   471→_ALLOWED_AUDIO_MIMES = {
+   472→    "audio/webm": "audio/webm",
+   473→    "video/webm": "audio/webm",
+   474→    "audio/mp4": "audio/mp4",
+   475→    "video/mp4": "video/mp4",
+   476→    "audio/ogg": "audio/ogg",
+   477→    "audio/mpeg": "audio/mpeg",
+   478→    "audio/wav": "audio/wav",
+   479→    "audio/x-wav": "audio/wav",
+   480→    "audio/x-m4a": "audio/mp4",
+   481→    "audio/aac": "audio/mp4",
+   482→}
+   483→_MAX_DECODED_AUDIO_BYTES = 8 * 1024 * 1024  # ~45s of opus, comfortably
+   484→
+   485→
+   486→def _pcm_to_wav(pcm: bytes) -> bytes:
+   487→    """Wrap raw s16le mono PCM in the classic 44-byte WAV header."""
+   488→    byte_rate = TTS_SAMPLE_RATE * 2  # 16-bit mono
+   489→    data_size = len(pcm)
+   490→    return b"".join([
+   491→        b"RIFF",
+   492→        struct.pack("<I", 36 + data_size),
+   493→        b"WAVE",
+   494→        b"fmt ",
+   495→        struct.pack("<IHHIIHH", 16, 1, 1, TTS_SAMPLE_RATE, byte_rate, 2, 16),
+   496→        b"data",
+   497→        struct.pack("<I", data_size),
+   498→        pcm,
+   499→    ])
+   500→
+   501→
+   502→def _tts_prompt(text: str, language: str) -> str:
+   503→    """MALE and deep (the mandate: Golu is a he), direct and warm."""
+   504→    if language == "urdu":
+   505→        return (
+   506→            "Speak in a deep, resonant MALE voice — a confident senior "
+   507→            "Pakistani school teacher — natural, unhurried Urdu, clear "
+   508→            f"diction, warm but commanding: {text}"
+   509→        )
+   510→    if language == "sindhi":
+   511→        return (
+   512→            "Speak in a deep, resonant MALE voice — a confident senior "
+   513→            f"Sindhi school teacher — natural, unhurried Sindhi: {text}"
+   514→        )
+   515→    if language == "roman-urdu":
+   516→        return (
+   517→            "Read this in a deep, resonant MALE voice like a confident "
+   518→            "senior teacher — it is Urdu written in Latin letters; speak it "
+   519→            f"as natural conversational Urdu-English mix: {text}"
+   520→        )
+   521→    return (
+   522→        "Speak in a deep, resonant MALE voice, like a confident senior "
+   523→        f"school teacher, unhurried and commanding: {text}"
+   524→    )
+   525→
+   526→
+   527→def synthesize_speech(text: str, language: str = "urdu") -> bytes:
+   528→    """One spoken line as WAV bytes. Cache-first; engine hiccups raise
+   529→    VoiceError (router -> 503)."""
+   530→    clean = " ".join(str(text or "").split())
+   531→    if not clean:
+   532→        raise VoiceError("Nothing to say — the text is empty.")
+   533→    if len(clean) > TTS_MAX_CHARS:
+   534→        clean = clean[:TTS_MAX_CHARS].rstrip() + "…"
+   535→
+   536→    lang = language if language in ("urdu", "sindhi", "english", "roman-urdu") else "urdu"
+   537→    cache_key = (clean, lang)
+   538→    now = time.time()
+   539→    hit = _TTS_CACHE.get(cache_key)
+   540→    if hit and now - hit[1] < _TTS_CACHE_TTL:
+   541→        return hit[0]
+   542→
+   543→    _genai, types = _ensure_sdk()
+   544→    prompt = _tts_prompt(clean, lang)
+   545→    config = types.GenerateContentConfig(
+   546→        response_modalities=["AUDIO"],
+   547→        speech_config=types.SpeechConfig(
+   548→            voice_config=types.VoiceConfig(
+   549→                prebuilt_voice_config=types.PrebuiltVoiceConfig(
+   550→                    voice_name=GOLO_VOICE
+   551→                )
+   552→            )
+   553→        ),
+   554→    )
+   555→
+   556→    global _live_tts_model
+   557→    models: Tuple[str, ...] = (_live_tts_model,) if _live_tts_model else TTS_MODEL_CANDIDATES
+   558→    last_exc: Optional[Exception] = None
+   559→    for model in models:
+   560→        for key in _candidate_keys():
+   561→            try:
+   562→                client = _get_or_build_client(key, CALL_TIMEOUT_MS)
+   563→                response = client.models.generate_content(
+   564→                    model=model, contents=prompt, config=config
+   565→                )
+   566→                inline = None
+   567→                try:
+   568→                    cand = (response.candidates or [])[0]
+   569→                    part = (cand.content.parts or [])[0]
+   570→                    inline = part.inline_data
+   571→                except (AttributeError, IndexError, TypeError):
+   572→                    inline = None
+   573→                pcm = getattr(inline, "data", None) if inline is not None else None
+   574→                if not pcm:
+   575→                    raise VoiceError("The voice engine returned no audio.")
+   576→                _live_tts_model = model  # this name is alive — pin it
+   577→                wav = _pcm_to_wav(bytes(pcm))
+   578→                if len(_TTS_CACHE) >= _TTS_CACHE_MAX:
+   579→                    oldest = min(_TTS_CACHE.items(), key=lambda kv: kv[1][1])[0]
+   580→                    _TTS_CACHE.pop(oldest, None)
+   581→                _TTS_CACHE[cache_key] = (wav, now)
+   582→                return wav
+   583→            except VoiceError:
+   584→                raise  # honest engine verdict (e.g. no audio) — never retried
+   585→            except Exception as exc:  # noqa: BLE001 — the NEXT credential
+   586→                last_exc = exc
+   587→                continue
+   588→    raise VoiceError(
+   589→        f"The voice engine is unreachable right now ({(last_exc or Exception()).__class__.__name__})."
+   590→    ) from last_exc
+   591→
+   592→
+   593→def decode_audio_data_url(data_url: str) -> Tuple[bytes, str]:
+   594→    """Validate + decode a `data:audio/...;base64,...` URL into (bytes, mime).
+   595→    Input problems stay ValueError (router -> friendly 422)."""
+   596→    s = (data_url or "").strip()
+   597→    if not s.startswith("data:"):
+   598→        raise ValueError("Not a data: URL — send the recording as a data:audio/...;base64,... URL")
+   599→    header, sep, payload = s.partition(",")
+   600→    if not sep or not payload:
+   601→        raise ValueError("The recording is empty")
+   602→    mime = header[len("data:"):].split(";", 1)[0].strip().lower()
+   603→    if mime not in _ALLOWED_AUDIO_MIMES:
+   604→        raise ValueError(
+   605→            "Unsupported recording type — use the microphone button to record"
+   606→        )
+   607→    if ";base64" not in header.lower():
+   608→        raise ValueError("The recording is not base64-encoded")
+   609→    try:
+   610→        raw = base64.b64decode(payload)
+   611→    except Exception as exc:  # binascii.Error and friends
+   612→        raise ValueError(f"Bad recording data: {exc}") from exc
+   613→    if not raw:
+   614→        raise ValueError("The recording is empty")
+   615→    if len(raw) > _MAX_DECODED_AUDIO_BYTES:
+   616→        raise ValueError("The recording is too long — keep it under about a minute")
+   617→    return raw, _ALLOWED_AUDIO_MIMES[mime]
+   618→
+   619→
+   620→# The spoken confirmations for tool-only turns — deterministic, in the
+   621→# teacher's language, never a second model call.
+   622→_TURN_CONFIRMATIONS = {
+   623→    "urdu": ("نوٹ کر لیا۔", "بن رہی ہے — ٹھہرے بغیر بات جاری رکھیں۔"),
+   624→    "sindhi": ("نوٽ ڪري ورتايو.", "ٺاهي رهيا آهيون — ڳالھ هلندڙ رکو."),
+   625→    "roman-urdu": ("Note ho gaya.", "Ban rahi hai — baat jari rakhein."),
+   626→    "english": ("Noted.", "Building it — keep talking."),
+   627→}
+   628→_TURN_NOTHING = {
+   629→    "urdu": "Maaf kijiye — kuch samajh nahi aaya. Thora saaf bolein.",
+   630→    "sindhi": "Maaf kijo — kuch samajh na aayo. Thora saaf boleoday.",
+   631→    "roman-urdu": "Maaf kijiye — kuch samajh nahi aaya. Thora saaf bolein.",
+   632→    "english": "Sorry — I didn't catch that. Please say it a bit clearer.",
+   633→}
+   634→
+   635→
+   636→def converse_turn(
+   637→    audio_data_url: str,
+   638→    language: str = "english",
+   639→    session_title: Optional[str] = None,
+   640→    paper_language: Optional[str] = None,
+   641→    panel: Optional[List[Dict[str, Any]]] = None,
+   642→    intakes: Optional[List[Dict[str, str]]] = None,
+   643→    history: Optional[List[Dict[str, Any]]] = None,
+   644→) -> Dict[str, Any]:
+   645→    """One VAD turn -> {reply, audio_wav_b64, intakes, ready, request_text}.
+   646→
+   647→    ONE brain call: the utterance rides in as an audio Part, the session
+   648→    facts + the two document tools ride in the config. Any function calls
+   649→    execute RIGHT HERE (execute_tool — no client round trip). The reply
+   650→    (the model's words, or the deterministic tool confirmation) is spoken
+   651→    by the TTS engine and returned inline as base64 WAV."""
+   652→    audio, mime = decode_audio_data_url(audio_data_url)
+   653→
+   654→    _genai, types = _ensure_sdk()
+   655→    lang = language if language in ("urdu", "sindhi", "english", "roman-urdu") else "english"
+   656→    confirm_no, confirm_ready = _TURN_CONFIRMATIONS.get(lang, _TURN_CONFIRMATIONS["english"])
+   657→
+   658→    contents = [
+   659→        types.Part.from_bytes(data=audio, mime_type=mime),
+   660→        types.Part.from_text(
+   661→            text=(
+   662→                "This is ONE utterance the teacher just SPOKE. Answer as "
+   663→                "Golu in one to three spoken sentences (no lists, no "
+   664→                "markdown). BUT FIRST, before your words: EVERY fact in "
+   665→                "the utterance that answers a pending question or defines "
+   666→                "the document (class, subject, topic, language, marks, "
+   667→                "counts...) MUST be recorded — call note_intake once per "
+   668→                "fact, using the pending question's exact label and one of "
+   669→                "its options when one matches. When ALL pending questions "
+   670→                "are now answered, ALSO call make_document_request with "
+   671→                "one short request line a document engine can act on. "
+   672→                "Never re-ask anything already answered. " + _intakes_block(intakes or [])
+   673→            )
+   674→        ),
+   675→    ]
+   676→    config = types.GenerateContentConfig(
+   677→        temperature=0.5,
+   678→        max_output_tokens=320,
+   679→        # THE NO-THINKING LAW + the compatibility law: legacy (2.5) models
+   680→        # speak budgets (0 = off), current 3.x models speak LEVELS — a
+   681→        # budget on a 3.x model is a 400 (caught live on prod, #62). The
+   682→        # realtime conversation rides the floor: level "low".
+   683→        thinking_config=(
+   684→            types.ThinkingConfig(thinking_budget=0, include_thoughts=False)
+   685→            if COMPOSER_MODEL.startswith("gemini-2.5")
+   686→            else types.ThinkingConfig(thinking_level="low", include_thoughts=False)
+   687→        ),
+   688→        system_instruction=build_system_prompt(
+   689→            language=language,
+   690→            session_title=session_title,
+   691→            paper_language=paper_language,
+   692→            panel=panel,
+   693→            intakes=intakes,
+   694→        ),
+   695→        tools=[types.Tool(function_declarations=VOICE_TOOL_DECLARATIONS)],
+   696→    )
+   697→
+   698→    # The recent turns weave into the prompt text (the SDK's generateContent
+   699→    # has no Live-style thread, so the context rides the system prompt +
+   700→    # this block).
+   701→    turns = []
+   702→    for m in (history or [])[-8:]:
+   703→        who = "TEACHER" if m.get("role") == "teacher" else "GOLO"
+   704→        body = str(m.get("text") or "").strip()
+   705→        if body:
+   706→            turns.append(f"{who}: {body}")
+   707→
+   708→    last_exc: Optional[Exception] = None
+   709→    for key in _candidate_keys():
+   710→        try:
+   711→            client = _get_or_build_client(key, CALL_TIMEOUT_MS)
+   712→            response = client.models.generate_content(
+   713→                model=COMPOSER_MODEL, contents=contents, config=config
+   714→            )
+   715→            cand = (getattr(response, "candidates", None) or [None])[0]
+   716→            parts = (getattr(getattr(cand, "content", None), "parts", None) or [])
+   717→            text_out = (getattr(response, "text", "") or "").strip().strip('"')[:GOLO_MAX_SPOKEN_CHARS]
+   718→
+   719→            # THE FUNCTION-CALLING LAW, executed server-side: the merge and
+   720→            # the request assembly are the same deterministic powers the
+   721→            # Live session's tool endpoint serves.
+   722→            merged: List[Dict[str, str]] = list(intakes or [])
+   723→            ready = False
+   724→            request_text: Optional[str] = None
+   725→            for part in parts:
+   726→                fc = getattr(part, "function_call", None)
+   727→                if fc is None:
+   728→                    continue
+   729→                args = getattr(fc, "args", None) or {}
+   730→                name = str(getattr(fc, "name", "") or "")
+   731→                result = execute_tool(name, dict(args), panel=panel, intakes=merged)
+   732→                if result.get("intakes") is not None:
+   733→                    merged = result["intakes"]
+   734→                if result.get("ready") and result.get("request_text"):
+   735→                    ready = True
+   736→                    request_text = result["request_text"]
+   737→
+   738→            if ready and request_text:
+   739→                reply = text_out or confirm_ready
+   740→            elif not text_out and any(getattr(p, "function_call", None) for p in parts):
+   741→                reply = confirm_no
+   742→            elif not text_out:
+   743→                raise VoiceError(_TURN_NOTHING.get(lang, _TURN_NOTHING["english"]))
+   744→            else:
+   745→                reply = text_out
+   746→
+   747→            # THE VOICE — one TTS call, inline in the same response.
+   748→            wav = synthesize_speech(reply, lang)
+   749→            return {
+   750→                "reply": reply,
+   751→                "audio_wav_b64": base64.b64encode(wav).decode("ascii"),
+   752→                "intakes": merged,
+   753→                "ready": ready,
+   754→                "request_text": request_text,
+   755→                "history_note": "\n".join(turns) or None,
+   756→            }
+   757→        except VoiceError:
+   758→            raise
+   759→        except Exception as exc:  # noqa: BLE001 — the NEXT credential
+   760→            last_exc = exc
+   761→            continue
+   762→    raise VoiceError(
+   763→        f"Golu ka dimagh unreachable hai ({(last_exc or Exception()).__class__.__name__})."
+   764→    ) from last_exc
+   765→
