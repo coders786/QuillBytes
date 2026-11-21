@@ -2129,3 +2129,27 @@ typing; the camera and the documents stay exactly as they are.
   surgery returned exactly {"replacement":"very difficult and hard"} for a
   five-word selection — three words in, three words out, page untouched;
   artifact save round trip landed v2/origin-editor on a live session.
+
+## #68 - 2026-11-21 - the seven asks get a map: ROADMAP committed
+The brief (saved templates, point-click editing, variant packs Set A/B/C
++ key, question bank + duplicate guard, print pagination, team approval,
+format copier, board presets) walked the machine end to end FIRST: #65,
+#66, #67 confirmed shipped; digitizer batches / institutions+users /
+institutional memory / templates_library / jobs-SSE / pdf pipelines
+inventoried so nothing gets rebuilt twice. ROADMAP.md now holds the
+ask-by-ask gap table (editing is #67-complete-minus-structure, pagination
+partial, templates/bank/variants/copier/boards/teams true gaps), THE
+DURABILITY LAW (templates, question bank, users, reviews must outlive a
+redeploy -> new durable domains run on managed Postgres via DATABASE_URL
+with SQLite as local fallback; compose/batches stay per-instance SQLite
+by product decision), and seven phases in ship order: P1 templates+format
+copier (establishes the durable store) -> P2 board blueprints (Karachi /
+Aga Khan / Cambridge O-Level / FBISE as data + validator) -> P3 variant
+packs (one pool, one key, deterministic shuffle, ZIP via compose_files)
+-> P4 question bank + duplicate guard (scoped one-question regen, same
+law as word surgery) -> P5 editor structural moves (section move, option
+swap, diagram replace) -> P6 print-perfect pagination (audit + page
+preview + margins/answer-lines) -> P7 teams and approval (email-code
+auth, teacher/hod/principal, review states + per-question comments).
+Each phase ships through the standing law (tsc, pytest, deploy script,
+prod curl) and lands its own numbered entry - P1 starts next.
