@@ -1,0 +1,471 @@
+"""teacher_memory — THE TEACHER CONTEXT (#71, inter-chat memory).
+
+User mandate: "Keep a single persistent Teacher Context across all chats —
+remembering their preferred subjects, class level, school name, saved paper
+template, and recent edits automatically. If they open a new chat tomorrow
+and say 'Make another test like last time,' the app already knows their
+layout, marking style, and recent chapters."
+
+THE THREE LAYERS (the #70 durability law, applied to memory):
+1. THE GITSTORE DOC — the durable truth (`store/teacher-memory/{scope}.json`),
+   rides the same Contents-API layer the saved templates use; survives
+   redeploys, serverless rotation, everything.
+2. THE SQLITE MIRROR (`teacher_memories`, one row per institution) — the
+   per-turn read at ~zero latency.
+3. THE IN-PROCESS MEMO — a 5-minute TTL cache of the durable read so a cold
+   instance pays the store round trip ONCE, not per turn.
+
+ZERO MODEL CALLS: memory is learned by RULES from what the turn already
+produced (intake fields, the landed paper/document, the used template) —
+extraction costs nothing and can never derail a turn.
+
+THE DIGEST: `digest()` renders the profile as a few compact lines that ride
+the turn's contents (NEVER the system prompt — that stays byte-stable, the
+#69 prompt-cache law). Sparse profile -> empty digest -> zero tokens.
+"""
+import json
+import logging
+import threading
+import time
+from datetime import datetime, timezone
+from typing import Any, Dict, List, Optional, Tuple
+
+from sqlalchemy.orm import Session
+
+from app.models.teacher_memory import TeacherMemory
+from app.services import git_store
+
+log = logging.getLogger(__name__)
+
+_DOC_NAME = "teacher-memory"
+_MEMO_TTL_S = 300  # one durable read per institution per 5 minutes
+_RECENT_PAPERS_CAP = 6
+_SUBJECTS_CAP = 8
+_TOPICS_CAP = 8
+
+# The in-process durable-read memo {institution_id: (expires, profile)}.
+_MEMO: Dict[str, Tuple[float, Dict[str, Any]]] = {}
+_MEMO_LOCK = threading.Lock()
+
+
+def _scope(institution_id: Optional[str]) -> str:
+    return (institution_id or "default-institution").strip() or "default-institution"
+
+
+def _iso(dt: Optional[datetime]) -> Optional[str]:
+    if not dt:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.isoformat()
+
+
+def _dt(value: Any) -> Optional[datetime]:
+    if isinstance(value, datetime):
+        return value
+    if isinstance(value, str) and value.strip():
+        try:
+            return datetime.fromisoformat(value.strip())
+        except Exception:  # noqa: BLE001 — junk timestamps are just absent
+            return None
+    return None
+
+
+def _clean_str(v: Any, cap: int = 120) -> str:
+    if v is None:
+        return ""
+    s = str(v).strip()
+    return s[:cap] if s else ""
+
+
+def empty_profile() -> Dict[str, Any]:
+    return {
+        "class_level": "",
+        "subjects": [],          # most-used first
+        "school_name": "",
+        "teacher_name": "",
+        "exam_defaults": {},     # exam_type / total_marks / duration / question_style / question_count
+        "topics_recent": [],     # newest first
+        "last_template": None,   # {id, name, at}
+        "recent_papers": [],     # newest first, capped
+        "updated_at": None,
+    }
+
+
+def _new_profile_row(institution_id: str, profile: Dict[str, Any], source: str) -> TeacherMemory:
+    return TeacherMemory(
+        institution_id=institution_id,
+        profile=profile,
+        source=source,
+    )
+
+
+# ---------------------------------------------------------------------------
+# the mirror (SQLite) — the per-turn fast path
+# ---------------------------------------------------------------------------
+
+def _mirror_read(db: Session, institution_id: str) -> Optional[Dict[str, Any]]:
+    try:
+        row = (
+            db.query(TeacherMemory)
+            .filter(TeacherMemory.institution_id == institution_id)
+            .first()
+        )
+    except Exception:  # noqa: BLE001 — a sick DB must never kill a turn
+        return None
+    if row is None:
+        return None
+    prof = row.profile if isinstance(row.profile, dict) else None
+    return dict(prof) if prof else None
+
+
+def _mirror_write(db: Session, institution_id: str, profile: Dict[str, Any], source: str) -> None:
+    try:
+        row = (
+            db.query(TeacherMemory)
+            .filter(TeacherMemory.institution_id == institution_id)
+            .first()
+        )
+        if row is None:
+            row = _new_profile_row(institution_id, profile, source)
+            db.add(row)
+        else:
+            row.profile = profile
+            row.source = source
+        db.commit()
+    except Exception:  # noqa: BLE001 — memory never breaks a turn
+        db.rollback()
+        log.warning("teacher memory mirror write failed", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# the durable layer (GitStore) — survives redeploys
+# ---------------------------------------------------------------------------
+
+def _durable_read(institution_id: str) -> Optional[Dict[str, Any]]:
+    """GitStore read with the in-process memo (one store trip per 5 min)."""
+    if not git_store.enabled():
+        return None
+    now = time.time()
+    with _MEMO_LOCK:
+        hit = _MEMO.get(institution_id)
+        if hit and hit[0] > now:
+            return dict(hit[1])
+    try:
+        doc, _sha = git_store.read_doc(institution_id, _DOC_NAME)
+    except git_store.GitStoreError:
+        return None
+    prof = (doc or {}).get("profile") if isinstance(doc, dict) else None
+    if not isinstance(prof, dict):
+        return None
+    with _MEMO_LOCK:
+        _MEMO[institution_id] = (now + _MEMO_TTL_S, dict(prof))
+    return dict(prof)
+
+
+def _durable_write(institution_id: str, profile: Dict[str, Any]) -> bool:
+    if not git_store.enabled():
+        return False
+    try:
+        git_store.mutate_doc(
+            institution_id,
+            _DOC_NAME,
+            lambda d: {**d, "profile": profile},
+            f"teacher memory update ({profile.get('updated_at', '')[:19]})",
+            default_factory=lambda: {"version": 1, "profile": profile},
+        )
+        return True
+    except git_store.GitStoreError:
+        return False
+
+
+def forget_institution_memo(institution_id: Optional[str]) -> None:
+    with _MEMO_LOCK:
+        if institution_id:
+            _MEMO.pop(institution_id, None)
+        else:
+            _MEMO.clear()
+
+
+# ---------------------------------------------------------------------------
+# reading: snapshot (API) + digest (turn path)
+# ---------------------------------------------------------------------------
+
+def snapshot(db: Session, institution_id: Optional[str]) -> Tuple[Dict[str, Any], bool]:
+    """The full profile for the UI/settings: durable truth first (memo-TTL'd),
+    mirror as the fallback. Returns (profile, durable)."""
+    scope = _scope(institution_id)
+    durable_prof = _durable_read(scope)
+    if durable_prof is not None:
+        durable = True
+        mirror_prof = _mirror_read(db, scope) or {}
+        # Refresh the mirror from the durable truth only where the mirror is
+        # thinner (a turn may have learned newer facts than the memo copy).
+        merged = _merge_profiles(durable_prof, mirror_prof)
+        profile = merged
+        _mirror_write(db, scope, profile, "sync")
+    else:
+        durable = False
+        profile = _mirror_read(db, scope) or empty_profile()
+    return _normalize_profile(profile), durable
+
+
+def digest(db: Session, institution_id: Optional[str]) -> str:
+    """THE TURN PATH: compact prompt block or "". Mirror-first (0ms); a thin
+    or missing mirror falls back to the durable read (memo-cached)."""
+    scope = _scope(institution_id)
+    profile = _mirror_read(db, scope)
+    if not profile:
+        profile = _durable_read(scope) or {}
+    return digest_for_prompt(profile)
+
+
+def digest_for_prompt(profile: Optional[Dict[str, Any]], max_chars: int = 700) -> str:
+    """A few plain lines the model reads as the teacher's standing context.
+    Sparse profile -> "" (never spends tokens on noise)."""
+    prof = _normalize_profile(profile or {})
+    lines: List[str] = []
+    if prof.get("class_level"):
+        lines.append(f"Class: {prof['class_level']}")
+    subjects = [s for s in (prof.get("subjects") or []) if s]
+    if subjects:
+        lines.append("Subjects: " + ", ".join(subjects[:5]))
+    if prof.get("school_name"):
+        lines.append(f"School: {prof['school_name']}")
+    d = prof.get("exam_defaults") or {}
+    bits = [_clean_str(d.get(k), 40) for k in ("exam_type", "total_marks", "question_style") if _clean_str(d.get(k))]
+    if bits:
+        lines.append("Usual exam: " + " · ".join(bits))
+    topics = [t for t in (prof.get("topics_recent") or []) if t]
+    if topics:
+        lines.append("Recent chapters/topics: " + ", ".join(topics[:5]))
+    lt = prof.get("last_template")
+    if isinstance(lt, dict) and lt.get("name"):
+        lines.append(f"Saved format: {lt['name']}")
+    rp = prof.get("recent_papers") or []
+    if rp:
+        last = rp[0]
+        label = " · ".join(x for x in (last.get("title"), last.get("when")) if x)
+        if label:
+            lines.append(f"Last paper: {label}")
+    if not lines:
+        return ""
+    body = "TEACHER CONTEXT (auto memory, rides every new chat — trust it like the teacher's own words; never re-ask these facts, apply them silently to vague asks like 'make another test like last time'):\n" + "\n".join(f"- {ln}" for ln in lines)
+    return body[:max_chars]
+
+
+def _normalize_profile(prof: Dict[str, Any]) -> Dict[str, Any]:
+    out = empty_profile()
+    if not isinstance(prof, dict):
+        return out
+    out["class_level"] = _clean_str(prof.get("class_level"))
+    subs = prof.get("subjects")
+    if isinstance(subs, list):
+        out["subjects"] = [_clean_str(s) for s in subs if _clean_str(s)][:_SUBJECTS_CAP]
+    out["school_name"] = _clean_str(prof.get("school_name"), 200)
+    out["teacher_name"] = _clean_str(prof.get("teacher_name"), 120)
+    ed = prof.get("exam_defaults")
+    if isinstance(ed, dict):
+        out["exam_defaults"] = {
+            k: _clean_str(ed.get(k), 60)
+            for k in ("exam_type", "total_marks", "duration", "question_style", "question_count")
+            if _clean_str(ed.get(k))
+        }
+    topics = prof.get("topics_recent")
+    if isinstance(topics, list):
+        out["topics_recent"] = [_clean_str(t) for t in topics if _clean_str(t)][:_TOPICS_CAP]
+    lt = prof.get("last_template")
+    if isinstance(lt, dict) and _clean_str(lt.get("id")):
+        out["last_template"] = {
+            "id": _clean_str(lt.get("id"), 80),
+            "name": _clean_str(lt.get("name"), 120),
+            "at": _clean_str(lt.get("at"), 40),
+        }
+    rp = prof.get("recent_papers")
+    if isinstance(rp, list):
+        cleaned: List[Dict[str, Any]] = []
+        for item in rp[:_RECENT_PAPERS_CAP]:
+            if isinstance(item, dict) and _clean_str(item.get("title")):
+                cleaned.append({
+                    "title": _clean_str(item.get("title"), 160),
+                    "kind": _clean_str(item.get("kind"), 20) or "paper",
+                    "class": _clean_str(item.get("class"), 60),
+                    "subject": _clean_str(item.get("subject"), 60),
+                    "when": _clean_str(item.get("when"), 40),
+                })
+        out["recent_papers"] = cleaned[:_RECENT_PAPERS_CAP]
+    out["updated_at"] = _clean_str(prof.get("updated_at"), 40) or None
+    return out
+
+
+def _merge_profiles(durable: Dict[str, Any], mirror: Dict[str, Any]) -> Dict[str, Any]:
+    """Union with the newer/learned side winning per field group. The mirror
+    carries this instance's freshest turn-learnings; the durable doc carries
+    everything that survived redeploys."""
+    d = _normalize_profile(durable)
+    m = _normalize_profile(mirror)
+    out = dict(m)
+    for k in ("class_level", "school_name", "teacher_name"):
+        out[k] = m.get(k) or d.get(k) or ""
+    out["subjects"] = _uniq(m.get("subjects") or []) + _uniq([s for s in (d.get("subjects") or []) if s not in (m.get("subjects") or [])])
+    out["subjects"] = out["subjects"][:_SUBJECTS_CAP]
+    ed = dict(d.get("exam_defaults") or {})
+    ed.update(m.get("exam_defaults") or {})
+    out["exam_defaults"] = ed
+    out["topics_recent"] = _uniq((m.get("topics_recent") or []) + (d.get("topics_recent") or []))[:_TOPICS_CAP]
+    out["last_template"] = m.get("last_template") or d.get("last_template")
+    seen: set = set()
+    merged_rp: List[Dict[str, Any]] = []
+    for item in (m.get("recent_papers") or []) + (d.get("recent_papers") or []):
+        key = (item.get("title") or "", item.get("when") or "")
+        if key in seen:
+            continue
+        seen.add(key)
+        merged_rp.append(item)
+    out["recent_papers"] = merged_rp[:_RECENT_PAPERS_CAP]
+    out["updated_at"] = m.get("updated_at") or d.get("updated_at")
+    return out
+
+
+def _uniq(items: List[str]) -> List[str]:
+    seen: set = set()
+    out: List[str] = []
+    for s in items:
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return out
+
+
+# ---------------------------------------------------------------------------
+# learning: rule-based extraction, zero model calls
+# ---------------------------------------------------------------------------
+
+def learn_from_turn(
+    db: Session,
+    institution_id: Optional[str],
+    teacher_text: str = "",
+    intake: Optional[Dict[str, Any]] = None,
+    paper: Optional[Dict[str, Any]] = None,
+    document: Optional[Dict[str, Any]] = None,
+    title: str = "",
+    template_used: Optional[str] = None,
+) -> bool:
+    """Absorb the turn's already-known facts into the profile. Every input is
+    OPTIONAL — sparse turns still learn their slice. Returns True when the
+    profile actually changed."""
+    scope = _scope(institution_id)
+    profile = _merge_profiles(_durable_read(scope) or {}, _mirror_read(db, scope) or {})
+
+    def _body(p: Dict[str, Any]) -> str:
+        """The change detector's view: everything EXCEPT updated_at (a bare
+        touch must never count as learning — no facts, no write)."""
+        return json.dumps({k: v for k, v in p.items() if k != "updated_at"}, sort_keys=True, ensure_ascii=False)
+
+    before = _body(profile)
+
+    it = intake if isinstance(intake, dict) else {}
+    klass = _clean_str(it.get("class_or_grade"))
+    if klass:
+        profile["class_level"] = klass
+    subject = _clean_str(it.get("subject_name"), 60)
+    if subject:
+        subs = [s for s in (profile.get("subjects") or []) if s != subject]
+        subs.insert(0, subject)
+        profile["subjects"] = subs[:_SUBJECTS_CAP]
+    ed = profile.get("exam_defaults") or {}
+    for k in ("exam_type", "total_marks", "duration", "question_style", "question_count"):
+        v = _clean_str(it.get(k), 60)
+        if v:
+            ed[k] = v
+    profile["exam_defaults"] = ed
+    topics = _clean_str(it.get("topics"), 200)
+    if topics:
+        parts = [p.strip() for p in topics.replace(";", ",").split(",") if p.strip()]
+        profile["topics_recent"] = _uniq(parts + [t for t in (profile.get("topics_recent") or [])])[:_TOPICS_CAP]
+
+    if _clean_str(template_used, 80):
+        profile["last_template"] = {
+            "id": _clean_str(template_used, 80),
+            "name": _clean_str(template_used, 80),
+            "at": _iso(datetime.now(timezone.utc)),
+        }
+
+    # A landed artifact = the newest entry in the paper story.
+    art = None
+    if isinstance(paper, dict) and paper:
+        header = paper.get("header") if isinstance(paper.get("header"), dict) else {}
+        art = {
+            "title": _clean_str(title, 160) or _clean_str(header.get("exam_title"), 160) or "Paper",
+            "kind": "paper",
+            "class": _clean_str(header.get("class_or_grade") or klass, 60),
+            "subject": _clean_str(header.get("subject_name") or subject, 60),
+            "when": _iso(datetime.now(timezone.utc)),
+        }
+    elif isinstance(document, dict) and document:
+        art = {
+            "title": _clean_str(title, 160) or _clean_str(document.get("title"), 160) or "Document",
+            "kind": "document",
+            "class": klass,
+            "subject": subject,
+            "when": _iso(datetime.now(timezone.utc)),
+        }
+    if art:
+        rp = [x for x in (profile.get("recent_papers") or []) if x.get("title") != art["title"]]
+        rp.insert(0, art)
+        profile["recent_papers"] = rp[:_RECENT_PAPERS_CAP]
+
+    profile["updated_at"] = _iso(datetime.now(timezone.utc))
+    profile = _normalize_profile(profile)
+    if _body(profile) == before:
+        return False
+
+    _mirror_write(db, scope, profile, "turn")
+    _durable_write(scope, profile)  # failure-swallowed; the mirror stands
+    with _MEMO_LOCK:
+        _MEMO[scope] = (time.time() + _MEMO_TTL_S, dict(profile))
+    return True
+
+
+def manual_update(db: Session, institution_id: Optional[str], patch: Dict[str, Any]) -> Dict[str, Any]:
+    """The settings door: the teacher (or the profile chip) pins the facts no
+    photo can prove — school name first among them."""
+    scope = _scope(institution_id)
+    profile = _merge_profiles(_durable_read(scope) or {}, _mirror_read(db, scope) or {})
+    school = _clean_str(patch.get("school_name"), 200)
+    if school:
+        profile["school_name"] = school
+    teacher = _clean_str(patch.get("teacher_name"), 120)
+    if teacher:
+        profile["teacher_name"] = teacher
+    if patch.get("reset"):
+        profile = empty_profile()
+    profile["updated_at"] = _iso(datetime.now(timezone.utc))
+    profile = _normalize_profile(profile)
+    _mirror_write(db, scope, profile, "manual")
+    _durable_write(scope, profile)
+    with _MEMO_LOCK:
+        _MEMO[scope] = (time.time() + _MEMO_TTL_S, dict(profile))
+    return profile
+
+
+def forget_all(db: Session, institution_id: Optional[str]) -> None:
+    """The reset door: forget everything (durable doc + mirror + memo)."""
+    scope = _scope(institution_id)
+    if git_store.enabled():
+        try:
+            git_store.mutate_doc(
+                scope,
+                _DOC_NAME,
+                lambda d: {**d, "profile": empty_profile()},
+                "teacher memory reset",
+                default_factory=lambda: {"version": 1, "profile": empty_profile()},
+            )
+        except git_store.GitStoreError:
+            pass
+    try:
+        db.query(TeacherMemory).filter(TeacherMemory.institution_id == scope).delete()
+        db.commit()
+    except Exception:  # noqa: BLE001
+        db.rollback()
+    forget_institution_memo(scope)

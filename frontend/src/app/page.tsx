@@ -41,6 +41,9 @@ import QuestionPanel from "@/components/chat/QuestionPanel";
 import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
 import { RetryCard, RetryChips, type RetryNotice } from "@/components/chat/RetryCard";
 import SaveFormatCard from "@/components/chat/SaveFormatCard";
+import ReferenceCard from "@/components/chat/ReferenceCard";
+import MemoryStrip from "@/components/chat/MemoryStrip";
+import HelpSheet from "@/components/chat/HelpSheet";
 import SettingsModal from "@/components/chat/SettingsModal";
 import SavedDocsPanel, {
   collectSavedDocs,
@@ -101,9 +104,11 @@ import {
   fetchComposeSession,
   fetchComposeTemplates,
   fetchHealth,
+  fetchTopicRadar,
   forgetSession,
   getChatModel,
   getPaperModel,
+  getTeacherMemory,
   isHtmlArtifact,
   isRetryableStatus,
   isSessionGoneError,
@@ -136,6 +141,8 @@ import {
   type LiveDocument,
   type PanelData,
   type SkillEvent,
+  type TeacherMemoryProfile,
+  type TopicRadarItem,
   type TemplateDef,
 } from "@/lib/api";
 import type { ExamPaperExtraction } from "@/lib/types";
@@ -641,6 +648,23 @@ export default function ChatPage() {
     sourceImage: string | null;
   } | null>(null);
   const formatOfferRef = useRef(false);
+  // ---- #71: the lean asks --------------------------------------------------
+  // THE TEACHER CONTEXT strip: the honest "Golu yaad rakhta hai" line.
+  const [teacherMemory, setTeacherMemory] = useState<TeacherMemoryProfile | null>(null);
+  // THE REFERENCE CARD (the lean web search): fires after a paper lands —
+  // one per session+topic, never stacked with the format offer.
+  const [referenceOffer, setReferenceOffer] = useState<{
+    topic: string;
+    videos: TopicRadarItem[];
+    pdfs: TopicRadarItem[];
+    loading: boolean;
+    cached?: boolean;
+  } | null>(null);
+  const referenceFetchedRef = useRef<string>("");
+  // THE PLAIN-LANGUAGE GUIDE: one-tap from the sidebar's third section.
+  const [helpOpen, setHelpOpen] = useState(false);
+  // THE ONE-TAP COPY: the session currently being duplicated (per-row busy).
+  const [duplicatingId, setDuplicatingId] = useState<string | null>(null);
   // THE CATEGORY GRID (Stage 1 of the fixed flow — a category pick may ONLY
   // surface its own 4 templates): the canonical list from the server.
   const [categories, setCategories] = useState<ComposeCategory[]>([]);
@@ -2316,6 +2340,8 @@ export default function ChatPage() {
     setSavedTemplateHtml(null); // a pick never crosses into the new chat
     setFormatOffer(null); // the copier's offer belongs to the old chat
     formatOfferRef.current = false;
+    setReferenceOffer(null); // the reference card belongs to the old chat too
+    referenceFetchedRef.current = "";
     setMarks([]);
     setMarkMode(false);
     setLiveTemplates(null);
@@ -2353,6 +2379,8 @@ export default function ChatPage() {
       setSavedTemplateHtml(null); // a pick never crosses into the opened chat
       setFormatOffer(null); // the copier's offer belongs to the old chat
       formatOfferRef.current = false;
+      setReferenceOffer(null); // the reference card is chat-scoped too (#71)
+      referenceFetchedRef.current = "";
       setMarks([]);
       setMarkMode(false);
       setLiveTemplates(null);
@@ -2438,22 +2466,11 @@ export default function ChatPage() {
     [session?.id, setUrlSession, refreshSessions]
   );
 
-  const renameSession = useCallback(
-    async (id: string, title: string) => {
-      // THE LIBRARY FIRST: the unique name lives on the device — a server
-      // rotation can never take it back (user mandate: unique naming).
-      renameLocalChat(id, title);
-      try {
-        const s = await renameComposeSession(id, title);
-        rememberSession(sessionSummaryOf(s));
-        if (session?.id === id) setSession((prev) => (prev && prev.id === id ? s : prev));
-      } catch {
-        /* the local name stands */
-      }
-      void refreshSessions();
-    },
-    [session?.id, refreshSessions]
-  );
+  // (#71) The sidebar's inline rename is GONE by mandate ("3 flat sections
+  // only... avoiding hover-only delete/rename buttons") — titles are the
+  // server's auto-names and the per-chat header. renameLocalChat /
+  // renameComposeSession stay: the local-title derivation above still uses
+  // them (unique naming lives on the device).
 
   const deleteSession = useCallback(
     async (id: string) => {
@@ -2480,6 +2497,125 @@ export default function ChatPage() {
     },
     [session?.id, setUrlSession, refreshSessions]
   );
+
+  // ---- #71: THE ONE-TAP COPY + THE LEAN SURFACES ---------------------------
+
+  /** DUPLICATE (the sidebar's [Copy] button, user mandate: "use clear
+   *  buttons like Open or Duplicate... 'Make another test like last
+   *  time'"): the old chat's paper, document, intake, transcript and title
+   *  ride the CREATE call's restore payload into a BRAND-NEW chat — zero
+   *  engine surgery, the same rotation-proof path the 404-rebuild uses.
+   *  The copy opens immediately. */
+  const duplicateSession = useCallback(
+    async (id: string) => {
+      setDuplicatingId(id);
+      setSidebarOpen(false);
+      try {
+        let src: ComposeSessionState | null = null;
+        try {
+          src = await fetchComposeSession(id);
+        } catch {
+          const rec = loadLocalChat(id);
+          if (rec) {
+            src = {
+              id: rec.id,
+              title: rec.title,
+              language: rec.language || "sindhi",
+              mode: (rec.mode as ComposeMode) || "chat",
+              paper: rec.paper,
+              document: rec.document,
+              intake: rec.intake ?? undefined,
+              messages: rec.messages,
+            };
+          }
+        }
+        if (!src) {
+          setError("Woh chat abhi khola nahi ja saka — dobara koshish karein.");
+          return;
+        }
+        const base = restorePayloadOf(src as ComposeSessionState);
+        const created = await createComposeSession(
+          "", // no first message — the copy opens as-is, no turn is spent
+          "chat",
+          undefined,
+          {
+            ...base,
+            title: `${(base.title || src.title || "Paper").slice(0, 200)} — Copy`,
+          }
+        );
+        saveLocalChat(created);
+        rememberSession(sessionSummaryOf(created));
+        // The new chat REPLACES the view (a duplicate is not an open).
+        setSession(null);
+        setPaperOpen(false);
+        setDocPaneOpen(false);
+        setInput("");
+        setPendingFiles([]);
+        setError(null);
+        setFailedSend(null);
+        setSession(created);
+        setUrlSession(created.id);
+        void refreshSessions();
+        setToast("Copy ban gayi — nayi chat mein purana paper maujood hai.");
+      } catch {
+        setError("Copy nahi ban saki — dobara koshish karein.");
+      } finally {
+        setDuplicatingId(null);
+      }
+    },
+    [setUrlSession, refreshSessions, setSession]
+  );
+
+  // THE TEACHER CONTEXT STRIP (#71): read on mount, re-read whenever a turn
+  // lands (the profile learns AFTER every successful turn).
+  useEffect(() => {
+    let dead = false;
+    getTeacherMemory().then((out) => {
+      if (!dead && out?.profile) setTeacherMemory(out.profile);
+    });
+    return () => {
+      dead = true;
+    };
+  }, [session?.updated_at]);
+
+  // THE REFERENCE CARD (#71, the lean web search): a landed paper fires ONE
+  // on-demand lookup for its topic — open study PDFs + YouTube explainers,
+  // metadata only, zero archive. Once per session+topic; documents skip
+  // (the radar speaks exam, not letters). `paper` is the component's
+  // existing derived session paper (declared with the derived state).
+  useEffect(() => {
+    if (!session || !paper) return;
+    const klass = (paper.header?.class_or_grade || session.intake?.class_or_grade || "").trim();
+    const subject = (paper.header?.subject_name || session.intake?.subject_name || "").trim();
+    const topic = (session.intake?.topics || subject || "").trim();
+    if (!topic) return;
+    const key = `${session.id}::${topic}::${klass}`;
+    if (referenceFetchedRef.current === key) return;
+    referenceFetchedRef.current = key;
+    setReferenceOffer({ topic, videos: [], pdfs: [], loading: true });
+    let dead = false;
+    fetchTopicRadar(topic, klass, subject)
+      .then((out) => {
+        if (dead) return;
+        if (!out || out.status !== "ready" || (!out.videos?.length && !out.pdfs?.length)) {
+          setReferenceOffer(null); // an empty radar shows nothing
+          return;
+        }
+        setReferenceOffer({
+          topic,
+          videos: out.videos || [],
+          pdfs: out.pdfs || [],
+          loading: false,
+          cached: out.cached,
+        });
+      })
+      .catch(() => {
+        if (!dead) setReferenceOffer(null);
+      });
+    return () => {
+      dead = true;
+    };
+  }, [session, session?.id, paper, session?.intake]);
 
   // ---- Attachments: photos & PDFs, NOTHING auto-sends ---------------------
 
@@ -3074,11 +3210,16 @@ export default function ChatPage() {
       loading={sessionsLoading}
       onNew={newPaper}
       onSelect={(id) => void selectSession(id)}
-      onRename={(id, t) => void renameSession(id, t)}
       onDelete={(id) => void deleteSession(id)}
+      onDuplicate={(id) => void duplicateSession(id)}
+      duplicatingId={duplicatingId}
       onCollapse={() => setRailCollapsed(true)}
       onOpenSavedDocs={() => {
         setSavedOpen(true);
+        setSidebarOpen(false);
+      }}
+      onOpenHelp={() => {
+        setHelpOpen(true);
         setSidebarOpen(false);
       }}
       onOpenSettings={() => setSettingsOpen(true)}
@@ -3093,11 +3234,16 @@ export default function ChatPage() {
       loading={sessionsLoading}
       onNew={newPaper}
       onSelect={(id) => void selectSession(id)}
-      onRename={(id, t) => void renameSession(id, t)}
       onDelete={(id) => void deleteSession(id)}
+      onDuplicate={(id) => void duplicateSession(id)}
+      duplicatingId={duplicatingId}
       onClose={() => setSidebarOpen(false)}
       onOpenSavedDocs={() => {
         setSavedOpen(true);
+        setSidebarOpen(false);
+      }}
+      onOpenHelp={() => {
+        setHelpOpen(true);
         setSidebarOpen(false);
       }}
       onOpenSettings={() => {
@@ -4083,6 +4229,26 @@ export default function ChatPage() {
               </button>
             )}
 
+            {/* THE TEACHER CONTEXT STRIP (#71): the honest one-line memory —
+                what Golu carries across ALL chats. Sparse profile renders
+                nothing; this is trust made visible, not chrome. */}
+            <MemoryStrip profile={teacherMemory} />
+
+            {/* THE REFERENCE CARD (#71, the lean web search): after a paper
+                lands, the topic's open study material — YouTube explainers
+                + worksheets — one tap away INSIDE the workflow. Metadata
+                only; the card leaves no archive. */}
+            {referenceOffer && (
+              <ReferenceCard
+                topic={referenceOffer.topic}
+                videos={referenceOffer.videos}
+                pdfs={referenceOffer.pdfs}
+                loading={referenceOffer.loading}
+                cached={referenceOffer.cached}
+                onDismiss={() => setReferenceOffer(null)}
+              />
+            )}
+
             {formatOffer && (
               <SaveFormatCard
                 suggestion={formatOffer.suggestion}
@@ -4512,6 +4678,10 @@ export default function ChatPage() {
 
       {/* SETTINGS — profile + Bring your Own Key (one calm home). */}
       <SettingsModal open={settingsOpen} onClose={() => setSettingsOpen(false)} />
+
+      {/* THE PLAIN-LANGUAGE GUIDE (#71): one-tap from the sidebar's third
+          section — four big steps, Roman Urdu, zero jargon. */}
+      {helpOpen && <HelpSheet onClose={() => setHelpOpen(false)} />}
       {savedViewer && (
         <A4CaptureHost ref={savedCaptureRef} artifact={savedViewer.artifact} />
       )}

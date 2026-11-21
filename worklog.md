@@ -2224,3 +2224,68 @@ returned durable:true, the JSON landed on the store-data branch, and
 detect on the sample OCR text ran the REAL model (3 sections, an A4
 skeleton, engine:"model"); / and /templates serve 200. Next: P2 board
 blueprints per the ship order.
+
+
+## #71 — 2026-11-22 · THE LEAN ASKS: on-demand references, a remembering Golu, and an elder-safe rail — "1. Lean Web Search for PDFs & YouTube (Replacing the 5-Year Store)… 2. Inter-Chat Memory (No 'Lost in Chat History' Problem)… 3. Elderly-Friendly Chat Sidebar Design… Updated Lean Flow…"
+
+Three asks, one entry, one goal: cheaper to run, impossible to get lost in.
+
+1) THE LEAN WEB SEARCH (zero archive bloat by construction): services/
+topic_radar.py + GET /api/compose/topic-radar — when a topic is picked or a
+paper lands, TWO parallel timeout-capped web probes (open study
+PDFs/worksheets + YouTube lectures/explainers) are URL-shape-classified into
+metadata-only results (title + url + one-line excerpt), cached in the #66
+source_cache (kind "topic", TTL'd, hit-counted) so a repeat topic is instant
+and free. THE ZERO-BLOAT LAW is structural, not a promise: nothing is ever
+downloaded, content_text/format_notes stay None, and NO multi-year paper
+archive exists — the product stores topic tags, generated papers and
+reusable templates, nothing else. In the workflow: the composer's
+ReferenceCard fires ONCE per session+topic after a paper lands (intake
+topics -> subject), big one-tap doors [Video dekhein] / [Worksheet kholein],
+with the honest "cache se (foran, sasta)" note when the cache answered.
+
+2) THE TEACHER CONTEXT (inter-chat memory): models/teacher_memory.py +
+services/teacher_memory.py + api/teacher_memory.py — ONE persistent profile
+per institution (class level, subjects most-used-first, school + teacher
+name, exam defaults, recent topics, last template, last papers capped at 6).
+Learned by RULES from what every turn ALREADY produced (intake fields, the
+landed artifact, the template pick) — zero model calls, zero added cost.
+Three layers per the durability law: GitStore scope doc is the durable truth
+(store/teacher-memory/{scope}.json — survives redeploys and serverless
+rotation), the SQLite teacher_memories mirror answers the per-turn read at
+~0ms, an in-process memo caps the durable reads at one per 5 minutes. The
+compact digest rides EVERY agent turn's CONTENTS (never the system prompt —
+the #69 byte-stable law; an empty profile appends nothing, zero tokens), so
+"make another test like last time" in a BRAND-NEW chat resolves from memory
+without hunting old threads. GET / PUT (manual school/teacher pins) /
+DELETE (forget all) on /api/teacher-memory; the composer shows the honest
+one-line MemoryStrip ("Golu yaad rakhta hai: Class 9 · Physics · City
+School") — sparse memory renders nothing, never a lie.
+
+3) THE ELDER-SAFE RAIL: SessionSidebar rebuilt to the three flat sections —
+(1) NEW PAPER: one 56px primary button "Naya Question Paper" (no tiny +
+icon doing the talking); (2) HAAL KE PAPERS: 60px rows with 16px bold
+titles, 13px dates, crisp borders, a 48px search inside the section, and
+ALWAYS-VISIBLE labeled controls on every row — [Kholein] opens, [Copy]
+duplicates, [Hataein] deletes with a two-tap "Pakka? [Haan][Nahi]"
+confirm — NO kebab menus, NO hover-only anything; inline rename is removed
+by the same mandate (titles stay the server's auto-names). (3) SAVED FORMAT
+& MADAD: one-tap doors to the #70 saved formats and the new HelpSheet — a
+four-step plain-language Roman Urdu guide (16-17px words, big icons, opens
+from the middle per the #65 law). [Copy] IS "make another like last time"
+made physical: the old chat's paper/document/intake/transcript rides the
+create call's restore payload into a brand-new chat — zero engine surgery,
+the same rotation-proof path the 404-rebuild uses — and the Teacher Context
+comes along automatically.
+
+THE VOICE LINE, DECIDED: the brief's lean-flow sketch mentions "Speak via
+Gemini 3.5 Live Transcribe" — the mic subsystem was removed COMPLETELY in
+#64 on the user's explicit order. Voice stays retired; the three numbered
+asks are the contract. If speak-back is wanted again, it is a fresh
+numbered order, not a silent rebuild.
+
+GATES: pytest 481 passed (22 new: the teacher-memory learning/digest/
+durable-mirror-memo/reset suite + the topic-radar key/classification/
+zero-bloat/negative-cache/hit-meter suite, all offline); tsc --noEmit
+clean; ROADMAP gains section 7 (the lean asks, shipped) + the P1.5 ledger
+row. Next per the ship order: P2 board blueprints.

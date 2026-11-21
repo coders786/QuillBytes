@@ -1,13 +1,14 @@
 "use client";
 
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
+  BookOpenCheck,
   Check,
+  Copy,
   FileText,
-  FolderOpen,
+  LifeBuoy,
   Loader2,
   PanelLeftClose,
-  Pencil,
   Plus,
   Search,
   Trash2,
@@ -18,25 +19,21 @@ import type { ComposeSessionSummary } from "@/lib/api";
 import { getProfile } from "@/lib/api";
 
 /**
- * SessionSidebar — the chat history AND the library shelf. Desktop:
- * permanent left rail. Mobile: rendered inside a drawer by the parent.
- * One chat = one paper. Every row shows its unique title and when it
- * moved; a search box filters the memories (user mandate: "local storage
- * for retaining memories and past chats"). Rename/delete inline.
+ * SessionSidebar — THE ELDER-FRIENDLY RAIL (#71, user mandate):
+ * "Keep the sidebar spacious, high-contrast, and unmistakable — fewer
+ * nested icons, clearer labels, and forgiving tap targets... 3 Flat
+ * Sections Only: New Paper (big primary button at the top), Recent Papers
+ * (simple list showing Title + Date), Saved Template & Help (one-tap)."
  *
- * THE QUIET RAIL (user mandate: "the left side is cluttered to much… no
- * close this side button"): the wordmark row is gone — the app header
- * already says SonarDocs; rows show title + when (the snippet wall is
- * gone — a history list is not a reading pane); the explainer footer is
- * gone. Every surface can CLOSE: the desktop rail gets a real collapse
- * button, the drawer keeps its X.
+ * THE LAW OF THE ROWS (same mandate): 48-56px targets, 16px body text,
+ * crisp borders, high contrast — and NEVER a hover-only or kebab-hidden
+ * control. Every row carries its own always-visible labeled buttons:
+ * [Kholein] opens, [Copy] duplicates ("make another like last time" in one
+ * tap — the Teacher Context rides the copy), [Hataein] deletes with a
+ * two-tap confirm. No ... menus anywhere.
  *
- * THE ACCOUNT CHIP (#55 — copied from ChatGPT, "move the settings like
- * chatgpt to the side chats folder bottom"): the settings door is the
- * USER'S CHIP at the BOTTOM of the sidebar — their research notes ChatGPT
- * literally answers "tap your name at the bottom of the left sidebar to
- * access Settings". Avatar + who you are + the cloud truth, tap = the
- * settings panel. The last row of the rail, never scrolled away.
+ * THE ACCOUNT CHIP (#55) stays: the settings door is the last row of the
+ * rail — copied from ChatGPT, never scrolled away.
  */
 
 function relativeWhen(iso: string | null | undefined): string {
@@ -45,12 +42,13 @@ function relativeWhen(iso: string | null | undefined): string {
   if (isNaN(d.getTime())) return "";
   const diff = Date.now() - d.getTime();
   const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return "abhi abhi";
+  if (mins < 1) return "abhi";
   if (mins < 60) return `${mins}m pehle`;
   const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours}h pehle`;
   const days = Math.floor(hours / 24);
-  if (days < 7) return `${days}d pehle`;
+  if (days === 1) return "kal";
+  if (days < 7) return `${days} din pehle`;
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const sameYear = d.getFullYear() === new Date().getFullYear();
   return `${d.getDate()} ${months[d.getMonth()]}${sameYear ? "" : " " + d.getFullYear()}`;
@@ -62,11 +60,13 @@ export default function SessionSidebar({
   loading,
   onNew,
   onSelect,
-  onRename,
   onDelete,
+  onDuplicate,
+  duplicatingId,
   onClose,
   onCollapse,
   onOpenSavedDocs,
+  onOpenHelp,
   onOpenSettings,
   savedDocsCount = 0,
   brains,
@@ -76,23 +76,26 @@ export default function SessionSidebar({
   loading: boolean;
   onNew: () => void;
   onSelect: (id: string) => void;
-  onRename: (id: string, title: string) => void;
   onDelete: (id: string) => void;
+  /** THE ONE-TAP COPY (#71): "make another test like last time" — the old
+   *  chat's paper, intake and template ride into a NEW chat via restore. */
+  onDuplicate?: (id: string) => void;
+  duplicatingId?: string | null;
   /** The drawer's close (mobile) — the rail never traps anyone. */
   onClose?: () => void;
   /** The desktop rail's collapse — every surface can close. */
   onCollapse?: () => void;
-  /** "My Saved Documents" — the re-open/re-share safety net. */
+  /** "Mera Saved Format" — the saved exam formats shelf (#70 templates). */
   onOpenSavedDocs?: () => void;
-  savedDocsCount?: number;
+  /** "Madad Chahiye?" — the plain-language guide (one-tap, always visible). */
+  onOpenHelp?: () => void;
   /** #55: the account chip opens the settings panel (the ChatGPT door). */
   onOpenSettings?: () => void;
+  savedDocsCount?: number;
   /** The model pickers ("the brains") — rendered in the quiet footer,
    *  one calm home for settings on every screen size. */
-  brains?: ReactNode;
+  brains?: React.ReactNode;
 }) {
-  const [renamingId, setRenamingId] = useState<string | null>(null);
-  const [draft, setDraft] = useState("");
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
   // THE ACCOUNT CHIP'S LIVE TRUTH (#56) — the LOCAL profile, no account:
@@ -105,11 +108,10 @@ export default function SessionSidebar({
     return () => window.removeEventListener("sd-profile-change", onProfile);
   }, []);
 
-  // Leave rename/confirm mode whenever the list changes underneath us.
+  // Leave confirm mode whenever the list changes underneath us.
   useEffect(() => {
-    if (renamingId && !sessions.some((s) => s.id === renamingId)) setRenamingId(null);
     if (confirmingId && !sessions.some((s) => s.id === confirmingId)) setConfirmingId(null);
-  }, [sessions, renamingId, confirmingId]);
+  }, [sessions, confirmingId]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
@@ -121,20 +123,6 @@ export default function SessionSidebar({
     );
   }, [sessions, query]);
 
-  function beginRename(s: ComposeSessionSummary) {
-    setConfirmingId(null);
-    setRenamingId(s.id);
-    setDraft(s.title === "New paper" ? "" : s.title);
-  }
-
-  function commitRename() {
-    if (!renamingId) return;
-    const t = draft.trim();
-    if (t) onRename(renamingId, t.slice(0, 255));
-    setRenamingId(null);
-    setDraft("");
-  }
-
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
       {/* Header — no wordmark (the app header already carries the name);
@@ -144,223 +132,245 @@ export default function SessionSidebar({
         {onCollapse && (
           <button
             onClick={onCollapse}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            className="w-11 h-11 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
             title="Sidebar chhupayein"
             aria-label="Sidebar chhupayein"
           >
-            <PanelLeftClose className="w-[18px] h-[18px]" strokeWidth={2} />
+            <PanelLeftClose className="w-5 h-5" strokeWidth={2} />
           </button>
         )}
         {onClose && (
           <button
             onClick={onClose}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            className="w-11 h-11 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
             title="Menu band karein"
             aria-label="Chat history ka menu band karein"
           >
-            <X className="w-[18px] h-[18px]" strokeWidth={2} />
+            <X className="w-5 h-5" strokeWidth={2} />
           </button>
         )}
       </div>
 
-      {/* Primary action + search — one hero, one tool, no competition. */}
-      <div className="px-3 pt-1.5 pb-1 space-y-2">
+      {/* ================= SECTION 1 — NEW PAPER ==========================
+          THE big primary button (56px, bold 16px words, no tiny + icon
+          doing the talking). The one action elders reach for most. */}
+      <div className="px-3 pt-1 pb-2">
         <button
           onClick={onNew}
-          className="w-full h-10 px-3 rounded-xl bg-zinc-900 hover:bg-zinc-700 active:scale-[0.99] text-white font-semibold text-[13.5px] flex items-center justify-center gap-1.5 transition"
+          className="w-full min-h-[56px] px-3 rounded-2xl bg-zinc-900 hover:bg-zinc-700 active:scale-[0.99] text-white font-bold text-[16px] flex items-center justify-center gap-2 transition shadow-sm"
         >
-          <Plus className="w-4 h-4" strokeWidth={2.25} />
-          New chat
+          <Plus className="w-5 h-5" strokeWidth={2.5} />
+          Naya Question Paper
         </button>
-
-        {onOpenSavedDocs && (
-          <button
-            onClick={onOpenSavedDocs}
-            className="w-full h-11 px-2.5 rounded-xl hover:bg-zinc-100 text-left flex items-center gap-2.5 transition"
-            title="Aap ke tamam documents — kholein, dobara bhejein, dobara save karein"
-          >
-            <span className="w-7 h-7 shrink-0 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
-              <FolderOpen className="w-4 h-4" strokeWidth={2} />
-            </span>
-            <span className="flex-1 min-w-0 text-[13.5px] font-semibold text-zinc-800">
-              My Saved Documents
-            </span>
-            {savedDocsCount > 0 && (
-              <span className="shrink-0 min-w-5 h-5 px-1.5 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-semibold flex items-center justify-center">
-                {savedDocsCount}
-              </span>
-            )}
-          </button>
-        )}
-
-        <div className="relative">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
-          <input
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-            placeholder="Chats dhundein"
-            aria-label="Purani chats dhundein"
-            className="w-full h-9 pl-8.5 pr-7 rounded-lg border border-transparent bg-zinc-100 hover:bg-zinc-100 focus:bg-white focus:border-zinc-300 text-[13px] text-zinc-700 placeholder:text-zinc-400 focus:outline-none transition"
-          />
-          {query && (
-            <button
-              onClick={() => setQuery("")}
-              className="absolute right-1.5 top-1/2 -translate-y-1/2 w-6 h-6 rounded flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
-              title="Search saaf karein"
-              aria-label="Search saaf karein"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          )}
-        </div>
       </div>
 
-      {/* Chats — calm rows: title + when. The snippet wall is gone. */}
-      <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll px-2 pb-2">
-        {loading && sessions.length === 0 ? (
-          <div className="py-8 flex items-center justify-center text-zinc-300">
-            <Loader2 className="w-4 h-4 animate-spin" />
+      {/* ================= SECTION 2 — RECENT PAPERS ======================
+          Title + Date. Big search (part of this section), 56px rows,
+          16px titles, ALWAYS-visible labeled controls: Kholein / Copy /
+          Hataein (two-tap). No hover-only anything. */}
+      <div className="flex-1 min-h-0 flex flex-col border-t border-zinc-200">
+        <p className="px-4 pt-3 pb-1.5 text-[13px] font-bold text-zinc-500 tracking-wide">
+          Haal ke Papers
+        </p>
+        <div className="px-3 pb-1.5">
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+            <input
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Purana paper dhundein"
+              aria-label="Purane papers dhundein"
+              className="w-full min-h-[48px] pl-9 pr-9 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 focus:bg-white focus:border-zinc-400 text-[16px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none transition"
+            />
+            {query && (
+              <button
+                onClick={() => setQuery("")}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                title="Search saaf karein"
+                aria-label="Search saaf karein"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            )}
           </div>
-        ) : sessions.length === 0 ? (
-          <p className="px-3 py-8 text-xs text-zinc-400 text-center">
-            Abhi koi chat nahi.
-          </p>
-        ) : filtered.length === 0 ? (
-          <p className="px-3 py-8 text-xs text-zinc-400 text-center">
-            Kuch nahi mila.
-          </p>
-        ) : (
-          <>
-            <p className="px-2 pt-2 pb-1 text-[11px] font-medium text-zinc-400">
-              Aap ki chats
+        </div>
+
+        <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll px-3 pb-3">
+          {loading && sessions.length === 0 ? (
+            <div className="py-10 flex items-center justify-center text-zinc-300">
+              <Loader2 className="w-5 h-5 animate-spin" />
+            </div>
+          ) : sessions.length === 0 ? (
+            <p className="px-3 py-10 text-[15px] text-zinc-400 text-center leading-relaxed">
+              Abhi koi paper nahi.
+              <br />
+              Upar wala bada button dabaein.
             </p>
-            <ul className="space-y-px">
-            {filtered.map((s) => {
-              const active = s.id === activeId;
-              const when = relativeWhen(s.updated_at || s.created_at);
-              return (
-                <li key={s.id}>
-                  {renamingId === s.id ? (
-                    <div className="flex items-center gap-1 px-1.5 py-1.5 rounded-lg bg-zinc-100">
-                      <input
-                        autoFocus
-                        value={draft}
-                        onChange={(e) => setDraft(e.target.value)}
-                        onKeyDown={(e) => {
-                          if (e.key === "Enter") commitRename();
-                          if (e.key === "Escape") {
-                            setRenamingId(null);
-                            setDraft("");
-                          }
-                        }}
-                        className="flex-1 min-w-0 text-[13px] bg-white border border-zinc-300 rounded-md px-2 py-1 focus:outline-none focus:border-zinc-500"
-                        aria-label="Naya chat title"
-                      />
-                      <button
-                        onClick={commitRename}
-                        className="w-7 h-7 flex items-center justify-center rounded-md text-emerald-600 hover:bg-zinc-200"
-                        title="Title save karein"
-                        aria-label="Title save karein"
-                      >
-                        <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
-                      </button>
-                      <button
-                        onClick={() => {
-                          setRenamingId(null);
-                          setDraft("");
-                        }}
-                        className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-200"
-                        title="Cancel"
-                        aria-label="Cancel rename"
-                      >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ) : (
-                    <div
-                      className={`group relative flex items-center gap-1 pl-2 pr-1 py-1.5 rounded-lg transition ${
-                        active ? "bg-zinc-100" : "hover:bg-zinc-50"
-                      }`}
-                    >
+          ) : filtered.length === 0 ? (
+            <p className="px-3 py-10 text-[15px] text-zinc-400 text-center">
+              Kuch nahi mila.
+            </p>
+          ) : (
+            <ul className="space-y-1.5">
+              {filtered.map((s) => {
+                const active = s.id === activeId;
+                const when = relativeWhen(s.updated_at || s.created_at);
+                const busy = duplicatingId === s.id;
+                return (
+                  <li
+                    key={s.id}
+                    className={`rounded-xl border transition ${
+                      active
+                        ? "border-zinc-900/15 bg-zinc-100"
+                        : "border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50"
+                    }`}
+                  >
+                    {/* THE ROW: title + when, 56px minimum, crisp border.
+                        Tapping the title text opens too — but the labeled
+                        buttons are the honest primary targets. */}
+                    <div className="flex items-center gap-2 pl-3 pr-2 py-2 min-h-[60px]">
                       <button
                         onClick={() => onSelect(s.id)}
                         className="flex-1 min-w-0 flex items-start gap-2.5 text-left"
                         title={s.title}
                       >
                         <FileText
-                          className={`w-4 h-4 shrink-0 mt-0.5 ${
+                          className={`w-5 h-5 shrink-0 mt-1 ${
                             active
-                              ? "text-zinc-800"
+                              ? "text-zinc-900"
                               : s.has_paper
-                              ? "text-zinc-400"
+                              ? "text-zinc-500"
                               : "text-zinc-300"
                           }`}
                           strokeWidth={active ? 2.25 : 2}
                         />
                         <span className="min-w-0 flex-1">
                           <span
-                            className={`block truncate text-[13.5px] leading-snug ${
-                              active ? "font-semibold text-zinc-900" : "font-medium text-zinc-700"
+                            className={`block truncate text-[16px] leading-snug ${
+                              active ? "font-bold text-zinc-900" : "font-semibold text-zinc-800"
                             }`}
                           >
                             {s.title}
                           </span>
-                          {(when || s.artifact_label) && (
-                            <span className="block truncate text-[11px] text-zinc-400 leading-snug mt-px">
-                              {[when, s.artifact_label].filter(Boolean).join(" · ")}
+                          {when && (
+                            <span className="block truncate text-[13px] text-zinc-500 leading-snug mt-0.5">
+                              {when}
                             </span>
                           )}
                         </span>
                       </button>
+                      {/* ALWAYS-VISIBLE CONTROLS (#71 mandate): clear words,
+                          never a kebab, never a hover state. */}
                       {confirmingId === s.id ? (
-                        <span className="flex items-center shrink-0">
+                        <span className="flex items-center gap-1.5 shrink-0">
+                          <span className="text-[12.5px] font-semibold text-red-600 whitespace-nowrap">
+                            Pakka?
+                          </span>
                           <button
                             onClick={() => {
                               onDelete(s.id);
                               setConfirmingId(null);
                             }}
-                            className="w-7 h-7 flex items-center justify-center rounded-md text-red-600 hover:bg-red-50"
-                            title="Chat delete karni hai?"
+                            className="h-9 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[13px] font-bold flex items-center gap-1 transition"
+                            title="Delete pakka karein"
                             aria-label="Delete pakka karein"
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Check className="w-4 h-4" strokeWidth={2.5} />
+                            Haan
                           </button>
                           <button
                             onClick={() => setConfirmingId(null)}
-                            className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-400 hover:bg-zinc-200"
+                            className="h-9 px-2.5 rounded-lg border border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-100 text-[13px] font-bold transition"
                             title="Rehne dein"
                             aria-label="Delete cancel karein"
                           >
-                            <X className="w-3.5 h-3.5" />
+                            Nahi
                           </button>
                         </span>
                       ) : (
-                        <span className="absolute right-1 top-1/2 -translate-y-1/2 flex items-center gap-0.5 pl-4 bg-gradient-to-r from-transparent to-white group-hover:to-zinc-50 rounded-lg">
+                        <span className="flex items-center gap-1.5 shrink-0">
                           <button
-                            onClick={() => beginRename(s)}
-                            className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-400 hover:text-zinc-800 hover:bg-zinc-200 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition"
-                            title="Rename"
-                            aria-label={`Rename ${s.title}`}
+                            onClick={() => onSelect(s.id)}
+                            className="h-9 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-700 active:scale-[0.98] text-white text-[13px] font-bold flex items-center gap-1 transition"
+                            title="Ye paper kholein"
+                            aria-label={`${s.title} kholein`}
                           >
-                            <Pencil className="w-3.5 h-3.5" />
+                            Kholein
                           </button>
+                          {onDuplicate && (
+                            <button
+                              onClick={() => onDuplicate(s.id)}
+                              disabled={busy}
+                              className="h-9 px-2.5 rounded-lg border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 active:scale-[0.98] text-[13px] font-bold flex items-center gap-1 transition disabled:opacity-60"
+                              title="Isi jaisa naya banayein — copy"
+                              aria-label={`${s.title} ki copy banayein`}
+                            >
+                              {busy ? (
+                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                              ) : (
+                                <Copy className="w-3.5 h-3.5" strokeWidth={2.25} />
+                              )}
+                              Copy
+                            </button>
+                          )}
                           <button
                             onClick={() => setConfirmingId(s.id)}
-                            className="w-7 h-7 flex items-center justify-center rounded-md text-zinc-400 hover:text-red-600 hover:bg-zinc-200 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition"
-                            title="Delete chat"
-                            aria-label={`Delete ${s.title}`}
+                            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-red-600 hover:bg-red-50 transition"
+                            title="Chat hataein"
+                            aria-label={`${s.title} hataein`}
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="w-4 h-4" strokeWidth={2} />
                           </button>
                         </span>
                       )}
                     </div>
-                  )}
-                </li>
-              );
-            })}
+                  </li>
+                );
+              })}
             </ul>
-          </>
+          )}
+        </div>
+      </div>
+
+      {/* ================= SECTION 3 — SAVED FORMAT & HELP ================
+          One-tap doors, big words, never hidden: the saved exam format
+          (#70), the device documents safety net, and the plain-language
+          guide. */}
+      <div className="px-3 py-2.5 border-t border-zinc-200 space-y-1.5">
+        {onOpenSavedDocs && (
+          <button
+            onClick={onOpenSavedDocs}
+            className="w-full min-h-[52px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-3 transition"
+            title="Aap ke saved formats aur documents"
+            aria-label="Saved format kholein"
+          >
+            <span className="w-9 h-9 shrink-0 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
+              <BookOpenCheck className="w-5 h-5" strokeWidth={2} />
+            </span>
+            <span className="flex-1 min-w-0 text-[16px] font-semibold text-zinc-800">
+              Saved Format
+              {savedDocsCount > 0 && (
+                <span className="ml-1.5 text-[13px] font-bold text-zinc-400">
+                  ({savedDocsCount})
+                </span>
+              )}
+            </span>
+          </button>
+        )}
+        {onOpenHelp && (
+          <button
+            onClick={onOpenHelp}
+            className="w-full min-h-[52px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-3 transition"
+            title="Seedhi rehnumai — kaise banate hain"
+            aria-label="Madad kholein"
+          >
+            <span className="w-9 h-9 shrink-0 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
+              <LifeBuoy className="w-5 h-5" strokeWidth={2} />
+            </span>
+            <span className="flex-1 min-w-0 text-[16px] font-semibold text-zinc-800">
+              Madad Chahiye?
+            </span>
+          </button>
         )}
       </div>
 
@@ -373,30 +383,30 @@ export default function SessionSidebar({
       )}
 
       {/* THE ACCOUNT CHIP (#55, the copied ChatGPT door — #56 truth): the
-          LAST row of the sidebar. No account behind it anymore: the chip
-          reads the LOCAL profile — a named teacher gets their initial,
-          everyone else gets the honest "Mehmaan — is phone par". */}
+          LAST row of the sidebar. The chip reads the LOCAL profile — a
+          named teacher gets their initial, everyone else gets the honest
+          "Mehmaan — is phone par". */}
       {onOpenSettings && (
         <div className="px-3 pb-3">
           <button
             onClick={onOpenSettings}
-            className="w-full min-h-[52px] px-2.5 py-2 rounded-xl hover:bg-zinc-100 text-left flex items-center gap-2.5 transition"
+            className="w-full min-h-[56px] px-2.5 py-2 rounded-xl hover:bg-zinc-100 text-left flex items-center gap-2.5 transition"
             title="Settings — profile, backup aur apni AI key"
             aria-label="Settings kholein — profile, backup aur aap ki apni Gemini key"
           >
             <span
-              className="w-9 h-9 shrink-0 rounded-full text-white text-[13px] font-bold flex items-center justify-center bg-zinc-400"
+              className="w-10 h-10 shrink-0 rounded-full text-white text-[14px] font-bold flex items-center justify-center bg-zinc-400"
               aria-hidden="true"
             >
               {chipProfile.name.trim()
                 ? chipProfile.name.trim().charAt(0).toUpperCase()
-                : <UserRound className="w-[18px] h-[18px]" />}
+                : <UserRound className="w-5 h-5" />}
             </span>
             <span className="flex-1 min-w-0">
-              <span className="block text-[13px] font-bold text-zinc-900 leading-tight truncate">
+              <span className="block text-[14px] font-bold text-zinc-900 leading-tight truncate">
                 {chipProfile.name.trim() || "Mehmaan — is phone par"}
               </span>
-              <span className="block text-[10.5px] text-zinc-400 leading-tight truncate mt-0.5">
+              <span className="block text-[11.5px] text-zinc-400 leading-tight truncate mt-0.5">
                 {chipProfile.school.trim() || "Settings, backup aur AI key"}
               </span>
             </span>

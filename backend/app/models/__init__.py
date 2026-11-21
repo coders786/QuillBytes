@@ -7,6 +7,7 @@ from app.models.google import GoogleCredential
 from app.models.compose import ComposeSession, ComposeFile
 from app.models.source_cache import SourceCache
 from app.models.saved_template import SavedTemplate
+from app.models.teacher_memory import TeacherMemory
 
 __all__ = [
     "Base",
@@ -22,4 +23,5 @@ __all__ = [
     "ComposeFile",
     "SourceCache",
     "SavedTemplate",
+    "TeacherMemory",
 ]

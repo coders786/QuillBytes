@@ -15,6 +15,7 @@ from app.models import (
     FieldCorrectionAudit,
     InstitutionalMemoryEntry,
     SavedTemplate,
+    TeacherMemory,
 )
 from app.api.institutions import router as institutions_router
 from app.api.batches import router as batches_router, ALLOWED_LANGUAGES, ALLOWED_SUBJECTS
@@ -23,6 +24,7 @@ from app.api.jobs import router as jobs_router
 from app.api.google_docs import router as google_docs_router
 from app.api.compose import router as compose_router
 from app.api.templates import router as saved_templates_router
+from app.api.teacher_memory import router as teacher_memory_router
 from app.services.gemini_provider import GeminiDocumentProvider
 
 # Ensure tables are created
@@ -62,6 +64,7 @@ app.include_router(jobs_router, prefix="/api")
 app.include_router(google_docs_router, prefix="/api")
 app.include_router(compose_router, prefix="/api")
 app.include_router(saved_templates_router, prefix="/api")
+app.include_router(teacher_memory_router, prefix="/api")
 
 @app.get("/api/health")
 def health_check():

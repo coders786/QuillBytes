@@ -92,6 +92,7 @@ export. P4/P7 can ride the same layer.
 ```
 P0  Prompt Diet & Paper Hygiene      (SHIPPED #69 — cheaper + cleaner turns now)
 P1  Saved Templates + Format Copier   (SHIPPED #70 — asks 1+7; durable store LIVE)
+P1.5 Lean Search + Memory + Elder Rail (SHIPPED #71 — the three lean asks)
 P2  Board Blueprints                  (ask 8; pure data + validation, fast)
 P3  Variant Packs                     (ask 3; reuses jobs SSE infra)
 P4  Question Bank + Duplicate Guard   (ask 4; compose hooks)
@@ -348,3 +349,62 @@ came back `durable: true` at every step and the JSON landed on the branch.
 This document is worklog #68 (the planning ship). P1..P7 each land their
 own numbered worklog entry as they ship, in the order above.
 P1 shipped as #70 (2026-11-21) with the GitStore decision recorded above.
+
+---
+
+## 7. The lean-and-memory asks (#71, 2026-11-21) — SHIPPED
+
+Three new asks, shipped as one entry because they share one goal: the app
+gets cheaper to run and simpler to trust.
+
+1. **Lean web search for PDFs & YouTube (replacing the 5-year store).**
+   On-demand, per topic: `services/topic_radar.py` + `GET
+   /api/compose/topic-radar?topic=&class_level=&subject=` — two parallel
+   timeout-capped web probes (worksheets + explainers), URL-shape
+   classified, cached in the #66 `source_cache` (kind "topic", TTL'd,
+   hit-counted). THE ZERO-BLOAT LAW, structural: metadata only (title +
+   url + one-line excerpt) — no downloads, no page text (`content_text` /
+   `format_notes` stay None by construction), no multi-year paper archive.
+   The product stores topic tags, generated papers and reusable templates;
+   nothing else. In the workflow: the composer's ReferenceCard fires once
+   per session+topic after a paper lands (intake topics -> subject), big
+   one-tap doors — [Video dekhein] / [Worksheet kholein].
+2. **Inter-chat memory (no "lost in chat history").** `models/
+   teacher_memory.py` + `services/teacher_memory.py` + `api/
+   teacher_memory.py`: ONE Teacher Context per institution — class level,
+   subjects (most-used first), school + teacher name, exam defaults,
+   recent topics, last template, last papers (capped). Learned by RULES
+   from what every turn already produced (intake / artifact / template
+   pick) — ZERO model calls. Three layers per the durability law:
+   GitStore scope doc (durable truth, survives redeploys) -> SQLite mirror
+   (per-turn ~0ms) -> in-process memo (one durable read per 5 min). The
+   compact digest rides EVERY agent turn's CONTENTS (never the system
+   prompt — the #69 byte-stable law; empty profile = zero tokens), so
+   "make another test like last time" resolves in a brand-new chat. API:
+   GET / PUT (manual pins) / DELETE (forget all) on /api/teacher-memory.
+   Honest surfacing: the MemoryStrip above the composer ("Golu yaad
+   rakhta hai: Class 9 · Physics · City School") — sparse memory renders
+   nothing.
+3. **Elder-friendly chat sidebar.** SessionSidebar rebuilt to the three
+   flat sections: (1) NEW PAPER — one 56px primary button, "Naya Question
+   Paper"; (2) HAAL KE PAPERS — 60px rows, 16px titles, crisp borders,
+   big 48px search inside the section, and ALWAYS-VISIBLE labeled
+   controls per row: [Kholein] [Copy] [Hataein two-tap] — no kebab menus,
+   no hover-only anything (inline rename removed by the same mandate;
+   titles stay auto/server-derived); (3) SAVED FORMAT & HELP — one-tap
+   doors to the #70 saved formats + the new HelpSheet (a four-step
+   plain-language Roman Urdu guide, opens from the middle per the #65
+   law). [Copy] = one-tap "make another like last time": the old chat's
+   paper/document/intake/transcript rides the create call's restore path
+   into a brand-new chat — and the Teacher Context comes with it.
+
+THE VOICE LINE, DECIDED: the brief's lean-flow sketch says "Speak via
+Gemini 3.5 Live Transcribe" — the mic subsystem was removed COMPLETELY in
+#64 on the user's explicit order ("it's fucking not working still so
+remove the mic thing completely"). Voice stays retired; the three
+numbered asks are this entry's contract. If the teacher wants speak-back,
+it is a fresh numbered order — not a silent rebuild.
+
+Ledger row: P1.5 | effort M | impact High (every chat opens faster, costs
+less, remembers) | depends on: the #66 search machinery + the #70 durable
+layer (both live). P2 board blueprints remain next in the ship order.

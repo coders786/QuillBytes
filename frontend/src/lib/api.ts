@@ -1396,6 +1396,112 @@ export async function fetchComposeSession(
   return composeJson<ComposeSessionState>(res);
 }
 
+/* ==========================================================================
+ * THE TEACHER CONTEXT (#71) — inter-chat memory.
+ * One persistent profile across ALL chats: subjects, class level, school
+ * name, saved format, recent papers. The server rides it into every turn
+ * automatically; these calls power the honest "Golu yaad rakhta hai" strip
+ * and the settings reset.
+ * ========================================================================== */
+
+export interface TeacherMemoryProfile {
+  class_level?: string;
+  subjects?: string[];
+  school_name?: string;
+  teacher_name?: string;
+  exam_defaults?: Record<string, string>;
+  topics_recent?: string[];
+  last_template?: { id?: string; name?: string; at?: string | null } | null;
+  recent_papers?: Array<{
+    title?: string;
+    kind?: string;
+    class?: string;
+    subject?: string;
+    when?: string | null;
+  }>;
+  updated_at?: string | null;
+}
+
+export interface TeacherMemoryOut {
+  profile: TeacherMemoryProfile;
+  /** The GitStore durable truth answered (or the per-instance mirror —
+   *  disclosed, never lied about). */
+  durable: boolean;
+  digest_chars: number;
+}
+
+export async function getTeacherMemory(): Promise<TeacherMemoryOut | null> {
+  try {
+    const res = await queuedFetch(`${API_BASE}/teacher-memory`, {
+      headers: getHeaders(),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as TeacherMemoryOut;
+    return data && typeof data === "object" ? data : null;
+  } catch {
+    return null; // the strip is optional garnish — a dead wire shows nothing
+  }
+}
+
+export async function updateTeacherMemory(
+  patch: { school_name?: string; teacher_name?: string; reset?: boolean }
+): Promise<TeacherMemoryProfile | null> {
+  try {
+    const res = await queuedFetch(`${API_BASE}/teacher-memory`, {
+      method: "PUT",
+      headers: getHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify(patch),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { profile?: TeacherMemoryProfile };
+    return data?.profile ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/* ==========================================================================
+ * THE LEAN WEB SEARCH (#71) — on-demand topic references (zero archive
+ * bloat: metadata only). The composer asks for one topic; the server
+ * searches the open web for study PDFs/worksheets + YouTube explainers and
+ * caches the lightweight result.
+ * ========================================================================== */
+
+export interface TopicRadarItem {
+  kind: string;
+  title: string;
+  url: string;
+  excerpt?: string;
+}
+
+export interface TopicRadarOut {
+  status: string;
+  videos: TopicRadarItem[];
+  pdfs: TopicRadarItem[];
+  cached?: boolean;
+}
+
+export async function fetchTopicRadar(
+  topic: string,
+  classLevel?: string,
+  subject?: string
+): Promise<TopicRadarOut | null> {
+  const params = new URLSearchParams({ topic: topic.slice(0, 200) });
+  if (classLevel) params.set("class_level", classLevel.slice(0, 60));
+  if (subject) params.set("subject", subject.slice(0, 60));
+  try {
+    const res = await queuedFetch(
+      `${API_BASE}/compose/topic-radar?${params.toString()}`,
+      { headers: getHeaders() }
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as TopicRadarOut;
+    return data && typeof data === "object" ? data : null;
+  } catch {
+    return null;
+  }
+}
+
 /** One row of the sidebar's chat list — the server rows (GET /api/compose)
  *  and the device library rows share this shape; the library adds the
  *  snippet + artifact label the server list does not carry. */

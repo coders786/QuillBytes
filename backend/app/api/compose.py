@@ -57,6 +57,8 @@ from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pd
 from app.services import pdf_tools
 from app.services.word_editor import WordEngineDown, WordEditorError, rewrite_selection
 from app.schemas.document import SchoolDocument
+from app.services import teacher_memory as _tmem
+from app.services import topic_radar as _radar
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
 
@@ -77,6 +79,18 @@ _ARABIC_CHARS = re.compile(r"[\u0600-\u06FF]", re.UNICODE)
 
 def get_current_institution_id(x_institution_id: Optional[str] = Header(None)) -> str:
     return x_institution_id or "default-institution"
+
+
+def _turn_teacher_context(db: Session, institution_id: str) -> str:
+    """THE INTER-CHAT MEMORY (#71): the compact Teacher Context digest rides
+    EVERY agent turn (new chat or old) — vague asks like 'make another test
+    like last time' resolve from this instead of hunting through old threads.
+    Mirror-first read (0ms); a cold instance pays one memo-cached durable
+    read. An empty profile costs zero tokens."""
+    try:
+        return _tmem.digest(db, institution_id)
+    except Exception:  # noqa: BLE001 — memory never kills a turn
+        return ""
 
 
 def _resolve_mode(raw: Optional[str]) -> str:
@@ -363,6 +377,7 @@ def create_compose_session(
     first = (dto.first_message or "").strip()[:4000]
     turn_images = _collect_images(dto)
     has_photo = bool(turn_images)
+    result: Optional[Dict[str, Any]] = None
     try:
         turn_files = _decode_files(dto.files)
     except ValueError as exc:
@@ -406,6 +421,7 @@ def create_compose_session(
                 memory_index=dto.memory_index,
                 template_base_html=_template_for(dto)[0],
                 template_base_id=_template_for(dto)[1],
+                teacher_context=_turn_teacher_context(db, institution_id),
             )
         except ValueError:
             # Engine-side data-URL validation failure — friendly 422. A fresh
@@ -459,6 +475,24 @@ def create_compose_session(
         _auto_title(s, first)
     db.commit()
     db.refresh(s)
+    # THE TEACHER CONTEXT LEARNS (#71): the turn's settled facts (intake,
+    # the landed artifact, the used template) ride the profile — the next
+    # NEW chat already knows them. Learning runs after the session commit;
+    # a memory hiccup can never undo a landed turn.
+    if result is not None:
+        try:
+            _tmem.learn_from_turn(
+                db,
+                institution_id,
+                teacher_text=first,
+                intake=result.get("intake") if isinstance(result.get("intake"), dict) else s.intake_json,
+                paper=s.paper_json if isinstance(s.paper_json, dict) else None,
+                document=s.document_json if isinstance(s.document_json, dict) else None,
+                title=s.title or "",
+                template_used=_template_for(dto)[1],
+            )
+        except Exception:  # noqa: BLE001 — memory never kills a turn
+            pass
     return _to_out(s)
 
 
@@ -517,6 +551,32 @@ def source_cache_stats(db: Session = Depends(get_db)):
     from app.services.book_source import cache_stats
 
     return cache_stats(db)
+
+
+@router.get("/topic-radar")
+def topic_radar_search(
+    topic: str = Query(..., min_length=3, max_length=200),
+    class_level: str = Query("", max_length=60),
+    subject: str = Query("", max_length=60),
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+) -> Dict[str, Any]:
+    """THE LEAN WEB SEARCH (#71): an on-demand reference lookup for ONE
+    topic — open study PDFs/worksheets + YouTube lectures/explainers — so
+    the teacher pulls reference material or a video explanation right
+    inside the workflow. THE ZERO-BLOAT LAW: results are METADATA ONLY
+    (title + url + one-line excerpt); nothing is downloaded, no page text
+    is stored, no paper archive exists — topic tags, generated papers and
+    reusable templates are the only things this product keeps. Cached in
+    the #66 source_cache (TTL'd, hit-counted): a repeat topic is instant
+    and free."""
+    return _radar.resolve_topic_radar(
+        db,
+        topic,
+        class_level=class_level,
+        subject=subject,
+        institution_id=institution_id,
+    )
 
 
 @router.get("/ping/engine")
@@ -860,6 +920,7 @@ def send_compose_message(
             memory_index=dto.memory_index,
             template_base_html=_template_for(dto)[0],
             template_base_id=_template_for(dto)[1],
+            teacher_context=_turn_teacher_context(db, institution_id),
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is
@@ -875,6 +936,20 @@ def send_compose_message(
         _apology_turn(db, s, text)
         return _to_out(s)
     _persist_turn_result(db, s, result, text)
+    # THE TEACHER CONTEXT LEARNS (#71): same law as the create path.
+    try:
+        _tmem.learn_from_turn(
+            db,
+            institution_id,
+            teacher_text=text,
+            intake=result.get("intake") if isinstance(result.get("intake"), dict) else s.intake_json,
+            paper=s.paper_json if isinstance(s.paper_json, dict) else None,
+            document=s.document_json if isinstance(s.document_json, dict) else None,
+            title=s.title or "",
+            template_used=_template_for(dto)[1],
+        )
+    except Exception:  # noqa: BLE001 — memory never kills a turn
+        pass
     return _to_out(s)
 
 
@@ -958,6 +1033,7 @@ def send_compose_message_stream(
                     memory_index=dto.memory_index,
                     template_base_html=_template_for(dto)[0],
                     template_base_id=_template_for(dto)[1],
+                    teacher_context=_turn_teacher_context(db, institution_id),
                 )
             except ValueError:
                 events.put({
@@ -985,6 +1061,22 @@ def send_compose_message_stream(
                 })
                 return
             _persist_turn_result(db, s, result, text)
+            # THE TEACHER CONTEXT LEARNS (#71): the stream's final event rides
+            # AFTER the learning — a memory hiccup degrades to a turn without
+            # memory, never to a lost reply.
+            try:
+                _tmem.learn_from_turn(
+                    db,
+                    institution_id,
+                    teacher_text=text,
+                    intake=result.get("intake") if isinstance(result.get("intake"), dict) else s.intake_json,
+                    paper=s.paper_json if isinstance(s.paper_json, dict) else None,
+                    document=s.document_json if isinstance(s.document_json, dict) else None,
+                    title=s.title or "",
+                    template_used=_template_for(dto)[1],
+                )
+            except Exception:  # noqa: BLE001 — memory never kills a turn
+                pass
             out = _to_out(s)
             events.put({
                 "type": "final",

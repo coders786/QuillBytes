@@ -3720,6 +3720,7 @@ def run_agent_turn(
     memory_index: Optional[List[Dict[str, Any]]] = None,
     template_base_html: str = "",
     template_base_id: str = "",
+    teacher_context: str = "",
 ) -> Dict[str, Any]:
     """One teacher turn through the agentic loop (the de-skilled architect).
 
@@ -3784,6 +3785,13 @@ def run_agent_turn(
     tools = _build_tools(types)
     files_note = pdf_tools.describe_files(files or [])
     contents: Any = _build_user_content(paper, history, user_text, normalized_intake, document)
+    # THE TEACHER CONTEXT (#71, inter-chat memory): the standing profile
+    # (class, subjects, school, usual exam shape, recent topics, last paper)
+    # rides THIS turn's contents — never the system prompt, which stays
+    # byte-stable across turns (the #69 prompt-cache law). An empty profile
+    # appends nothing: zero tokens, zero cache drift.
+    if isinstance(contents, str) and teacher_context.strip():
+        contents = contents + "\n\n" + teacher_context.strip()
     if files_note:
         contents = contents + "\n\n" + files_note
     if regenerate:
