@@ -2316,3 +2316,67 @@ in one tap and opened it, two-tap delete removed rows, and the mobile
 drawer carries the same sections with every measured target 44-56px.
 ROADMAP gains section 7 (the lean asks, shipped) + the P1.5 ledger row.
 Next per the ship order: P2 board blueprints.
+
+
+## #72 — 2026-11-22 · THE FIRST MEETING: branching onboarding that makes every doc relevant
+
+USER ORDER: "on first onboarding asks about who they are, and branching
+questions backed by before question. so the docs will be relevant — have
+enough information to ask each time."
+
+THE WIZARD (backend/app/services/onboarding.py + api/onboarding.py): not a
+form — a QUESTION TREE where the next question is computed from the profile
+the previous answers just wrote. Eight nodes, every branch a predicate:
+WHO (school teacher / academy ustad / principal / home tutor) -> school TYPE
+only for school people (an academy already said it is one) -> school NAME
+skipped for home tutors -> CLASS LEVEL -> BOARD only for Matric/Inter/Mixed
+(a Primary teacher never meets it) -> MEDIUM (English/Urdu/Sindhi — decides
+what language every paper is WRITTEN in) -> SUBJECT chips that change with
+the level chosen one step ago (primary shows Nazra Quran, matric shows
+Physics/Chemistry/Bio) -> NAME. Fresh profile: "Aap kaun hain?" step 1;
+every answer lands through tm.apply_onboarding on the SAME mirror + durable
++ memo path the #71 learned facts take, so the wizard survives redeploys
+and the digest rides every future turn — Golu never re-asks, docs come out
+in the right language for the right board.
+
+THE HONEST EDGES, pinned: the answered LEDGER (onboarding.answered) lets a
+blank text answer ADVANCE the walk without storing junk (the profile never
+learns the string "—"); a blank SINGLE-choice is not answered (the walk
+re-asks — it can never silently skip a required question); "Baad mein" is
+a first-class skip (done+skipped flags, always-visible door, nothing
+blocks the composer); the teacher who used the app BEFORE this shipped is
+auto-done (recent_papers or class_level+subjects = first onboarding means
+first — never an ambush); the RESTART door (Settings -> "Profile ke sawal
+dobara kholein") clears the four onboarding-owned facts, KEEPS the learned
+school/name/subjects/class, and a redo flag pins the wizard open against
+the auto-done rule so a refresh cannot slam it shut mid-redo. Keys are
+stored (stable, branchable — the predicates read back exactly what the
+store wrote; the label-store bug was caught by the tests before it could
+ship), labels render — one vocabulary in teacher_memory (the base layer,
+no import cycle), the digest maps role/school_type/medium/board to their
+Roman Urdu shapes ("Medium of instruction: Sindhi — write the paper in
+it", "Board: Karachi Board — follow its paper pattern").
+
+FRONTEND: OnboardingFlow.tsx — ONE question on screen, big Roman Urdu
+prompt first, 52px+ doors, multi chips with a min-1 "Ho gaya" guard, the
+progress badge (Sawal 2/7 — the total re-computed live per branch), the
+completion card ("Shukriya! Golu yaad rakhta hai" naming the learned facts,
+auto-dismisses), the wizard REPLACES the Salam guide line on the empty
+hero (never a blocking modal), SettingsModal gains the redo door,
+MemoryStrip now shows medium/board ("Matric (9-10) · Sindhi, Islamiat ·
+Sindhi medium · Karachi Board · Golden Star High School" live).
+
+GATES: pytest 504 passed (21 new, all offline: walk order, all four
+branches, chips-per-level, ledger, skip, auto-done, resume, restart,
+redo-pin, digest labels, persistence, both API doors); tsc --noEmit clean;
+deploy READY (~65s); PRODUCTION verified by curl end-to-end — fresh status
+-> who -> teach_place -> school -> matric FIRED the board branch ->
+karachi stored -> sindhi medium -> subjects labels -> DONE, teacher-memory
+read-back durable:TRUE (digest 421 chars riding every future turn),
+restart door re-opened at who with school KEPT, skip honest, cleanup
+forgotten; BROWSER-verified on the real site — fresh visitor sees the
+wizard on the hero (desktop + 390px mobile), the full click-through landed
+on the completion card, reload does NOT re-ask (profile persisted), the
+home-tutor branch skipped both school questions live, skip closed
+honestly, the strip showed every learned fact the moment the wizard
+closed. Next per the ship order: P2 board blueprints.
