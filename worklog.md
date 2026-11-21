@@ -1841,3 +1841,101 @@ non-techy teacher wants removed.
      conversation).
 - DEPLOY: READY (sonar-docs-2lyhsj4o2… + the tool-teeth rebuild
   sonar-docs-esxyfdfo3…), the domain serving 200 before the probes.
+
+## #63 — 2026-11-21 · THE BUG HUNT THAT BEAT THE LIST — fifteen defects wider than the model id: the turn's amnesia cured (history rides INTO the brain call at last), the teacher's own words reach the screen in turn mode (hear_transcript), the pool-key leak closed (BYOK-only passthrough, kind "none" arms the turn mode), one empty TTS candidate rotates instead of verdicts, the 320-token budget stops starving thinking-floor turns, voice leaves the chat queue, our own teardown stops firing onFail, one rejoin heals a dead wire with a fresh token, and every browser error finally speaks Roman Urdu — "find more bugs than this"
+
+User mandate (this session): the teacher's own six-item bug analysis
+(model id mismatch, PCM format, suspended ctx, HTTPS, VAD, key exposure)
+was on the table — "find more bugs than this." The hunt read every line
+of the #62 rebuild (voice.py 765 lines, engine.ts 1276, live.ts 330,
+api.ts voice layer, the router, the tests) and came back with FIFTEEN
+defects the list never named, four of them on the wire that actually
+serves Pakistani teachers (the Live socket is geo-walled — wire 2 IS the
+product for the target audience, and wire 2 had holes).
+
+- THE SIX ON THE LIST, VERIFIED: the model id (gemini-3.8-live everywhere,
+  zero stale names — #62's picker law held), the PCM contract (wire 1
+  streams base64 s16le 16k mono with audio/pcm;rate=16000; wire 2 rides
+  16k WAV), the suspended ctx (the #60 gesture law + the rescue gate),
+  HTTPS (Vercel, no iframe), VAD (automatic, never disabled), and the key
+  exposure — WHICH WAS ONLY HALF-FIXED (see the leak).
+- B1 THE LEAK (SECURITY): the token-refused fallback shipped keys[0] to
+  the browser — with no BYOK key set that was THE DEPLOYMENT'S OWN POOL
+  KEY, verbatim. Now the passthrough is BYOK-ONLY (the teacher's key may
+  ride the browser — it is already theirs); with neither, the bootstrap
+  answers credential kind "none" and the engine arms STRAIGHT into the
+  turn mode, whose brain and voice run server-side with the key that
+  never leaves. The browser holds no secret it did not already own.
+- B2 THE AMNESIA (critical, the default path): converse_turn received
+  `history`, built the turns block, and then NEVER SENT IT — it only
+  echoed back as history_note. Every geo-fallback teacher talked to a
+  Golu with total turn-to-turn amnesia (only intakes survived). The
+  recent conversation now rides INSIDE the brain call (continuity-only
+  preamble), and the frontend keeps the memory on both sides (wire-1
+  captions seed it; the rejoin carries it).
+- B3 THE BLANK HEARING LINE: friction law #10 promised the teacher's own
+  words on screen; wire 2 cleared `heard` at capture start and returned
+  no transcript — the line stayed empty FOREVER in the default mode. The
+  turn config now carries a third tool, hear_transcript (call FIRST with
+  the exact words), executed server-side and returned as `heard`; the
+  frontend shows it and feeds the teacher side of the history.
+- B4 THE 320-TOKEN STARVATION: thinkingLevel "low" SPENDS the shared
+  maxOutputTokens budget on 3.x — tool args + the spoken reply were
+  squeezed into scraps (the intermittent empty-reply shape). The turn
+  budget is 1024.
+- B5 THE CAP LIE: the reply cap (900 chars) rode ABOVE the TTS floor
+  (400) — captions showed words Golu silently never spoke. The spoken
+  cap is 380, under the voice: caption == audio, always.
+- B6 THE ONE-BAD-CANDIDATE VERDICT: synthesize_speech raised its
+  "no audio" error STRAIGHT THROUGH the model/key rotation — one empty
+  response (quota, refusal, hiccup) killed a turn the next candidate
+  would have spoken. Empty audio is now a rotation signal; the honest
+  verdict only comes after every candidate fails.
+- B7 THE QUEUE FREEZE: all three voice calls rode queuedFetch — the
+  global chat FIFO. During a long typed compose turn, /voice/tool (which
+  the Live model BLOCKS on) queued behind it: Golu froze mid-sentence.
+  Voice endpoints are stateless — they bypass the queue now.
+- B8 THE SELF-BLAME: engine.stop() → session.close() fired the socket's
+  onclose → onFail → the engine read ITS OWN TEARDOWN as a dead wire
+  (stray verdict line + a wire2 flip race). The closing flag: an
+  intentional close never reaches onFail.
+- B9 THE HANG: a Live toolCall WITHOUT an id was skipped forever — no
+  sendToolResponse ever rode back and the model hung waiting. Missing
+  ids are fabricated; the answer always rides home (with id AND name).
+- B10 THE STALE CAPTION: interrupted turns only reset captions on
+  turnComplete — after a barge-in the next caption appended to the cut
+  words. `interrupted` clears the output caption now.
+- B11 THE PERMANENT DOWNGRADE: one mid-session wire death meant turn
+  mode for the REST of the session (the token was uses=1 — the socket
+  could never be rejoined; every ~10-min Live cap or blip silently
+  downgraded). ONE automatic rejoin now fires on an un-invited death:
+  a FRESH bootstrap, a FRESH token, the mic graph untouched. A second
+  death means the wire is sick HERE — turn mode owns it, no loops.
+- B12 THE ENGLISH LEAK: the turn's 45s timeout surfaced raw browser
+  text ("The operation was aborted…") — friction law #4 broken. Every
+  abort/timeout/network shape now speaks its own Roman Urdu verdict.
+- B13 THE HEALTH LIE: warm_voice_runtime reported thinking "off" while
+  the setup pins thinkingLevel "low" (the legal 3.x floor). The truth
+  word is the floor, and turn_tools ride the probe too.
+- B14 THE SCRIPT MIX: the urdu nothing-heard line was Roman Urdu while
+  every other urdu confirmation rides Urdu script — now اردو throughout.
+- B15 THE DIAGNOSTIC: live.ts onclose threw the close event away — the
+  geo wall (close 1007 + location reason) was UNREADABLE. The verdict
+  is captured now (console + the rejoin path); guessing became reading.
+- GATES: 442 backend tests green (26 voice: the BYOK-only passthrough +
+  the pool-key-never-rides assertion, hear_transcript, the history-block
+  weave + the spy on the brain call's contents, the 1024 budget, the
+  turn's three-tool list, the TTS rotation); tsc clean (the rejoin
+  machine, the closing flag, the heard plumbing, the none-kind arm).
+- LIVE E2E ON PROD (the domain, real speech — z-ai TTS kazi voice fed
+  straight to /voice/turn): 200 in 5.8s — heard "Class six maths test
+  banayein fractions pe ten marks English medium" BACK ON THE WIRE,
+  note_intake fired twice (Class 6, Maths), make_document_request fired
+  (request_text = "Class 6 maths test on fractions, 10 marks, English
+  medium | Class: Class 6 | Subject: Maths" — the exact compose shape),
+  and 138KB of spoken WAV rode inline. The session endpoint answers
+  kind:"token", v1alpha, thinkingLevel low, the two tools, captions both
+  ways; hear_transcript executes on /voice/tool (whitespace-cleaning
+  verified on the wire).
+- DEPLOY: READY (sonar-docs-q08si885o…), the domain serving the new
+  contract before the probes.
