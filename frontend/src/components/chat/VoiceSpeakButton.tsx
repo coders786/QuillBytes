@@ -19,6 +19,10 @@ export default function VoiceSpeakButton({
   className?: string;
 }) {
   const supported = voiceTtsSupported();
+  // THE HYDRATION LAW (same as VoiceMic): window reads wait for mount —
+  // SSR and client-first-render must agree or React #418 tears the page.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const [speaking, setSpeaking] = useState(false);
   const tokenRef = useRef(0);
 
@@ -53,7 +57,7 @@ export default function VoiceSpeakButton({
     }, 250);
   }, [text]);
 
-  if (!supported || !text.trim()) return null;
+  if (!mounted || !supported || !text.trim()) return null;
 
   return (
     <button

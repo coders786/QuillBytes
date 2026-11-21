@@ -54,6 +54,12 @@ export default function VoiceMic({
   labelHint,
 }: VoiceMicProps) {
   const supported = voiceSttSupported();
+  // THE HYDRATION LAW: support reads window — SSR must see exactly what the
+  // client's FIRST render sees (no mic), the mic mounts after hydrate. The
+  // old direct check rendered the mic on client-1 and nothing on the
+  // server: React #418, found live.
+  const [mounted, setMounted] = useState(false);
+  useEffect(() => setMounted(true), []);
   const [state, setState] = useState<MicState>("idle");
   const [interim, setInterim] = useState("");
   const [lastError, setLastError] = useState<{ msg: string; code: string } | null>(null);
@@ -129,7 +135,7 @@ export default function VoiceMic({
     startEngine(lang);
   }, [state, lang, startEngine, stopEverything]);
 
-  if (!supported) return null; // THE HONEST HIDE — Firefox shows no dead mic
+  if (!mounted || !supported) return null; // THE HONEST HIDE — no dead mic, no hydration tear
 
   const isInline = shape === "inline";
   const listening = state === "listening" || state === "starting";
