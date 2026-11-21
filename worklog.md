@@ -2380,3 +2380,72 @@ on the completion card, reload does NOT re-ask (profile persisted), the
 home-tutor branch skipped both school questions live, skip closed
 honestly, the strip showed every learned fact the moment the wizard
 closed. Next per the ship order: P2 board blueprints.
+
+
+## #73 — 2026-11-22 · THE UNIVERSAL VOICE: the mic returns, everywhere, callable, honest
+
+FRESH NUMBERED ORDER (reopens what #64 retired on its explicit order):
+"make the voice system universal and give it all functions to call and a
+whole user frictionless experience of UI to user. ensure that it works."
+The #64 law anticipated this — voice stays retired until the user orders
+it back; this entry is that order, so the rebuild is legitimate.
+
+THE ENGINE (lib/voice.ts, ONE vocabulary for every surface): the browser's
+own Web Speech API carries both directions — ZERO server cost, ZERO new
+backend surface, nothing that can 502 a turn (the zero-bloat law holds).
+STT: SpeechRecognition constructed LAZILY at tap time (permission prompts,
+webviews and test mocks that appear late all work), interim results
+stream live, a language-not-supported error RETRIES down a code chain
+(sd-PK -> sd-IN -> hi-IN for Sindhi; en-PK -> en-IN -> en-US for English;
+ur-PK -> hi-IN for Urdu). THE PROFILE DRIVES THE TONGUE (#72 tie-in): the
+wizard's medium answer selects the starting language; a one-tap chip row
+(اردو / English / سنڌي) switches it live mid-listening. TTS: Golu's
+replies are readable aloud — script-aware voice pick (Arabic block ->
+ur voice, Latin Roman Urdu -> en-IN), 0.95 rate, never a crash when a
+device has no Urdu voice.
+
+ALL FUNCTIONS CALLABLE — THE COMMAND GRAMMAR: "bhej do"/"send karo"
+(sends the freshest composer words via the ref mirror), "naya chat"/
+"naya paper", "madad" (the HelpSheet), "settings kholen", "sawal kholen"
+(the #72 profile wizard), "band karo" (the mic's own exit). EXACT-MATCH
+ONLY — trim, lowercase, punctuation-stripped, optional "golu " prefix:
+dictation can never misfire a function by accident. BROWSER-PROVEN: the
+spoken "madad" opened the HelpSheet while the composer text stayed
+UNTOUCHED; the spoken "bhej do" sent a dictated message through a REAL
+turn and Golu replied.
+
+UNIVERSAL SURFACES: the composer mic (hero + chat, dictation APPENDS —
+the mic never silently erases typed words; Send stays the teacher's
+decision, the #46 mandate), the onboarding wizard's text questions
+(school/name dictated — "Bol kar likhein — jawab mein"), the speaker
+button beside Copy on EVERY Golu reply (quiet-until-visited, same law),
+and the Settings "Golu ki awaaz (auto-speak)" toggle (off by default —
+classrooms are loud; every settled reply is read aloud when it lands,
+never mid-turn, never in a hidden tab). HelpSheet gains "Awaaz ke kaam"
+— the elder learns the mic and the commands the same plain-Roman-Urdu
+way they learned everything else.
+
+THE #64 LESSON, HONORED (no dead mic, no sticky state): unsupported
+browsers render NO mic at all; denied permission renders the FIX ("Mic
+ki ijazat nahi hai — browser ke address bar ke mic icon se allow karein")
+with Dobara koshish / Baad mein doors; silence renders "Kuch sunayi nahi
+diya"; audio-capture and network each get their own honest line. FOUND
+LIVE AND KILLED: the first build read `window` at render time — SSR saw
+no mic, client-first-render saw one, React #418 tore the page (caught by
+the prod browser loop, not by tsc). THE HYDRATION LAW now: every
+window-reading voice component mount-gates (SSR and first render agree;
+the mic appears after hydrate).
+
+GATES: pytest 504 passed (backend untouched); tsc --noEmit clean; two
+deploys READY (~60s each — the feature + the hydration fix);
+BROWSER-verified on PRODUCTION end-to-end: fresh session hydrates with
+ZERO page errors; mic renders in the composer (desktop + 390px mobile);
+the real permission-denied path showed the honest fix card live
+(headless has no mic — the error path is not simulated, it HAPPENED);
+mock-STT dictation landed "Class 5 ki urdu test banayen" in the composer;
+the spoken "madad" opened Help with the composer untouched; the spoken
+"bhej do" sent it through a real turn and the reply carried the speaker
+button, whose tap threw no error; the wizard's inline mic dictated "New
+Era Public School" into the school-name question and the memory strip
+showed it instantly ("Golu yaad rakhta hai: New Era Public School").
+Next per the ship order: P2 board blueprints.
