@@ -2,6 +2,8 @@
 
 import { useEffect, useRef } from "react";
 import { Camera, ImagePlus, Send } from "lucide-react";
+import VoiceMic from "./VoiceMic";
+import type { VoiceCommand } from "@/lib/voice";
 
 /**
  * Composer — the ONE input of the app. Clean and quiet: the attach and
@@ -20,6 +22,11 @@ import { Camera, ImagePlus, Send } from "lucide-react";
  * ONE line whenever the value is empty — the inline grow-height is CLEARED,
  * never allowed to latch a stale measurement; it grows only with real
  * content, capped, and shrinks back the moment the message clears.
+ *
+ * THE UNIVERSAL VOICE (#73, fresh numbered order reopening what #64
+ * retired): the mic rides INSIDE the shell between attach and camera —
+ * tap, speak, the words land in THIS textarea (dictation is typing, not
+ * sending — Send stays the teacher's decision, the #46 mandate).
  */
 
 export default function Composer({
@@ -32,6 +39,8 @@ export default function Composer({
   onAttach,
   disabled,
   hasAttachments,
+  onVoiceCommand,
+  voiceMedium,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -43,6 +52,10 @@ export default function Composer({
   disabled?: boolean;
   /** Pending PDF attachments — an attachment alone is sendable. */
   hasAttachments?: boolean;
+  /** #73: an exact-match spoken command — the page executes the function. */
+  onVoiceCommand?: (cmd: VoiceCommand) => void;
+  /** #72's medium answer drives the starting tongue. */
+  voiceMedium?: string | null;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const galleryRef = useRef<HTMLInputElement | null>(null);
@@ -86,7 +99,8 @@ export default function Composer({
         />
 
         {/* The quiet tools, inside the shell — photos and PDFs without
-            crowding the row (they only appear, never shout). */}
+            crowding the row (they only appear, never shout). The MIC rides
+            here too (#73): same 40px coin, red while it listens. */}
         <div className="flex items-center shrink-0 pr-1 pb-1 gap-0.5">
           <input
             ref={galleryRef}
@@ -121,6 +135,21 @@ export default function Composer({
           >
             <Camera className="w-[18px] h-[18px]" />
           </button>
+          {/* THE UNIVERSAL MIC (#73): dictation lands in the textarea;
+              exact-match commands ("bhej do", "naya chat", "madad",
+              "settings kholen") call the app's functions instead. */}
+          <VoiceMic
+            shape="composer"
+            medium={voiceMedium}
+            disabled={sending || disabled}
+            labelHint="message mein"
+            onFinal={(t) => {
+              // dictation APPENDS to what the teacher already typed — the
+              // mic must never silently erase their words
+              onChange(value ? `${value.replace(/\s+$/, "")} ${t}` : t);
+            }}
+            onCommand={onVoiceCommand}
+          />
         </div>
       </div>
 

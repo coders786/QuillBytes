@@ -9,6 +9,7 @@ import {
   type OnboardingQuestion,
   type TeacherMemoryProfile,
 } from "@/lib/api";
+import VoiceMic from "./VoiceMic";
 
 /**
  * OnboardingFlow — THE FIRST MEETING (#72, user mandate: "on first
@@ -219,16 +220,26 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
             void send(text);
           }}
         >
-          <input
-            type="text"
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            maxLength={120}
-            autoFocus={false}
-            className="w-full min-h-[52px] rounded-2xl border border-zinc-200 bg-white px-4 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
-            placeholder="Naam yahan likhein…"
-            aria-label={question.prompt}
-          />
+          <div className="flex items-end gap-1.5">
+            <input
+              type="text"
+              value={text}
+              onChange={(e) => setText(e.target.value)}
+              maxLength={120}
+              autoFocus={false}
+              className="flex-1 min-w-0 min-h-[52px] rounded-2xl border border-zinc-200 bg-white px-4 text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
+              placeholder="Naam yahan likhein…"
+              aria-label={question.prompt}
+            />
+            {/* THE UNIVERSAL VOICE (#73): the wizard's text questions are
+                dictated too — the first meeting needs no keyboard at all. */}
+            <VoiceMic
+              shape="inline"
+              medium={undefined}
+              labelHint="jawab mein"
+              onFinal={(t) => setText((cur) => (cur ? `${cur} ${t}` : t))}
+            />
+          </div>
           <button
             type="submit"
             disabled={phase !== "asking"}

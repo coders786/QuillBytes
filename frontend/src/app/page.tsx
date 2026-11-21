@@ -44,6 +44,7 @@ import SaveFormatCard from "@/components/chat/SaveFormatCard";
 import ReferenceCard from "@/components/chat/ReferenceCard";
 import MemoryStrip from "@/components/chat/MemoryStrip";
 import OnboardingFlow from "@/components/chat/OnboardingFlow";
+import VoiceSpeakButton from "@/components/chat/VoiceSpeakButton";
 import HelpSheet from "@/components/chat/HelpSheet";
 import SettingsModal from "@/components/chat/SettingsModal";
 import SavedDocsPanel, {
@@ -149,6 +150,8 @@ import {
   type TopicRadarItem,
   type TemplateDef,
 } from "@/lib/api";
+import type { VoiceCommand } from "@/lib/voice";
+import { getAutoSpeak, speak } from "@/lib/voice";
 import type { ExamPaperExtraction } from "@/lib/types";
 import { fileToJpegDataUrl } from "@/lib/imageDownscale";
 import {
@@ -2636,6 +2639,36 @@ export default function ChatPage() {
     });
   }, []);
 
+  // THE UNIVERSAL VOICE COMMANDS (#73): the exact-match spoken phrases
+  // call the app's functions — one voice opens every door. "stop" is the
+  // mic's own exit (handled inside VoiceMic); "send" uses the ref mirror
+  // of the composer so the freshest words go out.
+  const handleVoiceCommand = useCallback(
+    (cmd: VoiceCommand) => {
+      if (cmd === "new_chat") {
+        newPaper();
+        return;
+      }
+      if (cmd === "send") {
+        const text = inputRef.current.trim();
+        if (text || pendingFiles.length > 0) void send(text, pendingFiles);
+        return;
+      }
+      if (cmd === "help") {
+        setHelpOpen(true);
+        return;
+      }
+      if (cmd === "settings") {
+        setSettingsOpen(true);
+        return;
+      }
+      if (cmd === "profile") {
+        handleRedoProfile();
+      }
+    },
+    [newPaper, send, pendingFiles, handleRedoProfile]
+  );
+
   // THE REFERENCE CARD (#71, the lean web search): a landed paper fires ONE
   // on-demand lookup for its topic — open study PDFs + YouTube explainers,
   // metadata only, zero archive. Once per session+topic; documents skip
@@ -2789,6 +2822,26 @@ export default function ChatPage() {
   // ---- Derived view state ----------------------------------------------------
 
   const messages = session?.messages ?? [];
+
+  // THE AUTO-SPEAK (#73): when the teacher asked Settings for it ("Golu ki
+  // awaaz"), every settled Golu reply is READ ALOUD the moment it lands —
+  // the elder hears instead of squinting. Mid-turn bubbles, hidden tabs and
+  // repeats never speak; documents never auto-read (the A4 sheet is visual,
+  // the WORDS are what get spoken).
+  const lastSpokenKeyRef = useRef<string>("");
+  useEffect(() => {
+    const last = messages[messages.length - 1];
+    const key = last
+      ? `${session?.id ?? "x"}::${messages.length}::${last.role}::${(last.text || "").slice(0, 24)}`
+      : "";
+    if (key === lastSpokenKeyRef.current) return;
+    lastSpokenKeyRef.current = key;
+    if (!last || last.role !== "assistant" || !last.text) return;
+    if (sending) return;
+    if (!getAutoSpeak()) return;
+    if (window.document.hidden) return;
+    speak(displayAssistantText(last.text));
+  }, [messages, session?.id, sending]);
 
   // THE DOC HIGHLIGHT SYSTEM — THE COMPLETE REWRITE (2026-11-18): one hook
   // owns the newest-document law, the chat-scoped arrival mark (STATE — a
@@ -3573,6 +3626,17 @@ export default function ChatPage() {
                         text={
                           m.role === "assistant" ? displayAssistantText(m.text) : m.text
                         }
+                        className="mt-1 px-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-50 transition-opacity"
+                      />
+                    )}
+
+                    {/* THE UNIVERSAL VOICE (#73): Golu's reply is not just
+                        readable — it is LISTENABLE. The same quiet-until-
+                        visited law as the copy button keeps the transcript
+                        calm; the elder hears instead of squinting. */}
+                    {m.role === "assistant" && m.text && (
+                      <VoiceSpeakButton
+                        text={displayAssistantText(m.text)}
                         className="mt-1 px-1 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 max-sm:opacity-50 transition-opacity"
                       />
                     )}
@@ -4375,6 +4439,8 @@ export default function ChatPage() {
               onOpenCamera={() => setCameraOpen(true)}
               onAttach={(e) => void handleGalleryPick(e)}
               hasAttachments={pendingFiles.length > 0}
+              onVoiceCommand={handleVoiceCommand}
+              voiceMedium={teacherMemory?.medium ?? null}
             />
           </div>
         </footer>

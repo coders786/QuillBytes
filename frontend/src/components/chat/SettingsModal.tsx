@@ -27,6 +27,7 @@ import {
 } from "@/lib/api";
 import { downloadBackup, restoreFromBackupFile } from "@/lib/backup";
 import { localChatCount } from "@/lib/chatStore";
+import { getAutoSpeak, setAutoSpeak, stopSpeaking } from "@/lib/voice";
 
 /**
  * SettingsModal — THE CHATGPT-SHAPE SETTINGS (#55: "move the settings like
@@ -81,11 +82,16 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
   const [backupCount, setBackupCount] = useState(0);
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
+  // THE UNIVERSAL VOICE (#73): the auto-read toggle — Golu reads every
+  // settled reply aloud when it lands. Off by default (classrooms are
+  // loud; the speaker button on each reply covers the want in the moment).
+  const [autoSpeak, setAutoSpeakState] = useState(false);
 
   useEffect(() => {
     if (!open) return;
     setProfile(getProfile());
     setDirty(false);
+    setAutoSpeakState(getAutoSpeak());
     const k = getGeminiKey();
     setSavedKey(k);
     setKeyDraft("");
@@ -293,6 +299,48 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
             Profile ke sawal dobara kholein
           </button>
         )}
+
+        {/* THE UNIVERSAL VOICE (#73): Golu ki awaaz — the auto-read toggle. */}
+        <div className="pt-2 mt-2 border-t border-zinc-100">
+          <label className="flex items-center justify-between gap-3 min-h-[44px] cursor-pointer select-none">
+            <span className="min-w-0">
+              <span className="block text-[13px] font-semibold text-zinc-800 leading-tight">
+                Golu ki awaaz (auto-speak)
+              </span>
+              <span className="block text-[11px] text-zinc-400 leading-tight mt-0.5">
+                Har jawab Golu khud parhe — bina mic ke bhi sun kar samajh aayega
+              </span>
+            </span>
+            <input
+              type="checkbox"
+              className="sr-only"
+              checked={autoSpeak}
+              onChange={(e) => {
+                const on = e.target.checked;
+                setAutoSpeakState(on);
+                if (setAutoSpeak(on)) {
+                  if (!on) stopSpeaking();
+                  flashSaved(on ? "Golu ab jawab parhe ga" : "Auto-speak band");
+                } else {
+                  flashSaveFail();
+                }
+              }}
+              aria-label="Golu ki awaaz auto-speak toggle"
+            />
+            <span
+              aria-hidden="true"
+              className={`w-11 h-6 rounded-full transition relative shrink-0 ${
+                autoSpeak ? "bg-emerald-600" : "bg-zinc-300"
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
+                  autoSpeak ? "left-[22px]" : "left-0.5"
+                }`}
+              />
+            </span>
+          </label>
+        </div>
       </div>
     </section>
   );
