@@ -45,6 +45,16 @@ _VID_KIND = "topic_video"
 
 _YT_RE = re.compile(r"(?:youtube\.com/watch\?(?:.*&)?v=|youtu\.be/)([\w\-]{6,})", re.IGNORECASE)
 _JUNK_HOSTS = ("pinterest.", "facebook.", "instagram.", "tiktok.", "x.com", "twitter.")
+# THE STUDY MARKERS (#71): search titles that name open study material even
+# when the URL is a landing page, not a raw .pdf — teachers open the page to
+# reach the worksheet. Deliberately generous: a false positive costs one
+# open tab; a false negative hides real material.
+_STUDY_MARKERS = (
+    "worksheet", "work sheet", "notes", "exercise", "exercises", "mcq",
+    "mcqs", "questions", "question bank", "sample paper", "test paper",
+    "past paper", "solved", "study material", "important questions",
+    "practice", "pdf",
+)
 
 
 def _norm_part(v: Optional[str], cap: int = 60) -> str:
@@ -75,6 +85,14 @@ def _probe_queries(topic: str, class_level: str, subject: str) -> Tuple[str, str
     return ws, yt
 
 
+def _is_study_material(url: str, title: str) -> bool:
+    """A direct .pdf link, or a title that names open study material."""
+    if _looks_like_pdf_url(url):
+        return True
+    t = title.lower()
+    return any(m in t for m in _STUDY_MARKERS)
+
+
 def _classify(results: List[Dict[str, str]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
     """URL-shape classification, metadata ONLY — no fetching, no text dumps."""
     pdfs: List[Dict[str, Any]] = []
@@ -101,7 +119,7 @@ def _classify(results: List[Dict[str, str]]) -> Tuple[List[Dict[str, Any]], List
                 "url": f"https://www.youtube.com/watch?v={vid}",
                 "excerpt": str(r.get("snippet") or "")[:180],
             })
-        elif _looks_like_pdf_url(url) or "worksheet" in title.lower() or "notes" in title.lower():
+        elif _is_study_material(url, title):
             if url in seen_pdf:
                 continue
             seen_pdf.add(url)
