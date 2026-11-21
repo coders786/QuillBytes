@@ -2566,3 +2566,66 @@ PROD verified by curl: homepage 200, backend healthy with gemini_configured true
 Golu icon.svg serving live, onboarding status responding — and browser-checked on
 https://sonar-docs.vercel.app: the wizard renders the full custom set and GoluMark sits in
 the header of production itself. Next per the ship order: P2 board blueprints.
+
+## #76 — 2026-11-22 · THE PICKER FIX: a saved format reaches every design shelf, and the five-minute freeze dies
+
+The report: "the template saver is not working. I uploaded an image and it is showing in the
+chat sidebar template but not in the design picker or template selector — and other UX logical
+bugs." Every word traced to a real defect, and the biggest one was hiding under the save card.
+
+THE THREE-STORE DISCONNECT: a format saved from a photo landed in the SERVER store
+(POST /api/templates) — visible in the Saved Templates door and nowhere else. The design
+picker (CategoryTemplateFlow's "Aap ke apne designs" shelf) read ONLY the IndexedDB vault
+(#46's userTemplates); TemplateQuestionModal reads the catalog. Three stores, one teacher,
+and the format they saved was invisible where they look for it. THE ONE SHELF LAW: page.tsx
+now fetches the server list on mount (fetchSavedTemplates, silent catch), re-fetches the
+moment a save lands, and unions it with the vault into `shelfUserTemplates` — vault designs
+first, then every server format the vault does not mirror (keyed by title), summary-only
+records (base_html null) stay out: a shelf card must be a real design, never a dead tile.
+Both CategoryTemplateFlow sites take the shelf. A server pick maps to `srv:<id>`, rides the
+same `pendingUserTplRef.html` lane as a vault pick, and now highlights when picked
+(`aria-selected` + the ink border — the old card ALWAYS said aria-selected={false}, a lying
+listbox).
+
+THE GUARANTEED DESIGN (backend): the deeper rot — a saved format could carry NO design at
+all. The rules fallback emitted `base_html: None`, and the photo path FORCED it to None even
+when a model read lost its skeleton; the record saved, the door's Use button disabled
+("Design missing — sirf summary saved thi"), the shelf would never show it. Now
+`format_copier.summary_to_base_html()` builds a real, deterministic A4 skeleton from the
+summary's own truth (detected title band, date/marks meta line, section structure with marks
+chips, column layout, placeholders only — HTML-escaped, the detector's law holds); it runs in
+the rules fallback, in `_coerce_summary` when a model read skips the html, and on the photo
+path. THE ONE-TIME HEAL: `template_store.list_templates` heals every old summary-only record
+on read — in memory AND persisted (durable doc or mirror row) — so the user's existing broken
+save came back to life the moment the new build served its first list.
+
+THE FIVE-MINUTE FREEZE (the bug under the bug, found live in the prod browser loop): the
+Save karein spinner spun forever and the network log showed the POST never sent. The
+Vision QA self-heal (a background POST that screenshots the landed doc and can run a VLM
+rewrite) rode the SAME single-flight `queuedFetch` FIFO — it held the queue head for its
+whole multi-minute run (300s watchdog), freezing EVERY user action behind it: saves, the
+door, memory fetches, everything. THE BACKGROUND LANE: vision-qa now rides `backgroundFetch`
+— plain fetch, its own 240s watchdog, zero queue contention (the queue stays for the short
+request/response pairs it exists to sequence). Verified live: the save fired and 201'd the
+moment the lane change landed.
+
+THE SMALL LIES: two mangled Tailwind classes — `sm:w-in(760px,94vw)]` on the Saved Templates
+door and `sm:w-in(860px,94vw)]` on the doc viewer — the arbitrary-value brackets were broken,
+so both modals rendered unbounded on desktop; restored to `sm:w-[min(...,94vw)]`. The
+sidebar chip said "Saved Format" while opening SavedDocsPanel (the document library) — it
+says "Saved Docs" now. The save toast tells the truth about where the format went.
+
+GATES: pytest 522 (7 new: the builder's structure + bounds, HTML-escape of detected junk,
+rules-fallback carries a design, coercion builds when the model loses the skeleton, the
+photo-path build with a fake client, the list-time heal served AND persisted, and heal
+leaves records with a design untouched); tsc clean; BROWSER-verified in the sandbox (mirror
+mode): seeded a base_html-null record via curl, the list served it healed (2,164-char
+design), the door showed it with Use ENABLED, Use landed the pick + toast, the frontend
+fetched /api/templates on mount; PROD verified end-to-end with the real key: paper photo
+uploaded through the composer, the turn digitized it (CLASS 6 MATH TEST), detect read it at
+Confidence 95% (Simple Box Header Math Test, Section A 15 / Section B 25), Save karein → 201
+instantly (no freeze), the design picker's shelf showed the saved format as a real A4
+thumbnail ("Aap ke apne designs"), the pick highlighted the card, the ask rode the design
+("Selected template: Simple Box Header Math Test... an EDIT of the current document"), and a
+fresh document landed on it. Console clean throughout. Next per the ship order: P2 board
+blueprints.

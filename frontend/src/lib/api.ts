@@ -1301,6 +1301,30 @@ export function isSessionGoneError(e: unknown): boolean {
  *  The error message is bilingual Roman Urdu + English (user mandate). */
 const AGENT_TURN_TIMEOUT_MS = 300_000;
 
+/** THE BACKGROUND LANE (the template-save fix): long-running, fire-and-behind
+ *  calls — the Vision QA self-heal rounds — ride NO queue. The single-flight
+ *  FIFO exists for instance affinity of SHORT request/response pairs; a
+ *  multi-minute VLM round sitting at its head froze EVERY user action behind
+ *  it (the Save karein spinner spun for five minutes and the teacher gave
+ *  up — "the template saver is not working"). Plain fetch, its own
+ *  watchdog, zero queue contention. */
+const BACKGROUND_TIMEOUT_MS = 240_000;
+
+async function backgroundFetch(url: string, init: RequestInit): Promise<Response> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), BACKGROUND_TIMEOUT_MS);
+  try {
+    return await fetch(url, { ...init, signal: ctrl.signal });
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") {
+      throw new Error("Vision QA waqt poora ho gaya — background check ruk gaya.");
+    }
+    throw e;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function agentTurnFetch(url: string, init: RequestInit, signal?: AbortSignal): Promise<Response> {
   const ctrl = new AbortController();
   let timedOut = false;
@@ -2275,7 +2299,7 @@ export async function runVisionQA(
   docId: string,
   screenshots: string[]
 ): Promise<VisionQAResult> {
-  const res = await agentTurnFetch(`${API_BASE}/compose/${sessionId}/vision-qa`, {
+  const res = await backgroundFetch(`${API_BASE}/compose/${sessionId}/vision-qa`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),
     body: JSON.stringify({ doc_id: docId, screenshots }),

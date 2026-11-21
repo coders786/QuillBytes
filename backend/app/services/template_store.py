@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 
 from app.models.saved_template import SavedTemplate
 from app.services import git_store
+from app.services.format_copier import summary_to_base_html
 
 _DOC_NAME = "templates"
 
@@ -148,6 +149,82 @@ def _resync_mirror(db: Session, scope: str, records: List[Dict[str, Any]]) -> No
     db.commit()
 
 
+def _needs_design(rec: Dict[str, Any]) -> bool:
+    """A summary-only record (the old bug): no base_html but a summary body
+    that a design can be built from."""
+    if rec.get("base_html"):
+        return False
+    sections = rec.get("sections_json")
+    header = rec.get("header_json")
+    return (isinstance(sections, list) and len(sections) > 0) or isinstance(header, dict)
+
+
+def _heal_summary(rec: Dict[str, Any]) -> Dict[str, Any]:
+    """The record's saved fields in the summary shape the builder reads."""
+    return {
+        "name_suggestion": rec.get("name") or "Copied format",
+        "kind": rec.get("kind") or "paper",
+        "header": rec.get("header_json") or {},
+        "fonts": rec.get("fonts_json") or {},
+        "sections": rec.get("sections_json") or [],
+        "styling": rec.get("styling_json") or {},
+    }
+
+
+def heal_missing_designs(
+    db: Session, scope: str, records: List[Dict[str, Any]], durable: bool
+) -> List[Dict[str, Any]]:
+    """THE ONE-TIME HEAL (the summary-only dead records of the old bug):
+    every saved template without a design gets the deterministic skeleton
+    built from its own summary — in memory (the served list), and persisted
+    once (the durable doc or the mirror row), so the door's Use enables and
+    the design picker's shelf can finally lead with it. Junk bodies that
+    cannot build just stay as they are — nothing crashes."""
+    healed = 0
+    healed_ids: set = set()
+    for rec in records:
+        if not _needs_design(rec):
+            continue
+        try:
+            rec["base_html"] = summary_to_base_html(_heal_summary(rec))
+            healed += 1
+            healed_ids.add(str(rec.get("id")))
+        except Exception:  # noqa: BLE001 — a heal never breaks the list
+            rec["base_html"] = None
+    if not healed:
+        return records
+
+    if durable and git_store.enabled():
+        try:
+            def _mut(d: Dict[str, Any]) -> Dict[str, Any]:
+                tpls = d.get("templates", [])
+                for r in tpls:
+                    if isinstance(r, dict) and str(r.get("id")) in healed_ids:
+                        match = next(
+                            (x for x in records if str(x.get("id")) == str(r.get("id"))),
+                            None,
+                        )
+                        if match:
+                            r["base_html"] = match["base_html"]
+                return d
+
+            git_store.mutate_doc(
+                scope, _DOC_NAME, _mut, "heal summary-only template designs"
+            )
+        except git_store.GitStoreError:
+            pass  # the in-memory heal still serves this list
+    else:
+        try:
+            for m in db.query(SavedTemplate).filter(SavedTemplate.institution_id == scope).all():
+                rec = next((r for r in records if str(r.get("id")) == str(m.id)), None)
+                if rec and rec.get("base_html") and not m.base_html:
+                    m.base_html = rec["base_html"]
+            db.commit()
+        except Exception:  # noqa: BLE001 — the mirror is a cache
+            db.rollback()
+    return records
+
+
 def list_templates(db: Session, institution_id: Optional[str], kind: Optional[str] = None) -> Tuple[List[Dict[str, Any]], bool]:
     scope = _scope(institution_id)
     durable = False
@@ -170,6 +247,7 @@ def list_templates(db: Session, institution_id: Optional[str], kind: Optional[st
         records = [record_from_model(m) for m in rows]
     if kind:
         records = [r for r in records if r.get("kind") == kind]
+    records = heal_missing_designs(db, scope, records, durable)
     records.sort(key=lambda r: str(r.get("updated_at") or ""), reverse=True)
     return records, durable
 

@@ -72,7 +72,9 @@ export default function SessionSidebar({
   onClose?: () => void;
   /** The desktop rail's collapse — every surface can close. */
   onCollapse?: () => void;
-  /** "Mera Saved Format" — the saved exam formats shelf (#70 templates). */
+  /** "Saved Docs" — the library of every document this device made
+   *  (the panel is SavedDocsPanel; the old "Saved Format" label lied about
+   *  what opens — the picker fix keeps formats in the design shelves). */
   onOpenSavedDocs?: () => void;
   /** "Madad Chahiye?" — the plain-language guide (one-tap, always visible). */
   onOpenHelp?: () => void;
@@ -328,14 +330,14 @@ export default function SessionSidebar({
           <button
             onClick={onOpenSavedDocs}
             className="w-full min-h-[52px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-3 transition"
-            title="Aap ke saved formats aur documents"
-            aria-label="Saved format kholein"
+            title="Aap ke banaye hue tamam documents — har chat ka A4 yahan mehfooz"
+            aria-label="Saved Documents kholein"
           >
             <span className="w-9 h-9 shrink-0 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
               <BookOpenCheck className="w-5 h-5" strokeWidth={2} />
             </span>
             <span className="flex-1 min-w-0 text-[16px] font-semibold text-zinc-800">
-              Saved Format
+              Saved Docs
               {savedDocsCount > 0 && (
                 <span className="ml-1.5 text-[13px] font-bold text-zinc-400">
                   ({savedDocsCount})

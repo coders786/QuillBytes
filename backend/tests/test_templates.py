@@ -239,3 +239,168 @@ def test_detect_without_input_raises():
 
     with pytest.raises(ValueError):
         detect_format(None, _T, None, image_data_url=None, text=None)
+
+
+# ---------------------------------------------------------------------------
+# THE GUARANTEED DESIGN (#77): a saved format always carries a real design —
+# the builder, the coercion fallback, and the list-time heal.
+# ---------------------------------------------------------------------------
+
+def test_summary_to_base_html_builds_usable_skeleton():
+    from app.services.format_copier import summary_to_base_html
+
+    summary = {
+        "name_suggestion": "Class 6 Science Paper",
+        "kind": "paper",
+        "header": {"exam_title_format": "Class 6 Science Paper", "date_line": "Date: ____", "columns_layout": None},
+        "fonts": {"title_pt": 22},
+        "sections": [
+            {"title": "Section A", "instructions": "Choose the correct answer", "marks_hint": "20"},
+            {"title": "Section B", "instructions": None, "marks_hint": None},
+        ],
+        "styling": {"columns": 1, "marks_column": True},
+    }
+    html = summary_to_base_html(summary)
+    assert html.startswith("<!DOCTYPE html>")
+    assert "<html" in html and "</html>" in html and "<style>" in html
+    assert "Class 6 Science Paper" in html
+    assert "Section A" in html and "Section B" in html
+    assert "20" in html  # the marks hint chip
+    assert "210mm" in html  # the A4 page box
+    assert len(html) < 120_000
+
+
+def test_summary_to_base_html_escapes_and_survives_junk():
+    from app.services.format_copier import summary_to_base_html
+
+    html = summary_to_base_html({
+        "name_suggestion": "<script>alert(1)</script>",
+        "kind": "banana",
+        "header": {"exam_title_format": "<img src=x onerror=alert(2)>"},
+        "sections": "not-a-list",
+        "styling": None,
+    })
+    assert "<script>alert(1)</script>" not in html
+    assert "<img src=x" not in html
+    assert "&lt;img src=x" in html  # the detected title escapes, never executes
+    assert "Section A" in html  # junk sections fall back to the safe default
+
+
+def test_rules_fallback_now_carries_a_design():
+    out = _rules_fallback(SAMPLE_OCR)
+    assert out["kind"] == "paper"
+    assert out["base_html"] and out["base_html"].strip().startswith("<!DOCTYPE html>")
+    assert "Section A" in out["base_html"]  # the OCR's own section titles
+
+
+def test_coercion_builds_design_when_model_loses_skeleton():
+    out = _coerce_summary({
+        "name_suggestion": "Leave Application",
+        "kind": "document",
+        "header": {"exam_title_format": "Leave Application"},
+        "sections": [],
+        "base_html": None,
+    })
+    assert out["base_html"], "a summary-only save must never leave detection"
+    assert "Leave Application" in out["base_html"]
+
+
+def test_detect_photo_read_gets_built_design(monkeypatch):
+    """The photo path's explicit old bug: `base_html = None` — now the build.
+    A model read that lands a summary but loses the skeleton still leaves
+    detection with a real, usable design."""
+    import json as _json
+
+    from app.services import format_copier
+
+    summary_body = {
+        "name_suggestion": "Photo Copied Paper",
+        "kind": "paper",
+        "header": {"exam_title_format": "Photo Copied Paper"},
+        "sections": [{"title": "Section A", "marks_hint": "10"}],
+        "styling": {"columns": 1},
+        "base_html": None,  # the model skipped the skeleton
+        "confidence": 0.8,
+        "notes_roman_urdu": "test",
+    }
+
+    class _FakeTypes:
+        class Part:
+            @staticmethod
+            def from_bytes(data=None, mime_type=None):
+                return object()
+
+            @staticmethod
+            def from_text(text=None):
+                return object()
+
+        class Content:
+            def __init__(self, role=None, parts=None):
+                pass
+
+        class GenerateContentConfig:
+            def __init__(self, **kw):
+                pass
+
+    class _FakeModels:
+        def generate_content(self, model=None, contents=None, config=None):
+            return type(
+                "R", (), {"text": _json.dumps(summary_body)}
+            )()
+
+    class _FakeClient:
+        models = _FakeModels()
+
+    summary = format_copier.detect_format(
+        lambda *a, **kw: _FakeClient(), _FakeTypes, lambda builder, call: call(builder()),
+        image_data_url="data:image/png;base64,aGVsbG8=",
+    )
+    assert summary["engine"] == "model"
+    assert summary["base_html"], "photo detect never ships a designless summary"
+    assert "Photo Copied Paper" in summary["base_html"]
+    assert "Section A" in summary["base_html"]
+
+
+def test_list_heals_summary_only_records(db_session, mirror_only):
+    """The user's broken save (base_html null) heals on list — served AND
+    persisted — so the door's Use enables and the picker can lead with it."""
+    rec, _durable = template_store.create_template(
+        db_session,
+        "inst-heal",
+        {
+            "name": "Old Broken Save",
+            "kind": "paper",
+            "header_json": {"exam_title_format": "Old Broken Save"},
+            "sections_json": [{"title": "Section A", "marks_hint": "20"}],
+            "styling_json": {},
+            "base_html": None,  # the old bug's dead record
+            "source": "copied",
+        },
+    )
+    assert rec["base_html"] is None  # create does not invent history
+    recs, _d = template_store.list_templates(db_session, "inst-heal")
+    healed = next(r for r in recs if r["id"] == rec["id"])
+    assert healed["base_html"], "the list must heal a summary-only record"
+    assert "Old Broken Save" in healed["base_html"]
+    # the heal PERSISTS: a second list serves the stored design
+    recs2, _d2 = template_store.list_templates(db_session, "inst-heal")
+    assert next(r for r in recs2 if r["id"] == rec["id"])["base_html"] == healed["base_html"]
+
+
+def test_heal_leaves_records_with_a_design_alone(db_session, mirror_only):
+    rec, _ = template_store.create_template(
+        db_session,
+        "inst-keep",
+        {
+            "name": "Has Design",
+            "kind": "paper",
+            "header_json": {},
+            "sections_json": [{"title": "Section A"}],
+            "styling_json": {},
+            "base_html": "<html><body>my own design</body></html>",
+            "source": "copied",
+        },
+    )
+    recs, _d = template_store.list_templates(db_session, "inst-keep")
+    kept = next(r for r in recs if r["id"] == rec["id"])
+    assert kept["base_html"] == "<html><body>my own design</body></html>"

@@ -1,0 +1,6 @@
+{"seq": 1, "ts": 1795300198.411, "type": "status", "stage": "queued", "message": "Batch 'certainty event batch' — 1 page(s) queued"}
+{"seq": 2, "ts": 1795300198.412, "type": "status", "stage": "page", "page_no": 1, "total_pages": 1, "filename": "page_01.jpg", "message": "Page 1/1: page_01.jpg"}
+{"seq": 3, "ts": 1795300198.419, "type": "status", "stage": "quality", "message": "Python page-quality report — 600x600 (0.36MP) · sharpness 74/100 (crisp, cv2-laplacian) · low contrast (std 27.0) · very bright (wash-out risk on thin strokes) (mean 251.5)"}
+{"seq": 4, "ts": 1795300198.419, "type": "status", "stage": "zoom", "message": "Zoom re-read skipped (error) — first-pass readings kept"}
+{"seq": 5, "ts": 1795300198.419, "type": "certainty", "score": 100, "band": "high", "message": "Python certainty score: 100/100 (HIGH) — no evidence penalties"}
+{"seq": 6, "ts": 1795300198.421, "type": "status", "stage": "done", "result": {"elapsed_seconds": 0, "pages": 1}, "message": "Extraction complete — 1 page(s) saved"}

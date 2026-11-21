@@ -85,6 +85,7 @@ import {
   fetchComposeSession,
   fetchComposeTemplates,
   fetchHealth,
+  fetchSavedTemplates,
   fetchTopicRadar,
   forgetSession,
   getChatModel,
@@ -125,6 +126,7 @@ import {
   type PanelData,
   type SkillEvent,
   type OnboardingQuestion,
+  type SavedTemplateRecord,
   type TeacherMemoryProfile,
   type TopicRadarItem,
   type TemplateDef,
@@ -629,6 +631,12 @@ export default function ChatPage() {
   // composer, never stacked — formatOfferRef mirrors it for the send closure).
   const [savedTemplateHtml, setSavedTemplateHtml] = useState<string | null>(null);
   const [savedDoorOpen, setSavedDoorOpen] = useState(false);
+  // THE ONE SHELF LAW (the picker fix): the server's saved formats used to
+  // live in a store the design picker never read — a format saved from a
+  // photo showed in the door and NOWHERE else. serverTemplates is the
+  // server's list; shelfUserTemplates below unions it with the vault's
+  // own designs, so EVERY saved format leads EVERY design shelf.
+  const [serverTemplates, setServerTemplates] = useState<SavedTemplateRecord[]>([]);
   const [formatOffer, setFormatOffer] = useState<{
     suggestion: FormatSuggestion;
     sourceImage: string | null;
@@ -1390,6 +1398,42 @@ export default function ChatPage() {
     void listUserTemplates().then(setUserTemplates).catch(() => setUserTemplates([]));
   }, []);
   useEffect(refreshUserTemplates, [refreshUserTemplates]);
+  // THE SERVER SHELF (the picker fix): the saved formats live server-side —
+  // fetched on mount and re-fetched the moment a save lands, then unioned
+  // into the shelf below. Silent catch: an unreachable store empties the
+  // server half, never the shelf.
+  const refreshSavedTemplates = useCallback(() => {
+    void fetchSavedTemplates()
+      .then((d) => setServerTemplates(Array.isArray(d.templates) ? d.templates : []))
+      .catch(() => setServerTemplates([]));
+  }, []);
+  useEffect(refreshSavedTemplates, [refreshSavedTemplates]);
+  // THE ONE SHELF (the picker fix, the union): vault designs first, then
+  // every server-saved format that the vault does not already mirror —
+  // keyed by TITLE (a fresh save exists in both stores with the same name;
+  // an older server-only record — the user's broken save — surfaces here
+  // for the first time). Summary-only records (base_html null, the old
+  // bug's leftovers the server heal could not rebuild) stay out: a shelf
+  // card must be a real design, never a dead tile.
+  const shelfUserTemplates = useMemo<UserTemplate[]>(() => {
+    const out: UserTemplate[] = [...userTemplates];
+    const seen = new Set(userTemplates.map((u) => u.title.trim().toLowerCase()));
+    for (const t of serverTemplates) {
+      const html = (t.base_html || "").trim();
+      const title = (t.name || "").trim();
+      if (!html || !title) continue;
+      const key = title.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({
+        id: `srv:${t.id}`,
+        title,
+        html,
+        ts: Date.parse(t.updated_at || "") || Date.now(),
+      });
+    }
+    return out;
+  }, [userTemplates, serverTemplates]);
   // When the upload tile starts a digitize turn, the flag rides it — the
   // landing registers the artifact as the teacher's reusable template.
   const templateCaptureRef = useRef<string | null>(null);
@@ -3949,7 +3993,7 @@ export default function ChatPage() {
                           busy={sending}
                           onOpenQuestions={openQuestionModal}
                           onBuildOwn={buildOwnDesign}
-                          userTemplates={userTemplates}
+                          userTemplates={shelfUserTemplates}
                           onPickUserTemplate={pickUserTemplate}
                           onUploadTemplate={uploadOwnTemplate}
                           onRemoveUserTemplate={removeUserTemplate}
@@ -4020,7 +4064,7 @@ export default function ChatPage() {
                   busy={sending}
                   onOpenQuestions={openQuestionModal}
                   onBuildOwn={buildOwnDesign}
-                  userTemplates={userTemplates}
+                  userTemplates={shelfUserTemplates}
                   onPickUserTemplate={pickUserTemplate}
                   onUploadTemplate={uploadOwnTemplate}
                   onRemoveUserTemplate={removeUserTemplate}
@@ -4359,8 +4403,13 @@ export default function ChatPage() {
                 suggestion={formatOffer.suggestion}
                 sourceImage={formatOffer.sourceImage ?? undefined}
                 onSaved={(t) => {
+                  // THE PICKER FIX: the save lands server-side — refresh the
+                  // server shelf so the format LEADS the design picker (and
+                  // every other shelf) without a reload. The server heal now
+                  // guarantees every save carries a real design.
+                  refreshSavedTemplates();
                   setToast(
-                    `Format save ho gaya — ab har baar ek tap mein yahi format ("${t.name}")`
+                    `Format save ho gaya ("${t.name}") — ab design picker aur Saved Templates dono mein milega`
                   );
                   window.setTimeout(() => setToast(null), 5200);
                   setFormatOffer(null);

@@ -277,15 +277,24 @@ export default function CategoryTemplateFlow({
               role="listbox"
               aria-label="Aap ke apne designs — tap karein"
             >
-              {userTemplates.map((t) => (
+              {userTemplates.map((t) => {
+                // THE PICK TRUTH: a picked own design (vault or server shelf)
+                // highlights like a catalog pick — the check state must never
+                // lie about what rides the next turn.
+                const picked = pickedTemplateId === `user:${t.id}`;
+                return (
                 <div key={t.id} className="relative shrink-0" style={{ width: CARD_W }}>
                   <button
                     role="option"
-                    aria-selected={false}
+                    aria-selected={picked}
                     disabled={busy}
                     onClick={() => onPickUserTemplate?.(t)}
                     title={`${t.title} — isi format ka naya document`}
-                    className="group w-full text-left rounded-2xl border border-emerald-200 hover:border-emerald-400 hover:shadow-sm transition disabled:opacity-60"
+                    className={`group w-full text-left rounded-2xl border transition disabled:opacity-60 ${
+                      picked
+                        ? "border-zinc-800 shadow-md"
+                        : "border-emerald-200 hover:border-emerald-400 hover:shadow-sm"
+                    }`}
                   >
                     <LazyTemplateThumb html={t.html} title={t.title} />
                     <div className="px-2.5 pt-2 pb-1.5">
@@ -313,7 +322,8 @@ export default function CategoryTemplateFlow({
                     <Trash2 className="w-3 h-3" />
                   </button>
                 </div>
-              ))}
+                );
+              })}
             </div>
           ) : (
             <p className="text-[11px] text-zinc-400 font-medium leading-snug">

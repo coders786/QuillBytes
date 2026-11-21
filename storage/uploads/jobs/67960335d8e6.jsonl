@@ -1,0 +1,12 @@
+{"seq": 1, "ts": 1795298902.4, "type": "status", "stage": "queued", "message": "Job 67960335d8e6 accepted for batch 'hyper banner batch'"}
+{"seq": 2, "ts": 1795298902.4, "type": "status", "stage": "queued", "message": "⚡ HYPER-THINK MODE requested — the engine will reason integrally (thinking=high), spend up to 6 python code rounds / 20 crops per page, run a deep-thinking audit round, and compute a python certainty (surity) score. Slower by design."}
+{"seq": 3, "ts": 1795298902.567, "type": "status", "stage": "engine", "message": "Runtime warmup complete in 0.17s — SDK + 0 API-key client(s) + 1 image payload(s) pre-built at request CPU"}
+{"seq": 4, "ts": 1795298902.58, "type": "status", "stage": "queued", "message": "Batch 'hyper banner batch' — 1 page(s) queued"}
+{"seq": 5, "ts": 1795298902.58, "type": "status", "stage": "page", "page_no": 1, "total_pages": 1, "filename": "page_01.jpg", "message": "Page 1/1: page_01.jpg"}
+{"seq": 6, "ts": 1795298902.59, "type": "status", "stage": "quality", "message": "Python page-quality report — 600x600 (0.36MP) · sharpness 74/100 (crisp, cv2-laplacian) · low contrast (std 27.0) · very bright (wash-out risk on thin strokes) (mean 251.5)"}
+{"seq": 7, "ts": 1795298902.59, "type": "status", "stage": "quality", "message": "Python page-quality report — 600x600 (0.36MP) · sharpness 74/100 (crisp, cv2-laplacian) · low contrast (std 27.0) · very bright (wash-out risk on thin strokes) (mean 251.5)"}
+{"seq": 8, "ts": 1795298902.59, "type": "status", "stage": "engine", "message": "⚡ HYPER-THINK MODE engaged — integral reasoning ON (thinking=high), python tool budget RAISED to 6 code rounds / 20 crops, mandatory crop-verification round, deep-thinking audit, python certainty scoring"}
+{"seq": 9, "ts": 1795298902.59, "type": "status", "stage": "prompt", "message": "Master prompt loaded (22211 chars) + task instructions (schema-constrained decoding: ON (tool-free pass))"}
+{"seq": 10, "ts": 1795298902.59, "type": "status", "stage": "engine", "message": "GEMINI_API_KEY not configured — running the local agentic VLM runtime"}
+{"seq": 11, "ts": 1795298902.59, "type": "status", "stage": "engine", "message": "Engine: glm-5v-turbo (local fallback — GEMINI_API_KEY not configured)"}
+{"seq": 12, "ts": 1795298902.598, "type": "status", "stage": "error", "message": "Extraction error: Local VLM ocr-service unreachable at http://127.0.0.1:3030: [Errno 111] Connection refused"}

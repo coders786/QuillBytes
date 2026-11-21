@@ -13,6 +13,7 @@ tiny, the JSON is bounded). A rule-based fallback keeps detection alive on
 deployments without a key — honest `confidence` and `engine` fields tell the
 UI which brain ran, so a weak read never masquerades as a strong one.
 """
+import html
 import json
 import re
 from typing import Any, Dict, Optional
@@ -63,7 +64,7 @@ def _rules_fallback(text: str) -> Dict[str, Any]:
     if total_marks:
         header["total_marks_hint"] = total_marks
     two_col = bool(re.search(r"\(؟?الف\)\s*.*\(ب\)", text or "")) or "Two columns" in (text or "")
-    return {
+    out = {
         "name_suggestion": (header.get("exam_title_format") or "Copied format")[:40],
         "kind": "paper" if sections or total_marks else "document",
         "header": header,
@@ -75,6 +76,100 @@ def _rules_fallback(text: str) -> Dict[str, Any]:
         "notes_roman_urdu": "Simple copy — hisaab lagaya gaya hai, design khud set karein.",
         "engine": "rules",
     }
+    out["base_html"] = summary_to_base_html(out)
+    return out
+
+
+def _esc(s: Any) -> str:
+    """HTML-escape a summary field — the builder interpolates detected text
+    (a photo's title line can carry any characters), never raw."""
+    return html.escape(str(s or ""), quote=True)
+
+
+def summary_to_base_html(summary: Dict[str, Any]) -> str:
+    """THE GUARANTEED DESIGN: every saved format leaves detection with a real,
+    usable A4 skeleton — even a rules-engine summary (or a model read that
+    lost its skeleton) builds one here, deterministic and key-free.
+
+    THE BUG IT KILLS (#77): a summary-only save was a dead record everywhere —
+    the door's Use button disabled ("design missing") and the design picker
+    never showed it, because a record with no html cannot lead a shelf. Now
+    "Save karein" always lands a design the next turn can ride.
+
+    The skeleton speaks the summary's own truth: the detected title, its
+    date/meta line, the section structure with marks hints, the column
+    layout and the marks column — placeholders only, never the sample's
+    real questions (the detector's law)."""
+    header = summary.get("header") if isinstance(summary.get("header"), dict) else {}
+    styling = summary.get("styling") if isinstance(summary.get("styling"), dict) else {}
+    fonts = summary.get("fonts") if isinstance(summary.get("fonts"), dict) else {}
+    sections = [s for s in (summary.get("sections") or []) if isinstance(s, dict)]
+    if not sections:
+        sections = [{"title": "Section A", "instructions": None, "marks_hint": None, "question_style": None}]
+
+    title = _esc(header.get("exam_title_format") or summary.get("name_suggestion") or "Document")
+    date_line = _esc(header.get("date_line") or "")
+    columns_layout = _esc(header.get("columns_layout") or "")
+    marks_hint = _esc(header.get("total_marks_hint") or "")
+    try:
+        title_pt = int(fonts.get("title_pt") or 20)
+    except (TypeError, ValueError):
+        title_pt = 20
+    title_pt = max(14, min(34, title_pt))
+    cols = 2 if (styling.get("columns") == 2 or columns_layout.lower().startswith("two")) else 1
+    kind = summary.get("kind")
+
+    # The meta band: date line + columns layout + total marks, only the
+    # truths the summary actually carries.
+    meta_bits = [b for b in (date_line, columns_layout, (f"Total Marks: {marks_hint}" if marks_hint else "")) if b]
+    meta_html = (
+        f'<div class="meta">{" &nbsp;·&nbsp; ".join(meta_bits)}</div>' if meta_bits else ""
+    )
+
+    def _section_html(i: int, s: Dict[str, Any]) -> str:
+        st = _esc(s.get("title") or f"Section {chr(64 + i + 1)}")
+        instr = _esc(s.get("instructions") or "")
+        mh = _esc(s.get("marks_hint") or "")
+        marks_chip = f'<span class="marks">{mh}</span>' if mh else ""
+        instr_html = f'<p class="instr">{instr}</p>' if instr else ""
+        questions = "".join(
+            f'<div class="q"><span class="qn">Question {n}</span><span class="placeholder">(الف)</span></div>'
+            for n in range(1, 4)
+        )
+        return (
+            f'<section><div class="sec-head"><h2>{st}</h2>{marks_chip}</div>'
+            f"{instr_html}<div class=\"qs\">{questions}</div></section>"
+        )
+
+    body = "".join(_section_html(i, s) for i, s in enumerate(sections[:8]))
+    grid = f"display:grid;grid-template-columns:1fr 1fr;gap:18px;" if cols == 2 else ""
+    kind_label = _esc(kind if kind in ("paper", "document") else "paper")
+
+    return (
+        '<!DOCTYPE html>\n<html lang="ur"><head><meta charset="utf-8"/>'
+        f"<title>{title}</title>\n<style>\n"
+        "@page{size:A4;margin:0}\n"
+        "*{box-sizing:border-box;margin:0;padding:0}\n"
+        "body{font-family:'Scheherazade New','SIL Lateef',serif;background:#f1f1f2;padding:24px}\n"
+        ".page{width:210mm;min-height:297mm;margin:0 auto;background:#fff;padding:56px 60px;box-shadow:0 1px 4px rgba(0,0,0,.12)}\n"
+        f'.band{{text-align:center;border-bottom:3px double #17171b;padding-bottom:14px;margin-bottom:18px}}\n'
+        f"h1{{font-size:{title_pt}pt;font-weight:700;line-height:1.35}}\n"
+        ".meta{margin-top:6px;font-size:11pt;color:#333;display:flex;justify-content:center;gap:10px;flex-wrap:wrap}\n"
+        "section{margin-top:22px}\n"
+        ".sec-head{display:flex;justify-content:space-between;align-items:baseline;border-bottom:1.5px solid #17171b;padding-bottom:4px}\n"
+        "h2{font-size:14pt;font-weight:700}\n"
+        ".marks{font-size:10.5pt;color:#17171b;border:1px solid #17171b;border-radius:10px;padding:1px 10px;white-space:nowrap}\n"
+        ".instr{font-size:11pt;color:#444;margin-top:6px;font-style:italic}\n"
+        f".qs{{{grid}}}\n"
+        ".q{display:flex;justify-content:space-between;gap:14px;margin-top:16px;font-size:12pt}\n"
+        ".qn{font-weight:700}\n"
+        ".placeholder{color:#b3b3b8;font-size:10.5pt}\n"
+        "</style></head><body>\n"
+        f'<div class="page" data-kind="{kind_label}">\n'
+        f'<div class="band"><h1>{title}</h1>{meta_html}</div>\n'
+        f'{body}\n'
+        "</div>\n</body></html>"
+    )
 
 
 def _coerce_summary(data: Dict[str, Any]) -> Dict[str, Any]:
@@ -93,6 +188,11 @@ def _coerce_summary(data: Dict[str, Any]) -> Dict[str, Any]:
     }
     if out["base_html"] and len(out["base_html"]) > 120_000:
         out["base_html"] = out["base_html"][:120_000]
+    if not out["base_html"]:
+        # THE GUARANTEED DESIGN: a model read that lost its skeleton (or
+        # answered the summary but skipped the html) still leaves with a
+        # real, usable A4 design — a save can never land a dead record.
+        out["base_html"] = summary_to_base_html(out)
     return out
 
 
@@ -148,8 +248,9 @@ def detect_format(
         summary = rotating(client_builder, _call)
         if image_data_url and not summary.get("base_html"):
             # A photo read that lost the skeleton still ships the summary —
-            # the save card shows exactly what was detected (ROADMAP risk note).
-            summary["base_html"] = None
+            # now WITH a built design (the guaranteed-design law): the save
+            # card shows what was detected AND lands a usable record.
+            summary["base_html"] = summary_to_base_html(summary)
         return summary
     except Exception:  # noqa: BLE001 — detection never breaks the flow
         if trimmed_text:
