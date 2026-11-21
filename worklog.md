@@ -1687,3 +1687,157 @@ document card where nobody finds them, and nothing told the teacher a file was b
 - THE SMALLER HONESTY FIXES: track `mute` joins the dead-mic state machine (sticky red + the one auto re-check — the old 3.8s whisper posed as live); track `ended` ends sticky; the LIVE brain's silent relay fallback (a live pick that refuses to connect used to swap to the relay with ZERO feedback while the picker kept saying "Live 3.1") now says its one honest line: "Live dimagh nahi khula — filhaal relay par bol raha hoon" (both the picked-live and the auto-live paths).
 - GATES: tsc clean; backend untouched (433 tests green from #60); deployed dpl_7vCPaRrtoc8ByRkEiroCqFxiPc5e, alias 200.
 - LIVE E2E ON PROD (agent-browser, the exact failure reproduced end-to-end): a `getUserMedia` override returning a synthetic SILENT track armed the session into the teacher's exact state (MIC LIVE over a dead track) — the verdict landed at t+5s, the auto-heal ran and failed honestly, and the sticky red state held at t+13s+ (red badge + meter, sticky line verbatim, red composer mark, honest placeholder, retry pill — VLM-read from the screenshot; the old build would have erased it all at t+8.8s). Then the override flipped to a live 200Hz tone and ONE tap on the pill: the heal swapped the stream IN PLACE, "MIC LIVE" returned, the VAD opened ("Sun raha hoon…"), and the utterance WAS SENT — a POST to /api/compose/voice/transcribe on prod (503 on a pure tone with no speech in it — the pipeline with real speech was proven in #54/#60). Clean stop, zero page errors, zero console errors across the whole run.
+
+## #62 — 2026-11-21 · THE MIC-CHAT BACKEND, BURIED AND REBORN — ONE WIRE to gemini-3.8-live (thinking off, the two document tools on, an ephemeral token the browser can never leak), the geo-verdict that finally explains "voice is still not working at all", and the one-call turn that keeps a geo-refused teacher talking — "still not working so delete the whole backend and rebuild the current mic and mic chat backend completely from scratch like conversational AI using gemini 3.8 live no thinking but function calling"
+
+User mandate (this session): voice STILL not working; use the model
+"gemini-3.8-live"; rebuild the mic + mic-chat backend completely from
+scratch as conversational AI; no thinking; function calling; walk the app
+as a non-techy user and define the experience; list the 20 frictions a
+non-techy teacher wants removed.
+
+- WHAT WAS DELETED (the whole old mic-chat backend): /voice/converse,
+  /voice/speak, /voice/transcribe, the VOICE_BRAIN_MODELS allow-list, the
+  TTS-candidate machinery's three-endpoint shape, the dual-brain engine
+  (relay trio + browser Live socket glued by fallbacks) — 1516 lines of
+  engine, 549 lines of service, all replaced.
+- THE REBUILT BACKEND (voice.py, from scratch — "THE LIVE SESSION
+  AUTHORITY"): TWO endpoints now serve everything.
+  /voice/session — the bootstrap: resolves gemini-3.8-live (the teacher's
+  own pick), weaves the session facts (title, language, panel, answered
+  intakes) into Golu's spoken personality, and returns {model, setup,
+  credential, api_version}. THE NO-THINKING LAW rides the setup
+  (includeThoughts false; the codebase's compatibility law gives current-
+  gen 3.x models thinkingLevel "low" — a thinkingBudget on a 3.x model
+  400'd on prod, caught live); THE FUNCTION-CALLING LAW puts two document
+  tools on every session (note_intake, make_document_request); captions
+  ride BOTH ways (input transcription = the teacher's words on screen,
+  output = Golu's spoken words — a muted phone still works); Golu stays a
+  he (Charon).
+  THE EPHEMERAL TOKEN: the credential is minted SERVER-SIDE
+  (client.auth_tokens.create, uses=1, 30 min) so the API key NEVER
+  reaches the browser — no build-time NEXT_PUBLIC key, no BYOK required;
+  the first tap works on any deployment the backend can reach. THE SDK'S
+  OWN LAW (its console warning, verbatim): ephemeral tokens ride v1alpha
+  only — the bootstrap owns api_version and the browser constructs
+  GoogleGenAI with it. If the token endpoint refuses, the fallback is the
+  honest key passthrough (kind:"key") — same socket, same brain.
+  /voice/tool — executes the two tools: deterministic, stateless (the
+  call carries the panel+intakes as the browser knows them; the merge and
+  the ready-request assembly happen here and the new state rides back).
+  note_intake merges case-insensitively and counts what is still pending;
+  make_document_request assembles the EXACT "request line + Label: value
+  rows" shape the compose pipeline has always eaten.
+- THE GEO-VERDICT (the diagnosis that finally explains the months of
+  "voice is not working at all"): the browser walkthrough caught the real
+  Live WebSocket dying with WS close 1007, reason "User location is not
+  supported for the API use" — Google refuses the BidiGenerateContent
+  socket from this region band entirely (the REST generateContent calls
+  answer fine from the same egress; the relay trio's probes in #54/#60
+  never exercised the real socket — #60's "armed-deaf live brain" test
+  used a FAKE WebSocket). Every live pick on such a browser was dead on
+  arrival: #57's picker said "Live 3.1" while production silently rode
+  the slow relay — and when the relay itself hiccuped, voice was nothing.
+- WIRE 2 — THE ONE-CALL TURN (the geo-honest fallback, new): one buffered
+  VAD utterance -> ONE POST /voice/turn -> ONE audio-in generateContent
+  (the utterance rides as an audio Part; the session facts + the same two
+  document tools ride the config; thinking at the no-thinking floor) ->
+  the tool calls execute SERVER-SIDE in the same function (no client
+  round trip) -> the reply is spoken by the proven TTS engine (#56's
+  rotation + pinning + cache, restored) and returned INLINE as base64 WAV.
+  The old relay needed three sequential round-trips per turn; the turn
+  needs two internal calls and one request. A tool-only turn speaks a
+  deterministic confirmation in the teacher's language; a nothing-heard
+  turn says so honestly.
+- THE ENGINE (rebuilt on both wires, all the #54–#61 mic honesty kept):
+  wire 1 = the Live socket (real-time audio both ways, server-side VAD,
+  true barge-in on `interrupted`, captions, toolCall -> /voice/tool ->
+  sendToolResponse, ready -> the INVISIBLE dispatch through the normal
+  compose pipeline). On ANY wire-1 refusal — connect fail, geo 1007,
+  mid-session death, the deaf-live witness — the session does NOT die:
+  fallBackToTurns swaps the brain IN PLACE (the #60/#61 law: the mic, the
+  graph, the analyser, the DSP chain and the session state all survive;
+  one honest line — "Live dimagh is region par nahi khulta — turn-by-turn
+  baat chalu hai" / "Live dimagh band ho gaya — ab turn-by-turn baat ho
+  rahi hai" / "Live dimagh sun nahi raha — turn-by-turn baat par aa raha
+  hoon") and the turn machine takes over (the #54 VAD segmentation +
+  capture ring + the local barge machine return for wire-2 mode only).
+  The reply audio plays through the character-voice DSP chain; a total
+  audio failure falls to the browser's speechSynthesis; MIC LIVE stays
+  honest in both modes (the mic graph IS live).
+- THE PLATFORM FACT (probed, then written down): a server-held Live
+  bridge over one duplex HTTP stream is IMPOSSIBLE on Vercel — the
+  request-streaming probe proved the platform buffers request bodies
+  (chunks sent over 2.1s arrived only after the body closed; the first
+  response byte at 2.85s). The probe served its purpose and was deleted.
+- THE PICKER: two entries now — "Live 3.8 (Golu)" (auto = the backend's
+  deployed default) and "Live 3.8" (the same wire spelled out); every
+  retired name is gone (the #57 law: an entry that cannot connect is a
+  lie).
+- GATES: 438 backend tests green (the rebuilt contract: setup pins the
+  model + no-thinking + the two tools + the captions + Charon; the token
+  mint + the honest passthrough + the no-key verdict; the tool merge
+  laws; the turn's server-side tool execution + the inline voice + the
+  honest 422/503s); tsc clean.
+- LIVE E2E ON PROD (real endpoints, real browser):
+  /voice/session -> 200 with kind:"token", api_version "v1alpha",
+  thinkingLevel low, both tools, captions both ways, zero key leak;
+  /voice/tool -> note_intake merges + remaining counts,
+  make_document_request assembles the compose shape; the old trio
+  endpoints answer 404 (deleted).
+  WITH REAL URDU SPEECH (z-ai TTS utterances fed straight to /voice/turn):
+  turn 1 (200 in 8s) — Golu HEARD the request ("Class 6 ke liye maths ka
+  test... fractions... das marks") and answered by asking the panel's one
+  pending question ("class five hai ya class six?") with 365KB of spoken
+  WAV inline; turn 2 ("class six, English medium") — note_intake FIRED
+  (intakes: Class = Class 6), make_document_request FIRED, and the spoken
+  confirmation came back ("Ban rahi hai — baat jari rakhein.").
+  THE BROWSER WALKTHROUGH (agent-browser, mobile 390x844): the denied
+  mic keeps its sticky honest verdict ("Mic nahi khula — ek baar phir
+  try karein"); the fake-mic arm shows the geo-verdict engaging in place
+  (MIC LIVE stays, the turn machine armed); the force-cut turn fired
+  POST /voice/turn, the reply played through the DSP chain, the intakes
+  filled ("Note ho gaya"), and the invisible submission LANDED IN THE
+  CHAT as the exact compose request ("Class 6 maths quiz, English medium
+  \nClass: Class 6"). The one console error across the run is the
+  expected geo-refusal of wire 1 — handled, not fatal.
+- THE USER-EXPERIENCE WALKTHROUGH (act as the non-techy teacher) and the
+  20 FRICTION REMOVALS, all carried by this rebuild:
+  1 instant feedback on every tap (the phase line names the ask in the
+    same beat);
+  2 ONE truth on screen (one status line; the watchdogs suppress
+    themselves when a state owns it);
+  3 the CONNECTED proof is visible (MIC LIVE + the ears' VU meter);
+  4 errors in plain Roman Urdu, never codes or English jargon;
+  5 errors STAY until read (sticky states for denials, dead mics, hung
+    popups, dead wires);
+  6 never blame the teacher — name the device/network cause specifically;
+  7 retry is one tap right where the error is (the red pill, as many
+    re-checks as wanted);
+  8 a dead mic shows the VU meter so the teacher self-diagnoses (no bars
+    = the device, not the app);
+  9 Golu's spoken words show as captions — a muted phone still works;
+  10 the teacher's words appear as they are heard (live transcript /
+     hearing line);
+  11 no mode switches — voice runs while the chat runs; typing never
+     breaks a session; the ready dispatch queues behind an in-flight
+     typed turn;
+  12 the reply starts fast (wire 1 streams audio; wire 2 returns it
+     inline in one request);
+  13 talking over Golu just works (server-side interruption on wire 1,
+     the local barge machine on wire 2);
+  14 the document card never blocks the conversation (the tools fire the
+     pipeline; Golu keeps talking);
+  15 nothing is asked twice (answered intakes ride every setup; the
+     merge is case-insensitive; the turn prompt says never re-ask);
+  16 ending is obvious (the same mark; teardown closes mic + socket);
+  17 a mic/headset swap mid-talk heals in place (the one auto re-acquire
+     + the retry pill; the graph and the session survive);
+  18 zero settings needed to start (the bootstrap owns the credential —
+     no env key, no BYOK for voice);
+  19 a brain that cannot open SAYS what died and what fixes it (the
+     geo-verdict, the key verdict) — never a silent spin;
+  20 everything spoken is also visible (voice and text are one
+     conversation).
+- DEPLOY: READY (sonar-docs-2lyhsj4o2… + the tool-teeth rebuild
+  sonar-docs-esxyfdfo3…), the domain serving 200 before the probes.
