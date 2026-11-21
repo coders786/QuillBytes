@@ -118,8 +118,6 @@ export function useIdleWindow(onIdle: () => void, idleMs: number, enabled: boole
 /* ---------------- shared context keys ---------------- */
 
 export const GUIDE_KEYS = {
-  micHint: "sd.guide.mic.v1",
-  goluPerch: "sd.guide.golu.v1",
   idleDocReady: "sd.guide.idle-doc.v1",
   idleEmpty: "sd.guide.idle-empty.v1",
 } as const;

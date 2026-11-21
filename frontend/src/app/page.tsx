@@ -54,10 +54,7 @@ import TemplateQuestionModal, {
   type PrefilledValue,
 } from "@/components/chat/TemplateQuestionModal";
 import ToolEventChips from "@/components/chat/ToolEventChips";
-import GoluCel, { requestTiltPermission } from "@/components/chat/GoluCel";
 import MessageArrivalFx from "@/components/chat/MessageArrivalFx";
-import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
-import { useVoiceAgent, type VoicePanelQuestion } from "@/lib/voice/engine";
 import { triggerGuidancePop } from "@/lib/guidance";
 import ClarifyCard, { type ClarifyQuestion } from "@/components/chat/ClarifyCard";
 import {
@@ -92,9 +89,7 @@ import {
   CHAT_MODELS,
   DEFAULT_CHAT_MODEL,
   DEFAULT_PAPER_MODEL,
-  DEFAULT_VOICE_MODEL,
   PAPER_MODELS,
-  VOICE_MODELS,
   composeQuestionSet,
   composeTurnBody,
   createComposeSession,
@@ -106,7 +101,6 @@ import {
   forgetSession,
   getChatModel,
   getPaperModel,
-  getVoiceModel,
   isHtmlArtifact,
   isRetryableStatus,
   isSessionGoneError,
@@ -123,7 +117,6 @@ import {
   sessionSummaryOf,
   setChatModel,
   setPaperModel,
-  setVoiceModel,
   sniffPaperLanguage,
   streamComposeTurn,
   StreamTurnError,
@@ -565,9 +558,6 @@ export default function ChatPage() {
   sessionIdRef.current = session?.id ?? null;
   const sendingRef = useRef(false);
   sendingRef.current = sending;
-  // A hands-free voice request that finished while a turn was in flight —
-  // flushed the moment the turn lands (a spoken order never vanishes).
-  const pendingVoiceSubmitRef = useRef<string | null>(null);
   // Per-chat composer drafts: the words typed (but not sent) in chat A come
   // back when A reopens — they never ride into chat B's composer.
   const draftBagRef = useRef<Record<string, { text: string; files: PendingAttachment[] }>>({});
@@ -589,11 +579,6 @@ export default function ChatPage() {
   // PAPER model select: the brain that WRITES/EDITS papers and documents —
   // its own picker, its own persistence.
   const [paperModel, setPaperModelState] = useState<string>(DEFAULT_PAPER_MODEL);
-  // VOICE model select (#57, user mandate: "add golu model selection for
-  // voice also"): the brain behind Golu's hands-free voice — a real-time
-  // Gemini Live WebSocket (needs a key) or the relay family. Read by the
-  // voice engine at session START; the picker is the sidebar's third brain.
-  const [voiceModel, setVoiceModelState] = useState<string>(DEFAULT_VOICE_MODEL);
   // The LIVE skill rail (user mandate: show what skills are being used,
   // their progress and current status) — fed by the streaming turn.
   const [skillRows, setSkillRows] = useState<SkillRow[]>([]);
@@ -791,7 +776,6 @@ export default function ChatPage() {
   useEffect(() => {
     setChatModelState(getChatModel());
     setPaperModelState(getPaperModel());
-    setVoiceModelState(getVoiceModel());
   }, []);
 
   // THE TEMPLATE LIBRARY + CATEGORY GRID fetch (once per app open; cached
@@ -905,11 +889,6 @@ export default function ChatPage() {
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
 
-  /* THE RESERVED SEAT — the empty slot beside the SonarDocs title where
-      the one traveling Golu lands when he visits the header (user
-      mandate: only ONE Golu lives; he is never a stamp on the title). */
-  const goluSeatRef = useRef<HTMLSpanElement | null>(null);
-
   const scrollBottom = useCallback(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
@@ -928,7 +907,7 @@ export default function ChatPage() {
     return () => clearInterval(t);
   }, [sending]);
 
-  // The no-voice essentials flow (user mandate): AI-message pop-ups that ask
+  // The in-chat essentials flow (user mandate): AI-message pop-ups that ask
   // the essentials right in the empty chat — the draft lands in the composer,
   // Send stays the teacher's decision.
   const handleEssentialsCompose = useCallback((draft: string) => {
@@ -1074,8 +1053,7 @@ export default function ChatPage() {
     window.history.replaceState(null, "", url);
   }, []);
 
-  // ---- Derived artifacts + language (steers the floating voice's ASR —
-  //      the words Golu writes down follow the conversation's language) -----
+  // ---- Derived artifacts + language ---------------------------------------
 
   const paper: ExamPaperExtraction | null = session?.paper ?? null;
   const document = session?.document ?? null;
@@ -2567,85 +2545,12 @@ export default function ChatPage() {
   // for a doc landing, else the last assistant row for a plain reply.
   const fxRow = arrivalFx ? arrivalRowIndex(messages, arrivalFx.openDoc) : -1;
 
-  // THE HANDS-FREE VOICE — THE ONE WIRE (#62, rebuilt from scratch):
-  // Golu is an autonomous listener on the Gemini Live API the BACKEND
-  // bootstraps (gemini-3.8-live, thinking off, the two document tools on,
-  // an ephemeral token — no build-time key). The mic streams up; the
-  // audio, the captions and the barge-in stream down. The document
-  // engine's pending panel questions ride INTO the session prompt so Golu
-  // can weave them in verbally — and the visual question cards are
-  // suppressed while the voice session lives (zero-UI mandate). When
-  // Golu's make_document_request tool fires, the answers dispatch through
-  // the NORMAL send() pipeline invisibly.
-  const latestPanelRef = useRef<VoicePanelQuestion[]>([]);
-  const latestPanel = useMemo<VoicePanelQuestion[]>(() => {
-    for (let i = messages.length - 1; i >= 0; i--) {
-      const m = messages[i];
-      if (m.role !== "assistant") continue;
-      const evs = (m.meta?.tool_events || []).filter(
-        (e) =>
-          (e.type === "asked_details" || e.type === "interrogated") &&
-          e.panel?.questions?.length
-      );
-      if (!evs.length) continue;
-      const panel = evs[evs.length - 1].panel as PanelData;
-      return (panel.questions || [])
-        .filter((q) => q && q.label)
-        .map((q) => ({ label: q.label, options: (q.options || []) as string[] }));
-    }
-    return [];
-  }, [messages]);
-  useEffect(() => {
-    latestPanelRef.current = latestPanel;
-  }, [latestPanel]);
-
   // (The newest-doc memo and the stale-mark clearing effect are GONE —
   // useDocHighlight owns both now: the newest key is scan-ordered (never
   // ts-ordered — a missing, stale or equal server timestamp used to
   // reorder the truth), and the glow expires by its own fresh window
   // instead of being cleared by four guards racing each other.)
 
-  const voice = useVoiceAgent({
-    lang: () => lang,
-    getPanel: () => latestPanelRef.current,
-    getSessionTitle: () => session?.title || "",
-    getPaperLanguage: () => lang,
-    onReadySubmit: (text) => {
-      // #51: a spoken request that finishes while a typed turn is in flight
-      // QUEUES for the landing — it used to hit the sending guard and vanish
-      // without a trace (the intakes were already dismantled).
-      if (sendingRef.current) {
-        pendingVoiceSubmitRef.current = text;
-        return;
-      }
-      void send(text);
-    },
-  });
-  useEffect(() => {
-    if (sending) return;
-    const pending = pendingVoiceSubmitRef.current;
-    if (!pending) return;
-    pendingVoiceSubmitRef.current = null;
-    void send(pending);
-  }, [sending, send]);
-  const toggleVoice = useCallback(() => {
-    // #60 THE GESTURE LAW: the mic session must start INSIDE this tap.
-    // The old flow awaited an ensureMediaPermission() probe first — so the
-    // engine's AudioContext was only created AFTER the permission popup was
-    // answered, outside the user-activation window: on iOS Safari the graph
-    // was born suspended (MIC LIVE lit over dead ears — the teacher spoke,
-    // nothing was captured, nothing sent, no reply), and in in-app WebViews
-    // (WhatsApp/Facebook browsers) the suppressed popup hung the tap forever
-    // with ZERO feedback. The engine itself asks for the mic on this very
-    // tap (its getUserMedia is the first await in start()), shows
-    // "Golu jaag raha hai…" instantly, says a denial honestly (sticky), and
-    // the #51 cancellable start covers a popup that never answers.
-    void voice.toggle();
-    // The tilt ask rides the SAME gesture but AFTER the mic request — on
-    // iOS its system dialog must never steal the mic popup's place (the
-    // mic is the feature; the cel's light-tracking is cosmetics).
-    void requestTiltPermission();
-  }, [voice]);
   // The carousel's anchor: the LAST assistant message that opened the
   // template flow — the cards render under exactly that message.
   const templatesAnchorIndex = useMemo(() => {
@@ -2951,50 +2856,11 @@ export default function ChatPage() {
     );
   }, [docPaneOpen, savedOpen, savedViewer, recallView, questionModal]);
 
-  // THE GOLU PERCH WHISPER — once ever, 2.6s after the fall lands: one pill
-  // teaches the wake tap (the perch IS the wake button).
-  useEffect(() => {
-    if (seenOnce(GUIDE_KEYS.goluPerch)) return;
-    const t = window.setTimeout(() => {
-      if (voice.active || surfaceCoveredRef.current) return;
-      const seat = goluSeatRef.current;
-      if (!seat) return;
-      triggerGuidancePop(seat, "Golu tap karein — bol kar kaam karwayen.", "emerald", {
-        badgeId: "sd-badge-golu-perch",
-        badgeMs: 4800,
-      });
-      markSeen(GUIDE_KEYS.goluPerch);
-    }, 2600);
-    return () => window.clearTimeout(t);
-    // Once ever — mount only.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, []);
-
-  // THE MIC HINT — once ever, 7s after landing on an empty chat: the mic
-  // glows softly and a pill points at it. Skipped the moment any real
-  // activity happened (a message, a live session).
-  useEffect(() => {
-    if (seenOnce(GUIDE_KEYS.micHint)) return;
-    const t = window.setTimeout(() => {
-      if (voice.active || messages.length > 0 || surfaceCoveredRef.current) return;
-      const mic = window.document.getElementById("composer-voice-btn");
-      if (!mic) return;
-      mic.classList.add("sd-glow-soft");
-      window.setTimeout(() => mic.classList.remove("sd-glow-soft"), 5200);
-      triggerGuidancePop(mic, "Mic dabayein — bol kar banwayen.", "emerald", {
-        badgeId: "sd-badge-mic-hint",
-        badgeMs: 4600,
-      });
-      markSeen(GUIDE_KEYS.micHint);
-    }, 7000);
-    return () => window.clearTimeout(t);
-  }, [voice.active, messages.length]);
-
   // THE VERIFIED IDLE GUIDE — 22s desktop / 30s phone of TRUE inactivity
   // (no pointer/key/wheel/touch/scroll, tab visible) teaches ONE thing,
   // once per session: the ready document, or the empty composer.
   useIdleWindow(() => {
-    if (voice.active || sending || surfaceCoveredRef.current) return;
+    if (sending || surfaceCoveredRef.current) return;
     if (htmlArtifact && !idleFiredRef.current.has("doc")) {
       // THE LAST match, never the first: two cards of one document share
       // the data-doc-card id — the teacher should be pointed at the art
@@ -3133,28 +2999,6 @@ export default function ChatPage() {
             ))}
           </select>
         </label>
-        <label className="block min-w-0 col-span-2">
-          <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
-            Golu voice
-          </span>
-          <select
-            value={voiceModel}
-            onChange={(e) => {
-              setVoiceModelState(e.target.value);
-              setVoiceModel(e.target.value);
-            }}
-            disabled={sending}
-            className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-1.5 text-[11.5px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-            aria-label="Golu voice — hands-free baat-cheet ka dimagh"
-            title="Golu ka live dimagh (gemini-3.8-live) — real-time baat, beech mein bolne par Golu ruk jata hai, aur bolte hi documents ban jate hain. Agli voice session se lago."
-          >
-            {VOICE_MODELS.map((m) => (
-              <option key={m.id} value={m.id} title={m.desc}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </label>
       </div>
     </div>
   );
@@ -3287,14 +3131,6 @@ export default function ChatPage() {
               title takes the free space instead of fighting fixed neighbors,
               so it can never truncate to "SonarD..." on a narrow phone. */}
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            {/* THE RESERVED SEAT (one-Golu mandate): no mascot lives on
-                the title — the slot stays so the title never shifts.
-                THE SIZE TUNE (v6.2, user mandate: "reduce the size of
-                Golu in the header title"): 36px phone / 40px desktop —
-                the 44/48px perch read too big next to the 14px title;
-                36/40 keeps him clearly present (~33-37% scale) without
-                crowding the header row. */}
-            <span ref={goluSeatRef} aria-hidden className="w-9 h-9 sm:w-10 sm:h-10 shrink-0" />
             <div className="min-w-0">
               <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
                 SonarDocs
@@ -3365,34 +3201,18 @@ export default function ChatPage() {
                   Golu ko batayen kya banana hai — print-ready document wapas milega.
                 </p>
                 {/* THE FIRST-LINE GUIDE (worklog #38, research-shaped): one
-                    calm Roman-Urdu sentence that teaches the two doors —
-                    typing and the mic — with a concrete example. It lives
-                    on the empty state only and retires the moment the
-                    conversation starts. */}
+                    calm Roman-Urdu sentence that teaches typing with a
+                    concrete example. It lives on the empty state only and
+                    retires the moment the conversation starts. */}
                 <p className="mt-2 text-[12.5px] font-semibold text-emerald-700/90 text-center max-w-sm leading-snug">
-                  Salam! Yahan likhein — jaise "Class 4 ki Urdu test banayen". Ya mic dabayein aur bol dein.
+                  Salam! Yahan likhein — jaise "Class 4 ki Urdu test banayen".
                 </p>
 
-                {/* The essentials pop-ups (user mandate: in chat, without voice,
-                    asking about the essentials — shown as AI messages). */}
+                {/* The essentials pop-ups (user mandate: asked in chat,
+                    shown as AI messages). */}
                 <div className="mt-5 w-full flex justify-center">
                   <EssentialsFlow onCompose={handleEssentialsCompose} />
                 </div>
-
-                {/* The voice door — a calm outlined step, not a shout. One
-                    plain line: what it does, nothing about engines. */}
-                {/* THE HANDS-FREE DOOR — one tap wakes Golu; no push-to-talk,
-                    no recording states: he listens continuously after this. */}
-                <button
-                  onClick={toggleVoice}
-                  className="mt-4 h-10 px-4 rounded-xl border border-zinc-300 bg-white hover:border-zinc-500 hover:bg-zinc-50 text-zinc-800 text-[13px] font-bold flex items-center gap-2 transition shadow-sm max-w-full"
-                  title={voice.active ? "Voice chalu hai — band karne ke liye tap karein" : "Hands-free bolein — Golu sunta aur jawab deta hai"}
-                >
-                  <GoluVoiceIcon className="w-4 h-4 shrink-0" />
-                  <span className="truncate">
-                    {voice.active ? "Golu sun raha hai — bas bolein" : "Golu se bolein — hands-free"}
-                  </span>
-                </button>
               </div>
             </div>
           ) : (
@@ -3591,15 +3411,8 @@ export default function ChatPage() {
                         message; cards fill locally, nothing auto-sends. The
                         interrogate variant is the MANDATORY pre-creation
                         interrogation (user mandate) with the AI's personalized
-                        intro.
-                        THE VOICE SESSION SUPPRESSES THE CARDS (overhaul
-                        mandate #5, zero-UI): while Golu lives hands-free,
-                        the pending questions ride INTO the spoken
-                        conversation instead — he weaves the options into
-                        speech, the silent extractor fills the state, and
-                        nothing ever asks the teacher to stop talking and
-                        click. */}
-                    {m.role === "assistant" && !voice.active && panels.length > 0 && (
+                        intro. */}
+                    {m.role === "assistant" && panels.length > 0 && (
                       // #51: the interrogation lives ONLY on the conversation's
                       // tail — an older panel collapses to an honest line, so
                       // a question form from turns ago can never be answered
@@ -4214,24 +4027,8 @@ export default function ChatPage() {
               suggestCamera={suggestCamera}
               onOpenCamera={() => setCameraOpen(true)}
               onAttach={(e) => void handleGalleryPick(e)}
-              onSpeak={toggleVoice}
-              voiceActive={voice.active}
-              micDead={voice.micDead}
               hasAttachments={pendingFiles.length > 0}
             />
-
-            {/* THE ONE TRAVELING GOLO (v6): his HOME is the reserved seat
-                beside the SonarDocs title — he falls there from above and
-                STAYS (no timed glide, no wandering). The MIC BUTTON,
-                pressed and released, is the only thing that moves him:
-                he glides down an arc to his post above the composer for
-                the hands-free session, and rides back up to the perch
-                when it ends. Transform-only motion on promoted layers —
-                the glide rides the display's native refresh rate
-                (90/120hz); the size breath is a bottom-origin scale, off
-                the main thread. Hand-inked cel tones, tilt sweeps the
-                LIGHT. */}
-            <GoluCel onWake={toggleVoice} goluSeatRef={goluSeatRef} />
           </div>
         </footer>
       </div>

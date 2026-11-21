@@ -2,21 +2,14 @@
 
 import { useEffect, useRef } from "react";
 import { Camera, ImagePlus, Send } from "lucide-react";
-import GoluVoiceIcon from "@/components/chat/GoluVoiceIcon";
 
 /**
- * Composer — the ONE input of the app. Clean and quiet: the speak, attach
- * and camera controls live INSIDE the input shell, and there is exactly ONE
+ * Composer — the ONE input of the app. Clean and quiet: the attach and
+ * camera controls live INSIDE the input shell, and there is exactly ONE
  * trailing action — the send arrow (black the moment there is something to
  * send, quiet when not). Enter sends; Shift+Enter breaks a line. The camera
  * button inverts to solid black when the agent asks for a photo. Muted
  * monochrome throughout.
- *
- * THE SPEAK TOGGLE (overhaul mandate #4 — hands-free): the Golu voice mark
- * on the LEFT no longer opens a recording — it TOGGLES the continuous
- * hands-free session. On = solid black (Golu is listening; speaking is
- * just talking, VAD does the rest, barge-in included); tap again to end.
- * No push-to-talk, no Done button, no states to manage.
  *
  * SETTINGS LEFT THE COMPOSER (#55): the gear that lived here for one
  * build moved to the SIDEBAR'S BOTTOM — the copied ChatGPT door ("tap
@@ -37,11 +30,8 @@ export default function Composer({
   suggestCamera,
   onOpenCamera,
   onAttach,
-  onSpeak,
   disabled,
   hasAttachments,
-  voiceActive,
-  micDead,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -50,16 +40,9 @@ export default function Composer({
   suggestCamera: boolean;
   onOpenCamera: () => void;
   onAttach: (e: React.ChangeEvent<HTMLInputElement>) => void;
-  /** Toggle the hands-free voice session — available at ANY time. */
-  onSpeak: () => void;
   disabled?: boolean;
   /** Pending PDF attachments — an attachment alone is sendable. */
   hasAttachments?: boolean;
-  /** The hands-free session is live — the mark holds the line open. */
-  voiceActive?: boolean;
-  /** #61: the mic track is digitally silent — the mark turns RED and the
-   *  placeholder stops claiming Golu can hear. */
-  micDead?: boolean;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const galleryRef = useRef<HTMLInputElement | null>(null);
@@ -67,10 +50,10 @@ export default function Composer({
   const canSend = !disabled && !sending && typing;
 
   /** THE GROW-WITH-CONTENT LAW — runs whenever the value changes, from any
-   *  source (keystroke, prefill, voice transcription). Empty = exactly one
-   *  line (the inline height is REMOVED so no stale measurement can ever
-     *  latch a tall empty box); typed content grows to its height up to the
-   *  cap and shrinks back when the message clears. */
+   *  source (keystroke, prefill). Empty = exactly one line (the inline
+   *  height is REMOVED so no stale measurement can ever latch a tall empty
+   *  box); typed content grows to its height up to the cap and shrinks back
+   *  when the message clears. */
   useEffect(() => {
     const el = textareaRef.current;
     if (!el) return;
@@ -85,42 +68,6 @@ export default function Composer({
   return (
     <div className="flex items-end gap-2">
       <div className="flex-1 min-w-0 flex items-end rounded-[20px] border border-zinc-300 bg-white focus-within:border-zinc-500 focus-within:ring-2 focus-within:ring-zinc-900/10 transition sd-prompt">
-        {/* THE HANDS-FREE TOGGLE — Golu's own voice mark, permanently on
-            the left; solid black while the session lives (he is listening
-            right now — talking is enough, barge-in included). #61: while
-            the mic track is digitally silent the mark turns RED — the one
-            persistent indication at the exact place the teacher looks. */}
-        <button
-          type="button"
-          onClick={onSpeak}
-          disabled={disabled}
-          className={`ml-1 self-center w-9 h-9 shrink-0 rounded-full flex items-center justify-center transition disabled:opacity-40 ${
-            voiceActive && micDead
-              ? "bg-red-600 text-white shadow-sm animate-pulse-soft"
-              : voiceActive
-              ? "bg-zinc-900 text-white shadow-sm"
-              : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
-          }`}
-          id="composer-voice-btn"
-          title={
-            voiceActive
-              ? micDead
-                ? "Mic khamosh hai — mic check karein ya band karein"
-                : "Voice chalu hai — band karne ke liye tap karein"
-              : "Hands-free bolein — Golu sunta aur jawab deta hai"
-          }
-          aria-label={
-            voiceActive
-              ? micDead
-                ? "Mic khamosh hai — mic check karein"
-                : "Hands-free session band karein"
-              : "Hands-free session shuru karein"
-          }
-          aria-pressed={voiceActive}
-        >
-          <GoluVoiceIcon className="w-[19px] h-[19px]" />
-        </button>
-
         <textarea
           id="composer-input"
           ref={textareaRef}
@@ -133,14 +80,8 @@ export default function Composer({
             }
           }}
           rows={1}
-          placeholder={
-            voiceActive && micDead
-              ? "Mic awaaz nahi de raha — filhaal type karein, ya mic check karein"
-              : voiceActive
-              ? "Yahan bhi likh sakte hain — Golu sun raha hai"
-              : "Kya banana hai?"
-          }
-          className="flex-1 min-w-0 resize-none bg-transparent pl-1.5 pr-1 py-2.5 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[104px] overflow-y-auto"
+          placeholder="Kya banana hai?"
+          className="flex-1 min-w-0 resize-none bg-transparent pl-4 pr-1 py-2.5 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[104px] overflow-y-auto"
           aria-label="Golu ko message likhein"
         />
 
@@ -184,8 +125,7 @@ export default function Composer({
       </div>
 
       {/* THE one action — send. Black the moment there is something to send;
-          a quiet coin when not. The mic never lives here (it lives on the
-          left, always). */}
+          a quiet coin when not. */}
       <button
         type="button"
         onClick={onSend}

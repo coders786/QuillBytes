@@ -52,7 +52,6 @@ from app.services import document_architect as arch
 from app.services import templates_library
 from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
 from app.services import pdf_tools
-from app.services import voice as voice_service
 from app.schemas.document import SchoolDocument
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
@@ -289,111 +288,6 @@ def _title_from_paper(s: ComposeSession, paper: Dict[str, Any]) -> None:
     label = hdr.get("exam_title") or hdr.get("subject_name")
     if label and _is_default_title(s):
         s.title = str(label)[:255]
-
-
-# ---------------------------------------------------------------------------
-# VOICE — THE LIVE SESSION AUTHORITY (the #62 from-scratch rebuild): one
-# wire to the Gemini Live API. The bootstrap mints the browser's ephemeral
-# token + issues the session config (gemini-3.8-live, thinking OFF, the two
-# document tools ON); the tool endpoint executes the Live session's function
-# calls. The socket itself is browser-held — serverless cannot hold one.
-# ---------------------------------------------------------------------------
-
-class VoiceSessionIn(BaseModel):
-    language: str = "english"
-    session_title: Optional[str] = None
-    paper_language: Optional[str] = None
-    panel: Optional[List[Dict[str, Any]]] = None
-    intakes: List[Dict[str, str]] = []
-
-
-class VoiceToolIn(BaseModel):
-    name: str
-    args: Dict[str, Any] = {}
-    panel: Optional[List[Dict[str, Any]]] = None
-    intakes: List[Dict[str, str]] = []
-
-
-class VoiceTurnIn(BaseModel):
-    audio_data_url: str
-    language: str = "english"
-    session_title: Optional[str] = None
-    paper_language: Optional[str] = None
-    panel: Optional[List[Dict[str, Any]]] = None
-    intakes: List[Dict[str, str]] = []
-    history: List[Dict[str, Any]] = []
-
-
-@router.post("/voice/session")
-def voice_session(
-    payload: VoiceSessionIn,
-    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
-) -> Dict[str, Any]:
-    """One bootstrap -> {model, setup, credential, expires_at}. The browser
-    opens the Live socket with what this returns; the API key stays
-    server-side (ephemeral token, uses=1) unless the token endpoint refuses
-    and the honest key-passthrough fallback rides."""
-    own_key = _sanitize_user_key(x_gemini_key)
-    if own_key:
-        BYOK_KEY_VAR.set(own_key)
-    try:
-        return voice_service.create_session(
-            language=payload.language,
-            session_title=payload.session_title,
-            paper_language=payload.paper_language,
-            panel=payload.panel,
-            intakes=payload.intakes,
-        )
-    except voice_service.VoiceError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
-
-
-@router.post("/voice/tool")
-def voice_tool(
-    payload: VoiceToolIn,
-) -> Dict[str, Any]:
-    """One Live function call -> its response. Deterministic, stateless:
-    the call carries the panel + intakes as the browser knows them; the
-    merge and the ready-request assembly happen here and the new state
-    rides back so the browser stays in sync."""
-    try:
-        return voice_service.execute_tool(
-            name=payload.name,
-            args=payload.args,
-            panel=payload.panel,
-            intakes=payload.intakes,
-        )
-    except voice_service.VoiceError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
-
-
-@router.post("/voice/turn")
-def voice_turn(
-    payload: VoiceTurnIn,
-    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
-) -> Dict[str, Any]:
-    """THE ONE-CALL TURN (wire 2, the geo-honest fallback): one buffered
-    utterance -> one audio-in brain call carrying the same two document
-    tools -> tool calls executed server-side -> the reply spoken by TTS
-    and returned INLINE. The conversation never needs the browser socket
-    Google's region policy refuses."""
-    own_key = _sanitize_user_key(x_gemini_key)
-    if own_key:
-        BYOK_KEY_VAR.set(own_key)
-    try:
-        return voice_service.converse_turn(
-            audio_data_url=payload.audio_data_url,
-            language=payload.language,
-            session_title=payload.session_title,
-            paper_language=payload.paper_language,
-            panel=payload.panel,
-            intakes=payload.intakes,
-            history=payload.history,
-        )
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
-    except voice_service.VoiceError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
 
 
 @router.post("", response_model=ComposeSessionOut, status_code=status.HTTP_201_CREATED)

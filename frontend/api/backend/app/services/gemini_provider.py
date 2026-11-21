@@ -61,10 +61,26 @@ from app.schemas.extraction import ExamPaperExtraction
 from app.services import ocr_stream, sandbox_exec
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
+    dispatch_backoff_s,
     emit_retry_event,
     is_retryable_status,
     upstream_status_code,
 )
+
+# THE EXTRACTION ENGINE CHAIN (#58): the OCR engine rides the same
+# per-model-capacity law the compose agent rides — a retryable failure
+# (429 quota window / 503 model down) hands the next attempt to the NEXT
+# model in this health-ordered chain, announced on the stream. The live
+# probe caught gemini-3.7-flash 503ing the deployed pool once already
+# (#57 caught it for voice) — the extraction never dies on one sick model
+# while four healthy engines sit idle.
+EXTRACTION_ENGINE_CHAIN: List[str] = [
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+]
 
 logger = logging.getLogger(__name__)
 
@@ -811,16 +827,27 @@ def _get_or_build_client(api_key: str, timeout_ms: int = 180000):
     return c
 
 
-def warm_gemini_runtime(image_paths: Optional[List[str]] = None) -> Dict[str, Any]:
+def warm_gemini_runtime(image_paths: Optional[List[str]] = None, extra_keys: Optional[List[str]] = None) -> Dict[str, Any]:
     """Pre-pay all heavy initialization at FULL request CPU. Called
     synchronously by the extract-stream endpoint before it returns; the
-    background worker then only does network + streaming."""
+    background worker then only does network + streaming.
+
+    `extra_keys`: BYOK — the teacher's own key(s) get their client(s)
+    pre-built here too, or the first BYOK page would pay the ~75s client
+    build inside the throttled worker thread (measured live, see the
+    cold-start guard note in batches.py).
+    """
     t0 = time.time()
     info: Dict[str, Any] = {"sdk_ready": _SDK_READY, "clients": 0, "images": 0}
     if _SDK_READY:
         pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
         if not pool and settings.GEMINI_API_KEY:
             pool = [settings.GEMINI_API_KEY]
+        seen = set(pool)
+        for k in (extra_keys or []):
+            if k and k not in seen:
+                pool.append(k)
+                seen.add(k)
         for k in pool:
             _get_or_build_client(k, 180000)
             _get_or_build_client(k, 240000)
@@ -1609,6 +1636,10 @@ class GeminiDocumentProvider:
         pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
         if not pool:
             pool = [settings.GEMINI_API_KEY] if settings.GEMINI_API_KEY else []
+        # BYOK: an explicit api_key IS the whole pool — the teacher's own
+        # quota, zero rotation onto the platform keys.
+        if api_key:
+            pool = [api_key]
         self.key_pool = pool
         self.api_key = api_key or (pool[0] if pool else "")
         # Model / thinking selection: request-level override wins when it is a
@@ -1839,16 +1870,25 @@ class GeminiDocumentProvider:
         routed_note = f" (routed thinking={thinking_level_override})" if thinking_level_override else ""
         if self.api_key:
             self._emit(job_id, "status", stage="engine", message=f"Gemini {self.model_id} (thinking={thinking_level_override or self.thinking_level}{routed_note}, code_execution={self.enable_code_execution and not schema_mode})")
-            # THE VISIBLE RETRY (user mandate, 2026-11-15): every odd status
-            # code is announced on the stream and the SAME dispatch retries —
-            # bounded (3 attempts), announced every time, never silent. Hard
-            # truths (400/401/403/404/413/422) end the attempt on the first
-            # hit. No key rotation, no second engine.
+            # THE VISIBLE RETRY (user mandate, 2026-11-15) + THE ENGINE CHAIN
+            # (#58): every odd status code is announced on the stream and the
+            # SAME dispatch retries — bounded (3 attempts), announced every
+            # time, never silent. A retryable failure now HOPS ENGINES (the
+            # next chain model rides the next attempt — the hop is in the
+            # announcement), so a model down at capacity never kills a page
+            # while healthy engines sit idle. Hard truths (400/401/403/404/
+            # 413/422) end the attempt on the first hit.
             last_exc: Optional[BaseException] = None
+            # THE ENGINE CHAIN (per attempt): attempt 1 rides the configured
+            # model; every retryable failure hops to the next chain engine
+            # (announced with the hop in the label) and rides it.
+            chain = [self.model_id] + [m for m in EXTRACTION_ENGINE_CHAIN if m != self.model_id]
+            chain_idx = 0
             for attempt in range(1, DISPATCH_MAX_ATTEMPTS + 1):
                 if cancel_check is not None and cancel_check():
                     raise BatchCancelled("user cancelled before a retry attempt")
                 try:
+                    self.model_id = chain[chain_idx]
                     payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline, cancel_check=cancel_check, thinking_level_override=thinking_level_override)
                     payload.execution_time_seconds = round(time.time() - started, 2)
                     return payload
@@ -1863,11 +1903,24 @@ class GeminiDocumentProvider:
                         ) from e
                     if attempt >= DISPATCH_MAX_ATTEMPTS:
                         break
+                    # THE ENGINE HOP: the next attempt rides the next chain
+                    # model — announced so the teacher SEES the reroute.
+                    next_model = chain[min(chain_idx + 1, len(chain) - 1)]
+                    hop = (
+                        f"Engine {chain[chain_idx].replace('gemini-', '')}"
+                        f"\u2192{next_model.replace('gemini-', '')}"
+                        if next_model != chain[chain_idx]
+                        else "Gemini"
+                    )
+                    chain_idx = min(chain_idx + 1, len(chain) - 1)
                     emit_retry_event(
                         lambda ev: self._emit(job_id, ev.get("type"), **{k: v for k, v in ev.items() if k != "type"}),
-                        "Gemini", code, attempt + 1, DISPATCH_MAX_ATTEMPTS,
+                        hop, code, attempt + 1, DISPATCH_MAX_ATTEMPTS,
                     )
-                    time.sleep((1.0, 2.5)[min(attempt - 1, 1)])
+                    # THE QUOTA-AWARE PAUSE (#58): a 429 waits its real
+                    # window (parsed retryDelay, bounded) — never the instant
+                    # blip pause that re-fired into the closed window.
+                    time.sleep(dispatch_backoff_s(code, attempt, e))
             raise GeminiExtractionError(
                 f"Gemini failed after {DISPATCH_MAX_ATTEMPTS} announced attempts — no silent fallback: {str(last_exc)[:260]}"
             ) from last_exc

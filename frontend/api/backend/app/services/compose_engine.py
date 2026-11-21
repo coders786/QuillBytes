@@ -40,7 +40,9 @@ full paper. Robust to truncated/loose model JSON via the shared salvage
 helpers.
 """
 import base64
+import contextvars
 import json
+import re
 import time
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -512,7 +514,47 @@ def _with_retry_note(contents: Any, note: str) -> Any:
 # 429/5xx status, a 504, a transport drop — raises straight through and the
 # turn surfaces it honestly. The HUMAN decides to re-send.
 
+# -------------------------------------------------------------------------
+# BRING YOUR OWN KEY (BYOK) — a teacher may paste their own Gemini API key
+# in Settings; it rides every request as the X-Gemini-Key header and ALL
+# LLM work for that request bills THEIR quota, never the platform pool.
+# Stored per-device in the browser's localStorage — the server never
+# persists, logs or echoes it. The ContextVar carries the key through the
+# request's thread (set by the API route / the turn worker); _candidate_keys
+# honors it FIRST so every engine path (chat loop, paper author, digitizer,
+# safe nets) lands on the same single dispatch.
+# -------------------------------------------------------------------------
+BYOK_KEY_VAR: "contextvars.ContextVar[str]" = contextvars.ContextVar("sd_byok_key", default="")
+
+_BYOK_KEY_RE = re.compile(r"^AIza[0-9A-Za-z_\-]{20,}$")
+
+
+def _sanitize_user_key(raw: Optional[str]) -> str:
+    """Clean the header value into a plausible Gemini key (or empty).
+
+    Lenient on purpose: it is the teacher's own key, and Google's own 400
+    is the honest verdict for a wrong one — we only guard against junk
+    (control characters, absurd lengths) and never log or echo the value.
+    """
+    key = (raw or "").strip()[:256]
+    if not key:
+        return ""
+    if any(ord(c) < 0x20 for c in key):
+        return ""
+    return key
+
+
+def _user_key_looks_real(key: str) -> bool:
+    """Soft format check (AIza… — Google's stable prefix) for the UI hint."""
+    return bool(_BYOK_KEY_RE.match(key or ""))
+
+
 def _candidate_keys() -> List[str]:
+    # BYOK first: when the teacher rides their own key, the pool IS that
+    # one key — no rotation, no silent fall-back to the platform quota.
+    own = (BYOK_KEY_VAR.get() or "").strip()
+    if own:
+        return [own]
     pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
     if pool:
         return pool

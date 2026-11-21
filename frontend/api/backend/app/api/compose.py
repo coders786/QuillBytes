@@ -12,7 +12,7 @@ Teachers can send photos (data URLs, multimodal turns), sessions can be
 listed / renamed / deleted, and the current paper can be exported as PDF.
 """
 from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
-from fastapi.responses import FileResponse, Response, StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 from typing import Any, Dict, List, Optional, Tuple
@@ -38,10 +38,12 @@ from app.schemas.compose import (
 from app.services.compose_engine import MAX_STORED_MESSAGES as _MAX_STORED  # restore seed cap
 from app.schemas.extraction import ExamPaperExtraction
 from app.services.compose_engine import (
+    BYOK_KEY_VAR,
     CHAT_GREETING,
     GREETING,
     INTERVIEW_GREETING,
     MAX_STORED_MESSAGES,
+    _sanitize_user_key,
 )
 from app.services.compose_agent import run_agent_turn, _rotating, _get_or_build_client
 from app.services.dispatch import upstream_status_code
@@ -50,7 +52,6 @@ from app.services import document_architect as arch
 from app.services import templates_library
 from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
 from app.services import pdf_tools
-from app.services import voice as voice_service
 from app.schemas.document import SchoolDocument
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
@@ -287,92 +288,6 @@ def _title_from_paper(s: ComposeSession, paper: Dict[str, Any]) -> None:
     label = hdr.get("exam_title") or hdr.get("subject_name")
     if label and _is_default_title(s):
         s.title = str(label)[:255]
-
-
-# ---------------------------------------------------------------------------
-# VOICE — the talking face (stateless, session-free): Urdu TTS for the
-# mascot's lipsync and Gemini ASR for the universal dictation fix.
-# ---------------------------------------------------------------------------
-
-class VoiceSpeakIn(BaseModel):
-    text: str
-    language: str = "urdu"
-
-
-class VoiceTranscribeIn(BaseModel):
-    audio_data_url: str
-    language: str = "auto"
-
-
-class VoiceConverseTurn(BaseModel):
-    role: str = "teacher"  # "teacher" | "golu"
-    text: str = ""
-
-
-class VoiceConversePanelQuestion(BaseModel):
-    label: str
-    options: List[str] = []
-
-
-class VoiceConverseIn(BaseModel):
-    utterance: str
-    history: List[VoiceConverseTurn] = []
-    language: str = "english"
-    session_title: Optional[str] = None
-    paper_language: Optional[str] = None
-    panel: Optional[List[VoiceConversePanelQuestion]] = None
-    intakes: List[Dict[str, str]] = []
-    skip_reply: bool = False
-
-
-@router.post("/voice/converse")
-def voice_converse(payload: VoiceConverseIn) -> Dict[str, Any]:
-    """One hands-free conversation turn. Golu's spoken reply + the SILENT
-    intake extraction (background auto-fill — no UI cards) in one call.
-    The teacher talks, Golu talks back; the document state fills itself."""
-    try:
-        return voice_service.converse(
-            history=[t.model_dump() for t in payload.history],
-            utterance=payload.utterance,
-            language=payload.language,
-            panel=[q.model_dump() for q in payload.panel] if payload.panel else None,
-            intakes=payload.intakes,
-            session_title=payload.session_title,
-            paper_language=payload.paper_language,
-            skip_reply=payload.skip_reply,
-        )
-    except voice_service.VoiceError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
-
-
-@router.post("/voice/speak")
-def voice_speak(payload: VoiceSpeakIn) -> Response:
-    """One spoken line as audio/wav — the mascot's voice. Browsers that
-    can't reach the engine fall back to speechSynthesis client-side, so a
-    503 here degrades gracefully, never silently."""
-    try:
-        wav = voice_service.synthesize_speech(payload.text, payload.language)
-    except voice_service.VoiceError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
-    return Response(
-        content=wav,
-        media_type="audio/wav",
-        headers={"Cache-Control": "public, max-age=86400"},
-    )
-
-
-@router.post("/voice/transcribe")
-def voice_transcribe(payload: VoiceTranscribeIn) -> Dict[str, str]:
-    """One recording -> its verbatim transcript (Sindhi / Urdu / Roman Urdu
-    / English). The dictation fix: works on every browser that can record,
-    not just the ones shipping Web Speech."""
-    try:
-        text = voice_service.transcribe_audio(payload.audio_data_url, payload.language)
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_ENTITY, str(exc))
-    except voice_service.VoiceError as exc:
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, str(exc))
-    return {"text": text}
 
 
 @router.post("", response_model=ComposeSessionOut, status_code=status.HTTP_201_CREATED)
@@ -710,13 +625,23 @@ def _stage_teacher_turn(
     turn_images: List[str],
     turn_files: List[Dict[str, Any]],
     template_pick: Optional[str] = None,
+    skip_append: bool = False,
 ) -> List[Dict[str, Any]]:
     """Append the teacher message (+ attachment meta + the TEMPLATE pick),
     sniff the language once, and return the prior history for the agent.
     Shared by the sync and streaming endpoints. The pick is stamped on the
     teacher message meta — the deterministic TEMPLATE gate reads the
-    persisted transcript, never the model's word."""
+    persisted transcript, never the model's word.
+
+    #51 (the regenerate duplicate): a REGENERATE re-runs the ask that is
+    ALREADY the transcript's tail — staging it again put the same teacher
+    message on screen twice, permanently. skip_append stages nothing; the
+    engine still receives the ask as the current user_text."""
     prior = list(s.messages or [])
+    if skip_append:
+        if not s.language and text:
+            s.language = _sniff_language(text)
+        return prior
     meta: Dict[str, Any] = {}
     if turn_images:
         meta["image_data_url"] = turn_images[0]
@@ -768,7 +693,14 @@ def send_compose_message(
     dto: ComposeMessageIn,
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
+    # BRING YOUR OWN KEY: a key in the header rides this request's own
+    # thread — set BEFORE any engine work so every model call bills the
+    # teacher's quota (see compose_engine.BYOK_KEY_VAR).
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     s = _get_session(db, institution_id, session_id)
     text = (dto.text or "").strip()[:4000]
     turn_images = _collect_images(dto)
@@ -777,7 +709,9 @@ def send_compose_message(
     except ValueError as exc:
         # PDF attachment failed validation — nothing is persisted.
         raise HTTPException(status_code=422, detail=str(exc))
-    prior = _stage_teacher_turn(db, s, text, turn_images, turn_files, dto.template)
+    prior = _stage_teacher_turn(
+        db, s, text, turn_images, turn_files, dto.template, skip_append=bool(dto.regenerate)
+    )
     mode = _resolve_mode(s.mode)
     try:
         result = run_agent_turn(
@@ -822,6 +756,7 @@ def send_compose_message_stream(
     dto: ComposeMessageIn,
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
     """THE LIVE SKILL STREAM (user mandate: "show what skills being used and
     their progress and current status"). Same turn as POST /messages, but
@@ -859,12 +794,21 @@ def send_compose_message_stream(
 
     events: queue.Queue = queue.Queue()
 
+    # BRING YOUR OWN KEY — captured in the request thread, then set INSIDE
+    # the turn worker (contextvars do not cross a bare Thread boundary), so
+    # every model call of this turn bills the teacher's own quota.
+    own_key = _sanitize_user_key(x_gemini_key)
+
     def _progress(ev: Dict[str, Any]) -> None:
         events.put(dict(ev))
 
     def _worker() -> None:
+        if own_key:
+            BYOK_KEY_VAR.set(own_key)
         try:
-            prior = _stage_teacher_turn(db, s, text, turn_images, turn_files, dto.template)
+            prior = _stage_teacher_turn(
+                db, s, text, turn_images, turn_files, dto.template, skip_append=bool(dto.regenerate)
+            )
             mode = _resolve_mode(s.mode)
             try:
                 result = run_agent_turn(

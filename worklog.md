@@ -1939,3 +1939,46 @@ product for the target audience, and wire 2 had holes).
   verified on the wire).
 - DEPLOY: READY (sonar-docs-q08si885o…), the domain serving the new
   contract before the probes.
+
+## #64 — 2026-11-21 · THE MIC IS GONE — COMPLETE REMOVAL of the voice/mic subsystem, frontend and backend, every file, every route, every button, every hint — "gemini 3.8 is live in pakistan. and it's fucking not working still so remove the mic thing completely"
+
+User mandate: remove the mic thing COMPLETELY. No rebuild, no salvage — the
+hands-free voice experiment (#57-#63) is over. The teacher talks to Golu by
+typing; the camera and the documents stay exactly as they are.
+
+- DELETED — frontend (7 files, ~1,900 lines): the whole lib/voice family
+  (engine.ts the 1,384-line agent, store.ts, dsp.ts Golu's voice chain,
+  live.ts the browser Live socket, workletSrc.ts), the /voice-worklet.js
+  route, GoluVoiceIcon.tsx, GoluCel.tsx (the traveling cel + its tilt
+  permission), Mascot.tsx (the cel was its only consumer), and the dead
+  permissions.ts mic/camera probe (no importer left).
+- DELETED — backend (2 files, ~1,430 lines): app/services/voice.py (the
+  #62 "one wire" authority — session bootstrap, ephemeral tokens, the tool
+  executor, the wire-2 turn, the TTS rotation) and tests/test_voice.py
+  (572 lines).
+- STRIPPED — backend/app/api/compose.py: the /voice/session, /voice/tool
+  and /voice/turn routes with their pydantic models and the voice_service
+  import. The compose router keeps every document skill untouched.
+- STRIPPED — frontend/src/lib/api.ts: the VOICE_MODELS picker family
+  (get/set/label/isLive + the sd_voice_model localStorage key) and the
+  three voice fetchers (startVoiceSession, runVoiceTool, voiceTurn) with
+  their wire types.
+- STRIPPED — page.tsx: useVoiceAgent + the pending-voice-submit queue, the
+  latestPanel feed, toggleVoice, the voiceModel state + sidebar "Golu
+  voice" picker, the empty-state hands-free door, the golu perch whisper
+  and the mic hint guides, the reserved header seat (GoluCel's mount
+  point), the voice-gated panel suppression (panels now always show),
+  Composer's onSpeak/voiceActive/micDead props — the empty-state first
+  line now teaches typing only ("Salam! Yahan likhein — jaise 'Class 4 ki
+  Urdu test banayen'").
+- STRIPPED — Composer.tsx: the left mic toggle is gone; the textarea owns
+  the shell with even padding; the placeholder is the honest "Kya banana
+  hai?" again.
+- STRIPPED — guiders.ts: the micHint + goluPerch once-flags left the key
+  set. CameraOverlay/useCameraGuidance untouched — the photo pipeline was
+  never part of the mic.
+- MIRROR — frontend/api/backend/app re-synced to backend/app exactly (the
+  deploy script's own mapping), so the staged bundle carries the removal.
+- GATES: tsc --noEmit clean; pytest 416 passed (the 14 voice tests died
+  with their file). Deploy next; production keeps typing + camera +
+  documents, with no mic anywhere on the page.

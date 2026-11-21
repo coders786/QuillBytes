@@ -170,6 +170,15 @@ applications, notices, certificates, invoices — anything a school prints.
    and numbering style (read it with your eyes). Only fill its blanks with
    what the teacher gave; never impose the section defaults above on a
    paper whose shape the teacher already showed you.
+8. THE ONE-COPY LAW (user report 2026-11-19: a one-page Urdu letter
+   landed with the SAME letter twice, side by side — the teacher saw a
+   photocopy, not a document): ONE letter/document = ONE copy on the
+   page. NEVER write the same letter twice — no original + copy, no
+   duplicate pages, no two columns carrying the same text, no "record
+   copy" unless the teacher EXPLICITLY asks for copies (and then each
+   copy must be labelled نقل / Copy 1, Copy 2 — visibly different
+   documents, never silent twins). Every page must carry DIFFERENT
+   content: a second sheet continues the document, it never repeats it.
 
 {_HONORIFIC_RULE}
 
@@ -187,7 +196,7 @@ Your words alone never change a document: the artifact tag IS the document."""
 def sanitize_document_html(raw: str) -> str:
     """Clean one author output into pure document HTML: strip code fences,
     strip artifact tag wrappers if the model wrapped anyway, trim to the
-    document itself."""
+    document itself — then run THE ONE-COPY GUARD (#59)."""
     if not raw:
         return ""
     text = raw.strip()
@@ -203,7 +212,202 @@ def sanitize_document_html(raw: str) -> str:
     dm = re.search(r"<!DOCTYPE|<html\b|<body\b|<div\b|<section\b", text, re.I)
     if dm and dm.start() > 0:
         text = text[dm.start():]
-    return text.strip()
+    return dedup_duplicate_pages(text.strip())
+
+
+# ---------------------------------------------------------------------------
+# THE ONE-COPY GUARD (#59, deterministic — zero tokens)
+#
+# User report (prod, 2026-11-19): a one-page Urdu letter landed with the
+# SAME letter twice side by side — the model had written the document twice
+# (twin pages / twin columns). The teacher asked for it ONCE, centered and
+# zoomable. The prompt law (rule 8) tells the author; this guard makes the
+# law's teeth: any page whose normalized text repeats an earlier page's is
+# DROPPED, and inside every page any block that repeats an earlier sibling
+# block's text is DROPPED — so a twin letter can never reach the screen,
+# the PDF, the gallery or WhatsApp, whatever shape the model wrote it in.
+# Identical full-page text is always a bug (a real page continues the
+# document, it never repeats it); the length floor only protects tiny
+# repeated chrome (a bare header/footer line) from false positives.
+# ---------------------------------------------------------------------------
+
+_ONE_COPY_MIN_CHARS = 120  # twin PAGES: the full-letter floor
+_TWIN_BLOCK_MIN_CHARS = 240  # twin blocks inside a page: a real letter body,
+# far above any legit repeated chrome (register rows, ruled answer lines)
+
+_PAGE_OPEN_RE = re.compile(
+    r"<(div|section)\b[^>]*class\s*=\s*[\"'][^\"']*\bpage\b[^\"']*[\"'][^>]*>",
+    re.I,
+)
+_BLOCK_TAG_RE = re.compile(
+    r"<(div|section|p|h[1-6]|table|ul|ol|figure|aside|article|header|footer|main|blockquote|tr|td|th)\b",
+    re.I,
+)
+
+
+def _visible_text(fragment: str) -> str:
+    """Normalized text of one html fragment — tags and entities collapsed."""
+    txt = re.sub(r"<(script|style)\b.*?</\1>", " ", fragment, flags=re.S | re.I)
+    txt = re.sub(r"<[^>]+>", " ", txt)
+    txt = re.sub(r"&[a-zA-Z#0-9]+;", " ", txt)
+    return re.sub(r"\s+", " ", txt).strip()
+
+
+def _block_end(html: str, open_end: int, tag: str) -> int:
+    """Index just past the matching close tag of a balanced <tag> block that
+    opened at open_end (the model's output is clean; unclosed blocks end at
+    the fragment's end)."""
+    open_re = re.compile(rf"<{tag}\b", re.I)
+    close_re = re.compile(rf"</{tag}\s*>", re.I)
+    depth = 1
+    pos = open_end
+    while depth and pos < len(html):
+        mo = open_re.search(html, pos)
+        mc = close_re.search(html, pos)
+        if mc is None:
+            return len(html)
+        if mo and mo.start() < mc.start():
+            depth += 1
+            pos = mo.end()
+        else:
+            depth -= 1
+            pos = mc.end()
+    return pos
+
+
+def _child_spans(inner: str) -> List[Tuple[int, int, str]]:
+    """(start, end, tag) spans of the element children inside one container's
+    inner html (text between children is never a child)."""
+    spans: List[Tuple[int, int, str]] = []
+    pos = 0
+    while True:
+        m = _BLOCK_TAG_RE.search(inner, pos)
+        if not m:
+            break
+        tag = m.group(1).lower()
+        end = _block_end(inner, m.end(), tag)
+        spans.append((m.start(), end, tag))
+        pos = end
+    return spans
+
+
+def _recurse_children(inner: str, children: List[Tuple[int, int, str]], depth: int) -> str:
+    """No twins on THIS level — but they may live one level deeper (page >
+    wrapper-div > two identical columns, page > table > tr > twin tds).
+    Rebuild each container child with its own inner cleaned."""
+    out = inner
+    for s, e, tag in reversed(children):
+        seg = inner[s:e]
+        mo = _BLOCK_TAG_RE.match(seg)
+        if not mo:
+            continue
+        open_end = mo.end()
+        close = f"</{tag}>"
+        close_at = seg.rfind(close)
+        if close_at == -1 or close_at < open_end:
+            continue
+        new_inner = _drop_repeat_siblings(seg[open_end:close_at], depth + 1)
+        if new_inner != seg[open_end:close_at]:
+            out = out[:s] + seg[:open_end] + new_inner + seg[close_at:] + out[e:]
+    return out
+
+
+def _drop_repeat_siblings(inner: str, depth: int = 0) -> str:
+    """Inside one container: drop any element child whose visible text
+    repeats an earlier sibling's (the twin letter in a flex row, a repeated
+    block, the twin <td> of a one-row table); when this level is clean,
+    recurse into the container children (bounded)."""
+    if depth > 3 or len(inner) > 400_000:
+        return inner
+    children = _child_spans(inner)
+    if not children:
+        return inner
+    seen: List[str] = []
+    drops: List[Tuple[int, int]] = []
+    for s, e, _tag in children:
+        txt = _visible_text(inner[s:e])
+        if len(txt) >= _TWIN_BLOCK_MIN_CHARS and txt in seen:
+            drops.append((s, e))
+        else:
+            seen.append(txt)
+    if not drops:
+        return _recurse_children(inner, children, depth)
+    out = inner
+    for s, e in reversed(drops):
+        out = out[:s] + out[e:]
+    # twins died HERE — but the SURVIVORS may still carry their own twins
+    # one level down (page = [letter + wrapper(twin tds)]); clean them too.
+    return _recurse_children(out, _child_spans(out), depth)
+
+
+def dedup_duplicate_pages(html: str) -> str:
+    """THE ONE-COPY GUARD'S entry: drop twin pages, then twin blocks inside
+    every page. Pure function, idempotent, zero tokens — a healthy document
+    passes through byte-for-byte."""
+    if not html or len(html) < 2 * _ONE_COPY_MIN_CHARS:
+        return html
+    bm = re.search(r"<body[^>]*>", html, re.I)
+    body_start = bm.end() if bm else 0
+    body_close = html.rfind("</body>")
+    body_end = body_close if body_close != -1 else len(html)
+    head, body, tail = html[:body_start], html[body_start:body_end], html[body_end:]
+
+    # --- twin pages ---
+    pages = []
+    pos = 0
+    while True:
+        m = _PAGE_OPEN_RE.search(body, pos)
+        if not m:
+            break
+        tag = m.group(1).lower()
+        end = _block_end(body, m.end(), tag)
+        pages.append((m.start(), m.end(), end, tag))
+        pos = end
+    seen: List[str] = []
+    page_drops: List[Tuple[int, int]] = []
+    page_inners: List[Tuple[int, int, str]] = []  # (inner_start, inner_end, tag)
+    for open_s, open_e, end, tag in pages:
+        inner_s = open_e
+        close = f"</{tag}>"
+        close_at = body.rfind(close, open_e, end)
+        inner_e = close_at if close_at != -1 else end
+        txt = _visible_text(body[inner_s:inner_e])
+        if len(txt) >= _ONE_COPY_MIN_CHARS and txt in seen:
+            page_drops.append((open_s, end))
+        else:
+            seen.append(txt)
+            page_inners.append((inner_s, inner_e, tag))
+    if page_drops:
+        pieces: List[str] = []
+        cursor = 0
+        for s, e in page_drops:
+            pieces.append(body[cursor:s])
+            cursor = e
+        pieces.append(body[cursor:])
+        body = "".join(pieces)
+        # recompute page inners after the removal (offsets shifted)
+        page_inners = []
+        pos = 0
+        while True:
+            m = _PAGE_OPEN_RE.search(body, pos)
+            if not m:
+                break
+            tag = m.group(1).lower()
+            end = _block_end(body, m.end(), tag)
+            close_at = body.rfind(f"</{tag}>", m.end(), end)
+            page_inners.append((m.end(), close_at if close_at != -1 else end, tag))
+            pos = end
+
+    # --- twin blocks inside every page (whatever shape: columns, wrapper
+    #     divs, one-row tables) ---
+    out = body
+    for inner_s, inner_e, _tag in sorted(page_inners, reverse=True):
+        seg = out[inner_s:inner_e]
+        cleaned = _drop_repeat_siblings(seg)
+        if cleaned != seg:
+            out = out[:inner_s] + cleaned + out[inner_e:]
+
+    return head + out + tail
 
 
 def extract_artifacts(text: str) -> List[Tuple[str, str]]:

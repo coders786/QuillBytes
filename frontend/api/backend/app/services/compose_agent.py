@@ -52,11 +52,13 @@ The lite model may also speak the protocol directly: a <show_templates/> tag
 in its reply opens the carousel; a <document_artifact> tag is accepted as a
 hand-authored document. Tags never reach the teacher's screen (stripped).
 """
+import contextvars
 import copy
 import json
 import re
+import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutureTimeout
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -82,7 +84,9 @@ from app.services import templates_library
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
     emit_retry_event,
+    is_quota_error,
     is_retryable_status,
+    parse_retry_delay,
     run_with_visible_retry,
     upstream_status_code,
 )
@@ -235,6 +239,33 @@ def _emit_progress(progress: Any, event: Dict[str, Any]) -> None:
         progress(event)
     except Exception:  # noqa: BLE001 — progress must never kill a turn
         pass
+
+
+def _start_turn_heartbeat(progress: Any, label: str) -> Optional[threading.Event]:
+    """THE TURN HEARTBEAT (#58): a daemon ticker emitting one self-replacing
+    status event every 6s while the model call is silent — the stream
+    visibly breathes during the long thinking window, so no proxy cuts the
+    connection and the teacher sees the ride is alive ("Golu soch raha hai
+    · 42s"). Returns the stop Event (or None on a non-streaming turn); the
+    caller MUST .set() it in a finally."""
+    if not callable(progress):
+        return None
+    stop = threading.Event()
+    t0 = time.time()
+
+    def _tick() -> None:
+        n = 0
+        while not stop.wait(3.0 if n == 0 else 6.0):
+            n += 1
+            _emit_progress(progress, {
+                "type": "status",
+                "phase": "working",
+                "heartbeat": True,
+                "message": f"{label} · {int(time.time() - t0)}s",
+            })
+
+    threading.Thread(target=_tick, daemon=True).start()
+    return stop
 
 
 def _emit_paper_snapshot(progress: Any, state: Dict[str, Any]) -> None:
@@ -599,8 +630,14 @@ _TEMPLATE_BASE_NOTE = (
     "screen as v1): call author_document (operation \"edit\") and REPLACE ONLY "
     "the sample content with their fresh details — the design itself is "
     "untouchable (replica law). A SHELF template: call author_document "
-    "(operation \"create\") and build from that base. Ask nothing the design "
-    "already answers."
+    "(operation \"create\") and build from that base. THE EXAM DESIGN (the "
+    "solved-paper design, already on screen as v1): call author_document "
+    "(operation \"edit\") and FILL it with the teacher's paper — the header "
+    "block, section heads, question rows, gray answer boxes and page footer "
+    "stay exactly as designed (replica law); only the [bracketed] sample "
+    "content changes; add more <div class=\"page\"> sheets when the paper "
+    "needs them, each carrying the footer. Ask nothing the design already "
+    "answers."
 )
 
 
@@ -1279,6 +1316,123 @@ _KEY_LEVEL_400_MARKERS = (
 )
 
 
+# THE ENGINE CHAIN (#58 — "kill the bug which is interfering with every
+# single request and giving back 503 error or resource exhausted error"):
+# the live probe caught the production pool 503ing on ONE model
+# (gemini-3.5-flash — the author engine's default) while every other engine
+# answered fine. Per-model capacity failures are the outage class — so a
+# retryable failure hands the attempt to the NEXT model in a health-ordered
+# chain, and the hop is ANNOUNCED on the stream. The chain cursor persists
+# per process (like the key pool's) so consecutive turns start on the model
+# that last answered.
+_ENGINE_CHAIN: List[str] = [
+    "gemini-3.5-flash",
+    "gemini-3.7-flash",
+    "gemini-3.8-flash",
+    "gemini-3.6-flash",
+    "gemini-3.5-flash-lite",
+]
+_ENGINE_CHAIN_CURSOR = {"i": 0}
+
+
+def _healthy_chain(head: Optional[str] = None) -> List[str]:
+    """The chain ordered cursor-first (the model that last answered goes
+    first), with `head` forced to the front when it is a known engine — the
+    teacher's pick / the router's route always rides FIRST; the chain only
+    matters when that engine is sick."""
+    n = len(_ENGINE_CHAIN)
+    ordered = [_ENGINE_CHAIN[(_ENGINE_CHAIN_CURSOR["i"] + k) % n] for k in range(n)]
+    if head in _ENGINE_CHAIN:
+        ordered = [head] + [m for m in ordered if m != head]
+    else:
+        # an unknown head (stale pick) — the chain's own order stands
+        pass
+    return ordered
+
+
+class _EngineChain:
+    """One retry ride's model ladder: attempt 1 rides the routed/picked
+    model; every retryable failure advances to the next chain model (the
+    announce closure advances it so the hop lands BEFORE the next attempt
+    fires — never a silent reroute)."""
+
+    def __init__(self, head: Optional[str]) -> None:
+        self.models = _healthy_chain(head if head in _ENGINE_CHAIN else head)
+        self.idx = 0
+        self.hopped_from: Optional[str] = None
+        self.hopped_to: Optional[str] = None
+
+    @property
+    def current(self) -> str:
+        return self.models[self.idx]
+
+    def advance(self) -> None:
+        """Move to the next engine on a retryable failure (bounded by the
+        chain's length — the last model repeats). Records the hop for the
+        announcement and persists the healthy-first cursor."""
+        if self.idx < len(self.models) - 1:
+            self.hopped_from = self.models[self.idx]
+            self.idx += 1
+            self.hopped_to = self.models[self.idx]
+            try:
+                _ENGINE_CHAIN_CURSOR["i"] = _ENGINE_CHAIN.index(self.current)
+            except ValueError:  # pragma: no cover — the chain is static
+                pass
+
+    def hop_label(self) -> Optional[str]:
+        """"Engine 3.5-flash→3.7-flash" when a hop happened this ride."""
+        if self.hopped_from and self.hopped_to:
+            return f"Engine {self.hopped_from.replace('gemini-', '')}→{self.hopped_to.replace('gemini-', '')}"
+        return None
+
+
+def _chain_announce(progress: Any, chain: "_EngineChain") -> Callable[[Optional[int], int, int], None]:
+    """The visible-retry announce callback for a chain ride: the curated
+    card fires with the verbatim code, and when the failure advanced the
+    chain the card's label carries the hop ("Engine 3.5-flash→3.7-flash").
+    THE STALE-DRAFT NET (#58): the attempt that just died may have streamed
+    partial words — the live draft resets so a fresh attempt never speaks
+    over a dead one's leftovers."""
+    def _announce(code: Optional[int], nxt: int, mx: int) -> None:
+        chain.advance()
+        _emit_progress(progress, {"type": "token", "reset": True})
+        emit_retry_event(progress, chain.hop_label() or "Gemini", code, nxt, mx)
+    return _announce
+
+
+# THE WALL GUARD (#58): the live probe caught the failure class precisely —
+# a capacity-sick model does not always answer 503 fast; on the STREAMING
+# wire it can CONNECT and then produce nothing, silently eating its whole
+# 150s SDK window while the teacher stares at a spinner. One attempt may
+# never eat more than its wall budget: past it, the attempt is declared
+# stalled (a transport-class failure — the engine chain hops) and the next
+# engine takes the turn in. Bounded so three attempts + hops always fit
+# inside the 300s platform window with room for the reply.
+_CHAT_ATTEMPT_BUDGET_PLAIN_S = 75.0
+_CHAT_ATTEMPT_BUDGET_SOURCES_S = 120.0
+
+
+def _run_with_wall_guard(fn: Callable[[], Any], budget_s: float) -> Any:
+    """Run `fn()` on a worker thread with a hard wall-clock budget. Past the
+    budget the attempt raises a code-less transport-class failure (retryable
+    — the visible retry + the engine chain take over); the worker thread
+    itself dies on the SDK's own 150s request timeout (a daemon-life span,
+    never a turn participant again)."""
+    ex = ThreadPoolExecutor(max_workers=1)
+    try:
+        fut = ex.submit(fn)
+        try:
+            return fut.result(timeout=budget_s)
+        except _FutureTimeout:
+            raise RuntimeError(
+                f"Gemini attempt stalled past its {int(budget_s)}s wall guard"
+            ) from None
+    finally:
+        # wait=False: the (possibly still-hung) worker dies on the SDK's own
+        # request timeout; nothing about it joins or blocks this turn.
+        ex.shutdown(wait=False)
+
+
 def _is_key_level_failure(exc: BaseException) -> bool:
     """True when a 400-class error names the KEY (not the payload) as the
     cause — those hop to the next pool key instead of ending the turn."""
@@ -1440,6 +1594,7 @@ def _agent_generate(
     thinking_level: str = COMPOSER_THINKING,
     on_token: Optional[Callable[[str], None]] = None,
     cached_name: Optional[str] = None,
+    on_thought: Optional[Callable[[str], None]] = None,
 ) -> Any:
     """One agent generate call WITH the tools attached. Returns the raw
     response object so callers can read .function_calls and .text.
@@ -1458,13 +1613,22 @@ def _agent_generate(
     faster as possible"): when `on_token` is set the reply STREAMS — every
     visible text delta goes to the callback the moment the wire delivers it
     (through the live pseudo-call scrubber), while the full response is
-    reconstructed for the agent loop."""
+    reconstructed for the agent loop.
+
+    THE LIVE THINKING (#58, user mandate: "stream every thinking block and
+    code execution"): every THOUGHT delta (the model's own reasoning
+    summary) goes to `on_thought` the instant the wire delivers it — the
+    chat renders Golu's live thinking strip from it. include_thoughts is ON
+    for current-generation models (2.5 speaks budgets and never reported
+    thought summaries reliably — stays suppressed there). The thought parts
+    ride the returned parts as-is, so the follow-up request keeps its
+    signatures."""
     is_legacy = model.startswith("gemini-2.5")
     level = thinking_level if thinking_level in ("low", "medium", "high") else COMPOSER_THINKING
     thinking = (
         types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
         if is_legacy
-        else types.ThinkingConfig(thinking_level=level, include_thoughts=False)
+        else types.ThinkingConfig(thinking_level=level, include_thoughts=True)
     )
     config = types.GenerateContentConfig(
         # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
@@ -1507,7 +1671,15 @@ def _agent_generate(
             for part in getattr(content, "parts", None) or []:
                 parts.append(part)  # as-is — signatures survive
                 ptext = getattr(part, "text", None)
-                if ptext and not getattr(part, "thought", False):
+                if ptext and getattr(part, "thought", False):
+                    # THE LIVE THINKING (#58): the reasoning summary streams
+                    # to the teacher's screen the instant it arrives.
+                    if on_thought is not None:
+                        try:
+                            on_thought(ptext)
+                        except Exception:  # noqa: BLE001 — thinking must never kill a turn
+                            pass
+                elif ptext:
                     texts.append(ptext)
                     live = scrubber.feed(ptext)
                     if live:
@@ -1875,6 +2047,23 @@ def _author_candidate(
     current, _is_doc = _current_artifact(state)
     is_new = current is None or str(current.get("doc_id") or "") != doc_id
     base_html = state.get("_template_base_html") or ""
+    # THE EXAM SAFETY NET (#48): a NEW document whose words (the teacher's
+    # ask or the author instruction carrying them) name an exam paper, with
+    # NO base html on the turn, still lands on THE CANONICAL SOLVED-PAPER
+    # DESIGN — the "every paper follows the template" mandate cannot be
+    # lost to a skipped pick, a released gate or a follow-up answers turn.
+    # The teacher's explicit "no template / build your own" always outranks.
+    if is_new and not base_html:
+        _exam_probe = f"{user_text or ''} {instruction or ''}"
+        if (
+            _exam_ask(_exam_probe)
+            and not _NO_TEMPLATE_PLEASE_RE.search(_exam_probe)
+        ):
+            _seed_html, _seed_id = _canonical_exam_seed(_exam_probe)
+            if _seed_html:
+                base_html = _seed_html
+                if not state.get("_template_base_id"):
+                    state["_template_base_id"] = _seed_id
     current_html = ""
     if current is not None and not is_new:
         if current.get("kind") == "html":
@@ -1895,18 +2084,30 @@ def _author_candidate(
             operation="edit" if (current is not None and not is_new) else "create",
             language=language,
             weight=weight,
-            model=model,
+            model=author_chain.current,
         )
 
-    html = run_with_visible_retry(
-        lambda: _rotating(_get_or_build_client, _call),
-        # THE VISIBLE RETRY rides the author round too — a 429/5xx while the
-        # document is being written is announced on the stream (the curated
-        # card + the outside notification fire) and the round retries.
-        announce=lambda code, nxt, mx: emit_retry_event(
-            state.get("_progress"), "The author engine", code, nxt, mx
-        ),
-    )
+    # THE ENGINE CHAIN ON THE AUTHOR (#58): the live probe caught the
+    # author engine's DEFAULT model (gemini-3.5-flash) 503ing on the
+    # deployed pool while every other engine answered — every paper-creating
+    # turn died all three attempts on the sick model. The author rides the
+    # chain now: a retryable failure hands the next attempt to the next
+    # engine, announced ("Engine 3.5-flash→3.7-flash").
+    author_chain = _EngineChain(model)
+    author_progress = state.get("_progress")
+    author_hb = _start_turn_heartbeat(author_progress, "Document likha ja raha hai")
+    try:
+        html = run_with_visible_retry(
+            lambda: _rotating(_get_or_build_client, _call),
+            # THE VISIBLE RETRY rides the author round too — a 429/5xx while the
+            # document is being written is announced on the stream (the curated
+            # card + the outside notification fire) and the round retries —
+            # now on the NEXT chain engine, never the same sick model.
+            announce=_chain_announce(author_progress, author_chain),
+        )
+    finally:
+        if author_hb is not None:
+            author_hb.set()
     if not html or not arch.looks_like_html(html):
         return None, "the author engine could not produce a valid document"
     if is_new:
@@ -2739,6 +2940,82 @@ _PHOTO_COPY_RE = re.compile(
     re.IGNORECASE,
 )
 
+# THE EXAM NET's reader (#48, user mandate: "every paper should follow this
+# template whether it's just urdu or english or sindhi"): the words name an
+# EXAM PAPER — the canonical solved-paper design owns the build. "to test"
+# ("want to test it") is a chat VERB, not a paper noun — the _exam_ask()
+# helper vetoes it before anything seeds.
+_EXAM_SEED_RE = re.compile(
+    r"\b(papers?|exams?|examination|quiz|assessment|midterm|mid-term|"
+    r"half[-\s]?yearly|annual|finals?|past[-\s]?paper|question[-\s]?paper|"
+    r"solved[-\s]?paper|test)\b"
+    r"|پرچو|پرڪو|امتحان|ٽيسٽ|ٹیسٹ|حل\s*(شده|شدہ|شدھ|ڪيل|کیا|ٿيل)",
+    re.IGNORECASE,
+)
+
+_TEST_VERB_RE = re.compile(r"\bto\s+test\b", re.IGNORECASE)
+
+# THE EXAM CREATE VERBS — the ask must also want something MADE. The Latin
+# verbs ride _FLOW_CREATE_RE; script-native asks ("سنڌي جو حل ٿيل پرچو ٺاهيو")
+# match here — a Sindhi-script paper ask can never miss the canonical seed.
+_EXAM_CREATE_VERB_RE = re.compile(
+    r"\b(make|create|write|draft|prepare|need|want|banao|bana|banaein|"
+    r"bana\s*dein|chahiye|tayyar|generate|compile)\b"
+    r"|بناو|بنائ|ٽاهي|ٺاهي|لکو|لکھ|چاهيو|گهرجي|چاہیے|بناؤ|بنائیں|مرتب",
+    re.IGNORECASE,
+)
+
+# The build-own escape: when the teacher EXPLICITLY declined a design ("Build
+# your own design", "no template"), the exam net must never ambush them.
+_NO_TEMPLATE_PLEASE_RE = re.compile(
+    r"\b(no\s+template|without\s+(a\s+)?template|any\s+template|build\s+your\s+own|"
+    r"own\s+design|apna\s+design|khud\s+design)\b",
+    re.IGNORECASE,
+)
+
+
+def _exam_ask(text: str) -> bool:
+    """The words name an exam paper — with the 'want to test it' chat verb
+    vetoed (strip those occurrences first; a paper noun must survive)."""
+    t = text or ""
+    if not _EXAM_SEED_RE.search(t):
+        return False
+    cleaned = _TEST_VERB_RE.sub(" ", t)
+    return bool(_EXAM_SEED_RE.search(cleaned))
+
+
+def _seed_exam_language(text: str) -> str:
+    """Which canonical variant the ask rides: the CONTENT language wins over
+    the ask's script (a Roman-Urdu ask for a Sindhi paper seeds the SINDHI
+    design). Explicit subject names first, then the script itself —
+    Sindhi-only glyphs (ڪ ڏ ڌ ڳ ...) mark Sindhi, any other Arabic-script
+    text marks Urdu, Latin marks English."""
+    t = text or ""
+    tl = t.lower()
+    if re.search(r"sindhi|سنڌي|سندھی", tl):
+        return "sd"
+    if re.search(r"urdu|اردو", tl):
+        return "ur"
+    if re.search(r"english|انگريزي|انگریزی", tl):
+        return "en"
+    if re.search(r"[ڪڏڌٻڄڃڇڳڱڻٽٿڀ]", t):
+        return "sd"
+    if re.search(r"[\u0600-\u06FF]", t):
+        return "ur"
+    return "en"
+
+
+def _canonical_exam_seed(text: str) -> Tuple[str, str]:
+    """(base_html, base_id) of the canonical solved-paper design for this
+    ask, or ("", "") when the library has it not. Deterministic, zero
+    tokens — the exam net's supplier."""
+    try:
+        tid = f"tpl_exam_solved_{_seed_exam_language(text)}"
+        html, canonical = templates_library.template_html(tid)
+        return (html or "", canonical or tid)
+    except Exception:  # noqa: BLE001 — the net never kills a turn
+        return ("", "")
+
 
 # ---------------------------------------------------------------------------
 # THE INTAKE EXTRACTOR (the "why is Flash-Lite re-asking what I just told
@@ -3161,8 +3438,11 @@ def _llm_fill_known_fields(
             return {}
 
     try:
+        # BYOK: ThreadPoolExecutor workers do NOT inherit contextvars — the
+        # teacher's own key rides in via an explicitly copied context.
+        _ctx = contextvars.copy_context()
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm-fill") as pool:
-            return pool.submit(_call).result(timeout=_LLM_FILL_TIMEOUT_S)
+            return pool.submit(lambda: _ctx.run(_call)).result(timeout=_LLM_FILL_TIMEOUT_S)
     except Exception:  # noqa: BLE001 — timeout/no-threads: deterministic result stands
         return {}
 
@@ -3241,8 +3521,9 @@ def _llm_context_fields(
             return {}
 
     try:
+        _ctx = contextvars.copy_context()
         with ThreadPoolExecutor(max_workers=1, thread_name_prefix="llm-ctx") as pool:
-            return pool.submit(_call).result(timeout=_LLM_FILL_TIMEOUT_S)
+            return pool.submit(lambda: _ctx.run(_call)).result(timeout=_LLM_FILL_TIMEOUT_S)
     except Exception:  # noqa: BLE001 — timeout: deterministic result stands
         return {}
 
@@ -3545,6 +3826,42 @@ def run_agent_turn(
         contents = contents + "\n\n" + files_note
     if regenerate:
         contents = contents + "\n\n" + _REGENERATE_NOTE
+    # THE EXAM NET (#48, user mandate: "every paper should follow this
+    # template whether it's just urdu or english or sindhi, do some changes
+    # like L2R and number changes"): an exam-paper ask on a turn with no
+    # design rides THE CANONICAL SOLVED-PAPER SEED — the variant picks
+    # itself from the ask (Sindhi RTL + ۱۲۳ / Urdu RTL + ۱۲۳ / English LTR
+    # + 123). The design seeds as v1 and the author round fills it as v2
+    # (seed-then-edit — the honest lineage the uploaded-design picks ride).
+    # The guided flow is DONE at this point: the design is already on
+    # screen, the teacher's words carry the content. Photos never seed —
+    # the photo's own format is the design (#47).
+    if (
+        not template_base_html
+        and not regenerate
+        and not image_data_url
+        and not (images or [])
+        and document is None
+        and user_text
+        and _exam_ask(user_text)
+        and (
+            _FLOW_CREATE_RE.search(user_text)
+            or _EXAM_CREATE_VERB_RE.search(user_text)
+        )
+        and not _NO_TEMPLATE_PLEASE_RE.search(user_text)
+    ):
+        _seed_html, _seed_id = _canonical_exam_seed(user_text)
+        if _seed_html:
+            template_base_html = _seed_html
+            template_base_id = _seed_id
+            _emit_progress(progress, {
+                "type": "status",
+                "phase": "engine",
+                "message": (
+                    f"Exam net: the canonical solved-paper design ({_seed_id}) "
+                    "rides this turn as the base"
+                ),
+            })
     if template_base_html:
         # THE BASE RIDES THE TURN (#46): the design is chosen — the model
         # must build, never re-open the shelf or the type question.
@@ -3614,16 +3931,24 @@ def run_agent_turn(
     # honest lineage (v1 the design, v2 their content).
     if (
         template_base_html
-        and str(template_base_id or "").startswith("user:")
+        and (
+            str(template_base_id or "").startswith("user:")
+            or str(template_base_id or "").startswith("tpl_exam_solved_")
+        )
         and state.get("document") is None
         and state.get("session_document") is None
     ):
+        _seed_is_user = str(template_base_id or "").startswith("user:")
         state["document"] = arch.new_document_artifact(
             "doc_1",
             template_base_html,
             template=template_base_id or "",
-            note="your uploaded design — the base (v1)",
-            origin="user-template",
+            note=(
+                "your uploaded design — the base (v1)"
+                if _seed_is_user
+                else "the exam design — the base (v1)"
+            ),
+            origin="user-template" if _seed_is_user else "exam-template",
         )
     function_call_count = 0
     reply: Optional[str] = None
@@ -3636,6 +3961,34 @@ def run_agent_turn(
     def _on_token(delta: str) -> None:
         if delta:
             _emit_progress(progress, {"type": "token", "text": delta})
+
+    # THE LIVE THINKING (#58, user mandate: "stream every thinking block"):
+    # every thought delta the model reports rides the wire as a thinking
+    # event — the chat renders Golu's live thinking strip from it. The
+    # reset flag opens a fresh thinking block per agent-loop step.
+    def _on_thought(delta: str) -> None:
+        if delta:
+            _emit_progress(progress, {"type": "thinking", "text": delta})
+
+    # THE EPOCH GATE (#58): a wall-guarded attempt's worker thread can
+    # outlive its attempt (the SDK stream waking after the stall) — its
+    # late tokens/thoughts must NEVER pollute the next attempt's draft.
+    # Every attempt takes a fresh epoch; stale-epoch callbacks drop deltas.
+    _gen_epoch = {"i": 0}
+
+    def _scoped_callbacks() -> Tuple[Callable[[str], None], Callable[[str], None]]:
+        epoch = _gen_epoch["i"] + 1
+        _gen_epoch["i"] = epoch
+
+        def tok(delta: str) -> None:
+            if delta and _gen_epoch["i"] == epoch:
+                _on_token(delta)
+
+        def thought(delta: str) -> None:
+            if delta and _gen_epoch["i"] == epoch:
+                _on_thought(delta)
+
+        return tok, thought
 
     streaming = callable(progress)
 
@@ -3654,15 +4007,17 @@ def run_agent_turn(
     _TURN_CACHE_TTL_SECONDS = 900  # one turn's lifetime; storage cost ~zero
     prefix_cache_eligible = bool(image_urls) or bool(files_note) or len(history) >= 6
 
-    def _turn_prefix_cache(client: Any, api_key: str) -> Optional[str]:
+    def _turn_prefix_cache(client: Any, api_key: str, model: Optional[str] = None) -> Optional[str]:
         """Per-key create-once cache of [system + tools + contents[0]] —
         returns the cache name, or None (step 1 / plain talk / API refused:
-        the uncached path always exists)."""
+        the uncached path always exists). `model` rides in because caches
+        are model-bound: a chain hop to another engine cannot reuse the
+        sick engine's cache."""
         if not prefix_cache_eligible or not api_key or len(contents) < 2:
             return None  # step 1 (or plain talk): nothing to reuse yet
         try:
             return get_or_create_context_cache(
-                client, api_key, chat_model_used, system, tools,
+                client, api_key, model or chat_model_used, system, tools,
                 contents=[contents[0]], ttl_seconds=_TURN_CACHE_TTL_SECONDS,
             )
         except Exception:  # noqa: BLE001 — the cache never kills a turn
@@ -3672,14 +4027,30 @@ def run_agent_turn(
         if streaming:
             _emit_progress(progress, {"type": "token", "reset": True})
 
+        # THE ENGINE CHAIN (#58): this step's brain rides the routed/picked
+        # model first; every retryable failure hands the next attempt to the
+        # next chain engine (announced — "Engine 3.5-flash→3.7-flash"). The
+        # chain rebuilds per step so each step starts on the routed model.
+        chat_chain = _EngineChain(chat_model_used)
+
+        # THE TURN HEARTBEAT (#58): the silent window before the model's
+        # first output ran up to 300s with ZERO bytes on the wire — proxies
+        # cut the connection and the teacher got a NET card instead of a
+        # turn. A daemon ticker emits a self-replacing status heartbeat
+        # every 6s until the call returns, so the stream visibly breathes
+        # and the transport never goes quiet long enough to die.
+        _hb_stop = _start_turn_heartbeat(progress, "Golu soch raha hai")
+
         def _gen_attempt(client: Any, api_key: Optional[str] = None, _step: int = _step) -> Any:
-            cached = _turn_prefix_cache(client, api_key or "")
+            tok, thought = _scoped_callbacks()
+            cached = _turn_prefix_cache(client, api_key or "", chat_chain.current)
             try:
                 return _agent_generate(
-                    client, types, contents, system, tools, model=chat_model_used,
+                    client, types, contents, system, tools, model=chat_chain.current,
                     thinking_level=chat_thinking,
-                    on_token=_on_token if streaming else None,
+                    on_token=tok if streaming else None,
                     cached_name=cached,
+                    on_thought=thought,
                 )
             except Exception:
                 if cached is None:
@@ -3689,19 +4060,41 @@ def run_agent_turn(
                 # then the pool walk / visible retry takes over as usual.
                 if streaming:
                     _emit_progress(progress, {"type": "token", "reset": True})
+                tok2, thought2 = _scoped_callbacks()
                 return _agent_generate(
-                    client, types, contents, system, tools, model=chat_model_used,
+                    client, types, contents, system, tools, model=chat_chain.current,
                     thinking_level=chat_thinking,
-                    on_token=_on_token if streaming else None,
+                    on_token=tok2 if streaming else None,
                     cached_name=None,
+                    on_thought=thought2,
                 )
 
-        response = run_with_visible_retry(
-            lambda: _rotating(_get_or_build_client, _gen_attempt, pass_key=True),
-            announce=lambda code, nxt, mx: emit_retry_event(
-                progress, "Gemini", code, nxt, mx
-            ),
-        )
+        try:
+            # THE WALL GUARD (#58): one attempt may never eat the turn — a
+            # stalled (hung) engine is killed at its budget and the chain
+            # hops to the next engine, announced. Budgets: 75s plain talk /
+            # 120s with sources (photos/PDFs think longer before first
+            # token) — three bounded attempts always fit the 300s window.
+            _chat_budget = (
+                _CHAT_ATTEMPT_BUDGET_SOURCES_S
+                if (image_urls or files_note)
+                else _CHAT_ATTEMPT_BUDGET_PLAIN_S
+            )
+            response = run_with_visible_retry(
+                lambda: _rotating(
+                    _get_or_build_client,
+                    lambda client, api_key=None: _run_with_wall_guard(
+                        lambda: _gen_attempt(client, api_key), _chat_budget
+                    ),
+                    pass_key=True,
+                ),
+                announce=_chain_announce(progress, chat_chain),
+            )
+        finally:
+            if _hb_stop is not None:
+                _hb_stop.set()
+        # the chat brain's FINAL engine rides the reply's honesty line
+        chat_model_used = chat_chain.current
         calls = _extract_function_calls(response)
 
         # THE PSEUDO-CALL NET (see the net's header comment): whatever the
@@ -3844,6 +4237,20 @@ def run_agent_turn(
                 # JSON artifact (the flow already ran for it historically):
                 # keep the live doc's lineage, never re-gate. A stale/wrong
                 # doc id snaps to the one actually on screen.
+                doc_id = current_doc_id or "doc_1"
+                is_new_doc = False
+            elif (
+                current is not None
+                and operation == "create"
+                and str(current.get("origin") or "") in ("user-template", "exam-template")
+                and current.get("current") == 1
+            ):
+                # THE SEED FILL SNAP (#48, found live: the model called
+                # CREATE on the freshly seeded design — doc_2 spawned beside
+                # the v1 skeleton and the teacher saw TWO cards for one
+                # paper). A create whose base IS the seed on screen is the
+                # FILL: same doc_id, the seed's structure carries, the round
+                # runs as the edit it semantically is.
                 doc_id = current_doc_id or "doc_1"
                 is_new_doc = False
             else:
@@ -4281,10 +4688,29 @@ def run_agent_turn(
     # reply's mood no longer decides it.)
     _artifact_now, _is_doc_now = _current_artifact(state)
     _produced = {"document_created", "document_edited"}
+    # THE SEED FILL (#48): the turn seeded a design (the exam net or a user
+    # pick) and the words ask for the DOCUMENT — the fill round runs
+    # DETERMINISTICALLY even when the model only chatted. The design on
+    # screen must become the teacher's paper, never a v1 orphan (the
+    # flow's last mile cannot depend on the model's mood).
+    _seeded_at_v1 = bool(
+        _artifact_now is not None
+        and (_artifact_now.get("origin") in ("user-template", "exam-template"))
+        and (_artifact_now.get("current") == 1)
+    )
     if (
         _artifact_now is not None
         and user_text
-        and _is_edit_request(user_text)
+        and (
+            _is_edit_request(user_text)
+            or (
+                _seeded_at_v1
+                and (
+                    _exam_ask(user_text)
+                    or _FLOW_CREATE_RE.search(user_text)
+                )
+            )
+        )
         and not any(e["type"] in _produced for e in state["tool_events"])
         and not state.get("_author_failed")
         and not state.get("_author_candidate")

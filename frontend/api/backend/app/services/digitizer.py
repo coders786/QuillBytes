@@ -63,11 +63,20 @@ _DIGITIZER_SYSTEM = (
     "paragraph (multi-line prose kept as ONE block with \n line breaks), line "
     "(a standalone short line — question row, form line), list (bullet/numbered "
     "items, one string per item in rows), table (rows = list of cell-text "
-    "lists, first list may be the header row), signature (signature area with "
+    "lists, first list may be the header row), box (text inside a ruled or "
+    "shaded rectangle — ONE box per rectangle, the rectangle's lines are not "
+    "transcribed), signature (signature area with "
     "or without a typed name under it), stamp/seal (ink stamps, embossed "
     "seals), logo (school/institution emblems, printed graphics), photograph "
     "(pasted photos, mugshots), diagram (drawings, maps, figures), watermark "
-    "(security patterns), margin_note, footer.\n\n"
+    "(security patterns), margin_note, footer. Reading order is the page's "
+    "own: RTL right-to-left, top to bottom.\n\n"
+    "SHAPE (the fifth law): the copy must LOOK like the page. Set emphasis "
+    "per text block — bold | underline | bold_underline | plain (titles, "
+    "headings and question rows are usually bold). Set align where the print "
+    "centers text (centered titles and heads say center). A ruled or shaded "
+    "rectangle around text is a box block; its ruled lines are never "
+    "transcribed, its text is.\n\n"
     "GRAPHIC ELEMENTS (the third law): signature strokes, stamps, seals, logos, "
     "photographs, diagrams and watermarks are NEVER transcribed as text. Give "
     "each one a bbox and a SHORT factual description (shape, ink colour, "
@@ -102,13 +111,12 @@ _DIGITIZER_SYSTEM = (
     "line is HIGHLIGHTED on the teacher's copy for HUMAN proofreading. NEVER "
     "inflate a score to look competent. Graphics score the crop's "
     "classification certainty.\n\n"
-    "EFFORT DISCIPLINE: verify each region ONCE — decide, score, move on; never "
-    "re-read the same line. An honest low score is correct output; spend effort "
-    "where the ink CAN decide.\n\n"
+    "EFFORT DISCIPLINE: verify each region ONCE — decide, score, move on; "
+    "never re-read a line. An honest low score is correct output.\n\n"
     "OUTPUT: one minified JSON object matching the schema exactly. No prose, "
-    "no markdown, no commentary. language = the dominant language name "
-    "(sindhi | urdu | english), direction = rtl | ltr, title = the document's "
-    "own title or letterhead institution line (for the file name)."
+    "no markdown. language = dominant language name (sindhi | urdu | "
+    "english), direction = rtl | ltr, title = the document's own title or "
+    "letterhead institution line."
 )
 
 _DIGITIZER_SCHEMA: Dict[str, Any] = {
@@ -125,10 +133,15 @@ _DIGITIZER_SCHEMA: Dict[str, Any] = {
                     "kind": {
                         "type": "string",
                         "enum": [
-                            "heading", "paragraph", "line", "list", "table",
+                            "heading", "paragraph", "line", "list", "table", "box",
                             "signature", "stamp", "seal", "logo", "photograph",
                             "diagram", "watermark", "margin_note", "footer",
                         ],
+                    },
+                    "emphasis": {
+                        "type": "string",
+                        "enum": ["plain", "bold", "underline", "bold_underline"],
+                        "nullable": True,
                     },
                     "text_verbatim": {"type": "string", "nullable": True},
                     "rows": {
@@ -169,7 +182,21 @@ _LOWCONF_THRESHOLD = 60
 _GRAPHIC_KINDS = {"signature", "stamp", "seal", "logo", "photograph", "diagram", "watermark"}
 
 # Text kinds rendered as text in the digitized copy.
-_TEXT_KINDS = {"heading", "paragraph", "line", "list", "margin_note", "footer"}
+_TEXT_KINDS = {"heading", "paragraph", "line", "list", "box", "margin_note", "footer"}
+
+_EMPH_STYLES = {
+    "bold": "font-weight:700;",
+    "underline": "text-decoration:underline;",
+    "bold_underline": "font-weight:700;text-decoration:underline;",
+}
+
+
+def _emph_style(blk: Dict[str, Any]) -> str:
+    """The block's printed emphasis as inline css — plain means the kind's
+    own default stands (a heading stays bold, body stays regular)."""
+    emph = str(blk.get("emphasis") or "").strip().lower()
+    return _EMPH_STYLES.get(emph, "")
+
 
 _DIGITIZER_MODEL_IMAGE_MAX_EDGE = 2200  # long edge sent to the model (px)
 _CROP_MAX_EDGE = 1400       # embedded crops are capped for HTML weight
@@ -607,6 +634,8 @@ _DIGITIZER_CSS = (
     "table.blk-table{width:100%%;border-collapse:collapse;margin:0 0 4mm;"
     "font-size:11pt}"
     "table.blk-table td{border:1px solid #999;padding:2mm 3mm;line-height:1.6}"
+    "div.blk-box{border:1.4px solid #444;background:#fbfbfb;padding:2.6mm 3.6mm;"
+    "margin:0 0 3.4mm;font-size:12pt;line-height:1.85;white-space:pre-wrap;}"
     "table.blk-table tr.blk-lowconf-row td{background:#fff8db;"
     "box-shadow:inset 0 0 0 1.5px #e2c34d}"
     "figure.blk-graphic{margin:3mm 0;text-align:%(dir_start)s}"
@@ -769,7 +798,17 @@ def build_digitized_html(
             if kind == "heading":
                 clean = _clean_cell(text)
                 if clean:
-                    parts.append(f'<h2 class="blk-heading">{_marked_lines(blk, clean)}</h2>')
+                    emph = _emph_style(blk)
+                    style = f' style="{emph}"' if emph else ""
+                    parts.append(f'<h2 class="blk-heading"{style}>{_marked_lines(blk, clean)}</h2>')
+                continue
+            if kind == "box":
+                clean = _clean_cell(text)
+                if clean:
+                    emph = _emph_style(blk)
+                    style = f"text-align:{css_align};{emph}" if (css_align != dir_start or emph) else ""
+                    sattr = f' style="{style}"' if style else ""
+                    parts.append(f'<div class="blk-box"{sattr}>{_marked_lines(blk, clean)}</div>')
                 continue
             if kind == "margin_note":
                 clean = _clean_cell(text)
@@ -786,7 +825,13 @@ def build_digitized_html(
                 clean = _clean_cell(text)
                 if clean:
                     cls = "blk-paragraph" if ("\n" in clean) else "blk-line"
-                    style = f' style="text-align:{css_align}"' if cls == "blk-line" else ""
+                    emph = _emph_style(blk)
+                    style_bits = []
+                    if cls == "blk-line" or emph:
+                        style_bits.append(f"text-align:{css_align}")
+                    if emph:
+                        style_bits.append(emph)
+                    style = f' style="{";".join(style_bits)}"' if style_bits else ""
                     parts.append(f'<p class="{cls}"{style}>{_marked_lines(blk, clean)}</p>')
 
         page_sections.append(f'<section class="page">{"".join(parts)}</section>')
