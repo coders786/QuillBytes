@@ -1982,3 +1982,33 @@ typing; the camera and the documents stay exactly as they are.
 - GATES: tsc --noEmit clean; pytest 416 passed (the 14 voice tests died
   with their file). Deploy next; production keeps typing + camera +
   documents, with no mic anywhere on the page.
+
+## #65 — 2026-11-21 · CENTER STAGE + THE HONEST ICONS: every document now opens from the MIDDLE of the screen on every device (the desktop side-column and the mobile right slide-over are dead), and the download family is rebuilt professional — "why its still opening from side every doc should open from middle and use better download icons because they aer looking unprofessional and not friendly to elders"
+
+- THE ONE DOC VIEWER, CENTERED (#65): the desktop mount was a 44/42% right
+  column squeezed beside the chat; the phone mount slid over from the right
+  edge. Both are GONE. One centered dialog now serves every device: a dim
+  backdrop, the sheet rising from the MIDDLE (fade + pop-in, reduced-motion
+  safe), a full-height sheet on the phone and a rounded 860px card floating
+  dead-center on desktop. Backdrop tap, the X, the edge arrow and Escape all
+  close it (verified live: center_x exactly half the viewport, Escape + X +
+  backdrop all close, zero console errors).
+- THE DESKTOP GAIN: the old side column had NO share actions — desktop
+  teachers had to know some other door. The centered viewer carries the full
+  teacher-friendly trio (WhatsApp green first, Gallery, PDF) on EVERY device
+  now, with the honest "ban rahi hai…" download strip beneath.
+- THE ICONS, REBUILT (elder-friendly, professional): the hand-built clip-art
+  badge SVGs (WaBadge/PdfBadge/GalleryBadge/OpenBadge/PrintBadge/TrayBadge —
+  rounded squares crammed with documents + fold corners + down-chips at 14px
+  that read as noise) are DELETED — DownloadIcons.tsx is gone. Every delivery
+  action now rides a clean lucide glyph in one consistent stroke language,
+  WITH its Roman-Urdu label: FileDown (PDF save), ImageDown (Photo save /
+  Gallery), FileText (Kholein), MessageCircle (WhatsApp / Share), Printer
+  (Print), Download (generic file save). Doc card, PaperSheet, ToolEventChips,
+  SavedDocsPanel and the centered viewer all speak the same family.
+- THE EDGE ARROW stays the always-findable handle on the right edge — it now
+  says what it does ("Document center mein kholein / Document band karein").
+- VERIFIED: tsc clean; browser-E2E on the dev server with an injected A4
+  artifact — centered on 1280px (860px card, true center) and 390px phone,
+  DocumentCard's new trio renders, card Kholein -> centered viewer, Escape/X
+  close, no console errors. Deployed READY (dpl_o38pm29az…), domain serving.
