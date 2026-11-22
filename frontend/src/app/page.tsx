@@ -298,13 +298,58 @@ function friendlyError(e: unknown): string {
 }
 
 /**
+ * THE SOCH JARGON MAP (#78, user mandate: "what is this mismatch between
+ * text"): the streamed reasoning names its tools in raw machine words
+ * (`save_intake`, `find_book_source`, `author_document`) while the step
+ * rail beneath it speaks Hinglish ("details likh rahe hain", "book web pe
+ * dhoond rahe hain") — two voices in one screen. Every tool name maps to
+ * the SAME words the rail uses, so the soch strip and the rail read as
+ * one honest voice.
+ */
+const THINKING_JARGON: Array<[RegExp, string]> = [
+  [/`?save_intake`?/g, "details"],
+  [/`?find_book_source`?/g, "book dhoondhna"],
+  [/`?author_document`?/g, "document likhna"],
+  [/`?compose_paper`?/g, "paper likhna"],
+  [/`?create_document`?/g, "document likhna"],
+  [/`?edit_artifact`?/g, "tabdeeli"],
+  [/`?recall_paper`?/g, "purani library"],
+  [/`?export_pdf`?/g, "PDF banana"],
+  [/`?share_paper`?/g, "share"],
+  [/`?check_paper`?/g, "check"],
+  [/`?lookup_memory`?/g, "school ki yaad"],
+  [/`?remember_correction`?/g, "correction yaad"],
+  [/`?open_camera`?/g, "camera"],
+];
+
+/**
+ * cleanThinking — the display-layer net for the SOCH strip: markdown
+ * artifacts ("**Sequencing the Steps**", "### X", `code`) and tool jargon
+ * never reach a human eye; what stays is plain calm prose that MATCHES the
+ * step rail. Pure function — applied at render, never at accumulation
+ * (markdown spans cross stream-delta boundaries).
+ */
+function cleanThinking(t: string): string {
+  if (!t) return "";
+  let out = t;
+  for (const [re, word] of THINKING_JARGON) out = out.replace(re, word);
+  return out
+    .replace(/^#{1,6}\s+/gm, "") // markdown headers
+    .replace(/\*\*([^*]+)\*\*/g, "$1") // bold
+    .replace(/`([^`]+)`/g, "$1") // inline code
+    .replace(/[ \t]{2,}/g, " ")
+    .trim();
+}
+
+/**
  * THE LANDED THINKING CHIP (#58, user mandate: "stream every thinking
  * block"): the turn's final reasoning stays reachable as one quiet,
  * collapsed line under the replies — honest process, zero pressure. A tap
  * opens the muted strip (capped height, slim scroll); another tap folds it
  * away. This is the guiding-not-overwhelming half of the mandate: the
  * process is present for anyone who wants it, invisible for anyone who
- * doesn't.
+ * doesn't. (#78: the text passes cleanThinking — no markdown, no tool
+ * jargon — so the landed soch matches the live rail's words.)
  */
 function LandedThinkingChip({ text }: { text: string }) {
   const [open, setOpen] = useState(false);
@@ -324,7 +369,7 @@ function LandedThinkingChip({ text }: { text: string }) {
       </button>
       {open && (
         <div className="mt-1 max-h-44 overflow-y-auto sd-chat-scroll rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-[12px] leading-relaxed text-zinc-500 whitespace-pre-wrap">
-          {text}
+          {cleanThinking(text)}
         </div>
       )}
     </div>
@@ -1245,6 +1290,19 @@ export default function ChatPage() {
       }
       return;
     }
+    if (ev.type === "intake") {
+      // THE LIVE INTAKE (#78, user mandate: "what is this mismatch between
+      // text"): the facts Golu just saved ride the stream the moment they
+      // land — the memory strip speaks the CURRENT work ("abhi: Class 10 ·
+      // English · BSEK") while the turn still runs, never one turn late.
+      const fields = (ev.fields && typeof ev.fields === "object")
+        ? (ev.fields as Record<string, unknown>)
+        : null;
+      if (fields && Object.keys(fields).length) {
+        setTurnIntake((prev) => ({ ...(prev || {}), ...fields }));
+      }
+      return;
+    }
     if (ev.type === "status") {
       if (ev.phase === "retry") {
         // THE VISIBLE RETRY — the backend announced a code and is retrying.
@@ -1323,12 +1381,20 @@ export default function ChatPage() {
     }
     if (ev.type === "clarify") {
       // THE FREE CLARITY CARD (#46): Golu pops HIS OWN questions for a
-      // document that fits no shelf — up to 3, label + placeholder.
+      // document that fits no shelf — up to 3, label + placeholder, and
+      // (#78) the board question's option chips ride through.
       const qs = (ev.questions || [])
-        .map((q) => ({
-          label: String((q as Record<string, unknown>).label || "").trim(),
-          placeholder: String((q as Record<string, unknown>).placeholder || "").trim(),
-        }))
+        .map((q) => {
+          const r = q as Record<string, unknown>;
+          const opts = Array.isArray(r.options)
+            ? r.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 8)
+            : undefined;
+          return {
+            label: String(r.label || "").trim(),
+            placeholder: String(r.placeholder || "").trim(),
+            ...(opts && opts.length ? { options: opts } : {}),
+          };
+        })
         .filter((q) => q.label)
         .slice(0, 3);
       if (qs.length) {
@@ -1392,6 +1458,20 @@ export default function ChatPage() {
   // block lands mid-stream as his OWN questions for documents that fit no
   // template shelf; the answers ride back as one composed message.
   const [liveClarify, setLiveClarify] = useState<ClarifyQuestion[] | null>(null);
+  // THE SURVIVING CLARIFY ANSWERS (#78): the card swaps from the live copy
+  // to the landed copy when the stream settles — the answers live HERE so
+  // a chip tapped mid-stream survives the swap (the board question never
+  // eats a tap).
+  const [clarifyAnswers, setClarifyAnswers] = useState<Record<number, string>>({});
+  const onClarifyAnswer = useCallback((i: number, v: string) => {
+    setClarifyAnswers((prev) => ({ ...prev, [i]: v }));
+  }, []);
+  // THE LIVE INTAKE (#78): the current chat's working facts — merged from
+  // every intake event this session streams. The memory strip renders them
+  // as the honest "abhi" line beside the onboarding persona. The merge
+  // itself (landed transcript + live stream) lives below, where `messages`
+  // is in scope.
+  const [turnIntake, setTurnIntake] = useState<Record<string, unknown> | null>(null);
   // THE USER TEMPLATES (#46 — the shelf's upload tile): the teacher's own
   // digitized designs (IndexedDB vault) — they show FIRST in every shelf.
   const [userTemplates, setUserTemplates] = useState<UserTemplate[]>([]);
@@ -1540,6 +1620,7 @@ export default function ChatPage() {
       setHeartbeatMsg(null);
       setLandedThinking(null);
       setLiveClarify(null); // a fresh turn replaces the live clarify card
+      setClarifyAnswers({}); // and its answers go with it
       // #51: the previous turn's guided-flow cards (category grid, template
       // shelf) must never float under the new turn — a failed turn used to
       // leave them armed, and the retry inherited another conversation's
@@ -1980,6 +2061,7 @@ export default function ChatPage() {
     (composed: string) => {
       if (sending || !composed.trim()) return;
       setLiveClarify(null);
+      setClarifyAnswers({}); // the answered card goes with its send
       void send(composed);
     },
     [sending, send]
@@ -2385,6 +2467,8 @@ export default function ChatPage() {
     setLiveTemplates(null);
     setLiveOnboarding(null);
     setLiveClarify(null);
+    setClarifyAnswers({}); // the intake facts belong to the chat they were earned in
+    setTurnIntake(null);
     setUrlSession(null);
     // THE STALE ARRIVAL LAW (the rewrite): a new chat is not a landing —
     // the arrival mark (chat-scoped), the flash and the pending return
@@ -2424,6 +2508,8 @@ export default function ChatPage() {
       setLiveTemplates(null);
       setLiveOnboarding(null);
       setLiveClarify(null);
+      setClarifyAnswers({});
+      setTurnIntake(null); // the intake facts belong to the chat they were earned in
       setError(null);
       setFailedSend(null);
       setPaperOpen(false);
@@ -2847,6 +2933,26 @@ export default function ChatPage() {
 
   const messages = session?.messages ?? [];
 
+  // THE LANDED INTAKE (#78): the last intake the transcript itself carries —
+  // reopening an old chat restores its working facts (the strip never lies
+  // by omission), a live turn's fresh facts ride on top.
+  const landedIntake = useMemo<Record<string, unknown> | null>(() => {
+    for (let i = messages.length - 1; i >= 0; i--) {
+      const evs = (messages[i].meta?.tool_events || []) as Array<Record<string, unknown>>;
+      for (let j = evs.length - 1; j >= 0; j--) {
+        const ev = evs[j];
+        if (ev?.type === "intake_saved" && ev.fields && typeof ev.fields === "object") {
+          return ev.fields as Record<string, unknown>;
+        }
+      }
+    }
+    return null;
+  }, [messages]);
+  const currentIntake = useMemo<Record<string, unknown> | null>(() => {
+    const merged = { ...(landedIntake || {}), ...(turnIntake || {}) };
+    return Object.keys(merged).length ? merged : null;
+  }, [landedIntake, turnIntake]);
+
   // THE AUTO-SPEAK (#73): when the teacher asked Settings for it ("Golu ki
   // awaaz"), every settled Golu reply is READ ALOUD the moment it lands —
   // the elder hears instead of squinting. Mid-turn bubbles, hidden tabs and
@@ -2908,8 +3014,17 @@ export default function ChatPage() {
       if (m.role !== "assistant") continue;
       const ev = (m.meta?.tool_events || []).find((e) => e.type === "clarify_shown");
       if (!ev) continue;
-      const qs = ((ev.questions as Array<{ label?: string; placeholder?: string }> | undefined) || [])
-        .map((q) => ({ label: String(q?.label || "").trim(), placeholder: String(q?.placeholder || "").trim() }))
+      const qs = ((ev.questions as Array<{ label?: string; placeholder?: string; options?: string[] }> | undefined) || [])
+        .map((q) => {
+          const opts = Array.isArray(q?.options)
+            ? q.options.map((o) => String(o).trim()).filter(Boolean).slice(0, 8)
+            : undefined;
+          return {
+            label: String(q?.label || "").trim(),
+            placeholder: String(q?.placeholder || "").trim(),
+            ...(opts && opts.length ? { options: opts } : {}),
+          };
+        })
         .filter((q) => q.label)
         .slice(0, 3);
       if (!qs.length) continue;
@@ -4010,6 +4125,8 @@ export default function ChatPage() {
                           questions={clarifyAnchor.questions}
                           busy={sending}
                           onSubmit={submitClarify}
+                          answers={clarifyAnswers}
+                          onAnswer={onClarifyAnswer}
                         />
                       )}
 
@@ -4078,6 +4195,8 @@ export default function ChatPage() {
                   questions={liveClarify}
                   busy={sending}
                   onSubmit={submitClarify}
+                  answers={clarifyAnswers}
+                  onAnswer={onClarifyAnswer}
                 />
               )}
 
@@ -4131,7 +4250,7 @@ export default function ChatPage() {
                   </button>
                   {thinkingOpen && (
                     <div className="mt-0.5 max-h-44 overflow-y-auto sd-chat-scroll rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-[12px] leading-relaxed text-zinc-500 whitespace-pre-wrap">
-                      {liveThinking.trim()}
+                      {cleanThinking(liveThinking.trim())}
                       <span className="inline-block w-[2px] h-3 ml-0.5 align-middle bg-zinc-400 animate-pulse" aria-hidden />
                     </div>
                   )}
@@ -4380,7 +4499,7 @@ export default function ChatPage() {
             {/* THE TEACHER CONTEXT STRIP (#71): the honest one-line memory —
                 what Golu carries across ALL chats. Sparse profile renders
                 nothing; this is trust made visible, not chrome. */}
-            <MemoryStrip profile={teacherMemory} />
+            <MemoryStrip profile={teacherMemory} current={currentIntake} />
 
             {/* THE REFERENCE CARD (#71, the lean web search): after a paper
                 lands, the topic's open study material — YouTube explainers

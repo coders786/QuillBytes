@@ -27,6 +27,12 @@ const SKILL_LABELS: Record<string, { en: string; ur: string }> = {
   compose_paper: { en: "Writing the paper", ur: "paper likha ja raha hai" },
   edit_artifact: { en: "Applying your change", ur: "tabdeeli ho rahi hai" },
   create_document: { en: "Writing the document", ur: "document likha ja raha hai" },
+  // #78 THE RAIL SPEAKS HUMAN (user mandate: "what is this mismatch between
+  // text"): the author power's raw tool name used to fall through to
+  // "author document — create doc_1" — English jargon in a Hinglish rail.
+  author_document: { en: "Writing your document", ur: "aap ka document likha ja raha hai" },
+  recall_paper: { en: "Checking your library", ur: "purani library dekh rahe hain" },
+  interrogate: { en: "Confirming the details", ur: "details confirm kar rahe hain" },
   export_pdf: { en: "Preparing the PDF", ur: "PDF tayyar ho rahi hai" },
   share_paper: { en: "Preparing to share", ur: "share tayyar ho raha hai" },
   check_paper: { en: "Quality check", ur: "check chal raha hai" },

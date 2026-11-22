@@ -1935,7 +1935,7 @@ export async function sendComposeMessage(
  *  (engine=true means the turn already ran server-side — never silently
  *  re-send it). */
 export interface SkillEvent {
-  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding" | "clarify" | "token" | "thinking";
+  type: "status" | "skill" | "paper" | "final" | "error" | "templates" | "onboarding" | "clarify" | "token" | "thinking" | "intake";
   phase?: string;
   skill?: string;
   status?: "running" | "done" | "failed" | "blocked";
@@ -1970,8 +1970,15 @@ export interface SkillEvent {
   >;
   /** clarify events — THE FREE CLARITY CARD (#46): Golu's OWN questions
    *  for documents that fit no template shelf (the model's <clarify> block,
-   *  parsed server-side; up to 3). label + optional placeholder each. */
-  clarify_questions?: Array<{ label?: string; placeholder?: string }>;
+   *  parsed server-side; up to 3). label + optional placeholder each, and
+   *  (#78) optional pipe-separated option chips (the board question —
+   *  one tap answers). */
+  clarify_questions?: Array<{ label?: string; placeholder?: string; options?: string[] }>;
+  /** intake events — THE LIVE INTAKE (#78, user mandate: "what is this
+   *  mismatch between text"): the facts save_intake just merged ride the
+   *  stream the moment they land, so the memory strip speaks the CURRENT
+   *  work ("abhi: Class 10 · English · BSEK") while the turn still runs. */
+  fields?: Record<string, unknown>;
   /** error events — the honest HTTP-ish code (404 rotation, 422, 503). */
   status_code?: number;
   /** error events — the REAL upstream engine code (429/503/…) when one

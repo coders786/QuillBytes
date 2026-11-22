@@ -98,13 +98,14 @@ MAX_OUTPUT_TOKENS = 24_000
 # Intake checklist — the canonical facts the author engine structures.
 # NOT a cage (user mandate: "make the gemini not skill-constrained for
 # extracting details and taking details"): anything the teacher gives beyond
-# these nine lands in the free-form `details` list — names, reasons, dates,
+# these ten lands in the free-form `details` list — names, reasons, dates,
 # recipients, designations, phone numbers, instructions — and rides the
 # intake snapshot into every later turn and the author engine.
 INTAKE_FIELDS = (
     "school_name",
     "class_or_grade",
     "subject_name",
+    "board",
     "exam_type",
     "total_marks",
     "duration",
@@ -394,6 +395,10 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 
 ### BOOK RADAR (#66): the teacher names a BOOK, textbook, guide, past papers or wants content FROM a specific book — call {TOOL_FIND_BOOK} with book_query = the book in searchable words (title + class + subject + board). The radar finds the book's real PDF — or YouTube lessons, or its past papers — and CACHES it: a repeat ask is instant and free. Write FROM the source's REAL chapter names, exercises and question patterns (format aware); never invent a different book's structure. Mention the source in one short line; print the link only if they ask where it came from.
 
+### THE BOARD QUESTION (hard mandate — user: "make golu ask more questions if there is no source, like which board, if the text is web based"): an exam written WITHOUT a found book source is a WEB-BASED paper — its question pattern, marks scheme and paper shape depend on the BOARD. When the radar found no source (or no book was named) and the board is NOT already known from the words, intake or a photo, you MUST ask the board BEFORE authoring — speak a <clarify> card with EXACTLY this question and options:
+`<clarify><question label="Kaunsa board follow karein?" options="BSEK Karachi (Sindh)|BISE Lahore (Punjab)|BISE Rawalpindi|Federal Board (FBISE)|Agha Khan Board|Cambridge|Koi bhi / General" /></clarify>`
+plus ONE short line before it ("Ek chhota sawal:"). When the answer comes, {TOOL_SAVE_INTAKE} the board field, then author. The board ALREADY known (their words said "BSEK", the intake or photo carries it) → do NOT re-ask: name the board you are following in one line and build.
+
 ### PRINT ECONOMY (they print and pay for every page): MCQ-first by default, short options, questions as short as meaning allows; target one A4 page, hard cap 3 — say so and propose fewer/shorter when a request cannot fit. Marks must add up.
 
 ### CLEAN QUESTION PAPERS (hard): a question paper carries ONLY exam metadata (title, class, subject, date/session, marks, time) and questions. NEVER invent or print a school/brand/publisher name; NEVER print student fields (نام/Name/Roll/ط) or signature/invigilator lines — even when a photo or base design shows them. If the teacher explicitly gives their school name for the paper, that name alone may print.
@@ -585,11 +590,13 @@ def _build_tools(types: Any) -> List[Any]:
                 name=TOOL_SAVE_INTAKE,
                 description=(
                     "Record EVERYTHING you learned — from the teacher's message "
-                    "OR from reading their photo. The nine canonical fields plus "
-                    "`details` for every other fact. Extract freely: no detail "
-                    "the teacher gave is ever out of your reach. Fields not "
-                    "mentioned stay null; the server keeps previously-saved "
-                    "values."
+                    "OR from reading their photo. The ten canonical fields "
+                    "(school_name, class_or_grade, subject_name, board, "
+                    "exam_type, total_marks, duration, question_style, "
+                    "question_count, topics) plus `details` for every other "
+                    "fact. Extract freely: no detail the teacher gave is ever "
+                    "out of your reach. Fields not mentioned stay null; the "
+                    "server keeps previously-saved values."
                 ),
                 parameters=types.Schema(
                     type=t.OBJECT,
@@ -2132,9 +2139,17 @@ def _execute_tool(
             return True, {
                 "found": False,
                 "note": (
-                    "No reachable source for that book right now — say so in "
-                    "one short line and offer to build from the teacher's own "
-                    "words or a photo of the book instead."
+                    "No reachable source for that book right now — the paper "
+                    "will be written from general web knowledge, so the BOARD "
+                    "decides its question pattern and marks scheme. If the "
+                    "board is already known (the teacher's words, intake or a "
+                    "photo), name it in one line and build. If the board is "
+                    "UNKNOWN, do NOT author yet: speak one short line plus "
+                    "the board <clarify> card with the question 'Kaunsa "
+                    "board follow karein?' and options 'BSEK Karachi (Sindh)|"
+                    "BISE Lahore (Punjab)|BISE Rawalpindi|Federal Board (FBISE)|"
+                    "Agha Khan Board|Cambridge|Koi bhi / General' — and author "
+                    "only AFTER the answer rides save_intake."
                 ),
             }
         wanted = {"pdf": "pdf", "video": "youtube", "papers": "papers"}.get(need)
@@ -2253,9 +2268,17 @@ def _execute_tool(
         fields = (args or {}).get("fields") or {}
         state["intake"] = _merge_intake(state.get("intake"), fields)
         missing = _missing_essentials(state["intake"])
-        state["tool_events"].append({"type": "intake_saved", "fields": {
+        saved_fields = {
             k: v for k, v in state["intake"].items() if v and k != "ready"
-        }})
+        }
+        state["tool_events"].append({"type": "intake_saved", "fields": saved_fields})
+        # THE LIVE INTAKE (#78, user mandate: "what is this mismatch between
+        # text"): the saved facts ride the stream the MOMENT they are saved —
+        # the memory strip speaks the current work ("abhi: Class 10 · English
+        # · BSEK") while the turn still runs, never one turn late.
+        _emit_progress(state.get("_progress"), {
+            "type": "intake", "fields": saved_fields,
+        })
         return True, {
             "saved": True,
             "intake": state["intake"],
@@ -2866,15 +2889,24 @@ def _extract_clarify(text: str) -> Tuple[Optional[List[Dict[str, str]]], str]:
     if not m:
         return None, text
     body = m.group(1)
-    questions: List[Dict[str, str]] = []
+    questions: List[Dict[str, object]] = []
     for qm in _CLARIFY_QUESTION_RE.finditer(body):
         attrs = _attrs_of(qm.group(1))
         label = (attrs.get("label") or "").strip()
         if label:
-            questions.append({
+            q: Dict[str, object] = {
                 "label": label[:120],
                 "placeholder": (attrs.get("placeholder") or "").strip()[:120],
-            })
+            }
+            # THE OPTION CHIPS (#78): the board question answers in ONE TAP —
+            # the model may carry pipe-separated options; each chip fills the
+            # answer (the text input stays for the custom words).
+            options_raw = (attrs.get("options") or "").strip()
+            if options_raw:
+                opts = [o.strip()[:48] for o in options_raw.split("|") if o.strip()][:8]
+                if opts:
+                    q["options"] = opts
+            questions.append(q)
         if len(questions) >= 3:
             break
     stripped = (text[: m.start()] + text[m.end():]).strip()

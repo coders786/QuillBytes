@@ -1614,6 +1614,104 @@ def test_free_clarity_absent_leaves_words_untouched():
 
 
 # ---------------------------------------------------------------------------
+# #78 — THE MATCH & THE BOARD QUESTION (user: "what is this mismatch between
+# text" + "make golu ask more questions if there is no source, like which
+# board, if the text is web based")
+# ---------------------------------------------------------------------------
+
+def test_free_clarity_options_parse_into_chips():
+    text = (
+        'Ek chhota sawal. <clarify><question label="Kaunsa board follow karein?" '
+        'options="BSEK Karachi (Sindh)|BISE Lahore (Punjab)|Federal Board (FBISE)" '
+        'placeholder="BSEK Karachi" /></clarify>'
+    )
+    qs, stripped = ca._extract_clarify(text)
+    assert qs and qs[0]["label"] == "Kaunsa board follow karein?"
+    assert qs[0]["options"] == [
+        "BSEK Karachi (Sindh)", "BISE Lahore (Punjab)", "Federal Board (FBISE)",
+    ]
+    assert "<clarify" not in stripped and "Ek chhota sawal." in stripped
+
+
+def test_free_clarity_options_absent_or_empty_stay_off_the_card():
+    no_opt = '<clarify><question label="School ka naam?" placeholder="x" /></clarify>'
+    qs, _ = ca._extract_clarify(no_opt)
+    assert "options" not in qs[0]
+    empty_opt = '<clarify><question label="Kya?" options="  |  |" /></clarify>'
+    qs2, _ = ca._extract_clarify(empty_opt)
+    assert "options" not in qs2[0]
+
+
+def test_free_clarity_options_capped_at_eight_and_48_chars():
+    many = "|".join(f"Option {i} " + "x" * 60 for i in range(12))
+    qs, _ = ca._extract_clarify(f'<clarify><question label="Kaunsa?" options="{many}" /></clarify>')
+    assert len(qs[0]["options"]) == 8
+    assert all(len(o) <= 48 for o in qs[0]["options"])
+
+
+def test_board_is_a_canonical_intake_field():
+    assert "board" in ca.INTAKE_FIELDS
+    state = {"tool_events": [], "intake": {}}
+    ok, payload = ca._execute_tool(
+        ca.TOOL_SAVE_INTAKE,
+        {"fields": {"class_or_grade": "10", "subject_name": "English", "board": "BSEK Karachi"}},
+        state,
+    )
+    assert ok and payload["saved"] is True
+    assert state["intake"]["board"] == "BSEK Karachi"
+    assert state["tool_events"][0]["fields"]["board"] == "BSEK Karachi"
+
+
+def test_execute_save_intake_emits_the_live_intake_event():
+    """THE LIVE INTAKE (#78): the saved facts ride the stream the moment
+    they are saved — the memory strip speaks the current work mid-turn."""
+    captured: list = []
+    state = {"tool_events": [], "intake": {}, "_progress": captured.append}
+    ca._execute_tool(
+        ca.TOOL_SAVE_INTAKE,
+        {"fields": {"subject_name": "English", "board": "BSEK"}},
+        state,
+    )
+    assert captured and captured[-1]["type"] == "intake"
+    assert captured[-1]["fields"]["board"] == "BSEK"
+    assert "ready" not in captured[-1]["fields"]
+
+
+def test_find_book_no_source_note_directs_the_board_question(monkeypatch):
+    """No source = a web-based paper = the board must be asked (one clarify
+    card) before authoring — never a silent guess."""
+    class _NoSource:
+        @staticmethod
+        def resolve_book_source(*_a, **_k):
+            return {"status": "none", "source_kind": "none"}
+    monkeypatch.setattr(ca, "bs", _NoSource)
+    state = {"tool_events": [], "intake": {}}
+    ok, payload = ca._execute_tool(ca.TOOL_FIND_BOOK, {"book_query": "BSEK Class 10 English"}, state)
+    assert ok and payload["found"] is False
+    note = payload["note"]
+    assert "Kaunsa board follow karein?" in note
+    assert "<clarify" in note and "save_intake" in note
+    assert state["tool_events"][-1]["type"] == "source_found"
+    assert state["tool_events"][-1]["found"] is False
+
+
+def test_prompt_carries_the_board_question_mandate():
+    p = ca.AGENT_SYSTEM_PROMPT
+    assert "THE BOARD QUESTION" in p
+    assert "Kaunsa board follow karein?" in p
+    assert "BSEK Karachi (Sindh)|BISE Lahore (Punjab)" in p
+    assert "WEB-BASED" in p.upper()
+
+
+def test_save_intake_schema_carries_board():
+    _genai, types = ca._ensure_sdk()
+    tools = ca._build_tools(types)
+    names = {td.name: td for td in (d for t in tools for d in t.function_declarations)}
+    props = names["save_intake"].parameters.properties["fields"].properties
+    assert "board" in props
+
+
+# ---------------------------------------------------------------------------
 # #47 — THE REPLICA: the design of the attached/given template is the spec
 # ---------------------------------------------------------------------------
 

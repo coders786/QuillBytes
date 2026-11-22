@@ -2697,3 +2697,60 @@ message round-tripped, the mic error card showed the honest line and
 CLEARED ITSELF, zero console errors, the new endpoint answered prod
 curl. THE LESSON RECORDED: deploys run from the working tree — anything
 unshipped to git dies with the sandbox; this worklog is the memory.
+
+## #78 — 2026-11-22 · THE MATCH & THE BOARD QUESTION — one voice on the screen, Golu asks which board when the paper is web-based
+
+THE MISMATCH DIES (user mandate: "what is this mismatch between text" — the
+screenshot showed three texts telling three different stories: the soch strip
+leaked raw machine monologue "**Sequencing the Steps**", `save_intake`,
+`find_book_source` in English while the rail beneath spoke Hinglish; the rail
+itself leaked "author document — create doc_1" because author_document had no
+label; and the memory strip swore "Class 1–5 · Social Studies" while the turn
+above it worked on 10 English BSEK). Three fixes, one voice:
+- cleanThinking (page.tsx) — the display-layer net for BOTH soch surfaces:
+  every tool name maps to the SAME words the rail uses (save_intake →
+  "details", author_document → "document likhna", find_book_source → "book
+  dhoondhna"…), markdown headers/bold/inline-code stripped at render, never
+  at accumulation (markdown spans cross stream deltas).
+- SkillRail labels — author_document ("aap ka document likha ja raha hai"),
+  recall_paper, interrogate join the Hinglish roster; the raw jargon
+  fall-through is gone.
+- THE ABHI LINE (#78, MemoryStrip): the strip speaks BOTH truths — persona
+  AND present. The intake's canonical facts (class/subject/board) ride a
+  NEW live stream event ({"type":"intake","fields":…} emitted the moment
+  save_intake merges — _progress was already in state) and render as
+  "abhi ka kaam: Class 10th · Physics · Federal Board (FBISE)" beside the
+  persona. The landed transcript's last intake_saved restores the facts on
+  reopen; new chat / chat switch clears them (intake belongs to the chat
+  that earned it).
+
+THE BOARD QUESTION (user mandate: "make golu asks more questions if there
+is no source like which board if the text is web based"): a web-based exam's
+question pattern, marks scheme and paper shape depend on the BOARD — never
+a silent guess again. THE BOARD QUESTION hard mandate rides the prompt (and
+the find_book_source no-source note): no source + board unknown → ONE short
+line + the <clarify> card "Kaunsa board follow karein?" with option chips
+(BSEK Karachi (Sindh)|BISE Lahore (Punjab)|BISE Rawalpindi|Federal Board
+(FBISE)|Agha Khan Board|Cambridge|Koi bhi / General), author only AFTER the
+answer rides save_intake; board already known → skip the ask, name it in
+one line. board is now the TENTH canonical intake field (schema, merge, and
+the author engine all speak it). THE OPTION CHIPS: <clarify> questions may
+carry pipe-separated options — _extract_clarify parses them (cap 8 × 48
+chars), the chips ride the clarify event AND the landed clarify_shown meta,
+and one tap fills the answer; the text input stays for custom words.
+THE SURVIVING ANSWERS: the card swaps live→landed when the stream settles
+— answers live at page level now (clarifyAnswers), so a chip tapped
+mid-stream survives the swap (found live: the tap died in the first prod
+walk); the send clears them, new turn/chat/switch resets.
+
+GATES: pytest 530 (8 new: options parse/caps, board canonical + schema,
+the live intake event, the no-source note's board directive, the prompt
+mandate); tsc clean; PROD browser-verified (desktop 1566×880 + mobile
+390×844): the board-less Physics ask drew the board card with chips, the
+one-tap "Federal Board (FBISE)" SURVIVED the live→landed swap, the answer
+sent, save_intake carried board, the strip spoke "abhi ka kaam: Class
+10th · Physics · Federal Board (FBISE)", and the landed paper followed the
+ANSWERED board — "FEDERAL BOARD OF INTERMEDIATE & SECONDARY EDUCATION …
+Pattern: FBISE | Total Marks: 50" — the soch chip reads plain prose that
+MATCHES the strip story, zero console errors, footer honest on both
+viewports.

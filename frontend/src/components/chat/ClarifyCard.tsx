@@ -1,6 +1,5 @@
 "use client";
 
-import { useState } from "react";
 import { HelpCircle, Send } from "@/components/icons";
 
 /**
@@ -11,25 +10,38 @@ import { HelpCircle, Send } from "@/components/icons";
  * NO template shelf, Golu asks his OWN questions (up to 3, parsed from the
  * model's <clarify> block server-side). The answers ride back into the chat
  * as one composed message — the engine builds with them.
+ *
+ * #78 THE OPTION CHIPS (user mandate: "make golu ask more questions if
+ * there is no source, like which board, if the text is web based"): a
+ * question may carry `options` (the board card) — each chip is ONE TAP
+ * answer; the text input stays for the custom words. Friction dies: the
+ * board question never costs a keyboard.
  */
 
 export interface ClarifyQuestion {
   label: string;
   placeholder: string;
+  options?: string[];
 }
 
 export default function ClarifyCard({
   questions,
   busy,
   onSubmit,
+  answers,
+  onAnswer,
 }: {
   questions: ClarifyQuestion[];
   busy: boolean;
   /** One tap — the composed "label: answer" message sends as the teacher. */
   onSubmit: (composed: string) => void;
+  /** #78 THE SURVIVING ANSWERS: the answers live at the page level, NOT in
+   *  this card — the card swaps from the live copy to the landed copy the
+   *  moment the stream settles, and an answer typed mid-stream used to die
+   *  in the swap. One state, both mounts, nothing lost. */
+  answers: Record<number, string>;
+  onAnswer: (index: number, value: string) => void;
 }) {
-  const [answers, setAnswers] = useState<Record<number, string>>({});
-
   const filled = questions.filter((q, i) => (answers[i] || "").trim()).length;
 
   const send = () => {
@@ -68,9 +80,31 @@ export default function ClarifyCard({
             <span className="block text-[13.5px] font-semibold text-zinc-700 pb-1">
               {q.label}
             </span>
+            {q.options && q.options.length > 0 && (
+              <div className="flex flex-wrap gap-1.5 pb-1.5" role="group" aria-label={`${q.label} — options`}>
+                {q.options.map((opt) => {
+                  const picked = (answers[i] || "").trim() === opt;
+                  return (
+                    <button
+                      key={opt}
+                      type="button"
+                      onClick={() => onAnswer(i, picked ? "" : opt)}
+                      className={`h-8 px-2.5 rounded-full border text-[12px] font-semibold transition min-h-[32px] ${
+                        picked
+                          ? "border-zinc-900 bg-zinc-900 text-white"
+                          : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-400 hover:text-zinc-900"
+                      }`}
+                      aria-pressed={picked}
+                    >
+                      {opt}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
             <input
               value={answers[i] || ""}
-              onChange={(e) => setAnswers((prev) => ({ ...prev, [i]: e.target.value }))}
+              onChange={(e) => onAnswer(i, e.target.value)}
               placeholder={q.placeholder || "Likhein…"}
               className="w-full h-11 rounded-xl border border-zinc-200 bg-white px-3 text-[15px] text-zinc-900 placeholder:text-zinc-300 focus:outline-none focus:border-zinc-400 transition"
               aria-label={q.label}
