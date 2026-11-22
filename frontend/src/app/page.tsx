@@ -3,6 +3,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bell, Brain, Camera, ChevronDown, ChevronLeft, ChevronRight, FileDown, FileText, FolderOpen, ImageDown, LayoutTemplate, Loader2, Menu, MessageCircle, PanelLeftOpen, Plus, RefreshCw, Send, Settings, ShieldAlert, X } from "@/components/icons";
 import { GoluMark } from "@/components/brand";
+import GoluBlob from "@/components/chat/GoluBlob";
 import CameraOverlay from "@/components/camera/CameraOverlay";
 import A4Preview, {
   type A4Mark,
@@ -3538,26 +3539,24 @@ export default function ChatPage() {
                 box and not showing") — margin-auto never clips, it scrolls. */
             <div className="min-h-full flex flex-col px-3 sm:px-4 py-5">
               <div className="my-auto flex flex-col items-center w-full">
-                {/* The flat Golu card is GONE (overhaul mandate #1) — the
-                    floating 3D Golu above the composer IS the mascot now. */}
+                {/* THE PURE INK BLOB (#77, user mandate: "remove antenna
+                    and eyes and face from golu"): Golu is a small,
+                    cel-shaded ink drop now — floats, deforms procedurally,
+                    says nothing. The logo above is the brand; Golu is the
+                    mascot; two different beings. */}
+                <GoluBlob className="w-14 h-14 sm:w-16 sm:h-16 mb-1" />
                 <h2 className="text-[17px] sm:text-xl font-bold text-zinc-900 text-center tracking-[-0.01em]">
                   Aaj kya banayen?
                 </h2>
                 <p className="mt-1 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm">
                   Golu ko batayen kya banana hai — print-ready document wapas milega.
                 </p>
-                {/* THE FIRST-LINE GUIDE (worklog #38, research-shaped): one
-                    calm Roman-Urdu sentence that teaches typing with a
-                    concrete example. It lives on the empty state only and
-                    retires the moment the conversation starts. THE FIRST
-                    MEETING (#74) is the FULL-SCREEN TAKEOVER rendered at
-                    the page's top level — the hero stays calm behind it. */}
-                <p className="mt-2 text-[12.5px] font-semibold text-emerald-700/90 text-center max-w-sm leading-snug">
-                  Salam! Yahan likhein — jaise "Class 4 ki Urdu test banayen".
-                </p>
 
                 {/* The essentials pop-ups (user mandate: asked in chat,
-                    shown as AI messages). */}
+                    shown as AI messages). The old green "Salam! Yahan
+                    likhein" tip is GONE (#77): two teaching lines stacked
+                    on the hero read as noise — the placeholder, the
+                    subtitle and the tiles below already teach it. */}
                 <div className="mt-5 w-full flex justify-center">
                   <EssentialsFlow onCompose={handleEssentialsCompose} />
                 </div>

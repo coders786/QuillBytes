@@ -100,8 +100,9 @@ export default function Composer({
 
         {/* The quiet tools, inside the shell — photos and PDFs without
             crowding the row (they only appear, never shout). The MIC rides
-            here too (#73): same 40px coin, red while it listens. */}
-        <div className="flex items-center shrink-0 pr-1 pb-1 gap-0.5">
+            here too (#77): same 40px coin, red while it listens, and it
+            actually WORKS now — the clip goes to our own backend. */}
+        <div className="flex items-center shrink-0 pr-1.5 gap-0.5">
           <input
             ref={galleryRef}
             type="file"

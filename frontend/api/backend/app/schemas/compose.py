@@ -317,3 +317,72 @@ class VisionQAIn(BaseModel):
         default=None, max_length=600,
         description="Optional client context (e.g. the user-visible viewport used)",
     )
+
+
+class SelectionEditIn(BaseModel):
+    """THE IN-APP EDITOR's word surgery ask (#67: "only certain words
+    writing, not the whole page generation"). The teacher selected a span
+    inside the sheet editor and asked for a change; the engine answers with
+    ONLY the replacement words. Sessionless by design — a pure text service,
+    the fastest path in the app (no DB row is read or written)."""
+
+    text: str = Field(
+        default="",
+        max_length=8000,
+        description="The field/paragraph text the selection lives in — context only, never output",
+    )
+    selection: str = Field(
+        min_length=1,
+        max_length=800,
+        description="The exact words the teacher selected — the ONLY thing that gets rewritten",
+    )
+    instruction: Optional[str] = Field(
+        default=None,
+        max_length=400,
+        description="What to do with the selection ('asan lafz', 'professional tone'…); a sane mild default when absent",
+    )
+    language: Optional[str] = Field(
+        default=None,
+        max_length=20,
+        description="Script hint: sindhi | urdu | english",
+    )
+
+
+class SelectionEditOut(BaseModel):
+    replacement: str = Field(
+        description="ONLY the rewritten selection words — spliced by the client into the selected range; the rest of the page is untouched by construction",
+    )
+
+
+class ArtifactSaveIn(BaseModel):
+    """THE IN-APP EDITOR's save (#67): the teacher typed / word-edited the
+    sheet directly in the app and the result must REPLACE the live artifact —
+    the download, the print and every later turn serve the edited sheet.
+    Exactly one artifact kind per save; no model call anywhere (deterministic
+    persistence)."""
+
+    paper: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="The edited exam paper (ExamPaperExtraction-shaped) — stored after a validation pass",
+    )
+    document: Optional[Dict[str, Any]] = Field(
+        default=None,
+        description="The edited legacy SchoolDocument — stored RAW (the layout knobs the schema strips must survive)",
+    )
+    html: Optional[str] = Field(
+        default=None,
+        max_length=6_000_000,
+        description="The edited A4 html for a kind='html' artifact — saved as a NEW version (the version history is the audit trail)",
+    )
+    note: Optional[str] = Field(
+        default=None,
+        max_length=300,
+        description="Version note for an html save (shown on the version chips)",
+    )
+
+    @model_validator(mode="after")
+    def _exactly_one(self) -> "ArtifactSaveIn":
+        provided = [k for k in ("paper", "document", "html") if getattr(self, k) is not None]
+        if len(provided) != 1:
+            raise ValueError("Send exactly one of: paper | document | html")
+        return self

@@ -70,7 +70,10 @@ const TYPE_CHOICES: TypeChoice[] = [
 
 const ASK_TYPE: Omit<Ask, "answer"> = {
   key: "type",
-  title: "Aaj kya banayen?",
+  // THE DEDUPE (#77): the hero above already asks "Aaj kya banayen?" —
+  // the card repeated the same question one line later (the overwhelm).
+  // The tiles answer the hero; the card names the deal: one tap each.
+  title: "Ek tap mein:",
   chips: TYPE_CHOICES,
 };
 

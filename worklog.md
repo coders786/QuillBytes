@@ -2629,3 +2629,71 @@ thumbnail ("Aap ke apne designs"), the pick highlighted the card, the ask rode t
 ("Selected template: Simple Box Header Math Test... an EDIT of the current document"), and a
 fresh document landed on it. Console clean throughout. Next per the ship order: P2 board
 blueprints.
+
+## #77 — 2026-11-22 · THE PURE BLOB & THE WORKING BAR — the mic's real diagnosis, Golu's face is gone, the minimalist mark lands
+
+THE MIC DIAGNOSIS (user, every device: "mic is not sending voice to
+internet / voice is not being activated"): the old mic was the browser's
+SpeechRecognition API — every spoken word left for GOOGLE's speech
+servers, and on the teacher's network that hop dies with the `network`
+error ("Mic service tak internet nahi pahunch raha"). Same network on
+every device → every device failed the same way. Region was never the
+problem — the DESTINATION was. THE FIX: the voice now rides the same
+road the app already rides — OUR backend → Gemini. THE CAPTURE:
+getUserMedia + MediaRecorder (universal — Chrome/Edge/Firefox/Safari,
+honest browser permission prompt, no Google speech dependency — the
+whole "network" failure class is dead BY CONSTRUCTION). THE RELAY: POST
+/api/voice/transcribe (backend/app/api/voice.py, registered in main.py)
+→ Gemini (flash-lite, temperature 0, strict JSON) → {text, lang}.
+THE INTELLIGENT TONGUE (user mandate: "intelligent language detection of
+mic rather than certain — like general mic ai"): the three language
+chips are GONE; Gemini auto-detects Urdu/English/Sindhi/mixed and the
+system prompt keeps Roman-Urdu typing natural. BYOK honored (X-Gemini-Key
+bills the teacher's quota). THE CALM CARD: one red dot, one state line,
+a LIVE VU bar (one rAF, the proof the ears are truly open), a phrase
+ceiling at 20s, "Poora bol diya — ab likho" to stop; the words land in
+the composer and Send stays the teacher's decision. THE SELF-CLEARING
+ERROR (found live in the browser loop): the old error sheet PARKED itself
+over the content and ate the essentials tiles' taps — an agent-browser
+click was intercepted by the lingering "Dobara koshish" card. Errors now
+leave the stage on their own (6.5s) or on dismissal. Voice commands
+("bhej do", "naya chat") survive on the transcript, exact-match only.
+
+GOLU IS A BLOB OF INK (user mandate: "remove antenna and eyes and face
+from golu … a ink blob of cel shaded small that floats and deform
+procedurally"): GoluBlob.tsx is new and faceless — flat two-tone cel
+body (#242429/#46464e), one hard white glint, a cartoon ink outline,
+EIGHT silhouette points breathing on three layered sines rebuilt as a
+Catmull-Rom→bezier path per frame (one rAF writes the `d` of BOTH the
+body and its clip — the shade never leaks the morph), a transform-only
+bob, prefers-reduced-motion freezes him into a still drop, and the SSR
+path is the same deterministic formula at t=0 the rAF starts from
+(hydration-safe). The production bundle's old uncommitted GoluCel (lost
+to the sandbox reset) is replaced for good — and it says nothing now.
+
+THE MINIMALIST MARK (user mandate: "sonar docs should have it's own
+minimalist logo and favicon — golu is different"): GoluMark dropped the
+emerald dome face; the badge is now an ink squircle carrying ONE sonar
+pulse (dot + two radiating arcs). Chain-of-thought pick of four
+candidates against the 16px favicon test: the blob silhouette doubles
+the mascot, the arc-S turns to mush, bare arcs vanish on light surfaces —
+the pulse reads at any size and IS the name. icon.svg mirrors the mark.
+
+THE CHAT BAR CALMED (user mandate: "the chat bar is overwhelming and non
+functional"): the duplicated "Aaj kya banayen?" question died — the hero
+asks, the essentials card answers ("Ek tap mein:"); the green "Salam!
+Yahan likhein" tip is retired (the placeholder, the subtitle and the
+tiles already teach it); the composer's tool row sits centered instead
+of sagging. Verified functional end-to-end: typed a real message, the
+turn sent, Golu's reply landed (3.5 Flash-Lite · 6.4s), the send coin,
+attach, camera and mic all respond.
+
+GATES: pytest 522 (baseline held, voice endpoint imported + probed via
+TestClient: empty POST → honest 400 "Audio clip nahi mili."); tsc clean;
+PROD verified in the browser loop (1566×880 + 390×844): the pure blob
+renders faceless and its `d` deforms live (clip in sync per frame), the
+sonar mark leads the header, the favicon serves it, the golden-path
+message round-tripped, the mic error card showed the honest line and
+CLEARED ITSELF, zero console errors, the new endpoint answered prod
+curl. THE LESSON RECORDED: deploys run from the working tree — anything
+unshipped to git dies with the sandbox; this worklog is the memory.

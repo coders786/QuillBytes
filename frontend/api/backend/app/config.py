@@ -25,6 +25,21 @@ class Settings(BaseSettings):
     GEMINI_ZOOM_MAX_CROPS: int = Field(default=8, description="Max zoom re-read crops per page (cost cap)")
     MODEL_IMAGE_FORMAT: str = Field(default="png", description="Format of the model-facing page payload: png (nuqta-safe lossless) or jpeg (legacy)")
 
+    # THE BOOK RADAR (#66, user mandate: web search a book's PDF, fall back
+    # to YouTube lessons / 5-year past papers, CACHE it API-side so repeats
+    # cost nothing). The chain runs once per normalized book query; every
+    # later ask reads the cache.
+    SOURCE_SEARCH_ENABLED: bool = Field(default=True, description="Enable the web book-source resolver (PDF -> YouTube -> past papers)")
+    SOURCE_SEARCH_TIMEOUT_S: int = Field(default=9, description="Per-web-search timeout in seconds")
+    SOURCE_FETCH_TIMEOUT_S: int = Field(default=15, description="Per-page/PDF fetch timeout in seconds")
+    SOURCE_PDF_MAX_BYTES: int = Field(default=12_000_000, description="Max PDF download size (bytes)")
+    SOURCE_PDF_MAX_PAGES: int = Field(default=30, description="Max PDF pages parsed for text extraction")
+    SOURCE_PDF_MAX_CHARS: int = Field(default=14_000, description="Max extracted PDF text chars kept in cache")
+    SOURCE_TTL_PDF_DAYS: int = Field(default=30, description="Cache TTL (days) for resolved book PDFs")
+    SOURCE_TTL_YOUTUBE_DAYS: int = Field(default=14, description="Cache TTL (days) for YouTube source bundles")
+    SOURCE_TTL_PAPERS_DAYS: int = Field(default=30, description="Cache TTL (days) for past-paper bundles")
+    SOURCE_TTL_EMPTY_HOURS: int = Field(default=6, description="Negative-cache TTL (hours) — searches that found nothing")
+
     # Fallback pipeline (local VLM via ocr-service) — used when Gemini is not
     # configured or fails; every fallback use is disclosed in the stream + UI.
     OCR_FALLBACK_ENABLED: bool = Field(default=True, description="Allow local VLM fallback when Gemini unavailable")
@@ -40,6 +55,19 @@ class Settings(BaseSettings):
     DATABASE_URL: str = Field(default="sqlite:///./sonardocs.db", description="Database connection URL")
     STORAGE_DIR: str = Field(default="./storage/uploads", description="Directory for uploaded images")
     GENERATED_PDF_DIR: str = Field(default="./storage/pdfs", description="Directory for generated PDFs")
+
+    # THE DURABLE STORE (P1, ROADMAP durability law): templates / bank /
+    # reviews must survive a redeploy. The sandbox cannot provision managed
+    # Postgres (the Vercel token is project-scoped; storage APIs are 403), so
+    # the durable truth lives in GitHub: JSON scope documents on the
+    # store-data branch of the main repo, written through the Contents API
+    # with optimistic locking. The token is injected at DEPLOY time (from the
+    # persistent credential store, the same way the Gemini pool rides) — it
+    # never enters the repo. Empty token = GitStore disabled = local
+    # SQLite-mirror-only mode (dev + tests), an honest degradation.
+    GITHUB_STORE_TOKEN: str = Field(default="", description="PAT for the GitStore durable layer (deploy-time injected)")
+    GITHUB_STORE_REPO: str = Field(default="", description="owner/name of the repo carrying the store-data branch")
+    GITHUB_STORE_BRANCH: str = Field(default="store-data", description="branch holding the durable JSON documents")
 
     # Application
     SECRET_KEY: str = Field(default="development-secret-key-change-in-production", description="App secret key")

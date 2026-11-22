@@ -26,12 +26,15 @@ import threading
 from app.database import get_db
 from app.models.compose import ComposeSession, ComposeFile
 from app.schemas.compose import (
+    ArtifactSaveIn,
     ChatMessage,
     ComposeMessageIn,
     ComposeSessionCreate,
     ComposeSessionOut,
     ComposeSessionRename,
     ComposeSessionSummary,
+    SelectionEditIn,
+    SelectionEditOut,
     SelectVersionIn,
     VisionQAIn,
 )
@@ -52,7 +55,10 @@ from app.services import document_architect as arch
 from app.services import templates_library
 from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
 from app.services import pdf_tools
+from app.services.word_editor import WordEngineDown, WordEditorError, rewrite_selection
 from app.schemas.document import SchoolDocument
+from app.services import teacher_memory as _tmem
+from app.services import topic_radar as _radar
 
 router = APIRouter(prefix="/compose", tags=["Compose"])
 
@@ -73,6 +79,18 @@ _ARABIC_CHARS = re.compile(r"[\u0600-\u06FF]", re.UNICODE)
 
 def get_current_institution_id(x_institution_id: Optional[str] = Header(None)) -> str:
     return x_institution_id or "default-institution"
+
+
+def _turn_teacher_context(db: Session, institution_id: str) -> str:
+    """THE INTER-CHAT MEMORY (#71): the compact Teacher Context digest rides
+    EVERY agent turn (new chat or old) — vague asks like 'make another test
+    like last time' resolve from this instead of hunting through old threads.
+    Mirror-first read (0ms); a cold instance pays one memo-cached durable
+    read. An empty profile costs zero tokens."""
+    try:
+        return _tmem.digest(db, institution_id)
+    except Exception:  # noqa: BLE001 — memory never kills a turn
+        return ""
 
 
 def _resolve_mode(raw: Optional[str]) -> str:
@@ -359,6 +377,7 @@ def create_compose_session(
     first = (dto.first_message or "").strip()[:4000]
     turn_images = _collect_images(dto)
     has_photo = bool(turn_images)
+    result: Optional[Dict[str, Any]] = None
     try:
         turn_files = _decode_files(dto.files)
     except ValueError as exc:
@@ -402,6 +421,7 @@ def create_compose_session(
                 memory_index=dto.memory_index,
                 template_base_html=_template_for(dto)[0],
                 template_base_id=_template_for(dto)[1],
+                teacher_context=_turn_teacher_context(db, institution_id),
             )
         except ValueError:
             # Engine-side data-URL validation failure — friendly 422. A fresh
@@ -455,6 +475,24 @@ def create_compose_session(
         _auto_title(s, first)
     db.commit()
     db.refresh(s)
+    # THE TEACHER CONTEXT LEARNS (#71): the turn's settled facts (intake,
+    # the landed artifact, the used template) ride the profile — the next
+    # NEW chat already knows them. Learning runs after the session commit;
+    # a memory hiccup can never undo a landed turn.
+    if result is not None:
+        try:
+            _tmem.learn_from_turn(
+                db,
+                institution_id,
+                teacher_text=first,
+                intake=result.get("intake") if isinstance(result.get("intake"), dict) else s.intake_json,
+                paper=s.paper_json if isinstance(s.paper_json, dict) else None,
+                document=s.document_json if isinstance(s.document_json, dict) else None,
+                title=s.title or "",
+                template_used=_template_for(dto)[1],
+            )
+        except Exception:  # noqa: BLE001 — memory never kills a turn
+            pass
     return _to_out(s)
 
 
@@ -503,6 +541,44 @@ def list_templates():
         # questions open from this map (the client never invents fields).
         "question_sets": templates_library.question_sets(),
     }
+
+
+@router.get("/source-cache/stats")
+def source_cache_stats(db: Session = Depends(get_db)):
+    """THE BOOK RADAR's price story (#66): how many book sources are cached
+    API-side, by kind, and how many cache hits replaced fresh web searches —
+    the saved-cost meter, countable. Ops/health visibility; no user data."""
+    from app.services.book_source import cache_stats
+
+    return cache_stats(db)
+
+
+@router.get("/topic-radar")
+def topic_radar_search(
+    topic: str = Query(..., min_length=3, max_length=200),
+    class_level: str = Query("", max_length=60),
+    subject: str = Query("", max_length=60),
+    force: bool = Query(False, description="Re-probe the web even when a cached answer exists"),
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+) -> Dict[str, Any]:
+    """THE LEAN WEB SEARCH (#71): an on-demand reference lookup for ONE
+    topic — open study PDFs/worksheets + YouTube lectures/explainers — so
+    the teacher pulls reference material or a video explanation right
+    inside the workflow. THE ZERO-BLOAT LAW: results are METADATA ONLY
+    (title + url + one-line excerpt); nothing is downloaded, no page text
+    is stored, no paper archive exists — topic tags, generated papers and
+    reusable templates are the only things this product keeps. Cached in
+    the #66 source_cache (TTL'd, hit-counted): a repeat topic is instant
+    and free."""
+    return _radar.resolve_topic_radar(
+        db,
+        topic,
+        class_level=class_level,
+        subject=subject,
+        institution_id=institution_id,
+        force=force,
+    )
 
 
 @router.get("/ping/engine")
@@ -596,6 +672,120 @@ def select_paper_version(
     new_main["paper_set"] = paper_set
     new_main["main_index"] = idx
     s.paper_json = new_main
+    db.commit()
+    db.refresh(s)
+    return _to_out(s)
+
+
+@router.post("/edit-selection", response_model=SelectionEditOut)
+def edit_selection_words(dto: SelectionEditIn):
+    """THE IN-APP EDITOR's word surgery (#67, user mandate: "add in app
+    editor and only certain words writing not the whole page generation").
+    The teacher selected a span on the sheet editor; this returns ONLY the
+    replacement words for it — one tiny flash-lite call, span in span out.
+    Sessionless by design: no DB row is read or written, the request is a
+    pure text service and the fastest AI path in the app. The CALLER splices
+    the replacement into the selected range — the rest of the page is
+    untouched by construction, never regenerated."""
+    try:
+        replacement = rewrite_selection(
+            dto.text, dto.selection, dto.instruction or "", dto.language or ""
+        )
+    except WordEngineDown as exc:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+    except WordEditorError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+    return SelectionEditOut(replacement=replacement)
+
+
+@router.patch("/{session_id}/artifact", response_model=ComposeSessionOut)
+def save_compose_artifact(
+    session_id: str,
+    dto: ArtifactSaveIn,
+    db: Session = Depends(get_db),
+    institution_id: str = Depends(get_current_institution_id),
+):
+    """THE IN-APP EDITOR's save (#67): the sheet the teacher just typed into
+    / word-edited replaces the live artifact. Deterministic persistence —
+    NO model call anywhere, nothing regenerated: the download, the print
+    and every later turn serve the edited sheet from here on. Exactly one
+    artifact kind per save (paper | document | html); an html save lands as
+    a NEW version of the Architect artifact (the version history is the
+    audit trail), a document save is stored RAW so the layout knobs survive."""
+    s = _get_session(db, institution_id, session_id)
+    if dto.paper is not None:
+        try:
+            ExamPaperExtraction.model_validate(dto.paper)
+        except Exception as exc:  # noqa: BLE001 — honest 422 with the shape hint
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    "Paper ki shakal sahi nahi — save rad ho gayi. "
+                    f"[{exc.__class__.__name__}]"
+                ),
+            )
+        s.paper_json = dto.paper
+    elif dto.document is not None:
+        try:
+            SchoolDocument.model_validate(dto.document)
+        except Exception as exc:  # noqa: BLE001
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    "Document ki shakal sahi nahi — save rad ho gayi. "
+                    f"[{exc.__class__.__name__}]"
+                ),
+            )
+        # RAW storage on purpose: SchoolDocument validation STRIPS the
+        # layout knobs, and the PDF path re-reads them from the raw dict —
+        # saving the validated model would silently drop the teacher's
+        # layout (the same trap the pdf endpoint already documents).
+        s.document_json = dto.document
+    else:
+        doc = s.document_json if isinstance(s.document_json, dict) else None
+        if not doc or doc.get("kind") != "html":
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=(
+                    "Is chat mein koi A4 document nahi — html save sirf "
+                    "Architect document par hoti hai."
+                ),
+            )
+        new_html = (dto.html or "").strip()
+        if not new_html:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Khali sheet save nahi hoti.",
+            )
+        versions = list(doc.get("versions") or [])
+        current = doc.get("current")
+        if not isinstance(current, int) or current < 1:
+            current = (
+                versions[-1].get("v", 1)
+                if versions and isinstance(versions[-1], dict)
+                else 1
+            )
+        v = current + 1
+        versions.append(
+            {
+                "v": v,
+                "note": (dto.note or "App editor"),
+                "origin": "editor",
+                "at": datetime.now(timezone.utc).isoformat(),
+                "html": new_html,
+            }
+        )
+        working = json.loads(json.dumps(doc))
+        working["html"] = new_html
+        working["versions"] = versions
+        working["current"] = v
+        s.document_json = working
+    _append(
+        db,
+        s,
+        "assistant",
+        "App editor se save ho gaya — download ab nayi sheet degi.",
+    )
     db.commit()
     db.refresh(s)
     return _to_out(s)
@@ -732,6 +922,7 @@ def send_compose_message(
             memory_index=dto.memory_index,
             template_base_html=_template_for(dto)[0],
             template_base_id=_template_for(dto)[1],
+            teacher_context=_turn_teacher_context(db, institution_id),
         )
     except ValueError:
         # Engine-side data-URL validation failure — friendly 422; the turn is
@@ -747,6 +938,20 @@ def send_compose_message(
         _apology_turn(db, s, text)
         return _to_out(s)
     _persist_turn_result(db, s, result, text)
+    # THE TEACHER CONTEXT LEARNS (#71): same law as the create path.
+    try:
+        _tmem.learn_from_turn(
+            db,
+            institution_id,
+            teacher_text=text,
+            intake=result.get("intake") if isinstance(result.get("intake"), dict) else s.intake_json,
+            paper=s.paper_json if isinstance(s.paper_json, dict) else None,
+            document=s.document_json if isinstance(s.document_json, dict) else None,
+            title=s.title or "",
+            template_used=_template_for(dto)[1],
+        )
+    except Exception:  # noqa: BLE001 — memory never kills a turn
+        pass
     return _to_out(s)
 
 
@@ -830,6 +1035,7 @@ def send_compose_message_stream(
                     memory_index=dto.memory_index,
                     template_base_html=_template_for(dto)[0],
                     template_base_id=_template_for(dto)[1],
+                    teacher_context=_turn_teacher_context(db, institution_id),
                 )
             except ValueError:
                 events.put({
@@ -857,6 +1063,22 @@ def send_compose_message_stream(
                 })
                 return
             _persist_turn_result(db, s, result, text)
+            # THE TEACHER CONTEXT LEARNS (#71): the stream's final event rides
+            # AFTER the learning — a memory hiccup degrades to a turn without
+            # memory, never to a lost reply.
+            try:
+                _tmem.learn_from_turn(
+                    db,
+                    institution_id,
+                    teacher_text=text,
+                    intake=result.get("intake") if isinstance(result.get("intake"), dict) else s.intake_json,
+                    paper=s.paper_json if isinstance(s.paper_json, dict) else None,
+                    document=s.document_json if isinstance(s.document_json, dict) else None,
+                    title=s.title or "",
+                    template_used=_template_for(dto)[1],
+                )
+            except Exception:  # noqa: BLE001 — memory never kills a turn
+                pass
             out = _to_out(s)
             events.put({
                 "type": "final",

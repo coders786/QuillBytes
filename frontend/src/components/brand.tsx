@@ -1,15 +1,21 @@
 /**
- * brand.tsx — THE HOUSE MARK (custom SVG, no image files, no icon library).
+ * brand.tsx — THE HOUSE MARK (#77, minimalist mandate: "sonar docs should
+ * have it's own minimalist logo and favicon" — "golu is different").
  *
  * The SonarDocs identity is drawn by hand as SVG components:
- *   - GoluMark   : the badge — ink rounded square, Golu's emerald dome face,
- *                  two glinting eyes, a smile, and the sonar arcs he was
- *                  born from (the pulse that gives the app its name).
+ *   - GoluMark   : the badge — an ink squircle carrying ONE sonar pulse
+ *                  (a dot + two radiating arcs): the radar ping the app
+ *                  is named after. No face, no mascot parts — the mark
+ *                  and Golu are two different beings (user's law).
  *   - SonarLogo  : the lockup — GoluMark + the wordmark, for headers.
  *
- * Why SVG components and not PNGs/emoji: one source of truth that scales
- * from a 16px favicon to a 96px completion card, inherits the layout via
- * className, and never ships a binary the build has to chase.
+ * WHY THE SONAR PULSE WON (chain of thought, 2026-11-22): four candidates
+ * were drawn — (a) squircle + sonar pulse, (b) squircle + ink-blob
+ * silhouette, (c) an S spun from arcs, (d) bare arcs without a container.
+ * The test was the favicon strip: 16 pixels. (b) doubles Golu — the mascot
+ * must not BE the logo; (c) turns to mush below 24px; (d) vanishes on
+ * light surfaces. (a) reads at 16px, survives dark and light, and the
+ * pulse IS the product's name — the mark explains itself.
  *
  * Colors are baked (the mark must survive on any surface): ink #121216,
  * emerald #10b981 / #34d399 — the app's own palette, never blue.
@@ -17,7 +23,7 @@
 
 export function GoluMark({
   className = "",
-  title = "Golu — SonarDocs",
+  title = "SonarDocs",
 }: {
   className?: string;
   title?: string;
@@ -36,39 +42,22 @@ export function GoluMark({
         stroke="#2c2c33"
         strokeWidth="1.5"
       />
-      {/* SONAR PULSE — the two arcs, top-right, the app's name made shape */}
+      {/* THE SONAR PULSE — one ping, radiating: the app's name made shape */}
+      <circle cx="24" cy="44" r="5" fill="#10b981" />
       <path
-        d="M34.7 8A8.8 8.8 0 0 1 41.4 12.6"
+        d="M 28.8 30.85 A 14 14 0 0 1 37.16 39.21"
         fill="none"
         stroke="#34d399"
-        strokeWidth="3"
+        strokeWidth="3.4"
         strokeLinecap="round"
       />
       <path
-        d="M35 3.9A13 13 0 0 1 44.9 11.1"
+        d="M 31.5 23.33 A 22 22 0 0 1 44.67 36.48"
         fill="none"
         stroke="#10b981"
-        strokeWidth="2.4"
+        strokeWidth="3"
         strokeLinecap="round"
-        opacity="0.75"
-      />
-      {/* GOLU — the emerald dome face, flat-bottom friendly */}
-      <path
-        d="M32 15.5c10.2 0 16.6 6.9 16.6 17v11.2a3.1 3.1 0 0 1-3.1 3.1H18.5a3.1 3.1 0 0 1-3.1-3.1V32.5c0-10.1 6.4-17 16.6-17Z"
-        fill="#10b981"
-      />
-      {/* EYES — ink ovals with white glints (the life) */}
-      <circle cx="26.3" cy="31.2" r="3" fill="#121216" />
-      <circle cx="37.7" cy="31.2" r="3" fill="#121216" />
-      <circle cx="27.3" cy="30.1" r="0.95" fill="#ffffff" />
-      <circle cx="38.7" cy="30.1" r="0.95" fill="#ffffff" />
-      {/* THE SMILE — one confident arc */}
-      <path
-        d="M26.6 38.7c1.6 2.2 3.2 3.2 5.4 3.2s3.8-1 5.4-3.2"
-        fill="none"
-        stroke="#121216"
-        strokeWidth="2.5"
-        strokeLinecap="round"
+        opacity="0.8"
       />
     </svg>
   );
