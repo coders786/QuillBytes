@@ -382,14 +382,50 @@ function LandedThinkingChip({ text }: { text: string }) {
  * leaked tool-call text ("<call:default_api:save_intake{...}>"). The brain
  * scrubs new replies server-side; this scrubs the stored past the same way
  * so no human ever reads machine junk. New replies pass through untouched.
+ *
+ * THE PROMPT NEVER SPEAKS (#79, user mandate: "don't show the prompt here
+ * it's unprofessional"): turns stored before the backend's de-echo net may
+ * carry the model's prompt echo ("Solved Examination Paper / Update the
+ * Class 10 ... based on 5-year past papers analysis ... high-frequency
+ * predicted") — the teacher reads machine noise where a human line belongs.
+ * An instruction restatement is machine speech by definition, so matching
+ * turns render as the one honest line instead (display-only: the stored
+ * text and the copy/speak buttons stay consistent through this same net).
  */
+const PROMPT_ECHO_RE =
+  /\b(based on (?:\d|five|past|the latest|web)|high[- ]frequency|past[- ]papers? analysis|solved examination paper|update the [\w\s]{0,40}paper|(?:make|write|create|generate|prepare) me an? (?:exam|question|solved|test|mcq)|according to the (?:latest|board|syllabus))\b/i;
+
 function displayAssistantText(t: string): string {
-  if (!t || !t.includes("<call:")) return t;
-  let out = t.replace(/<call:[\s\S]*?>|<\/call>/g, " ");
-  // Unterminated fragment (truncated storage) — cut from <call: to the end.
-  const i = out.indexOf("<call:");
-  if (i >= 0) out = out.slice(0, i);
+  if (!t) return t;
+  let out = t;
+  if (out.includes("<call:")) {
+    out = out.replace(/<call:[\s\S]*?>|<\/call>/g, " ");
+    // Unterminated fragment (truncated storage) — cut from <call: to the end.
+    const i = out.indexOf("<call:");
+    if (i >= 0) out = out.slice(0, i);
+  }
+  if (PROMPT_ECHO_RE.test(out)) {
+    out = "Ho gaya — aap ka document neeche tayyar hai ✓";
+  }
   return out.replace(/[ \t]{2,}/g, " ").trim();
+}
+
+/**
+ * docCardSummary — THE CARD'S OWN WORDS (#79, user mandate: "don't show the
+ * prompt here it's unprofessional"): the landing event's summary the backend
+ * used to stamp was the raw author instruction, and the card printed it
+ * verbatim under the title ("Solved Examination Paper / Update the Class 10
+ * BSEK ..."). New events carry a clean board·subject·class descriptor;
+ * stored old events are screened here — a summary that reads like an
+ * instruction restatement is dropped (the title + the preview carry the
+ * story; a summaryless card is a quiet card).
+ */
+function docCardSummary(s: unknown): string | undefined {
+  if (typeof s !== "string") return undefined;
+  const v = s.trim();
+  if (!v) return undefined;
+  if (PROMPT_ECHO_RE.test(v)) return undefined;
+  return v;
 }
 
 /**
@@ -3988,7 +4024,7 @@ export default function ChatPage() {
                                   docId={String(ev.doc_id)}
                                   version={typeof ev.version === "number" ? ev.version : live?.current || 1}
                                   title={String(ev.title || live?.title || session?.title || "Your document")}
-                                  summary={typeof ev.summary === "string" ? ev.summary : undefined}
+                                  summary={docCardSummary(ev.summary)}
                                   pages={typeof ev.pages === "number" ? ev.pages : undefined}
                                   madeAt={typeof ev.ts === "string" ? ev.ts : undefined}
                                   html={vHtml}

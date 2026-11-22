@@ -83,7 +83,14 @@ GOOD_PAPER = {
 
 
 @pytest.fixture()
-def client(db_session):
+def client(db_session, monkeypatch):
+    # THE TEST NET (#79): the radar/predictor web chains never run inside
+    # the API tests — an exam-flavored payload must not spend seconds on
+    # real DNS in a sandbox (the suite went 60s -> 107s before this net).
+    # The radar's own tests (test_book_source.py) exercise the network path
+    # at the unit layer with allow_network=True, untouched by this.
+    monkeypatch.setattr("app.config.settings.SOURCE_SEARCH_ENABLED", False)
+
     def _override_get_db():
         try:
             yield db_session

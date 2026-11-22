@@ -666,8 +666,12 @@ def test_author_landing_event_carries_the_change_summary(monkeypatch):
     kinds = [e["type"] for e in result["tool_events"]]
     assert "document_created" in kinds
     ev = [e for e in result["tool_events"] if e["type"] == "document_created"][0]
-    assert ev.get("summary")  # the card's what-changed line
-    assert "leave application" in ev["summary"]
+    # THE PROMPT NEVER SPEAKS (#79, user mandate: "don't show the prompt
+    # here it's unprofessional"): the card's summary line is a clean
+    # board·subject·class descriptor — NEVER the raw author instruction the
+    # teacher used to see printed verbatim under their document's title.
+    assert "leave application" not in str(ev.get("summary") or "").lower()
+    assert "a leave application for three days" not in str(ev.get("summary") or "")
 
 
 def test_show_templates_tag_in_reply_opens_the_onboarding(monkeypatch):

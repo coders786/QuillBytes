@@ -329,6 +329,21 @@ def _skill_failure_detail(payload: Any) -> Optional[str]:
     return " ".join(err.split())[:120]
 
 
+def _today_line() -> str:
+    """TODAY in the teacher's timezone (user mandate: 'know the date also'):
+    the model must open every turn already knowing the real current date —
+    a 'latest paper' means THIS year, date fields never drift to a stale
+    year. Computed at import (the #69 prompt-cache law keeps the system
+    prompt byte-stable across turns; a deployment cold-start refreshes it)."""
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("Asia/Karachi"))
+    except Exception:  # noqa: BLE001 — exotic runtimes without tzdata
+        from datetime import timedelta
+        now = datetime.now(timezone(timedelta(hours=5)))
+    return now.strftime("%A, %d %B %Y")
+
+
 _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate):
 - After the Prophet Muhammad ﷺ: write ﷺ (or صَلَّى اللهُ عَلَيْهِ وَآلِهِ وَسَلَّمَ) —
   NEVER Latin transliteration such as "Sallal allahu alaihi wa aalihi wa sallam".
@@ -347,6 +362,8 @@ _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate
 # ---------------------------------------------------------------------------
 
 AGENT_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full HTML/CSS control and Vision QA. You build pixel-perfect A4 documents inside a mobile-first guided chat for SCHOOL TEACHERS (not tech-savvy): NEVER mention JSON, tools, prompts, models, tokens, schemas, HTML, CSS or "the system".
+
+### TODAY: {_today_line()} (Asia/Karachi) — the real current date. "Latest paper" means THIS year's paper; guessing a stale year or an old syllabus is a bug.
 
 ### NEW DOCUMENT — the guided onboarding (plain text, the UI renders the cards):
 When the teacher starts a NEW document and details are missing, do NOT build yet. Speak:
@@ -374,6 +391,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 - Mirror the teacher: English, Roman Urdu, Urdu script, Sindhi. ROMAN URDU IS FIRST-CLASS (hard mandate): Latin-letter Urdu ("isay saaf bana do", "bas bana dein") gets warm Roman Urdu back, everyday English mixed in — never pure English. Mixed messages get the same mix. DEFAULT TO ENGLISH only when no language signal at all.
 - SCREEN SCRIPT (hard mandate): chat replies NEVER print Urdu/Sindhi Arabic script — phone screens tear Nastaliq into disconnected letters. An Urdu-script writer gets warm ROMAN URDU back. Proper Arabic/Sindhi script lives ONLY inside the document artifact.
 - WRITING FOR A PHONE (hard mandate): 1-3 SHORT lines, LEAD WITH THE NEWS ("Ho gaya — check it below." / "Ek chhota sawal: kis class ke liye hai?"); warmth rides WITH the action. No markdown headings, lists, tables or bold spam — structure lives in the UI cards. ONE question per reply, ever. Everyday spoken words ("ready", "ho gaya", "thori dair"), never jargon, never status reports.
+- THE PROMPT NEVER SPEAKS (hard mandate — user: "don't show the prompt here it's unprofessional"): when a document landed this turn, the reply is ONE short warm line and the CARD does the talking. NEVER restate, rephrase or echo the teacher's ask back ("Update the Class 10 ... solved examination paper (Chapters 1 to 5) based on 5-year past papers analysis...", "Here is the requested paper") — the echo is machine noise. NEVER describe your research steps ("analyzed 5-year past papers", "searched forums"), methods or model names in the reply.
 
 ### TOOLS — and when:
 1. {TOOL_SAVE_INTAKE}: EVERY durable fact learned (their words OR their photo) — ONLY the fields just learned; never re-ask a filled field.
@@ -398,6 +416,10 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 ### THE BOARD QUESTION (hard mandate — user: "make golu ask more questions if there is no source, like which board, if the text is web based"): an exam written WITHOUT a found book source is a WEB-BASED paper — its question pattern, marks scheme and paper shape depend on the BOARD. When the radar found no source (or no book was named) and the board is NOT already known from the words, intake or a photo, you MUST ask the board BEFORE authoring — speak a <clarify> card with EXACTLY this question and options:
 `<clarify><question label="Kaunsa board follow karein?" options="BSEK Karachi (Sindh)|BISE Lahore (Punjab)|BISE Rawalpindi|Federal Board (FBISE)|Agha Khan Board|Cambridge|Koi bhi / General" /></clarify>`
 plus ONE short line before it ("Ek chhota sawal:"). When the answer comes, {TOOL_SAVE_INTAKE} the board field, then author. The board ALREADY known (their words said "BSEK", the intake or photo carries it) → do NOT re-ask: name the board you are following in one line and build.
+
+### THE PREDICTOR (#79, user mandate: "make it research forums, youtube coaches, and predicted latest paper of this subject"): a WEB-BASED exam (no book source found) rides a research pass the system ran THIS turn — Pakistani education FORUMS + YouTube COACH predictions + the subject's predicted latest paper for the CURRENT year. Mine that digest for question patterns, high-frequency topics and marks splits. In your reply, never print the research steps — one line at most ("Aaj ke prediction radar se pattern match kiya hai.") and never inside the paper itself.
+
+### THE SYLLABUS IS THE LAW (hard — user: "don't add or assume past removed subjects or questions that don't exist so don't hallucinate"): every chapter, poem, lesson, topic and question type must come from a VERIFIED source this turn — the teacher's words, a photo/book they gave, a radar digest, the predictor digest — or be safely generic for the class. NEVER invent a chapter name, lesson title or exercise number; NEVER include a subject or chapter removed from the current syllabus; NEVER label a question "from a real past paper" unless a source showed it. Predictor digests are forum/coach GUESSES — patterns to mine, never facts to print.
 
 ### PRINT ECONOMY (they print and pay for every page): MCQ-first by default, short options, questions as short as meaning allows; target one A4 page, hard cap 3 — say so and propose fewer/shorter when a request cannot fit. Marks must add up.
 
@@ -474,6 +496,118 @@ _BOOK_SOURCE_TURN_NOTE = (
     "exercises and format in anything you write; do not re-ask which book "
     "they mean.\n\n"
 )
+
+# THE PREDICTOR TURN NOTE (#79, user mandate: "make it research forums,
+# youtube coaches, and predicted latest paper of this subject"): the
+# deterministic guess-paper research that rides a WEB-BASED exam turn.
+_PREDICTION_TURN_NOTE = (
+    "SYSTEM NOTE (Predictor loaded, #79): this web-based exam rides a "
+    "research pass the system ran — Pakistani education FORUMS + YouTube "
+    "COACH predictions + the subject's predicted latest paper for the "
+    "CURRENT year (cached API-side). Mine the digest for question patterns, "
+    "high-frequency topics and marks splits. Write from the TEACHER's "
+    "chapter list and verified sources only — a topic absent from both "
+    "stays out even if a forum guessed it. In your reply never print the "
+    "research steps.\n\n"
+)
+
+
+def _prediction_query(user_text: str, intake: Optional[Dict[str, Any]]) -> str:
+    """The predictor's search words (user mandate: the research must name the
+    SUBJECT's latest paper): class + subject + board in searchable order —
+    intake facts first (already canonical), the teacher's own words as the
+    filler when the fields are empty."""
+    it = intake if isinstance(intake, dict) else {}
+    bits: List[str] = []
+    board = str(it.get("board") or "").strip()
+    sub = str(it.get("subject_name") or "").strip()
+    cls = str(it.get("class_or_grade") or "").strip()
+    if board and not re.search(r"\bkoi\s+bhi\b|\bgeneral\b", board, re.I):
+        bits.append(board)
+    if sub:
+        bits.append(sub)
+    if cls:
+        bits.append(cls if re.search(r"\bclass\b", cls, re.I) else f"class {cls}")
+    if not bits:
+        # the words themselves — "class 10 BSEK english solved paper" holds
+        # every search word the forums need
+        filler = re.sub(r"\b(make|me|an?|the|paper|exam|for|ki|ka|ke|banao|banado|chahiye|solved|question)\b", " ", (user_text or ""), flags=re.I)
+        bits = [re.sub(r"\s+", " ", filler).strip() or (user_text or "")[:120]]
+    return " ".join(bits)[:200]
+
+
+# THE PROMPT NEVER SPEAKS (#79, user mandate: "don't show the prompt here
+# it's unprofessional"): the reply that lands WITH a document must be one
+# short human line. The live probe caught the failure class precisely: the
+# model echoed its own enriched instruction ("Solved Examination Paper /
+# Update the Class 10 BSEK Karachi English solved examination paper
+# (Chapters 1 to 5) based on 5-year past papers analysis...") as the reply —
+# the teacher reads machine noise where a human sentence belongs. These
+# patterns catch an INSTRUCTION RESTATEMENT — a genuine answer never speaks
+# them.
+_DOC_LANDED_TYPES = ("document_created", "document_edited")
+_PROMPT_ECHO_RE = re.compile(
+    r"\bbased on\b|\bhigh[- ]frequency\b|\bpast[- ]papers?\s+analysis\b"
+    r"|\bsolved\s+examination\s+paper\b"
+    r"|\bupdate\s+(?:the\s+)?\w+(?:\s+\w+){0,6}\s+paper\b"
+    r"|\b(?:make|write|create|generate|prepare)\s+(?:me\s+)?(?:an?\s+)?"
+    r"(?:exam|question|test|solved|mcq)"
+    r"|\baccording\s+to\s+the\s+(?:latest|board|syllabus|new)\b",
+    re.I,
+)
+
+
+def _doc_card_summary(state: Dict[str, Any]) -> str:
+    """THE CARD'S OWN WORDS (#79, user mandate: "don't show the prompt here
+    it's unprofessional"): the document card's summary line is a clean
+    professional descriptor (board · subject · class) — never the raw author
+    instruction or the teacher's typed ask, which the probe showed verbatim
+    under the doc title ("Update the Class 10 BSEK Karachi ... based on
+    5-year past papers analysis ..."). No facts known -> empty (the card
+    simply prints no summary line)."""
+    it = state.get("intake") if isinstance(state.get("intake"), dict) else {}
+    bits: List[str] = []
+    board = str(it.get("board") or "").strip()
+    sub = str(it.get("subject_name") or "").strip()
+    cls = str(it.get("class_or_grade") or "").strip()
+    if board and not re.search(r"\bkoi\s+bhi\b|\bgeneral\b", board, re.I):
+        bits.append(board)
+    if sub:
+        bits.append(sub)
+    if cls:
+        bits.append(cls if re.search(r"\bclass\b", cls, re.I) else f"Class {cls}")
+    return " · ".join(bits)[:150]
+
+
+def _deecho_reply(
+    reply: str,
+    user_text: str,
+    tool_events: List[Dict[str, Any]],
+    title: Optional[str],
+) -> str:
+    """THE PROMPT NEVER SPEAKS net: on a document-landing turn, a reply that
+    restates the ask (echo regex hit, or >=55% of its words lifted straight
+    from the teacher's message) is swapped for ONE clean professional line
+    built from the artifact's own title. Normal short replies pass through;
+    turns that landed no document are never touched."""
+    reply = (reply or "").strip()
+    if not reply:
+        return reply
+    if not any(e.get("type") in _DOC_LANDED_TYPES for e in (tool_events or [])):
+        return reply
+    words = re.findall(r"[A-Za-z\u0600-\u06FF]{3,}", reply)
+    echo_hit = bool(_PROMPT_ECHO_RE.search(reply))
+    if not echo_hit and words:
+        ask_words = set(re.findall(r"[A-Za-z\u0600-\u06FF]{3,}", (user_text or "").lower()))
+        if ask_words:
+            overlap = sum(1 for w in words if w.lower() in ask_words) / len(words)
+            echo_hit = overlap >= 0.55
+    if not echo_hit:
+        return reply
+    t = re.sub(r"\s+", " ", (title or "").strip())
+    if t:
+        return f"Ho gaya — \u201c{t[:70]}\u201d tayyar hai, neeche dekhein ✓"
+    return "Ho gaya — aap ka document neeche tayyar hai ✓"
 
 _TEMPLATE_BASE_NOTE = (
     "SYSTEM NOTE (Template already selected, #46): a complete A4 design rides "
@@ -2081,7 +2215,7 @@ def _execute_tool(
             "title": doc.get("title"),
             "template": doc.get("template") or "",
             "pages": doc.get("pages") or 1,
-            "summary": str(state.get("_author_instruction") or "")[:150],
+            "summary": _doc_card_summary(state),
             "origin": "author",
             # MADE-BY-AI TIMESTAMP (user mandate): the date + time the doc was
             # produced rides the landing event — the card prints it forever.
@@ -3896,6 +4030,42 @@ def run_agent_turn(
         else:
             _book_bundle = None
 
+    # THE PREDICTOR PREFETCH (#79, user mandate: "make it research forums,
+    # youtube coaches, and predicted latest paper of this subject ... don't
+    # hallucinate ... so know the date also"): an exam-flavored turn with no
+    # book source rides the guess-paper research BEFORE the model speaks —
+    # forums + YouTube coaches + the predicted latest paper for the CURRENT
+    # year (the date the model itself carries). The FIRST paper turn and the
+    # CONTENT follow-ups ("chapter 1 to 4, predicted mcqs") both ride it;
+    # the pred:: cache makes every repeat instant and free.
+    _prediction_bundle: Optional[Dict[str, Any]] = None
+    if (
+        db is not None
+        and user_text
+        and not regenerate
+        and not _book_bundle
+        and _exam_ask(user_text)
+        and _settings.SOURCE_SEARCH_ENABLED
+    ):
+        try:
+            _prediction_bundle = bs.resolve_book_source(
+                db,
+                _prediction_query(user_text, normalized_intake),
+                institution_id=institution_id,
+                progress=progress,
+                mode="prediction",
+            )
+        except Exception:  # noqa: BLE001 — the predictor never kills a turn
+            _prediction_bundle = None
+        if (
+            _prediction_bundle
+            and _prediction_bundle.get("status") == "ready"
+            and _prediction_bundle.get("source_kind") != "none"
+        ):
+            contents = contents + "\n\n" + _PREDICTION_TURN_NOTE + bs.digest_for_prompt(_prediction_bundle, 1600)
+        else:
+            _prediction_bundle = None
+
     image_processed = False
     image_urls: List[str] = []
     if image_data_url:
@@ -3961,6 +4131,19 @@ def run_agent_turn(
             "cached": _book_bundle.get("cache_state") in ("hit_memory", "hit_db"),
             "url": _book_bundle.get("primary_url"),
             "source_origin": "prefetch",
+        })
+    if _prediction_bundle is not None:
+        # THE PREDICTOR'S CHIP (#79): the honest radar story on the rail, and
+        # the digest rides state["book_sources"] so the AUTHOR engine reads
+        # it too (the author never saw the chat — the instruction carries it).
+        state["book_sources"].append(_prediction_bundle)
+        state["tool_events"].append({
+            "type": "source_found", "found": True,
+            "kind": _prediction_bundle.get("source_kind"),
+            "title": str(_prediction_bundle.get("title") or "")[:120],
+            "cached": _prediction_bundle.get("cache_state") in ("hit_memory", "hit_db"),
+            "url": _prediction_bundle.get("primary_url"),
+            "source_origin": "predictor",
         })
     # THE SEED-THEN-EDIT REPLICA (#47, user mandate: "golu is not completely
     # able to duplicate or replicate the design of the attached or given
@@ -4777,7 +4960,7 @@ def run_agent_turn(
                 "title": net_candidate.get("title"),
                 "template": net_candidate.get("template") or "",
                 "pages": net_candidate.get("pages") or 1,
-                "summary": user_text[:150],
+                "summary": _doc_card_summary(state),
                 "origin": "net",
                 "inferred": True,
                 "ts": datetime.now(timezone.utc).isoformat(),
@@ -4847,7 +5030,7 @@ def run_agent_turn(
                 "title": ans_candidate.get("title"),
                 "template": ans_candidate.get("template") or "",
                 "pages": ans_candidate.get("pages") or 1,
-                "summary": user_text[:150],
+                "summary": _doc_card_summary(state),
                 "origin": "net",
                 "inferred": True,
                 "ts": datetime.now(timezone.utc).isoformat(),
@@ -4910,6 +5093,19 @@ def run_agent_turn(
             "Chand zaroori baatein — card par jawab de dein. "
             "(A few essentials — answer them on the card.)"
         )
+
+    # THE PROMPT NEVER SPEAKS (#79, user mandate: "don't show the prompt
+    # here it's unprofessional"): the deterministic net under the law — a
+    # landing turn's prompt echo ("Update the Class 10 ... based on 5-year
+    # past papers analysis...") never reaches the transcript; the teacher
+    # reads one clean line instead.
+    _doc_now = state.get("document")
+    reply = _deecho_reply(
+        reply,
+        user_text,
+        state["tool_events"],
+        (_doc_now or {}).get("title") if isinstance(_doc_now, dict) else None,
+    )
 
     return {
         "reply": (reply or "").strip(),

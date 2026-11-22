@@ -119,12 +119,15 @@ def _author_system_prompt() -> str:
     global _AUTHOR_SYSTEM_PROMPT
     if _AUTHOR_SYSTEM_PROMPT is not None:
         return _AUTHOR_SYSTEM_PROMPT
-    from app.services.compose_agent import _HONORIFIC_RULE
+    from app.services.compose_agent import _HONORIFIC_RULE, _today_line
 
     _AUTHOR_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full control over HTML/CSS and
 Vision. You create, format, translate and visually debug A4 documents for school teachers:
 exam papers, tests, worksheets, cover pages, letters, applications, notices, certificates,
 invoices — anything a school prints.
+
+You know today's date: {_today_line()} (Asia/Karachi) — the real current date. "Latest
+paper" means THIS year's paper; a stale year is a bug.
 
 ### RULES:
 1. NO PARTIAL UPDATES: output the COMPLETE, valid, self-contained HTML + CSS inside
@@ -163,6 +166,16 @@ invoices — anything a school prints.
    no original + copy, no duplicate pages, no twin columns carrying the same text, no
    silent "record copy". Requested copies are labelled نقل / Copy 1, Copy 2 — visibly
    different documents. Every page carries DIFFERENT content.
+10. THE SYLLABUS IS THE LAW (anti-hallucination, hard — user mandate: "don't add or assume
+    past removed subjects or questions that don't exist so don't hallucinate"): every chapter,
+    poem, lesson, topic, exercise number and question type must be VERIFIED — from the
+    teacher's words, an attached photo/book, or a book/past-paper/prediction digest riding the
+    instruction. NEVER invent a chapter name or lesson title; NEVER include a subject or
+    chapter removed from the current syllabus (old books lie); NEVER attribute a question to
+    a real past paper the sources did not show; never name a chapter the teacher did not give
+    and no source confirms — write safely generic class-appropriate material instead. A
+    prediction digest (forum/coach guesses) supplies PATTERNS and high-frequency topics —
+    never print "expected/predicted for 2026" claims inside the paper.
 
 {_HONORIFIC_RULE}"""
     return _AUTHOR_SYSTEM_PROMPT
@@ -663,11 +676,13 @@ def author_document(
         types.Content(role="user", parts=[types.Part.from_text(text="\n\n".join(blocks))])
     ]
     config = types.GenerateContentConfig(
-        # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
-        # the author engine writes school documents — precision product;
-        # sampling variance was making the same instruction produce
-        # different documents run to run.
-        temperature=0.3,
+        # TEMPERATURE 0.15 (user mandate 2026-11-22: "lower the temperature",
+        # was 0.3 — itself an earlier drop from 0.55): the author engine
+        # writes school documents and predicted-paper pattern work — a
+        # precision product where a fabricated question or a drifting year
+        # is a defect. 0.15 keeps the last sliver of phrasing variance
+        # without the guessy drift.
+        temperature=0.15,
         max_output_tokens=MAX_DOCUMENT_TOKENS,
         thinking_config=thinking,
         system_instruction=_author_system_prompt(),
