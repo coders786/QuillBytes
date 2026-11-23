@@ -1,42 +1,37 @@
 /**
- * call.ts — THE QUILL CALL (#80).
+ * call.ts — THE CALL THAT RINGS IN PAKISTAN (#82).
  *
- * THE MANDATE (user: "research and use this
- * https://deepmind.google/models/model-cards/gemini-3-5-audio/ in voice
- * mode and make voice mode like a call back and forth conversation"):
- * voice stops being a widget and becomes a PHONE CALL — Quill listens and
- * SPEAKS back, live, both sides captioned.
+ * THE ROOT CAUSE THIS FILE FIXES (found live during #82): the #80/#81 call
+ * dialed Google's Live API DIRECTLY from the browser. The Gemini API enforces
+ * a location allowlist (proven: the same key returns 400 FAILED_PRECONDITION
+ * "User location is not supported for the API use" from an unsupported
+ * egress), and Pakistani teachers are outside it — the direct dial could
+ * never connect for the real audience. The user called it plainly: "live
+ * call is not working have you tested it??"
  *
- * THE MODELS (the card's family, used for what each one IS):
- * - gemini-3.8-live  — the LIVE AGENT: audio in → audio out, pause
- *   detection, interruptions (barge-in), system instruction. This is the
- *   conversation itself. Live API WebSocket, response_modalities=["AUDIO"].
- * - gemini-3.5-transcribe-live — the card's LIVE TRANSCRIPTION model:
- *   continuous speech→text with AUTOMATIC language detection (the standing
- *   "intelligent language detection, general mic ai" mandate). When the
- *   agent model is not answerable on a key/network, the call degrades to
- *   this — captions keep flowing, Quill's guide line is spoken by the device.
- * - the one-shot composer clip rides gemini-3.5-transcribe (see backend
- *   /api/voice/transcribe) — a dedicated STT model, NOT a chat LLM.
+ * THE FIX: the Gemini leg rides OUR backend (the same US egress as chat,
+ * OCR and the one-shot mic):
  *
- * THE WIRE: the browser connects DIRECTLY to the Gemini Live API (the
- * @google/genai live client speaks the wss://generativelanguage.googleapis.com
- * WebSocket) with the teacher's OWN BYOK key (sd_byok_gemini). No server hop
- * for voice — Vercel cannot hold a WebSocket, and the #77 diagnosis proved
- * the app's Google traffic already flows on these networks. The key never
- * passes through our servers (the BYOK law, unchanged).
+ *   L1 THE RELAYED LIVE CALL (Chromium): one duplex-streamed fetch —
+ *      mic PCM streams UP as NDJSON frames, captions + 24 kHz PCM stream
+ *      DOWN the same request. The server holds the Gemini Live session.
+ *      Real-time both ways, barge-in, live captions. A leg is capped below
+ *      the function ceiling and the engine redials transparently — the
+ *      call continues past the cap.
+ *   L2 THE WALKIE (every browser, or when L1 is refused): the device's
+ *      energy VAD cuts each spoken turn, the turn POSTs to
+ *      /api/voice/call/turn (the dedicated STT ladder + the short-turn
+ *      call brain), and the device voice speaks Quill's reply. Slightly
+ *      less live, always real, honest silence.
  *
- * THE FALLBACK LADDER (near-zero-error mandate):
- *   L1 gemini-3.8-live full-duplex call (audio both ways, barge-in)
- *   L2 gemini-3.5-transcribe-live captions (the call still works)
- *   L3 the honest error card in CallOverlay — never a silent death.
+ * THE KEY LAW: the call runs on the SERVER KEY POOL — the teacher needs no
+ * key to call Quill. Their own key (sd_byok_gemini) still rides every
+ * request as X-Gemini-Key and is honored first by the server.
  *
- * THE AUDIO WIRE (Live API technical spec):
- *   input  — raw 16-bit PCM, 16 kHz, mono, little-endian
- *   output — raw 16-bit PCM, 24 kHz, mono, little-endian
- * The mic is captured at the device rate, linear-resampled to 16 kHz,
- * and sent in ~100 ms slices; replies are queued into a 24 kHz
- * AudioContext and silenced the instant the server reports an interruption.
+ * THE AUDIO WIRE:
+ *   L1 input  — raw 16-bit PCM, 16 kHz, mono, little-endian (NDJSON frames)
+ *   L1 output — raw 16-bit PCM, 24 kHz, mono, little-endian (NDJSON frames)
+ *   L2 turns  — the turn's PCM wrapped in a minimal WAV header (universal)
  */
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -62,7 +57,7 @@ export interface CallCallbacks {
   onInterim: (who: "you" | "quill", text: string) => void;
   /** The mic loudness 0..1 — the rings follow it. */
   onMicLevel: (level: number) => void;
-  /** Quill's loudness 0..1 — the rings follow it while he talks. */
+  /** Quill's loudness 0..1 — the rings follow it while he talks (L1). */
   onVoiceLevel: (level: number) => void;
   /** True while Quill's voice is actually on the speaker. */
   onSpeaking?: (speaking: boolean) => void;
@@ -73,30 +68,18 @@ export interface CallCallbacks {
 }
 
 // ---------------------------------------------------------------------------
-// the persona — the call's one job is a warm, short, honest conversation
-// ---------------------------------------------------------------------------
-
-export const QUILL_CALL_PERSONA = [
-  "You are Quill — QuillBit ka dost, the friendly helper for Pakistani teachers.",
-  "This is a LIVE PHONE CALL: you talk with your voice and the teacher talks with theirs.",
-  "Rules:",
-  "1) SPEAK SHORT: 1-3 short sentences per turn, spoken style. Never use markdown, lists, links or emojis in speech.",
-  "2) MIRROR THE TEACHER'S TONGUE: if they speak Roman Urdu, answer in Roman Urdu; English, answer English; Urdu script, answer in spoken Urdu. Match them naturally.",
-  "3) This app makes documents: exam papers, worksheets, notes, rubrics, solved papers. Documents are NOT generated inside the call. If the teacher asks for a paper or worksheet, warmly tell them: 'Call ke andar document nahi banta — call khatam kar ke chat mein likhein, ya call ki baat chat mein le jaayein' — then briefly summarize their requirement in 1-2 sentences so it is easy to paste in chat.",
-  "4) You may ask at most 1-2 short helpful questions (class, subject, board) — but keep every turn short.",
-  "5) Never invent chapters, papers, board names or fake facts. If unsure, say you are unsure.",
-  "6) If the teacher says bye or khatam, say a warm short goodbye.",
-  "7) Be warm, respectful and a little playful — a good phone call, not a lecture.",
-].join(" ");
-
-// ---------------------------------------------------------------------------
 // audio helpers
 // ---------------------------------------------------------------------------
 
 const INPUT_RATE = 16000;
 const OUTPUT_RATE = 24000;
-const SLICE_MS = 100; // ~100 ms PCM slices — the call's heartbeat
-const CALL_CAP_MS = 10 * 60 * 1000; // end just before the server would
+const SLICE_MS = 100; // the mic send heartbeat (L1 frames / L2 VAD feed)
+const RELAY_CONNECT_TIMEOUT_MS = 10000; // headers must arrive in time — or walkie
+const CALL_CAP_MS = 10 * 60 * 1000; // the call's total ceiling (all legs)
+const TURN_MAX_MS = 15000; // one walkie turn can never exceed this
+const TURN_END_SILENCE_MS = 850; // this much quiet ends a walkie turn
+const TURN_MIN_SPEECH_MS = 280; // shorter "speech" is noise, never a turn
+const TURN_BARGE_MS = 260; // mic speech this long barges into Quill (L2)
 
 function floatToPcm16(input: Float32Array): Int16Array {
   const out = new Int16Array(input.length);
@@ -139,9 +122,35 @@ function base64ToPcm16(b64: string): Int16Array {
   const bin = atob(b64);
   const bytes = new Uint8Array(bin.length);
   for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-  // little-endian 16-bit — always an even length
   const usable = bytes.length - (bytes.length % 2);
   return new Int16Array(bytes.buffer, 0, usable / 2);
+}
+
+/** A minimal 44-byte WAV header around 16-bit mono PCM — the universal
+ * container the walkie turn travels in (every browser writes it, the
+ * backend's transcribe ladder reads it). */
+function pcm16ToWav(pcm: Int16Array, rate: number): ArrayBuffer {
+  const bytes = new Uint8Array(44 + pcm.length * 2);
+  const dv = new DataView(bytes.buffer);
+  const w = (off: number, s: string) => {
+    for (let i = 0; i < s.length; i++) dv.setUint8(off + i, s.charCodeAt(i));
+  };
+  w(0, "RIFF");
+  dv.setUint32(4, 36 + pcm.length * 2, true);
+  w(8, "WAVE");
+  w(12, "fmt ");
+  dv.setUint32(16, 16, true);
+  dv.setUint16(20, 1, true); // PCM
+  dv.setUint16(22, 1, true); // mono
+  dv.setUint32(24, rate, true);
+  dv.setUint32(28, rate * 2, true); // byte rate
+  dv.setUint16(32, 2, true); // block align
+  dv.setUint16(34, 16, true); // bits
+  w(36, "data");
+  dv.setUint32(40, pcm.length * 2, true);
+  let at = 44;
+  for (let i = 0; i < pcm.length; i++, at += 2) dv.setInt16(at, pcm[i], true);
+  return bytes.buffer;
 }
 
 function levelOf(analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number {
@@ -154,9 +163,11 @@ function levelOf(analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number {
   return Math.min(1, peak * 1.6);
 }
 
-/** An honest, teacher-facing reason from a close/error code. */
+/** An honest, teacher-facing reason from a close/error shape. */
 function closeMessage(code: string, raw: string): string {
   const s = `${code} ${raw || ""}`.toLowerCase();
+  if (s.includes("503") || s.includes("no gemini key"))
+    return "Call ki keys abhi set nahi hain — Settings mein apni Gemini key daalein, phir call lagayein.";
   if (s.includes("429") || s.includes("quota") || s.includes("resource_exhausted"))
     return "Call ki limit seedhi ho gayi — thori dair baad dobara call karein.";
   if (s.includes("401") || s.includes("403") || s.includes("permission") || s.includes("api_key"))
@@ -167,13 +178,12 @@ function closeMessage(code: string, raw: string): string {
 }
 
 // ---------------------------------------------------------------------------
-// the engine — one object owns the whole call, ladder included
+// the engine — one object owns the whole call, both legs included
 // ---------------------------------------------------------------------------
 
 export class CallEngine {
   private cb: CallCallbacks;
-  private mode: "agent" | "transcribe";
-  private session: any = null;
+  private legMode: "relay" | "walkie" = "relay";
   private micStream: MediaStream | null = null;
   private micCtx: AudioContext | null = null;
   private outCtx: AudioContext | null = null;
@@ -181,26 +191,47 @@ export class CallEngine {
   private micAnalyser: AnalyserNode | null = null;
   private micBuf: Uint8Array<ArrayBuffer> | null = null;
   private meterRaf = 0;
-  private sliceTimer = 0;
-  private capTimer = 0;
-  private pending: Float32Array[] = [];
-  private playQueue: AudioBufferSourceNode[] = [];
-  private playCursor = 0; // the WebAudio clock the next slice may start at
   private playAnalyser: AnalyserNode | null = null;
   private playBuf: Uint8Array<ArrayBuffer> | null = null;
   private playRaf = 0;
-  private muted = false;
-  private stopped = true;
-  private sendShape: "audio" | "media" | null = null;
-  private transcript: CallLine[] = [];
+  private sliceTimer = 0;
+  private capTimer = 0;
 
-  constructor(opts: { mode?: "agent" | "transcribe"; callbacks: CallCallbacks }) {
-    this.mode = opts.mode ?? "agent";
+  // -- the L1 relay wire --
+  private upPush: ((frame: Record<string, unknown>) => void) | null = null;
+  private legAbort: AbortController | null = null;
+
+  // -- the L2 walkie wire --
+  private turnAbort: AbortController | null = null;
+  private turnPcm: Int16Array[] = [];
+  private turnSamples = 0;
+  private turnSpeechMs = 0;
+  private turnSilenceMs = 0;
+  private turnSpeaking = false;
+  private turnHot = 0; // consecutive above-threshold frames
+  private turnMaxSamples = 0;
+  private floor = 0.008;
+  private floorFrames = 0;
+  private context: CallLine[] = []; // the rolling conversation (L2 brain)
+
+  private pending: Float32Array[] = [];
+  private playQueue: AudioBufferSourceNode[] = [];
+  private playCursor = 0;
+  private muted = false;
+  private busy = false;
+  private turnFailed = false;
+  private stopped = true;
+  private callStart = 0;
+  private transcript: CallLine[] = [];
+  private lastInput = "";
+  private lastOutput = "";
+
+  constructor(opts: { callbacks: CallCallbacks }) {
     this.cb = opts.callbacks;
   }
 
   get running(): boolean {
-    return !!this.session && !this.stopped;
+    return !this.stopped;
   }
 
   // -- the one start path --------------------------------------------------
@@ -208,22 +239,13 @@ export class CallEngine {
   async start(): Promise<void> {
     this.stopped = false;
     this.transcript = [];
+    this.context = [];
+    this.callStart = Date.now();
     this.cb.onPhase("connecting");
     this.cb.onStatus("Quill ko call lag rahi hai…");
 
-    // THE BYOK GATE: the call is browser→Google direct; no key, no call —
-    // an honest card instead of a silent loop.
-    const key = getGeminiKey();
-    if (!key) {
-      this.cb.onPhase("error");
-      this.cb.onError(
-        "Call ke liye apni Gemini key chahiye — Settings mein key daalein, phir call lagayein.",
-        "no-key"
-      );
-      return;
-    }
-
-    // THE MIC: the browser's own honest permission prompt.
+    // THE MIC: the browser's own honest permission prompt. (No key gate —
+    // the call runs on the server pool; the teacher needs no key.)
     try {
       this.micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -249,172 +271,479 @@ export class CallEngine {
       return;
     }
 
-    // THE LADDER: L1 the live agent; if that model is not answerable on
-    // this key, one quiet drop to L2 (the card's live transcription).
-    try {
-      await this.connect(key);
-    } catch (firstErr) {
-      if (this.mode === "agent") {
-        this.mode = "transcribe";
-        this.cb.onStatus("Call doosre model par lag rahi hai…");
+    this.armCapTimer();
+
+    // THE LADDER: L1 the relayed live call (duplex streaming — Chromium);
+    // any refusal drops, honestly announced, to L2 the walkie.
+    if (this.canDuplex()) {
+      try {
+        await this.runLegs();
+        return;
+      } catch {
+        if (this.stopped) return;
+        // the relay is refused — drop the leg cleanly, the walkie takes over
         try {
-          await this.connect(key);
-          return;
+          this.legAbort?.abort();
         } catch {
-          this.stopped = true;
-          this.teardown();
-          this.cb.onPhase("error");
-          this.cb.onError(closeMessage("connect", ""), "connect");
-          return;
+          /* already gone */
         }
+        this.upPush = null;
+        this.legMode = "walkie";
+        this.cb.onStatus("Call walkie mode mein lag rahi hai…");
       }
+    } else {
+      this.legMode = "walkie";
+    }
+
+    try {
+      this.startMicWire();
+      this.cb.onPhase("live");
+      this.cb.onStatus("Sun raha hoon — boliye…");
+    } catch {
       this.stopped = true;
       this.teardown();
       this.cb.onPhase("error");
-      const raw = (firstErr as { message?: string })?.message || "";
-      this.cb.onError(closeMessage("connect", raw), "connect");
+      this.cb.onError("Mic wire nahi bandhi — dobara call karein.", "mic-wire");
     }
   }
 
-  private async connect(key: string): Promise<void> {
-    const { GoogleGenAI, Modality } = await import("@google/genai");
-    const ai = new GoogleGenAI({
-      apiKey: key,
-      httpOptions: { apiVersion: "v1beta" },
-    });
-    const isAgent = this.mode === "agent";
-    const model = isAgent ? "gemini-3.8-live" : "gemini-3.5-transcribe-live";
-    const config: any = isAgent
-      ? {
-          responseModalities: [Modality.AUDIO],
-          systemInstruction: QUILL_CALL_PERSONA,
-          inputAudioTranscription: {},
-          outputAudioTranscription: {},
-        }
-      : {
-          responseModalities: [Modality.TEXT],
-          inputAudioTranscription: { languageCodes: [] }, // automatic language detection
-        };
+  /** The honest capability probe: a duplex-streamed fetch body is a
+   * Chromium feature — Safari/Firefox refuse it at the call site, and the
+   * refusal IS the probe. No guessing in advance. */
+  private canDuplex(): boolean {
+    return (
+      typeof ReadableStream !== "undefined" &&
+      typeof (globalThis as any).Request === "function" &&
+      typeof AbortController !== "undefined"
+    );
+  }
 
-    const session = await ai.live.connect({
-      model,
-      config,
-      callbacks: {
-        onopen: () => {
-          if (this.stopped) return;
-          this.cb.onPhase("live");
-          this.cb.onStatus(isAgent ? "Quill sun raha hai — boliye!" : "Sun raha hoon — boliye…");
-          this.startMicWire();
-          this.armCapTimer();
-        },
-        onmessage: (msg: any) => {
-          if (!this.stopped) this.onMessage(msg, isAgent);
-        },
-        onerror: (e: { message?: string } | undefined) => {
-          if (this.stopped) return;
-          this.teardown();
-          this.cb.onPhase("error");
-          this.cb.onError(closeMessage("ws", e?.message || ""), "ws-error");
-        },
-        onclose: (e: { reason?: string; code?: number } | undefined) => {
-          if (this.stopped) return;
-          this.teardown();
-          this.cb.onPhase("error");
-          this.cb.onError(
-            closeMessage(String(e?.code ?? ""), e?.reason || ""),
-            "ws-close"
-          );
-        },
+  // -- L1: the relayed live call -------------------------------------------
+
+  private async runLegs(): Promise<void> {
+    let legs = 0;
+    while (!this.stopped && Date.now() - this.callStart < CALL_CAP_MS) {
+      try {
+        const verdict = await this.runLeg();
+        if (this.stopped) return;
+        if (verdict === "done") return;
+        legs += 1;
+        if (Date.now() - this.callStart >= CALL_CAP_MS) break;
+        this.cb.onStatus(`Call dobara lag rahi hai… (leg ${legs + 1})`);
+      } catch (e: unknown) {
+        if (this.stopped) return;
+        throw e; // the ladder falls to the walkie
+      }
+    }
+    if (!this.stopped) this.end("cap");
+  }
+
+  private async runLeg(): Promise<"continue" | "done"> {
+    const headers: Record<string, string> = {
+      "Content-Type": "application/x-ndjson",
+    };
+    const key = getGeminiKey();
+    if (key) headers["X-Gemini-Key"] = key;
+
+    // THE UP WIRE — the stream enqueues a hello frame IMMEDIATELY: a
+    // duplex request whose body never emits a byte never dispatches (found
+    // live: the lazy-pull version deadlocked the whole leg in "connecting").
+    const enc = new TextEncoder();
+    let upController: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let upClosed = false;
+    this.upPush = (frame) => {
+      if (upClosed || !upController) return;
+      try {
+        upController.enqueue(enc.encode(JSON.stringify(frame) + "\n"));
+      } catch {
+        upClosed = true;
+      }
+    };
+    const upStream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        upController = controller;
+        controller.enqueue(enc.encode(JSON.stringify({ t: "hello" }) + "\n"));
+      },
+      cancel() {
+        upClosed = true;
       },
     });
-    // THE STOP-DURING-CONNECT RACE: the user hung up while the handshake
-    // was in flight — the fresh session is closed on arrival, never leaked.
-    if (this.stopped) {
+
+    this.legAbort = new AbortController();
+    // THE CONNECT WATCHDOG: the relay's response headers must arrive in
+    // time or the leg is abandoned for the walkie. (Found live: on plain
+    // HTTP an open duplex body STALLS forever instead of failing fast, and
+    // a buffering proxy would stall the same way. The walkie never stalls.)
+    const watchdog = window.setTimeout(() => {
       try {
-        session?.close?.();
+        this.legAbort?.abort();
       } catch {
         /* already gone */
       }
+    }, RELAY_CONNECT_TIMEOUT_MS);
+    let res: Response;
+    try {
+      res = await fetch("/api/voice/call/stream", {
+        method: "POST",
+        headers,
+        body: upStream,
+        duplex: "half",
+        signal: this.legAbort.signal,
+      } as RequestInit);
+    } finally {
+      window.clearTimeout(watchdog);
+    }
+
+    if (!res.ok || !res.body) {
+      const detail = await res.json().catch(() => null);
+      const raw = String(detail?.detail || `relay ${res.status}`);
+      if (res.status === 503) {
+        // no keys anywhere — the walkie cannot save this either
+        this.stopped = true;
+        this.teardown();
+        this.cb.onPhase("error");
+        this.cb.onError(closeMessage("503", raw), "no-key");
+        return "done";
+      }
+      // every other refusal (no live model on this pool, upstream outage):
+      // the walkie leg below carries its own ladder — fall to it, don't die
+      throw new Error(raw);
+    }
+
+    // the mic wire feeds this leg
+    this.startMicWire();
+
+    // THE DOWN WIRE — one reader, NDJSON frames in, the call's reality out.
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    let opened = false;
+    let verdict: "continue" | "done" = "continue";
+    const handleFrame = (f: any): void => {
+      switch (f?.t) {
+        case "open":
+          opened = true;
+          this.cb.onPhase("live");
+          this.cb.onStatus("Quill sun raha hai — boliye!");
+          break;
+        case "you":
+          if (f.text && String(f.text).trim()) {
+            this.cb.onInterim("you", String(f.text).trim());
+            this.lastInput = `${this.lastInput} ${String(f.text).trim()}`.trim();
+          }
+          break;
+        case "quill":
+          if (f.text && String(f.text).trim()) {
+            this.cb.onInterim("quill", String(f.text).trim());
+            this.lastOutput = `${this.lastOutput} ${String(f.text).trim()}`.trim();
+          }
+          break;
+        case "a":
+          if (f.d) this.enqueueAudio(String(f.d));
+          break;
+        case "int":
+          this.stopPlayback();
+          break;
+        case "turn":
+          this.settleTurn();
+          break;
+        case "leg":
+          verdict = "continue";
+          break;
+        case "err": {
+          verdict = "done";
+          this.stopped = true;
+          this.teardown();
+          this.cb.onPhase("error");
+          this.cb.onError(closeMessage("ws", String(f.msg || "")), "ws-error");
+          break;
+        }
+        default:
+          break;
+      }
+    };
+
+    try {
+      while (!this.stopped) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx: number;
+        while ((idx = buf.indexOf("\n")) >= 0) {
+          const line = buf.slice(0, idx);
+          buf = buf.slice(idx + 1);
+          if (!line.trim()) continue;
+          try {
+            handleFrame(JSON.parse(line));
+          } catch {
+            /* one malformed line never kills the call */
+          }
+        }
+      }
+    } catch (e: unknown) {
+      if (this.stopped) return "done";
+      throw e;
+    }
+
+    if (this.stopped) return "done";
+    if (!opened) {
+      // the stream died before a single open frame — the relay is refusing
+      throw new Error("relay leg never opened");
+    }
+    this.settleTurn(); // whatever was mid-flight settles now
+    return verdict;
+  }
+
+  /** Fold the in-flight words into the transcript (a turn completed). */
+  private settleTurn(): void {
+    if (this.lastInput) {
+      this.transcript.push({ who: "you", text: this.lastInput });
+      this.context.push({ who: "you", text: this.lastInput });
+      this.cb.onInterim("you", "");
+      this.lastInput = "";
+    }
+    if (this.lastOutput) {
+      this.transcript.push({ who: "quill", text: this.lastOutput });
+      this.context.push({ who: "quill", text: this.lastOutput });
+      this.cb.onInterim("quill", "");
+      this.lastOutput = "";
+    }
+    if (this.context.length > 12) this.context = this.context.slice(-12);
+  }
+
+  // -- L2: the walkie --------------------------------------------------------
+
+  private rmsOf(frame: Float32Array): number {
+    let sum = 0;
+    for (let i = 0; i < frame.length; i++) sum += frame[i] * frame[i];
+    return Math.sqrt(sum / Math.max(1, frame.length));
+  }
+
+  /** The walkie's ears: noise-floor calibration, speech detection, turn
+   * cuts, client barge-in. Runs on every mic slice while in walkie mode. */
+  private feedWalkie(frame16k: Float32Array): void {
+    const frameMs = (frame16k.length / INPUT_RATE) * 1000;
+    const rms = this.rmsOf(frame16k);
+
+    // CALIBRATION: the first ~500ms teach the room's noise floor.
+    if (this.floorFrames < 6) {
+      const n = this.floorFrames + 1;
+      this.floor = Math.max(0.006, (this.floor * this.floorFrames + rms) / n);
+      this.floorFrames += 1;
       return;
     }
-    this.session = session;
+
+    const hotLine = Math.max(this.floor * 2.5, 0.02);
+    const quietLine = Math.max(this.floor * 1.6, 0.012);
+
+    // THE BARGE-IN: the teacher's voice while Quill speaks — silence him.
+    if (this.turnSpeaking) {
+      if (rms > hotLine) {
+        this.turnHot += 1;
+        if (this.turnHot * frameMs >= TURN_BARGE_MS) {
+          try {
+            window.speechSynthesis?.cancel();
+          } catch {
+            /* a silent device barges in silence */
+          }
+          this.turnSpeaking = false;
+          this.cb.onSpeaking?.(false);
+          this.turnAbort?.abort();
+          this.turnAbort = null;
+          if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
+        }
+      } else {
+        this.turnHot = 0;
+      }
+      return; // while Quill speaks, the VAD does nothing else
+    }
+
+    // LISTENING: collect speech, cut the turn on settled silence.
+    if (rms > hotLine) {
+      this.turnHot += 1;
+      if (this.turnSpeechMs === 0 && this.turnHot === 1 && !this.busy) {
+        this.turnFailed = false;
+        this.cb.onStatus("Aap bol rahe hain…");
+      }
+      this.turnSpeechMs += frameMs;
+      this.turnSilenceMs = 0;
+      this.pushTurnChunk(frame16k);
+    } else {
+      this.turnHot = 0;
+      if (this.turnSpeechMs > 0) {
+        this.turnSilenceMs += frameMs;
+        this.pushTurnChunk(frame16k);
+        // THE TURN CUT: real speech happened, then this much quiet ends it
+        if (
+          this.turnSpeechMs >= TURN_MIN_SPEECH_MS &&
+          this.turnSilenceMs >= TURN_END_SILENCE_MS &&
+          rms < quietLine
+        ) {
+          this.cutTurn();
+          return;
+        }
+        if (this.turnSilenceMs > 4000 && this.turnSpeechMs < TURN_MIN_SPEECH_MS) {
+          // noise taps never become turns — drop the half-collected buffer
+          this.turnPcm = [];
+          this.turnSamples = 0;
+          this.turnSpeechMs = 0;
+          this.turnSilenceMs = 0;
+        }
+      }
+    }
+
+    // the hard ceiling on one turn
+    if (this.turnMaxSamples > 0 && this.turnSamples >= this.turnMaxSamples) {
+      this.cutTurn();
+    }
   }
 
-  // -- the messages the server sends ---------------------------------------
-
-  private onMessage(msg: any, isAgent: boolean): void {
-    const sc = msg?.serverContent;
-    if (!sc) return; // setupComplete and friends — nothing to show
-
-    const inputText: string | undefined = sc.inputTranscription?.text;
-    const outputText: string | undefined = sc.outputTranscription?.text;
-
-    if (inputText && inputText.trim()) {
-      this.cb.onInterim("you", inputText.trim());
-      // accumulate the teacher's words; the settled copy lands on turn end
-      this.lastInput = `${this.lastInput} ${inputText.trim()}`.trim();
-    }
-    if (outputText && outputText.trim()) {
-      this.cb.onInterim("quill", outputText.trim());
-      this.lastOutput = `${this.lastOutput} ${outputText.trim()}`.trim();
-    }
-
-    // THE VOICE — raw PCM 24 kHz slices, queued in order.
-    const parts = sc.modelTurn?.parts ?? [];
-    for (const p of parts) {
-      const data = p?.inlineData?.data;
-      if (data) this.enqueueAudio(data);
-    }
-
-    // THE BARGE-IN — the teacher spoke over Quill: silence him NOW.
-    if (sc.interrupted) {
-      this.stopPlayback();
-    }
-
-    if (sc.turnComplete) {
-      if (this.lastInput) {
-        this.transcript.push({ who: "you", text: this.lastInput });
-        this.cb.onInterim("you", "");
-        this.lastInput = "";
-      }
-      if (this.lastOutput) {
-        this.transcript.push({ who: "quill", text: this.lastOutput });
-        this.cb.onInterim("quill", "");
-        this.lastOutput = "";
-      }
-      // L2 (transcribe mode) has no voice of its own — the FIRST settled
-      // turn gets one honest spoken guide line from the device voice.
-      if (!isAgent && !this.guideSpoken && this.transcript.length > 0) {
-        this.guideSpoken = true;
-        this.speakGuide();
-      }
+  private pushTurnChunk(frame16k: Float32Array): void {
+    const pcm = floatToPcm16(frame16k);
+    this.turnPcm.push(pcm);
+    this.turnSamples += pcm.length;
+    if (!this.turnMaxSamples) {
+      this.turnMaxSamples = Math.floor(INPUT_RATE * (TURN_MAX_MS / 1000));
     }
   }
 
-  private lastInput = "";
-  private lastOutput = "";
-  private guideSpoken = false;
+  /** A walkie turn is complete: WAV it, POST it, speak the reply. */
+  private cutTurn(): void {
+    if (this.busy) return;
+    const chunks = this.turnPcm;
+    const total = this.turnSamples;
+    this.turnPcm = [];
+    this.turnSamples = 0;
+    this.turnSpeechMs = 0;
+    this.turnSilenceMs = 0;
 
-  /** L2's honest voice: the device speaks Quill's one guide line. */
-  private speakGuide(): void {
+    if (total < INPUT_RATE * 0.25) return; // a blip, never a turn
+    const merged = new Int16Array(total);
+    let at = 0;
+    for (const c of chunks) {
+      merged.set(c, at);
+      at += c.length;
+    }
+    const wav = pcm16ToWav(merged, INPUT_RATE);
+
+    const headers: Record<string, string> = {};
+    const key = getGeminiKey();
+    if (key) headers["X-Gemini-Key"] = key;
+
+    const form = new FormData();
+    form.append("audio", new Blob([wav], { type: "audio/wav" }), "turn.wav");
+    form.append("mime", "audio/wav");
+    form.append("context", JSON.stringify(this.context.slice(-8)));
+
+    this.busy = true;
+    this.cb.onStatus("Quill soch raha hai…");
+    const ctrl = new AbortController();
+    this.turnAbort = ctrl;
+
+    (async () => {
+      try {
+        const res = await fetch("/api/voice/call/turn", {
+          method: "POST",
+          headers,
+          body: form,
+          signal: ctrl.signal,
+        });
+        if (!res.ok) {
+          const detail = await res.json().catch(() => null);
+          const raw = String(detail?.detail || `turn ${res.status}`);
+          if (res.status === 503) {
+            this.stopped = true;
+            this.teardown();
+            this.cb.onPhase("error");
+            this.cb.onError(closeMessage("503", raw), "no-key");
+          } else {
+            this.turnFailed = true;
+            this.cb.onStatus("Wo turn poora nahi hua — dobara boliye.");
+          }
+          return;
+        }
+        const body = await res.json();
+        if (body.silent === "1") {
+          // THE SILENCE LAW, walkie side: nothing spoken — say so, invent nothing
+          this.cb.onStatus("Kuch sunayi nahi diya — dobara boliye.");
+          return;
+        }
+        const you = String(body.you || "").trim();
+        const quill = String(body.quill || "").trim();
+        this.turnFailed = false;
+        if (you) {
+          this.transcript.push({ who: "you", text: you });
+          this.context.push({ who: "you", text: you });
+          this.cb.onInterim("you", "");
+        }
+        if (quill) {
+          this.transcript.push({ who: "quill", text: quill });
+          this.context.push({ who: "quill", text: quill });
+        }
+        if (this.context.length > 12) this.context = this.context.slice(-12);
+        if (quill) this.speakDevice(quill);
+        else this.cb.onStatus("Aap ki baari — boliye");
+      } catch (e: unknown) {
+        if ((e as { name?: string })?.name === "AbortError") return; // barged
+        if (!this.stopped) {
+          this.turnFailed = true;
+          this.cb.onStatus("Wo turn poora nahi hua — dobara boliye.");
+        }
+      } finally {
+        this.busy = false;
+        this.turnAbort = null;
+        // the ready line never stomps an honest failure message
+        if (!this.stopped && !this.turnSpeaking && !this.turnFailed) {
+          this.cb.onStatus("Aap ki baari — boliye");
+        }
+      }
+    })();
+  }
+
+  /** The walkie's voice: the device speaks Quill's reply. */
+  private speakDevice(text: string): void {
     try {
       const synth = window.speechSynthesis;
-      if (!synth) return;
-      const u = new SpeechSynthesisUtterance(
-        "Samajh gaya. Call ke andar document nahi banta — call khatam kar ke neeche wala button dabayein, main aap ki baat chat mein le jaunga."
-      );
-      u.lang = "en-IN";
-      u.rate = 0.95;
+      if (!synth) {
+        this.cb.onStatus("Aap ki baari — boliye");
+        return;
+      }
+      const u = new SpeechSynthesisUtterance(text);
+      const isUrdu = /[\u0600-\u06FF]/.test(text);
+      u.lang = isUrdu ? "ur-PK" : "en-IN";
+      const voices = synth.getVoices();
+      const want = isUrdu ? ["ur-PK", "ur", "hi-IN"] : ["en-IN", "en-GB", "en-US"];
+      const v =
+        voices.find((x) => want.some((w) => x.lang?.toLowerCase().startsWith(w.toLowerCase()))) ||
+        null;
+      if (v) u.voice = v;
+      u.rate = 0.98;
+      u.onstart = () => {
+        this.turnSpeaking = true;
+        this.cb.onSpeaking?.(true);
+        this.cb.onStatus("Quill bol raha hai…");
+      };
+      u.onend = () => {
+        this.turnSpeaking = false;
+        this.cb.onSpeaking?.(false);
+        if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
+      };
+      u.onerror = () => {
+        this.turnSpeaking = false;
+        this.cb.onSpeaking?.(false);
+        if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
+      };
       synth.cancel();
       synth.speak(u);
     } catch {
-      /* the device that cannot speak still shows captions */
+      this.cb.onStatus("Aap ki baari — boliye");
     }
   }
 
   // -- the audio wires ------------------------------------------------------
 
   private startMicWire(): void {
+    if (this.micCtx) return; // already wired — the ladder never double-wires
     try {
       const Ctor: typeof AudioContext =
         window.AudioContext || (window as any).webkitAudioContext;
@@ -442,7 +771,12 @@ export class CallEngine {
       proc.onaudioprocess = (ev: AudioProcessingEvent) => {
         if (this.muted) return;
         const input = ev.inputBuffer.getChannelData(0);
-        this.pending.push(resampleTo16k(input, ctx.sampleRate));
+        const r16 = resampleTo16k(input, ctx.sampleRate);
+        if (this.legMode === "walkie") {
+          this.feedWalkie(r16);
+        } else {
+          this.pending.push(r16);
+        }
       };
       // keep the node alive — the graph would GC a dangling processor
       const silent = ctx.createGain();
@@ -451,7 +785,7 @@ export class CallEngine {
       proc.connect(silent);
       silent.connect(ctx.destination);
 
-      // the send heartbeat — drains `pending` into the session
+      // the send heartbeat — in relay mode drains `pending` into the leg
       this.sliceTimer = window.setInterval(() => this.drainPending(), SLICE_MS);
     } catch {
       // wiring failed but the session lives — captions may still flow
@@ -460,13 +794,12 @@ export class CallEngine {
   }
 
   private drainPending(): void {
-    if (!this.session || this.stopped) return;
+    if (this.stopped) return;
     if (this.muted) {
       this.pending = [];
       return;
     }
     if (this.pending.length === 0) return;
-    // concat the slices the wire collected since the last beat
     let total = 0;
     for (const p of this.pending) total += p.length;
     const merged = new Float32Array(total);
@@ -476,25 +809,10 @@ export class CallEngine {
       at += p.length;
     }
     this.pending = [];
+    if (this.legMode !== "relay" || !this.upPush) return;
     const pcm = floatToPcm16(merged);
-    const data = pcm16ToBase64(pcm);
-    const mimeType = "audio/pcm;rate=16000";
     try {
-      // THE SHAPE HANDSHAKE: current SDK speaks `audio`; the first call
-      // locks whichever shape THIS build answers to — no noisy retries.
-      if (this.sendShape === null) {
-        try {
-          this.session.sendRealtimeInput({ audio: { data, mimeType } });
-          this.sendShape = "audio";
-        } catch {
-          this.session.sendRealtimeInput({ media: { data, mimeType } });
-          this.sendShape = "media";
-        }
-      } else if (this.sendShape === "audio") {
-        this.session.sendRealtimeInput({ audio: { data, mimeType } });
-      } else {
-        this.session.sendRealtimeInput({ media: { data, mimeType } });
-      }
+      this.upPush({ t: "a", d: pcm16ToBase64(pcm) });
     } catch {
       // one dropped slice on a shaky second is fine — the call carries on
     }
@@ -560,6 +878,11 @@ export class CallEngine {
   setMuted(muted: boolean): void {
     this.muted = muted;
     if (muted) this.pending = [];
+    try {
+      this.upPush?.({ t: "mute", on: muted });
+    } catch {
+      /* the walkie mutes at the VAD gate */
+    }
   }
 
   /** Graceful end — the user hung up (or the cap fired). */
@@ -579,11 +902,27 @@ export class CallEngine {
   stop(): void {
     this.stopped = true;
     try {
-      this.session?.close?.();
+      this.upPush?.({ t: "end" });
     } catch {
-      /* already gone */
+      /* the wire may already be gone */
     }
-    this.session = null;
+    window.setTimeout(() => {
+      try {
+        this.legAbort?.abort();
+      } catch {
+        /* already aborted */
+      }
+      try {
+        this.turnAbort?.abort();
+      } catch {
+        /* already aborted */
+      }
+    }, 250);
+    try {
+      window.speechSynthesis?.cancel();
+    } catch {
+      /* a silent device stays silent */
+    }
     this.teardown();
   }
 
@@ -635,6 +974,11 @@ export class CallEngine {
     this.micStream?.getTracks().forEach((t) => t.stop());
     this.micStream = null;
     this.pending = [];
+    this.turnPcm = [];
+    this.turnSamples = 0;
+    this.turnSpeechMs = 0;
+    this.turnSilenceMs = 0;
+    this.upPush = null;
   }
 
   getTranscript(): CallLine[] {

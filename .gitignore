@@ -1,30 +1,10 @@
-frontend/node_modules/@next/swc-win32-x64-msvc/next-swc.win32-x64-msvc.node
-
-# local env files (real keys must never be committed)
-backend/.env
-backend/.env.local
-.env
-
-# oversized local swc binaries (downloaded by the toolchain, never shipped)
-frontend/node_modules/next/next-swc-fallback/@next/swc-linux-x64-gnu/next-swc.linux-x64-gnu.node
-frontend/node_modules/next/next-swc-fallback/@next/swc-linux-x64-musl/next-swc.linux-x64-musl.node
+node_modules/
+.next/
 __pycache__/
-# dependency + build artifacts (installed per-machine, never shipped)
-frontend/node_modules/
-frontend/tsconfig.tsbuildinfo
-
-# backend test-run residues (ephemeral per-instance artifacts)
-backend/storage/uploads/
-backend/storage/pdfs/
-backend/test_run.db
-backend/sonardocs.db
-dev.log
-backend/local_run.db
-backend/x.db
-frontend/src/app/page.tsx.bak
-
-# Python virtual environments (never commit)
+*.pyc
 .venv/
-venv/
-backend/.venv/
-backend/.svc/
+*.db
+/tmp/
+tests/manual/audio/
+backend/storage/
+frontend/public/__voicetest/

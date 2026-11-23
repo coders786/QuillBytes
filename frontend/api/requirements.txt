@@ -26,3 +26,7 @@ python-dotenv>=1.0.1
 # on-device AI super-resolution (FSRCNN x2) — see backend/models/README.md
 numpy>=1.26.0
 ncnn>=1.0.20240410
+
+# the call relay (#82): the SDK's live module imports websockets
+# lazily - missing here would 500 every /voice/call/stream open.
+websockets>=13.0

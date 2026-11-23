@@ -27,6 +27,7 @@ from app.api.templates import router as saved_templates_router
 from app.api.teacher_memory import router as teacher_memory_router
 from app.api.onboarding import router as onboarding_router
 from app.api.voice import router as voice_router
+from app.api.call import router as call_router
 from app.services.gemini_provider import GeminiDocumentProvider
 
 # Ensure tables are created
@@ -69,6 +70,7 @@ app.include_router(saved_templates_router, prefix="/api")
 app.include_router(teacher_memory_router, prefix="/api")
 app.include_router(onboarding_router, prefix="/api")
 app.include_router(voice_router, prefix="/api")
+app.include_router(call_router, prefix="/api")
 
 @app.get("/api/health")
 def health_check():
