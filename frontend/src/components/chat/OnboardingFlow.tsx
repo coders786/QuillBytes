@@ -170,7 +170,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
             <Check className="w-7 h-7" strokeWidth={3} />
           </span>
           <p className="text-[17px] font-bold text-emerald-900">
-            Shukriya{p?.teacher_name ? `, ${p.teacher_name}` : ""}! Golu yaad rakhta hai
+            Shukriya{p?.teacher_name ? `, ${p.teacher_name}` : ""}! Quill yaad rakhta hai
           </p>
           {bits.length > 0 && (
             <p className="mt-1.5 text-[13px] text-emerald-800/80 font-medium leading-snug">
@@ -403,7 +403,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
       className="fixed inset-0 z-[80] bg-white flex flex-col"
       role="dialog"
       aria-modal="true"
-      aria-label="Pehli dafa — Golu se mil kar profile banayen"
+      aria-label="Pehli dafa — Quill se mil kar profile banayen"
     >
       {body}
     </div>

@@ -48,8 +48,8 @@ from app.services.paper_rules import (
     strip_check_marks,
 )
 
-FONT_NAME = "SonarDocsSindhi"
-FONT_NAME_BOLD = "SonarDocsSindhi-Bold"
+FONT_NAME = "QuillBitSindhi"
+FONT_NAME_BOLD = "QuillBitSindhi-Bold"
 
 # LAYOUT KNOBS (the set_layout worker's print side — user mandate: the
 # teacher asked to change "the lines and layout of the page" and the chat

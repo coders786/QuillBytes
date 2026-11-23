@@ -1,9 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Camera, ImagePlus, Phone, Send } from "@/components/icons";
-import VoiceMic from "./VoiceMic";
-import type { VoiceCommand } from "@/lib/voice";
+import { Camera, ImagePlus, Send } from "@/components/icons";
 
 /**
  * Composer — the ONE input of the app. Clean and quiet: the attach and
@@ -23,10 +21,17 @@ import type { VoiceCommand } from "@/lib/voice";
  * never allowed to latch a stale measurement; it grows only with real
  * content, capped, and shrinks back the moment the message clears.
  *
- * THE UNIVERSAL VOICE (#73, fresh numbered order reopening what #64
- * retired): the mic rides INSIDE the shell between attach and camera —
- * tap, speak, the words land in THIS textarea (dictation is typing, not
- * sending — Send stays the teacher's decision, the #46 mandate).
+ * THE ONE VOICE DOOR (#81, user mandate: "the whole screen should have
+ * only a single button with quill speaking icon and no call or mic icon,
+ * use only call system remove voice msg"): the composer carries NO voice
+ * controls at all — the phone coin and the dictation mic are gone. The
+ * only voice in the app is the floating Quill call bubble that hovers
+ * above this bar (QuillCall, rendered by the page).
+ *
+ * THE HEIGHT LAW (user mandate: "why is the prompt box so big"): the box is
+ * ONE line whenever the value is empty — the inline grow-height is CLEARED,
+ * never allowed to latch a stale measurement; it grows only with real
+ * content, capped, and shrinks back the moment the message clears.
  */
 
 export default function Composer({
@@ -39,9 +44,6 @@ export default function Composer({
   onAttach,
   disabled,
   hasAttachments,
-  onVoiceCommand,
-  voiceMedium,
-  onStartCall,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -53,12 +55,6 @@ export default function Composer({
   disabled?: boolean;
   /** Pending PDF attachments — an attachment alone is sendable. */
   hasAttachments?: boolean;
-  /** #73: an exact-match spoken command — the page executes the function. */
-  onVoiceCommand?: (cmd: VoiceCommand) => void;
-  /** #72's medium answer drives the starting tongue. */
-  voiceMedium?: string | null;
-  /** #80: THE CALL — opens the Golu call screen (Gemini live voice). */
-  onStartCall?: () => void;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const galleryRef = useRef<HTMLInputElement | null>(null);
@@ -98,13 +94,13 @@ export default function Composer({
           rows={1}
           placeholder="Kya banana hai?"
           className="flex-1 min-w-0 resize-none bg-transparent pl-4 pr-1 py-2.5 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[104px] overflow-y-auto"
-          aria-label="Golu ko message likhein"
+          aria-label="Quill ko message likhein"
         />
 
         {/* The quiet tools, inside the shell — photos and PDFs without
-            crowding the row (they only appear, never shout). The MIC rides
-            here too (#77): same 40px coin, red while it listens, and it
-            actually WORKS now — the clip goes to our own backend. */}
+            crowding the row (they only appear, never shout). NO mic, NO
+            phone (#81): the one voice door is the floating Quill bubble
+            above this bar. */}
         <div className="flex items-center shrink-0 pr-1.5 gap-0.5">
           <input
             ref={galleryRef}
@@ -139,37 +135,6 @@ export default function Composer({
           >
             <Camera className="w-[18px] h-[18px]" />
           </button>
-          {/* THE CALL (#80): Golu as a phone call — press it and the whole
-              screen becomes a live conversation: Golu speaks, listens,
-              both sides captioned, hang up any time. The mic beside it
-              stays the quick voice-note → text. */}
-          {onStartCall && (
-            <button
-              type="button"
-              onClick={onStartCall}
-              disabled={sending || disabled}
-              className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-emerald-600 hover:bg-emerald-50 disabled:opacity-40 transition"
-              title="Golu se baat karein — call lagayein"
-              aria-label="Golu se baat karein — call lagayein"
-            >
-              <Phone className="w-[18px] h-[18px]" />
-            </button>
-          )}
-          {/* THE UNIVERSAL MIC (#73): dictation lands in the textarea;
-              exact-match commands ("bhej do", "naya chat", "madad",
-              "settings kholen") call the app's functions instead. */}
-          <VoiceMic
-            shape="composer"
-            medium={voiceMedium}
-            disabled={sending || disabled}
-            labelHint="message mein"
-            onFinal={(t) => {
-              // dictation APPENDS to what the teacher already typed — the
-              // mic must never silently erase their words
-              onChange(value ? `${value.replace(/\s+$/, "")} ${t}` : t);
-            }}
-            onCommand={onVoiceCommand}
-          />
         </div>
       </div>
 

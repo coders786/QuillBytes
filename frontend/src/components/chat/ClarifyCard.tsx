@@ -6,12 +6,12 @@ import { HelpCircle, Send } from "@/components/icons";
  * ClarifyCard — THE FREE CLARITY CARD (2026-11-17, #46).
  *
  * User mandate: "for docs that are something else give AI also the voice
- * Golu to pop Questions to answer for clarity." When the teacher's ask fits
- * NO template shelf, Golu asks his OWN questions (up to 3, parsed from the
+ * Quill to pop Questions to answer for clarity." When the teacher's ask fits
+ * NO template shelf, Quill asks his OWN questions (up to 3, parsed from the
  * model's <clarify> block server-side). The answers ride back into the chat
  * as one composed message — the engine builds with them.
  *
- * #78 THE OPTION CHIPS (user mandate: "make golu ask more questions if
+ * #78 THE OPTION CHIPS (user mandate: "make quill ask more questions if
  * there is no source, like which board, if the text is web based"): a
  * question may carry `options` (the board card) — each chip is ONE TAP
  * answer; the text input stays for the custom words. Friction dies: the
@@ -59,7 +59,7 @@ export default function ClarifyCard({
     <div
       className="mt-2 w-full max-w-full rounded-2xl border border-zinc-200 bg-white shadow-md overflow-hidden animate-pop-in"
       role="group"
-      aria-label="Golu ke sawalat"
+      aria-label="Quill ke sawalat"
     >
       <div className="flex items-center gap-2.5 px-3.5 pt-3 pb-1.5">
         <span className="w-8 h-8 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
@@ -67,7 +67,7 @@ export default function ClarifyCard({
         </span>
         <div className="min-w-0">
           <p className="text-[14.5px] font-bold text-zinc-900 leading-tight">
-            Golu ke sawalat
+            Quill ke sawalat
           </p>
           <p className="text-[11px] text-zinc-400 font-medium">
             Jawab dein — phir document ban jayega
@@ -117,7 +117,7 @@ export default function ClarifyCard({
           onClick={send}
           disabled={busy || filled === 0}
           className="w-full h-12 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-950 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition disabled:opacity-40"
-          title="Jawab bhejein — Golu isi par kaam shuru karega"
+          title="Jawab bhejein — Quill isi par kaam shuru karega"
         >
           <Send className="w-4 h-4" />
           <span>Jawab bhejein</span>

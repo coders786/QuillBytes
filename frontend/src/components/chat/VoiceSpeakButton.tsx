@@ -5,8 +5,8 @@ import { Volume2 } from "@/components/icons";
 import { isSpeaking, speak, stopSpeaking, voiceTtsSupported } from "@/lib/voice";
 
 /**
- * VoiceSpeakButton — GOLU'S VOICE, READABLE (#73). A quiet speaker beside
- * the copy button on every Golu reply: tap to hear the reply read aloud,
+ * VoiceSpeakButton — QUILL'S VOICE, READABLE (#73). A quiet speaker beside
+ * the copy button on every Quill reply: tap to hear the reply read aloud,
  * tap again to stop. Elder-first voice sizing (44px target), honest when
  * the device cannot speak (Firefox without voices renders nothing — never
  * a dead button). Auto-speak (the Settings toggle) calls the same speak().
@@ -64,8 +64,8 @@ export default function VoiceSpeakButton({
       type="button"
       onClick={toggle}
       aria-pressed={speaking}
-      aria-label={speaking ? "Awaaz band karein" : "Golu ki baat sun kar samjhein"}
-      title={speaking ? "Awaaz band karein" : "Golu ki baat sun kar samjhein"}
+      aria-label={speaking ? "Awaaz band karein" : "Quill ki baat sun kar samjhein"}
+      title={speaking ? "Awaaz band karein" : "Quill ki baat sun kar samjhein"}
       className={`w-8 h-8 rounded-full flex items-center justify-center transition ${
         speaking
           ? "bg-emerald-600 text-white"

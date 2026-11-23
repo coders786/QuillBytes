@@ -14,7 +14,7 @@ predicate each node carries, so the walk is deterministic and testable.
 ZERO MODEL CALLS (the #71 law holds): the wizard is rules only, and every
 answer lands in the Teacher Context through tm.apply_onboarding — the same
 mirror + durable + memo path every learned fact takes — so the digest rides
-every future turn and the docs come out relevant without Golu re-asking.
+every future turn and the docs come out relevant without Quill re-asking.
 
 NEVER BLOCKS: "Baad mein" (skip) is a first-class answer — the flag is
 honest, the door is always visible, and the teacher who already used the app
@@ -154,7 +154,7 @@ _NODES: List[_Node] = [
     _Node(
         "who", "role",
         "Aap kaun hain?",
-        "Golu isi hisaab se aap ki har document tayyar karega.",
+        "Quill isi hisaab se aap ki har document tayyar karega.",
         "single", ROLES,
         applies=lambda p: True,
     ),
@@ -171,7 +171,7 @@ _NODES: List[_Node] = [
     _Node(
         "typist_work", "work_focus",
         "Aap ka zyada tar kaam kya hota hai?",
-        "Golu wahi documents sab se tayyar rakhega.",
+        "Quill wahi documents sab se tayyar rakhega.",
         "single", WORK_FOCUS,
         applies=lambda p: _role_key(p) == "typist",
     ),
@@ -180,7 +180,7 @@ _NODES: List[_Node] = [
     _Node(
         "other_work", "role_other",
         "Aap ka kaam kya hai?",
-        "Jaise: clerk, dukaandar, data entry — Golu isi hisaab se documents banayega.",
+        "Jaise: clerk, dukaandar, data entry — Quill isi hisaab se documents banayega.",
         "text", [],
         applies=lambda p: _role_key(p) == "other",
     ),
@@ -188,7 +188,7 @@ _NODES: List[_Node] = [
     _Node(
         "lawyer_docs", "doc_kinds",
         "Kaunse documents zyada banane hote hain?",
-        "Jitne chahein chunein — Golu wahi drafts tayyar rakhega.",
+        "Jitne chahein chunein — Quill wahi drafts tayyar rakhega.",
         "multi", DOC_KINDS_LAWYER,
         applies=lambda p: _role_key(p) == "lawyer",
         store=lambda vals: [DOC_KINDS_LABEL.get(str(v), str(v)) for v in vals if str(v).strip()],
@@ -197,7 +197,7 @@ _NODES: List[_Node] = [
     _Node(
         "worker_docs", "doc_kinds",
         "Kaunse documents chahiye hote hain?",
-        "Jitne chahein chunein — Golu wahi tayyar rakhega.",
+        "Jitne chahein chunein — Quill wahi tayyar rakhega.",
         "multi", DOC_KINDS_WORKER,
         applies=lambda p: _role_key(p) == "other",
         store=lambda vals: [DOC_KINDS_WORKER_LABEL.get(str(v), str(v)) for v in vals if str(v).strip()],
@@ -243,7 +243,7 @@ _NODES: List[_Node] = [
         "medium", "medium",
         lambda p: "Aap ke documents kis zubaan mein hote hain?" if _role_key(p) in ("typist", "lawyer", "other")
         else "Parhai kis zubaan mein hoti hai?",
-        "Golu documents isi zubaan mein likhega — English, Urdu ya Sindhi.",
+        "Quill documents isi zubaan mein likhega — English, Urdu ya Sindhi.",
         "single", MEDIUMS,
         applies=lambda p: True,
     ),
@@ -253,7 +253,7 @@ _NODES: List[_Node] = [
         "subjects", "subjects",
         lambda p: "Aap ke kaunse subjects hain?" if _role_key(p) == "student"
         else "Kaunse subjects parhati hain?",
-        "Jitne chahein chunein — Golu inhi ke papers banayega.",
+        "Jitne chahein chunein — Quill inhi ke papers banayega.",
         "multi",
         lambda p: SUBJECTS_BY_LEVEL.get(_level_key(p), SUBJECTS_BY_LEVEL["mixed"]),
         applies=lambda p: _role_key(p) in EDU_ROLES,

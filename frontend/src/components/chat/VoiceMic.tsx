@@ -353,7 +353,7 @@ export default function VoiceMic({
             )}
           </div>
           <p className="mt-2 text-[10.5px] text-zinc-400 leading-snug">
-            Koi bhi zubaan bolein — Golu khud pehchan lega.
+            Koi bhi zubaan bolein — Quill khud pehchan lega.
           </p>
         </div>
       )}

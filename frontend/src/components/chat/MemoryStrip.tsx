@@ -11,7 +11,7 @@ import {
  * "If they open a new chat tomorrow and say 'Make another test like last
  * time,' the app already knows their layout, marking style, and recent
  * chapters"). Memory is automatic, but elders trust what they can SEE:
- * one calm line above the composer naming exactly what Golu remembers.
+ * one calm line above the composer naming exactly what Quill remembers.
  * Sparse memory renders nothing — never a lie, never a filler line.
  * #72: the FIRST MEETING facts (medium/board) ride the strip too — the
  * wizard's answers are visible the moment they are given.
@@ -20,7 +20,7 @@ import {
  * the persona ("Class 1–5 · Social Studies") used to stand alone while
  * the turn above it worked on something else entirely (10 English BSEK)
  * — the strip contradicted the work. The current chat's working facts
- * (the intake Golu saved) render beside the persona as the honest
+ * (the intake Quill saved) render beside the persona as the honest
  * "abhi ka kaam" line: persona AND present, one line, zero lies.
  */
 export default function MemoryStrip({
@@ -45,7 +45,7 @@ export default function MemoryStrip({
     if (profile.board) personaBits.push(onboardingLabel("board", profile.board));
     if (profile.school_name) personaBits.push(profile.school_name);
   }
-  // THE "ABHI" FACTS (#78): the intake's canonical words — the facts Golu
+  // THE "ABHI" FACTS (#78): the intake's canonical words — the facts Quill
   // is ACTUALLY working with this chat. Raw values, the teacher's own
   // words, never invented.
   const abhiBits: string[] = [];
@@ -62,7 +62,7 @@ export default function MemoryStrip({
     <div className="flex items-center gap-1.5 px-3 py-1 text-[12px] text-zinc-500 bg-zinc-50 border border-zinc-200 rounded-lg">
       <Brain className="w-3.5 h-3.5 shrink-0 text-zinc-400" strokeWidth={2} />
       <span className="truncate">
-        <span className="font-semibold text-zinc-600">Golu yaad rakhta hai:</span>{" "}
+        <span className="font-semibold text-zinc-600">Quill yaad rakhta hai:</span>{" "}
         {personaBits.join(" · ")}
         {personaBits.length && abhiBits.length ? (
           <span className="text-zinc-400">

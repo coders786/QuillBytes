@@ -14,7 +14,7 @@ import type { PanelData, PanelQuestion } from "@/lib/api";
  * tap-to-pick, multi cards toggle, text cards take free writing.
  *
  * The `interrogate` variant is the mandatory pre-creation gate: the header
- * says Golu is confirming before he makes it, and the intro above the cards
+ * says Quill is confirming before he makes it, and the intro above the cards
  * is the AI's PERSONALIZED line (it names the teacher's own request).
  *
  * NOTHING auto-sends (user mandate): every tap only fills the local draft.

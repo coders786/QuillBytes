@@ -1,8 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64">
-  <!-- SonarDocs — the minimalist house mark (hand-drawn, mirrors components/brand.tsx): ink squircle + one sonar pulse. No face, no mascot. -->
+  <!-- QuillBit — the minimalist house mark (hand-drawn, mirrors components/brand.tsx): ink squircle + one capsule quill pen + the falling ink bit. No face, no mascot. -->
   <rect x="1.5" y="1.5" width="61" height="61" rx="17" fill="#121216"/>
   <rect x="1.5" y="1.5" width="61" height="61" rx="17" fill="none" stroke="#2c2c33" stroke-width="1.5"/>
-  <circle cx="24" cy="44" r="5" fill="#10b981"/>
-  <path d="M 28.8 30.85 A 14 14 0 0 1 37.16 39.21" fill="none" stroke="#34d399" stroke-width="3.4" stroke-linecap="round"/>
-  <path d="M 31.5 23.33 A 22 22 0 0 1 44.67 36.48" fill="none" stroke="#10b981" stroke-width="3" stroke-linecap="round" opacity="0.8"/>
+  <g transform="rotate(45 32 32)">
+    <rect x="27.5" y="8" width="9" height="32" rx="4.5" fill="#fafafc"/>
+    <path d="M 27.5 40 L 36.5 40 L 36.5 44.5 C 36.5 47.5 35 50 32 52.5 C 29 50 27.5 47.5 27.5 44.5 Z" fill="#e4e4e7"/>
+    <circle cx="32" cy="45" r="1.8" fill="#10b981"/>
+    <circle cx="32" cy="56.5" r="2.5" fill="#10b981"/>
+  </g>
 </svg>

@@ -71,7 +71,7 @@ export default function PaperSheet({
   const htmlDoc = isHtmlArtifact(session.document) ? session.document : null;
   // THE EDITOR DOOR (#67): any live artifact edits in place now — the
   // sheet is not "never an editor" anymore. The teacher types on the sheet
-  // itself, and Golu's help stays surgical: selected words only.
+  // itself, and Quill's help stays surgical: selected words only.
   const canEdit = !!htmlDoc || !!doc || !!session.paper;
   const a4Ref = useRef<HTMLIFrameElement | null>(null);
   const printA4 = useCallback(() => {
@@ -141,7 +141,7 @@ export default function PaperSheet({
               <button
                 onClick={() => setEditing(true)}
                 className="h-9 px-3 rounded-lg border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white text-xs font-bold flex items-center gap-1.5 transition"
-                title="App editor — seedha sheet par likhein; Golu sirf select kiye lafz badlega, poora page kabhi nahi banayega"
+                title="App editor — seedha sheet par likhein; Quill sirf select kiye lafz badlega, poora page kabhi nahi banayega"
                 aria-label="App editor kholen"
               >
                 <PencilLine className="w-4 h-4" />

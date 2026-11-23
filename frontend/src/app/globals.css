@@ -4,7 +4,7 @@
 
 @layer base {
   :root {
-    /* SonarDocs monochrome ramp (zinc) + the single permitted green. */
+    /* QuillBit monochrome ramp (zinc) + the single permitted green. */
     --sd-bg: #ffffff;
     --sd-surface: #fafafa;
     --sd-border: #e4e4e7;

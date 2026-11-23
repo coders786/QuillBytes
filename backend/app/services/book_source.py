@@ -674,7 +674,7 @@ def _resolve_network(
 
     if mode == "prediction":
         def _pred_job() -> Optional[Dict[str, Any]]:
-            _emit(f"Golu forums aur YouTube coaches ki {prediction_year()} prediction dekh raha hai…")
+            _emit(f"Quill forums aur YouTube coaches ki {prediction_year()} prediction dekh raha hai…")
             return find_prediction(query)
 
         budget = min(22.0, max(12.0, float(settings.SOURCE_SEARCH_TIMEOUT_S) * 3))
@@ -706,7 +706,7 @@ def _resolve_network(
         return pred or papers
 
     def _pdf_job() -> Optional[Dict[str, Any]]:
-        _emit("Golu web pe book ka PDF dhoond raha hai…")
+        _emit("Quill web pe book ka PDF dhoond raha hai…")
         return find_pdf(query)
 
     # THE WALL BUDGET: the executor timeout bounds the TURN, and the

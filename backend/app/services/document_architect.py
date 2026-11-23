@@ -652,7 +652,7 @@ def author_document(
     if base_html:
         blocks.append(
             "BASE TEMPLATE — THE REPLICA LAW (the teacher picked THIS design; it is "
-            "the SPEC, not a suggestion — user mandate 2026-11-17: \"golu is not "
+            "the SPEC, not a suggestion — user mandate 2026-11-17: \"quill is not "
             "completely able to duplicate or replicate the design of the attached "
             "or given template\" — that frustration is a defect): the output must "
             "be a STRUCTURAL CLONE of this html — reuse its <style> rules VERBATIM "

@@ -2,8 +2,8 @@
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Bell, Brain, Camera, ChevronDown, ChevronLeft, ChevronRight, FileDown, FileText, FolderOpen, ImageDown, LayoutTemplate, Loader2, Menu, MessageCircle, PanelLeftOpen, Plus, RefreshCw, Send, Settings, ShieldAlert, X } from "@/components/icons";
-import { GoluMark } from "@/components/brand";
-import GoluBlob from "@/components/chat/GoluBlob";
+import { QuillMark } from "@/components/brand";
+import QuillPen from "@/components/chat/QuillPen";
 import CameraOverlay from "@/components/camera/CameraOverlay";
 import A4Preview, {
   type A4Mark,
@@ -27,7 +27,7 @@ import OnboardingFlow from "@/components/chat/OnboardingFlow";
 import VoiceSpeakButton from "@/components/chat/VoiceSpeakButton";
 import HelpSheet from "@/components/chat/HelpSheet";
 import SettingsModal from "@/components/chat/SettingsModal";
-import CallOverlay from "@/components/chat/CallOverlay";
+import QuillCall from "@/components/chat/QuillCall";
 import SavedDocsPanel, {
   collectSavedDocs,
   type SavedDocRow,
@@ -133,7 +133,6 @@ import {
   type TopicRadarItem,
   type TemplateDef,
 } from "@/lib/api";
-import type { VoiceCommand } from "@/lib/voice";
 import { getAutoSpeak, speak } from "@/lib/voice";
 import type { ExamPaperExtraction } from "@/lib/types";
 import { fileToJpegDataUrl } from "@/lib/imageDownscale";
@@ -180,7 +179,7 @@ function mapQuestionSets(raw: unknown): Record<string, OnboardingQuestionSet> {
 }
 
 /**
- * SonarDocs — THE CHAT IS THE APP.
+ * QuillBit — THE CHAT IS THE APP.
  *
  * One surface. No dashboard, no hero, no forms, no mode pickers. The whole
  * UI is a conversation and the whole UX is chatting the paper into
@@ -362,7 +361,7 @@ function LandedThinkingChip({ text }: { text: string }) {
         aria-expanded={open}
       >
         <Brain className="w-3 h-3" aria-hidden />
-        Golu ki soch
+        Quill ki soch
         <ChevronDown
           className={`w-3 h-3 transition-transform ${open ? "rotate-180" : ""}`}
           aria-hidden
@@ -431,7 +430,7 @@ function docCardSummary(s: unknown): string | undefined {
 
 /**
  * draftDisplay — the SAME net for the LIVE stream (user mandate: "broken
- * text" never shows, not even while Golu is still writing). The streaming
+ * text" never shows, not even while Quill is still writing). The streaming
  * draft carries the model's raw tokens: the moment a machine block begins
  * (<guided_onboarding>, <show_templates/>, <status_pop>, <call:…, a
  * <skill …> event) the human words are DONE — everything from that tag on
@@ -620,7 +619,7 @@ export default function ChatPage() {
   // THE FLOATING VOICE — OVERHAULED (mandates #1-#5): the old drop-in
   // recording card is GONE. The hands-free agent (VAD → ASR → converse →
   // TTS with barge-in) is wired right after `messages`/`send` below; the
-  // floating 3D Golu renders above the composer.
+  // floating 3D Quill renders above the composer.
   /** The in-flight turn's abort handle (user mandate: a Cancel while the AI
    *  works + the chance to pick a different model and send again). */
   const sendAbortRef = useRef<AbortController | null>(null);
@@ -677,7 +676,7 @@ export default function ChatPage() {
   const [liveThinking, setLiveThinking] = useState("");
   const [thinkingOpen, setThinkingOpen] = useState(true);
   // THE HEARTBEAT LINE (#58): the engine's self-replacing liveness ticker
-  // ("Golu soch raha hai · 42s") shown in the working row during the silent
+  // ("Quill soch raha hai · 42s") shown in the working row during the silent
   // thinking window — proof the ride is alive, never a frozen spinner.
   const [heartbeatMsg, setHeartbeatMsg] = useState<string | null>(null);
   // The turn's final captured thinking — a collapsed one-line chip under
@@ -726,7 +725,7 @@ export default function ChatPage() {
   } | null>(null);
   const formatOfferRef = useRef(false);
   // ---- #71: the lean asks --------------------------------------------------
-  // THE TEACHER CONTEXT strip: the honest "Golu yaad rakhta hai" line.
+  // THE TEACHER CONTEXT strip: the honest "Quill yaad rakhta hai" line.
   const [teacherMemory, setTeacherMemory] = useState<TeacherMemoryProfile | null>(null);
   // THE FIRST MEETING (#72): the server-driven branching wizard. `null`
   // question + checked = the teacher is known (or skipped) — the hero stays
@@ -769,8 +768,6 @@ export default function ChatPage() {
   const [savedOpen, setSavedOpen] = useState(false);
   // SETTINGS (profile + Bring your Own Key) — one calm home, in the header.
   const [settingsOpen, setSettingsOpen] = useState(false);
-  // #80 THE GOLU CALL — the phone screen that talks back
-  const [callOpen, setCallOpen] = useState(false);
   const [savedViewer, setSavedViewer] = useState<SavedDocRow | null>(null);
   const savedCaptureRef = useRef<A4CaptureHandle | null>(null);
   const savedPreviewRef = useRef<A4PreviewHandle | null>(null);
@@ -1174,10 +1171,19 @@ export default function ChatPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const setUrlSession = useCallback((id: string | null) => {
-    const url = id ? `/?s=${encodeURIComponent(id)}` : "/";
-    window.history.replaceState(null, "", url);
-  }, []);
+  // THE BACK-BUTTON FIX (#81, user report: "i went to home but the screen
+  // didn't update only the url changed"): navigation now WRITES history
+  // (pushState) and a popstate listener REPLAYS the URL onto the screen —
+  // browser Back/Forward from a chat to home (and back) updates the view,
+  // not just the address bar.
+  const setUrlSession = useCallback(
+    (id: string | null, method: "push" | "replace" = "replace") => {
+      const url = id ? `/?s=${encodeURIComponent(id)}` : "/";
+      if (method === "push") window.history.pushState(null, "", url);
+      else window.history.replaceState(null, "", url);
+    },
+    []
+  );
 
   // ---- Derived artifacts + language ---------------------------------------
 
@@ -1331,7 +1337,7 @@ export default function ChatPage() {
     }
     if (ev.type === "intake") {
       // THE LIVE INTAKE (#78, user mandate: "what is this mismatch between
-      // text"): the facts Golu just saved ride the stream the moment they
+      // text"): the facts Quill just saved ride the stream the moment they
       // land — the memory strip speaks the CURRENT work ("abhi: Class 10 ·
       // English · BSEK") while the turn still runs, never one turn late.
       const fields = (ev.fields && typeof ev.fields === "object")
@@ -1419,7 +1425,7 @@ export default function ChatPage() {
       return;
     }
     if (ev.type === "clarify") {
-      // THE FREE CLARITY CARD (#46): Golu pops HIS OWN questions for a
+      // THE FREE CLARITY CARD (#46): Quill pops HIS OWN questions for a
       // document that fits no shelf — up to 3, label + placeholder, and
       // (#78) the board question's option chips ride through.
       const qs = (ev.questions || [])
@@ -1493,7 +1499,7 @@ export default function ChatPage() {
     });
   }, [announceRetry]);
 
-  // THE FREE CLARITY CARD (#46 — Golu's own voice): the model's <clarify>
+  // THE FREE CLARITY CARD (#46 — Quill's own voice): the model's <clarify>
   // block lands mid-stream as his OWN questions for documents that fit no
   // template shelf; the answers ride back as one composed message.
   const [liveClarify, setLiveClarify] = useState<ClarifyQuestion[] | null>(null);
@@ -2143,7 +2149,7 @@ export default function ChatPage() {
   /** THE USER TEMPLATE PICK (#46): the teacher's own design leads the
    *  shelf — one tap sends a fresh document ask riding the design's own
    *  html (template_base_html); missing details now come back through
-   *  Golu's clarify card, not a canned form. */
+   *  Quill's clarify card, not a canned form. */
   const pickUserTemplate = useCallback(
     (t: UserTemplate) => {
       if (sending) return;
@@ -2473,7 +2479,10 @@ export default function ChatPage() {
     setRecallPages(1);
   }, []);
 
-  const newPaper = useCallback(() => {
+  // THE HOME RESET (#81): every state a chat owns dies here — shared by the
+  // New button (which then pushes a clean "/" history entry) and the
+  // popstate handler (which re-plays the URL the browser handed back).
+  const resetToNewChat = useCallback(() => {
     // #51: the draft typed in the chat being left stays THAT chat's —
     // stashed, restored on return; the new view gets its own bag.
     draftBagRef.current[sessionIdRef.current ?? "__new__"] = {
@@ -2489,7 +2498,6 @@ export default function ChatPage() {
     setError(null);
     setFailedSend(null);
     setPages(1);
-    setSidebarOpen(false);
     setSkillRows([]);
     setSkillPhase(null);
     // #51: chat-attached state never crosses into the new chat — a template
@@ -2508,7 +2516,6 @@ export default function ChatPage() {
     setLiveClarify(null);
     setClarifyAnswers({}); // the intake facts belong to the chat they were earned in
     setTurnIntake(null);
-    setUrlSession(null);
     // THE STALE ARRIVAL LAW (the rewrite): a new chat is not a landing —
     // the arrival mark (chat-scoped), the flash and the pending return
     // choreography all die here (doc ids restart per chat; a carried mark
@@ -2517,10 +2524,16 @@ export default function ChatPage() {
     hl.clearMark();
     setArrivalFx(null);
     pendingArrivalRef.current = null;
-  }, [setUrlSession]);
+  }, []);
+
+  const newPaper = useCallback(() => {
+    resetToNewChat();
+    setSidebarOpen(false);
+    setUrlSession(null, "push");
+  }, [resetToNewChat, setUrlSession]);
 
   const selectSession = useCallback(
-    async (id: string) => {
+    async (id: string, pushUrl = true) => {
       setSidebarOpen(false);
       if (session?.id === id) return;
       // #51: the draft stays with the chat it was typed in — stashed for the
@@ -2580,7 +2593,7 @@ export default function ChatPage() {
         };
         setSession(localState);
         rememberSession(sessionSummaryOf(localState));
-        setUrlSession(id);
+        setUrlSession(id, pushUrl ? "push" : "replace");
         fetchComposeSession(id)
           .then((s) => {
             setSession((cur) => (cur?.id === s.id ? s : cur));
@@ -2597,7 +2610,7 @@ export default function ChatPage() {
         setSession(s);
         saveLocalChat(s); // refresh the device library copy
         rememberSession(sessionSummaryOf(s));
-        setUrlSession(id);
+        setUrlSession(id, pushUrl ? "push" : "replace");
       } catch {
         // THE LOCAL REOPEN (user mandate: local storage retains past chats):
         // the server instance rotated, but this device kept the whole chat —
@@ -2616,7 +2629,7 @@ export default function ChatPage() {
             created_at: rec.created_at ?? undefined,
             updated_at: rec.updated_at ?? undefined,
           });
-          setUrlSession(id);
+          setUrlSession(id, pushUrl ? "push" : "replace");
           return;
         }
         forgetSession(id);
@@ -2628,6 +2641,24 @@ export default function ChatPage() {
     },
     [session?.id, setUrlSession, refreshSessions]
   );
+
+  // THE POPSTATE REPLAY (#81): the browser's Back/Forward now drives the
+  // screen. Back out of a chat → home renders (the URL-only bug the user
+  // hit); Back on home → the previous chat reopens from the library. The
+  // replay NEVER pushes history of its own.
+  useEffect(() => {
+    const onPop = () => {
+      const sid = new URLSearchParams(window.location.search).get("s");
+      if (!sid) {
+        if (sessionIdRef.current) resetToNewChat();
+        return;
+      }
+      if (sessionIdRef.current === sid) return;
+      void selectSession(sid, false);
+    };
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, [resetToNewChat, selectSession]);
 
   // (#71) The sidebar's inline rename is GONE by mandate ("3 flat sections
   // only... avoiding hover-only delete/rename buttons") — titles are the
@@ -2717,7 +2748,7 @@ export default function ChatPage() {
         setError(null);
         setFailedSend(null);
         setSession(created);
-        setUrlSession(created.id);
+        setUrlSession(created.id, "push");
         void refreshSessions();
         setToast("Copy ban gayi — nayi chat mein purana paper maujood hai.");
       } catch {
@@ -2764,7 +2795,7 @@ export default function ChatPage() {
       setOnboardingQ(null);
       setOnboardingRedo(false);
       if (profile && typeof profile === "object") setTeacherMemory(profile);
-      setToast("Golu ab aap ka context yaad rakhta hai — har document isi hisaab se.");
+      setToast("Quill ab aap ka context yaad rakhta hai — har document isi hisaab se.");
       window.setTimeout(() => setToast(null), 5200);
     },
     []
@@ -2787,36 +2818,6 @@ export default function ChatPage() {
       }
     });
   }, []);
-
-  // THE UNIVERSAL VOICE COMMANDS (#73): the exact-match spoken phrases
-  // call the app's functions — one voice opens every door. "stop" is the
-  // mic's own exit (handled inside VoiceMic); "send" uses the ref mirror
-  // of the composer so the freshest words go out.
-  const handleVoiceCommand = useCallback(
-    (cmd: VoiceCommand) => {
-      if (cmd === "new_chat") {
-        newPaper();
-        return;
-      }
-      if (cmd === "send") {
-        const text = inputRef.current.trim();
-        if (text || pendingFiles.length > 0) void send(text, pendingFiles);
-        return;
-      }
-      if (cmd === "help") {
-        setHelpOpen(true);
-        return;
-      }
-      if (cmd === "settings") {
-        setSettingsOpen(true);
-        return;
-      }
-      if (cmd === "profile") {
-        handleRedoProfile();
-      }
-    },
-    [newPaper, send, pendingFiles, handleRedoProfile]
-  );
 
   // THE REFERENCE CARD (#71, the lean web search): a landed paper fires ONE
   // on-demand lookup for its topic — open study PDFs + YouTube explainers,
@@ -2992,8 +2993,8 @@ export default function ChatPage() {
     return Object.keys(merged).length ? merged : null;
   }, [landedIntake, turnIntake]);
 
-  // THE AUTO-SPEAK (#73): when the teacher asked Settings for it ("Golu ki
-  // awaaz"), every settled Golu reply is READ ALOUD the moment it lands —
+  // THE AUTO-SPEAK (#73): when the teacher asked Settings for it ("Quill ki
+  // awaaz"), every settled Quill reply is READ ALOUD the moment it lands —
   // the elder hears instead of squinting. Mid-turn bubbles, hidden tabs and
   // repeats never speak; documents never auto-read (the A4 sheet is visual,
   // the WORDS are what get spoken).
@@ -3335,7 +3336,7 @@ export default function ChatPage() {
   const idleFiredRef = useRef<Set<string>>(new Set());
 
   // (2026-11-17 user mandate: the pills NEVER pop over an open document
-  // pane, saved panel/viewer, library recall or question modal — Golu
+  // pane, saved panel/viewer, library recall or question modal — Quill
   // stays quiet while the teacher is READING. The ref mirror keeps the
   // once-ever timers honest without re-arming them.)
   const surfaceCoveredRef = useRef(false);
@@ -3369,7 +3370,7 @@ export default function ChatPage() {
       const prompt = window.document.querySelector<HTMLElement>(".sd-prompt");
       if (prompt) {
         idleFiredRef.current.add("empty");
-        triggerGuidancePop(prompt, "Kya banana hai? Likhein ya mic dabayein.", "blue", {
+        triggerGuidancePop(prompt, "Kya banana hai? Likhein, ya Quill se baat karein.", "blue", {
           badgeId: "sd-badge-idle-empty",
           badgeMs: 6500,
         });
@@ -3628,13 +3629,13 @@ export default function ChatPage() {
 
           {/* MOBILE SCALE (research pass): the identity block flexes — the
               title takes the free space instead of fighting fixed neighbors,
-              so it can never truncate to "SonarD..." on a narrow phone.
-              THE HOUSE MARK (custom SVG): Golu himself sits beside the name. */}
+              so it can never truncate to "QuillB..." on a narrow phone.
+              THE HOUSE MARK (custom SVG): the minimalist quill badge. */}
           <div className="flex items-center gap-1.5 min-w-0 flex-1">
-            <GoluMark className="h-7 w-7 shrink-0" />
+            <QuillMark className="h-7 w-7 shrink-0" />
             <div className="min-w-0">
               <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
-                SonarDocs
+                QuillBit
               </h1>
               <p className="hidden sm:flex items-center gap-1.5 text-[10.5px] text-zinc-400 leading-tight">
                 <span className={`w-1.5 h-1.5 rounded-full ${engineDot}`} title="Engine status" />
@@ -3693,17 +3694,18 @@ export default function ChatPage() {
                 box and not showing") — margin-auto never clips, it scrolls. */
             <div className="min-h-full flex flex-col px-3 sm:px-4 py-5">
               <div className="my-auto flex flex-col items-center w-full">
-                {/* THE PURE INK BLOB (#77, user mandate: "remove antenna
-                    and eyes and face from golu"): Golu is a small,
-                    cel-shaded ink drop now — floats, deforms procedurally,
-                    says nothing. The logo above is the brand; Golu is the
-                    mascot; two different beings. */}
-                <GoluBlob className="w-14 h-14 sm:w-16 sm:h-16 mb-1" />
+                {/* THE BLOB PEN (#81, user mandate: "new name quill a blob
+                    pen instead of ink blob and quill … minimalist"): Quill
+                    is a real pen now — shaft, band, nib, slit, breather
+                    hole and one falling emerald ink bit — floating and
+                    swaying like a hand about to write. The logo above is
+                    the brand; Quill is the mascot; two different beings. */}
+                <QuillPen className="w-16 h-16 sm:w-[72px] sm:h-[72px] mb-1" />
                 <h2 className="text-[17px] sm:text-xl font-bold text-zinc-900 text-center tracking-[-0.01em]">
                   Aaj kya banayen?
                 </h2>
                 <p className="mt-1 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm">
-                  Golu ko batayen kya banana hai — print-ready document wapas milega.
+                  Quill ko batayen kya banana hai — print-ready document wapas milega.
                 </p>
 
                 {/* The essentials pop-ups (user mandate: asked in chat,
@@ -3764,12 +3766,12 @@ export default function ChatPage() {
                 const inner = (
                   <>
                     {m.role === "assistant" && (
-                      // WHO SPEAKS (one-Golu mandate): the name only — the
-                      // one living Golu is the traveler above the
+                      // WHO SPEAKS (one-Quill mandate): the name only — the
+                      // one living Quill is the traveler above the
                       // composer, never a stamped face on every reply.
                       <div className="flex items-center mb-0.5">
                         <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
-                          Golu
+                          Quill
                         </span>
                       </div>
                     )}
@@ -3797,7 +3799,7 @@ export default function ChatPage() {
                       />
                     )}
 
-                    {/* THE UNIVERSAL VOICE (#73): Golu's reply is not just
+                    {/* THE UNIVERSAL VOICE (#73): Quill's reply is not just
                         readable — it is LISTENABLE. The same quiet-until-
                         visited law as the copy button keeps the transcript
                         calm; the elder hears instead of squinting. */}
@@ -4153,7 +4155,7 @@ export default function ChatPage() {
                         />
                       )}
 
-                    {/* THE FREE CLARITY CARD (#46, persisted): Golu's own
+                    {/* THE FREE CLARITY CARD (#46, persisted): Quill's own
                         questions ride the message meta — the card answers
                         while it is the conversation's tail. */}
                     {m.role === "assistant" &&
@@ -4226,7 +4228,7 @@ export default function ChatPage() {
                 />
               )}
 
-              {/* The LIVE FREE CLARITY CARD (#46): Golu's own questions for
+              {/* The LIVE FREE CLARITY CARD (#46): Quill's own questions for
                   a document that fits no shelf — the answers send as one
                   composed message. */}
               {sending && liveClarify && (
@@ -4281,7 +4283,7 @@ export default function ChatPage() {
                     aria-expanded={thinkingOpen}
                   >
                     <Brain className={thinkingOpen ? "w-3.5 h-3.5" : "w-3.5 h-3.5 opacity-60"} aria-hidden />
-                    {thinkingOpen ? "Golu ki soch" : "Golu ki soch — dekhein"}
+                    {thinkingOpen ? "Quill ki soch" : "Quill ki soch — dekhein"}
                     <ChevronDown
                       className={`w-3 h-3 transition-transform ${thinkingOpen ? "rotate-180" : ""}`}
                       aria-hidden
@@ -4366,13 +4368,13 @@ export default function ChatPage() {
               )}
 
               {/* THE LIVE ANSWER (user mandate: the answering UX as fast as
-                  possible): Golu's words render HERE, growing token by token
+                  possible): Quill's words render HERE, growing token by token
                   while the turn is still working — never after the verdict. */}
               {turnOwned && sending && liveDraft && (
                 <div className="flex flex-col items-start animate-fade-up">
                   <div className="flex items-center mb-0.5">
                     <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
-                      Golu
+                      Quill
                     </span>
                   </div>
                   <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm">
@@ -4536,7 +4538,7 @@ export default function ChatPage() {
             )}
 
             {/* THE TEACHER CONTEXT STRIP (#71): the honest one-line memory —
-                what Golu carries across ALL chats. Sparse profile renders
+                what Quill carries across ALL chats. Sparse profile renders
                 nothing; this is trust made visible, not chrome. */}
             <MemoryStrip profile={teacherMemory} current={currentIntake} />
 
@@ -4606,6 +4608,17 @@ export default function ChatPage() {
               </button>
             </div>
 
+            {/* THE ONE VOICE DOOR (#81): the single floating Quill button —
+                it hovers just ABOVE the prompt bar (the in-call floating
+                avatar position) and OPENS IN PLACE as the live call bubble.
+                No full-screen call, no mic icon, no phone icon anywhere. */}
+            <QuillCall
+              onHandoff={(text) => {
+                setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n\n${text}` : text));
+              }}
+              onOpenSettings={() => setSettingsOpen(true)}
+            />
+
             <Composer
               value={input}
               onChange={setInput}
@@ -4615,9 +4628,6 @@ export default function ChatPage() {
               onOpenCamera={() => setCameraOpen(true)}
               onAttach={(e) => void handleGalleryPick(e)}
               hasAttachments={pendingFiles.length > 0}
-              onVoiceCommand={handleVoiceCommand}
-              voiceMedium={teacherMemory?.medium ?? null}
-              onStartCall={() => setCallOpen(true)}
             />
           </div>
         </footer>
@@ -4997,20 +5007,9 @@ export default function ChatPage() {
         onRedoProfile={handleRedoProfile}
       />
 
-      {/* THE GOLU CALL (#80) — a Gemini live conversation: Golu speaks and
-          listens like a phone call; when it ends, the call's words can
-          land straight in the composer as the next message's draft. */}
-      <CallOverlay
-        open={callOpen}
-        onClose={() => setCallOpen(false)}
-        onOpenSettings={() => {
-          setCallOpen(false);
-          setSettingsOpen(true);
-        }}
-        onHandoff={(text) => {
-          setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n\n${text}` : text));
-        }}
-      />
+      {/* THE ONE VOICE DOOR (#81) — the call lives in the floating bubble
+          above the composer (see QuillCall above); the old full-screen
+          call room is GONE by mandate. */}
 
       {/* THE FIRST MEETING, FIRST TIME = THE FULL-SCREEN TAKEOVER (#74): the
           researched big-company pattern — nothing behind the wizard, one

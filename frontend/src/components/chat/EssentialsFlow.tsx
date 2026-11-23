@@ -8,7 +8,7 @@ import { BookOpen, ClipboardList, CornerDownLeft, FileSignature, FileText, Files
  * without voice pop ups that asks about essentials and the pop ups must be
  * the msg of the AI shown like AI msg").
  *
- * Every question IS an assistant message — the Golu label, the
+ * Every question IS an assistant message — the Quill label, the
  * white bubble, right in the empty chat — and the first ask is the direct,
  * friendly one: "What should we make today?"
  *
@@ -262,17 +262,17 @@ export default function EssentialsFlow({
   );
 
   return (
-    <div className="w-full max-w-xl flex flex-col gap-3 text-left" aria-label="Golu ke zaroori sawal">
+    <div className="w-full max-w-xl flex flex-col gap-3 text-left" aria-label="Quill ke zaroori sawal">
       {asks.map((a, i) => {
         const isLast = i === asks.length - 1 && !done;
         const showInput = isLast && (a.withInput || customFor === a.key);
         return (
           <div key={a.key} className="flex flex-col items-start animate-fade-up">
-            {/* WHO SPEAKS (one-Golu mandate): the name only — the one
-                living Golu is the traveler, never a stamped face. */}
+            {/* WHO SPEAKS (one-Quill mandate): the name only — the one
+                living Quill is the traveler, never a stamped face. */}
             <div className="flex items-center mb-0.5">
               <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
-                Golu
+                Quill
               </span>
             </div>
             <div className="max-w-full w-full sm:w-auto bg-white border border-zinc-200/80 rounded-[22px] px-4 py-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_10px_30px_-12px_rgba(0,0,0,0.12)]">
@@ -354,7 +354,7 @@ export default function EssentialsFlow({
         <div className="flex flex-col items-start animate-fade-up">
           <div className="flex items-center mb-0.5">
             <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
-              Golu
+              Quill
             </span>
           </div>
           <div className="max-w-full bg-white border border-zinc-200/80 rounded-[22px] px-4 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_10px_30px_-12px_rgba(0,0,0,0.12)]">

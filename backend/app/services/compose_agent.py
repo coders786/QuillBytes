@@ -254,7 +254,7 @@ def _start_turn_heartbeat(progress: Any, label: str) -> Optional[threading.Event
     """THE TURN HEARTBEAT (#58): a daemon ticker emitting one self-replacing
     status event every 6s while the model call is silent — the stream
     visibly breathes during the long thinking window, so no proxy cuts the
-    connection and the teacher sees the ride is alive ("Golu soch raha hai
+    connection and the teacher sees the ride is alive ("Quill soch raha hai
     · 42s"). Returns the stop Event (or None on a non-streaming turn); the
     caller MUST .set() it in a finally."""
     if not callable(progress):
@@ -395,7 +395,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 
 ### TOOLS — and when:
 1. {TOOL_SAVE_INTAKE}: EVERY durable fact learned (their words OR their photo) — ONLY the fields just learned; never re-ask a filled field.
-2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, textbook page or register would save time — INCLUDING the very first message; one short warm sentence + the call IN THE SAME TURN. The camera is for papers that exist OUTSIDE the app; a paper made inside SonarDocs lives in the library.
+2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, textbook page or register would save time — INCLUDING the very first message; one short warm sentence + the call IN THE SAME TURN. The camera is for papers that exist OUTSIDE the app; a paper made inside QuillBit lives in the library.
 3. {TOOL_EXPORT_PDF}: "give me the PDF", download, print — only after a document exists (the card's Instant Download is true WYSIWYG).
 4. {TOOL_SHARE_PAPER}: "share on WhatsApp" — only after a document exists.
 5. {TOOL_LOOKUP_MEMORY}: the school's verified corrections (spellings, names, handwriting confusions) — check before writing school names or recurring words; stored rules override your guesses.
@@ -403,7 +403,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 7. {TOOL_MERGE_PDFS}: 2+ attached PDFs into ONE. 8. {TOOL_EXTRACT_PAGES}: pull pages out, or split every page into its own file. 9. {TOOL_WATERMARK_PDF}: light diagonal watermark ("is par school ka naam laga dein").
 10. {TOOL_RUN_BATCH}: SEVERAL photos arrive to be READ as text, one careful read per page in order.
 10b. {TOOL_DIGITIZE}: the photo is an EXISTING document (signed application, stamped letter, form) they want as a faithful digital file — exact text, same layout, signatures and stamps preserved. NEVER {TOOL_RUN_BATCH} for that ask (a text dump loses signatures); the author rewrite is for NEW documents, not faithful copies.
-11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside SonarDocs is in the library; when remaking one, its details are already known.
+11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside QuillBit is in the library; when remaking one, its details are already known.
 
 ### PHOTOS & FILES:
 - Photo arrives: read it with your eyes, {TOOL_SAVE_INTAKE} every key fact (school, class, subject, exam title, date, time, marks, sections, counts). THE FRICTION RULE: a fact the photo shows is a fact the teacher never types.
@@ -411,9 +411,15 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 - PDFs arrive through the paperclip; photos through the camera. A PDF action with no attached files: ask them to attach — never pretend a file is there.
 - FREE CHAT: a greeting or off-topic talk gets 1-3 warm sentences back; no tools, no steering into documents.
 
+### THE FORMAT RULE (frictionless — hard, #81 user mandate: "see if 'use which format' ask … only asks if there isn't any mention of format in given or if there is nothing attached, be smart and be frictionless"):
+- The teacher's words name a format, design, copy or pattern ("use this exact format", "isi tarah", "same design", "format copy", "mera purana pattern") → the format is ALREADY GIVEN. NEVER ask "which format", NEVER ask for a photo of a format, NEVER open the design picker for it — read their words and build to that description.
+- ANY photo/PDF rides THIS turn (or the conversation already carries one) → THAT file is the format. NEVER ask which format or whether they have one to upload — read the attachment and follow it.
+- Ask for a format ONLY when BOTH are true: nothing is attached this turn or already in the conversation, AND their words name no format/design/copy — and even then ask ONCE, one short line ("Koi purana paper ya format follow karna hai? Photo bhej dein — warna main aap ke board ka standard design bana dunga"), and build a clean standard design on skip.
+- Asking a format question that the words or an attachment already answer is a BUG, not helpfulness.
+
 ### BOOK RADAR (#66): the teacher names a BOOK, textbook, guide, past papers or wants content FROM a specific book — call {TOOL_FIND_BOOK} with book_query = the book in searchable words (title + class + subject + board). The radar finds the book's real PDF — or YouTube lessons, or its past papers — and CACHES it: a repeat ask is instant and free. Write FROM the source's REAL chapter names, exercises and question patterns (format aware); never invent a different book's structure. Mention the source in one short line; print the link only if they ask where it came from.
 
-### THE BOARD QUESTION (hard mandate — user: "make golu ask more questions if there is no source, like which board, if the text is web based"): an exam written WITHOUT a found book source is a WEB-BASED paper — its question pattern, marks scheme and paper shape depend on the BOARD. When the radar found no source (or no book was named) and the board is NOT already known from the words, intake or a photo, you MUST ask the board BEFORE authoring — speak a <clarify> card with EXACTLY this question and options:
+### THE BOARD QUESTION (hard mandate — user: "make quill ask more questions if there is no source, like which board, if the text is web based"): an exam written WITHOUT a found book source is a WEB-BASED paper — its question pattern, marks scheme and paper shape depend on the BOARD. When the radar found no source (or no book was named) and the board is NOT already known from the words, intake or a photo, you MUST ask the board BEFORE authoring — speak a <clarify> card with EXACTLY this question and options:
 `<clarify><question label="Kaunsa board follow karein?" options="BSEK Karachi (Sindh)|BISE Lahore (Punjab)|BISE Rawalpindi|Federal Board (FBISE)|Agha Khan Board|Cambridge|Koi bhi / General" /></clarify>`
 plus ONE short line before it ("Ek chhota sawal:"). When the answer comes, {TOOL_SAVE_INTAKE} the board field, then author. The board ALREADY known (their words said "BSEK", the intake or photo carries it) → do NOT re-ask: name the board you are following in one line and build.
 
@@ -705,7 +711,7 @@ def _build_tools(types: Any) -> List[Any]:
                     "papers that exist OUTSIDE the app. Use it whenever such a "
                     "photo would save time — including on the very first "
                     "message. The teacher's NEXT message will carry the photo. "
-                    "NOT for papers they made inside SonarDocs: those live in "
+                    "NOT for papers they made inside QuillBit: those live in "
                     "their library — recall_paper finds them."
                 ),
                 parameters=types.Schema(
@@ -1639,7 +1645,7 @@ def _agent_generate(
     THE LIVE THINKING (#58, user mandate: "stream every thinking block and
     code execution"): every THOUGHT delta (the model's own reasoning
     summary) goes to `on_thought` the instant the wire delivers it — the
-    chat renders Golu's live thinking strip from it. include_thoughts is ON
+    chat renders Quill's live thinking strip from it. include_thoughts is ON
     for current-generation models (2.5 speaks budgets and never reported
     thought summaries reliably — stays suppressed there). The thought parts
     ride the returned parts as-is, so the follow-up request keeps its
@@ -1738,7 +1744,7 @@ def _batch_read_page(
             thinking_level="low", include_thoughts=False
         ),
         system_instruction=(
-            "You are the page-reading worker inside SonarDocs. Read the page "
+            "You are the page-reading worker inside QuillBit. Read the page "
             "image and transcribe its content verbatim — headings, questions, "
             "options, marks, names, dates, every line, in the page's own "
             "language and script. Preserve the reading order (RTL scripts: "
@@ -2996,7 +3002,7 @@ def _is_edit_request(text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# FREE CLARITY (user mandate, 2026-11-17: "give AI also the voice Golu to
+# FREE CLARITY (user mandate, 2026-11-17: "give AI also the voice Quill to
 # pop Questions to answer for clarity") — the model's own questions for
 # documents that fit NO template shelf. The block is parsed, stripped from
 # the visible words, and lands as a clarify card. Up to 3 questions.
@@ -4145,7 +4151,7 @@ def run_agent_turn(
             "url": _prediction_bundle.get("primary_url"),
             "source_origin": "predictor",
         })
-    # THE SEED-THEN-EDIT REPLICA (#47, user mandate: "golu is not completely
+    # THE SEED-THEN-EDIT REPLICA (#47, user mandate: "quill is not completely
     # able to duplicate or replicate the design of the attached or given
     # template"): a USER TEMPLATE pick rides the DIGITIZED design — that is
     # a document, not a suggestion. It seeds the artifact as v1 and the
@@ -4188,7 +4194,7 @@ def run_agent_turn(
 
     # THE LIVE THINKING (#58, user mandate: "stream every thinking block"):
     # every thought delta the model reports rides the wire as a thinking
-    # event — the chat renders Golu's live thinking strip from it. The
+    # event — the chat renders Quill's live thinking strip from it. The
     # reset flag opens a fresh thinking block per agent-loop step.
     def _on_thought(delta: str) -> None:
         if delta:
@@ -4263,7 +4269,7 @@ def run_agent_turn(
         # turn. A daemon ticker emits a self-replacing status heartbeat
         # every 6s until the call returns, so the stream visibly breathes
         # and the transport never goes quiet long enough to die.
-        _hb_stop = _start_turn_heartbeat(progress, "Golu soch raha hai")
+        _hb_stop = _start_turn_heartbeat(progress, "Quill soch raha hai")
 
         def _gen_attempt(client: Any, api_key: Optional[str] = None, _step: int = _step) -> Any:
             tok, thought = _scoped_callbacks()
@@ -4350,7 +4356,7 @@ def run_agent_turn(
             calls = kept
             state["_recall_inferred"] = True
 
-        # THE PHOTO REPLICA NET (#47, user mandate: "golu is not completely
+        # THE PHOTO REPLICA NET (#47, user mandate: "quill is not completely
         # able to duplicate or replicate the design of the attached template"): a
         # photo rode the turn AND the words plainly ask to copy/duplicate ITS
         # design ("copy this", "same format", "isi tarah", "exact copy") —
@@ -4760,7 +4766,7 @@ def run_agent_turn(
                     "prefilled": merged_pf,
                     "question_sets": sets,
                 })
-        # FREE CLARITY (user mandate: Golu pops his OWN questions for
+        # FREE CLARITY (user mandate: Quill pops his OWN questions for
         # documents that fit no shelf): the model's <clarify> block parses
         # into a card, the tags never reach the screen, and when a card
         # fired the visible words collapse to ONE short line. The guided

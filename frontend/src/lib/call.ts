@@ -1,10 +1,10 @@
 /**
- * call.ts — THE GOLU CALL (#80).
+ * call.ts — THE QUILL CALL (#80).
  *
  * THE MANDATE (user: "research and use this
  * https://deepmind.google/models/model-cards/gemini-3-5-audio/ in voice
  * mode and make voice mode like a call back and forth conversation"):
- * voice stops being a widget and becomes a PHONE CALL — Golu listens and
+ * voice stops being a widget and becomes a PHONE CALL — Quill listens and
  * SPEAKS back, live, both sides captioned.
  *
  * THE MODELS (the card's family, used for what each one IS):
@@ -15,7 +15,7 @@
  *   continuous speech→text with AUTOMATIC language detection (the standing
  *   "intelligent language detection, general mic ai" mandate). When the
  *   agent model is not answerable on a key/network, the call degrades to
- *   this — captions keep flowing, Golu's guide line is spoken by the device.
+ *   this — captions keep flowing, Quill's guide line is spoken by the device.
  * - the one-shot composer clip rides gemini-3.5-transcribe (see backend
  *   /api/voice/transcribe) — a dedicated STT model, NOT a chat LLM.
  *
@@ -50,7 +50,7 @@ import { getGeminiKey } from "@/lib/api";
 export type CallPhase = "idle" | "connecting" | "live" | "ended" | "error";
 
 export interface CallLine {
-  who: "you" | "golu";
+  who: "you" | "quill";
   text: string;
 }
 
@@ -59,12 +59,12 @@ export interface CallCallbacks {
   /** Status line words (Roman Urdu, teacher-facing). */
   onStatus: (text: string) => void;
   /** Live, still-moving caption for the side currently talking. */
-  onInterim: (who: "you" | "golu", text: string) => void;
+  onInterim: (who: "you" | "quill", text: string) => void;
   /** The mic loudness 0..1 — the rings follow it. */
   onMicLevel: (level: number) => void;
-  /** Golu's loudness 0..1 — the rings follow it while he talks. */
+  /** Quill's loudness 0..1 — the rings follow it while he talks. */
   onVoiceLevel: (level: number) => void;
-  /** True while Golu's voice is actually on the speaker. */
+  /** True while Quill's voice is actually on the speaker. */
   onSpeaking?: (speaking: boolean) => void;
   /** Honest failure — the overlay shows the fix. */
   onError: (message: string, code: string) => void;
@@ -76,8 +76,8 @@ export interface CallCallbacks {
 // the persona — the call's one job is a warm, short, honest conversation
 // ---------------------------------------------------------------------------
 
-export const GOLU_CALL_PERSONA = [
-  "You are Golu — Sonar Docs ka dost, the friendly helper for Pakistani teachers.",
+export const QUILL_CALL_PERSONA = [
+  "You are Quill — QuillBit ka dost, the friendly helper for Pakistani teachers.",
   "This is a LIVE PHONE CALL: you talk with your voice and the teacher talks with theirs.",
   "Rules:",
   "1) SPEAK SHORT: 1-3 short sentences per turn, spoken style. Never use markdown, lists, links or emojis in speech.",
@@ -209,7 +209,7 @@ export class CallEngine {
     this.stopped = false;
     this.transcript = [];
     this.cb.onPhase("connecting");
-    this.cb.onStatus("Golu ko call lag rahi hai…");
+    this.cb.onStatus("Quill ko call lag rahi hai…");
 
     // THE BYOK GATE: the call is browser→Google direct; no key, no call —
     // an honest card instead of a silent loop.
@@ -287,7 +287,7 @@ export class CallEngine {
     const config: any = isAgent
       ? {
           responseModalities: [Modality.AUDIO],
-          systemInstruction: GOLU_CALL_PERSONA,
+          systemInstruction: QUILL_CALL_PERSONA,
           inputAudioTranscription: {},
           outputAudioTranscription: {},
         }
@@ -303,7 +303,7 @@ export class CallEngine {
         onopen: () => {
           if (this.stopped) return;
           this.cb.onPhase("live");
-          this.cb.onStatus(isAgent ? "Golu sun raha hai — boliye!" : "Sun raha hoon — boliye…");
+          this.cb.onStatus(isAgent ? "Quill sun raha hai — boliye!" : "Sun raha hoon — boliye…");
           this.startMicWire();
           this.armCapTimer();
         },
@@ -355,7 +355,7 @@ export class CallEngine {
       this.lastInput = `${this.lastInput} ${inputText.trim()}`.trim();
     }
     if (outputText && outputText.trim()) {
-      this.cb.onInterim("golu", outputText.trim());
+      this.cb.onInterim("quill", outputText.trim());
       this.lastOutput = `${this.lastOutput} ${outputText.trim()}`.trim();
     }
 
@@ -366,7 +366,7 @@ export class CallEngine {
       if (data) this.enqueueAudio(data);
     }
 
-    // THE BARGE-IN — the teacher spoke over Golu: silence him NOW.
+    // THE BARGE-IN — the teacher spoke over Quill: silence him NOW.
     if (sc.interrupted) {
       this.stopPlayback();
     }
@@ -378,8 +378,8 @@ export class CallEngine {
         this.lastInput = "";
       }
       if (this.lastOutput) {
-        this.transcript.push({ who: "golu", text: this.lastOutput });
-        this.cb.onInterim("golu", "");
+        this.transcript.push({ who: "quill", text: this.lastOutput });
+        this.cb.onInterim("quill", "");
         this.lastOutput = "";
       }
       // L2 (transcribe mode) has no voice of its own — the FIRST settled
@@ -395,7 +395,7 @@ export class CallEngine {
   private lastOutput = "";
   private guideSpoken = false;
 
-  /** L2's honest voice: the device speaks Golu's one guide line. */
+  /** L2's honest voice: the device speaks Quill's one guide line. */
   private speakGuide(): void {
     try {
       const synth = window.speechSynthesis;
@@ -566,7 +566,7 @@ export class CallEngine {
   end(reason?: "user" | "cap"): void {
     if (reason === "cap") {
       this.transcript.push({
-        who: "golu",
+        who: "quill",
         text: "Call ki limit purani ho gayi — chat mein kaam continue karein!",
       });
     }

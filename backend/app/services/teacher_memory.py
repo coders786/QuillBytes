@@ -48,7 +48,7 @@ ROLE_OPTIONS = [
     ("academy_ustad", "Academy / tuition parhata hoon"),
     ("principal", "Principal / coordinator hoon"),
     ("home_tutor", "Ghar par tuition parhata hoon"),
-    # THE WIDER PAKISTAN (#74): Golu's documents are not only exams — the
+    # THE WIDER PAKISTAN (#74): Quill's documents are not only exams — the
     # typist types them, the student reads them, the advocate drafts them,
     # and every other kaam still needs an arzi, a letter, a CV.
     ("student", "Student hoon"),

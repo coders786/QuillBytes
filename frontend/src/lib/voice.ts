@@ -7,7 +7,7 @@
  * THE LAWS:
  * - UNIVERSAL SURFACES: one engine, everywhere input happens — the
  *   composer (hero + chat), the onboarding wizard's text questions, and
- *   Golu's REPLY readable aloud on every message. One vocabulary, one
+ *   Quill's REPLY readable aloud on every message. One vocabulary, one
  *   language map, one honest error set.
  * - ZERO SERVER, ZERO KEYS: the browser's own Web Speech API carries STT
  *   and TTS. No Gemini spend, no new backend surface, nothing that can
@@ -19,7 +19,7 @@
  * - COMMANDS ARE EXACT-MATCH ONLY: "bhej do", "naya chat", "madad",
  *   "settings kholen", "sawal kholen", "band karo" fire the app's
  *   functions ONLY when the final transcript IS the command (trim, lower,
- *   punctuation-stripped, optional "golu" prefix). Dictation can never
+ *   punctuation-stripped, optional "quill" prefix). Dictation can never
  *   misfire a function by accident.
  * - THE MIC NEVER LIES: unsupported browser -> no mic button at all;
  *   denied permission -> the honest Roman Urdu card with the fix;
@@ -255,12 +255,12 @@ export type VoiceCommand =
   | "stop";
 
 const COMMANDS: { kind: VoiceCommand; phrases: string[] }[] = [
-  { kind: "new_chat", phrases: ["naya chat", "naya paper", "new chat", "naya page", "golu naya chat", "golu naya paper"] },
-  { kind: "send", phrases: ["bhej do", "bhejo", "send karo", "message bhejein", "bhej dein", "golu bhej do", "send"] },
-  { kind: "help", phrases: ["madad", "madad chahiye", "help", "golu madad"] },
-  { kind: "settings", phrases: ["settings", "settings kholen", "settings kholo", "golu settings"] },
-  { kind: "profile", phrases: ["sawal kholen", "profile kholen", "profile sawal", "golu sawal kholen"] },
-  { kind: "stop", phrases: ["band karo", "band karein", "chup ho jao", "golu band karo", "stop"] },
+  { kind: "new_chat", phrases: ["naya chat", "naya paper", "new chat", "naya page", "quill naya chat", "quill naya paper"] },
+  { kind: "send", phrases: ["bhej do", "bhejo", "send karo", "message bhejein", "bhej dein", "quill bhej do", "send"] },
+  { kind: "help", phrases: ["madad", "madad chahiye", "help", "quill madad"] },
+  { kind: "settings", phrases: ["settings", "settings kholen", "settings kholo", "quill settings"] },
+  { kind: "profile", phrases: ["sawal kholen", "profile kholen", "profile sawal", "quill sawal kholen"] },
+  { kind: "stop", phrases: ["band karo", "band karein", "chup ho jao", "quill band karo", "stop"] },
 ];
 
 export function matchVoiceCommand(raw: string): VoiceCommand | null {
@@ -277,7 +277,7 @@ export function matchVoiceCommand(raw: string): VoiceCommand | null {
 }
 
 // ---------------------------------------------------------------------------
-// TTS — Golu reads his words aloud (the reply speaker + auto-speak)
+// TTS — Quill reads his words aloud (the reply speaker + auto-speak)
 // ---------------------------------------------------------------------------
 
 const AUTOSPEAK_KEY = "sd_voice_autospeak";
@@ -303,7 +303,7 @@ const ARABIC_BLOCK = /[\u0600-\u06FF]/;
 
 let speakingToken = 0;
 
-/** Speak a chunk of Golu's words. Roman Urdu (Latin script) reads best on
+/** Speak a chunk of Quill's words. Roman Urdu (Latin script) reads best on
  *  an Indian-English voice; Arabic-script text (Urdu/Sindhi papers) picks
  *  an ur/sd voice when the device has one. Returns false when the device
  *  cannot speak at all (the honest wire). */

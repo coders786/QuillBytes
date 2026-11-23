@@ -2,7 +2,7 @@
 
 WHY THIS EXISTS (user mandate, #67: "add in app editor and only certain
 words writing not the whole page generation"): the teacher now edits the
-sheet directly in the app. When they want Golu's help, they select a few
+sheet directly in the app. When they want Quill's help, they select a few
 WORDS and say what to do — and the engine must answer with ONLY the
 replacement words. The old paths could not do this: a full compose turn
 regenerated the whole artifact (exactly what the mandate forbids) and the
@@ -119,7 +119,7 @@ def _clean_replacement(raw: str, selection: str) -> str:
     and refuse anything that is not a surgical answer."""
     out = (raw or "").strip()
     if not out:
-        raise WordEngineDown("Golu ne khali jawab diya — lafz waise hi rahe.")
+        raise WordEngineDown("Quill ne khali jawab diya — lafz waise hi rahe.")
     out = re.sub(r"^```[a-z]*\s*|\s*```$", "", out, flags=re.IGNORECASE).strip()
     out = _LABEL_RE.sub("", out).strip()
     # One balanced wrapping pair of straight/curly quotes — the classic tell.
@@ -192,6 +192,6 @@ def rewrite_selection(
             log.warning("word_editor call failed: %s", exc.__class__.__name__)
             continue
     raise WordEngineDown(
-        "Golu abhi lafz nahi badal saka — thori dair baad dobara koshish karein."
+        "Quill abhi lafz nahi badal saka — thori dair baad dobara koshish karein."
         + (f" [{last_exc.__class__.__name__}]" if last_exc else "")
     )

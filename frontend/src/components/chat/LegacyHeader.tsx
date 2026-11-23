@@ -1,6 +1,6 @@
 import Link from "next/link";
 import { Database, Layers, LayoutTemplate, ShieldCheck, Sparkles } from "@/components/icons";
-import { GoluMark } from "@/components/brand";
+import { QuillMark } from "@/components/brand";
 import SettingsGear from "@/components/chat/SettingsGear";
 
 /**
@@ -14,12 +14,12 @@ export default function LegacyHeader() {
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between">
         <div className="flex items-center space-x-3">
           <Link href="/" className="flex items-center space-x-2">
-            {/* THE HOUSE MARK (custom SVG): Golu replaces the generic
+            {/* THE HOUSE MARK (custom SVG): Quill replaces the generic
                 file-in-a-box — the mascot IS the logo on the advanced pages. */}
-            <GoluMark className="w-9 h-9 shrink-0 shadow-md rounded-lg" />
+            <QuillMark className="w-9 h-9 shrink-0 shadow-md rounded-lg" />
             <div className="flex flex-col">
               <span className="font-bold text-lg text-slate-900 tracking-tight flex items-center gap-1.5">
-                SonarDocs
+                QuillBit
                 <span className="hidden sm:inline-flex text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                   Sindh Edition
                 </span>

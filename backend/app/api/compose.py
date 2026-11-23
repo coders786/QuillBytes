@@ -218,7 +218,7 @@ def _paper_language(paper: Dict[str, Any], fallback: str) -> str:
 
 def _greeting_for(mode: str) -> str:
     """The (rare) seeded first message. USER MANDATE (2026-11-14): the chat
-    and instant modes seed NOTHING — the artificial 'Hi, I'm Golu…' opener
+    and instant modes seed NOTHING — the artificial 'Hi, I'm Quill…' opener
     was filler that ate context on every chat; the home hero + the guided
     flow already do that job. Only interview mode keeps its seed, because
     there the greeting IS the first interrogation question."""

@@ -5,7 +5,7 @@ PUT    /api/teacher-memory          -> manual pins (school/teacher name), return
 DELETE /api/teacher-memory          -> forget everything (the reset door)
 
 The digest rides compose turns server-side; these endpoints exist for the
-UI's honest "Golu yaad rakhta hai" strip and the settings reset. Same
+UI's honest "Quill yaad rakhta hai" strip and the settings reset. Same
 X-Institution-Id identity the rest of the app binds with.
 """
 from typing import Any, Dict, Optional

@@ -97,7 +97,7 @@ export default function ToolEventChips({
           // The MANDATORY interrogation (user mandate: the AI interrogates
           // before making any document) — the cards themselves render as the
           // QuestionPanel; the chip marks the skill in the activity trail.
-          chip = `Interrogation — Golu ne pooch liya${
+          chip = `Interrogation — Quill ne pooch liya${
             Array.isArray(ev.panel?.questions) && ev.panel!.questions.length
               ? ` (${ev.panel!.questions.length})`
               : ""

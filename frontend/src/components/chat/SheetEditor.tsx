@@ -40,7 +40,7 @@ import { buildPreviewDoc } from "@/components/chat/A4Preview";
  *                   become editable fields (text, options, marks).
  *
  * THE ONE LAW ("only certain words writing, not the whole page
- * generation"): whenever Golu helps, the teacher first SELECTS a few words
+ * generation"): whenever Quill helps, the teacher first SELECTS a few words
  * and says what to do. The backend word_editor answers with ONLY the
  * replacement words — the client splices them into the selected range, so
  * the rest of the page is untouched BY CONSTRUCTION. No compose turn, no
@@ -158,7 +158,7 @@ function AiWordBar({
   return (
     <div
       className="shrink-0 border-t border-zinc-200 bg-zinc-50 px-3 pt-2 pb-2"
-      aria-label="Golu word editor"
+      aria-label="Quill word editor"
     >
       <div className="flex items-center gap-1.5 overflow-x-auto sd-chat-scroll pb-1.5">
         {INSTRUCTION_CHIPS.map((c) => (
@@ -185,7 +185,7 @@ function AiWordBar({
         </div>
       ) : (
         <div className="text-[11px] text-zinc-500 mb-1.5">
-          Sheet se lafz select karein — Golu sirf wohi badlega.
+          Sheet se lafz select karein — Quill sirf wohi badlega.
         </div>
       )}
 
@@ -216,7 +216,7 @@ function AiWordBar({
 
       <div className="text-[10.5px] text-zinc-500 mt-1.5 flex items-center gap-1">
         <Wand2 className="w-3 h-3 shrink-0 text-zinc-400" aria-hidden />
-        Golu sirf select kiye lafz likhta hai — poora page dobara KABHI nahi banta.
+        Quill sirf select kiye lafz likhta hai — poora page dobara KABHI nahi banta.
       </div>
 
       {note && (
@@ -531,7 +531,7 @@ function HtmlSheetEditor({
         <PencilLine className="w-3.5 h-3.5 shrink-0 text-zinc-500" aria-hidden />
         <span className="min-w-0 flex-1">
           Seedha sheet par likhein — caret khud aa jayega. Lafz select karke &ldquo;Badlein&rdquo;
-          dabayen to Golu sirf wohi lafz badlega.
+          dabayen to Quill sirf wohi lafz badlega.
         </span>
         {dirty && (
           <span className="shrink-0 rounded-full bg-zinc-900 text-white px-2 py-0.5 text-[9.5px] font-bold">
@@ -760,7 +760,7 @@ function DocFieldsEditor({
       >
         <PencilLine className="w-3.5 h-3.5 shrink-0 text-zinc-500" aria-hidden />
         <span className="min-w-0 flex-1">
-          Har field seedha likhein. Lafz select karke Golu se sirf wohi badwaein — poora document
+          Har field seedha likhein. Lafz select karke Quill se sirf wohi badwaein — poora document
           nahi banega.
         </span>
       </div>
@@ -1028,7 +1028,7 @@ function PaperFieldsEditor({
       >
         <PencilLine className="w-3.5 h-3.5 shrink-0 text-zinc-500" aria-hidden />
         <span className="min-w-0 flex-1">
-          Paper ke har field seedha likhein — sawal, options, marks. Lafz select karke Golu sirf
+          Paper ke har field seedha likhein — sawal, options, marks. Lafz select karke Quill sirf
           wohi badlega.
         </span>
       </div>

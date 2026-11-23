@@ -1424,7 +1424,7 @@ export async function fetchComposeSession(
  * THE TEACHER CONTEXT (#71) — inter-chat memory.
  * One persistent profile across ALL chats: subjects, class level, school
  * name, saved format, recent papers. The server rides it into every turn
- * automatically; these calls power the honest "Golu yaad rakhta hai" strip
+ * automatically; these calls power the honest "Quill yaad rakhta hai" strip
  * and the settings reset.
  * ========================================================================== */
 
@@ -1505,7 +1505,7 @@ export async function updateTeacherMemory(
  * the answers before it (a home tutor never sees "which school?", a Primary
  * teacher never sees "which board?", the subject chips change with the
  * class level chosen a step ago). The answers land in the Teacher Context,
- * so every future document comes out relevant without Golu re-asking.
+ * so every future document comes out relevant without Quill re-asking.
  * ========================================================================== */
 
 export interface OnboardingOption {
@@ -1968,7 +1968,7 @@ export interface SkillEvent {
     string,
     { questions?: Array<Record<string, unknown>>; prefilled?: Array<Record<string, unknown>> }
   >;
-  /** clarify events — THE FREE CLARITY CARD (#46): Golu's OWN questions
+  /** clarify events — THE FREE CLARITY CARD (#46): Quill's OWN questions
    *  for documents that fit no template shelf (the model's <clarify> block,
    *  parsed server-side; up to 3). label + optional placeholder each, and
    *  (#78) optional pipe-separated option chips (the board question —
@@ -1995,7 +1995,7 @@ export interface SkillEvent {
   max_attempts?: number;
   label?: string;
   /** status/heartbeat events (#58) — the engine's self-replacing liveness
-   *  tick ("Golu soch raha hai · 42s") during the silent thinking window. */
+   *  tick ("Quill soch raha hai · 42s") during the silent thinking window. */
   heartbeat?: boolean;
   /** status/heartbeat events — the ticker's current words. */
   message?: string;

@@ -67,7 +67,7 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
   const [backupCount, setBackupCount] = useState(0);
   const [backupBusy, setBackupBusy] = useState(false);
   const [restoreBusy, setRestoreBusy] = useState(false);
-  // THE UNIVERSAL VOICE (#73): the auto-read toggle — Golu reads every
+  // THE UNIVERSAL VOICE (#73): the auto-read toggle — Quill reads every
   // settled reply aloud when it lands. Off by default (classrooms are
   // loud; the speaker button on each reply covers the want in the moment).
   const [autoSpeak, setAutoSpeakState] = useState(false);
@@ -176,7 +176,7 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
     try {
       const r = await restoreFromBackupFile(file);
       if (r.error === "bad-file") {
-        flashLine("Ye SonarDocs ki backup file nahi hai — sahi file chunein", true);
+        flashLine("Ye QuillBit ki backup file nahi hai — sahi file chunein", true);
       } else if (r.error === "unreadable") {
         flashLine("File parhi nahi ja saki — dobara try karein", true);
       } else if (r.imported === 0) {
@@ -215,7 +215,7 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
    *  row states what it currently holds). */
   const profileHint = profile.name.trim() || "Aap ka naam";
   const backupHint = `${backupCount} chat${backupCount === 1 ? "" : "s"} is phone par`;
-  const keyHint = savedKey ? "Apni key chalu" : "SonarDocs ka shared key";
+  const keyHint = savedKey ? "Apni key chalu" : "QuillBit ka shared key";
 
   /* ------------------------------------------------------------------ */
   /* THE SECTION PANES (shared by the desktop rail and the mobile drill)  */
@@ -285,15 +285,15 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
           </button>
         )}
 
-        {/* THE UNIVERSAL VOICE (#73): Golu ki awaaz — the auto-read toggle. */}
+        {/* THE UNIVERSAL VOICE (#73): Quill ki awaaz — the auto-read toggle. */}
         <div className="pt-2 mt-2 border-t border-zinc-100">
           <label className="flex items-center justify-between gap-3 min-h-[44px] cursor-pointer select-none">
             <span className="min-w-0">
               <span className="block text-[13px] font-semibold text-zinc-800 leading-tight">
-                Golu ki awaaz (auto-speak)
+                Quill ki awaaz (auto-speak)
               </span>
               <span className="block text-[11px] text-zinc-400 leading-tight mt-0.5">
-                Har jawab Golu khud parhe — bina mic ke bhi sun kar samajh aayega
+                Har jawab Quill khud parhe — bina mic ke bhi sun kar samajh aayega
               </span>
             </span>
             <input
@@ -305,12 +305,12 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
                 setAutoSpeakState(on);
                 if (setAutoSpeak(on)) {
                   if (!on) stopSpeaking();
-                  flashSaved(on ? "Golu ab jawab parhe ga" : "Auto-speak band");
+                  flashSaved(on ? "Quill ab jawab parhe ga" : "Auto-speak band");
                 } else {
                   flashSaveFail();
                 }
               }}
-              aria-label="Golu ki awaaz auto-speak toggle"
+              aria-label="Quill ki awaaz auto-speak toggle"
             />
             <span
               aria-hidden="true"
@@ -421,7 +421,7 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
             <button
               onClick={handleRemoveKey}
               className="w-11 h-11 rounded-lg flex items-center justify-center text-emerald-700 hover:bg-emerald-100 transition shrink-0"
-              title="Remove your key — back to the SonarDocs key"
+              title="Remove your key — back to the QuillBit key"
               aria-label="Remove your Gemini key"
             >
               <Trash2 className="w-4 h-4" />
@@ -432,7 +432,7 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
         <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 mb-3 flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-zinc-400 shrink-0" />
           <p className="text-[11.5px] text-zinc-500 leading-snug">
-            Filhaal AI SonarDocs ke shared key par chal raha hai — apni kabhi bhi laga sakte hain.
+            Filhaal AI QuillBit ke shared key par chal raha hai — apni kabhi bhi laga sakte hain.
           </p>
         </div>
       )}

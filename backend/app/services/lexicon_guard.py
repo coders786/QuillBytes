@@ -7,7 +7,7 @@ Purpose: a fluent hallucinated word in Arabic script looks perfectly natural
 to a reviewer. This guard flags question-text words that were NEVER seen in
 this institution's own APPROVED papers (human-reviewed = ground truth). The
 vocabulary self-calibrates from the accumulation of approved extractions, so
-the more the institution uses SonarDocs, the quieter and sharper the guard
+the more the institution uses QuillBit, the quieter and sharper the guard
 gets. Below the calibration floor it stays silent (no false-flag flood on a
 tenant's very first batch).
 

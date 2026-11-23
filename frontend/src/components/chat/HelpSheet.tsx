@@ -29,13 +29,13 @@ export default function HelpSheet({ onClose }: { onClose: () => void }) {
     },
     {
       icon: <Camera className="w-6 h-6" strokeWidth={2.25} />,
-      title: "2. Golu ko bataein",
-      body: "Likhein ya purani paper ki photo bhejein — kis class ka, kaunsa subject, kitne marks. Photo se Golu sab khud parh leta hai.",
+      title: "2. Quill ko bataein",
+      body: "Likhein ya purani paper ki photo bhejein — kis class ka, kaunsa subject, kitne marks. Photo se Quill sab khud parh leta hai.",
     },
     {
       icon: <FileEdit className="w-6 h-6" strokeWidth={2.25} />,
       title: "3. Seedha karein",
-      body: "Jo ghalat lage us par tap karein aur likh dein — 'Question 4 ke marks barha dein'. Golu wahi hissa theek karta hai, poora page dobara nahi banata.",
+      body: "Jo ghalat lage us par tap karein aur likh dein — 'Question 4 ke marks barha dein'. Quill wahi hissa theek karta hai, poora page dobara nahi banata.",
     },
     {
       icon: <Download className="w-6 h-6" strokeWidth={2.25} />,
@@ -46,12 +46,12 @@ export default function HelpSheet({ onClose }: { onClose: () => void }) {
 
   const voiceSteps: Array<{ title: string; body: string }> = [
     {
-      title: "Bol kar likhein",
-      body: "Message box ke mic par ek tap karein aur boliye — aap ki baat wahan likh di jayegi. Urdu, English aur Sindhi teeno chalti hain; likhte waqt zubaan badal sakte hain.",
+      title: "Quill se baat karein",
+      body: "Prompt bar ke upar jo kaala Quill button hai — us par ek tap karein aur live call shuru: boliye, Quill sunta hai aur awaaz mein jawab deta hai. Urdu, English aur Sindhi teeno chalti hain. Call ke baad 'Call ki baat chat mein le jayein' dabayein to baat message ban jayegi.",
     },
     {
-      title: "Awaaz se hukam",
-      body: "Boliye 'bhej do' to message chala jayega, 'naya chat' se naya paper, 'madad' se yeh guide, 'settings kholen' se settings. Golu ki jawab par speaker ka button hai — wo aap ko parh kar suna dega.",
+      title: "Call band karein",
+      body: "Laal button ya Esc se call khatam hoti hai. Jab tak bubble khula hai, mic chalta hai — bubble band karte hi mic ki awaaz turant band.",
     },
   ];
 
@@ -100,9 +100,9 @@ export default function HelpSheet({ onClose }: { onClose: () => void }) {
             </div>
           ))}
 
-          {/* THE UNIVERSAL VOICE (#73): its own taught section — the elder
-              discovers the mic and the spoken commands the same way they
-              discovered everything else: plain Roman Urdu, big words. */}
+          {/* THE ONE VOICE DOOR (#81): its own taught section — the elder
+              discovers the floating Quill call the same way they discovered
+              everything else: plain Roman Urdu, big words. */}
           <div className="rounded-2xl border-2 border-dashed border-zinc-300 bg-white px-4 py-4">
             <p className="flex items-center gap-2 text-[15px] font-bold text-zinc-900 mb-3">
               <Mic className="w-5 h-5" strokeWidth={2.25} />
@@ -117,7 +117,7 @@ export default function HelpSheet({ onClose }: { onClose: () => void }) {
           </div>
 
           <p className="text-[14px] text-zinc-500 leading-relaxed px-1 pb-2">
-            Golu aap ki baatein yaad rakhta hai — agli dafa naya chat kholein
+            Quill aap ki baatein yaad rakhta hai — agli dafa naya chat kholein
             to bhi class, subject aur pichla format saath aata hai. Aur
             &quot;Copy&quot; button se purane paper ki naya wala foran ban
             jata hai.
