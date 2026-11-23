@@ -129,6 +129,9 @@ export default function QuillCall({ onHandoff, onOpenSettings }: QuillCallProps)
           if (who === "you") setInterimYou(text);
           else setInterimQuill(text);
         },
+        onLine: (line) => {
+          setLines((prev) => [...prev, line]);
+        },
         onSpeaking: (v) => {
           speakingRef.current = v;
           setSpeaking(v);

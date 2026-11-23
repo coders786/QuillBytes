@@ -55,6 +55,8 @@ export interface CallCallbacks {
   onStatus: (text: string) => void;
   /** Live, still-moving caption for the side currently talking. */
   onInterim: (who: "you" | "quill", text: string) => void;
+  /** A settled line during the call — the rolling strip shows it now. */
+  onLine?: (line: CallLine) => void;
   /** The mic loudness 0..1 — the rings follow it. */
   onMicLevel: (level: number) => void;
   /** Quill's loudness 0..1 — the rings follow it while he talks (L1). */
@@ -279,9 +281,13 @@ export class CallEngine {
       try {
         await this.runLegs();
         return;
-      } catch {
+      } catch (e) {
         if (this.stopped) return;
         // the relay is refused — drop the leg cleanly, the walkie takes over
+        console.warn(
+          "[call] relay refused — the walkie takes over:",
+          (e as { message?: string })?.message || "unknown"
+        );
         try {
           this.legAbort?.abort();
         } catch {
@@ -497,14 +503,18 @@ export class CallEngine {
   /** Fold the in-flight words into the transcript (a turn completed). */
   private settleTurn(): void {
     if (this.lastInput) {
-      this.transcript.push({ who: "you", text: this.lastInput });
-      this.context.push({ who: "you", text: this.lastInput });
+      const line = { who: "you" as const, text: this.lastInput };
+      this.transcript.push(line);
+      this.context.push(line);
+      this.cb.onLine?.(line);
       this.cb.onInterim("you", "");
       this.lastInput = "";
     }
     if (this.lastOutput) {
-      this.transcript.push({ who: "quill", text: this.lastOutput });
-      this.context.push({ who: "quill", text: this.lastOutput });
+      const line = { who: "quill" as const, text: this.lastOutput };
+      this.transcript.push(line);
+      this.context.push(line);
+      this.cb.onLine?.(line);
       this.cb.onInterim("quill", "");
       this.lastOutput = "";
     }
@@ -672,13 +682,17 @@ export class CallEngine {
         const quill = String(body.quill || "").trim();
         this.turnFailed = false;
         if (you) {
-          this.transcript.push({ who: "you", text: you });
-          this.context.push({ who: "you", text: you });
+          const line = { who: "you" as const, text: you };
+          this.transcript.push(line);
+          this.context.push(line);
+          this.cb.onLine?.(line);
           this.cb.onInterim("you", "");
         }
         if (quill) {
-          this.transcript.push({ who: "quill", text: quill });
-          this.context.push({ who: "quill", text: quill });
+          const line = { who: "quill" as const, text: quill };
+          this.transcript.push(line);
+          this.context.push(line);
+          this.cb.onLine?.(line);
         }
         if (this.context.length > 12) this.context = this.context.slice(-12);
         if (quill) this.speakDevice(quill);
