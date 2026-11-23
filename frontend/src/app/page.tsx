@@ -27,6 +27,7 @@ import OnboardingFlow from "@/components/chat/OnboardingFlow";
 import VoiceSpeakButton from "@/components/chat/VoiceSpeakButton";
 import HelpSheet from "@/components/chat/HelpSheet";
 import SettingsModal from "@/components/chat/SettingsModal";
+import CallOverlay from "@/components/chat/CallOverlay";
 import SavedDocsPanel, {
   collectSavedDocs,
   type SavedDocRow,
@@ -768,6 +769,8 @@ export default function ChatPage() {
   const [savedOpen, setSavedOpen] = useState(false);
   // SETTINGS (profile + Bring your Own Key) — one calm home, in the header.
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // #80 THE GOLU CALL — the phone screen that talks back
+  const [callOpen, setCallOpen] = useState(false);
   const [savedViewer, setSavedViewer] = useState<SavedDocRow | null>(null);
   const savedCaptureRef = useRef<A4CaptureHandle | null>(null);
   const savedPreviewRef = useRef<A4PreviewHandle | null>(null);
@@ -4614,6 +4617,7 @@ export default function ChatPage() {
               hasAttachments={pendingFiles.length > 0}
               onVoiceCommand={handleVoiceCommand}
               voiceMedium={teacherMemory?.medium ?? null}
+              onStartCall={() => setCallOpen(true)}
             />
           </div>
         </footer>
@@ -4991,6 +4995,21 @@ export default function ChatPage() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onRedoProfile={handleRedoProfile}
+      />
+
+      {/* THE GOLU CALL (#80) — a Gemini live conversation: Golu speaks and
+          listens like a phone call; when it ends, the call's words can
+          land straight in the composer as the next message's draft. */}
+      <CallOverlay
+        open={callOpen}
+        onClose={() => setCallOpen(false)}
+        onOpenSettings={() => {
+          setCallOpen(false);
+          setSettingsOpen(true);
+        }}
+        onHandoff={(text) => {
+          setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n\n${text}` : text));
+        }}
       />
 
       {/* THE FIRST MEETING, FIRST TIME = THE FULL-SCREEN TAKEOVER (#74): the

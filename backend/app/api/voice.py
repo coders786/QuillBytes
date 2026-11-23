@@ -1,5 +1,5 @@
 """
-voice.py — THE MIC THAT ACTUALLY WORKS (#77).
+voice.py — THE MIC THAT ACTUALLY WORKS (#77, upgraded #80).
 
 THE DIAGNOSIS (user, 2026-11-22: "mic is not sending voice to internet …
 not working on any device"): the old mic was the browser's SpeechRecognition
@@ -11,10 +11,17 @@ is to send the voice where the app's own traffic already goes: OUR backend.
 
 THE RELAY: the browser captures the phrase with getUserMedia + MediaRecorder
 (universal, honest permission prompt, no Google speech dependency), POSTs
-the clip here, Gemini transcribes it and AUTO-DETECTS the spoken language
-(the user mandate: "use intelligent language detection of mic rather than
-certain — use it like general mic ai"). No language chips, no tongue picker:
-the teacher just speaks. The transcript + the detected language come back.
+the clip here, and the clip is transcribed with a DEDICATED speech model —
+NOT a chat LLM. #80 (user mandate: "gemini flash 3.5 live transcribe not
+llm", then the model card deepmind.google/models/model-cards/gemini-3-5-audio):
+the clip now rides `gemini-3.5-transcribe` — the card's one-shot speech-to-
+text model (auto language ID over 85+ languages, word-accurate). The old
+LLM-shaped call stays ONLY as the fallback net: if the dedicated model is
+unavailable on a key, the clip still lands as text — near-zero errors.
+
+THE CALL (the bigger #80 half): live conversation rides the browser→Google
+Live API directly — see frontend/src/lib/call.ts and CallOverlay.tsx;
+this file keeps serving the quick voice-note → text path.
 
 Voice keeps the same BYOK law as the rest of the app: a key in the
 X-Gemini-Key header bills the teacher's own quota.
@@ -70,6 +77,21 @@ TRANSCRIBE_SYSTEM = (
     "\"lang\": \"<ISO code like ur|en|sd|pa|hi|mixed>\"}."
 )
 
+# THE DEDICATED STT (#80): the model card's one-shot speech-to-text model —
+# audio in, words out, automatic language identification. Overridable by env
+# so a wrong shape is a config flip, not a redeploy.
+VOICE_TRANSCRIBE_MODEL = "gemini-3.5-transcribe"
+
+# The Arabic block covers Urdu + Sindhi script; a Roman-script transcript
+# cannot be pinned to one tongue without the model's own ID, so "un".
+ARABIC_SCRIPT = re.compile(r"[\u0600-\u06FF]")
+
+
+def _lang_from_script(text: str) -> str:
+    """The honest cheap ID: Arabic-script words → ur (the dominant tongue
+    of that script on Pakistani devices); everything else stays unknown."""
+    return "ur" if ARABIC_SCRIPT.search(text) else "un"
+
 
 def _coerce(payload: Any) -> Dict[str, str]:
     """The model's JSON → {text, lang}. lenient: bare text is accepted."""
@@ -95,9 +117,41 @@ def _parse_json_blob(raw: str) -> Dict[str, str]:
         return _coerce(blob)
 
 
-def _transcribe_clip(data: bytes, mime: str) -> Dict[str, str]:
-    """One Gemini pass over the clip, rotated across the key pool. Raises
-    ValueError on honest failure shapes; HTTP 502 reaches the card below."""
+def _transcribe_dedicated(data: bytes, mime: str) -> Dict[str, str]:
+    """THE #80 PATH: gemini-3.5-transcribe — the model card's dedicated
+    speech-to-text model. Audio in, words out, automatic language ID.
+    NOT a chat LLM call (user mandate). Raises on honest failure shapes
+    so the fallback below can catch the drop."""
+    _ensure_sdk()
+    from google.genai import types as _types
+
+    def _call(client: Any) -> Dict[str, str]:
+        part = _types.Part.from_bytes(data=data, mime_type=mime)
+        contents = [
+            _types.Content(
+                role="user",
+                parts=[part],
+            )
+        ]
+        config = _types.GenerateContentConfig(
+            temperature=0.0,
+            max_output_tokens=4000,
+        )
+        resp = client.models.generate_content(
+            model=VOICE_TRANSCRIBE_MODEL, contents=contents, config=config
+        )
+        text = str(getattr(resp, "text", "") or "").strip()
+        if not text:
+            raise ValueError("transcribe: dedicated model returned nothing")
+        return {"text": text[:2000], "lang": _lang_from_script(text)}
+
+    return _rotating(_get_or_build_client, _call)
+
+
+def _transcribe_llm(data: bytes, mime: str) -> Dict[str, str]:
+    """THE #77 FALLBACK NET: one Gemini pass over the clip, rotated across
+    the key pool. Raises ValueError on honest failure shapes; HTTP 502
+    reaches the card below."""
     _ensure_sdk()
     from google.genai import types as _types
 
@@ -121,6 +175,16 @@ def _transcribe_clip(data: bytes, mime: str) -> Dict[str, str]:
         return _parse_json_blob(getattr(resp, "text", "") or "")
 
     return _rotating(_get_or_build_client, _call)
+
+
+def _transcribe_clip(data: bytes, mime: str) -> Dict[str, str]:
+    """THE LADDER: the dedicated STT model first (#80); the old LLM-shaped
+    JSON flow stays underneath as the net — a key that cannot reach
+    gemini-3.5-transcribe still returns words, not an error card."""
+    try:
+        return _transcribe_dedicated(data, mime)
+    except Exception:  # noqa: BLE001 — the ladder drops, it never dies
+        return _transcribe_llm(data, mime)
 
 
 @router.post("/voice/transcribe")

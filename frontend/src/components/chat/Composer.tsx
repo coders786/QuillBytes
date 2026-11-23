@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { Camera, ImagePlus, Send } from "@/components/icons";
+import { Camera, ImagePlus, Phone, Send } from "@/components/icons";
 import VoiceMic from "./VoiceMic";
 import type { VoiceCommand } from "@/lib/voice";
 
@@ -41,6 +41,7 @@ export default function Composer({
   hasAttachments,
   onVoiceCommand,
   voiceMedium,
+  onStartCall,
 }: {
   value: string;
   onChange: (v: string) => void;
@@ -56,6 +57,8 @@ export default function Composer({
   onVoiceCommand?: (cmd: VoiceCommand) => void;
   /** #72's medium answer drives the starting tongue. */
   voiceMedium?: string | null;
+  /** #80: THE CALL — opens the Golu call screen (Gemini live voice). */
+  onStartCall?: () => void;
 }) {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const galleryRef = useRef<HTMLInputElement | null>(null);
@@ -136,6 +139,22 @@ export default function Composer({
           >
             <Camera className="w-[18px] h-[18px]" />
           </button>
+          {/* THE CALL (#80): Golu as a phone call — press it and the whole
+              screen becomes a live conversation: Golu speaks, listens,
+              both sides captioned, hang up any time. The mic beside it
+              stays the quick voice-note → text. */}
+          {onStartCall && (
+            <button
+              type="button"
+              onClick={onStartCall}
+              disabled={sending || disabled}
+              className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-emerald-600 hover:bg-emerald-50 disabled:opacity-40 transition"
+              title="Golu se baat karein — call lagayein"
+              aria-label="Golu se baat karein — call lagayein"
+            >
+              <Phone className="w-[18px] h-[18px]" />
+            </button>
+          )}
           {/* THE UNIVERSAL MIC (#73): dictation lands in the textarea;
               exact-match commands ("bhej do", "naya chat", "madad",
               "settings kholen") call the app's functions instead. */}
