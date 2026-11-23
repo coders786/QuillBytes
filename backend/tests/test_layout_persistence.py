@@ -65,7 +65,8 @@ def _script_agent(monkeypatch, steps, author_html=GOOD_HTML):
 
     def _fake_author(client, types, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
-                     language=None, weight="light", model=None):
+                     language=None, weight="light", model=None,
+                     thinking_floor_override=None):
         return author_html
 
     monkeypatch.setattr(ca, "_rotating", _fake_rotating)
@@ -106,7 +107,8 @@ def test_document_persists_through_the_router(api, monkeypatch):
 
     def _fake_author(client, types, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
-                     language=None, weight="light", model=None):
+                     language=None, weight="light", model=None,
+                     thinking_floor_override=None):
         seen_ops.append(operation)
         return v2 if current_html else GOOD_HTML
 

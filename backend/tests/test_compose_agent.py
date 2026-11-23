@@ -115,7 +115,8 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
 
     def _fake_author(client, types, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
-                     language=None, weight="light", model=None):
+                     language=None, weight="light", model=None,
+                     thinking_floor_override=None):
         recorded["author_calls"] += 1
         recorded["author_requests"].append({
             "instruction": instruction,
@@ -126,6 +127,7 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
             "language": language,
             "weight": weight,
             "model": model,
+            "thinking_floor_override": thinking_floor_override,
         })
         if author_fail or author_result == "none":
             return None
@@ -236,30 +238,95 @@ def test_model_select_registry_pins_the_teacher_facing_choices():
 # THE 2026-11-24 ARCHITECTURE LAW — "use a flash lite model for chating and
 # function calling flash lite on medium thinking and use code execution on
 # paper model... if it's thinking than it should generating things not
-# handing over things"
+# handing over things" — and its SAME-DAY quick-quill amendment: "is my
+# general quill not that much intelligent to understand urdu and think about
+# it a little?? don't restrain or restrict it's thinking to using functions.
+# make it output quickly because i have to wait 1min"
 # ---------------------------------------------------------------------------
 
-def test_chat_brain_is_always_flash_lite_medium():
-    """ONE STEADY BRAIN: the chat loop rides Flash-Lite at MEDIUM thinking on
-    every turn — plain talk, Sindhi with photos, an explicit OCR ask, files.
-    The old per-source escalation (3.5-flash / 3.6-flash on the chat loop)
-    is dead: the brain that thinks must be the brain that generates, and the
-    heavy reading belongs to the PAPER engine now."""
+def test_chat_brain_thinks_a_little_on_plain_talk_medium_on_work():
+    """THE TWO-LANE LAW: the chat loop stays Flash-Lite on every turn, but
+    the thinking is FREE and sized to the ask — plain talk and greetings ride
+    LOW (the reply starts fast, the 1-minute wait dies); real work (photos,
+    PDFs, an explicit solve/OCR ask) rides MEDIUM (routing accuracy — a
+    misfired digitize/batch call costs the teacher a whole minute). The
+    thinking is never tied to function-calling either way."""
     assert (ca.COMPOSER_MODEL, ca.COMPOSER_THINKING) == (
-        "gemini-3.5-flash-lite", "medium"
+        "gemini-3.5-flash-lite", "low"
     )
+    # THE LOW LANE — plain talk, plain asks, no sources on the turn:
     for kwargs in (
-        {},  # plain talk
-        {"images": ["data:image/jpeg;base64,AAA"], "user_text": "mujhy sindhi ka paper banado jo dia hai mene"},
-        {"files": [{"name": "old.pdf", "mime": "application/pdf"}], "user_text": "isay type kar do"},
-        {"user_text": "ocr this paper and digitize it"},
-        {"history": [{"text": "سندhi ۾ ڪجهه پراڻي ڳالھ"}], "images": ["data:image/png;base64,BBB"] * 4},
+        {},  # salam / greeting
+        {"user_text": "sirf mcqs rakho aur baki sab delete kardo"},  # a text-only edit ask
+        {"user_text": "class 8 ka science test banao"},
+        {"history": [{"text": "kya haal hai"}], "user_text": "theek hoon, ek letter likh do"},
     ):
         text = kwargs.pop("user_text", "")
         hist = kwargs.pop("history", [])
         assert ca.smart_route_chat_model(text, hist, **kwargs) == (
-            ca.COMPOSER_MODEL, ca.COMPOSER_THINKING
+            ca.COMPOSER_MODEL, "low"
         )
+    # THE MEDIUM LANE — real work rides the turn (or the words demand it):
+    for kwargs in (
+        {"images": ["data:image/jpeg;base64,AAA"], "user_text": "mujhy sindhi ka paper banado jo dia hai mene"},
+        {"files": [{"name": "old.pdf", "mime": "application/pdf"}], "user_text": "isay type kar do"},
+        {"user_text": "ocr this paper and digitize it"},
+        {"user_text": "solve this paper for me"},
+    ):
+        text = kwargs.pop("user_text", "")
+        hist = kwargs.pop("history", [])
+        assert ca.smart_route_chat_model(text, hist, **kwargs) == (
+            ca.COMPOSER_MODEL, "medium"
+        )
+
+
+def test_edit_round_waives_thinking_floor_without_new_sources():
+    """THE EDIT ROUND'S THINKING WAIVER: an edit on the live html with no new
+    photo/PDF needs no ink reading (the sheet's letters are already digital)
+    — the Urdu/Sindhi medium floor is waived to low. Any real source (a
+    photo, a PDF, an image data url) or a non-edit round keeps the floors."""
+    # a pure-text edit on the live document: waived
+    assert ca.edit_thinking_override(True, "<html>...</html>") == "low"
+    assert ca.edit_thinking_override(True, "<div class='page'>سندhi</div>") == "low"
+    # new ink rides the turn: the deep eyes stay
+    assert ca.edit_thinking_override(
+        True, "<html></html>", images=["data:image/png;base64,AAA"]
+    ) is None
+    assert ca.edit_thinking_override(
+        True, "<html></html>", files=[{"name": "a.pdf"}]
+    ) is None
+    assert ca.edit_thinking_override(
+        True, "<html></html>", image_data_url="data:image/png;base64,BBB"
+    ) is None
+    # creates and html-less rounds never waive
+    assert ca.edit_thinking_override(False, "<html></html>") is None
+    assert ca.edit_thinking_override(True, "") is None
+
+
+def test_architect_thinking_override_lands_on_current_models():
+    """The floor override lands on current-generation thinking (levels), and
+    the plain floors still stand without it."""
+    _genai, types = ca._ensure_sdk()
+
+    class _Cfg:
+        def __init__(self, **kw):
+            self.kw = kw
+
+    class _T:
+        ThinkingConfig = staticmethod(lambda **kw: _Cfg(**kw))
+
+    # a Sindhi edit with no new sources: the waiver lands
+    low = arch.thinking_config_for(_T, False, "sindhi", "light", thinking_floor_override="low")
+    assert low.kw["thinking_level"] == "low"
+    # an Urdu edit with no new sources: the waiver lands
+    low_ur = arch.thinking_config_for(_T, False, "urdu", "heavy", thinking_floor_override="low")
+    assert low_ur.kw["thinking_level"] == "low"
+    # without the override the floors stand (medium for Urdu/Sindhi)
+    sindhi = arch.thinking_config_for(_T, False, "sindhi", "light")
+    assert sindhi.kw["thinking_level"] == "medium"
+    # a junk override is ignored, not crashed on
+    kept = arch.thinking_config_for(_T, False, "sindhi", "light", thinking_floor_override="banana")
+    assert kept.kw["thinking_level"] == "medium"
 
 
 def test_paper_route_constants_pin_the_two_engines():
@@ -2063,7 +2130,8 @@ def test_exam_safety_net_injects_the_canonical_base(monkeypatch):
 
     def _fake_author(client, types_, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
-                     language=None, weight="light", model=None):
+                     language=None, weight="light", model=None,
+                     thinking_floor_override=None):
         captured["base_html"] = base_html
         captured["operation"] = operation
         return GOOD_HTML

@@ -192,20 +192,29 @@ def smart_route_chat_model(
 ) -> Tuple[str, str]:
     """The chat brain — (chat_model, thinking_level) for one turn.
 
-    User mandate (2026-11-24): "use a flash lite model for chating and
-    function calling flash lite on medium thinking" — the router is now a
-    CONSTANT: Flash-Lite on every turn, MEDIUM thinking, no escalation. The
-    old per-source escalation (3.5-flash / 3.6-flash on the chat loop) is
-    dead: it made the lite brain hand its deep reading over to a second
-    engine that re-read everything from scratch (and in a capacity storm
-    both legs died — the thinking wasted). The chat loop only converses and
-    fires function calls; the PAPER ENGINE owns the attachments and does
-    the heavy reading + generation in ONE thinking stream.
+    THE TWO-LANE LAW (user mandate, 2026-11-24: "is my general quill not that
+    much intelligent to understand urdu and think about it a little?? don't
+    restrain or restrict it's thinking to using functions. make it output
+    quickly because i have to wait 1min"): the chat brain stays Flash-Lite on
+    every turn, but its thinking is FREE and sized to the ask —
+      plain talk          -> LOW  (a little reasoning, the reply starts fast)
+      real work on the turn -> MEDIUM (photos/PDFs to route, an explicit
+                                solve/OCR ask — a misfired digitize/batch
+                                call costs the teacher a whole minute)
+    The thinking is never tied to function-calling: the brain reasons about
+    the words FIRST (their language, the document on screen, the intent) and
+    only then acts. The old always-medium law made even "salam" wait; the
+    heavy document reading belongs to the PAPER engine either way.
 
     The signature and the (model, thinking) tuple stay — callers and tests
-    are untouched; the route is simply always the same steady brain."""
-    del user_text, history, files, images, image_data_url  # the law ignores inputs
-    return COMPOSER_MODEL, COMPOSER_THINKING
+    are untouched."""
+    del history  # the model is one steady brain; only the work decides
+    has_sources = bool(files or images or image_data_url)
+    heavy_ask = bool(_OCR_ASK_RE.search(user_text or ""))
+    return (
+        COMPOSER_MODEL,
+        COMPOSER_THINKING if not (has_sources or heavy_ask) else "medium",
+    )
 
 
 PAPER_MODEL_REGISTRY: Dict[str, str] = {
@@ -359,6 +368,10 @@ _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate
 AGENT_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full HTML/CSS control and Vision QA. You build pixel-perfect A4 documents inside a mobile-first guided chat for SCHOOL TEACHERS (not tech-savvy): NEVER mention JSON, tools, prompts, models, tokens, schemas, HTML, CSS or "the system".
 
 ### TODAY: {_today_line()} (Asia/Karachi) — the real current date. "Latest paper" means THIS year's paper; guessing a stale year or an old syllabus is a bug.
+
+### UNDERSTAND FIRST (Urdu is first-class — hard law): before answering or acting, silently parse the teacher's FULL message — Roman Urdu, Urdu script, Sindhi, English, mixed script, classroom shorthand ("sirf mcqs rakho", "baki sab hata do", "english wale bhi"), abbreviations, Eastern or Western digits. Read it against the document on screen and the conversation so far. NEVER answer a half-reading and NEVER fire a tool on one — the meaning comes first, the action second. Genuinely ambiguous after a real read -> ONE short question, nothing more.
+
+### THINK FREE (your thinking is your own — never a function script): reason as much as the ask truly needs and no more — what the words mean, what the document on screen has, what must change or be built. Your thinking is for UNDERSTANDING, not for narrating tool choreography; tools are just your hands. A simple ask: one clean call or one clean reply, immediately. A heavy ask: plan quietly inside your thinking, then act in as few calls as possible. Never spend the teacher's time performing reasoning they cannot use.
 
 ### NEW DOCUMENT — the guided onboarding (plain text, the UI renders the cards):
 When the teacher starts a NEW document and details are missing, do NOT build yet. Speak:
@@ -1151,6 +1164,30 @@ def ask_weight_english(
     ):
         return "heavy"
     return "light"
+
+
+def edit_thinking_override(
+    is_edit: bool,
+    current_html: str,
+    files: Optional[List[Dict[str, Any]]] = None,
+    images: Optional[List[str]] = None,
+    image_data_url: Optional[str] = None,
+) -> Optional[str]:
+    """THE EDIT ROUND'S THINKING WAIVER (user mandate, 2026-11-24: "make it
+    output quickly because i have to wait 1min before the shit output"): an
+    edit on a document that is ALREADY digital text needs no ink reading —
+    the sheet's letters live in the current html, not in an image — so the
+    Urdu/Sindhi MEDIUM floor (built for reading photographs' nuqta clusters)
+    buys nothing and the teacher pays its wait for nothing. Returns "low"
+    when the language floors may be waived, None (the floors stand) when the
+    round still reads real sources: any attached PDF/file, any photo — a new
+    photo means new ink, and new ink keeps the deep eyes. Pure arithmetic:
+    zero added latency."""
+    if not is_edit or not (current_html or "").strip():
+        return None
+    if files or images or image_data_url:
+        return None
+    return "low"
 
 
 def language_thinking_config(
@@ -2102,6 +2139,16 @@ def _author_candidate(
             current_html = ""
     language = _generation_language(state, contents)
     weight = ask_weight_english(intake=state.get("intake"), text=user_text or instruction, artifact=current)
+    # THE EDIT ROUND'S THINKING WAIVER (the "output quickly" mandate): a
+    # pure-text edit on the live html — no new photo/PDF riding — waives the
+    # Urdu/Sindhi medium floor; the ink evidence is already digital.
+    floor_override = edit_thinking_override(
+        is_edit=(current is not None and not is_new and bool(current_html)),
+        current_html=current_html,
+        files=state.get("files") or [],
+        images=state.get("_images") or [],
+        image_data_url=(state.get("_images") or [None])[0],
+    )
 
     def _call(client: Any) -> Optional[str]:
         return arch.author_document(
@@ -2114,6 +2161,7 @@ def _author_candidate(
             language=language,
             weight=weight,
             model=author_chain.current,
+            thinking_floor_override=floor_override,
         )
 
     # THE ENGINE CHAIN ON THE AUTHOR (#58): the live probe caught the

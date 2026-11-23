@@ -119,9 +119,10 @@ def health_check():
         "thinking_level": settings.GEMINI_THINKING_LEVEL,
         "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
         # THE COMPOSE ARCHITECTURE (user mandate 2026-11-24: flash-lite for
-        # chat + function calling at medium thinking; code execution on the
-        # paper model — one brain reads, thinks and writes, no handoff):
-        # published so the UI and support can verify the law is live.
+        # chat — thinking free and sized to the ask (low plain talk, medium
+        # when real work rides the turn); code execution on the paper model
+        # — one brain reads, thinks and writes, no handoff): published so
+        # the UI and support can verify the law is live.
         "compose_architecture": {
             "chat_model": COMPOSER_MODEL,
             "chat_thinking": COMPOSER_THINKING,

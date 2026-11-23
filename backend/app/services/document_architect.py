@@ -97,13 +97,25 @@ def _normalize_language(raw: Optional[str]) -> str:
 
 
 def thinking_config_for(
-    types: Any, is_legacy: bool, language: Optional[str], weight: Optional[str] = None
+    types: Any,
+    is_legacy: bool,
+    language: Optional[str],
+    weight: Optional[str] = None,
+    thinking_floor_override: Optional[str] = None,
 ) -> Any:
     """The author engine's smart thinking band (the 'smart modeling and
     thinking' mandate): English thinks LOW so the loadout stays fast (a heavy
     ask — a long brief, a big document — thinks MEDIUM); Sindhi/Urdu keep
     their medium floor. Legacy (2.5) models speak budgets, current speak
-    levels."""
+    levels.
+
+    THE EDIT OVERRIDE (user mandate, 2026-11-24: "make it output quickly
+    because i have to wait 1min"): when the caller proves the round needs no
+    ink reading (an edit on a document that is ALREADY digital text — no new
+    photo/PDF riding), the language floors are waived: the sheet's nuqta
+    evidence lives in the html, not in an image, so the deep medium wait buys
+    nothing. `thinking_floor_override` ('low') lands only on current models;
+    legacy 2.5 engines keep their budget shape."""
     lang = _normalize_language(language)
     heavy = weight == "heavy"
     if is_legacy:
@@ -114,6 +126,8 @@ def thinking_config_for(
     level = LANGUAGE_THINKING_FLOOR[lang]
     if lang == "english" and heavy:
         level = ENGLISH_HEAVY_LEVEL
+    if thinking_floor_override in ("low", "medium", "high"):
+        level = thinking_floor_override
     return types.ThinkingConfig(thinking_level=level, include_thoughts=False)
 
 
@@ -191,6 +205,19 @@ paper" means THIS year's paper; a stale year is a bug.
     Zoom FIRST, read SECOND, write the document THIRD — the sheet you cannot read is the
     sheet you must crop again, never the sheet you invent. Signature strokes, stamps and
     logos are marked [signature]/[stamp]/[logo] — never read as letters.
+12. EDIT PRECISION — THE SWEEP LAW (hard, user mandate 2026-11-24: the "sirf mcqs rakho"
+    edit must be exact and quick): an edit changes ONLY what the instruction names.
+    A KEEP-ONLY ask ("sirf mcqs rakho", "only section A", "sirf economy ke sawal") removes
+    EVERY non-matching question/section — and when the words exclude a variant too
+    ("english wale mcqs bhi hata do"), that variant goes as well: EVERY matching question,
+    every language duplicate, no survivor the words named for removal. A removal ask removes
+    EVERY matching question/block in all its variants. After any sweep: renumber the
+    survivors cleanly in sequence, recompute every printed per-section marks line and the
+    total to match what survives (marks arithmetic must add up — rule 4), and keep the
+    document's page economy honest (never leave a page holding one orphan line). Everything
+    the words do NOT name stays EXACTLY as-is: same order, same sections, same style block,
+    same header, same wording. A partial sweep (some named questions left behind) or a
+    silently reflowed untouched section is a defect, not helpfulness.
 
 {_HONORIFIC_RULE}"""
     return _AUTHOR_SYSTEM_PROMPT
@@ -652,15 +679,21 @@ def author_document(
     language: Optional[str] = None,
     weight: str = "light",
     model: Optional[str] = None,
+    thinking_floor_override: Optional[str] = None,
 ) -> Optional[str]:
     """THE DE-SKILLED AUTHOR: one call on gemini-3.5-flash that outputs the
     COMPLETE self-contained A4 HTML for the document. `base_html` is the
     picked template's full HTML (the style base); `current_html` is the live
     document on an edit (full read/write — the model rewrites ALL of it).
     Returns the sanitized HTML, or None on failure (the tool result reports
-    it honestly). One corrective retry on garbage."""
+    it honestly). One corrective retry on garbage. `thinking_floor_override`
+    waives the language thinking floors on a proven no-ink-reading round
+    (see thinking_config_for — the 'output quickly' mandate)."""
     is_legacy = DOCUMENT_MODEL.startswith("gemini-2.5")
-    thinking = thinking_config_for(types, is_legacy, language, weight)
+    thinking = thinking_config_for(
+        types, is_legacy, language, weight,
+        thinking_floor_override=thinking_floor_override,
+    )
     gen_model = model or DOCUMENT_MODEL
     blocks: List[str] = []
     if base_html:
@@ -681,7 +714,9 @@ def author_document(
     if current_html:
         blocks.append(
             "CURRENT DOCUMENT (full read/write — you rewrite the COMPLETE html, "
-            "preserving what the instruction does not change):\n" + current_html
+            "preserving what the instruction does not change — rule 12's precision "
+            "law applies with full force: only the named change moves, everything "
+            "else stays byte-identical):\n" + current_html
         )
     blocks.append(
         f"INSTRUCTION (operation: {operation}, doc id: {doc_id}):\n{instruction}"

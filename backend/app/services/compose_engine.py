@@ -57,7 +57,16 @@ from app.services.gemini_provider import (
 )
 
 COMPOSER_MODEL = "gemini-3.5-flash-lite"  # the CHAT loop — cheap, fast, tool-driven
-COMPOSER_THINKING = "medium"  # user mandate: medium thinking
+# THE QUICK QUILL (user mandate, 2026-11-24: "make it output quickly because i
+# have to wait 1min before the shit output... don't restrain or restrict it's
+# thinking to using functions... is my general quill not that much intelligent
+# to understand urdu and think about it a little??"): the chat brain's DEFAULT
+# thinking is LOW — a little free reasoning on every turn (understanding the
+# teacher's Urdu/Roman Urdu/Sindhi words, the document on screen, what to do),
+# never a function-choreography script, and never the medium wait. Turns that
+# carry real work (photos, PDFs, an explicit solve/OCR ask) ride MEDIUM — see
+# smart_route_chat_model; the doc's heavy reading is the paper engine's job.
+COMPOSER_THINKING = "low"
 # The paper itself is composed by the APPROPRIATE model: gemini-3.5-flash
 # — a full step up from the lite CHAT loop (better Sindhi + structure), yet
 # fast and steady enough that a complete paper JSON always lands inside the

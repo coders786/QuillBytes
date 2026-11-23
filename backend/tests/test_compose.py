@@ -189,7 +189,8 @@ def fake_agent(monkeypatch):
 
     def _fake_author(client, types, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
-                     language=None, weight="light", model=None):
+                     language=None, weight="light", model=None,
+                     thinking_floor_override=None):
         recorded["author_calls"] += 1
         recorded["author_requests"].append({
             "instruction": instruction,
@@ -199,6 +200,7 @@ def fake_agent(monkeypatch):
             "operation": operation,
             "language": language,
             "model": model,
+            "thinking_floor_override": thinking_floor_override,
         })
         if recorded["author_html"] is not None:
             html = recorded["author_html"]  # "" -> the honest failure path
@@ -217,9 +219,14 @@ def fake_agent(monkeypatch):
 # 1. engine contract
 # ---------------------------------------------------------------------------
 
-def test_engine_config_is_flash_lite_medium_no_tools():
+def test_engine_config_is_flash_lite_low_no_tools():
+    """THE QUICK QUILL LAW (user mandate, 2026-11-24: "make it output quickly
+    because i have to wait 1min... don't restrain or restrict it's thinking"):
+    the chat brain stays Flash-Lite but its DEFAULT thinking is LOW — a little
+    free reasoning, a fast first token; real work rides medium via the
+    two-lane router (pinned in test_compose_agent)."""
     assert compose_engine.COMPOSER_MODEL == "gemini-3.5-flash-lite"
-    assert compose_engine.COMPOSER_THINKING == "medium"
+    assert compose_engine.COMPOSER_THINKING == "low"
     src = open(compose_engine.__file__, encoding="utf-8").read()
     # no tools / code execution anywhere in the config path
     assert "Tool(code_execution" not in src.split("def _call_model")[1].split("def ")[0]
@@ -310,7 +317,7 @@ def test_run_compose_turn_returns_meta(fake_engine):
     assert result["paper"]["header"]["institution_name_verbatim"] is None
     assert "header_brand_removed" in result["meta"]["hygiene"]
     assert result["meta"]["engine"] == "gemini-3.5-flash-lite"
-    assert result["meta"]["thinking"] == "medium"
+    assert result["meta"]["thinking"] == "low"
     assert result["meta"]["code_execution"] is False
     # content carried paper state + history + new message
     assert "CURRENT PAPER" in fake_engine["last_content"]

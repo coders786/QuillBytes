@@ -162,7 +162,8 @@ def _fake_sdk(monkeypatch, steps, gen_failures=0):
 
     def _fake_author(client, types, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
-                     language=None, weight="light", model=None):
+                     language=None, weight="light", model=None,
+                     thinking_floor_override=None):
         return GOOD_HTML
 
     monkeypatch.setattr(ca, "_rotating", _fake_rotating)
