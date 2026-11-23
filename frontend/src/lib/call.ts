@@ -76,7 +76,7 @@ export interface CallCallbacks {
 const INPUT_RATE = 16000;
 const OUTPUT_RATE = 24000;
 const SLICE_MS = 100; // the mic send heartbeat (L1 frames / L2 VAD feed)
-const RELAY_CONNECT_TIMEOUT_MS = 10000; // headers must arrive in time — or walkie
+const RELAY_CONNECT_TIMEOUT_MS = 4500; // headers must arrive in time — or walkie
 const CALL_CAP_MS = 10 * 60 * 1000; // the call's total ceiling (all legs)
 const TURN_MAX_MS = 15000; // one walkie turn can never exceed this
 const TURN_END_SILENCE_MS = 850; // this much quiet ends a walkie turn
