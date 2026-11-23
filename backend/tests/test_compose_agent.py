@@ -233,6 +233,63 @@ def test_model_select_registry_pins_the_teacher_facing_choices():
 
 
 # ---------------------------------------------------------------------------
+# THE 2026-11-24 ARCHITECTURE LAW — "use a flash lite model for chating and
+# function calling flash lite on medium thinking and use code execution on
+# paper model... if it's thinking than it should generating things not
+# handing over things"
+# ---------------------------------------------------------------------------
+
+def test_chat_brain_is_always_flash_lite_medium():
+    """ONE STEADY BRAIN: the chat loop rides Flash-Lite at MEDIUM thinking on
+    every turn — plain talk, Sindhi with photos, an explicit OCR ask, files.
+    The old per-source escalation (3.5-flash / 3.6-flash on the chat loop)
+    is dead: the brain that thinks must be the brain that generates, and the
+    heavy reading belongs to the PAPER engine now."""
+    assert (ca.COMPOSER_MODEL, ca.COMPOSER_THINKING) == (
+        "gemini-3.5-flash-lite", "medium"
+    )
+    for kwargs in (
+        {},  # plain talk
+        {"images": ["data:image/jpeg;base64,AAA"], "user_text": "mujhy sindhi ka paper banado jo dia hai mene"},
+        {"files": [{"name": "old.pdf", "mime": "application/pdf"}], "user_text": "isay type kar do"},
+        {"user_text": "ocr this paper and digitize it"},
+        {"history": [{"text": "سندhi ۾ ڪجهه پراڻي ڳالھ"}], "images": ["data:image/png;base64,BBB"] * 4},
+    ):
+        text = kwargs.pop("user_text", "")
+        hist = kwargs.pop("history", [])
+        assert ca.smart_route_chat_model(text, hist, **kwargs) == (
+            ca.COMPOSER_MODEL, ca.COMPOSER_THINKING
+        )
+
+
+def test_paper_route_constants_pin_the_two_engines():
+    """The auto paper route: vision turns (photo/PDF/OCR) ride the
+    vision-strong brain; plain text rides the fast production author. Both
+    constants stay pinned — the turn router and /api/health read them."""
+    assert ca.PAPER_MODEL_VISION == "gemini-3.6-flash"
+    assert ca.PAPER_MODEL_PLAIN == "gemini-3.5-flash"
+    assert ca.DEFAULT_PAPER_MODEL == "auto"
+
+
+def test_author_config_carries_code_execution():
+    """CODE EXECUTION ON THE PAPER MODEL: the author engine's
+    GenerateContentConfig declares the code_execution tool — the ONE brain
+    on a document turn reads the attached sheet with its own python eyes
+    (crop/zoom), thinks, and writes the complete document in the same
+    stream. No handoff, no second engine, no wasted thinking."""
+    _genai, types = ca._ensure_sdk()
+    client = _CaptureAuthorClient([_FakeResponse(text=GOOD_HTML)])
+    out = arch.author_document(
+        client, types, [], instruction="rebuild this paper", base_html=""
+    )
+    assert out and "Leave Application" in out
+    assert len(client.configs) == 1
+    tools = client.configs[0].tools
+    assert tools is not None and len(tools) == 1
+    assert getattr(tools[0], "code_execution", None) is not None
+
+
+# ---------------------------------------------------------------------------
 # document_architect unit pins — the full-HTML artifact machinery
 # ---------------------------------------------------------------------------
 
@@ -1725,10 +1782,12 @@ class _CaptureAuthorClient:
     def __init__(self, responses):
         self.responses = list(responses)
         self.calls = []
+        self.configs = []
         self.models = self  # arch calls client.models.generate_content
 
     def generate_content(self, model=None, contents=None, config=None):
         self.calls.append(contents)
+        self.configs.append(config)
         return self.responses.pop(0)
 
 

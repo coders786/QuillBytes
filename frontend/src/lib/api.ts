@@ -1080,13 +1080,14 @@ export interface ComposeFilePayload {
 }
 
 // ---------------------------------------------------------------------------
-// Model select — SMART MODELING (user mandate, 2026-11-14): the default is
-// "auto" — the brain routes itself per message on the backend: NO sources ->
-// Flash-Lite; Urdu/English WITH sources -> Flash (thinking low/medium);
-// Sindhi WITH sources or an explicit OCR ask -> Flash 3.6 (thinking
-// medium/high). A teacher pick from THE BRAINS panel overrides the router.
-// Mirrors the backend's compose_agent.CHAT_MODEL_REGISTRY (unknown ids fall
-// back server-side).
+// Model select — THE 2026-11-24 ARCHITECTURE LAW (user mandate: "use a flash
+// lite model for chating and function calling flash lite on medium thinking
+// and use code execution on paper model"): the chat loop rides Flash-Lite at
+// medium thinking on EVERY turn — no per-source escalation; attachments ride
+// the PAPER engine, which reads them with code execution and writes the
+// document in one stream. "auto" = Flash-Lite (the steady brain). A teacher
+// pick from THE BRAINS panel overrides the default. Mirrors the backend's
+// compose_agent.CHAT_MODEL_REGISTRY (unknown ids fall back server-side).
 // ---------------------------------------------------------------------------
 
 export interface ChatModelOption {
@@ -1096,7 +1097,7 @@ export interface ChatModelOption {
 }
 
 export const CHAT_MODELS: ChatModelOption[] = [
-  { id: "auto", label: "Smart", desc: "har message pe khud chunta hai (default)" },
+  { id: "auto", label: "Flash-Lite", desc: "hamesha tez aur bharosemand (default)" },
   { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "tez aur bharosemand" },
   { id: "gemini-3.5-flash", label: "Flash", desc: "balanced" },
   { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "sab se strong" },

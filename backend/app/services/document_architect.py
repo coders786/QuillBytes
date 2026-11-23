@@ -21,11 +21,14 @@ inspects its own output for text cutoffs, bad page breaks, overlapping
 elements, ugly alignment — and autonomously rewrites the HTML when something
 looks wrong, BEFORE the teacher ever has to ask.
 
-SMART MODELING: the author engine runs on gemini-3.5-flash with a dynamic
-thinking band — English asks think LOW (fast loadout, the cursive/cover-page
-mandate), heavy English asks think MEDIUM, Sindhi/Urdu keep their floor.
-The chat loop itself stays on the lite model; authoring is the one place
-where the strong engine earns its latency.
+SMART MODELING (the 2026-11-24 architecture law — "use a flash lite model for chating
+and function calling flash lite on medium thinking and use code execution on paper
+model"): the CHAT loop is always Flash-Lite at medium thinking — it converses and fires
+function calls, nothing more. THIS engine is the paper model: the ONE brain on a
+document turn — it owns the attachments, thinks, reads the sheet with its own CODE
+EXECUTION eyes (rule 11 of the constitution), and writes the complete document in one
+continuous stream. Nothing is handed over: the brain that thinks is the brain that
+writes.
 """
 import json
 import re
@@ -176,6 +179,18 @@ paper" means THIS year's paper; a stale year is a bug.
     and no source confirms — write safely generic class-appropriate material instead. A
     prediction digest (forum/coach guesses) supplies PATTERNS and high-frequency topics —
     never print "expected/predicted for 2026" claims inside the paper.
+11. YOUR PYTHON EYES — CODE EXECUTION ON THIS ENGINE (user mandate 2026-11-24: "use code
+    execution on paper model"; "if it's thinking than it should generating things not handing
+    over things"): when a photo or PDF of a real sheet rides the conversation, DO NOT squint
+    and guess — write Python in the ```python block and RUN it: crop the top header band,
+    zoom a hard question at 3-4x, sharpen a low-contrast region (PIL and numpy are in your
+    sandbox), look at the result, and only then transcribe. Dots decide letters in
+    Sindhi/Urdu — verify every nuqta cluster against the zoomed ink before choosing between
+    ب/پ/ت/ٹ, ج/چ/ح/خ, د/ڈ/ذ, ر/ڑ/ز, س/ش, ک/گ, ن/ں, ی/ے; Sindhi uses ڪ (U+06A9), ھ (do-cashmi)
+    and the Sindhi-only ڊ ڏ ڌ ٻ ڄ ڃ ڇ ڳ ڱ ڻ ٽ ٿ ڀ. A plausible sentence is NOT evidence.
+    Zoom FIRST, read SECOND, write the document THIRD — the sheet you cannot read is the
+    sheet you must crop again, never the sheet you invent. Signature strokes, stamps and
+    logos are marked [signature]/[stamp]/[logo] — never read as letters.
 
 {_HONORIFIC_RULE}"""
     return _AUTHOR_SYSTEM_PROMPT
@@ -647,7 +662,6 @@ def author_document(
     is_legacy = DOCUMENT_MODEL.startswith("gemini-2.5")
     thinking = thinking_config_for(types, is_legacy, language, weight)
     gen_model = model or DOCUMENT_MODEL
-
     blocks: List[str] = []
     if base_html:
         blocks.append(
@@ -686,6 +700,21 @@ def author_document(
         max_output_tokens=MAX_DOCUMENT_TOKENS,
         thinking_config=thinking,
         system_instruction=_author_system_prompt(),
+        # CODE EXECUTION ON THE PAPER MODEL (user mandate 2026-11-24: "use
+        # code execution on paper model" — "if it's thinking than it should
+        # generating things not handing over things"): the author engine is
+        # the ONE brain on a document turn — it thinks, reads the attached
+        # sheet with its own python eyes (crop/zoom the hard regions at
+        # full resolution inside Google's code-execution sandbox) and
+        # writes the complete document in the SAME stream. The old shape —
+        # a heavy chat brain reading the sheet, then handing a text
+        # instruction to a second engine that re-read from scratch — wasted
+        # the thinking twice over and died whole in the 503 storm. No
+        # handoff: one engine, one job, end to end. Legacy 2.5 engines keep
+        # the tool off (the old SDK shape there).
+        tools=(
+            None if is_legacy else [types.Tool(code_execution=types.ToolCodeExecution())]
+        ),
     )
 
     def _pull(resp: Any) -> str:

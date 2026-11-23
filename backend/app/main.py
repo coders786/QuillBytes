@@ -29,6 +29,8 @@ from app.api.onboarding import router as onboarding_router
 from app.api.voice import router as voice_router
 from app.api.call import router as call_router
 from app.services.gemini_provider import GeminiDocumentProvider
+from app.services.compose_engine import COMPOSER_MODEL, COMPOSER_THINKING, PAPER_MODEL
+from app.services.compose_agent import PAPER_MODEL_VISION, PAPER_MODEL_PLAIN
 
 # Ensure tables are created
 Base.metadata.create_all(bind=engine)
@@ -116,6 +118,21 @@ def health_check():
         "model_config_warning": model_config_warning,
         "thinking_level": settings.GEMINI_THINKING_LEVEL,
         "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
+        # THE COMPOSE ARCHITECTURE (user mandate 2026-11-24: flash-lite for
+        # chat + function calling at medium thinking; code execution on the
+        # paper model — one brain reads, thinks and writes, no handoff):
+        # published so the UI and support can verify the law is live.
+        "compose_architecture": {
+            "chat_model": COMPOSER_MODEL,
+            "chat_thinking": COMPOSER_THINKING,
+            "chat_function_calling": True,
+            "paper_engine_default": PAPER_MODEL,
+            "paper_engine_auto_route": {
+                "vision": PAPER_MODEL_VISION,
+                "plain": PAPER_MODEL_PLAIN,
+            },
+            "paper_engine_code_execution": True,
+        },
         "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
         "google_docs_oauth_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
         # Production-verified model roster with metadata so the UI can label

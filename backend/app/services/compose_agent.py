@@ -147,14 +147,17 @@ MAX_IMAGES_PER_TURN = 7
 MAX_BATCH_PAGES = MAX_IMAGES_PER_TURN
 
 # ---------------------------------------------------------------------------
-# CHAT MODEL REGISTRY — smart modeling (user mandate, 2026-11-14): the
-# orchestrator's brain is ROUTED per message, not hand-picked. "auto" (the
-# default) sends: NO sources -> Flash-Lite; Urdu/English WITH sources ->
-# Flash (medium-to-low thinking); Sindhi WITH sources, or an explicit OCR
-# ask -> Flash 3.6 (medium-to-high thinking). An explicit teacher pick from
-# THE BRAINS panel still wins over the router.
+# CHAT MODEL REGISTRY — ONE STEADY BRAIN (user mandate, 2026-11-24: "use a
+# flash lite model for chating and function calling flash lite on medium
+# thinking"): the chat loop rides Flash-Lite on EVERY turn — plain talk,
+# sources, OCR asks, all of it — at MEDIUM thinking, always. The lite brain
+# chats and fires the function calls; the HEAVY reading is the PAPER
+# ENGINE's job (it owns the attachments and generates in one thinking
+# stream — the brain that thinks is the brain that writes, nothing is
+# handed over). An explicit teacher pick from THE BRAINS panel still wins
+# over the default.
 CHAT_MODEL_REGISTRY: Dict[str, str] = {
-    "auto": "Smart — picks itself per message (default)",
+    "auto": "Flash-Lite — one steady chat brain (default)",
     "gemini-3.5-flash-lite": "Flash-Lite — fast & steady",
     "gemini-3.5-flash": "Flash — balanced",
     "gemini-3.7-flash": "Flash 3.7 — strongest",
@@ -187,36 +190,22 @@ def smart_route_chat_model(
     images: Optional[List[str]] = None,
     image_data_url: Optional[str] = None,
 ) -> Tuple[str, str]:
-    """The smart-modeling router — (chat_model, thinking_level) for one turn.
+    """The chat brain — (chat_model, thinking_level) for one turn.
 
-    User mandate (2026-11-14): "use smart modeling. gemini 3.5 flash lite for
-    no sources input, gemini 3.5 flash for urdu/english with inputs with
-    medium to low thinking, gemini 3.6 flash medium to high thinking for
-    sindhi input with image inputs or sources or told to perform ocr."
+    User mandate (2026-11-24): "use a flash lite model for chating and
+    function calling flash lite on medium thinking" — the router is now a
+    CONSTANT: Flash-Lite on every turn, MEDIUM thinking, no escalation. The
+    old per-source escalation (3.5-flash / 3.6-flash on the chat loop) is
+    dead: it made the lite brain hand its deep reading over to a second
+    engine that re-read everything from scratch (and in a capacity storm
+    both legs died — the thinking wasted). The chat loop only converses and
+    fires function calls; the PAPER ENGINE owns the attachments and does
+    the heavy reading + generation in ONE thinking stream.
 
-    Deterministic, zero added latency: sources = attached files / photos this
-    turn; language = the conversation's own script; weight = text length,
-    photo count and attached PDFs. Plain talk (no sources) always rides the
-    cheap steady brain."""
-    has_sources = bool(files or images or image_data_url)
-    if not has_sources:
-        return "gemini-3.5-flash-lite", COMPOSER_THINKING
-    texts = [user_text or ""] + [
-        str(m.get("text") or "") for m in (history or [])[-6:]
-    ]
-    lang = _texts_language(texts)
-    ocr_ask = bool(_OCR_ASK_RE.search(user_text or ""))
-    heavy = (
-        len((user_text or "").strip()) > 220
-        or len(images or []) >= 3
-        or bool(files)
-    )
-    if lang == "sindhi" or ocr_ask:
-        # Sindhi script with sources, or an explicit OCR ask — the heavy
-        # vision brain, thinking medium-to-high.
-        return "gemini-3.6-flash", ("high" if heavy else "medium")
-    # Urdu / English with inputs — thinking medium-to-low.
-    return "gemini-3.5-flash", ("medium" if heavy else "low")
+    The signature and the (model, thinking) tuple stay — callers and tests
+    are untouched; the route is simply always the same steady brain."""
+    del user_text, history, files, images, image_data_url  # the law ignores inputs
+    return COMPOSER_MODEL, COMPOSER_THINKING
 
 
 PAPER_MODEL_REGISTRY: Dict[str, str] = {
@@ -232,6 +221,12 @@ PAPER_MODEL_REGISTRY: Dict[str, str] = {
 # (it must READ the sheet to rebuild its format); plain text -> the fast
 # production author. A teacher pick from THE BRAINS panel still wins.
 DEFAULT_PAPER_MODEL = "auto"
+# The auto-route's two paper engines (single source of truth — the turn
+# router and the health endpoint both read these). Both ride CODE EXECUTION
+# (user mandate 2026-11-24: "use code execution on paper model" — the
+# engine that thinks is the engine that reads and writes, no handoff).
+PAPER_MODEL_VISION = "gemini-3.6-flash"  # photo/PDF/OCR-ask turns
+PAPER_MODEL_PLAIN = "gemini-3.5-flash"  # plain-text authoring turns
 
 
 def resolve_paper_model(raw: Optional[str]) -> str:
@@ -3908,10 +3903,10 @@ def run_agent_turn(
     mode = mode if mode in _MODE_ADDENDUM or mode == "chat" else "chat"
     picked_chat_model = resolve_chat_model(chat_model)
     if picked_chat_model == "auto":
-        # SMART MODELING (user mandate, 2026-11-14): the brain routes itself
-        # per message — Flash-Lite on plain talk, Flash (thinking low/medium)
-        # for Urdu/English with sources, Flash 3.6 (thinking medium/high) for
-        # Sindhi with sources or an explicit OCR ask.
+        # ONE STEADY BRAIN (user mandate, 2026-11-24): the chat loop rides
+        # Flash-Lite + medium thinking on EVERY turn — the router no longer
+        # escalates to a bigger chat engine when sources ride the turn; the
+        # paper engine owns the attachments.
         chat_model_used, chat_thinking = smart_route_chat_model(
             user_text, history, files, images, image_data_url
         )
@@ -3919,8 +3914,8 @@ def run_agent_turn(
             "type": "status",
             "phase": "engine",
             "message": (
-                f"Smart route: {chat_model_used} (thinking={chat_thinking}) — "
-                + ("sources on the turn" if (files or images or image_data_url) else "plain talk, no sources")
+                f"Chat: {chat_model_used} (thinking={chat_thinking}) — "
+                + ("attachments ride the paper engine" if (files or images or image_data_url) else "plain talk")
             ),
         })
     else:
@@ -3935,13 +3930,15 @@ def run_agent_turn(
         paper_vision = bool(files or images or image_data_url) or bool(
             _OCR_ASK_RE.search(user_text or "")
         )
-        paper_model_used = "gemini-3.6-flash" if paper_vision else "gemini-3.5-flash"
+        paper_model_used = (
+            PAPER_MODEL_VISION if paper_vision else PAPER_MODEL_PLAIN
+        )
         _emit_progress(progress, {
             "type": "status",
             "phase": "engine",
             "message": (
-                f"Paper route: {paper_model_used} — "
-                + ("vision on the turn (photo/PDF/OCR)" if paper_vision else "plain authoring")
+                f"Paper engine: {paper_model_used} + code execution — "
+                + ("reads the attachment with python eyes, thinks and writes in ONE stream" if paper_vision else "plain authoring")
             ),
         })
     _emit_progress(progress, {"type": "status", "phase": "thinking"})
