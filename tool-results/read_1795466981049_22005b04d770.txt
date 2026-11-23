@@ -1,0 +1,1318 @@
+     1→"""Conversational exam composer API — POST /api/compose.
+     2→
+     3→One chat session = one paper being composed. Sessions live in the
+     4→per-instance SQLite (same lifetime as batches). The engine is the AGENT
+     5→(compose_agent.py): gemini-3.5-flash-lite with NATIVE function calling —
+     6→the model itself opens the camera (open_camera), records what it learns
+     7→from words or photos (save_intake) and triggers composition
+     8→(compose_paper -> strict structured-output call). All modes route through
+     9→the same agent; mode only shapes the opening behaviour.
+    10→
+    11→Teachers can send photos (data URLs, multimodal turns), sessions can be
+    12→listed / renamed / deleted, and the current paper can be exported as PDF.
+    13→"""
+    14→from fastapi import APIRouter, Depends, HTTPException, Header, Query, status
+    15→from fastapi.responses import FileResponse, StreamingResponse
+    16→from pydantic import BaseModel
+    17→from sqlalchemy.orm import Session
+    18→from typing import Any, Dict, List, Optional, Tuple
+    19→from datetime import datetime, timezone
+    20→import json
+    21→import queue
+    22→import re
+    23→import tempfile
+    24→import threading
+    25→
+    26→from app.database import get_db
+    27→from app.models.compose import ComposeSession, ComposeFile
+    28→from app.schemas.compose import (
+    29→    ArtifactSaveIn,
+    30→    ChatMessage,
+    31→    ComposeMessageIn,
+    32→    ComposeSessionCreate,
+    33→    ComposeSessionOut,
+    34→    ComposeSessionRename,
+    35→    ComposeSessionSummary,
+    36→    SelectionEditIn,
+    37→    SelectionEditOut,
+    38→    SelectVersionIn,
+    39→    VisionQAIn,
+    40→)
+    41→from app.services.compose_engine import MAX_STORED_MESSAGES as _MAX_STORED  # restore seed cap
+    42→from app.schemas.extraction import ExamPaperExtraction
+    43→from app.services.compose_engine import (
+    44→    BYOK_KEY_VAR,
+    45→    CHAT_GREETING,
+    46→    GREETING,
+    47→    INTERVIEW_GREETING,
+    48→    MAX_STORED_MESSAGES,
+    49→    _sanitize_user_key,
+    50→)
+    51→from app.services.compose_agent import run_agent_turn, _rotating, _get_or_build_client
+    52→from app.services.dispatch import upstream_status_code
+    53→from app.services.gemini_provider import _ensure_sdk
+    54→from app.services import document_architect as arch
+    55→from app.services import templates_library
+    56→from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
+    57→from app.services import pdf_tools
+    58→from app.services.word_editor import WordEngineDown, WordEditorError, rewrite_selection
+    59→from app.schemas.document import SchoolDocument
+    60→from app.services import teacher_memory as _tmem
+    61→from app.services import topic_radar as _radar
+    62→
+    63→router = APIRouter(prefix="/compose", tags=["Compose"])
+    64→
+    65→MODES = ("chat", "instant", "interview")
+    66→DEFAULT_MODE = "chat"  # engine v2: unified chat is the default (was "instant")
+    67→
+    68→GONE_DETAIL = (
+    69→    "Compose session not found on this server instance — a restart or redeploy "
+    70→    "rotates isolated per-instance storage, so sessions created before it are "
+    71→    "gone. Please start a new paper (your chat and draft were on that instance)."
+    72→)
+    73→
+    74→# Sindhi-specific letters (ڪ ڏ ٽ ٿ ڄ ڻ ڱ ڙ) — Urdu shares the Arabic block
+    75→# but not these; Latin script means English.
+    76→_SINDHI_CHARS = re.compile(r"[ڪڏٿٽڄڙڱڻں]", re.UNICODE)
+    77→_ARABIC_CHARS = re.compile(r"[\u0600-\u06FF]", re.UNICODE)
+    78→
+    79→
+    80→def get_current_institution_id(x_institution_id: Optional[str] = Header(None)) -> str:
+    81→    return x_institution_id or "default-institution"
+    82→
+    83→
+    84→def _turn_teacher_context(db: Session, institution_id: str) -> str:
+    85→    """THE INTER-CHAT MEMORY (#71): the compact Teacher Context digest rides
+    86→    EVERY agent turn (new chat or old) — vague asks like 'make another test
+    87→    like last time' resolve from this instead of hunting through old threads.
+    88→    Mirror-first read (0ms); a cold instance pays one memo-cached durable
+    89→    read. An empty profile costs zero tokens."""
+    90→    try:
+    91→        return _tmem.digest(db, institution_id)
+    92→    except Exception:  # noqa: BLE001 — memory never kills a turn
+    93→        return ""
+    94→
+    95→
+    96→def _resolve_mode(raw: Optional[str]) -> str:
+    97→    """Absent/unknown/legacy-null mode -> "chat". Stored "instant"/"interview"
+    98→    (legacy sessions) keep their behaviour — they are in MODES."""
+    99→    return raw if raw in MODES else DEFAULT_MODE
+   100→
+   101→
+   102→def _sniff_language(text: str) -> str:
+   103→    if _SINDHI_CHARS.search(text or ""):
+   104→        return "sindhi"
+   105→    if _ARABIC_CHARS.search(text or ""):
+   106→        return "urdu"
+   107→    return "english"
+   108→
+   109→
+   110→def _decode_files(files: Optional[List[Any]]) -> List[Dict[str, Any]]:
+   111→    """Validate + decode the turn's attached PDFs into the shape the agent's
+   112→    pdf-manipulation skills consume: [{name, data(bytes), pages}]. Raises
+   113→    ValueError (router -> friendly 422) on anything unreadable — the pdf
+   114→    skill messages are already teacher-facing."""
+   115→    out: List[Dict[str, Any]] = []
+   116→    for i, f in enumerate(files or [], 1):
+   117→        name = (getattr(f, "name", None) or f"file-{i}.pdf").strip()[:160]
+   118→        data_url = getattr(f, "data_url", None) or ""
+   119→        try:
+   120→            data, pages = pdf_tools.decode_pdf_data_url(data_url, name)
+   121→        except pdf_tools.PdfSkillError as exc:
+   122→            raise ValueError(str(exc))
+   123→        out.append({"name": name, "data": data, "pages": pages})
+   124→    return out
+   125→
+   126→
+   127→def _collect_images(dto: Any) -> List[str]:
+   128→    """The turn's photos in order: the single-camera path first, then the
+   129→    attach tray — deduped, non-empty. Decoding/strict validation happens in
+   130→    the engine (_decode_data_url), which raises ValueError -> friendly 422."""
+   131→    urls: List[str] = []
+   132→    first = (getattr(dto, "image_data_url", None) or "").strip()
+   133→    if first:
+   134→        urls.append(first)
+   135→    for f in (getattr(dto, "images", None) or []):
+   136→        u = (getattr(f, "data_url", None) or "").strip()
+   137→        if u and u not in urls:
+   138→            urls.append(u)
+   139→    return urls
+   140→
+   141→
+   142→def _template_for(dto: Any) -> Tuple[str, str]:
+   143→    """THE TEMPLATE PICK (the strict UX flow): resolve the tapped template's
+   144→    complete HTML from the server-owned library. Unknown ids fall back to no
+   145→    base — the author engine's own design judgment takes over. Returns
+   146→    (base_html, base_id)."""
+   147→    tid = str(getattr(dto, "template", None) or "").strip()
+   148→    # THE USER TEMPLATE (#46): the client carries the uploaded design's own
+   149→    # html — it outranks the library (an id the library can never know).
+   150→    custom = str(getattr(dto, "template_base_html", None) or "").strip()
+   151→    if tid.startswith("user:") and custom:
+   152→        return custom, tid
+   153→    if not tid:
+   154→        return "", ""
+   155→    html, canonical = templates_library.template_html(tid)
+   156→    if not html:
+   157→        return "", ""
+   158→    return html, canonical or tid
+   159→
+   160→
+   161→def _ensure_sdk_types() -> Any:
+   162→    """The SDK types module (the vision-qa endpoint builds image parts)."""
+   163→    _genai, types = _ensure_sdk()
+   164→    return types
+   165→
+   166→
+   167→def _save_file_factory(db: Session, session: ComposeSession, institution_id: str):
+   168→    """The agent's produced-PDF persistence hook: one merged/extracted/
+   169→    watermarked file -> a ComposeFile row -> its download id. Files live in
+   170→    the same per-instance SQLite as the session itself."""
+   171→
+   172→    def _save(filename: str, content: bytes, pages: int) -> str:
+   173→        import base64 as _b64
+   174→
+   175→        row = ComposeFile(
+   176→            institution_id=institution_id,
+   177→            session_id=session.id,
+   178→            filename=(filename or "file.pdf")[:255],
+   179→            pages=int(pages or 0),
+   180→            content_b64=_b64.b64encode(content).decode("ascii"),
+   181→        )
+   182→        db.add(row)
+   183→        db.flush()
+   184→        return row.id
+   185→
+   186→    return _save
+   187→
+   188→
+   189→def _paper_language(paper: Dict[str, Any], fallback: str) -> str:
+   190→    """The paper's own content decides the PDF language — the session hint
+   191→    (column default "sindhi", sniffed once from the first chat message) is
+   192→    only the fallback for a contentless paper. An English chat that produced
+   193→    an English paper must not print Sindhi labels/RTL, and a Sindhi paper
+   194→    from an English-typed chat must still print Sindhi. Mirrors the
+   195→    frontend's sniffPaperLanguage (see frontend/src/lib/api.ts)."""
+   196→    parts: List[str] = []
+   197→
+   198→    def _collect(v: Any) -> None:
+   199→        if isinstance(v, str):
+   200→            parts.append(v)
+   201→        elif isinstance(v, list):
+   202→            for x in v:
+   203→                _collect(x)
+   204→        elif isinstance(v, dict):
+   205→            for x in v.values():
+   206→                _collect(x)
+   207→
+   208→    _collect(paper or {})
+   209→    text = " ".join(parts)
+   210→    if not text.strip():
+   211→        return fallback if fallback in ("sindhi", "urdu", "english") else "sindhi"
+   212→    if _SINDHI_CHARS.search(text):
+   213→        return "sindhi"
+   214→    if _ARABIC_CHARS.search(text):
+   215→        return "urdu"
+   216→    return "english"
+   217→
+   218→
+   219→def _greeting_for(mode: str) -> str:
+   220→    """The (rare) seeded first message. USER MANDATE (2026-11-14): the chat
+   221→    and instant modes seed NOTHING — the artificial 'Hi, I'm Quill…' opener
+   222→    was filler that ate context on every chat; the home hero + the guided
+   223→    flow already do that job. Only interview mode keeps its seed, because
+   224→    there the greeting IS the first interrogation question."""
+   225→    if mode == "interview":
+   226→        return INTERVIEW_GREETING
+   227→    return ""
+   228→
+   229→
+   230→def _to_out(s: ComposeSession) -> ComposeSessionOut:
+   231→    return ComposeSessionOut(
+   232→        id=s.id,
+   233→        title=s.title or "New paper",
+   234→        language=s.language or "sindhi",
+   235→        mode=_resolve_mode(s.mode),
+   236→        paper=s.paper_json,
+   237→        document=s.document_json,
+   238→        intake=s.intake_json,
+   239→        messages=[ChatMessage.model_validate(m) for m in (s.messages or [])],
+   240→        created_at=s.created_at,
+   241→        updated_at=s.updated_at,
+   242→    )
+   243→
+   244→
+   245→def _engine_503(exc: Exception) -> HTTPException:
+   246→    """Honest 503: friendly message first, plus a compact technical hint so
+   247→    failures are diagnosable from the client (upstream quota/region errors
+   248→    otherwise vanish into a bare 503)."""
+   249→    hint = str(exc) or exc.__class__.__name__
+   250→    hint = " ".join(hint.split())[:180]
+   251→    return HTTPException(
+   252→        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+   253→        detail=(
+   254→            "The composer engine is temporarily unavailable — please try again in a moment. "
+   255→            "(Engine is waqt maujood nahin — thori dair mein dobara koshish karein.) "
+   256→            f"[{exc.__class__.__name__}: {hint}]"
+   257→        ),
+   258→    )
+   259→
+   260→
+   261→def _get_session(db: Session, institution_id: str, session_id: str) -> ComposeSession:
+   262→    s = (
+   263→        db.query(ComposeSession)
+   264→        .filter(ComposeSession.id == session_id, ComposeSession.institution_id == institution_id)
+   265→        .first()
+   266→    )
+   267→    if not s:
+   268→        raise HTTPException(status_code=404, detail=GONE_DETAIL)
+   269→    return s
+   270→
+   271→
+   272→def _append(db: Session, s: ComposeSession, role: str, text: str, meta: Optional[dict] = None) -> None:
+   273→    msgs = list(s.messages or [])
+   274→    entry = {"role": role, "text": text}
+   275→    if meta:
+   276→        entry["meta"] = meta
+   277→    msgs.append(entry)
+   278→    s.messages = msgs[-MAX_STORED_MESSAGES:]
+   279→    # FIX-4: no explicit `s.updated_at = s.updated_at` touch — the Column
+   280→    # onupdate fires on the flush of the reassignment above; the old
+   281→    # self-assignment was a misleading no-op.
+   282→
+   283→
+   284→def _is_default_title(s: ComposeSession) -> bool:
+   285→    return s.title in (None, "", "New paper")
+   286→
+   287→
+   288→def _auto_title(s: ComposeSession, teacher_text: str) -> None:
+   289→    """FIX-3: while the title is still the default, promote the teacher's
+   290→    first message to the session title (first 48 chars, whitespace
+   291→    collapsed). The header-based label below takes precedence when it fires —
+   292→    this is the fallback for turns that do not ship a paper."""
+   293→    if not _is_default_title(s):
+   294→        return
+   295→    t = " ".join((teacher_text or "").split())[:48].strip()
+   296→    if t:
+   297→        s.title = t
+   298→
+   299→
+   300→def _title_from_paper(s: ComposeSession, paper: Dict[str, Any]) -> None:
+   301→    """Existing header-based auto-title, kept verbatim in spirit: when a
+   302→    paper arrives and the title is still default, use the exam title /
+   303→    subject label. Applied BEFORE _auto_title so the header label wins
+   304→    (FIX-3 precedence)."""
+   305→    hdr = (paper.get("header") or {})
+   306→    label = hdr.get("exam_title") or hdr.get("subject_name")
+   307→    if label and _is_default_title(s):
+   308→        s.title = str(label)[:255]
+   309→
+   310→
+   311→@router.post("", response_model=ComposeSessionOut, status_code=status.HTTP_201_CREATED)
+   312→def create_compose_session(
+   313→    dto: ComposeSessionCreate,
+   314→    db: Session = Depends(get_db),
+   315→    institution_id: str = Depends(get_current_institution_id),
+   316→):
+   317→    """Create a chat session with the greeting; optionally compose the first
+   318→    draft immediately when `first_message` is present (one round trip for the
+   319→    teacher's very first action).
+   320→
+   321→    Serverless rotation hardening (found live: the old photo-first flow was
+   322→    TWO requests — create, then a follow-up message POST with the photo —
+   323→    and the second request routinely landed on a fresh instance whose
+   324→    /tmp database had never seen the session -> 404 "Your message didn't
+   325→    go through"):
+   326→    - `image_data_url` rides WITH the create call: a photo-first start is
+   327→      ONE request, create + agent turn — no second round trip to lose.
+   328→    - `restore` rebuilds a rotated session (the client 404'd on send) from
+   329→      the transcript it already holds, then runs the pending turn in this
+   330→      same request — the rotation stays invisible to the teacher.
+   331→
+   332→    Every mode runs the SAME agentic engine (native function calling);
+   333→    mode only shapes the opening behaviour:
+   334→    - "chat" (default): free conversation — the agent opens the camera,
+   335→      interrogates, and composes purely at its own discretion.
+   336→    - "instant": the agent composes on the very first message.
+   337→    - "interview": one-question-per-turn interrogation until the
+   338→      essentials are known, then compose.
+   339→    """
+   340→    mode = _resolve_mode(dto.mode)
+   341→    s = ComposeSession(institution_id=institution_id, messages=[], mode=mode)
+   342→    if dto.title:
+   343→        s.title = dto.title[:255]
+   344→    restoring = bool(dto.restore)
+   345→    if restoring:
+   346→        r = dto.restore
+   347→        # Rebuild the conversation verbatim (greeting included), capped to
+   348→        # the same window the DB enforces for live sessions.
+   349→        seeded = [m.model_dump() for m in (r.history or [])]
+   350→        if seeded:
+   351→            s.messages = seeded[-_MAX_STORED:]
+   352→        if r.paper is not None:
+   353→            s.paper_json = r.paper
+   354→        if r.document is not None:
+   355→            s.document_json = r.document
+   356→        if r.intake is not None:
+   357→            s.intake_json = r.intake
+   358→        if r.language in ("sindhi", "urdu", "english"):
+   359→            s.language = r.language
+   360→        if r.title:
+   361→            s.title = r.title[:255]
+   362→    db.add(s)
+   363→    # FIX-1: nothing is durable until the engine succeeds. flush() gives the
+   364→    # row an identity inside the open transaction (no commit yet) so the
+   365→    # failure path below can delete it again — no orphan "New paper" rows.
+   366→    db.flush()
+   367→    greeting = _greeting_for(mode)
+   368→    if greeting and (not restoring or not (dto.restore.history or [])):
+   369→        _append(db, s, "assistant", greeting)
+   370→    if restoring:
+   371→        # The rebuilt session is durable NOW — a failing pending turn must
+   372→        # never lose the restored conversation (it would 404 again on the
+   373→        # next attempt). Turn failures below answer the FIX-2 apology way.
+   374→        db.commit()
+   375→        db.refresh(s)
+   376→
+   377→    first = (dto.first_message or "").strip()[:4000]
+   378→    turn_images = _collect_images(dto)
+   379→    has_photo = bool(turn_images)
+   380→    result: Optional[Dict[str, Any]] = None
+   381→    try:
+   382→        turn_files = _decode_files(dto.files)
+   383→    except ValueError as exc:
+   384→        # FIX-1: no orphan session on a failed first turn.
+   385→        db.delete(s)
+   386→        db.commit()
+   387→        raise HTTPException(status_code=422, detail=str(exc))
+   388→    has_files = bool(turn_files)
+   389→    if first or has_photo or has_files:
+   390→        meta: Dict[str, Any] = {}
+   391→        if has_photo:
+   392→            # Every photo of the turn rides the transcript (the first also
+   393→            # under image_data_url — the older renderers/restore paths read
+   394→            # that key); multi-photo turns render the full grid.
+   395→            meta["image_data_url"] = turn_images[0]
+   396→            if len(turn_images) > 1:
+   397→                meta["images"] = turn_images
+   398→        if has_files:
+   399→            meta["file_names"] = [f["name"] for f in turn_files]
+   400→        if getattr(dto, "template", None):
+   401→            meta["template_selected"] = str(dto.template)[:80]
+   402→        _append(db, s, "teacher", first, meta or None)
+   403→        if not s.language and first:
+   404→            s.language = _sniff_language(first)
+   405→        prior = list(s.messages or [])[:-1]  # history BEFORE this teacher turn
+   406→        try:
+   407→            result = run_agent_turn(
+   408→                s.paper_json,
+   409→                prior,
+   410→                first,
+   411→                mode=mode,
+   412→                intake=s.intake_json,
+   413→                db=db,
+   414→                institution_id=institution_id,
+   415→                document=s.document_json,
+   416→                files=turn_files,
+   417→                save_file=_save_file_factory(db, s, institution_id),
+   418→                images=turn_images,
+   419→                chat_model=dto.model,
+   420→                paper_model=dto.paper_model,
+   421→                memory_index=dto.memory_index,
+   422→                template_base_html=_template_for(dto)[0],
+   423→                template_base_id=_template_for(dto)[1],
+   424→                teacher_context=_turn_teacher_context(db, institution_id),
+   425→            )
+   426→        except ValueError:
+   427→            # Engine-side data-URL validation failure — friendly 422. A fresh
+   428→            # session is deleted (FIX-1: no orphan); a RESTORED session
+   429→            # survives — it was committed above and the teacher may simply
+   430→            # retry the photo on the same chat.
+   431→            if not restoring:
+   432→                db.delete(s)
+   433→                db.commit()
+   434→            raise HTTPException(
+   435→                status_code=422,
+   436→                detail="That photo couldn't be read — try sending it again.",
+   437→            )
+   438→        except Exception as exc:
+   439→            if not restoring:
+   440→                # FIX-1: no orphan "New paper" rows on a failed first turn.
+   441→                db.delete(s)
+   442→                db.commit()
+   443→                raise _engine_503(exc)
+   444→            # FIX-2 (restore variant): the rebuilt conversation is durable —
+   445→            # store an honest apology, keep the paper untouched, return 200
+   446→            # so the teacher can simply resend on the SAME session.
+   447→            _append(
+   448→                db,
+   449→                s,
+   450→                "assistant",
+   451→                "I hit a snag on my side — please send that again in a moment. "
+   452→                "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
+   453→                meta={"engine_error": True},
+   454→            )
+   455→            db.commit()
+   456→            db.refresh(s)
+   457→            return _to_out(s)
+   458→        _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
+   459→        if result.get("changed") and result.get("paper"):
+   460→            s.paper_json = result["paper"]
+   461→            _title_from_paper(s, result["paper"])
+   462→        if result.get("changed") and result.get("document"):
+   463→            s.document_json = result["document"]
+   464→            # ONE artifact slot: a document replaces any live paper.
+   465→            s.paper_json = None
+   466→            if not s.title or s.title == "New paper":
+   467→                hdr = (result["document"] or {}).get("title") or (result["document"] or {}).get("template")
+   468→                if hdr:
+   469→                    s.title = str(hdr)[:255]
+   470→        elif result.get("changed") and result.get("paper"):
+   471→            # A fresh paper replaces any live document.
+   472→            s.document_json = None
+   473→        if result.get("intake"):
+   474→            s.intake_json = result["intake"]
+   475→        _auto_title(s, first)
+   476→    db.commit()
+   477→    db.refresh(s)
+   478→    # THE TEACHER CONTEXT LEARNS (#71): the turn's settled facts (intake,
+   479→    # the landed artifact, the used template) ride the profile — the next
+   480→    # NEW chat already knows them. Learning runs after the session commit;
+   481→    # a memory hiccup can never undo a landed turn.
+   482→    if result is not None:
+   483→        try:
+   484→            _tmem.learn_from_turn(
+   485→                db,
+   486→                institution_id,
+   487→                teacher_text=first,
+   488→                intake=result.get("intake") if isinstance(result.get("intake"), dict) else s.intake_json,
+   489→                paper=s.paper_json if isinstance(s.paper_json, dict) else None,
+   490→                document=s.document_json if isinstance(s.document_json, dict) else None,
+   491→                title=s.title or "",
+   492→                template_used=_template_for(dto)[1],
+   493→            )
+   494→        except Exception:  # noqa: BLE001 — memory never kills a turn
+   495→            pass
+   496→    return _to_out(s)
+   497→
+   498→
+   499→@router.get("")
+   500→def list_compose_sessions(
+   501→    db: Session = Depends(get_db),
+   502→    institution_id: str = Depends(get_current_institution_id),
+   503→) -> Dict[str, Any]:
+   504→    """Session list for the sidebar: institution-scoped, most recently
+   505→    active first (updated_at DESC, created_at DESC tiebreak)."""
+   506→    rows = (
+   507→        db.query(ComposeSession)
+   508→        .filter(ComposeSession.institution_id == institution_id)
+   509→        .order_by(ComposeSession.updated_at.desc(), ComposeSession.created_at.desc())
+   510→        .all()
+   511→    )
+   512→    return {
+   513→        "sessions": [
+   514→            ComposeSessionSummary(
+   515→                id=s.id,
+   516→                title=s.title or "New paper",
+   517→                mode=_resolve_mode(s.mode),
+   518→                has_paper=s.paper_json is not None or s.document_json is not None,
+   519→                created_at=s.created_at,
+   520→                updated_at=s.updated_at,
+   521→            )
+   522→            for s in rows
+   523→        ]
+   524→    }
+   525→
+   526→
+   527→@router.get("/templates")
+   528→def list_templates():
+   529→    """THE TEMPLATE LIBRARY (the strict UX flow, server-owned): the DOCUMENT
+   530→    CATEGORIES (Stage 1) plus the visual template cards (Stage 2) — metadata
+   531→    AND each template's complete self-contained A4 HTML (the thumbnail is the
+   532→    real document the teacher will get, and the author engine starts from
+   533→    exactly this base). A category pick surfaces ONLY its own 4 templates."""
+   534→    return {
+   535→        "version": templates_library.CATALOG_VERSION,
+   536→        "categories": templates_library.categories(),
+   537→        "templates": templates_library.templates_catalog(),
+   538→        # THE TYPE QUESTION (ask-first card): every category's default
+   539→        # question set, server-owned — when the teacher's words did not name
+   540→        # a type, the card asks the type FIRST and the picked category's
+   541→        # questions open from this map (the client never invents fields).
+   542→        "question_sets": templates_library.question_sets(),
+   543→    }
+   544→
+   545→
+   546→@router.get("/source-cache/stats")
+   547→def source_cache_stats(db: Session = Depends(get_db)):
+   548→    """THE BOOK RADAR's price story (#66): how many book sources are cached
+   549→    API-side, by kind, and how many cache hits replaced fresh web searches —
+   550→    the saved-cost meter, countable. Ops/health visibility; no user data."""
+   551→    from app.services.book_source import cache_stats
+   552→
+   553→    return cache_stats(db)
+   554→
+   555→
+   556→@router.get("/topic-radar")
+   557→def topic_radar_search(
+   558→    topic: str = Query(..., min_length=3, max_length=200),
+   559→    class_level: str = Query("", max_length=60),
+   560→    subject: str = Query("", max_length=60),
+   561→    force: bool = Query(False, description="Re-probe the web even when a cached answer exists"),
+   562→    db: Session = Depends(get_db),
+   563→    institution_id: str = Depends(get_current_institution_id),
+   564→) -> Dict[str, Any]:
+   565→    """THE LEAN WEB SEARCH (#71): an on-demand reference lookup for ONE
+   566→    topic — open study PDFs/worksheets + YouTube lectures/explainers — so
+   567→    the teacher pulls reference material or a video explanation right
+   568→    inside the workflow. THE ZERO-BLOAT LAW: results are METADATA ONLY
+   569→    (title + url + one-line excerpt); nothing is downloaded, no page text
+   570→    is stored, no paper archive exists — topic tags, generated papers and
+   571→    reusable templates are the only things this product keeps. Cached in
+   572→    the #66 source_cache (TTL'd, hit-counted): a repeat topic is instant
+   573→    and free."""
+   574→    return _radar.resolve_topic_radar(
+   575→        db,
+   576→        topic,
+   577→        class_level=class_level,
+   578→        subject=subject,
+   579→        institution_id=institution_id,
+   580→        force=force,
+   581→    )
+   582→
+   583→
+   584→@router.get("/ping/engine")
+   585→def compose_engine_ping(
+   586→    db: Session = Depends(get_db),
+   587→    heavy: bool = Query(
+   588→        default=False,
+   589→        description="false (default): minimal chat-model wire; true: the full teacher-turn wire (prompt + tools)",
+   590→    ),
+   591→):
+   592→    """Diagnostics: ONE minimal generate on the chat model through the same
+   593→    single-dispatch key path the agent uses (never retried — user mandate).
+   594→    Reports exactly what the wire does — ok / error class / elapsed — so a
+   595→    live outage is distinguishable from a code hang. No user data involved."""
+   596→    import time as _t
+   597→    from app.services.compose_agent import (
+   598→        _rotating, _get_or_build_client, AGENT_PING, AGENT_PING_HEAVY,
+   599→    )
+   600→    fn = AGENT_PING_HEAVY if heavy else AGENT_PING
+   601→    t0 = _t.time()
+   602→    try:
+   603→        text = _rotating(_get_or_build_client, fn)
+   604→        return {"ok": True, "heavy": heavy, "elapsed_ms": int((_t.time() - t0) * 1000), "reply": (text or "")[:80]}
+   605→    except Exception as exc:  # noqa: BLE001 — this endpoint exists to report it
+   606→        return {
+   607→            "ok": False,
+   608→            "heavy": heavy,
+   609→            "elapsed_ms": int((_t.time() - t0) * 1000),
+   610→            "error_class": exc.__class__.__name__,
+   611→            "error": " ".join(str(exc).split())[:300],
+   612→        }
+   613→
+   614→
+   615→@router.get("/{session_id}", response_model=ComposeSessionOut)
+   616→def get_compose_session(
+   617→    session_id: str,
+   618→    db: Session = Depends(get_db),
+   619→    institution_id: str = Depends(get_current_institution_id),
+   620→):
+   621→    return _to_out(_get_session(db, institution_id, session_id))
+   622→
+   623→
+   624→@router.patch("/{session_id}", response_model=ComposeSessionOut)
+   625→def rename_compose_session(
+   626→    session_id: str,
+   627→    dto: ComposeSessionRename,
+   628→    db: Session = Depends(get_db),
+   629→    institution_id: str = Depends(get_current_institution_id),
+   630→):
+   631→    """Rename a session (teacher-facing title in the session list)."""
+   632→    s = _get_session(db, institution_id, session_id)
+   633→    s.title = dto.title.strip()[:255]
+   634→    db.commit()
+   635→    db.refresh(s)
+   636→    return _to_out(s)
+   637→
+   638→
+   639→@router.post("/{session_id}/select_version", response_model=ComposeSessionOut)
+   640→def select_paper_version(
+   641→    session_id: str,
+   642→    dto: SelectVersionIn,
+   643→    db: Session = Depends(get_db),
+   644→    institution_id: str = Depends(get_current_institution_id),
+   645→):
+   646→    """DETERMINISTIC version switch, no model call:
+   647→    - html document (the Architect artifact): the chosen VERSIONED STATE
+   648→      becomes the live document (the version chips' tap target);
+   649→    - legacy paper set: the chosen tab becomes the session paper.
+   650→    A real mutation by a real worker — never a model claim."""
+   651→    s = _get_session(db, institution_id, session_id)
+   652→    doc = s.document_json if isinstance(s.document_json, dict) else None
+   653→    if doc and doc.get("kind") == "html":
+   654→        working = json.loads(json.dumps(doc))
+   655→        if not arch.select_version(working, dto.version):
+   656→            raise HTTPException(status_code=422, detail="Version out of range")
+   657→        s.document_json = working
+   658→        db.commit()
+   659→        db.refresh(s)
+   660→        return _to_out(s)
+   661→    paper = s.paper_json if isinstance(s.paper_json, dict) else {}
+   662→    paper_set = paper.get("paper_set")
+   663→    if not isinstance(paper_set, list) or len(paper_set) < 2:
+   664→        raise HTTPException(status_code=404, detail="No paper set on this session")
+   665→    idx = dto.version - 1
+   666→    if idx < 0 or idx >= len(paper_set):
+   667→        raise HTTPException(status_code=422, detail="Version out of range")
+   668→    entry = paper_set[idx] if isinstance(paper_set[idx], dict) else {}
+   669→    if not entry.get("paper"):
+   670→        raise HTTPException(status_code=409, detail="That version is empty — cannot switch")
+   671→    new_main = json.loads(json.dumps(entry["paper"]))
+   672→    new_main["paper_set"] = paper_set
+   673→    new_main["main_index"] = idx
+   674→    s.paper_json = new_main
+   675→    db.commit()
+   676→    db.refresh(s)
+   677→    return _to_out(s)
+   678→
+   679→
+   680→@router.post("/edit-selection", response_model=SelectionEditOut)
+   681→def edit_selection_words(dto: SelectionEditIn):
+   682→    """THE IN-APP EDITOR's word surgery (#67, user mandate: "add in app
+   683→    editor and only certain words writing not the whole page generation").
+   684→    The teacher selected a span on the sheet editor; this returns ONLY the
+   685→    replacement words for it — one tiny flash-lite call, span in span out.
+   686→    Sessionless by design: no DB row is read or written, the request is a
+   687→    pure text service and the fastest AI path in the app. The CALLER splices
+   688→    the replacement into the selected range — the rest of the page is
+   689→    untouched by construction, never regenerated."""
+   690→    try:
+   691→        replacement = rewrite_selection(
+   692→            dto.text, dto.selection, dto.instruction or "", dto.language or ""
+   693→        )
+   694→    except WordEngineDown as exc:
+   695→        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail=str(exc))
+   696→    except WordEditorError as exc:
+   697→        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc))
+   698→    return SelectionEditOut(replacement=replacement)
+   699→
+   700→
+   701→@router.patch("/{session_id}/artifact", response_model=ComposeSessionOut)
+   702→def save_compose_artifact(
+   703→    session_id: str,
+   704→    dto: ArtifactSaveIn,
+   705→    db: Session = Depends(get_db),
+   706→    institution_id: str = Depends(get_current_institution_id),
+   707→):
+   708→    """THE IN-APP EDITOR's save (#67): the sheet the teacher just typed into
+   709→    / word-edited replaces the live artifact. Deterministic persistence —
+   710→    NO model call anywhere, nothing regenerated: the download, the print
+   711→    and every later turn serve the edited sheet from here on. Exactly one
+   712→    artifact kind per save (paper | document | html); an html save lands as
+   713→    a NEW version of the Architect artifact (the version history is the
+   714→    audit trail), a document save is stored RAW so the layout knobs survive."""
+   715→    s = _get_session(db, institution_id, session_id)
+   716→    if dto.paper is not None:
+   717→        try:
+   718→            ExamPaperExtraction.model_validate(dto.paper)
+   719→        except Exception as exc:  # noqa: BLE001 — honest 422 with the shape hint
+   720→            raise HTTPException(
+   721→                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+   722→                detail=(
+   723→                    "Paper ki shakal sahi nahi — save rad ho gayi. "
+   724→                    f"[{exc.__class__.__name__}]"
+   725→                ),
+   726→            )
+   727→        s.paper_json = dto.paper
+   728→    elif dto.document is not None:
+   729→        try:
+   730→            SchoolDocument.model_validate(dto.document)
+   731→        except Exception as exc:  # noqa: BLE001
+   732→            raise HTTPException(
+   733→                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+   734→                detail=(
+   735→                    "Document ki shakal sahi nahi — save rad ho gayi. "
+   736→                    f"[{exc.__class__.__name__}]"
+   737→                ),
+   738→            )
+   739→        # RAW storage on purpose: SchoolDocument validation STRIPS the
+   740→        # layout knobs, and the PDF path re-reads them from the raw dict —
+   741→        # saving the validated model would silently drop the teacher's
+   742→        # layout (the same trap the pdf endpoint already documents).
+   743→        s.document_json = dto.document
+   744→    else:
+   745→        doc = s.document_json if isinstance(s.document_json, dict) else None
+   746→        if not doc or doc.get("kind") != "html":
+   747→            raise HTTPException(
+   748→                status_code=status.HTTP_409_CONFLICT,
+   749→                detail=(
+   750→                    "Is chat mein koi A4 document nahi — html save sirf "
+   751→                    "Architect document par hoti hai."
+   752→                ),
+   753→            )
+   754→        new_html = (dto.html or "").strip()
+   755→        if not new_html:
+   756→            raise HTTPException(
+   757→                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+   758→                detail="Khali sheet save nahi hoti.",
+   759→            )
+   760→        versions = list(doc.get("versions") or [])
+   761→        current = doc.get("current")
+   762→        if not isinstance(current, int) or current < 1:
+   763→            current = (
+   764→                versions[-1].get("v", 1)
+   765→                if versions and isinstance(versions[-1], dict)
+   766→                else 1
+   767→            )
+   768→        v = current + 1
+   769→        versions.append(
+   770→            {
+   771→                "v": v,
+   772→                "note": (dto.note or "App editor"),
+   773→                "origin": "editor",
+   774→                "at": datetime.now(timezone.utc).isoformat(),
+   775→                "html": new_html,
+   776→            }
+   777→        )
+   778→        working = json.loads(json.dumps(doc))
+   779→        working["html"] = new_html
+   780→        working["versions"] = versions
+   781→        working["current"] = v
+   782→        s.document_json = working
+   783→    _append(
+   784→        db,
+   785→        s,
+   786→        "assistant",
+   787→        "App editor se save ho gaya — download ab nayi sheet degi.",
+   788→    )
+   789→    db.commit()
+   790→    db.refresh(s)
+   791→    return _to_out(s)
+   792→
+   793→
+   794→def _apology_turn(db: Session, s: ComposeSession, teacher_text: str) -> None:
+   795→    """FIX-2: an engine hiccup must never lose the teacher's message — store
+   796→    an honest apology, keep the stored artifacts untouched, commit. Shared
+   797→    by the sync and streaming endpoints."""
+   798→    _append(
+   799→        db,
+   800→        s,
+   801→        "assistant",
+   802→        "I hit a snag on my side — please send that again in a moment. "
+   803→        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
+   804→        meta={"engine_error": True},
+   805→    )
+   806→    _auto_title(s, teacher_text)
+   807→    db.commit()
+   808→    db.refresh(s)
+   809→
+   810→
+   811→def _stage_teacher_turn(
+   812→    db: Session,
+   813→    s: ComposeSession,
+   814→    text: str,
+   815→    turn_images: List[str],
+   816→    turn_files: List[Dict[str, Any]],
+   817→    template_pick: Optional[str] = None,
+   818→    skip_append: bool = False,
+   819→) -> List[Dict[str, Any]]:
+   820→    """Append the teacher message (+ attachment meta + the TEMPLATE pick),
+   821→    sniff the language once, and return the prior history for the agent.
+   822→    Shared by the sync and streaming endpoints. The pick is stamped on the
+   823→    teacher message meta — the deterministic TEMPLATE gate reads the
+   824→    persisted transcript, never the model's word.
+   825→
+   826→    #51 (the regenerate duplicate): a REGENERATE re-runs the ask that is
+   827→    ALREADY the transcript's tail — staging it again put the same teacher
+   828→    message on screen twice, permanently. skip_append stages nothing; the
+   829→    engine still receives the ask as the current user_text."""
+   830→    prior = list(s.messages or [])
+   831→    if skip_append:
+   832→        if not s.language and text:
+   833→            s.language = _sniff_language(text)
+   834→        return prior
+   835→    meta: Dict[str, Any] = {}
+   836→    if turn_images:
+   837→        meta["image_data_url"] = turn_images[0]
+   838→        if len(turn_images) > 1:
+   839→            meta["images"] = turn_images
+   840→    if turn_files:
+   841→        meta["file_names"] = [f["name"] for f in turn_files]
+   842→    if template_pick:
+   843→        meta["template_selected"] = template_pick[:80]
+   844→    if meta:
+   845→        _append(db, s, "teacher", text, meta)
+   846→    else:
+   847→        _append(db, s, "teacher", text)
+   848→    if not s.language and text:
+   849→        s.language = _sniff_language(text)
+   850→    return prior
+   851→
+   852→
+   853→def _persist_turn_result(
+   854→    db: Session, s: ComposeSession, result: Dict[str, Any], teacher_text: str
+   855→) -> None:
+   856→    """Persist one successful agent turn (reply + artifacts + intake +
+   857→    title) and commit — shared by the sync and streaming endpoints."""
+   858→    _append(db, s, "assistant", result["reply"], meta=result.get("meta"))
+   859→    if result.get("changed") and result.get("paper"):
+   860→        s.paper_json = result["paper"]
+   861→        _title_from_paper(s, result["paper"])
+   862→    if result.get("changed") and result.get("document"):
+   863→        s.document_json = result["document"]
+   864→        # ONE artifact slot: a document replaces any live paper.
+   865→        s.paper_json = None
+   866→        if not s.title or s.title == "New paper":
+   867→            hdr = (result["document"] or {}).get("title") or (result["document"] or {}).get("template")
+   868→            if hdr:
+   869→                s.title = str(hdr)[:255]
+   870→    elif result.get("changed") and result.get("paper"):
+   871→        # A fresh paper replaces any live document.
+   872→        s.document_json = None
+   873→    if result.get("intake"):
+   874→        s.intake_json = result["intake"]
+   875→    _auto_title(s, teacher_text)
+   876→    db.commit()
+   877→    db.refresh(s)
+   878→
+   879→
+   880→@router.post("/{session_id}/messages", response_model=ComposeSessionOut)
+   881→def send_compose_message(
+   882→    session_id: str,
+   883→    dto: ComposeMessageIn,
+   884→    db: Session = Depends(get_db),
+   885→    institution_id: str = Depends(get_current_institution_id),
+   886→    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+   887→):
+   888→    # BRING YOUR OWN KEY: a key in the header rides this request's own
+   889→    # thread — set BEFORE any engine work so every model call bills the
+   890→    # teacher's quota (see compose_engine.BYOK_KEY_VAR).
+   891→    own_key = _sanitize_user_key(x_gemini_key)
+   892→    if own_key:
+   893→        BYOK_KEY_VAR.set(own_key)
+   894→    s = _get_session(db, institution_id, session_id)
+   895→    text = (dto.text or "").strip()[:4000]
+   896→    turn_images = _collect_images(dto)
+   897→    try:
+   898→        turn_files = _decode_files(dto.files)
+   899→    except ValueError as exc:
+   900→        # PDF attachment failed validation — nothing is persisted.
+   901→        raise HTTPException(status_code=422, detail=str(exc))
+   902→    prior = _stage_teacher_turn(
+   903→        db, s, text, turn_images, turn_files, dto.template, skip_append=bool(dto.regenerate)
+   904→    )
+   905→    mode = _resolve_mode(s.mode)
+   906→    try:
+   907→        result = run_agent_turn(
+   908→            s.paper_json,
+   909→            prior,
+   910→            text or "",
+   911→            mode=mode,
+   912→            intake=s.intake_json,
+   913→            db=db,
+   914→            institution_id=institution_id,
+   915→            document=s.document_json,
+   916→            files=turn_files,
+   917→            save_file=_save_file_factory(db, s, institution_id),
+   918→            images=turn_images,
+   919→            chat_model=dto.model,
+   920→            paper_model=dto.paper_model,
+   921→            regenerate=dto.regenerate,
+   922→            memory_index=dto.memory_index,
+   923→            template_base_html=_template_for(dto)[0],
+   924→            template_base_id=_template_for(dto)[1],
+   925→            teacher_context=_turn_teacher_context(db, institution_id),
+   926→        )
+   927→    except ValueError:
+   928→        # Engine-side data-URL validation failure — friendly 422; the turn is
+   929→        # not persisted (nothing was committed, the staged message is lost).
+   930→        raise HTTPException(
+   931→            status_code=422,
+   932→            detail="That photo couldn't be read — try sending it again.",
+   933→        )
+   934→    except Exception:
+   935→        # FIX-2: an engine hiccup must never lose the teacher's message —
+   936→        # store an honest apology, keep the stored paper untouched, and
+   937→        # return the session 200 so the teacher can simply resend.
+   938→        _apology_turn(db, s, text)
+   939→        return _to_out(s)
+   940→    _persist_turn_result(db, s, result, text)
+   941→    # THE TEACHER CONTEXT LEARNS (#71): same law as the create path.
+   942→    try:
+   943→        _tmem.learn_from_turn(
+   944→            db,
+   945→            institution_id,
+   946→            teacher_text=text,
+   947→            intake=result.get("intake") if isinstance(result.get("intake"), dict) else s.intake_json,
+   948→            paper=s.paper_json if isinstance(s.paper_json, dict) else None,
+   949→            document=s.document_json if isinstance(s.document_json, dict) else None,
+   950→            title=s.title or "",
+   951→            template_used=_template_for(dto)[1],
+   952→        )
+   953→    except Exception:  # noqa: BLE001 — memory never kills a turn
+   954→        pass
+   955→    return _to_out(s)
+   956→
+   957→
+   958→@router.post("/{session_id}/messages/stream")
+   959→def send_compose_message_stream(
+   960→    session_id: str,
+   961→    dto: ComposeMessageIn,
+   962→    db: Session = Depends(get_db),
+   963→    institution_id: str = Depends(get_current_institution_id),
+   964→    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+   965→):
+   966→    """THE LIVE SKILL STREAM (user mandate: "show what skills being used and
+   967→    their progress and current status"). Same turn as POST /messages, but
+   968→    the response is an NDJSON stream of live events:
+   969→
+   970→        {"type":"status","phase":"thinking"|"working"}
+   971→        {"type":"skill","skill":"compose_paper","status":"running"}
+   972→        {"type":"skill","skill":"compose_paper","status":"done",
+   973→         "summary":"12 questions · 50 marks","ms":18400}
+   974→        {"type":"skill","skill":"compose_paper","status":"blocked",
+   975→         "detail":"needs the class, the total marks"}
+   976→        {"type":"paper","paper":{...current paper or null},
+   977→         "document":{...current document or null}}
+   978→        {"type":"final","session":{...full ComposeSessionOut...}}
+   979→        {"type":"error","status_code":503,"detail":"..."}
+   980→
+   981→    The "paper" events are the LIVE ARTIFACT SNAPSHOT (user mandate: "fast
+   982→    updating … papers live updating preview"): emitted the moment a skill
+   983→    REALLY mutates the artifact — compose / set (one per landed category,
+   984→    so the tab row grows live) / edit / document / layout — so the teacher's
+   985→    preview updates mid-turn, never only at the verdict.
+   986→
+   987→    The turn runs in a worker thread so its progress events reach the wire
+   988→    while the strong engine thinks. Validation (404/422) happens BEFORE the
+   989→    stream starts, so those stay real HTTP statuses for the client's
+   990→    fallback path. The sync endpoint above stays untouched as the fallback.
+   991→    """
+   992→    s = _get_session(db, institution_id, session_id)
+   993→    text = (dto.text or "").strip()[:4000]
+   994→    turn_images = _collect_images(dto)
+   995→    try:
+   996→        turn_files = _decode_files(dto.files)
+   997→    except ValueError as exc:
+   998→        raise HTTPException(status_code=422, detail=str(exc))
+   999→
+  1000→    events: queue.Queue = queue.Queue()
+  1001→
+  1002→    # BRING YOUR OWN KEY — captured in the request thread, then set INSIDE
+  1003→    # the turn worker (contextvars do not cross a bare Thread boundary), so
+  1004→    # every model call of this turn bills the teacher's own quota.
+  1005→    own_key = _sanitize_user_key(x_gemini_key)
+  1006→
+  1007→    def _progress(ev: Dict[str, Any]) -> None:
+  1008→        events.put(dict(ev))
+  1009→
+  1010→    def _worker() -> None:
+  1011→        if own_key:
+  1012→            BYOK_KEY_VAR.set(own_key)
+  1013→        try:
+  1014→            prior = _stage_teacher_turn(
+  1015→                db, s, text, turn_images, turn_files, dto.template, skip_append=bool(dto.regenerate)
+  1016→            )
+  1017→            mode = _resolve_mode(s.mode)
+  1018→            try:
+  1019→                result = run_agent_turn(
+  1020→                    s.paper_json,
+  1021→                    prior,
+  1022→                    text or "",
+  1023→                    mode=mode,
+  1024→                    intake=s.intake_json,
+  1025→                    db=db,
+  1026→                    institution_id=institution_id,
+  1027→                    document=s.document_json,
+  1028→                    files=turn_files,
+  1029→                    save_file=_save_file_factory(db, s, institution_id),
+  1030→                    images=turn_images,
+  1031→                    progress=_progress,
+  1032→                    chat_model=dto.model,
+  1033→                    paper_model=dto.paper_model,
+  1034→                    regenerate=dto.regenerate,
+  1035→                    memory_index=dto.memory_index,
+  1036→                    template_base_html=_template_for(dto)[0],
+  1037→                    template_base_id=_template_for(dto)[1],
+  1038→                    teacher_context=_turn_teacher_context(db, institution_id),
+  1039→                )
+  1040→            except ValueError:
+  1041→                events.put({
+  1042→                    "type": "error", "status_code": 422,
+  1043→                    "detail": "That photo couldn't be read — try sending it again.",
+  1044→                })
+  1045→                return
+  1046→            except Exception as exc:  # noqa: BLE001 — FIX-2 apology + honest error event
+  1047→                _apology_turn(db, s, text)
+  1048→                # THE SHORT TAG, not the raw exception (found live on a
+  1049→                # teacher's phone: the raw ClientError JSON leaked into the
+  1050→                # error bubble — machine junk where words should be). The
+  1051→                # verbatim code rides `status_code`/`upstream_status` for the
+  1052→                # curated retry card; the words stay bilingual and clean.
+  1053→                upstream = upstream_status_code(exc)
+  1054→                tag = f"[{exc.__class__.__name__}" + (f" {upstream}" if upstream else "") + "]"
+  1055→                events.put({
+  1056→                    "type": "error", "status_code": upstream or 503,
+  1057→                    "upstream_status": upstream,
+  1058→                    "detail": (
+  1059→                        "I hit a snag on my side — please send that again in a moment. "
+  1060→                        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.) "
+  1061→                        + tag
+  1062→                    ),
+  1063→                })
+  1064→                return
+  1065→            _persist_turn_result(db, s, result, text)
+  1066→            # THE TEACHER CONTEXT LEARNS (#71): the stream's final event rides
+  1067→            # AFTER the learning — a memory hiccup degrades to a turn without
+  1068→            # memory, never to a lost reply.
+  1069→            try:
+  1070→                _tmem.learn_from_turn(
+  1071→                    db,
+  1072→                    institution_id,
+  1073→                    teacher_text=text,
+  1074→                    intake=result.get("intake") if isinstance(result.get("intake"), dict) else s.intake_json,
+  1075→                    paper=s.paper_json if isinstance(s.paper_json, dict) else None,
+  1076→                    document=s.document_json if isinstance(s.document_json, dict) else None,
+  1077→                    title=s.title or "",
+  1078→                    template_used=_template_for(dto)[1],
+  1079→                )
+  1080→            except Exception:  # noqa: BLE001 — memory never kills a turn
+  1081→                pass
+  1082→            out = _to_out(s)
+  1083→            events.put({
+  1084→                "type": "final",
+  1085→                "session": json.loads(ComposeSessionOut.model_dump_json(out)),
+  1086→            })
+  1087→        except Exception as exc:  # noqa: BLE001 — the stream must ALWAYS end with a verdict
+  1088→            events.put({
+  1089→                "type": "error", "status_code": 503,
+  1090→                "detail": f"[{exc.__class__.__name__}] unexpected stream failure",
+  1091→            })
+  1092→        finally:
+  1093→            events.put(None)
+  1094→
+  1095→    threading.Thread(target=_worker, daemon=True).start()
+  1096→
+  1097→    def _gen():
+  1098→        while True:
+  1099→            ev = events.get()
+  1100→            if ev is None:
+  1101→                return
+  1102→            yield json.dumps(ev, ensure_ascii=False) + "\n"
+  1103→            if isinstance(ev, dict) and ev.get("type") in ("final", "error"):
+  1104→                return
+  1105→
+  1106→    return StreamingResponse(
+  1107→        _gen(),
+  1108→        media_type="application/x-ndjson",
+  1109→        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+  1110→    )
+  1111→
+  1112→
+  1113→@router.post("/{session_id}/vision-qa")
+  1114→def vision_qa(
+  1115→    session_id: str,
+  1116→    dto: VisionQAIn,
+  1117→    db: Session = Depends(get_db),
+  1118→    institution_id: str = Depends(get_current_institution_id),
+  1119→):
+  1120→    """THE VISION SELF-CORRECTION LOOP (user mandate: "Auto-QA via Vision ...
+  1121→    Self-Healing Layout"). The client rendered the A4 document, captured the
+  1122→    page(s), and sends the screenshots back; the VLM inspects the rendering
+  1123→    for text cutoffs, bad page breaks, overlapping elements, ugly alignment —
+  1124→    and a detected bug triggers ONE autonomous rewrite as a new version of
+  1125→    the SAME document, persisted and returned. The client hot-swaps the
+  1126→    preview; the teacher never had to complain.
+  1127→
+  1128→    Verdicts: "ready" (nothing to do), "fixed" (rewritten, new version),
+  1129→    "unknown" (QA engine hiccup — stand down honestly, never a fake
+  1130→    all-clear), "fix_failed" (a bug was seen but the rewrite failed)."""
+  1131→    s = _get_session(db, institution_id, session_id)
+  1132→    doc = s.document_json if isinstance(s.document_json, dict) else None
+  1133→    if not doc or doc.get("kind") != "html":
+  1134→        raise HTTPException(status_code=404, detail="No live A4 document on this session")
+  1135→    if str(doc.get("doc_id") or "") != dto.doc_id.strip():
+  1136→        raise HTTPException(status_code=409, detail="That document is not the live one anymore")
+  1137→
+  1138→    html = doc.get("html") or ""
+  1139→    spec = " ".join(
+  1140→        str(m.get("text") or "")
+  1141→        for m in (s.messages or [])[-6:]
+  1142→        if m.get("role") == "teacher"
+  1143→    )[:1200]
+  1144→
+  1145→    analysis: Dict[str, Any] = {"verdict": "unknown", "issues": [], "fix_brief": ""}
+  1146→    try:
+  1147→        analysis = _rotating(
+  1148→            _get_or_build_client,
+  1149→            lambda client: arch.analyze_render(
+  1150→                client, _ensure_sdk_types(), dto.screenshots, spec=spec, html=html,
+  1151→            ),
+  1152→        )
+  1153→    except Exception:  # noqa: BLE001 — QA hiccups never break the session
+  1154→        analysis = {"verdict": "unknown", "issues": [], "fix_brief": ""}
+  1155→
+  1156→    if analysis.get("verdict") != "fix_needed":
+  1157→        return {
+  1158→            "verdict": analysis.get("verdict") or "unknown",
+  1159→            "issues": analysis.get("issues") or [],
+  1160→            "document": None,
+  1161→            "version": doc.get("current"),
+  1162→        }
+  1163→
+  1164→    # SELF-HEALING: one autonomous rewrite with the VLM's findings as the
+  1165→    # instruction; the corrected document lands as a NEW versioned state.
+  1166→    instruction = arch.vision_fix_instruction(analysis.get("issues") or [], analysis.get("fix_brief") or "")
+  1167→    base_html, _base_id = templates_library.template_html(str(doc.get("template") or ""))
+  1168→    gen_language = doc.get("language") or s.language or "english"
+  1169→    try:
+  1170→        fixed_html = _rotating(
+  1171→            _get_or_build_client,
+  1172→            lambda client: arch.author_document(
+  1173→                client, _ensure_sdk_types(),
+  1174→                [],
+  1175→                instruction=instruction,
+  1176→                base_html=base_html or "",
+  1177→                current_html=html,
+  1178→                doc_id=str(doc.get("doc_id") or "doc_1"),
+  1179→                operation="edit",
+  1180→                language=gen_language,
+  1181→                weight="heavy",
+  1182→            ),
+  1183→        )
+  1184→    except Exception:  # noqa: BLE001
+  1185→        fixed_html = None
+  1186→    if not fixed_html or not arch.looks_like_html(fixed_html):
+  1187→        return {
+  1188→            "verdict": "fix_failed",
+  1189→            "issues": analysis.get("issues") or [],
+  1190→            "document": None,
+  1191→            "version": doc.get("current"),
+  1192→        }
+  1193→
+  1194→    working = json.loads(json.dumps(doc))
+  1195→    arch.append_version(working, fixed_html, note="vision QA auto-fix", origin="vision_qa")
+  1196→    working["language"] = doc.get("language") or ""
+  1197→    s.document_json = working
+  1198→    _append(db, s, "assistant", "", meta={"tool_events": [{
+  1199→        "type": "vision_fixed",
+  1200→        "doc_id": working.get("doc_id"),
+  1201→        "version": working.get("current"),
+  1202→        "issues": len(analysis.get("issues") or []),
+  1203→        "summary": "Vision QA auto-fixed the layout (" + str(len(analysis.get("issues") or [])) + " issue" + ("s" if len(analysis.get("issues") or []) != 1 else "") + ")",
+  1204→        "ts": datetime.now(timezone.utc).isoformat(),
+  1205→    }]})
+  1206→    db.commit()
+  1207→    db.refresh(s)
+  1208→    return {
+  1209→        "verdict": "fixed",
+  1210→        "issues": analysis.get("issues") or [],
+  1211→        "document": working,
+  1212→        "version": working.get("current"),
+  1213→    }
+  1214→
+  1215→
+  1216→@router.get("/{session_id}/pdf")
+  1217→def compose_session_pdf(
+  1218→    session_id: str,
+  1219→    db: Session = Depends(get_db),
+  1220→    institution_id: str = Depends(get_current_institution_id),
+  1221→) -> FileResponse:
+  1222→    """Render the session's current artifact to a printable A4 PDF — the
+  1223→    board-style question paper, or the template document (letter/application/
+  1224→    notice/certificate…) when one is live."""
+  1225→    s = _get_session(db, institution_id, session_id)
+  1226→    slug = re.sub(r"[^a-zA-Z0-9]+", "-", (s.title or "paper"))[:40].strip("-").lower() or "paper"
+  1227→    doc_now = s.document_json if isinstance(s.document_json, dict) else None
+  1228→    if doc_now and doc_now.get("kind") == "html":
+  1229→        # The Architect artifact prints from the EXACT A4 preview (true
+  1230→        # WYSIWYG — the client's print path renders the very same html with
+  1231→        # the same @page rules). Server-side re-rendering would be a SECOND
+  1232→        # engine and a fidelity risk; the honest answer points at the real
+  1233→        # pipeline.
+  1234→        raise HTTPException(
+  1235→            status_code=409,
+  1236→            detail="client_print: this document exports from the A4 preview itself (use the preview's print button)",
+  1237→        )
+  1238→    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+  1239→        path = tmp.name
+  1240→    if s.document_json is not None:
+  1241→        # The document is the live artifact (documents replace papers).
+  1242→        document = SchoolDocument.model_validate(s.document_json)
+  1243→        generate_document_pdf(
+  1244→            document,
+  1245→            path,
+  1246→            language=_paper_language(s.document_json, s.language or "english"),
+  1247→            # The set_layout worker's knobs ride inside the artifact JSON —
+  1248→            # validation strips them (schema has no layout), so pass them
+  1249→            # through from the stored raw dict.
+  1250→            layout=(s.document_json or {}).get("layout"),
+  1251→        )
+  1252→        return FileResponse(path, media_type="application/pdf", filename=f"{slug}.pdf")
+  1253→    if s.paper_json is None:
+  1254→        raise HTTPException(status_code=404, detail="No paper yet — compose one first.")
+  1255→    extraction = ExamPaperExtraction.model_validate(s.paper_json)
+  1256→    generate_sindhi_pdf(
+  1257→        [extraction],
+  1258→        path,
+  1259→        # Content decides the print language; the session hint is only the
+  1260→        # fallback (see _paper_language).
+  1261→        language=_paper_language(s.paper_json, s.language or "sindhi"),
+  1262→        layout=(s.paper_json or {}).get("layout"),
+  1263→    )
+  1264→    # NOTE: NamedTemporaryFile(delete=False) + FileResponse — Starlette's
+  1265→    # FileResponse does NOT unlink the file after sending it. That is
+  1266→    # acceptable here: the file lives on ephemeral /tmp storage which the
+  1267→    # OS reaps; delete=False is what lets the file survive until the
+  1268→    # response has been fully streamed.
+  1269→    return FileResponse(path, media_type="application/pdf", filename=f"{slug}.pdf")
+  1270→
+  1271→
+  1272→@router.get("/files/{file_id}")
+  1273→def download_compose_file(
+  1274→    file_id: str,
+  1275→    db: Session = Depends(get_db),
+  1276→    institution_id: str = Depends(get_current_institution_id),
+  1277→) -> FileResponse:
+  1278→    """Download a PDF the agent's manipulation skills produced (merged /
+  1279→    extracted / watermarked) — institution-scoped, per-instance lifetime
+  1280→    (the same honest rotation story as the sessions themselves)."""
+  1281→    row = (
+  1282→        db.query(ComposeFile)
+  1283→        .filter(ComposeFile.id == file_id, ComposeFile.institution_id == institution_id)
+  1284→        .first()
+  1285→    )
+  1286→    if not row:
+  1287→        raise HTTPException(
+  1288→            status_code=404,
+  1289→            detail=(
+  1290→                "That file isn't available on this server instance — a restart or "
+  1291→                "redeploy rotates per-instance storage. Please produce it again in "
+  1292→                "the chat."
+  1293→            ),
+  1294→        )
+  1295→    import base64 as _b64
+  1296→
+  1297→    data = _b64.b64decode(row.content_b64 or "")
+  1298→    with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as tmp:
+  1299→        path = tmp.name
+  1300→        tmp.write(data)
+  1301→    return FileResponse(
+  1302→        path,
+  1303→        media_type="application/pdf",
+  1304→        filename=row.filename or "file.pdf",
+  1305→    )
+  1306→
+  1307→
+  1308→@router.delete("/{session_id}")
+  1309→def delete_compose_session(
+  1310→    session_id: str,
+  1311→    db: Session = Depends(get_db),
+  1312→    institution_id: str = Depends(get_current_institution_id),
+  1313→):
+  1314→    s = _get_session(db, institution_id, session_id)
+  1315→    db.delete(s)
+  1316→    db.commit()
+  1317→    return {"ok": True}
+  1318→
