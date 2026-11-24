@@ -9,7 +9,9 @@ import {
   useRef,
   useState,
 } from "react";
-import html2canvas from "html2canvas";
+// S3 (#89): html2canvas is lazy — loaded only if the browser-engine raster
+// can't handle a page. The host module itself is dynamically imported by
+// the page, so the whole capture stack stays out of the first paint.
 import { buildPreviewDoc } from "@/components/chat/A4Preview";
 import { captureSheetsWithBrowserEngine } from "@/lib/a4Raster";
 import type { DocumentArtifact } from "@/lib/api";
@@ -90,6 +92,7 @@ const A4CaptureHost = forwardRef(function A4CaptureHost(
       scale >= 2 ? undefined : 0.86
     );
     if (engineShots && engineShots.length === targets.length) return engineShots;
+    const { default: html2canvas } = await import("html2canvas");
     const shots: string[] = [];
     for (const el of targets) {
       const canvas = await html2canvas(el, {

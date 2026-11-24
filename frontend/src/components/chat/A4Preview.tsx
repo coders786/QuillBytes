@@ -10,7 +10,8 @@ import {
   type Ref,
 } from "react";
 import { Check, Eye, Loader2, PencilLine, PenLine, Printer, ZoomIn, ZoomOut } from "@/components/icons";
-import html2canvas from "html2canvas";
+// S3 (#89): html2canvas is lazy — loaded only if the browser-engine raster
+// can't handle a page. It no longer rides the first paint.
 import { captureSheetsWithBrowserEngine } from "@/lib/a4Raster";
 import type { DocumentArtifact } from "@/lib/api";
 
@@ -302,6 +303,7 @@ export default function A4Preview({
       scale >= 2 ? undefined : 0.86
     );
     if (engineShots && engineShots.length === targets.length) return engineShots;
+    const { default: html2canvas } = await import("html2canvas");
     const shots: string[] = [];
     for (const el of targets) {
       const canvas = await html2canvas(el, {

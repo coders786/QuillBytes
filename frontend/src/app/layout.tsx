@@ -1,10 +1,15 @@
 import type { Metadata, Viewport } from "next";
 import "./globals.css";
+import ServiceWorkerHost from "@/components/chat/ServiceWorkerHost";
 
 export const metadata: Metadata = {
-  title: "QuillBit — chat your docs into existence",
+  title: "QuillBytes — chat your docs into existence",
   description:
     "The whole app is one chat: tell Quill what to make — a paper, a letter, notes — send a photo when it asks, and it builds, checks, remembers and delivers the print-ready PDF — all by conversation.",
+  // THE SHELL LAWS (#89): installable (manifest + QuillMark icon) and
+  // theme-matched so the browser chrome never fights the app's zinc ramp.
+  manifest: "/manifest.webmanifest",
+  icons: { icon: "/icon.svg", apple: "/icon.svg" },
 };
 
 export const viewport: Viewport = {
@@ -16,6 +21,7 @@ export const viewport: Viewport = {
   maximumScale: 1,
   userScalable: false,
   viewportFit: "cover",
+  themeColor: "#f4f4f5",
 };
 
 /**
@@ -31,7 +37,12 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body className="bg-zinc-100 text-zinc-900 antialiased">{children}</body>
+      <body className="bg-zinc-100 text-zinc-900 antialiased">
+        {children}
+        {/* The offline shell (#89): registers the service worker that lets
+            the app open with no internet at all. Renders nothing. */}
+        <ServiceWorkerHost />
+      </body>
     </html>
   );
 }

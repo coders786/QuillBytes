@@ -9,7 +9,7 @@
  * system to distract him and notify him even though he never allowed
  * notifications"):
  *
- *   1. THE TAB TITLE — a counter flash "(2) Document ready · QuillBit"
+ *   1. THE TAB TITLE — a counter flash "(2) Document ready · QuillBytes"
  *      alternating with the real title. No permission, works in every tab
  *      strip, pinned tab and phone tab switcher.
  *   2. THE FAVICON — a monochrome badge dot drawn onto the ink droplet.
@@ -24,7 +24,7 @@
  * the teacher comes back (visibilitychange/focus listeners below).
  */
 
-const NOTIFY_TITLE = "Document tayyar — QuillBit";
+const NOTIFY_TITLE = "Document tayyar — QuillBytes";
 const NOTIFY_BODY = "Aap ka document ban gaya hai — kholein!";
 
 /** Ask for notification permission ONCE, from a user gesture (the Generate
@@ -174,7 +174,7 @@ export function playAwayChime(isDoc: boolean): void {
 // (when permitted) + the tab-title pulse below.
 // ---------------------------------------------------------------------------
 
-const RETRY_NOTIFY_TITLE = "Kaam chal raha hai — QuillBit";
+const RETRY_NOTIFY_TITLE = "Kaam chal raha hai — QuillBytes";
 
 export function notifyRetry(attempt: number, max: number, code?: number): void {
   try {
@@ -237,13 +237,13 @@ function setPulse(kind: "retry" | "attention", label: string): void {
     pulseTimer = setInterval(() => {
       try {
         document.title = (flip = !flip)
-          ? `${label} · QuillBit`
-          : pulseOriginal || "QuillBit";
+          ? `${label} · QuillBytes`
+          : pulseOriginal || "QuillBytes";
       } catch {
         /* the pulse is a courtesy — never a crash */
       }
     }, 1200);
-    document.title = `${label} · QuillBit`;
+    document.title = `${label} · QuillBytes`;
   } catch {
     /* a courtesy — never a crash */
   }
@@ -399,8 +399,8 @@ export function announceLanded(opts: LandedNotice): boolean {
     notifyDocReady(opts.onDocClick);
   } else {
     fireNative(
-      "Quill replied — QuillBit",
-      (opts.preview || "Open QuillBit — Quill has news.").slice(0, 140),
+      "Quill replied — QuillBytes",
+      (opts.preview || "Open QuillBytes — Quill has news.").slice(0, 140),
       "sonardocs-reply",
     );
   }

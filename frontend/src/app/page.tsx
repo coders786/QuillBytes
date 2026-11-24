@@ -1,16 +1,22 @@
 "use client";
 
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import dynamic from "next/dynamic";
 import { Bell, Brain, Camera, ChevronDown, ChevronLeft, ChevronRight, FileDown, FileText, FolderOpen, ImageDown, LayoutTemplate, Loader2, Menu, MessageCircle, PanelLeftOpen, Plus, RefreshCw, Send, Settings, ShieldAlert, X } from "@/components/icons";
 import { QuillMark } from "@/components/brand";
 import QuillPen from "@/components/chat/QuillPen";
-import CameraOverlay from "@/components/camera/CameraOverlay";
+// THE FIRST-LOAD SLIMMING (#89, S3): the camera is a behind-a-button
+// surface — its module (and getUserMedia) rides only when it opens.
+const CameraOverlay = dynamic(() => import("@/components/camera/CameraOverlay"), { ssr: false });
 import A4Preview, {
   type A4Mark,
   type A4PreviewHandle,
   type MarkSpot,
 } from "@/components/chat/A4Preview";
-import A4CaptureHost, { type A4CaptureHandle } from "@/components/chat/A4CaptureHost";
+import type { A4CaptureHandle } from "@/components/chat/A4CaptureHost";
+// S3: the offscreen capture host carries the (lazy-loaded) raster stack —
+// it leaves the first paint entirely.
+const A4CaptureHost = dynamic(() => import("@/components/chat/A4CaptureHost"), { ssr: false });
 import CategoryTemplateFlow from "@/components/chat/CategoryTemplateFlow";
 import Composer from "@/components/chat/Composer";
 import CopyButton from "@/components/chat/CopyButton";
@@ -55,6 +61,15 @@ import {
 } from "@/lib/userTemplates";
 import { flashDeliveryPill, GUIDE_KEYS, markSeen, seenOnce, useIdleWindow } from "@/lib/guiders";
 import { buildA4PdfBlob, a4FileName, downloadA4PdfFromShots } from "@/lib/instantPdf";
+import OfflinePill from "@/components/chat/OfflinePill";
+import {
+  clearDraftLocal,
+  enqueueOutbox,
+  loadDraftLocal,
+  peekOutbox,
+  removeOutbox,
+  saveDraftLocal,
+} from "@/lib/outbox";
 import { announceLanded, notifyRetry, primeChimeAudio, requestNotifyPermission, startRetryTitlePulse, stopRetryTitlePulse, tabIsHidden } from "@/lib/notify";
 import { morphModalToChat } from "@/lib/morph";
 import {
@@ -177,7 +192,7 @@ function mapQuestionSets(raw: unknown): Record<string, OnboardingQuestionSet> {
 }
 
 /**
- * QuillBit — THE CHAT IS THE APP.
+ * QuillBytes — THE CHAT IS THE APP.
  *
  * One surface. No dashboard, no hero, no forms, no mode pickers. The whole
  * UI is a conversation and the whole UX is chatting the paper into
@@ -574,6 +589,10 @@ export default function ChatPage() {
   const [optimistic, setOptimistic] = useState<string | null>(null);
   const [optimisticImage, setOptimisticImage] = useState<string | null>(null);
   const [optimisticFiles, setOptimisticFiles] = useState<string[] | null>(null);
+  // THE OFFLINE SEND LAW (#89): true while the optimistic bubble shows a
+  // QUEUED message (no internet) — the chip on the bubble and the drain
+  // both read it.
+  const [optimisticQueued, setOptimisticQueued] = useState(false);
   const [pendingFiles, setPendingFiles] = useState<PendingAttachment[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [failedSend, setFailedSend] = useState<{
@@ -1612,6 +1631,26 @@ export default function ChatPage() {
       // the empty-payload guard releases for it; the backend makes text
       // optional on a regenerate turn.
       if (!text && !images.length && !pdfs.length && !isRegenerate) return null;
+      // THE OFFLINE SEND LAW (#89, YouTube-style): no internet never loses
+      // a word — the message queues in sd_outbox and auto-sends through the
+      // REAL streaming path when the connection returns (this chat open,
+      // turn idle). Photos cannot queue (payload law) and say so honestly
+      // instead of failing into a dead fetch.
+      if (!isRegenerate && typeof navigator !== "undefined" && !navigator.onLine) {
+        if (images.length || pdfs.length) {
+          setError("Photo ke saath bhejne ke liye internet chahiye — abhi internet nahi hai. Sirf lafz queue ho sakte hain.");
+          return null;
+        }
+        if (text) {
+          enqueueOutbox({ chatId: session?.id ?? null, text });
+          setOptimistic(text);
+          setOptimisticQueued(true);
+          setInput("");
+          setPendingFiles([]);
+          clearDraftLocal(sessionIdRef.current ?? "__new__");
+          return null;
+        }
+      }
       // The pins that ride THIS turn — remembered so they clear when the
       // turn LANDS, not when it leaves. (#51: recorded only for a turn that
       // actually starts — a no-op bounce off the guards used to overwrite
@@ -1634,6 +1673,7 @@ export default function ChatPage() {
       setError(null);
       setFailedSend(null);
       setInput("");
+      clearDraftLocal(sessionIdRef.current ?? "__new__");
       setPendingFiles([]);
       // (The pins STAY on the sheet while the turn runs — a failed send
       // used to swallow them; they clear the moment the turn lands.)
@@ -2039,6 +2079,7 @@ export default function ChatPage() {
         setOptimistic(null);
         setOptimisticImage(null);
         setOptimisticFiles(null);
+        setOptimisticQueued(false);
         setSkillRows([]);
         setSkillPhase(null);
         setLiveDraft(""); // the live answer became the landed reply (or the failure cards)
@@ -2061,6 +2102,34 @@ export default function ChatPage() {
     },
     [session, sending, chatModel, paperModel, pickedTemplateId, savedTemplateHtml, marks, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
   );
+
+  // THE OUTBOX DRAIN (#89): connection returns (or a queued chat opens)
+  // → the queue empties FIFO through the SAME send path — a real streamed
+  // turn, never a fake reply. A queued message whose chat is NOT open
+  // stays queued (the pill counts it) until its chat opens.
+  useEffect(() => {
+    const drain = () => {
+      if (typeof navigator !== "undefined" && !navigator.onLine) return;
+      if (sendingRef.current) return;
+      const first = peekOutbox();
+      if (!first) return;
+      if (first.chatId && first.chatId !== (session?.id ?? null)) return;
+      removeOutbox(first.id);
+      setOptimisticQueued(false);
+      void send(first.text);
+    };
+    drain();
+    window.addEventListener("online", drain);
+    return () => window.removeEventListener("online", drain);
+  }, [send, session?.id]);
+
+  // THE DRAFT GUARD (#89): a plain reload (no chat switch) restores the
+  // unsent composer text for the new-chat view; the per-chat keys restore
+  // inside selectSession / resetToNewChat.
+  useEffect(() => {
+    const stored = loadDraftLocal("__new__");
+    if (stored) setInput(stored);
+  }, []);
 
   // ---- The template pick (STEP 1 of the strict UX flow) ---------------------
 
@@ -2237,7 +2306,7 @@ export default function ChatPage() {
     try {
       let shots = (await captureRef.current?.capturePages(2)) || [];
       if (!shots.length) shots = (await previewRef.current?.capturePages(2)) || [];
-      const blob = buildA4PdfBlob(shots, title);
+      const blob = await buildA4PdfBlob(shots, title);
       const file = new File([blob], a4FileName(title), { type: "application/pdf" });
       const how = await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
       if (how === "downloaded") {
@@ -2290,7 +2359,7 @@ export default function ChatPage() {
     try {
       let shots = (await savedCaptureRef.current?.capturePages(2)) || [];
       if (!shots.length) shots = (await savedPreviewRef.current?.capturePages(2)) || [];
-      const blob = buildA4PdfBlob(shots, title);
+      const blob = await buildA4PdfBlob(shots, title);
       const file = new File([blob], a4FileName(title), { type: "application/pdf" });
       const how = await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
       if (how === "downloaded") {
@@ -2504,11 +2573,18 @@ export default function ChatPage() {
       text: inputRef.current,
       files: pendingFilesRef.current,
     };
+    // THE DRAFT GUARD (#89): the stash also lands in localStorage so a
+    // reload, a crash or a phone call keeps the half-written ask.
+    saveDraftLocal(sessionIdRef.current ?? "__new__", inputRef.current);
     const freshBag = draftBagRef.current["__new__"];
     setSession(null);
     setPaperOpen(false);
     setDocPaneOpen(false); // a new chat starts with the doc panel collapsed
-    setInput(freshBag?.text ?? "");
+    const restoredNewText = freshBag?.text ?? loadDraftLocal("__new__");
+    setInput(restoredNewText);
+    if (restoredNewText && !freshBag) {
+      draftBagRef.current["__new__"] = { text: restoredNewText, files: [] };
+    }
     setPendingFiles(freshBag?.files ?? []);
     setError(null);
     setFailedSend(null);
@@ -2559,8 +2635,15 @@ export default function ChatPage() {
         text: inputRef.current,
         files: pendingFilesRef.current,
       };
+      saveDraftLocal(sessionIdRef.current ?? "__new__", inputRef.current);
       const bag = draftBagRef.current[id];
-      setInput(bag?.text ?? "");
+      // THE DRAFT GUARD (#89): the in-memory bag is the truth for this
+      // session; localStorage covers the reload/crash case.
+      const restoredText = bag?.text ?? loadDraftLocal(id);
+      setInput(restoredText);
+      if (restoredText && !bag) {
+        draftBagRef.current[id] = { text: restoredText, files: [] };
+      }
       setPendingFiles(bag?.files ?? []);
       // #51: template picks, sheet pins and the guided-flow cards belong to
       // their own chat — none of them may ride into the opened one.
@@ -3638,7 +3721,7 @@ export default function ChatPage() {
             <QuillMark className="h-7 w-7 shrink-0" />
             <div className="min-w-0">
               <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
-                QuillBit
+                QuillBytes
               </h1>
               <p className="hidden sm:flex items-center gap-1.5 text-[10.5px] text-zinc-400 leading-tight">
                 <span className={`w-1.5 h-1.5 rounded-full ${engineDot}`} title="Engine status" />
@@ -4312,6 +4395,11 @@ export default function ChatPage() {
                   {optimistic && (
                     <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-4 py-3 text-[16px] leading-relaxed shadow-sm">
                       {optimistic}
+                      {optimisticQueued && (
+                        <div className="mt-1.5 text-[11px] font-medium text-zinc-400">
+                          Queue mein hai — internet aane par khud bhej denge
+                        </div>
+                      )}
                     </div>
                   )}
                   {optimisticFiles && optimisticFiles.length > 0 && (
@@ -4602,6 +4690,7 @@ export default function ChatPage() {
                 it hovers just ABOVE the prompt bar (the in-call floating
                 avatar position) and OPENS IN PLACE as the live call bubble.
                 No full-screen call, no mic icon, no phone icon anywhere. */}
+            <OfflinePill />
             <QuillCall
               onHandoff={(text) => {
                 setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n\n${text}` : text));
@@ -4611,7 +4700,10 @@ export default function ChatPage() {
 
             <Composer
               value={input}
-              onChange={setInput}
+              onChange={(v) => {
+                setInput(v);
+                saveDraftLocal(sessionIdRef.current ?? "__new__", v);
+              }}
               onSend={() => void send(input, pendingFiles)}
               sending={sending}
               suggestCamera={suggestCamera}

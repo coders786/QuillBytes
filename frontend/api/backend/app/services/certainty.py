@@ -161,7 +161,7 @@ def compute_page_quality_report(image_path: str) -> Dict[str, Any]:
             )
 
         briefing = (
-            f"PAGE QUALITY REPORT — measured by QuillBit Python tooling on THIS exact image "
+            f"PAGE QUALITY REPORT — measured by QuillBytes Python tooling on THIS exact image "
             f"before you saw it (deterministic evidence, not a guess): {summary}. "
             + trust_line
         )

@@ -287,7 +287,7 @@ export default function SettingsModal({
     try {
       const r = await restoreFromBackupFile(file);
       if (r.error === "bad-file") {
-        flashLine("Ye QuillBit ki backup file nahi hai — sahi file chunein", true);
+        flashLine("Ye QuillBytes ki backup file nahi hai — sahi file chunein", true);
       } else if (r.error === "unreadable") {
         flashLine("File parhi nahi ja saki — dobara try karein", true);
       } else if (r.imported === 0) {
@@ -326,7 +326,7 @@ export default function SettingsModal({
    *  row states what it currently holds). */
   const profileHint = profile.name.trim() || "Aap ka naam";
   const backupHint = `${backupCount} chat${backupCount === 1 ? "" : "s"} is phone par`;
-  const keyHint = savedKey ? "Apni key chalu" : "QuillBit ka shared key";
+  const keyHint = savedKey ? "Apni key chalu" : "QuillBytes ka shared key";
   // THE HONEST COUNT (#88): the rail states HOW MUCH is remembered, not a
   // vague "context yaad hai".
   const memoryFactCount = (() => {
@@ -642,7 +642,7 @@ export default function SettingsModal({
             <button
               onClick={handleRemoveKey}
               className="w-11 h-11 rounded-lg flex items-center justify-center text-emerald-700 hover:bg-emerald-100 transition shrink-0"
-              title="Remove your key — back to the QuillBit key"
+              title="Remove your key — back to the QuillBytes key"
               aria-label="Remove your Gemini key"
             >
               <Trash2 className="w-4 h-4" />
@@ -653,7 +653,7 @@ export default function SettingsModal({
         <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3 mb-3 flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 text-zinc-400 shrink-0" />
           <p className="text-[11.5px] text-zinc-500 leading-snug">
-            Filhaal AI QuillBit ke shared key par chal raha hai — apni kabhi bhi laga sakte hain.
+            Filhaal AI QuillBytes ke shared key par chal raha hai — apni kabhi bhi laga sakte hain.
           </p>
         </div>
       )}

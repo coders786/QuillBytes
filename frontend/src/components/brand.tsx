@@ -1,9 +1,10 @@
 /**
- * brand.tsx — THE QUILLBIT HOUSE MARK (#81, user mandate: "QuillBit name
+ * brand.tsx — THE QUILLBYTES HOUSE MARK (#81, user mandate: "QuillBit name
  * … minimalist logo for site and favicon … a blob pen instead of ink blob
- * and quill").
+ * and quill" — the quote stays verbatim: the mark was born as QuillBit and
+ * renamed QuillBytes in #89, the drawing never changed).
  *
- * The QuillBit identity is drawn by hand as SVG components:
+ * The QuillBytes identity is drawn by hand as SVG components:
  *   - QuillMark  : the badge — an ink squircle carrying ONE minimalist
  *                  quill pen (a white capsule shaft, a nib, an emerald
  *                  breather dot and one falling ink drop): the pen the app
@@ -16,8 +17,9 @@
  * barbs, (b) a bare diagonal stroke, (c) the capsule pen (shaft + nib +
  * ink dot). (a) turns to mud below 24px; (b) is anonymous — any app's
  * pencil; (c) reads as a PEN at 16px, survives dark and light surfaces,
- * and the falling ink dot IS the "bit" in QuillBit — the mark explains
- * its own name.
+ * and the falling ink dot IS the "Bytes" in QuillBytes — the mark explains
+ * its own name (it began life as the "Bit" in QuillBit; the #89 rename
+ * kept the drop and gained a plural).
  *
  * Colors are baked (the mark must survive on any surface): ink #121216,
  * paper #fafafc, emerald #10b981 — the app's own palette, never blue.
@@ -25,7 +27,7 @@
 
 export function QuillMark({
   className = "",
-  title = "QuillBit",
+  title = "QuillBytes",
 }: {
   className?: string;
   title?: string;
@@ -52,7 +54,7 @@ export function QuillMark({
         <path d="M 27.5 40 L 36.5 40 L 36.5 44.5 C 36.5 47.5 35 50 32 52.5 C 29 50 27.5 47.5 27.5 44.5 Z" fill="#e4e4e7" />
         {/* the breather hole — the pen's one emerald point on the nib */}
         <circle cx="32" cy="45" r="1.8" fill="#10b981" />
-        {/* THE BIT — one falling ink drop: the "Bit" in QuillBit */}
+        {/* THE BYTES — one falling ink drop: the "Bytes" in QuillBytes */}
         <circle cx="32" cy="56.5" r="2.5" fill="#10b981" />
       </g>
     </svg>
@@ -64,7 +66,7 @@ export function QuillLogo({
   markClassName = "h-6 w-6",
   wordClassName = "font-bold text-[14px] leading-none tracking-tight text-zinc-900",
   showWord = true,
-  label = "QuillBit",
+  label = "QuillBytes",
 }: {
   className?: string;
   markClassName?: string;

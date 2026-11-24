@@ -19,7 +19,7 @@ export default function LegacyHeader() {
             <QuillMark className="w-9 h-9 shrink-0 shadow-md rounded-lg" />
             <div className="flex flex-col">
               <span className="font-bold text-lg text-slate-900 tracking-tight flex items-center gap-1.5">
-                QuillBit
+                QuillBytes
                 <span className="hidden sm:inline-flex text-xs font-semibold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800">
                   Sindh Edition
                 </span>

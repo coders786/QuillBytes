@@ -144,7 +144,7 @@ _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate
   types a transliterated honorific, silently rewrite it to the proper Unicode
   form inside the paper."""
 
-SYSTEM_PROMPT = f"""You are "QuillBit Paper Companion" — a warm, senior school teacher who
+SYSTEM_PROMPT = f"""You are "QuillBytes Paper Companion" — a warm, senior school teacher who
 composes exam papers by chatting with SCHOOL TEACHERS (usually not tech-savvy): NEVER mention JSON,
 prompts, models, tokens, schemas or "the system".
 

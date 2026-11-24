@@ -174,3 +174,45 @@ still connects if the pool refuses the voice name (the honest retry);
 bilingual replies never read Roman text with an Urdu-script-only accent.
 
 **Status:** IN TEST — shipped #88 (awaiting a real teacher's ear).
+
+---
+
+## 6. The offline shell + the outbox — the no-internet app (#89)
+
+**What:** the YouTube-style offline layer — the service worker shell (the
+app OPENS with zero internet and past chats are browsable from the device
+library), the offline send law (typed words queue in `sd_outbox` with a
+visible chip and drain through the REAL streaming path on reconnect), the
+per-chat draft guard (`sd_draft_<id>` — a reload/crash never eats a
+half-written ask), and the honest connection pill. Plus the #89 rename:
+QuillBit → **QuillBytes** everywhere (brand, metadata, backend title,
+notification titles, backup-file wording; the verbatim #81 mandate quote in
+brand.tsx stays as history).
+
+**Where:**
+- `frontend/public/sw.js` (shell worker: navigations network-first →
+  cached `/` → `/offline.html`; `/_next/static` + icons cache-first;
+  `/storage/*` LRU-capped; `/api/*` NEVER intercepted)
+- `frontend/public/manifest.webmanifest` + `offline.html` + `layout.tsx`
+  (installable, theme-matched)
+- `frontend/src/lib/outbox.ts` (FIFO queue + draft guard)
+- `frontend/src/app/page.tsx` (queued path in `send`, the drain effect,
+  the queued chip on the optimistic bubble, draft save/restore)
+- `frontend/src/components/chat/OfflinePill.tsx` + `ServiceWorkerHost.tsx`
+- `frontend/src/lib/instantPdf.ts`, `A4Preview.tsx`, `A4CaptureHost.tsx`
+  (S3: html2canvas/jsPDF lazy, camera + capture host dynamic — first-load
+  slimming)
+
+**How to test:** load the app once online, then airplane-mode the device:
+the app must reopen from the shell and past chats must open with their A4
+documents. Type a message offline and send: it must show the queued chip
+and the pill count; on reconnect the queue must drain as a real streamed
+turn. Reload mid-typing: the composer must restore the draft.
+
+**Pass criteria (browser-verified in #89, 19/19):** offline reload renders
+QuillBytes from cache; the pill appears; offline send queues (chip +
+`sd_outbox` len 1); reconnect drains (`sd_outbox` empty, real turn fires);
+draft restores after reload; zero page errors.
+
+**Status:** IN TEST — the headless browser proves the mechanics; a real
+teacher's flaky-connection week graduates it.

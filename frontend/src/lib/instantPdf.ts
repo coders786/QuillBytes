@@ -16,8 +16,10 @@
  * page is PLACED instead: an A4-shaped shot prints full-bleed; any other
  * shape is contained (scaled to fit inside A4, centred on white) so every
  * glyph keeps its true proportions.
+ *
+ * S3 (#89): jsPDF is LAZY — the export action awaits its module, so the
+ * whole PDF engine (~350KB) leaves the teacher's first paint.
  */
-import { jsPDF } from "jspdf";
 import { safeFileName } from "@/lib/imageDownscale";
 
 const A4_W_MM = 210;
@@ -73,9 +75,11 @@ function shotDimensions(dataUrl: string): { w: number; h: number } | null {
 }
 
 /** The real PDF as a Blob — the Share button's payload (Web Share API wants
- *  the actual file, never a website link) and the download's source. */
-export function buildA4PdfBlob(shots: string[], title: string): Blob {
+ *  the actual file, never a website link) and the download's source.
+ *  ASYNC since #89: jsPDF loads on demand. */
+export async function buildA4PdfBlob(shots: string[], title: string): Promise<Blob> {
   if (!shots.length) throw new Error("no rendered pages to export");
+  const { jsPDF } = await import("jspdf");
   const pdf = new jsPDF({ orientation: "portrait", unit: "mm", format: "a4" });
   shots.forEach((dataUrl, i) => {
     if (i > 0) pdf.addPage("a4", "portrait");
@@ -119,7 +123,7 @@ export async function downloadA4PdfFromShots(
   shots: string[],
   title: string
 ): Promise<void> {
-  const blob = buildA4PdfBlob(shots, title);
+  const blob = await buildA4PdfBlob(shots, title);
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;

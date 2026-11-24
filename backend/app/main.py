@@ -38,7 +38,7 @@ from app.database import ensure_schema_upgrades
 ensure_schema_upgrades()
 
 app = FastAPI(
-    title="QuillBit API",
+    title="QuillBytes API",
     description="Handwritten Sindhi Document Automation & PDF Generation SaaS",
     version="1.0.0"
 )
@@ -110,7 +110,7 @@ def health_check():
     )
     return {
         "status": "healthy",
-        "service": "QuillBit Backend",
+        "service": "QuillBytes Backend",
         "gemini_configured": gemini_configured,
         "active_engine": active_engine,
         "gemini_model": resolved_default,

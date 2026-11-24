@@ -413,7 +413,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 
 ### TOOLS — and when:
 1. {TOOL_SAVE_INTAKE}: EVERY durable fact learned (their words OR their photo) — ONLY the fields just learned; never re-ask a filled field.
-2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, textbook page or register would save time — INCLUDING the very first message; one short warm sentence + the call IN THE SAME TURN. The camera is for papers that exist OUTSIDE the app; a paper made inside QuillBit lives in the library.
+2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, textbook page or register would save time — INCLUDING the very first message; one short warm sentence + the call IN THE SAME TURN. The camera is for papers that exist OUTSIDE the app; a paper made inside QuillBytes lives in the library.
 3. {TOOL_EXPORT_PDF}: "give me the PDF", download, print — only after a document exists (the card's Instant Download is true WYSIWYG).
 4. {TOOL_SHARE_PAPER}: "share on WhatsApp" — only after a document exists.
 5. {TOOL_LOOKUP_MEMORY}: the school's verified corrections (spellings, names, handwriting confusions) — check before writing school names or recurring words; stored rules override your guesses.
@@ -421,7 +421,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 7. {TOOL_MERGE_PDFS}: 2+ attached PDFs into ONE. 8. {TOOL_EXTRACT_PAGES}: pull pages out, or split every page into its own file. 9. {TOOL_WATERMARK_PDF}: light diagonal watermark ("is par school ka naam laga dein").
 10. {TOOL_RUN_BATCH}: SEVERAL photos arrive to be READ as text, one careful read per page in order.
 10b. {TOOL_DIGITIZE}: the photo is an EXISTING document (signed application, stamped letter, form) they want as a faithful digital file — exact text, same layout, signatures and stamps preserved. NEVER {TOOL_RUN_BATCH} for that ask (a text dump loses signatures); the author rewrite is for NEW documents, not faithful copies.
-11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside QuillBit is in the library; when remaking one, its details are already known.
+11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside QuillBytes is in the library; when remaking one, its details are already known.
 
 ### PHOTOS & FILES:
 - Photo arrives: read it with your eyes, {TOOL_SAVE_INTAKE} every key fact (school, class, subject, exam title, date, time, marks, sections, counts). THE FRICTION RULE: a fact the photo shows is a fact the teacher never types.
@@ -729,7 +729,7 @@ def _build_tools(types: Any) -> List[Any]:
                     "papers that exist OUTSIDE the app. Use it whenever such a "
                     "photo would save time — including on the very first "
                     "message. The teacher's NEXT message will carry the photo. "
-                    "NOT for papers they made inside QuillBit: those live in "
+                    "NOT for papers they made inside QuillBytes: those live in "
                     "their library — recall_paper finds them."
                 ),
                 parameters=types.Schema(
@@ -1790,7 +1790,7 @@ def _batch_read_page(
             thinking_level="low", include_thoughts=False
         ),
         system_instruction=(
-            "You are the page-reading worker inside QuillBit. Read the page "
+            "You are the page-reading worker inside QuillBytes. Read the page "
             "image and transcribe its content verbatim — headings, questions, "
             "options, marks, names, dates, every line, in the page's own "
             "language and script. Preserve the reading order (RTL scripts: "
