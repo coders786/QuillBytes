@@ -35,7 +35,7 @@ _PDF_MAGIC = b"%PDF-"
 # a watermark can carry the school's real name in its own script — Helvetica
 # would render those as black boxes. Imported lazily from pdf_generator's
 # registration logic (FONT_NAME registers on first use of that module).
-_UNICODE_FONT = "SonarDocsSindhi"
+_UNICODE_FONT = "QuillBitSindhi"
 
 
 class PdfSkillError(ValueError):

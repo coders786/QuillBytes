@@ -27,7 +27,10 @@ from app.api.templates import router as saved_templates_router
 from app.api.teacher_memory import router as teacher_memory_router
 from app.api.onboarding import router as onboarding_router
 from app.api.voice import router as voice_router
+from app.api.call import router as call_router
 from app.services.gemini_provider import GeminiDocumentProvider
+from app.services.compose_engine import COMPOSER_MODEL, COMPOSER_THINKING, PAPER_MODEL
+from app.services.compose_agent import PAPER_MODEL_VISION, PAPER_MODEL_PLAIN
 
 # Ensure tables are created
 Base.metadata.create_all(bind=engine)
@@ -35,7 +38,7 @@ from app.database import ensure_schema_upgrades
 ensure_schema_upgrades()
 
 app = FastAPI(
-    title="SonarDocs API",
+    title="QuillBit API",
     description="Handwritten Sindhi Document Automation & PDF Generation SaaS",
     version="1.0.0"
 )
@@ -69,6 +72,7 @@ app.include_router(saved_templates_router, prefix="/api")
 app.include_router(teacher_memory_router, prefix="/api")
 app.include_router(onboarding_router, prefix="/api")
 app.include_router(voice_router, prefix="/api")
+app.include_router(call_router, prefix="/api")
 
 @app.get("/api/health")
 def health_check():
@@ -106,7 +110,7 @@ def health_check():
     )
     return {
         "status": "healthy",
-        "service": "SonarDocs Backend",
+        "service": "QuillBit Backend",
         "gemini_configured": gemini_configured,
         "active_engine": active_engine,
         "gemini_model": resolved_default,
@@ -114,6 +118,22 @@ def health_check():
         "model_config_warning": model_config_warning,
         "thinking_level": settings.GEMINI_THINKING_LEVEL,
         "code_execution": settings.GEMINI_ENABLE_CODE_EXECUTION,
+        # THE COMPOSE ARCHITECTURE (user mandate 2026-11-24: flash-lite for
+        # chat — thinking free and sized to the ask (low plain talk, medium
+        # when real work rides the turn); code execution on the paper model
+        # — one brain reads, thinks and writes, no handoff): published so
+        # the UI and support can verify the law is live.
+        "compose_architecture": {
+            "chat_model": COMPOSER_MODEL,
+            "chat_thinking": COMPOSER_THINKING,
+            "chat_function_calling": True,
+            "paper_engine_default": PAPER_MODEL,
+            "paper_engine_auto_route": {
+                "vision": PAPER_MODEL_VISION,
+                "plain": PAPER_MODEL_PLAIN,
+            },
+            "paper_engine_code_execution": True,
+        },
         "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
         "google_docs_oauth_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
         # Production-verified model roster with metadata so the UI can label

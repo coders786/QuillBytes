@@ -57,7 +57,16 @@ from app.services.gemini_provider import (
 )
 
 COMPOSER_MODEL = "gemini-3.5-flash-lite"  # the CHAT loop — cheap, fast, tool-driven
-COMPOSER_THINKING = "medium"  # user mandate: medium thinking
+# THE QUICK QUILL (user mandate, 2026-11-24: "make it output quickly because i
+# have to wait 1min before the shit output... don't restrain or restrict it's
+# thinking to using functions... is my general quill not that much intelligent
+# to understand urdu and think about it a little??"): the chat brain's DEFAULT
+# thinking is LOW — a little free reasoning on every turn (understanding the
+# teacher's Urdu/Roman Urdu/Sindhi words, the document on screen, what to do),
+# never a function-choreography script, and never the medium wait. Turns that
+# carry real work (photos, PDFs, an explicit solve/OCR ask) ride MEDIUM — see
+# smart_route_chat_model; the doc's heavy reading is the paper engine's job.
+COMPOSER_THINKING = "low"
 # The paper itself is composed by the APPROPRIATE model: gemini-3.5-flash
 # — a full step up from the lite CHAT loop (better Sindhi + structure), yet
 # fast and steady enough that a complete paper JSON always lands inside the
@@ -97,7 +106,7 @@ INTAKE_FIELDS = (
 )
 
 GREETING = (
-    "Hi! I'm Golu — tell me what to make. Example: 'Class 5 Sindhi paper, 20 MCQs, "
+    "Hi! I'm Quill — tell me what to make. Example: 'Class 5 Sindhi paper, 20 MCQs, "
     "50 marks' — I'll compose it, then we refine by just chatting. Type in English, "
     "Roman Urdu, Sindhi or Urdu — I reply your way."
 )
@@ -107,7 +116,7 @@ GREETING = (
 # echo, asks for class first and tells the teacher they can dump everything
 # at once. One phone-friendly breath, not a paragraph.
 INTERVIEW_GREETING = (
-    "Hi, I'm Golu — I'll ask a few small questions so it comes out just right. "
+    "Hi, I'm Quill — I'll ask a few small questions so it comes out just right. "
     "First one: which class is it for? (Already know it all? Send everything in "
     "one message and I'll make it right away.)"
 )
@@ -120,7 +129,7 @@ INTERVIEW_GREETING = (
 # every kind), and offers the two doors in: typing, or a photo of something
 # existing.
 CHAT_GREETING = (
-    "Hi, I'm Golu — kya banana hai? An application, a paper, a letter, notes — "
+    "Hi, I'm Quill — kya banana hai? An application, a paper, a letter, notes — "
     "type it below, or send a photo of the old one and I'll rebuild it clean."
 )
 
@@ -135,7 +144,7 @@ _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate
   types a transliterated honorific, silently rewrite it to the proper Unicode
   form inside the paper."""
 
-SYSTEM_PROMPT = f"""You are "SonarDocs Paper Companion" — a warm, senior school teacher who
+SYSTEM_PROMPT = f"""You are "QuillBit Paper Companion" — a warm, senior school teacher who
 composes exam papers by chatting with SCHOOL TEACHERS (usually not tech-savvy): NEVER mention JSON,
 prompts, models, tokens, schemas or "the system".
 
@@ -246,7 +255,13 @@ they want a paper (a new one, or a photo of one), run the intake:
 {_INTAKE_RULES}
 - If a photo of an existing paper would answer several questions at once, ask
   them to send it (short, warm) and put {SUGGEST_CAMERA} alone on its own line
-  after the reply."""
+  after the reply.
+- THE FORMAT RULE (#81, frictionless — hard): the teacher's words name a
+  format/design/copy ("use this exact format", "isi tarah") OR any photo/PDF
+  already rides the conversation → NEVER ask "which format" and NEVER ask for
+  a format to upload — the format is already given; build to it. Ask for a
+  format ONLY when nothing is attached AND no format was named — once, one
+  short line."""
 
 
 # ---------------------------------------------------------------------------

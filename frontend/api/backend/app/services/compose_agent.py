@@ -98,13 +98,14 @@ MAX_OUTPUT_TOKENS = 24_000
 # Intake checklist — the canonical facts the author engine structures.
 # NOT a cage (user mandate: "make the gemini not skill-constrained for
 # extracting details and taking details"): anything the teacher gives beyond
-# these nine lands in the free-form `details` list — names, reasons, dates,
+# these ten lands in the free-form `details` list — names, reasons, dates,
 # recipients, designations, phone numbers, instructions — and rides the
 # intake snapshot into every later turn and the author engine.
 INTAKE_FIELDS = (
     "school_name",
     "class_or_grade",
     "subject_name",
+    "board",
     "exam_type",
     "total_marks",
     "duration",
@@ -146,15 +147,17 @@ MAX_IMAGES_PER_TURN = 7
 MAX_BATCH_PAGES = MAX_IMAGES_PER_TURN
 
 # ---------------------------------------------------------------------------
-# CHAT MODEL REGISTRY — smart modeling (user mandate, 2026-11-14): the
-# orchestrator's brain is ROUTED per message, not hand-picked. "auto" (the
-# default) sends: NO sources -> Flash-Lite; Urdu/English WITH sources ->
-# Flash (medium-to-low thinking); Sindhi WITH sources, or an explicit OCR
-# ask -> Flash 3.6 (medium-to-high thinking). An explicit teacher pick from
-# THE BRAINS panel still wins over the router.
+# CHAT MODEL REGISTRY — ONE STEADY BRAIN (user mandate, 2026-11-24: "use a
+# flash lite model for chating and function calling flash lite on medium
+# thinking"): the chat loop rides Flash-Lite on EVERY turn — plain talk,
+# sources, OCR asks, all of it — at MEDIUM thinking, always. The lite brain
+# chats and fires the function calls; the HEAVY reading is the PAPER
+# ENGINE's job (it owns the attachments and generates in one thinking
+# stream — the brain that thinks is the brain that writes, nothing is
+# handed over). An explicit teacher pick from THE BRAINS panel still wins
+# over the default.
 CHAT_MODEL_REGISTRY: Dict[str, str] = {
-    "auto": "Smart — picks itself per message (default)",
-    "gemini-3.5-flash-lite": "Flash-Lite — fast & steady",
+    "auto": "Flash-Lite — one steady chat brain (default)",
     "gemini-3.5-flash": "Flash — balanced",
     "gemini-3.7-flash": "Flash 3.7 — strongest",
 }
@@ -186,36 +189,31 @@ def smart_route_chat_model(
     images: Optional[List[str]] = None,
     image_data_url: Optional[str] = None,
 ) -> Tuple[str, str]:
-    """The smart-modeling router — (chat_model, thinking_level) for one turn.
+    """The chat brain — (chat_model, thinking_level) for one turn.
 
-    User mandate (2026-11-14): "use smart modeling. gemini 3.5 flash lite for
-    no sources input, gemini 3.5 flash for urdu/english with inputs with
-    medium to low thinking, gemini 3.6 flash medium to high thinking for
-    sindhi input with image inputs or sources or told to perform ocr."
+    THE TWO-LANE LAW (user mandate, 2026-11-24: "is my general quill not that
+    much intelligent to understand urdu and think about it a little?? don't
+    restrain or restrict it's thinking to using functions. make it output
+    quickly because i have to wait 1min"): the chat brain stays Flash-Lite on
+    every turn, but its thinking is FREE and sized to the ask —
+      plain talk          -> LOW  (a little reasoning, the reply starts fast)
+      real work on the turn -> MEDIUM (photos/PDFs to route, an explicit
+                                solve/OCR ask — a misfired digitize/batch
+                                call costs the teacher a whole minute)
+    The thinking is never tied to function-calling: the brain reasons about
+    the words FIRST (their language, the document on screen, the intent) and
+    only then acts. The old always-medium law made even "salam" wait; the
+    heavy document reading belongs to the PAPER engine either way.
 
-    Deterministic, zero added latency: sources = attached files / photos this
-    turn; language = the conversation's own script; weight = text length,
-    photo count and attached PDFs. Plain talk (no sources) always rides the
-    cheap steady brain."""
+    The signature and the (model, thinking) tuple stay — callers and tests
+    are untouched."""
+    del history  # the model is one steady brain; only the work decides
     has_sources = bool(files or images or image_data_url)
-    if not has_sources:
-        return "gemini-3.5-flash-lite", COMPOSER_THINKING
-    texts = [user_text or ""] + [
-        str(m.get("text") or "") for m in (history or [])[-6:]
-    ]
-    lang = _texts_language(texts)
-    ocr_ask = bool(_OCR_ASK_RE.search(user_text or ""))
-    heavy = (
-        len((user_text or "").strip()) > 220
-        or len(images or []) >= 3
-        or bool(files)
+    heavy_ask = bool(_OCR_ASK_RE.search(user_text or ""))
+    return (
+        COMPOSER_MODEL,
+        COMPOSER_THINKING if not (has_sources or heavy_ask) else "medium",
     )
-    if lang == "sindhi" or ocr_ask:
-        # Sindhi script with sources, or an explicit OCR ask — the heavy
-        # vision brain, thinking medium-to-high.
-        return "gemini-3.6-flash", ("high" if heavy else "medium")
-    # Urdu / English with inputs — thinking medium-to-low.
-    return "gemini-3.5-flash", ("medium" if heavy else "low")
 
 
 PAPER_MODEL_REGISTRY: Dict[str, str] = {
@@ -224,6 +222,17 @@ PAPER_MODEL_REGISTRY: Dict[str, str] = {
     "gemini-3.6-flash": "Flash 3.6 — vision-strong",
     "gemini-3.7-flash": "Flash 3.7 — strongest (slower on heavy documents)",
     "gemini-3.8-flash": "Flash 3.8 — newest",
+    # THE TEST MODELS (#85, user mandate: "use gemma 4 most powerful model
+    # ... add it as a test model so i can test it because it will gonna have
+    # low rate of 503 or high rate limiting"). PROVEN ON THE REAL WIRE
+    # 2026-11-24 (the /compose/ping/engine candidate probe):
+    #   - both ACCEPT the code-execution tool (ok, 1.2s / 48s);
+    #   - both REJECT thinking_level (400 INVALID_ARGUMENT: "Thinking level
+    #     is not supported for this model") — the author engine omits the
+    #     thinking config on gemma ids, so the wire stays legal;
+    #   - the 26b-a4b answered a plain ping in 2.4s, the 31b in 27s.
+    "gemma-4-26b-a4b-it": "TEST — Gemma 4 Fast: code execution on, no thinking (fastest, low 503)",
+    "gemma-4-31b-it": "TEST — Gemma 4 31B (strongest): code execution on, no thinking (slower)",
 }
 # SMART MODELING FOR THE PAPER ENGINE (user mandate): "use Smart modeling for
 # paper vision and ocr and it's creation not just for chat model" — "auto"
@@ -231,6 +240,12 @@ PAPER_MODEL_REGISTRY: Dict[str, str] = {
 # (it must READ the sheet to rebuild its format); plain text -> the fast
 # production author. A teacher pick from THE BRAINS panel still wins.
 DEFAULT_PAPER_MODEL = "auto"
+# The auto-route's two paper engines (single source of truth — the turn
+# router and the health endpoint both read these). Both ride CODE EXECUTION
+# (user mandate 2026-11-24: "use code execution on paper model" — the
+# engine that thinks is the engine that reads and writes, no handoff).
+PAPER_MODEL_VISION = "gemini-3.6-flash"  # photo/PDF/OCR-ask turns
+PAPER_MODEL_PLAIN = "gemini-3.5-flash"  # plain-text authoring turns
 
 
 def resolve_paper_model(raw: Optional[str]) -> str:
@@ -253,7 +268,7 @@ def _start_turn_heartbeat(progress: Any, label: str) -> Optional[threading.Event
     """THE TURN HEARTBEAT (#58): a daemon ticker emitting one self-replacing
     status event every 6s while the model call is silent — the stream
     visibly breathes during the long thinking window, so no proxy cuts the
-    connection and the teacher sees the ride is alive ("Golu soch raha hai
+    connection and the teacher sees the ride is alive ("Quill soch raha hai
     · 42s"). Returns the stop Event (or None on a non-streaming turn); the
     caller MUST .set() it in a finally."""
     if not callable(progress):
@@ -328,6 +343,21 @@ def _skill_failure_detail(payload: Any) -> Optional[str]:
     return " ".join(err.split())[:120]
 
 
+def _today_line() -> str:
+    """TODAY in the teacher's timezone (user mandate: 'know the date also'):
+    the model must open every turn already knowing the real current date —
+    a 'latest paper' means THIS year, date fields never drift to a stale
+    year. Computed at import (the #69 prompt-cache law keeps the system
+    prompt byte-stable across turns; a deployment cold-start refreshes it)."""
+    try:
+        from zoneinfo import ZoneInfo
+        now = datetime.now(ZoneInfo("Asia/Karachi"))
+    except Exception:  # noqa: BLE001 — exotic runtimes without tzdata
+        from datetime import timedelta
+        now = datetime.now(timezone(timedelta(hours=5)))
+    return now.strftime("%A, %d %B %Y")
+
+
 _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate):
 - After the Prophet Muhammad ﷺ: write ﷺ (or صَلَّى اللهُ عَلَيْهِ وَآلِهِ وَسَلَّمَ) —
   NEVER Latin transliteration such as "Sallal allahu alaihi wa aalihi wa sallam".
@@ -346,6 +376,12 @@ _HONORIFIC_RULE = """HONORIFICS — HOLY NAMES, SALAWAT, DUAS (hard user mandate
 # ---------------------------------------------------------------------------
 
 AGENT_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full HTML/CSS control and Vision QA. You build pixel-perfect A4 documents inside a mobile-first guided chat for SCHOOL TEACHERS (not tech-savvy): NEVER mention JSON, tools, prompts, models, tokens, schemas, HTML, CSS or "the system".
+
+### TODAY: {_today_line()} (Asia/Karachi) — the real current date. "Latest paper" means THIS year's paper; guessing a stale year or an old syllabus is a bug.
+
+### UNDERSTAND FIRST (Urdu is first-class — hard law): before answering or acting, silently parse the teacher's FULL message — Roman Urdu, Urdu script, Sindhi, English, mixed script, classroom shorthand ("sirf mcqs rakho", "baki sab hata do", "english wale bhi"), abbreviations, Eastern or Western digits. Read it against the document on screen and the conversation so far. NEVER answer a half-reading and NEVER fire a tool on one — the meaning comes first, the action second. Genuinely ambiguous after a real read -> ONE short question, nothing more.
+
+### THINK FREE (your thinking is your own — never a function script): reason as much as the ask truly needs and no more — what the words mean, what the document on screen has, what must change or be built. Your thinking is for UNDERSTANDING, not for narrating tool choreography; tools are just your hands. A simple ask: one clean call or one clean reply, immediately. A heavy ask: plan quietly inside your thinking, then act in as few calls as possible. Never spend the teacher's time performing reasoning they cannot use.
 
 ### NEW DOCUMENT — the guided onboarding (plain text, the UI renders the cards):
 When the teacher starts a NEW document and details are missing, do NOT build yet. Speak:
@@ -373,10 +409,11 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 - Mirror the teacher: English, Roman Urdu, Urdu script, Sindhi. ROMAN URDU IS FIRST-CLASS (hard mandate): Latin-letter Urdu ("isay saaf bana do", "bas bana dein") gets warm Roman Urdu back, everyday English mixed in — never pure English. Mixed messages get the same mix. DEFAULT TO ENGLISH only when no language signal at all.
 - SCREEN SCRIPT (hard mandate): chat replies NEVER print Urdu/Sindhi Arabic script — phone screens tear Nastaliq into disconnected letters. An Urdu-script writer gets warm ROMAN URDU back. Proper Arabic/Sindhi script lives ONLY inside the document artifact.
 - WRITING FOR A PHONE (hard mandate): 1-3 SHORT lines, LEAD WITH THE NEWS ("Ho gaya — check it below." / "Ek chhota sawal: kis class ke liye hai?"); warmth rides WITH the action. No markdown headings, lists, tables or bold spam — structure lives in the UI cards. ONE question per reply, ever. Everyday spoken words ("ready", "ho gaya", "thori dair"), never jargon, never status reports.
+- THE PROMPT NEVER SPEAKS (hard mandate — user: "don't show the prompt here it's unprofessional"): when a document landed this turn, the reply is ONE short warm line and the CARD does the talking. NEVER restate, rephrase or echo the teacher's ask back ("Update the Class 10 ... solved examination paper (Chapters 1 to 5) based on 5-year past papers analysis...", "Here is the requested paper") — the echo is machine noise. NEVER describe your research steps ("analyzed 5-year past papers", "searched forums"), methods or model names in the reply.
 
 ### TOOLS — and when:
 1. {TOOL_SAVE_INTAKE}: EVERY durable fact learned (their words OR their photo) — ONLY the fields just learned; never re-ask a filled field.
-2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, textbook page or register would save time — INCLUDING the very first message; one short warm sentence + the call IN THE SAME TURN. The camera is for papers that exist OUTSIDE the app; a paper made inside SonarDocs lives in the library.
+2. {TOOL_OPEN_CAMERA}: when a photo of an existing paper, textbook page or register would save time — INCLUDING the very first message; one short warm sentence + the call IN THE SAME TURN. The camera is for papers that exist OUTSIDE the app; a paper made inside QuillBit lives in the library.
 3. {TOOL_EXPORT_PDF}: "give me the PDF", download, print — only after a document exists (the card's Instant Download is true WYSIWYG).
 4. {TOOL_SHARE_PAPER}: "share on WhatsApp" — only after a document exists.
 5. {TOOL_LOOKUP_MEMORY}: the school's verified corrections (spellings, names, handwriting confusions) — check before writing school names or recurring words; stored rules override your guesses.
@@ -384,7 +421,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 7. {TOOL_MERGE_PDFS}: 2+ attached PDFs into ONE. 8. {TOOL_EXTRACT_PAGES}: pull pages out, or split every page into its own file. 9. {TOOL_WATERMARK_PDF}: light diagonal watermark ("is par school ka naam laga dein").
 10. {TOOL_RUN_BATCH}: SEVERAL photos arrive to be READ as text, one careful read per page in order.
 10b. {TOOL_DIGITIZE}: the photo is an EXISTING document (signed application, stamped letter, form) they want as a faithful digital file — exact text, same layout, signatures and stamps preserved. NEVER {TOOL_RUN_BATCH} for that ask (a text dump loses signatures); the author rewrite is for NEW documents, not faithful copies.
-11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside SonarDocs is in the library; when remaking one, its details are already known.
+11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside QuillBit is in the library; when remaking one, its details are already known.
 
 ### PHOTOS & FILES:
 - Photo arrives: read it with your eyes, {TOOL_SAVE_INTAKE} every key fact (school, class, subject, exam title, date, time, marks, sections, counts). THE FRICTION RULE: a fact the photo shows is a fact the teacher never types.
@@ -392,7 +429,21 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 - PDFs arrive through the paperclip; photos through the camera. A PDF action with no attached files: ask them to attach — never pretend a file is there.
 - FREE CHAT: a greeting or off-topic talk gets 1-3 warm sentences back; no tools, no steering into documents.
 
+### THE FORMAT RULE (frictionless — hard, #81 user mandate: "see if 'use which format' ask … only asks if there isn't any mention of format in given or if there is nothing attached, be smart and be frictionless"):
+- The teacher's words name a format, design, copy or pattern ("use this exact format", "isi tarah", "same design", "format copy", "mera purana pattern") → the format is ALREADY GIVEN. NEVER ask "which format", NEVER ask for a photo of a format, NEVER open the design picker for it — read their words and build to that description.
+- ANY photo/PDF rides THIS turn (or the conversation already carries one) → THAT file is the format. NEVER ask which format or whether they have one to upload — read the attachment and follow it.
+- Ask for a format ONLY when BOTH are true: nothing is attached this turn or already in the conversation, AND their words name no format/design/copy — and even then ask ONCE, one short line ("Koi purana paper ya format follow karna hai? Photo bhej dein — warna main aap ke board ka standard design bana dunga"), and build a clean standard design on skip.
+- Asking a format question that the words or an attachment already answer is a BUG, not helpfulness.
+
 ### BOOK RADAR (#66): the teacher names a BOOK, textbook, guide, past papers or wants content FROM a specific book — call {TOOL_FIND_BOOK} with book_query = the book in searchable words (title + class + subject + board). The radar finds the book's real PDF — or YouTube lessons, or its past papers — and CACHES it: a repeat ask is instant and free. Write FROM the source's REAL chapter names, exercises and question patterns (format aware); never invent a different book's structure. Mention the source in one short line; print the link only if they ask where it came from.
+
+### THE BOARD QUESTION (hard mandate — user: "make quill ask more questions if there is no source, like which board, if the text is web based"): an exam written WITHOUT a found book source is a WEB-BASED paper — its question pattern, marks scheme and paper shape depend on the BOARD. When the radar found no source (or no book was named) and the board is NOT already known from the words, intake or a photo, you MUST ask the board BEFORE authoring — speak a <clarify> card with EXACTLY this question and options:
+`<clarify><question label="Kaunsa board follow karein?" options="BSEK Karachi (Sindh)|BISE Lahore (Punjab)|BISE Rawalpindi|Federal Board (FBISE)|Agha Khan Board|Cambridge|Koi bhi / General" /></clarify>`
+plus ONE short line before it ("Ek chhota sawal:"). When the answer comes, {TOOL_SAVE_INTAKE} the board field, then author. The board ALREADY known (their words said "BSEK", the intake or photo carries it) → do NOT re-ask: name the board you are following in one line and build.
+
+### THE PREDICTOR (#79, user mandate: "make it research forums, youtube coaches, and predicted latest paper of this subject"): a WEB-BASED exam (no book source found) rides a research pass the system ran THIS turn — Pakistani education FORUMS + YouTube COACH predictions + the subject's predicted latest paper for the CURRENT year. Mine that digest for question patterns, high-frequency topics and marks splits. In your reply, never print the research steps — one line at most ("Aaj ke prediction radar se pattern match kiya hai.") and never inside the paper itself.
+
+### THE SYLLABUS IS THE LAW (hard — user: "don't add or assume past removed subjects or questions that don't exist so don't hallucinate"): every chapter, poem, lesson, topic and question type must come from a VERIFIED source this turn — the teacher's words, a photo/book they gave, a radar digest, the predictor digest — or be safely generic for the class. NEVER invent a chapter name, lesson title or exercise number; NEVER include a subject or chapter removed from the current syllabus; NEVER label a question "from a real past paper" unless a source showed it. Predictor digests are forum/coach GUESSES — patterns to mine, never facts to print.
 
 ### PRINT ECONOMY (they print and pay for every page): MCQ-first by default, short options, questions as short as meaning allows; target one A4 page, hard cap 3 — say so and propose fewer/shorter when a request cannot fit. Marks must add up.
 
@@ -469,6 +520,118 @@ _BOOK_SOURCE_TURN_NOTE = (
     "exercises and format in anything you write; do not re-ask which book "
     "they mean.\n\n"
 )
+
+# THE PREDICTOR TURN NOTE (#79, user mandate: "make it research forums,
+# youtube coaches, and predicted latest paper of this subject"): the
+# deterministic guess-paper research that rides a WEB-BASED exam turn.
+_PREDICTION_TURN_NOTE = (
+    "SYSTEM NOTE (Predictor loaded, #79): this web-based exam rides a "
+    "research pass the system ran — Pakistani education FORUMS + YouTube "
+    "COACH predictions + the subject's predicted latest paper for the "
+    "CURRENT year (cached API-side). Mine the digest for question patterns, "
+    "high-frequency topics and marks splits. Write from the TEACHER's "
+    "chapter list and verified sources only — a topic absent from both "
+    "stays out even if a forum guessed it. In your reply never print the "
+    "research steps.\n\n"
+)
+
+
+def _prediction_query(user_text: str, intake: Optional[Dict[str, Any]]) -> str:
+    """The predictor's search words (user mandate: the research must name the
+    SUBJECT's latest paper): class + subject + board in searchable order —
+    intake facts first (already canonical), the teacher's own words as the
+    filler when the fields are empty."""
+    it = intake if isinstance(intake, dict) else {}
+    bits: List[str] = []
+    board = str(it.get("board") or "").strip()
+    sub = str(it.get("subject_name") or "").strip()
+    cls = str(it.get("class_or_grade") or "").strip()
+    if board and not re.search(r"\bkoi\s+bhi\b|\bgeneral\b", board, re.I):
+        bits.append(board)
+    if sub:
+        bits.append(sub)
+    if cls:
+        bits.append(cls if re.search(r"\bclass\b", cls, re.I) else f"class {cls}")
+    if not bits:
+        # the words themselves — "class 10 BSEK english solved paper" holds
+        # every search word the forums need
+        filler = re.sub(r"\b(make|me|an?|the|paper|exam|for|ki|ka|ke|banao|banado|chahiye|solved|question)\b", " ", (user_text or ""), flags=re.I)
+        bits = [re.sub(r"\s+", " ", filler).strip() or (user_text or "")[:120]]
+    return " ".join(bits)[:200]
+
+
+# THE PROMPT NEVER SPEAKS (#79, user mandate: "don't show the prompt here
+# it's unprofessional"): the reply that lands WITH a document must be one
+# short human line. The live probe caught the failure class precisely: the
+# model echoed its own enriched instruction ("Solved Examination Paper /
+# Update the Class 10 BSEK Karachi English solved examination paper
+# (Chapters 1 to 5) based on 5-year past papers analysis...") as the reply —
+# the teacher reads machine noise where a human sentence belongs. These
+# patterns catch an INSTRUCTION RESTATEMENT — a genuine answer never speaks
+# them.
+_DOC_LANDED_TYPES = ("document_created", "document_edited")
+_PROMPT_ECHO_RE = re.compile(
+    r"\bbased on\b|\bhigh[- ]frequency\b|\bpast[- ]papers?\s+analysis\b"
+    r"|\bsolved\s+examination\s+paper\b"
+    r"|\bupdate\s+(?:the\s+)?\w+(?:\s+\w+){0,6}\s+paper\b"
+    r"|\b(?:make|write|create|generate|prepare)\s+(?:me\s+)?(?:an?\s+)?"
+    r"(?:exam|question|test|solved|mcq)"
+    r"|\baccording\s+to\s+the\s+(?:latest|board|syllabus|new)\b",
+    re.I,
+)
+
+
+def _doc_card_summary(state: Dict[str, Any]) -> str:
+    """THE CARD'S OWN WORDS (#79, user mandate: "don't show the prompt here
+    it's unprofessional"): the document card's summary line is a clean
+    professional descriptor (board · subject · class) — never the raw author
+    instruction or the teacher's typed ask, which the probe showed verbatim
+    under the doc title ("Update the Class 10 BSEK Karachi ... based on
+    5-year past papers analysis ..."). No facts known -> empty (the card
+    simply prints no summary line)."""
+    it = state.get("intake") if isinstance(state.get("intake"), dict) else {}
+    bits: List[str] = []
+    board = str(it.get("board") or "").strip()
+    sub = str(it.get("subject_name") or "").strip()
+    cls = str(it.get("class_or_grade") or "").strip()
+    if board and not re.search(r"\bkoi\s+bhi\b|\bgeneral\b", board, re.I):
+        bits.append(board)
+    if sub:
+        bits.append(sub)
+    if cls:
+        bits.append(cls if re.search(r"\bclass\b", cls, re.I) else f"Class {cls}")
+    return " · ".join(bits)[:150]
+
+
+def _deecho_reply(
+    reply: str,
+    user_text: str,
+    tool_events: List[Dict[str, Any]],
+    title: Optional[str],
+) -> str:
+    """THE PROMPT NEVER SPEAKS net: on a document-landing turn, a reply that
+    restates the ask (echo regex hit, or >=55% of its words lifted straight
+    from the teacher's message) is swapped for ONE clean professional line
+    built from the artifact's own title. Normal short replies pass through;
+    turns that landed no document are never touched."""
+    reply = (reply or "").strip()
+    if not reply:
+        return reply
+    if not any(e.get("type") in _DOC_LANDED_TYPES for e in (tool_events or [])):
+        return reply
+    words = re.findall(r"[A-Za-z\u0600-\u06FF]{3,}", reply)
+    echo_hit = bool(_PROMPT_ECHO_RE.search(reply))
+    if not echo_hit and words:
+        ask_words = set(re.findall(r"[A-Za-z\u0600-\u06FF]{3,}", (user_text or "").lower()))
+        if ask_words:
+            overlap = sum(1 for w in words if w.lower() in ask_words) / len(words)
+            echo_hit = overlap >= 0.55
+    if not echo_hit:
+        return reply
+    t = re.sub(r"\s+", " ", (title or "").strip())
+    if t:
+        return f"Ho gaya — \u201c{t[:70]}\u201d tayyar hai, neeche dekhein ✓"
+    return "Ho gaya — aap ka document neeche tayyar hai ✓"
 
 _TEMPLATE_BASE_NOTE = (
     "SYSTEM NOTE (Template already selected, #46): a complete A4 design rides "
@@ -566,7 +729,7 @@ def _build_tools(types: Any) -> List[Any]:
                     "papers that exist OUTSIDE the app. Use it whenever such a "
                     "photo would save time — including on the very first "
                     "message. The teacher's NEXT message will carry the photo. "
-                    "NOT for papers they made inside SonarDocs: those live in "
+                    "NOT for papers they made inside QuillBit: those live in "
                     "their library — recall_paper finds them."
                 ),
                 parameters=types.Schema(
@@ -585,11 +748,13 @@ def _build_tools(types: Any) -> List[Any]:
                 name=TOOL_SAVE_INTAKE,
                 description=(
                     "Record EVERYTHING you learned — from the teacher's message "
-                    "OR from reading their photo. The nine canonical fields plus "
-                    "`details` for every other fact. Extract freely: no detail "
-                    "the teacher gave is ever out of your reach. Fields not "
-                    "mentioned stay null; the server keeps previously-saved "
-                    "values."
+                    "OR from reading their photo. The ten canonical fields "
+                    "(school_name, class_or_grade, subject_name, board, "
+                    "exam_type, total_marks, duration, question_style, "
+                    "question_count, topics) plus `details` for every other "
+                    "fact. Extract freely: no detail the teacher gave is ever "
+                    "out of your reach. Fields not mentioned stay null; the "
+                    "server keeps previously-saved values."
                 ),
                 parameters=types.Schema(
                     type=t.OBJECT,
@@ -1011,6 +1176,30 @@ def ask_weight_english(
     return "light"
 
 
+def edit_thinking_override(
+    is_edit: bool,
+    current_html: str,
+    files: Optional[List[Dict[str, Any]]] = None,
+    images: Optional[List[str]] = None,
+    image_data_url: Optional[str] = None,
+) -> Optional[str]:
+    """THE EDIT ROUND'S THINKING WAIVER (user mandate, 2026-11-24: "make it
+    output quickly because i have to wait 1min before the shit output"): an
+    edit on a document that is ALREADY digital text needs no ink reading —
+    the sheet's letters live in the current html, not in an image — so the
+    Urdu/Sindhi MEDIUM floor (built for reading photographs' nuqta clusters)
+    buys nothing and the teacher pays its wait for nothing. Returns "low"
+    when the language floors may be waived, None (the floors stand) when the
+    round still reads real sources: any attached PDF/file, any photo — a new
+    photo means new ink, and new ink keeps the deep eyes. Pure arithmetic:
+    zero added latency."""
+    if not is_edit or not (current_html or "").strip():
+        return None
+    if files or images or image_data_url:
+        return None
+    return "low"
+
+
 def language_thinking_config(
     types: Any, is_legacy: bool, language: Optional[str], weight: Optional[str] = None
 ) -> Any:
@@ -1219,14 +1408,18 @@ def _healthy_chain(head: Optional[str] = None) -> List[str]:
     """The chain ordered cursor-first (the model that last answered goes
     first), with `head` forced to the front when it is a known engine — the
     teacher's pick / the router's route always rides FIRST; the chain only
-    matters when that engine is sick."""
+    matters when that engine is sick. AN EXPLICIT PICK OUTSIDE THE CHAIN
+    (the #85 test models — the gemma family) rides FIRST TOO, with the
+    chain behind it as the sickness net: a deliberate pick must never be
+    silently swapped for a default engine."""
     n = len(_ENGINE_CHAIN)
     ordered = [_ENGINE_CHAIN[(_ENGINE_CHAIN_CURSOR["i"] + k) % n] for k in range(n)]
     if head in _ENGINE_CHAIN:
         ordered = [head] + [m for m in ordered if m != head]
-    else:
-        # an unknown head (stale pick) — the chain's own order stands
-        pass
+    elif head:
+        # an explicit pick outside the chain (test model) leads; the chain
+        # only answers when the pick itself is retryable-sick
+        ordered = [head] + [m for m in ordered if m != head]
     return ordered
 
 
@@ -1498,7 +1691,7 @@ def _agent_generate(
     THE LIVE THINKING (#58, user mandate: "stream every thinking block and
     code execution"): every THOUGHT delta (the model's own reasoning
     summary) goes to `on_thought` the instant the wire delivers it — the
-    chat renders Golu's live thinking strip from it. include_thoughts is ON
+    chat renders Quill's live thinking strip from it. include_thoughts is ON
     for current-generation models (2.5 speaks budgets and never reported
     thought summaries reliably — stays suppressed there). The thought parts
     ride the returned parts as-is, so the follow-up request keeps its
@@ -1597,7 +1790,7 @@ def _batch_read_page(
             thinking_level="low", include_thoughts=False
         ),
         system_instruction=(
-            "You are the page-reading worker inside SonarDocs. Read the page "
+            "You are the page-reading worker inside QuillBit. Read the page "
             "image and transcribe its content verbatim — headings, questions, "
             "options, marks, names, dates, every line, in the page's own "
             "language and script. Preserve the reading order (RTL scripts: "
@@ -1960,6 +2153,16 @@ def _author_candidate(
             current_html = ""
     language = _generation_language(state, contents)
     weight = ask_weight_english(intake=state.get("intake"), text=user_text or instruction, artifact=current)
+    # THE EDIT ROUND'S THINKING WAIVER (the "output quickly" mandate): a
+    # pure-text edit on the live html — no new photo/PDF riding — waives the
+    # Urdu/Sindhi medium floor; the ink evidence is already digital.
+    floor_override = edit_thinking_override(
+        is_edit=(current is not None and not is_new and bool(current_html)),
+        current_html=current_html,
+        files=state.get("files") or [],
+        images=state.get("_images") or [],
+        image_data_url=(state.get("_images") or [None])[0],
+    )
 
     def _call(client: Any) -> Optional[str]:
         return arch.author_document(
@@ -1972,6 +2175,7 @@ def _author_candidate(
             language=language,
             weight=weight,
             model=author_chain.current,
+            thinking_floor_override=floor_override,
         )
 
     # THE ENGINE CHAIN ON THE AUTHOR (#58): the live probe caught the
@@ -2074,7 +2278,7 @@ def _execute_tool(
             "title": doc.get("title"),
             "template": doc.get("template") or "",
             "pages": doc.get("pages") or 1,
-            "summary": str(state.get("_author_instruction") or "")[:150],
+            "summary": _doc_card_summary(state),
             "origin": "author",
             # MADE-BY-AI TIMESTAMP (user mandate): the date + time the doc was
             # produced rides the landing event — the card prints it forever.
@@ -2132,9 +2336,17 @@ def _execute_tool(
             return True, {
                 "found": False,
                 "note": (
-                    "No reachable source for that book right now — say so in "
-                    "one short line and offer to build from the teacher's own "
-                    "words or a photo of the book instead."
+                    "No reachable source for that book right now — the paper "
+                    "will be written from general web knowledge, so the BOARD "
+                    "decides its question pattern and marks scheme. If the "
+                    "board is already known (the teacher's words, intake or a "
+                    "photo), name it in one line and build. If the board is "
+                    "UNKNOWN, do NOT author yet: speak one short line plus "
+                    "the board <clarify> card with the question 'Kaunsa "
+                    "board follow karein?' and options 'BSEK Karachi (Sindh)|"
+                    "BISE Lahore (Punjab)|BISE Rawalpindi|Federal Board (FBISE)|"
+                    "Agha Khan Board|Cambridge|Koi bhi / General' — and author "
+                    "only AFTER the answer rides save_intake."
                 ),
             }
         wanted = {"pdf": "pdf", "video": "youtube", "papers": "papers"}.get(need)
@@ -2253,9 +2465,17 @@ def _execute_tool(
         fields = (args or {}).get("fields") or {}
         state["intake"] = _merge_intake(state.get("intake"), fields)
         missing = _missing_essentials(state["intake"])
-        state["tool_events"].append({"type": "intake_saved", "fields": {
+        saved_fields = {
             k: v for k, v in state["intake"].items() if v and k != "ready"
-        }})
+        }
+        state["tool_events"].append({"type": "intake_saved", "fields": saved_fields})
+        # THE LIVE INTAKE (#78, user mandate: "what is this mismatch between
+        # text"): the saved facts ride the stream the MOMENT they are saved —
+        # the memory strip speaks the current work ("abhi: Class 10 · English
+        # · BSEK") while the turn still runs, never one turn late.
+        _emit_progress(state.get("_progress"), {
+            "type": "intake", "fields": saved_fields,
+        })
         return True, {
             "saved": True,
             "intake": state["intake"],
@@ -2770,6 +2990,37 @@ def AGENT_PING_HEAVY(client: Any) -> str:
     return (getattr(response, "text", "") or "").strip()
 
 
+def _engine_candidate_ping(
+    client: Any,
+    model_id: str,
+    thinking: str = "none",
+    with_tools: bool = False,
+) -> str:
+    """THE CANDIDATE ENGINE PROBE (#85): one minimal generate on an ARBITRARY
+    model id — the gate a test model (the gemma family) passes before it
+    earns a registry seat. The wire is configurable (thinking level, the
+    code-execution tool) so the probe reports exactly which config shape the
+    engine accepts: a 400 here is the honest 'this engine cannot ride that
+    config', never a silent fallback. No user data involved."""
+    _genai, types = _ensure_sdk()
+    config: Dict[str, Any] = {
+        "temperature": 0,
+        "max_output_tokens": 16,
+    }
+    if thinking in ("low", "medium", "high"):
+        config["thinking_config"] = types.ThinkingConfig(
+            thinking_level=thinking, include_thoughts=False
+        )
+    if with_tools:
+        config["tools"] = [types.Tool(code_execution=types.ToolCodeExecution())]
+    response = client.models.generate_content(
+        model=model_id,
+        contents="Reply with exactly: ok",
+        config=types.GenerateContentConfig(**config),
+    )
+    return (getattr(response, "text", "") or "").strip()
+
+
 def _function_response_part(types: Any, name: str, ok: bool, payload: Dict[str, Any]) -> Any:
     return types.Part.from_function_response(name=name, response={"ok": ok, **payload})
 
@@ -2839,7 +3090,7 @@ def _is_edit_request(text: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
-# FREE CLARITY (user mandate, 2026-11-17: "give AI also the voice Golu to
+# FREE CLARITY (user mandate, 2026-11-17: "give AI also the voice Quill to
 # pop Questions to answer for clarity") — the model's own questions for
 # documents that fit NO template shelf. The block is parsed, stripped from
 # the visible words, and lands as a clarify card. Up to 3 questions.
@@ -2866,15 +3117,24 @@ def _extract_clarify(text: str) -> Tuple[Optional[List[Dict[str, str]]], str]:
     if not m:
         return None, text
     body = m.group(1)
-    questions: List[Dict[str, str]] = []
+    questions: List[Dict[str, object]] = []
     for qm in _CLARIFY_QUESTION_RE.finditer(body):
         attrs = _attrs_of(qm.group(1))
         label = (attrs.get("label") or "").strip()
         if label:
-            questions.append({
+            q: Dict[str, object] = {
                 "label": label[:120],
                 "placeholder": (attrs.get("placeholder") or "").strip()[:120],
-            })
+            }
+            # THE OPTION CHIPS (#78): the board question answers in ONE TAP —
+            # the model may carry pipe-separated options; each chip fills the
+            # answer (the text input stays for the custom words).
+            options_raw = (attrs.get("options") or "").strip()
+            if options_raw:
+                opts = [o.strip()[:48] for o in options_raw.split("|") if o.strip()][:8]
+                if opts:
+                    q["options"] = opts
+            questions.append(q)
         if len(questions) >= 3:
             break
     stripped = (text[: m.start()] + text[m.end():]).strip()
@@ -3736,10 +3996,10 @@ def run_agent_turn(
     mode = mode if mode in _MODE_ADDENDUM or mode == "chat" else "chat"
     picked_chat_model = resolve_chat_model(chat_model)
     if picked_chat_model == "auto":
-        # SMART MODELING (user mandate, 2026-11-14): the brain routes itself
-        # per message — Flash-Lite on plain talk, Flash (thinking low/medium)
-        # for Urdu/English with sources, Flash 3.6 (thinking medium/high) for
-        # Sindhi with sources or an explicit OCR ask.
+        # ONE STEADY BRAIN (user mandate, 2026-11-24): the chat loop rides
+        # Flash-Lite + medium thinking on EVERY turn — the router no longer
+        # escalates to a bigger chat engine when sources ride the turn; the
+        # paper engine owns the attachments.
         chat_model_used, chat_thinking = smart_route_chat_model(
             user_text, history, files, images, image_data_url
         )
@@ -3747,8 +4007,8 @@ def run_agent_turn(
             "type": "status",
             "phase": "engine",
             "message": (
-                f"Smart route: {chat_model_used} (thinking={chat_thinking}) — "
-                + ("sources on the turn" if (files or images or image_data_url) else "plain talk, no sources")
+                f"Chat: {chat_model_used} (thinking={chat_thinking}) — "
+                + ("attachments ride the paper engine" if (files or images or image_data_url) else "plain talk")
             ),
         })
     else:
@@ -3763,13 +4023,15 @@ def run_agent_turn(
         paper_vision = bool(files or images or image_data_url) or bool(
             _OCR_ASK_RE.search(user_text or "")
         )
-        paper_model_used = "gemini-3.6-flash" if paper_vision else "gemini-3.5-flash"
+        paper_model_used = (
+            PAPER_MODEL_VISION if paper_vision else PAPER_MODEL_PLAIN
+        )
         _emit_progress(progress, {
             "type": "status",
             "phase": "engine",
             "message": (
-                f"Paper route: {paper_model_used} — "
-                + ("vision on the turn (photo/PDF/OCR)" if paper_vision else "plain authoring")
+                f"Paper engine: {paper_model_used} + code execution — "
+                + ("reads the attachment with python eyes, thinks and writes in ONE stream" if paper_vision else "plain authoring")
             ),
         })
     _emit_progress(progress, {"type": "status", "phase": "thinking"})
@@ -3864,6 +4126,42 @@ def run_agent_turn(
         else:
             _book_bundle = None
 
+    # THE PREDICTOR PREFETCH (#79, user mandate: "make it research forums,
+    # youtube coaches, and predicted latest paper of this subject ... don't
+    # hallucinate ... so know the date also"): an exam-flavored turn with no
+    # book source rides the guess-paper research BEFORE the model speaks —
+    # forums + YouTube coaches + the predicted latest paper for the CURRENT
+    # year (the date the model itself carries). The FIRST paper turn and the
+    # CONTENT follow-ups ("chapter 1 to 4, predicted mcqs") both ride it;
+    # the pred:: cache makes every repeat instant and free.
+    _prediction_bundle: Optional[Dict[str, Any]] = None
+    if (
+        db is not None
+        and user_text
+        and not regenerate
+        and not _book_bundle
+        and _exam_ask(user_text)
+        and _settings.SOURCE_SEARCH_ENABLED
+    ):
+        try:
+            _prediction_bundle = bs.resolve_book_source(
+                db,
+                _prediction_query(user_text, normalized_intake),
+                institution_id=institution_id,
+                progress=progress,
+                mode="prediction",
+            )
+        except Exception:  # noqa: BLE001 — the predictor never kills a turn
+            _prediction_bundle = None
+        if (
+            _prediction_bundle
+            and _prediction_bundle.get("status") == "ready"
+            and _prediction_bundle.get("source_kind") != "none"
+        ):
+            contents = contents + "\n\n" + _PREDICTION_TURN_NOTE + bs.digest_for_prompt(_prediction_bundle, 1600)
+        else:
+            _prediction_bundle = None
+
     image_processed = False
     image_urls: List[str] = []
     if image_data_url:
@@ -3930,7 +4228,20 @@ def run_agent_turn(
             "url": _book_bundle.get("primary_url"),
             "source_origin": "prefetch",
         })
-    # THE SEED-THEN-EDIT REPLICA (#47, user mandate: "golu is not completely
+    if _prediction_bundle is not None:
+        # THE PREDICTOR'S CHIP (#79): the honest radar story on the rail, and
+        # the digest rides state["book_sources"] so the AUTHOR engine reads
+        # it too (the author never saw the chat — the instruction carries it).
+        state["book_sources"].append(_prediction_bundle)
+        state["tool_events"].append({
+            "type": "source_found", "found": True,
+            "kind": _prediction_bundle.get("source_kind"),
+            "title": str(_prediction_bundle.get("title") or "")[:120],
+            "cached": _prediction_bundle.get("cache_state") in ("hit_memory", "hit_db"),
+            "url": _prediction_bundle.get("primary_url"),
+            "source_origin": "predictor",
+        })
+    # THE SEED-THEN-EDIT REPLICA (#47, user mandate: "quill is not completely
     # able to duplicate or replicate the design of the attached or given
     # template"): a USER TEMPLATE pick rides the DIGITIZED design — that is
     # a document, not a suggestion. It seeds the artifact as v1 and the
@@ -3973,7 +4284,7 @@ def run_agent_turn(
 
     # THE LIVE THINKING (#58, user mandate: "stream every thinking block"):
     # every thought delta the model reports rides the wire as a thinking
-    # event — the chat renders Golu's live thinking strip from it. The
+    # event — the chat renders Quill's live thinking strip from it. The
     # reset flag opens a fresh thinking block per agent-loop step.
     def _on_thought(delta: str) -> None:
         if delta:
@@ -4048,7 +4359,7 @@ def run_agent_turn(
         # turn. A daemon ticker emits a self-replacing status heartbeat
         # every 6s until the call returns, so the stream visibly breathes
         # and the transport never goes quiet long enough to die.
-        _hb_stop = _start_turn_heartbeat(progress, "Golu soch raha hai")
+        _hb_stop = _start_turn_heartbeat(progress, "Quill soch raha hai")
 
         def _gen_attempt(client: Any, api_key: Optional[str] = None, _step: int = _step) -> Any:
             tok, thought = _scoped_callbacks()
@@ -4135,7 +4446,7 @@ def run_agent_turn(
             calls = kept
             state["_recall_inferred"] = True
 
-        # THE PHOTO REPLICA NET (#47, user mandate: "golu is not completely
+        # THE PHOTO REPLICA NET (#47, user mandate: "quill is not completely
         # able to duplicate or replicate the design of the attached template"): a
         # photo rode the turn AND the words plainly ask to copy/duplicate ITS
         # design ("copy this", "same format", "isi tarah", "exact copy") —
@@ -4545,7 +4856,7 @@ def run_agent_turn(
                     "prefilled": merged_pf,
                     "question_sets": sets,
                 })
-        # FREE CLARITY (user mandate: Golu pops his OWN questions for
+        # FREE CLARITY (user mandate: Quill pops his OWN questions for
         # documents that fit no shelf): the model's <clarify> block parses
         # into a card, the tags never reach the screen, and when a card
         # fired the visible words collapse to ONE short line. The guided
@@ -4745,7 +5056,7 @@ def run_agent_turn(
                 "title": net_candidate.get("title"),
                 "template": net_candidate.get("template") or "",
                 "pages": net_candidate.get("pages") or 1,
-                "summary": user_text[:150],
+                "summary": _doc_card_summary(state),
                 "origin": "net",
                 "inferred": True,
                 "ts": datetime.now(timezone.utc).isoformat(),
@@ -4815,7 +5126,7 @@ def run_agent_turn(
                 "title": ans_candidate.get("title"),
                 "template": ans_candidate.get("template") or "",
                 "pages": ans_candidate.get("pages") or 1,
-                "summary": user_text[:150],
+                "summary": _doc_card_summary(state),
                 "origin": "net",
                 "inferred": True,
                 "ts": datetime.now(timezone.utc).isoformat(),
@@ -4878,6 +5189,19 @@ def run_agent_turn(
             "Chand zaroori baatein — card par jawab de dein. "
             "(A few essentials — answer them on the card.)"
         )
+
+    # THE PROMPT NEVER SPEAKS (#79, user mandate: "don't show the prompt
+    # here it's unprofessional"): the deterministic net under the law — a
+    # landing turn's prompt echo ("Update the Class 10 ... based on 5-year
+    # past papers analysis...") never reaches the transcript; the teacher
+    # reads one clean line instead.
+    _doc_now = state.get("document")
+    reply = _deecho_reply(
+        reply,
+        user_text,
+        state["tool_events"],
+        (_doc_now or {}).get("title") if isinstance(_doc_now, dict) else None,
+    )
 
     return {
         "reply": (reply or "").strip(),

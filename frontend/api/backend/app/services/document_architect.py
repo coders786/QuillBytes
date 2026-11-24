@@ -21,11 +21,14 @@ inspects its own output for text cutoffs, bad page breaks, overlapping
 elements, ugly alignment — and autonomously rewrites the HTML when something
 looks wrong, BEFORE the teacher ever has to ask.
 
-SMART MODELING: the author engine runs on gemini-3.5-flash with a dynamic
-thinking band — English asks think LOW (fast loadout, the cursive/cover-page
-mandate), heavy English asks think MEDIUM, Sindhi/Urdu keep their floor.
-The chat loop itself stays on the lite model; authoring is the one place
-where the strong engine earns its latency.
+SMART MODELING (the 2026-11-24 architecture law — "use a flash lite model for chating
+and function calling flash lite on medium thinking and use code execution on paper
+model"): the CHAT loop is always Flash-Lite at medium thinking — it converses and fires
+function calls, nothing more. THIS engine is the paper model: the ONE brain on a
+document turn — it owns the attachments, thinks, reads the sheet with its own CODE
+EXECUTION eyes (rule 11 of the constitution), and writes the complete document in one
+continuous stream. Nothing is handed over: the brain that thinks is the brain that
+writes.
 """
 import json
 import re
@@ -84,6 +87,9 @@ MAX_ONBOARDING_QUESTIONS = 7
 TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S | re.I)
 H1_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.S | re.I)
 PAGE_DIV_RE = re.compile(r"class\s*=\s*[\"'][^\"']*\bpage\b[^\"']*[\"']", re.I)
+# THE GEMMA FAMILY (#85): the test models — the thinking knob is not on
+# this family's wire (400 INVALID_ARGUMENT), the code-execution tool is.
+_GEMMA_MODEL_RE = re.compile(r"^gemma", re.I)
 
 _AUTHOR_SYSTEM_PROMPT: Optional[str] = None
 
@@ -94,13 +100,25 @@ def _normalize_language(raw: Optional[str]) -> str:
 
 
 def thinking_config_for(
-    types: Any, is_legacy: bool, language: Optional[str], weight: Optional[str] = None
+    types: Any,
+    is_legacy: bool,
+    language: Optional[str],
+    weight: Optional[str] = None,
+    thinking_floor_override: Optional[str] = None,
 ) -> Any:
     """The author engine's smart thinking band (the 'smart modeling and
     thinking' mandate): English thinks LOW so the loadout stays fast (a heavy
     ask — a long brief, a big document — thinks MEDIUM); Sindhi/Urdu keep
     their medium floor. Legacy (2.5) models speak budgets, current speak
-    levels."""
+    levels.
+
+    THE EDIT OVERRIDE (user mandate, 2026-11-24: "make it output quickly
+    because i have to wait 1min"): when the caller proves the round needs no
+    ink reading (an edit on a document that is ALREADY digital text — no new
+    photo/PDF riding), the language floors are waived: the sheet's nuqta
+    evidence lives in the html, not in an image, so the deep medium wait buys
+    nothing. `thinking_floor_override` ('low') lands only on current models;
+    legacy 2.5 engines keep their budget shape."""
     lang = _normalize_language(language)
     heavy = weight == "heavy"
     if is_legacy:
@@ -111,6 +129,8 @@ def thinking_config_for(
     level = LANGUAGE_THINKING_FLOOR[lang]
     if lang == "english" and heavy:
         level = ENGLISH_HEAVY_LEVEL
+    if thinking_floor_override in ("low", "medium", "high"):
+        level = thinking_floor_override
     return types.ThinkingConfig(thinking_level=level, include_thoughts=False)
 
 
@@ -119,12 +139,15 @@ def _author_system_prompt() -> str:
     global _AUTHOR_SYSTEM_PROMPT
     if _AUTHOR_SYSTEM_PROMPT is not None:
         return _AUTHOR_SYSTEM_PROMPT
-    from app.services.compose_agent import _HONORIFIC_RULE
+    from app.services.compose_agent import _HONORIFIC_RULE, _today_line
 
     _AUTHOR_SYSTEM_PROMPT = f"""You are an Autonomous Document Architect with full control over HTML/CSS and
 Vision. You create, format, translate and visually debug A4 documents for school teachers:
 exam papers, tests, worksheets, cover pages, letters, applications, notices, certificates,
 invoices — anything a school prints.
+
+You know today's date: {_today_line()} (Asia/Karachi) — the real current date. "Latest
+paper" means THIS year's paper; a stale year is a bug.
 
 ### RULES:
 1. NO PARTIAL UPDATES: output the COMPLETE, valid, self-contained HTML + CSS inside
@@ -163,6 +186,41 @@ invoices — anything a school prints.
    no original + copy, no duplicate pages, no twin columns carrying the same text, no
    silent "record copy". Requested copies are labelled نقل / Copy 1, Copy 2 — visibly
    different documents. Every page carries DIFFERENT content.
+10. THE SYLLABUS IS THE LAW (anti-hallucination, hard — user mandate: "don't add or assume
+    past removed subjects or questions that don't exist so don't hallucinate"): every chapter,
+    poem, lesson, topic, exercise number and question type must be VERIFIED — from the
+    teacher's words, an attached photo/book, or a book/past-paper/prediction digest riding the
+    instruction. NEVER invent a chapter name or lesson title; NEVER include a subject or
+    chapter removed from the current syllabus (old books lie); NEVER attribute a question to
+    a real past paper the sources did not show; never name a chapter the teacher did not give
+    and no source confirms — write safely generic class-appropriate material instead. A
+    prediction digest (forum/coach guesses) supplies PATTERNS and high-frequency topics —
+    never print "expected/predicted for 2026" claims inside the paper.
+11. YOUR PYTHON EYES — CODE EXECUTION ON THIS ENGINE (user mandate 2026-11-24: "use code
+    execution on paper model"; "if it's thinking than it should generating things not handing
+    over things"): when a photo or PDF of a real sheet rides the conversation, DO NOT squint
+    and guess — write Python in the ```python block and RUN it: crop the top header band,
+    zoom a hard question at 3-4x, sharpen a low-contrast region (PIL and numpy are in your
+    sandbox), look at the result, and only then transcribe. Dots decide letters in
+    Sindhi/Urdu — verify every nuqta cluster against the zoomed ink before choosing between
+    ب/پ/ت/ٹ, ج/چ/ح/خ, د/ڈ/ذ, ر/ڑ/ز, س/ش, ک/گ, ن/ں, ی/ے; Sindhi uses ڪ (U+06A9), ھ (do-cashmi)
+    and the Sindhi-only ڊ ڏ ڌ ٻ ڄ ڃ ڇ ڳ ڱ ڻ ٽ ٿ ڀ. A plausible sentence is NOT evidence.
+    Zoom FIRST, read SECOND, write the document THIRD — the sheet you cannot read is the
+    sheet you must crop again, never the sheet you invent. Signature strokes, stamps and
+    logos are marked [signature]/[stamp]/[logo] — never read as letters.
+12. EDIT PRECISION — THE SWEEP LAW (hard, user mandate 2026-11-24: the "sirf mcqs rakho"
+    edit must be exact and quick): an edit changes ONLY what the instruction names.
+    A KEEP-ONLY ask ("sirf mcqs rakho", "only section A", "sirf economy ke sawal") removes
+    EVERY non-matching question/section — and when the words exclude a variant too
+    ("english wale mcqs bhi hata do"), that variant goes as well: EVERY matching question,
+    every language duplicate, no survivor the words named for removal. A removal ask removes
+    EVERY matching question/block in all its variants. After any sweep: renumber the
+    survivors cleanly in sequence, recompute every printed per-section marks line and the
+    total to match what survives (marks arithmetic must add up — rule 4), and keep the
+    document's page economy honest (never leave a page holding one orphan line). Everything
+    the words do NOT name stays EXACTLY as-is: same order, same sections, same style block,
+    same header, same wording. A partial sweep (some named questions left behind) or a
+    silently reflowed untouched section is a defect, not helpfulness.
 
 {_HONORIFIC_RULE}"""
     return _AUTHOR_SYSTEM_PROMPT
@@ -624,22 +682,38 @@ def author_document(
     language: Optional[str] = None,
     weight: str = "light",
     model: Optional[str] = None,
+    thinking_floor_override: Optional[str] = None,
 ) -> Optional[str]:
     """THE DE-SKILLED AUTHOR: one call on gemini-3.5-flash that outputs the
     COMPLETE self-contained A4 HTML for the document. `base_html` is the
     picked template's full HTML (the style base); `current_html` is the live
     document on an edit (full read/write — the model rewrites ALL of it).
     Returns the sanitized HTML, or None on failure (the tool result reports
-    it honestly). One corrective retry on garbage."""
+    it honestly). One corrective retry on garbage. `thinking_floor_override`
+    waives the language thinking floors on a proven no-ink-reading round
+    (see thinking_config_for — the 'output quickly' mandate)."""
     is_legacy = DOCUMENT_MODEL.startswith("gemini-2.5")
-    thinking = thinking_config_for(types, is_legacy, language, weight)
     gen_model = model or DOCUMENT_MODEL
-
+    # THE GEMMA WIRE LAW (#85): the gemma-4 family PROVED on the real wire
+    # (the candidate probe, 2026-11-24) that it REJECTS thinking_level with
+    # a 400 INVALID_ARGUMENT while ACCEPTING the code-execution tool. The
+    # thinking config is OMITTED on a gemma id — the engine still reads with
+    # its python eyes and writes the full document; only the thinking knob
+    # (which the model does not have) is left off.
+    _is_gemma = bool(_GEMMA_MODEL_RE.match(gen_model))
+    thinking = (
+        None
+        if _is_gemma
+        else thinking_config_for(
+            types, is_legacy, language, weight,
+            thinking_floor_override=thinking_floor_override,
+        )
+    )
     blocks: List[str] = []
     if base_html:
         blocks.append(
             "BASE TEMPLATE — THE REPLICA LAW (the teacher picked THIS design; it is "
-            "the SPEC, not a suggestion — user mandate 2026-11-17: \"golu is not "
+            "the SPEC, not a suggestion — user mandate 2026-11-17: \"quill is not "
             "completely able to duplicate or replicate the design of the attached "
             "or given template\" — that frustration is a defect): the output must "
             "be a STRUCTURAL CLONE of this html — reuse its <style> rules VERBATIM "
@@ -654,7 +728,9 @@ def author_document(
     if current_html:
         blocks.append(
             "CURRENT DOCUMENT (full read/write — you rewrite the COMPLETE html, "
-            "preserving what the instruction does not change):\n" + current_html
+            "preserving what the instruction does not change — rule 12's precision "
+            "law applies with full force: only the named change moves, everything "
+            "else stays byte-identical):\n" + current_html
         )
     blocks.append(
         f"INSTRUCTION (operation: {operation}, doc id: {doc_id}):\n{instruction}"
@@ -662,16 +738,39 @@ def author_document(
     contents_out = list(conversation_contents or []) + [
         types.Content(role="user", parts=[types.Part.from_text(text="\n\n".join(blocks))])
     ]
-    config = types.GenerateContentConfig(
-        # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
-        # the author engine writes school documents — precision product;
-        # sampling variance was making the same instruction produce
-        # different documents run to run.
-        temperature=0.3,
+    # The config dict is built in steps so a gemma id can omit the thinking
+    # knob entirely (the model 400s on it) while keeping every other law.
+    _config_kwargs: Dict[str, Any] = dict(
+        # TEMPERATURE 0.15 (user mandate 2026-11-22: "lower the temperature",
+        # was 0.3 — itself an earlier drop from 0.55): the author engine
+        # writes school documents and predicted-paper pattern work — a
+        # precision product where a fabricated question or a drifting year
+        # is a defect. 0.15 keeps the last sliver of phrasing variance
+        # without the guessy drift.
+        temperature=0.15,
         max_output_tokens=MAX_DOCUMENT_TOKENS,
-        thinking_config=thinking,
         system_instruction=_author_system_prompt(),
+        # CODE EXECUTION ON THE PAPER MODEL (user mandate 2026-11-24: "use
+        # code execution on paper model" — "if it's thinking than it should
+        # generating things not handing over things"): the author engine is
+        # the ONE brain on a document turn — it thinks, reads the attached
+        # sheet with its own python eyes (crop/zoom the hard regions at
+        # full resolution inside Google's code-execution sandbox) and
+        # writes the complete document in the SAME stream. The old shape —
+        # a heavy chat brain reading the sheet, then handing a text
+        # instruction to a second engine that re-read from scratch — wasted
+        # the thinking twice over and died whole in the 503 storm. No
+        # handoff: one engine, one job, end to end. Legacy 2.5 engines keep
+        # the tool off (the old SDK shape there).
+        tools=(
+            None if is_legacy else [types.Tool(code_execution=types.ToolCodeExecution())]
+        ),
     )
+    # The gemma wire law: the thinking knob rides ONLY when the engine has
+    # one (None on gemma ids — the model rejects the field with a 400).
+    if thinking is not None:
+        _config_kwargs["thinking_config"] = thinking
+    config = types.GenerateContentConfig(**_config_kwargs)
 
     def _pull(resp: Any) -> str:
         raw = (getattr(resp, "text", "") or "").strip()

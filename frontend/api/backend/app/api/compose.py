@@ -218,7 +218,7 @@ def _paper_language(paper: Dict[str, Any], fallback: str) -> str:
 
 def _greeting_for(mode: str) -> str:
     """The (rare) seeded first message. USER MANDATE (2026-11-14): the chat
-    and instant modes seed NOTHING — the artificial 'Hi, I'm Golu…' opener
+    and instant modes seed NOTHING — the artificial 'Hi, I'm Quill…' opener
     was filler that ate context on every chat; the home hero + the guided
     flow already do that job. Only interview mode keeps its seed, because
     there the greeting IS the first interrogation question."""
@@ -588,24 +588,63 @@ def compose_engine_ping(
         default=False,
         description="false (default): minimal chat-model wire; true: the full teacher-turn wire (prompt + tools)",
     ),
+    model: Optional[str] = Query(
+        default=None,
+        max_length=80,
+        description="Probe a SPECIFIC engine id (e.g. a gemma candidate) instead of the chat default",
+    ),
+    thinking: Optional[str] = Query(
+        default=None,
+        max_length=12,
+        description="Thinking level for the model probe: none / low / medium / high (default: the chat wire's own)",
+    ),
+    tools: bool = Query(
+        default=False,
+        description="Attach the code-execution tool to the probe (does this engine accept tools on the wire?)",
+    ),
 ):
     """Diagnostics: ONE minimal generate on the chat model through the same
     single-dispatch key path the agent uses (never retried — user mandate).
     Reports exactly what the wire does — ok / error class / elapsed — so a
-    live outage is distinguishable from a code hang. No user data involved."""
+    live outage is distinguishable from a code hang. No user data involved.
+
+    THE ENGINE CANDIDATE PROBE (#85): `model` rides the wire verbatim — a
+    test-model candidate (gemma family) is proven or rejected by the REAL
+    egress before it earns a registry seat, never by guesswork."""
     import time as _t
     from app.services.compose_agent import (
         _rotating, _get_or_build_client, AGENT_PING, AGENT_PING_HEAVY,
+        _engine_candidate_ping,
     )
-    fn = AGENT_PING_HEAVY if heavy else AGENT_PING
     t0 = _t.time()
     try:
+        if model:
+            text = _rotating(
+                _get_or_build_client,
+                lambda client: _engine_candidate_ping(
+                    client,
+                    model_id=model.strip().lower(),
+                    thinking=(thinking or "none").strip().lower(),
+                    with_tools=tools,
+                ),
+            )
+            return {
+                "ok": True,
+                "heavy": heavy,
+                "model": model.strip().lower(),
+                "thinking": (thinking or "none").strip().lower(),
+                "tools": tools,
+                "elapsed_ms": int((_t.time() - t0) * 1000),
+                "reply": (text or "")[:80],
+            }
+        fn = AGENT_PING_HEAVY if heavy else AGENT_PING
         text = _rotating(_get_or_build_client, fn)
         return {"ok": True, "heavy": heavy, "elapsed_ms": int((_t.time() - t0) * 1000), "reply": (text or "")[:80]}
     except Exception as exc:  # noqa: BLE001 — this endpoint exists to report it
         return {
             "ok": False,
             "heavy": heavy,
+            "model": (model or None),
             "elapsed_ms": int((_t.time() - t0) * 1000),
             "error_class": exc.__class__.__name__,
             "error": " ".join(str(exc).split())[:300],

@@ -461,6 +461,111 @@ def find_papers(query: str) -> Optional[Dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------
+# THE PREDICTOR (#79, user mandate: "make it research forums, youtube
+# coaches, and predicted latest paper of this subject don't add or assume
+# past removed subjects or questions that don't exist so don't hallucinate
+# ... so know the date also"): the guess-paper chain — Pakistani education
+# forums + YouTube coach predictions + the subject's predicted latest paper
+# for the CURRENT year. A web-based exam (no book source) rides this so the
+# paper follows what the country's teachers actually expect — while the
+# SYLLABUS LAW keeps the guesses out of the printed page.
+# ---------------------------------------------------------------------------
+
+def prediction_year() -> int:
+    """The CURRENT year in the teacher's timezone (Asia/Karachi) — a
+    'latest paper' must mean THIS year, never a stale one."""
+    try:
+        from zoneinfo import ZoneInfo
+        return datetime.now(ZoneInfo("Asia/Karachi")).year
+    except Exception:  # noqa: BLE001 — exotic runtimes without tzdata
+        return datetime.now(timezone.utc).year
+
+
+def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str, Any]]:
+    """Fallback 3 — the predictor: forum threads + YouTube coach guess-paper
+    videos for the subject/class/board in the CURRENT year. Returns a
+    'prediction' bundle (PATTERNS and high-frequency topics — never treated
+    as a verified syllabus), or None when the web has nothing."""
+    yr = int(year or prediction_year())
+    # (a) YouTube coach predictions — the guess-paper circuit.
+    yt_items: List[Dict[str, Any]] = []
+    seen: set = set()
+    for r in search_web(f"youtube {query} {yr} guess paper important questions", 10):
+        m = _YT_RE.search(r["url"])
+        if not m or m.group(1) in seen:
+            continue
+        seen.add(m.group(1))
+        yt_items.append({
+            "kind": "coach_video",
+            "title": (r.get("title") or "YouTube coach prediction").strip()[:200],
+            "url": f"https://www.youtube.com/watch?v={m.group(1)}",
+            "excerpt": (r.get("snippet") or "")[:220],
+        })
+        if len(yt_items) >= 4:
+            break
+    # (b) forum threads + guess-paper pages — fetched, kept as excerpts.
+    forum_items: List[Dict[str, Any]] = []
+    results = search_web(f"{query} {yr} guess paper important questions", 8)
+    candidates = [
+        r for r in results
+        if not _YT_RE.search(r["url"]) and not _looks_like_pdf_url(r["url"])
+    ]
+    for r in candidates[:3]:
+        resp = _fetch(r["url"], max_bytes=1_500_000)
+        if resp is None:
+            continue
+        ctype = str(resp.headers.get("content-type", ""))
+        if "html" not in ctype and "text" not in ctype:
+            continue
+        excerpt = _strip_html(resp.text if isinstance(resp.text, str) else "", 2800)
+        if len(excerpt) < 200:
+            continue
+        forum_items.append({
+            "kind": "forum",
+            "title": (r.get("title") or r["url"])[:200],
+            "url": r["url"],
+            "excerpt": excerpt,
+        })
+        if len(forum_items) >= 2:
+            break
+    if not yt_items and not forum_items:
+        # link-only results beat nothing — the teacher can open them
+        if candidates:
+            return {
+                "source_kind": "prediction",
+                "status": "ready",
+                "title": f"Predicted-paper links ({yr})",
+                "primary_url": candidates[0]["url"],
+                "urls": [c["url"] for c in candidates[:5]],
+                "content_text": "",
+                "format_notes": f"forum/guess-paper pages for the {yr} paper (links only)",
+                "material": [
+                    {"kind": "forum", "title": c.get("title") or c["url"], "url": c["url"], "excerpt": ""}
+                    for c in candidates[:5]
+                ],
+            }
+        return None
+    bits: List[str] = []
+    if forum_items:
+        bits.append(f"{len(forum_items)} forum/guess-paper page(s)")
+    if yt_items:
+        bits.append(f"{len(yt_items)} YouTube coach video(s)")
+    return {
+        "source_kind": "prediction",
+        "status": "ready",
+        "title": f"Predicted {yr} paper — " + " + ".join(bits),
+        "primary_url": forum_items[0]["url"] if forum_items else yt_items[0]["url"],
+        "urls": [i["url"] for i in forum_items + yt_items][:8],
+        "content_text": "\n\n---\n\n".join(i["excerpt"] for i in forum_items)[:7000],
+        "format_notes": (
+            f"forum threads + YouTube coach predictions for the {yr} paper — "
+            "question PATTERNS and high-frequency topics, not a verified syllabus"
+        ),
+        "material": forum_items + yt_items,
+    }
+
+
+# ---------------------------------------------------------------------------
 # TTL + persistence
 # ---------------------------------------------------------------------------
 
@@ -550,10 +655,16 @@ def _db_store(db: Any, key: str, bundle: Dict[str, Any], institution_id: Optiona
             pass
 
 
-def _resolve_network(query: str, progress: Optional[Callable[[Dict[str, Any]], None]]) -> Optional[Dict[str, Any]]:
-    """The live chain: PDF first, then YouTube and past papers in PARALLEL.
-    The wall budget is honored by the executor timeout; every finder fails
-    soft on its own."""
+def _resolve_network(
+    query: str,
+    progress: Optional[Callable[[Dict[str, Any]], None]],
+    mode: str = "book",
+) -> Optional[Dict[str, Any]]:
+    """The live chain. Book mode: PDF first, then YouTube and past papers in
+    PARALLEL. Prediction mode (#79): the forums/coaches guess-paper pass and
+    the real past papers run in PARALLEL — the prediction leads, real papers
+    join its material as grounding. The wall budget is honored by the
+    executor timeout; every finder fails soft on its own."""
     def _emit(msg: str) -> None:
         if progress is not None:
             try:
@@ -561,8 +672,41 @@ def _resolve_network(query: str, progress: Optional[Callable[[Dict[str, Any]], N
             except Exception:  # noqa: BLE001
                 pass
 
+    if mode == "prediction":
+        def _pred_job() -> Optional[Dict[str, Any]]:
+            _emit(f"Quill forums aur YouTube coaches ki {prediction_year()} prediction dekh raha hai…")
+            return find_prediction(query)
+
+        budget = min(22.0, max(12.0, float(settings.SOURCE_SEARCH_TIMEOUT_S) * 3))
+        pred: Optional[Dict[str, Any]] = None
+        papers: Optional[Dict[str, Any]] = None
+        pool = ThreadPoolExecutor(max_workers=2)
+        f_pred = pool.submit(_pred_job)
+        f_pp = pool.submit(lambda: find_papers(query))
+        try:
+            pred = f_pred.result(timeout=budget)
+        except _FutureTimeout:
+            pass
+        try:
+            papers = f_pp.result(timeout=budget)
+        except _FutureTimeout:
+            pass
+        finally:
+            pool.shutdown(wait=False)
+        if pred and papers:
+            pred = dict(pred)
+            pred["material"] = list(pred.get("material") or []) + [{
+                "kind": "papers",
+                "title": "Real past papers (grounding)",
+                "url": papers.get("primary_url") or "",
+                "excerpt": (papers.get("content_text") or "")[:500],
+            }]
+            pred["urls"] = (pred.get("urls") or [])[:8]
+            return pred
+        return pred or papers
+
     def _pdf_job() -> Optional[Dict[str, Any]]:
-        _emit("Golu web pe book ka PDF dhoond raha hai…")
+        _emit("Quill web pe book ka PDF dhoond raha hai…")
         return find_pdf(query)
 
     # THE WALL BUDGET: the executor timeout bounds the TURN, and the
@@ -615,12 +759,15 @@ def resolve_book_source(
     institution_id: Optional[str] = None,
     progress: Optional[Callable[[Dict[str, Any]], None]] = None,
     allow_network: bool = True,
+    mode: str = "book",
 ) -> Dict[str, Any]:
     """One lookup: warm memory -> DB row -> the live web chain. The returned
     bundle always carries `cache_state` so the agent can tell the teacher
-    the honest cost story (fresh search vs cache hit)."""
+    the honest cost story (fresh search vs cache hit). `mode="prediction"`
+    (#79) runs the guess-paper chain under a `pred::` cache key — the same
+    two cache layers, the same price story, a different radar."""
     started = time.time()
-    key = normalize_book_key(query)
+    key = ("pred::" if mode == "prediction" else "") + normalize_book_key(query)
     base = {
         "cache_key": key,
         "query": (query or "").strip()[:400],
@@ -671,7 +818,7 @@ def resolve_book_source(
     if not allow_network or not settings.SOURCE_SEARCH_ENABLED:
         return {**base, "cache_state": "disabled", "elapsed_ms": int((time.time() - started) * 1000)}
 
-    bundle = _resolve_network((query or "").strip()[:400], progress)
+    bundle = _resolve_network((query or "").strip()[:400], progress, mode=mode)
     if not bundle:
         bundle = {
             "source_kind": "none",
@@ -728,27 +875,43 @@ def digest_for_prompt(bundle: Dict[str, Any], max_chars: int = 1600) -> str:
 def author_note(bundles: Any) -> str:
     """The FORMAT-AWARE authoring note: when a verified book source rides
     the turn, the author engine writes FROM the book's real chapters,
-    exercises and paper patterns — not from its imagination."""
+    exercises and paper patterns — not from its imagination. A prediction
+    bundle (#79) speaks its own lead: forum/coach GUESSES are mined for
+    patterns, never printed as a verified syllabus."""
     if not bundles:
         return ""
     if isinstance(bundles, dict):
         bundles = [bundles]
     parts: List[str] = []
+    has_prediction = False
     for b in list(bundles)[-2:]:
         if isinstance(b, dict) and b.get("source_kind") not in (None, "none"):
+            if b.get("source_kind") == "prediction":
+                has_prediction = True
             d = digest_for_prompt(b, 1200)
             if d:
                 parts.append(d)
     if not parts:
         return ""
-    return (
-        "VERIFIED BOOK SOURCE (web, cached — use its REAL structure): the "
-        "teacher's named book was found online. When writing the document, "
-        "use THIS source's real chapter names, exercise numbers, question "
-        "patterns and terminology — never invent a different book's "
-        "structure. If the ask maps to the source's material, follow it.\n"
-        + "\n\n".join(parts)
-    )[:2600]
+    if has_prediction:
+        lead = (
+            "PREDICTED-PAPER INTELLIGENCE (web: education forums + YouTube "
+            "coaches, cached — forum/coach GUESSES for the current year): "
+            "mine it for question PATTERNS, frequently-asked topics and "
+            "marks splits. NEVER print a claim like 'expected in the exam' "
+            "or a 'predicted' label inside the paper; NEVER treat a guess "
+            "as a verified syllabus — a topic absent from the teacher's "
+            "list and the verified sources stays OUT.\n"
+        )
+    else:
+        lead = (
+            "VERIFIED BOOK SOURCE (web, cached — use its REAL structure): the "
+            "teacher's named book was found online. When writing the document, "
+            "use THIS source's real chapter names, exercise numbers, question "
+            "patterns and terminology — never invent a different book's "
+            "structure. If the ask maps to the source's material, follow it.\n"
+        )
+    return (lead + "\n\n".join(parts))[:2600]
 
 
 def cache_stats(db: Any) -> Dict[str, Any]:

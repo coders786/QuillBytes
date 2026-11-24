@@ -42,7 +42,7 @@ from typing import Any, Dict, List, Optional, Tuple
 # would cost more bookkeeping than it saves), engineered for EXACTNESS.
 # ---------------------------------------------------------------------------
 _DIGITIZER_SYSTEM = (
-    "You are the DOCUMENT DIGITIZER inside SonarDocs: a forensic transcription "
+    "You are the DOCUMENT DIGITIZER inside QuillBit: a forensic transcription "
     "engine that turns a photographed or scanned document into structured, "
     "layout-faithful data. Documents arrive in Sindhi (Arabic script, RTL), "
     "Urdu or English — handwritten, printed, or mixed. Your output is decoded "
