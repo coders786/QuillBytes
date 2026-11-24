@@ -1,9 +1,3 @@
-// This is your Prisma schema file,
-// learn more about it in the docs: https://pris.ly/d/prisma-schema
-
-// Looking for ways to speed up your queries, or scale easily with your serverless or edge functions?
-// Try Prisma Accelerate: https://pris.ly/cli/accelerate-init
-
 generator client {
   provider = "prisma-client-js"
 }
@@ -13,20 +7,43 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
-model User {
-  id        String   @id @default(cuid())
-  email     String   @unique
-  name      String?
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+model Conversation {
+  id        String     @id @default(cuid())
+  title     String     @default("New chat")
+  createdAt DateTime   @default(now())
+  updatedAt DateTime   @updatedAt
+  messages  Message[]
+  documents Document[]
 }
 
-model Post {
-  id        String   @id @default(cuid())
-  title     String
-  content   String?
-  published Boolean  @default(false)
-  authorId  String
-  createdAt DateTime @default(now())
-  updatedAt DateTime @updatedAt
+model Message {
+  id             String       @id @default(cuid())
+  conversationId String
+  conversation   Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  role           String // "user" | "assistant"
+  content        String
+  documentId     String?
+  source         String       @default("text") // "text" | "voice"
+  createdAt      DateTime     @default(now())
+}
+
+model Document {
+  id             String       @id @default(cuid())
+  conversationId String?
+  conversation   Conversation? @relation(fields: [conversationId], references: [id])
+  title          String
+  kind           String       @default("paper") // paper | worksheet | letter | notes
+  content        String
+  version        Int          @default(1)
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+}
+
+model AgentEvent {
+  id             String   @id @default(cuid())
+  conversationId String?
+  tool           String // look_around | list_chats | read_chat | write_to_chat | create_document | read_document | edit_document | search_all | open_chat | open_document
+  summary        String // human-friendly Roman Urdu line shown in the Activity feed
+  detail         String? // JSON payload with args/result snapshot
+  createdAt      DateTime @default(now())
 }
