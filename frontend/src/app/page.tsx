@@ -4825,6 +4825,13 @@ export default function ChatPage() {
                   busy={sending}
                   markMode={markMode}
                   marks={marks}
+                  onEdit={() => {
+                    // The pane (z-55) sits above PaperSheet (z-50) — close
+                    // the pane first or the artifact view opens INVISIBLE
+                    // underneath it.
+                    setDocPaneOpen(false);
+                    setPaperOpen(true);
+                  }}
                   onToggleMarks={() => setMarkMode((v) => !v)}
                   onAddMark={addMark}
                   onRemoveMark={removeMark}
@@ -4934,12 +4941,26 @@ export default function ChatPage() {
 
       {/* THE IN-APP NOTIFICATION (the spec's channel 2): a sleek toast when
           the app is being looked at; the NATIVE notification handled the
-          hidden-tab case in the landing block. */}
+          hidden-tab case in the landing block.
+
+          CHUNK 4 — THE PIN-TOAST LAW: while Mark mode is on, the toast
+          moves to the BOTTOM slot (safe-area aware). The mark-mode bar's
+          [Done] button lives at the pane's top edge; a top toast sat
+          directly on it (z-[80] over the pane's z-[55]) and clumsy thumbs
+          pressed "the toast" instead of Done. At the bottom it can never
+          cover a control that matters. */}
       {toast && (
         <div
           role="status"
           aria-live="polite"
-          className="fixed top-3 left-1/2 -translate-x-1/2 z-[80] flex items-center gap-2 max-w-[92vw] px-4 py-2.5 rounded-full bg-zinc-900/92 text-white text-[13px] font-bold shadow-xl animate-pop-in"
+          className={`fixed left-1/2 -translate-x-1/2 z-[80] flex items-center gap-2 max-w-[92vw] px-4 py-2.5 rounded-full bg-zinc-900/92 text-white text-[13px] font-bold shadow-xl animate-pop-in ${
+            markMode ? "" : "top-3"
+          }`}
+          style={
+            markMode
+              ? { bottom: "calc(0.75rem + env(safe-area-inset-bottom))" }
+              : undefined
+          }
         >
           <Bell className="w-4 h-4 shrink-0 text-emerald-300" />
           <span className="min-w-0 truncate">{toast}</span>

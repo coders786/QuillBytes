@@ -20,6 +20,8 @@ import {
 } from "@/lib/api";
 import type { ExamPaperExtraction } from "@/lib/types";
 import { buildPreviewDoc } from "@/components/chat/A4Preview";
+import CardDocEditor from "@/components/chat/CardDocEditor";
+import { EditorSaveBar } from "@/components/chat/EditorSaveBar";
 
 /**
  * SheetEditor — THE IN-APP EDITOR (#67, user mandate: "add in app editor
@@ -255,50 +257,8 @@ function AiWordBar({
 }
 
 // ---------------------------------------------------------------------------
-// The sticky save bar — thumb-reach, safe-area aware.
+// (The sticky save bar moved to EditorSaveBar.tsx — both editors share it.)
 // ---------------------------------------------------------------------------
-
-function SaveBar({
-  saving,
-  onSave,
-  onCancel,
-  dirty,
-}: {
-  saving: boolean;
-  onSave: () => void;
-  onCancel: () => void;
-  dirty: boolean;
-}) {
-  return (
-    <div
-      className="shrink-0 border-t border-zinc-200 bg-white px-3 pt-2 flex items-center gap-2"
-      style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
-    >
-      <span className="text-[10.5px] text-zinc-500 flex-1 min-w-0 truncate">
-        {dirty ? "Tabdeeliyan mojood hain" : "Koi tabdeeli nahi — seedha likhna shuru karein"}
-      </span>
-      <button
-        onClick={onCancel}
-        disabled={saving}
-        className="h-11 px-4 rounded-xl border border-zinc-300 text-zinc-700 text-sm font-bold hover:bg-zinc-100 transition disabled:opacity-60"
-        title="Edits rad karein — sheet waisi hi rahegi"
-        aria-label="Edits rad karein"
-      >
-        Rad karein
-      </button>
-      <button
-        onClick={onSave}
-        disabled={saving}
-        className="h-11 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-60"
-        title="Save karein — download/print nayi sheet denge"
-        aria-label="Sheet save karein"
-      >
-        {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
-        Save karein
-      </button>
-    </div>
-  );
-}
 
 // ---------------------------------------------------------------------------
 // Shared field primitives (doc + paper editors)
@@ -584,7 +544,7 @@ function HtmlSheetEditor({
         readSelection={readSelection}
         language={artifact.language || session.language}
       />
-      <SaveBar saving={saving} onSave={() => void save()} onCancel={onClose} dirty={dirty} />
+      <EditorSaveBar saving={saving} onSave={() => void save()} onCancel={onClose} dirty={dirty} />
     </div>
   );
 }
@@ -859,7 +819,7 @@ function DocFieldsEditor({
         readSelection={readSelection}
         language={draft.language || session.language}
       />
-      <SaveBar saving={saving} onSave={() => void save()} onCancel={onClose} dirty={dirty} />
+      <EditorSaveBar saving={saving} onSave={() => void save()} onCancel={onClose} dirty={dirty} />
     </div>
   );
 }
@@ -1243,7 +1203,78 @@ function PaperFieldsEditor({
         readSelection={readSelection}
         language={sniffPaperLanguage(draft)}
       />
-      <SaveBar saving={saving} onSave={() => void save()} onCancel={onClose} dirty={dirty} />
+      <EditorSaveBar saving={saving} onSave={() => void save()} onCancel={onClose} dirty={dirty} />
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// THE ARCHITECT A4 SHELL — two tabs, one artifact (Chunk 4, user mandate:
+// "Rebuild 'Edit' into a mobile-first Question & Section Card Editor").
+// Cards is the DEFAULT on every screen: tap whole lines, multi-select,
+// plain-language actions, 1-tap Wapas. "Seedha likhein" keeps the old
+// designMode WYSIWYG for desktop precision — same save door, same
+// version trail, nothing moves behind the teacher's back.
+// ---------------------------------------------------------------------------
+
+function HtmlEditorTabs({
+  session,
+  artifact,
+  onClose,
+  onSaved,
+}: {
+  session: ComposeSessionState;
+  artifact: DocumentArtifact;
+  onClose: () => void;
+  onSaved: (s: ComposeSessionState) => void;
+}) {
+  const [tab, setTab] = useState<"cards" | "sheet">("cards");
+  const seg = (active: boolean) =>
+    `h-11 px-3.5 rounded-xl text-[12.5px] font-bold flex items-center gap-1.5 transition border ${
+      active
+        ? "bg-zinc-900 text-white border-zinc-900"
+        : "bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-100"
+    }`;
+  return (
+    <div className="flex-1 min-h-0 flex flex-col">
+      <div
+        className="shrink-0 flex items-center gap-1.5 px-3 pt-2 pb-1.5 bg-zinc-50 border-b border-zinc-200"
+        role="tablist"
+        aria-label="Editor ka tareeqa"
+      >
+        <button
+          role="tab"
+          aria-selected={tab === "cards"}
+          onClick={() => setTab("cards")}
+          className={seg(tab === "cards")}
+          title="Lines chun kar badlein — mobile ke liye sab se aasan"
+        >
+          Sawal cards
+        </button>
+        <button
+          role="tab"
+          aria-selected={tab === "sheet"}
+          onClick={() => setTab("sheet")}
+          className={seg(tab === "sheet")}
+          title="Seedha A4 sheet par likhein (desktop)"
+        >
+          Seedha likhein
+        </button>
+        <span className="flex-1" />
+        <span className="hidden sm:inline text-[10px] font-semibold text-zinc-400 pr-1">
+          dono tarah save nayi version banati hai
+        </span>
+      </div>
+      {tab === "cards" ? (
+        <CardDocEditor session={session} artifact={artifact} onClose={onClose} onSaved={onSaved} />
+      ) : (
+        <HtmlSheetEditor
+          session={session}
+          artifact={artifact}
+          onClose={onClose}
+          onSaved={onSaved}
+        />
+      )}
     </div>
   );
 }
@@ -1281,7 +1312,7 @@ export default function SheetEditor({
 
   if (htmlArtifact) {
     return (
-      <HtmlSheetEditor
+      <HtmlEditorTabs
         session={session}
         artifact={htmlArtifact}
         onClose={onClose}

@@ -9,7 +9,7 @@ import {
   useState,
   type Ref,
 } from "react";
-import { Check, Eye, Loader2, PenLine, Printer, ZoomIn, ZoomOut } from "@/components/icons";
+import { Check, Eye, Loader2, PencilLine, PenLine, Printer, ZoomIn, ZoomOut } from "@/components/icons";
 import html2canvas from "html2canvas";
 import { captureSheetsWithBrowserEngine } from "@/lib/a4Raster";
 import type { DocumentArtifact } from "@/lib/api";
@@ -126,6 +126,11 @@ interface A4PreviewProps {
   onToggleMarks?: () => void;
   onAddMark?: (spot: MarkSpot) => void;
   onRemoveMark?: (key: number) => void;
+  /** CHUNK 4 — the EDIT DOOR: opens the artifact view (PaperSheet) whose
+   *  Edit button leads to the Question & Section Card Editor. The pane
+   *  itself stays a pure viewer/print surface (Chunk 2 unifies the
+   *  viewers; this bridge just makes the editor reachable from the doc). */
+  onEdit?: () => void;
   ref?: Ref<A4PreviewHandle>;
 }
 
@@ -138,6 +143,7 @@ export default function A4Preview({
   onToggleMarks,
   onAddMark,
   onRemoveMark,
+  onEdit,
   ref,
 }: A4PreviewProps) {
   const frameRef = useRef<HTMLIFrameElement | null>(null);
@@ -415,6 +421,20 @@ export default function A4Preview({
               </button>
             ))}
           </div>
+        )}
+
+        {/* THE EDIT DOOR (Chunk 4): the card editor lives behind the
+            artifact view — one tap from the doc itself. */}
+        {onEdit && (
+          <button
+            onClick={onEdit}
+            className="h-7 px-2 rounded-md border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 text-[11px] font-bold flex items-center gap-1 transition"
+            title="Edit karein — sawal cards chun kar badlein"
+            aria-label="Document edit kholen"
+          >
+            <PencilLine className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Edit</span>
+          </button>
         )}
 
         {/* THE MARKER (user mandate): tap Mark, tap the sheet, pin the

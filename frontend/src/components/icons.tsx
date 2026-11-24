@@ -206,6 +206,20 @@ export const ChevronDown = (p: SonarIconProps) => (
   </IconBase>
 );
 
+export const ArrowUp = (p: SonarIconProps) => (
+  <IconBase {...p}>
+    <path d="M12 19V5" />
+    <path d="M5.5 11.5L12 5l6.5 6.5" />
+  </IconBase>
+);
+
+export const ArrowDown = (p: SonarIconProps) => (
+  <IconBase {...p}>
+    <path d="M12 5v14" />
+    <path d="M5.5 12.5L12 19l6.5-6.5" />
+  </IconBase>
+);
+
 export const ChevronLeft = (p: SonarIconProps) => (
   <IconBase {...p}>
     <path d="M14.5 6l-6 6 6 6" />

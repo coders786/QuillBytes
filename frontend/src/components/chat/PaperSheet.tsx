@@ -130,7 +130,7 @@ export default function PaperSheet({
         </h2>
         {editing ? (
           <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border bg-zinc-100 text-zinc-700 border-zinc-200">
-            sirf select kiye lafz AI se badalte hain
+            sawal cards — chun kar badlein
           </span>
         ) : (
           <>
@@ -141,7 +141,7 @@ export default function PaperSheet({
               <button
                 onClick={() => setEditing(true)}
                 className="h-9 px-3 rounded-lg border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white text-xs font-bold flex items-center gap-1.5 transition"
-                title="App editor — seedha sheet par likhein; Quill sirf select kiye lafz badlega, poora page kabhi nahi banayega"
+                title="Sawal cards kholen — line pe tap karein, chun kar badlein; Quill sirf chuni hui lines badalta hai, poora page kabhi nahi banayega"
                 aria-label="App editor kholen"
               >
                 <PencilLine className="w-4 h-4" />
@@ -245,9 +245,10 @@ export default function PaperSheet({
       )}
 
       {editing ? (
-        // THE IN-APP EDITOR (#67): the sheet itself, editable — html edits
-        // in place (designMode), the doc/paper shapes edit field by field;
-        // the AI word bar writes ONLY the selected words, never the page.
+        // THE IN-APP EDITOR (Chunk 4): the Architect A4 artifact edits as
+        // SAWAL CARDS first (tap whole lines, multi-select, 1-tap Wapas);
+        // the designMode sheet stays one tab away; doc/paper shapes edit
+        // field by field. Every save lands as a NEW version.
         <SheetEditor
           session={session}
           onClose={() => setEditing(false)}
