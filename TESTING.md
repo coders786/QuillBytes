@@ -216,3 +216,46 @@ draft restores after reload; zero page errors.
 
 **Status:** IN TEST — the headless browser proves the mechanics; a real
 teacher's flaky-connection week graduates it.
+
+---
+
+## 7. The Gemini voices on REAL teacher devices — #91's hearing test
+
+**What:** the whole spoken voice moved from the device's TTS to real
+Gemini prebuilt voices — the teacher picks one of six (Charon / Puck /
+Fenrir / Kore / Leda / Aoede) in Settings → Awaaz, hears a real audition
+sample (server-synthesized by `gemini-3.8-flash-tts`, cached server-side
+after the first tap), and THAT voice then reads every auto-spoken reply
+AND speaks on the phone call (X-Call-Voice). Hindi and Sindhi voices are
+banned from every engine, including the listening chains and the offline
+device fallback (English-only now).
+
+**Where:**
+- `backend/app/voices.py` (the one roster), `backend/app/api/tts.py`
+  (the TTS engine + cache), `backend/app/api/call.py` (X-Call-Voice),
+  mirror `frontend/api/backend/*`
+- `frontend/src/lib/geminiVoice.ts` (the speaker), `voicePick.ts`
+  (banned-langs fallback scorer), `voice.ts` / `call.ts` (consumers),
+  `SettingsModal.tsx` (the Awaaz pane)
+
+**How to test (a real teacher's phone):** open Settings → Awaaz, tap ▶ on
+two or three voices and listen; pick one; turn auto-speak on, make a
+document request, and listen to the reply; start a Quill Call and talk —
+the call must speak with the SAME chosen voice.
+
+**Pass criteria:** one consistent natural voice end-to-end (no more
+"male for a single second" then a Hindi-accented swap); the audition
+plays instantly on the second tap; the call uses the chosen voice; no
+Hindi/Sindhi accent anywhere; auto-speak and the reply speaker both use
+the pick.
+
+**Headless proof (this ship):** prod `/api/tts` returns real WAV
+(305 KB for the full sample line, `audio/wav`), cache hit on replay,
+per-voice audio differs (Kore ≠ Charon); prod browser E2E 7/7 (audio
+served to the page, no fallback flash, pick persists); local key-less
+E2E 15/15 (honest 503 + English-only fallback line); pytest 586.
+
+**Status:** IN TEST — the mechanics are prod-proven; whether the voices
+SOUND right to Pakistani teacher ears (and which one she keeps) needs a
+human listener. Graduates when a teacher confirms; the roster order and
+notes are trivially editable if she wants different choices surfaced.
