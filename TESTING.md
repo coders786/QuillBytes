@@ -109,3 +109,31 @@ right edge from a scrolled ancestor.
 a full working session; the drawer, modal and transcript all behave.
 
 **Status:** IN TEST — shipped #85.
+
+## 4. The card editor's measure/reflow + the E2E hooks — Chunk 4's overflow guarantee
+
+**What:** the card editor's overflow guard (a hidden sandboxed iframe
+measures every rendered `.page` box; the save runs `reflowDoc`, which moves
+whole cards to the next page so nothing clips) and its two permanent
+browser hooks: `window.__QUILL_CARDDOC__()` (card count + registry health)
+and `window.__QUILL_REFLOW_TEST__(html)` / `window.__QUILL_MEASURE_TEST__(html)`
+(deterministic page-fitter probes). Plus `backend/seed_carddoc_session.py`,
+the sandbox E2E fixture generator (binds a 2-version Class-6 Science test to
+the browser's guest id).
+
+**Where:** `frontend/src/lib/cardDoc.ts`,
+`frontend/src/components/chat/CardDocEditor.tsx`,
+`backend/seed_carddoc_session.py`.
+
+**How to test:** open a document that overflows one A4 (e.g. the app editor
+on a long paper) — the amber "Page N lamba ho gaya hai" line must appear
+within ~1s of an edit; Save must land a version whose html has MORE
+`.page` boxes than before with zero lost text. In a browser console:
+`__QUILL_REFLOW_TEST__('<div class=page>…70 long <p>s…</div>')` must report
+`moved > 0`.
+
+**Pass criteria:** no edit can make content disappear at a page boundary;
+the measure never resolves while the frame still shows about:blank (the
+load-order race that silently returned [] on 2026-11-24).
+
+**Status:** IN TEST — shipped #86 (ux-rebuild 4/5).
