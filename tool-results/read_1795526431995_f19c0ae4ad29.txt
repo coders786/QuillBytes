@@ -1,0 +1,592 @@
+     1→"""THE FIRST MEETING (#72) — branching onboarding, pinned offline.
+     2→
+     3→User mandate: "on first onboarding asks about who they are, and branching
+     4→questions backed by before question. so the docs will be relevant — have
+     5→enough information to ask each time."
+     6→
+     7→Pinned here, ZERO network, ZERO model calls:
+     8→- the walk: a fresh profile's first question is WHO; every next question is
+     9→  computed from the answers before it (the branch law);
+    10→- the branches: home tutor skips school-type AND school-name; Primary skips
+    11→  the board; Matric/Inter/Mixed meet the board; subject chips change with
+    12→  the level chosen one step ago;
+    13→- the answered ledger: a blank text answer advances the walk and stores no
+    14→  junk (the profile never learns the string "—");
+    15→- the honest skip ("Baad mein") and the auto-done for teachers who used the
+    16→  app before the wizard existed (first onboarding never ambushes);
+    17→- the restart door: the four onboarding facts clear, learned facts stay;
+    18→- the write-through: answers land in the Teacher Context through the same
+    19→  mirror + durable path, and the DIGEST carries role/medium/board so every
+    20→  future turn's docs come out relevant without re-asking.
+    21→"""
+    22→
+    23→import json
+    24→
+    25→import pytest
+    26→from fastapi.testclient import TestClient
+    27→
+    28→from app.services import git_store, onboarding as ob, teacher_memory as tm
+    29→from app.models.teacher_memory import TeacherMemory
+    30→from app.main import app
+    31→from app.database import get_db
+    32→
+    33→
+    34→class FakeContentsAPI:
+    35→    """Offline GitStore stand-in (the #70/#71 test pattern, reused verbatim)."""
+    36→
+    37→    def __init__(self):
+    38→        self.docs = {}
+    39→
+    40→    def read_doc(self, scope, name):
+    41→        rec = self.docs.get((scope, name))
+    42→        if rec is None:
+    43→            return None, None
+    44→        return json.loads(json.dumps(rec["doc"])), rec["sha"]
+    45→
+    46→    def write_doc(self, scope, name, doc, sha, message):
+    47→        rec = self.docs.get((scope, name))
+    48→        if sha and (rec is None or rec["sha"] != sha):
+    49→            raise git_store._Conflict()
+    50→        new_sha = f"sha-{len(self.docs)}"
+    51→        self.docs[(scope, name)] = {"doc": json.loads(json.dumps(doc)), "sha": new_sha}
+    52→        return new_sha
+    53→
+    54→    def mutate_doc(self, scope, name, mutator, message, default_factory=None):
+    55→        doc, sha = self.read_doc(scope, name)
+    56→        if doc is None:
+    57→            doc = default_factory() if default_factory else {"version": 1}
+    58→        nxt = mutator(doc)
+    59→        self.write_doc(scope, name, nxt, sha, message)
+    60→        return nxt
+    61→
+    62→
+    63→@pytest.fixture
+    64→def fake_store(monkeypatch):
+    65→    fake = FakeContentsAPI()
+    66→    monkeypatch.setattr(git_store.settings, "GITHUB_STORE_TOKEN", "tok_test")
+    67→    monkeypatch.setattr(git_store.settings, "GITHUB_STORE_REPO", "owner/repo")
+    68→    monkeypatch.setattr(git_store, "read_doc", fake.read_doc)
+    69→    monkeypatch.setattr(git_store, "write_doc", fake.write_doc)
+    70→    monkeypatch.setattr(git_store, "mutate_doc", fake.mutate_doc)
+    71→    monkeypatch.setattr(git_store, "enabled", lambda: True)
+    72→    tm.forget_institution_memo(None)
+    73→    yield fake
+    74→    tm.forget_institution_memo(None)
+    75→
+    76→
+    77→@pytest.fixture
+    78→def mirror_only(monkeypatch):
+    79→    monkeypatch.setattr(git_store.settings, "GITHUB_STORE_TOKEN", "")
+    80→    monkeypatch.setattr(git_store, "enabled", lambda: False)
+    81→    tm.forget_institution_memo(None)
+    82→    yield
+    83→    tm.forget_institution_memo(None)
+    84→
+    85→
+    86→@pytest.fixture(autouse=True)
+    87→def _clean_mirror(db_session):
+    88→    yield
+    89→    try:
+    90→        db_session.query(TeacherMemory).delete()
+    91→        db_session.commit()
+    92→    except Exception:
+    93→        db_session.rollback()
+    94→
+    95→
+    96→def _st(db, inst="inst-ob"):
+    97→    return ob.status(db, inst)
+    98→
+    99→
+   100→# ---------------------------------------------------------------------------
+   101→# the walk — fresh profile
+   102→# ---------------------------------------------------------------------------
+   103→
+   104→def test_fresh_profile_first_question_is_who(db_session, mirror_only):
+   105→    out = _st(db_session)
+   106→    assert out["done"] is False
+   107→    q = out["question"]
+   108→    assert q["id"] == "who"
+   109→    assert q["step"] == 1
+   110→    assert q["kind"] == "single"
+   111→    values = [o["value"] for o in q["options"]]
+   112→    assert values == [
+   113→        "school_teacher", "academy_ustad", "principal", "home_tutor",
+   114→        "student", "typist", "lawyer", "other",
+   115→    ]
+   116→
+   117→
+   118→def test_school_teacher_walk_order(db_session, mirror_only):
+   119→    """who -> teach_place -> school -> level: each question exists because the
+   120→    answer before it demanded it."""
+   121→    r1 = ob.answer(db_session, "inst-ob", "who", "school_teacher")
+   122→    assert r1["done"] is False
+   123→    assert r1["question"]["id"] == "teach_place"
+   124→
+   125→    r2 = ob.answer(db_session, "inst-ob", "teach_place", "government")
+   126→    assert r2["question"]["id"] == "school"
+   127→    assert r2["profile"]["role"] == "school_teacher"          # keys stored
+   128→    assert r2["profile"]["school_type"] == "government"
+   129→
+   130→    r3 = ob.answer(db_session, "inst-ob", "school", "Iqra Model School")
+   131→    assert r3["question"]["id"] == "level"
+   132→    assert r3["profile"]["school_name"] == "Iqra Model School"
+   133→
+   134→
+   135→# ---------------------------------------------------------------------------
+   136→# the branches — each one is "backed by the before question"
+   137→# ---------------------------------------------------------------------------
+   138→
+   139→def test_home_tutor_branch_skips_school_questions(db_session, mirror_only):
+   140→    ob.answer(db_session, "inst-ob", "who", "home_tutor")
+   141→    nxt = _st(db_session)["question"]
+   142→    # no school-type, no school-name — straight to the level
+   143→    assert nxt["id"] == "level"
+   144→
+   145→
+   146→def test_academy_ustad_branch_skips_school_type_but_keeps_name(db_session, mirror_only):
+   147→    ob.answer(db_session, "inst-ob", "who", "academy_ustad")
+   148→    nxt = _st(db_session)["question"]
+   149→    assert nxt["id"] == "school"  # the academy HAS a name
+   150→    # ...but teach_place (school TYPE) is not it
+   151→    assert nxt["id"] != "teach_place"
+   152→
+   153→
+   154→def test_primary_level_branch_skips_board(db_session, mirror_only):
+   155→    ob.answer(db_session, "inst-ob", "who", "school_teacher")
+   156→    ob.answer(db_session, "inst-ob", "teach_place", "private")
+   157→    ob.answer(db_session, "inst-ob", "school", "Little Angels")
+   158→    r = ob.answer(db_session, "inst-ob", "level", "primary")
+   159→    # primary/middle follow the school's own judgment — NO board question
+   160→    assert r["question"]["id"] == "medium"
+   161→    assert r["profile"]["class_level"] == "primary"
+   162→
+   163→
+   164→def test_matric_level_branch_asks_board(db_session, mirror_only):
+   165→    ob.answer(db_session, "inst-ob", "who", "school_teacher")
+   166→    ob.answer(db_session, "inst-ob", "teach_place", "government")
+   167→    ob.answer(db_session, "inst-ob", "school", "GBHS City")
+   168→    r = ob.answer(db_session, "inst-ob", "level", "matric")
+   169→    assert r["question"]["id"] == "board"
+   170→    values = [o["value"] for o in r["question"]["options"]]
+   171→    assert "karachi" in values and "aghakhan" in values
+   172→    r2 = ob.answer(db_session, "inst-ob", "board", "karachi")
+   173→    assert r2["profile"]["board"] == "karachi"
+   174→    assert r2["question"]["id"] == "medium"
+   175→
+   176→
+   177→def test_subject_chips_branch_on_level(db_session, mirror_only):
+   178→    ob.answer(db_session, "inst-ob", "who", "school_teacher")
+   179→    ob.answer(db_session, "inst-ob", "teach_place", "private")
+   180→    ob.answer(db_session, "inst-ob", "school", "St. Patrick's")
+   181→    ob.answer(db_session, "inst-ob", "level", "primary")
+   182→    ob.answer(db_session, "inst-ob", "medium", "english")
+   183→    q = _st(db_session)["question"]
+   184→    assert q["id"] == "subjects" and q["kind"] == "multi"
+   185→    values = [o["value"] for o in q["options"]]
+   186→    assert "nazra" in values and "physics" not in values
+   187→
+   188→    # the same step for a matric teacher shows the science group instead
+   189→    ob2_answer = ob.answer(db_session, "inst-ob", "subjects", ["english", "math"])
+   190→    assert ob2_answer["question"]["id"] == "name"
+   191→    assert ob2_answer["profile"]["subjects"] == ["English", "Math"]
+   192→
+   193→
+   194→def test_full_walk_completes_and_flags_done(db_session, mirror_only):
+   195→    steps = [
+   196→        ("who", "school_teacher"),
+   197→        ("teach_place", "government"),
+   198→        ("school", "GBHS Hyderabad"),
+   199→        ("level", "matric"),
+   200→        ("board", "sindh"),
+   201→        ("medium", "sindhi"),
+   202→        ("subjects", ["sindhi", "islamiat"]),
+   203→        ("name", "Sir Agha"),
+   204→    ]
+   205→    out = None
+   206→    for qid, val in steps:
+   207→        out = ob.answer(db_session, "inst-ob", qid, val)
+   208→    assert out["done"] is True
+   209→    assert out["question"] is None
+   210→    prof = out["profile"]
+   211→    assert prof["role"] == "school_teacher"
+   212→    assert prof["school_type"] == "government"
+   213→    assert prof["school_name"] == "GBHS Hyderabad"
+   214→    assert prof["class_level"] == "matric"
+   215→    assert prof["board"] == "sindh"
+   216→    assert prof["medium"] == "sindhi"
+   217→    assert prof["subjects"] == ["Sindhi", "Islamiat"]   # subjects stay labels
+   218→    assert prof["teacher_name"] == "Sir Agha"
+   219→    assert prof["onboarding"]["done"] is True
+   220→    # and the status agrees — the wizard never ambushes again
+   221→    assert _st(db_session)["done"] is True
+   222→
+   223→
+   224→# ---------------------------------------------------------------------------
+   225→# the answered ledger — blank text answers advance, no junk stored
+   226→# ---------------------------------------------------------------------------
+   227→
+   228→def test_blank_text_answer_advances_without_junk(db_session, mirror_only):
+   229→    ob.answer(db_session, "inst-ob", "who", "school_teacher")
+   230→    ob.answer(db_session, "inst-ob", "teach_place", "private")
+   231→    r = ob.answer(db_session, "inst-ob", "school", "")  # left blank
+   232→    assert r["question"]["id"] == "level"
+   233→    prof = r["profile"]
+   234→    assert prof["school_name"] == ""
+   235→    assert "school" in prof["onboarding"]["answered"]
+   236→
+   237→
+   238→def test_blank_single_answer_is_ignored_not_stored(db_session, mirror_only):
+   239→    r = ob.answer(db_session, "inst-ob", "who", "")
+   240→    # an empty single answer changes nothing — the walk re-asks honestly
+   241→    assert r["question"]["id"] == "who"
+   242→    assert r["profile"]["role"] == ""
+   243→
+   244→
+   245→def test_unknown_question_id_returns_current_status(db_session, mirror_only):
+   246→    out = ob.answer(db_session, "inst-ob", "does-not-exist", "x")
+   247→    assert out["question"]["id"] == "who"
+   248→
+   249→
+   250→# ---------------------------------------------------------------------------
+   251→# the honest skip + the auto-done for pre-existing teachers
+   252→# ---------------------------------------------------------------------------
+   253→
+   254→def test_skip_marks_done_and_status_stays_done(db_session, mirror_only):
+   255→    out = ob.skip(db_session, "inst-ob")
+   256→    assert out["done"] is True and out["skipped"] is True
+   257→    again = _st(db_session)
+   258→    assert again["done"] is True
+   259→    assert again["question"] is None
+   260→    assert again["skipped"] is True
+   261→
+   262→
+   263→def test_already_teaching_teacher_is_auto_done(db_session, mirror_only):
+   264→    """The wizard exists for the FIRST meeting — a teacher the turns already
+   265→    learned class_level+subjects for is never ambushed."""
+   266→    tm.learn_from_turn(
+   267→        db_session, "inst-old",
+   268→        intake={"class_or_grade": "Class 9", "subject_name": "Physics"},
+   269→        paper={"header": {"exam_title": "Physics Test", "class_or_grade": "Class 9",
+   270→                          "subject_name": "Physics"}},
+   271→        title="Physics Test",
+   272→    )
+   273→    out = ob.status(db_session, "inst-old")
+   274→    assert out["done"] is True
+   275→    assert out["question"] is None
+   276→
+   277→
+   278→def test_halfway_onboarding_resumes_at_next_question(db_session, mirror_only):
+   279→    ob.answer(db_session, "inst-ob", "who", "school_teacher")
+   280→    # the teacher closed the tab here; the next visit resumes
+   281→    out = _st(db_session)
+   282→    assert out["done"] is False
+   283→    assert out["question"]["id"] == "teach_place"
+   284→
+   285→
+   286→# ---------------------------------------------------------------------------
+   287→# the restart door
+   288→# ---------------------------------------------------------------------------
+   289→
+   290→def test_restart_clears_onboarding_facts_keeps_learned(db_session, mirror_only):
+   291→    for qid, val in [("who", "school_teacher"), ("teach_place", "government"),
+   292→                     ("school", "GBHS City"), ("level", "matric"),
+   293→                     ("board", "federal"), ("medium", "urdu"),
+   294→                     ("subjects", ["urdu"]), ("name", "Ustad Kareem")]:
+   295→        ob.answer(db_session, "inst-ob", qid, val)
+   296→    r = ob.restart(db_session, "inst-ob")
+   297→    assert r["done"] is False
+   298→    assert r["question"]["id"] == "who"  # the wizard re-opens at the top
+   299→    prof = r["profile"]
+   300→    for k in ("role", "school_type", "medium", "board"):
+   301→        assert prof[k] == ""
+   302→    # the learned/kept facts survive a redo (it is not a wipe)
+   303→    assert prof["school_name"] == "GBHS City"
+   304→    assert prof["teacher_name"] == "Ustad Kareem"
+   305→    assert prof["class_level"] == "matric"
+   306→    assert prof["subjects"] == ["Urdu"]
+   307→    assert prof["onboarding"]["done"] is False
+   308→
+   309→
+   310→def test_refresh_mid_redo_keeps_the_wizard_open(db_session, mirror_only):
+   311→    """The redo flag pins the wizard against the already-teaching auto-done:
+   312→    a teacher with learned class_level+subjects who restarts must NOT have
+   313→    the wizard slammed shut by a status refresh."""
+   314→    tm.learn_from_turn(
+   315→        db_session, "inst-old2",
+   316→        intake={"class_or_grade": "Class 9", "subject_name": "Physics"},
+   317→    )
+   318→    r = ob.restart(db_session, "inst-old2")
+   319→    assert r["done"] is False and r["question"]["id"] == "who"
+   320→    assert r["profile"]["onboarding"]["redo"] is True
+   321→    # the refresh (a brand-new status call) still shows the wizard
+   322→    out = ob.status(db_session, "inst-old2")
+   323→    assert out["done"] is False
+   324→    assert out["question"]["id"] == "who"
+   325→    # and completion releases the pin
+   326→    ob.answer(db_session, "inst-old2", "who", "home_tutor")
+   327→    ob.answer(db_session, "inst-old2", "level", "primary")
+   328→    ob.answer(db_session, "inst-old2", "medium", "english")
+   329→    ob.answer(db_session, "inst-old2", "subjects", ["physics"])
+   330→    ob.answer(db_session, "inst-old2", "name", "")
+   331→    final = ob.status(db_session, "inst-old2")
+   332→    assert final["done"] is True
+   333→    assert final["profile"]["onboarding"]["redo"] is False
+   334→
+   335→
+   336→# ---------------------------------------------------------------------------
+   337→# the write-through: digest carries the FIRST MEETING facts
+   338→# ---------------------------------------------------------------------------
+   339→
+   340→def test_digest_carries_role_medium_board(db_session, mirror_only):
+   341→    ob.answer(db_session, "inst-ob", "who", "school_teacher")
+   342→    ob.answer(db_session, "inst-ob", "teach_place", "government")
+   343→    ob.answer(db_session, "inst-ob", "school", "GBHS City")
+   344→    ob.answer(db_session, "inst-ob", "level", "matric")
+   345→    ob.answer(db_session, "inst-ob", "board", "karachi")
+   346→    ob.answer(db_session, "inst-ob", "medium", "sindhi")
+   347→    ob.answer(db_session, "inst-ob", "subjects", ["sindhi"])
+   348→    ob.answer(db_session, "inst-ob", "name", "Sir Agha")
+   349→    digest = tm.digest(db_session, "inst-ob")
+   350→    # the digest renders LABELS from the stored KEYS — one vocabulary, no leaks
+   351→    assert "Role: School Teacher" in digest
+   352→    assert "Medium of instruction: Sindhi" in digest
+   353→    assert "Board: Karachi Board" in digest
+   354→    assert "School: GBHS City (Government School)" in digest
+   355→
+   356→
+   357→def test_empty_profile_digest_stays_empty(db_session, mirror_only):
+   358→    assert tm.digest(db_session, "inst-fresh") == ""
+   359→
+   360→
+   361→def test_answers_persist_in_mirror_row(db_session, mirror_only):
+   362→    ob.answer(db_session, "inst-ob", "who", "home_tutor")
+   363→    row = (
+   364→        db_session.query(TeacherMemory)
+   365→        .filter(TeacherMemory.institution_id == "inst-ob")
+   366→        .first()
+   367→    )
+   368→    assert row is not None
+   369→    assert row.profile["role"] == "home_tutor"
+   370→    assert row.source == "onboarding"
+   371→
+   372→
+   373→# ---------------------------------------------------------------------------
+   374→# the API doors
+   375→# ---------------------------------------------------------------------------
+   376→
+   377→def test_api_roundtrip_status_answer_skip(db_session, mirror_only):
+   378→    app.dependency_overrides[get_db] = lambda: db_session
+   379→    try:
+   380→        client = TestClient(app)
+   381→        headers = {"x-institution-id": "inst-api"}
+   382→        st = client.get("/api/onboarding/status", headers=headers)
+   383→        assert st.status_code == 200
+   384→        body = st.json()
+   385→        assert body["done"] is False and body["question"]["id"] == "who"
+   386→
+   387→        a1 = client.post("/api/onboarding/answer", json={"question_id": "who", "value": "home_tutor"}, headers=headers)
+   388→        assert a1.status_code == 200
+   389→        a1b = a1.json()
+   390→        assert a1b["saved"] is True
+   391→        assert a1b["question"]["id"] == "level"  # the home-tutor branch
+   392→        assert a1b["profile"]["role"] == "home_tutor"
+   393→
+   394→        sk = client.post("/api/onboarding/skip", headers=headers)
+   395→        assert sk.status_code == 200 and sk.json()["done"] is True
+   396→        st2 = client.get("/api/onboarding/status", headers=headers)
+   397→        assert st2.json()["done"] is True and st2.json()["question"] is None
+   398→    finally:
+   399→        app.dependency_overrides.pop(get_db, None)
+   400→
+   401→
+   402→def test_api_restart_door(db_session, mirror_only):
+   403→    app.dependency_overrides[get_db] = lambda: db_session
+   404→    try:
+   405→        client = TestClient(app)
+   406→        headers = {"x-institution-id": "inst-api2"}
+   407→        client.post("/api/onboarding/answer", json={"question_id": "who", "value": "school_teacher"}, headers=headers)
+   408→        rs = client.post("/api/onboarding/restart", headers=headers)
+   409→        assert rs.status_code == 200
+   410→        body = rs.json()
+   411→        assert body["done"] is False
+   412→        assert body["question"]["id"] == "who"
+   413→        assert body["profile"]["role"] == ""
+   414→    finally:
+   415→        app.dependency_overrides.pop(get_db, None)
+   416→
+   417→
+   418→# ---------------------------------------------------------------------------
+   419→# #74 THE WIDER PAKISTAN — student, typist, advocate, and every other kaam;
+   420→# and the BACK DOOR (a misclick must never cost the whole walk)
+   421→# ---------------------------------------------------------------------------
+   422→
+   423→def test_student_branch_walk(db_session, mirror_only):
+   424→    """The student reads their OWN class, names their school, meets the
+   425→    board at matric, and picks subjects — but never the school-type."""
+   426→    r1 = ob.answer(db_session, "inst-ob", "who", "student")
+   427→    assert r1["question"]["id"] == "school"           # no teach_place
+   428→    assert "parhte hain" in r1["question"]["prompt"]  # the student's voice
+   429→    r2 = ob.answer(db_session, "inst-ob", "school", "Govt Degree College")
+   430→    assert r2["question"]["id"] == "level"
+   431→    assert "parhte hain" in r2["question"]["prompt"]
+   432→    r3 = ob.answer(db_session, "inst-ob", "level", "matric")
+   433→    assert r3["question"]["id"] == "board"
+   434→    r4 = ob.answer(db_session, "inst-ob", "board", "karachi")
+   435→    assert r4["question"]["id"] == "medium"
+   436→    r5 = ob.answer(db_session, "inst-ob", "medium", "english")
+   437→    assert r5["question"]["id"] == "subjects"
+   438→    r6 = ob.answer(db_session, "inst-ob", "subjects", ["physics", "math"])
+   439→    assert r6["question"]["id"] == "name"
+   440→    assert r6["profile"]["subjects"] == ["Physics", "Math"]
+   441→    assert r6["profile"]["class_level"] == "matric"
+   442→
+   443→
+   444→def test_student_primary_level_skips_board(db_session, mirror_only):
+   445→    ob.answer(db_session, "inst-ob", "who", "student")
+   446→    ob.answer(db_session, "inst-ob", "school", "Little Angels")
+   447→    r = ob.answer(db_session, "inst-ob", "level", "primary")
+   448→    assert r["question"]["id"] == "medium"  # no board for primary
+   449→
+   450→
+   451→def test_typist_branch_walk(db_session, mirror_only):
+   452→    """The typist's keyboard has no classroom: work kind -> shop name ->
+   453→    language -> name. No school-type, no level, no board, no subjects."""
+   454→    r1 = ob.answer(db_session, "inst-ob", "who", "typist")
+   455→    assert r1["question"]["id"] == "typist_work"
+   456→    r2 = ob.answer(db_session, "inst-ob", "typist_work", "papers")
+   457→    assert r2["question"]["id"] == "school"
+   458→    assert "Dukaan / office" in r2["question"]["prompt"]
+   459→    r3 = ob.answer(db_session, "inst-ob", "school", "Ravi Typing Center")
+   460→    assert r3["question"]["id"] == "medium"
+   461→    assert "documents" in r3["question"]["prompt"]     # the typist's voice
+   462→    r4 = ob.answer(db_session, "inst-ob", "medium", "urdu")
+   463→    assert r4["question"]["id"] == "name"
+   464→    r5 = ob.answer(db_session, "inst-ob", "name", "Imran Bhai")
+   465→    assert r5["done"] is True
+   466→    prof = r5["profile"]
+   467→    assert prof["work_focus"] == "papers"
+   468→    assert prof["role"] == "typist"
+   469→    digest = tm.digest(db_session, "inst-ob")
+   470→    assert "Office/Shop: Ravi Typing Center" in digest
+   471→    assert "Main typing work: School/College Papers" in digest
+   472→    assert "Class:" not in digest and "Subjects:" not in digest
+   473→
+   474→
+   475→def test_lawyer_branch_walk(db_session, mirror_only):
+   476→    """The advocate names their shelf, then their chamber — no classroom."""
+   477→    r1 = ob.answer(db_session, "inst-ob", "who", "lawyer")
+   478→    assert r1["question"]["id"] == "lawyer_docs" and r1["question"]["kind"] == "multi"
+   479→    values = [o["value"] for o in r1["question"]["options"]]
+   480→    assert "arzi" in values and "mukhtarnama" in values
+   481→    r2 = ob.answer(db_session, "inst-ob", "lawyer_docs", ["arzi", "notice"])
+   482→    assert r2["question"]["id"] == "school"
+   483→    assert "Chamber" in r2["question"]["prompt"]
+   484→    r3 = ob.answer(db_session, "inst-ob", "school", "Malir Kacheri Chamber")
+   485→    assert r3["question"]["id"] == "medium"
+   486→    r4 = ob.answer(db_session, "inst-ob", "medium", "english")
+   487→    assert r4["question"]["id"] == "name"
+   488→    r5 = ob.answer(db_session, "inst-ob", "name", "Advocate Saleem")
+   489→    assert r5["done"] is True
+   490→    prof = r5["profile"]
+   491→    assert prof["doc_kinds"] == ["Arzi / application", "Legal notice"]  # labels
+   492→    digest = tm.digest(db_session, "inst-ob")
+   493→    assert "Chamber: Malir Kacheri Chamber" in digest
+   494→    assert "Documents they make: Arzi / application, Legal notice" in digest
+   495→    assert "Class:" not in digest and "Board:" not in digest
+   496→
+   497→
+   498→def test_other_branch_walk(db_session, mirror_only):
+   499→    """Every other kaam speaks for itself: own words -> own shelf."""
+   500→    r1 = ob.answer(db_session, "inst-ob", "who", "other")
+   501→    assert r1["question"]["id"] == "other_work" and r1["question"]["kind"] == "text"
+   502→    r2 = ob.answer(db_session, "inst-ob", "other_work", "Clerk jo office ke forms banata hai")
+   503→    assert r2["question"]["id"] == "worker_docs"
+   504→    values = [o["value"] for o in r2["question"]["options"]]
+   505→    assert "resumes" in values and "applications" in values
+   506→    r3 = ob.answer(db_session, "inst-ob", "worker_docs", ["applications", "forms"])
+   507→    assert r3["question"]["id"] == "school"
+   508→    r4 = ob.answer(db_session, "inst-ob", "school", "")
+   509→    assert r4["question"]["id"] == "medium"
+   510→    r5 = ob.answer(db_session, "inst-ob", "medium", "urdu")
+   511→    assert r5["question"]["id"] == "name"
+   512→    r6 = ob.answer(db_session, "inst-ob", "name", "Naseem")
+   513→    assert r6["done"] is True
+   514→    prof = r6["profile"]
+   515→    assert prof["role_other"] == "Clerk jo office ke forms banata hai"
+   516→    assert prof["doc_kinds"] == ["Applications / arzi", "Forms"]
+   517→    digest = tm.digest(db_session, "inst-ob")
+   518→    assert "Work: Clerk jo office ke forms banata hai" in digest
+   519→    assert "Documents they make: Applications / arzi, Forms" in digest
+   520→
+   521→
+   522→def test_back_unwrites_the_last_answer(db_session, mirror_only):
+   523→    """THE BACK DOOR — one step back UNWRITES one answer: the level answer
+   524→    clears, so the walk re-asks it honestly (not just re-shows)."""
+   525→    ob.answer(db_session, "inst-ob", "who", "school_teacher")
+   526→    ob.answer(db_session, "inst-ob", "teach_place", "government")
+   527→    ob.answer(db_session, "inst-ob", "school", "GBHS City")
+   528→    r = ob.answer(db_session, "inst-ob", "level", "matric")
+   529→    assert r["question"]["id"] == "board"
+   530→    b = ob.back(db_session, "inst-ob")
+   531→    assert b["done"] is False
+   532→    assert b["question"]["id"] == "level"              # the walk steps back
+   533→    assert b["profile"]["class_level"] == ""           # ...and UNWRITES
+   534→    assert "level" not in (b["profile"]["onboarding"]["answered"] or [])
+   535→    # re-answering differently works — the old answer is really gone
+   536→    r2 = ob.answer(db_session, "inst-ob", "level", "primary")
+   537→    assert r2["question"]["id"] == "medium"            # primary: no board
+   538→
+   539→
+   540→def test_back_from_who_reopens_the_first_question(db_session, mirror_only):
+   541→    ob.answer(db_session, "inst-ob", "who", "home_tutor")
+   542→    b = ob.back(db_session, "inst-ob")
+   543→    assert b["question"]["id"] == "who"
+   544→    assert b["profile"]["role"] == ""
+   545→
+   546→
+   547→def test_back_on_fresh_profile_changes_nothing(db_session, mirror_only):
+   548→    b = ob.back(db_session, "inst-ob")
+   549→    assert b["question"]["id"] == "who"
+   550→    assert b["profile"]["onboarding"]["answered"] == []
+   551→
+   552→
+   553→def test_back_across_a_multi_shelf_empties_it(db_session, mirror_only):
+   554→    """A multi answer (the advocate's shelf) unwrites to an EMPTY list —
+   555→    the re-asked question must never come pre-ticked."""
+   556→    ob.answer(db_session, "inst-ob", "who", "lawyer")
+   557→    ob.answer(db_session, "inst-ob", "lawyer_docs", ["arzi"])
+   558→    b = ob.back(db_session, "inst-ob")
+   559→    assert b["question"]["id"] == "lawyer_docs"
+   560→    assert b["profile"]["doc_kinds"] == []
+   561→
+   562→
+   563→def test_api_back_door(db_session, mirror_only):
+   564→    app.dependency_overrides[get_db] = lambda: db_session
+   565→    try:
+   566→        client = TestClient(app)
+   567→        headers = {"x-institution-id": "inst-api3"}
+   568→        client.post("/api/onboarding/answer", json={"question_id": "who", "value": "student"}, headers=headers)
+   569→        bk = client.post("/api/onboarding/back", headers=headers)
+   570→        assert bk.status_code == 200
+   571→        body = bk.json()
+   572→        assert body["done"] is False
+   573→        assert body["question"]["id"] == "who"
+   574→        assert body["profile"]["role"] == ""
+   575→    finally:
+   576→        app.dependency_overrides.pop(get_db, None)
+   577→
+   578→
+   579→def test_restart_door_also_clears_the_wider_shelves(db_session, mirror_only):
+   580→    """#74: the redo clears work_focus / role_other / doc_kinds with the
+   581→    rest of the wizard's facts."""
+   582→    for qid, val in [("who", "typist"), ("typist_work", "papers"),
+   583→                     ("school", "Ravi Center"), ("medium", "urdu"),
+   584→                     ("name", "Imran")]:
+   585→        ob.answer(db_session, "inst-ob", qid, val)
+   586→    r = ob.restart(db_session, "inst-ob")
+   587→    prof = r["profile"]
+   588→    assert prof["work_focus"] == ""
+   589→    assert prof["role_other"] == ""
+   590→    assert prof["doc_kinds"] == []
+   591→    assert prof["school_name"] == "Ravi Center"  # learned facts survive
+   592→
