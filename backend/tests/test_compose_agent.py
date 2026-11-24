@@ -1840,6 +1840,192 @@ def test_save_intake_schema_carries_board():
 
 
 # ---------------------------------------------------------------------------
+# #92 — THE ANSWER THAT CLICKS: the clarify card is a FULL STOP for the
+# pipeline (the exam net used to author straight through the open card —
+# a dead "Jawab bhejein" button for the whole authoring round, and the
+# paper shipped with the board answer never heard), the composed answers
+# ALWAYS build (the clarify answer net — the flow's last mile cannot
+# depend on the model's mood), and a landed document OWNS its turn (no
+# question card opens on top of a finished paper).
+# ---------------------------------------------------------------------------
+
+_BOARD_CLARIFY_META = {
+    "tool_events": [
+        {
+            "type": "clarify_shown",
+            "questions": [
+                {
+                    "label": "Kaunsa board follow karein?",
+                    "placeholder": "",
+                    "options": [
+                        "BSEK Karachi (Sindh)",
+                        "BISE Lahore (Punjab)",
+                        "Koi bhi / General",
+                    ],
+                }
+            ],
+        }
+    ]
+}
+
+_EXAM_ASK = "Make me an exam paper for Class 9-10, Computer."
+_BOARD_ANSWER = "Kaunsa board follow karein?: BSEK Karachi (Sindh)"
+
+
+def _seeded_exam_doc():
+    """A v1 exam-template seed — the artifact shape the screenshot session
+    had on screen (origin exam-template, current 1, never filled)."""
+    return arch.new_document_artifact(
+        "doc_1", GOOD_HTML, template="tpl_exam_solved_en",
+        note="the seeded design", origin="exam-template",
+    )
+
+
+def test_clarify_stops_the_exam_net(monkeypatch):
+    """THE SCREENSHOT REPRO (prod, 2026-11-24): the exam ask on a v1 seed
+    made the model ask the board — and the exam net authored STRAIGHT
+    THROUGH the open card, so 'Jawab bhejein' sat grey for the whole round.
+    Now the card is a full stop: no author round, the card lands active."""
+    rec = _patch_agent(monkeypatch, [{"text": (
+        "Ek chhota sawal: kaunsa board follow karein? "
+        '<clarify><question label="Kaunsa board follow karein?" '
+        'options="BSEK Karachi (Sindh)|BISE Lahore (Punjab)|Koi bhi / General" />'
+        "</clarify>"
+    )}])
+    result = ca.run_agent_turn(
+        None, [], _EXAM_ASK,
+        document=_seeded_exam_doc(),
+    )
+    assert rec["author_calls"] == 0  # the net STOOD DOWN — the card owns the turn
+    kinds = [e["type"] for e in result["tool_events"]]
+    assert "clarify_shown" in kinds
+    assert "document_created" not in kinds and "document_edited" not in kinds
+    assert result["document"] is None  # nothing landed — the v1 seed rides session_document untouched
+    assert "Chand zaroori baatein" in result["reply"]  # the card does the talking
+
+
+def test_clarify_stops_the_answers_net(monkeypatch):
+    """A genuine missing-essential clarify on a 'Selected template:' order
+    means the teacher answers FIRST — the answers net waits (the dead
+    button cannot return on the order turn)."""
+    rec = _patch_agent(monkeypatch, [{"text": (
+        "School ka naam bata dein. "
+        '<clarify><question label="School ka naam?" placeholder="e.g. Govt High School" />'
+        "</clarify>"
+    )}])
+    result = ca.run_agent_turn(
+        None, [], "Selected template: Application — Formal\nDetails: leave for three days",
+        template_base_id="tpl_application_formal", template_base_html=GOOD_HTML,
+    )
+    assert rec["author_calls"] == 0
+    kinds = [e["type"] for e in result["tool_events"]]
+    assert "clarify_shown" in kinds
+    assert "document_created" not in kinds
+
+
+def test_document_landing_silences_the_clarify_card(monkeypatch):
+    """THE DOCUMENT-OWNERS LAW: the model called the author AND spoke a
+    <clarify> in the same breath (mood noise) — the doc wins, no question
+    card opens on top of a finished document, and the leftover lead line
+    collapses into the landing sentence."""
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            {"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                        "args": {"operation": "create", "instruction": "the paper"}}],
+             "text": ""},
+            {"text": (
+                "Ek chhota sawal: kaunsa board follow karein? "
+                '<clarify><question label="Kaunsa board follow karein?" />'
+                "</clarify>"
+            )},
+        ],
+        author_result=GOOD_HTML,
+    )
+    result = ca.run_agent_turn(None, [], _EXAM_ASK)
+    assert rec["author_calls"] == 1
+    kinds = [e["type"] for e in result["tool_events"]]
+    # an exam ask seeds-then-edits (#48) — the landing may carry either
+    # event shape; what must NEVER happen is the question card on top.
+    assert "document_created" in kinds or "document_edited" in kinds
+    assert "clarify_shown" not in kinds  # the doc owns the turn
+    assert "chhota sawal" not in result["reply"]
+    assert "Here's your document" in result["reply"]
+
+
+def test_clarify_answer_net_builds_from_the_composed_answers(monkeypatch):
+    """THE CLARIFY ANSWER NET: the teacher answered the board card and the
+    lite brain just CHATTED (no author call) — the deterministic round runs
+    on ask + answers together, origin net. The paper ALWAYS builds."""
+    history = [
+        {"role": "teacher", "text": _EXAM_ASK, "meta": None},
+        {"role": "assistant", "text": "Chand zaroori baatein — card par jawab de dein.",
+         "meta": _BOARD_CLARIFY_META},
+    ]
+    rec = _patch_agent(monkeypatch, [{"text": "Ji bilkul, note kar liya!"}])
+    result = ca.run_agent_turn(None, history, _BOARD_ANSWER)
+    assert rec["author_calls"] == 1  # the net ran the round the model skipped
+    instruction = rec["author_requests"][0]["instruction"]
+    assert "Original ask:" in instruction and _EXAM_ASK in instruction
+    assert "BSEK Karachi (Sindh)" in instruction  # the answer rides the spec
+    ev = [e for e in result["tool_events"] if e["type"] == "document_created"][0]
+    assert ev["origin"] == "net"
+    assert result["document"] is not None
+    assert "Here's your document" in result["reply"]
+
+
+def test_clarify_answer_net_snaps_to_the_seed_fill(monkeypatch):
+    """A v1 seed on screen (the screenshot session's state) — the composed
+    board answer FILLS it: same doc_1, v2 lands, never a second card."""
+    history = [
+        {"role": "teacher", "text": _EXAM_ASK, "meta": None},
+        {"role": "assistant", "text": "Chand zaroori baatein — card par jawab de dein.",
+         "meta": _BOARD_CLARIFY_META},
+    ]
+    rec = _patch_agent(monkeypatch, [{"text": "ok"}], author_result=GOOD_HTML_V2)
+    result = ca.run_agent_turn(None, history, _BOARD_ANSWER, document=_seeded_exam_doc())
+    req = rec["author_requests"][0]
+    assert req["operation"] == "edit" and req["doc_id"] == "doc_1"
+    doc = result["document"]
+    assert doc["doc_id"] == "doc_1" and doc["current"] == 2
+    ev = [e for e in result["tool_events"] if e["type"] == "document_edited"][0]
+    assert ev["origin"] == "net"
+
+
+def test_clarify_answer_net_ignores_plain_chat(monkeypatch):
+    """The net fires on THE ASKED LABELS only — a detour reply ('ok wait',
+    a plain question) never triggers a build nobody ordered."""
+    history = [
+        {"role": "teacher", "text": _EXAM_ASK, "meta": None},
+        {"role": "assistant", "text": "Chand zaroori baatein — card par jawab de dein.",
+         "meta": _BOARD_CLARIFY_META},
+    ]
+    rec = _patch_agent(monkeypatch, [{"text": "Theek hai, ruko."}])
+    result = ca.run_agent_turn(None, history, "ok wait, pehle ye batao")
+    assert rec["author_calls"] == 0
+    assert result["document"] is None
+
+
+def test_last_clarify_reader_finds_the_labels_and_the_ask():
+    """The reader: labels from the card's meta, the ask from the teacher
+    turn that preceded it; None on plain history."""
+    history = [
+        {"role": "teacher", "text": _EXAM_ASK, "meta": None},
+        {"role": "assistant", "text": "card line", "meta": _BOARD_CLARIFY_META},
+        {"role": "teacher", "text": _BOARD_ANSWER, "meta": None},
+    ]
+    got = ca._last_clarify_of_history(history)
+    assert got is not None
+    assert got["labels"] == ["Kaunsa board follow karein?"]
+    assert got["ask"] == _EXAM_ASK
+    assert ca._last_clarify_of_history([]) is None
+    assert ca._last_clarify_of_history([
+        {"role": "teacher", "text": "hello", "meta": None},
+        {"role": "assistant", "text": "hi", "meta": None},
+    ]) is None
+
+
+# ---------------------------------------------------------------------------
 # #47 — THE REPLICA: the design of the attached/given template is the spec
 # ---------------------------------------------------------------------------
 

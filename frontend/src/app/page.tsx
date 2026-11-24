@@ -1533,6 +1533,13 @@ export default function ChatPage() {
   const onClarifyAnswer = useCallback((i: number, v: string) => {
     setClarifyAnswers((prev) => ({ ...prev, [i]: v }));
   }, []);
+  // THE ACCEPTED TAP (#92): a "Jawab bhejein" tap while the stream is still
+  // settling queues here and auto-sends the moment the turn lands. The old
+  // guard silently swallowed the tap (`if (sending) return`) — the teacher
+  // pressed the button and NOTHING happened, the exact rage-report. One
+  // stream at a time is kept; the tap is simply never lost.
+  const pendingClarifyRef = useRef<string | null>(null);
+  const [clarifySending, setClarifySending] = useState(false);
   // THE LIVE INTAKE (#78): the current chat's working facts — merged from
   // every intake event this session streams. The memory strip renders them
   // as the honest "abhi" line beside the onboarding persona. The merge
@@ -2173,16 +2180,42 @@ export default function ChatPage() {
   /** THE FREE CLARITY SEND (#46): the clarify card's answers leave as ONE
    *  composed teacher message ("Label: answer" lines — the engine reads
    *  them like any other words). The card closes (the new teacher message
-   *  makes the anchor stale by construction). */
+   *  makes the anchor stale by construction).
+   *  #92 THE TAP IS NEVER DEAD: a tap during the settling window is
+   *  ACCEPTED (queued) — the flush effect below sends it the instant the
+   *  in-flight turn lands. The backend now stops the pipeline at the card
+   *  (#92 clarify stop law), so the window is the turn's last moments. */
   const submitClarify = useCallback(
     (composed: string) => {
-      if (sending || !composed.trim()) return;
+      const t = composed.trim();
+      if (!t) return;
+      if (sending) {
+        pendingClarifyRef.current = t;
+        setClarifySending(true);
+        return;
+      }
       setLiveClarify(null);
       setClarifyAnswers({}); // the answered card goes with its send
-      void send(composed);
+      void send(t);
     },
     [sending, send]
   );
+
+  // THE CLARIFY FLUSH (#92): the queued answer leaves the moment the
+  // stream settles — before any card swap can bury it, and regardless of
+  // whether the turn landed clean or died (the teacher's answer outranks
+  // a transport hiccup). Chat switches cancel the queue (never cross-post
+  // into another chat — the #51 law).
+  useEffect(() => {
+    if (sending) return;
+    const queued = pendingClarifyRef.current;
+    if (!queued) return;
+    pendingClarifyRef.current = null;
+    setClarifySending(false);
+    setLiveClarify(null);
+    setClarifyAnswers({});
+    void send(queued);
+  }, [sending, send]);
 
   /** UPLOAD-AS-TEMPLATE (#46 user mandate: "like i upload a hand written
    *  paper copy it's format as a template"): the shelf's upload tile —
@@ -2634,6 +2667,10 @@ export default function ChatPage() {
     setLiveOnboarding(null);
     setLiveClarify(null);
     setClarifyAnswers({}); // the intake facts belong to the chat they were earned in
+    // #92: a queued clarify answer NEVER cross-posts into another chat —
+    // the switch cancels it (the #51 law, one stream, one chat).
+    pendingClarifyRef.current = null;
+    setClarifySending(false);
     setTurnIntake(null);
     // THE STALE ARRIVAL LAW (the rewrite): a new chat is not a landing —
     // the arrival mark (chat-scoped), the flash and the pending return
@@ -2687,6 +2724,10 @@ export default function ChatPage() {
       setLiveOnboarding(null);
       setLiveClarify(null);
       setClarifyAnswers({});
+      // #92: a queued clarify answer never cross-posts into the opened
+      // chat — the switch cancels it (the #51 law).
+      pendingClarifyRef.current = null;
+      setClarifySending(false);
       setTurnIntake(null); // the intake facts belong to the chat they were earned in
       setError(null);
       setFailedSend(null);
@@ -4278,6 +4319,7 @@ export default function ChatPage() {
                         <ClarifyCard
                           questions={clarifyAnchor.questions}
                           busy={sending}
+                          pending={clarifySending}
                           onSubmit={submitClarify}
                           answers={clarifyAnswers}
                           onAnswer={onClarifyAnswer}
@@ -4340,11 +4382,19 @@ export default function ChatPage() {
 
               {/* The LIVE FREE CLARITY CARD (#46): Quill's own questions for
                   a document that fits no shelf — the answers send as one
-                  composed message. */}
-              {sending && liveClarify && (
+                  composed message.
+                  #92 THE CARD THAT SURVIVES: it renders while the turn runs
+                  (the questions arrived mid-stream) AND stays answerable
+                  when the turn died without landing its meta (the old
+                  `sending &&` gate erased the questions on every transport
+                  hiccup — asked, then gone). With a landed anchor on the
+                  tail, the landed copy below owns the turn and this one
+                  stands down — never two cards. */}
+              {liveClarify && (sending || !clarifyAnchor) && (
                 <ClarifyCard
                   questions={liveClarify}
                   busy={sending}
+                  pending={clarifySending}
                   onSubmit={submitClarify}
                   answers={clarifyAnswers}
                   onAnswer={onClarifyAnswer}

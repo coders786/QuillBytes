@@ -259,3 +259,47 @@ E2E 15/15 (honest 503 + English-only fallback line); pytest 586.
 SOUND right to Pakistani teacher ears (and which one she keeps) needs a
 human listener. Graduates when a teacher confirms; the roster order and
 notes are trivially editable if she wants different choices surfaced.
+
+## 8. The clarify card that ANSWERS — #92's tap test
+
+**What:** the board question (and every Quill clarify card) used to be a
+trap on the exam flow: the pipeline authored the paper straight through
+the open card, so "Jawab bhejein" sat grey for the whole round and the
+paper shipped with the board answer never heard. Now the card is a full
+stop — the turn settles with the button LIVE, a tap during the settling
+window queues and auto-sends (never swallowed), a dead turn keeps the
+card answerable, and the composed answers ALWAYS build (the deterministic
+clarify answer net: original ask + answers ride one author round; a v1
+seed on screen fills in place as v2).
+
+**Where:**
+- `backend/app/services/compose_agent.py` — the clarify stop law (exam
+  net + answers net stand down while a card is open), the document-owners
+  law (no question card on top of a finished doc), the clarify answer
+  net + `_last_clarify_of_history`; mirror `frontend/api/backend/*`
+- `frontend/src/app/page.tsx` — the accepted tap (pending queue + flush
+  effect), the surviving live card, per-chat queue cancel
+- `frontend/src/components/chat/ClarifyCard.tsx` — the pending state
+  ("Jawab ja raha hai…")
+
+**How to test (a real teacher's phone):** new chat → "Make me an exam
+paper for Class 9-10, Computer." → the board card must land with the
+button DARK (enabled) once the thinking stops → tap "BSEK Karachi
+(Sindh)" → tap "Jawab bhejein" IMMEDIATELY (even mid-think — it must
+accept) → the paper builds on the next turn and follows the board.
+
+**Pass criteria:** the button is never grey while the card is the
+conversation's tail; a fast tap never dies; the answer builds a paper
+that matches the chosen board (BSEK paper shape/marks scheme); the seed
+case (a design already on screen) fills the SAME document as v2, never a
+second card.
+
+**Headless proof (this ship):** pytest 593 (7 new pins: the screenshot
+repro — the exam net stands down on an open card; the answers net stands
+down; a landing doc silences the card; the answer net builds from the
+composed answers, snaps to the seed fill, ignores plain chat; the
+history reader); tsc clean; mirror 0-diff. Prod E2E below.
+
+**Status:** IN TEST — the mechanics are pin-proven; the prod repro with
+real Gemini (fresh chat → board card → tap → board-honoring paper)
+ships this chunk; graduates when the tap test passes on a real phone.

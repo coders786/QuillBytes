@@ -1119,6 +1119,49 @@ def _templates_shown_in_history(history: List[Dict[str, Any]]) -> bool:
     return False
 
 
+def _last_clarify_of_history(history: List[Dict[str, Any]]) -> Optional[Dict[str, Any]]:
+    """THE CLARIFY ANSWER NET's reader (#92): the most recent clarify card in
+    this conversation — {"labels": [...], "ask": <the teacher words that
+    preceded it>} — or None. The composed answer turn ("Label: answer"
+    lines) is a BUILD ORDER; recognizing it deterministically needs the
+    asked labels (a plain chat question never carries them) and the
+    original ask (the author round must build the WHOLE task, not just the
+    bare answer)."""
+    for i in range(len(history or []) - 1, -1, -1):
+        m = history[i] or {}
+        if m.get("role") != "assistant":
+            continue
+        evs = ((m.get("meta") or {}).get("tool_events") or [])
+        ev = next(
+            (
+                e
+                for e in evs
+                if isinstance(e, dict)
+                and e.get("type") == "clarify_shown"
+                and e.get("questions")
+            ),
+            None,
+        )
+        if ev is None:
+            continue
+        labels = [
+            str((q or {}).get("label") or "").strip()
+            for q in ev["questions"]
+            if isinstance(q, dict)
+        ]
+        labels = [l for l in labels if l]
+        if not labels:
+            return None
+        ask = ""
+        for j in range(i - 1, -1, -1):
+            mj = history[j] or {}
+            if mj.get("role") == "teacher" and str(mj.get("text") or "").strip():
+                ask = str(mj["text"]).strip()[:2000]
+                break
+        return {"labels": labels, "ask": ask}
+    return None
+
+
 # ---------------------------------------------------------------------------
 # language helpers (shared with the author engine)
 # ---------------------------------------------------------------------------
@@ -4748,6 +4791,7 @@ def run_agent_turn(
     # <status_pop> badges, and hand-authored <document_artifact> tags.
     # (Raw <call:...> fragments were already scrubbed in the loop — this is
     # the last-line net before the words reach a human.)
+    clarify_blocked_by_doc = False  # set inside the reply net below (unconditional default: an empty reply must never NameError the collapse chain)
     if reply:
         reply = _strip_pseudo_calls(reply)
         onboarding = arch.extract_guided_onboarding(reply)
@@ -4862,8 +4906,21 @@ def run_agent_turn(
         # fired the visible words collapse to ONE short line. The guided
         # flow owns the turn when it opened — clarify yields to it.
         clarify_qs, reply = _extract_clarify(reply)
+        # THE DOCUMENT-OWNERS LAW (#92, the screenshot bug's mirror): a turn
+        # that LANDED a document owns it — a <clarify> the model spoke in the
+        # same breath is mood noise, never a question. The card used to open
+        # on top of a finished document and die there (the teacher's taps
+        # swallowed by a busy stream). The doc wins; the card never opens.
+        clarify_blocked_by_doc = bool(
+            clarify_qs
+            and any(
+                e.get("type") in ("document_created", "document_edited")
+                for e in state["tool_events"]
+            )
+        )
         if (
             clarify_qs
+            and not clarify_blocked_by_doc
             and not any(
                 e.get("type") in ("onboarding_shown", "templates_shown", "clarify_shown")
                 for e in state["tool_events"]
@@ -5032,6 +5089,13 @@ def run_agent_turn(
             )
         )
         and not any(e["type"] in _produced for e in state["tool_events"])
+        # THE CLARIFY STOP LAW (#92, the screenshot bug): Quill just asked
+        # his question and the card is open — the pipeline WAITS for the
+        # answers. This net used to author straight through the card: the
+        # teacher tapped "Jawab bhejein" on a dead button for the whole
+        # authoring round, and the paper shipped with the board answer
+        # never heard. An asked question outranks a deterministic guess.
+        and not any(e.get("type") == "clarify_shown" for e in state["tool_events"])
         and not state.get("_author_failed")
         and not state.get("_author_candidate")
         and not state.get("_author_blocked")
@@ -5084,6 +5148,12 @@ def run_agent_turn(
         and user_text
         and "Selected template:" in user_text
         and not any(e["type"] in _produced for e in state["tool_events"])
+        # THE CLARIFY STOP LAW (#92): a genuine missing-essential clarify on
+        # the order turn means the teacher answers FIRST — the build waits
+        # for the composed answers (the clarify answer net takes the last
+        # mile from there). Building through the card re-created the dead
+        # button on the teacher's screen.
+        and not any(e.get("type") == "clarify_shown" for e in state["tool_events"])
         and not state.get("_author_candidate")
         and not state.get("_author_failed")
         and not state.get("_author_blocked")
@@ -5144,6 +5214,76 @@ def run_agent_turn(
                 "detail": (_ans_err or "the design could not be applied")[:160],
             })
 
+    # THE CLARIFY ANSWER NET (#92 — the screenshot bug's last mile):
+    # Quill asked the board (or any clarify card), the turn SETTLED with the
+    # card active, and the teacher's composed answers ("Label: answer"
+    # lines) ARE the build order. The lite brain can chat about them
+    # instead of calling author_document — the same mood class the
+    # "Selected template" net exists for — and the teacher stares at an
+    # active card that built nothing. When the words carry one of THE ASKED
+    # LABELS, the deterministic author round runs on ask + answers
+    # together. (An author ENGINE failure stays honest — never retried.)
+    _prev_clarify = _last_clarify_of_history(history)
+    if (
+        user_text
+        and _prev_clarify is not None
+        and any(f"{l}:" in user_text for l in _prev_clarify["labels"])
+        and not any(e["type"] in _produced for e in state["tool_events"])
+        and not state.get("_author_candidate")
+        and not state.get("_author_failed")
+        and not state.get("_author_blocked")
+        and not any(e["type"] == "author_failed" for e in state["tool_events"])
+        and not any(e.get("type") == "clarify_shown" for e in state["tool_events"])
+    ):
+        ca_current, _ = _current_artifact(state)
+        # THE SEED FILL SNAP (the #48 law, mirrored): a v1 seed design on
+        # screen is the base — the fill is the edit it semantically is
+        # (same doc, v2). Anything else on screen stays; the answers build
+        # a NEW document beside it.
+        if (
+            ca_current is not None
+            and str(ca_current.get("origin") or "") in ("user-template", "exam-template")
+            and ca_current.get("current") == 1
+        ):
+            ca_doc_id = str(ca_current.get("doc_id") or "doc_1")
+            ca_op = "edit"
+        else:
+            ca_doc_id = arch.next_doc_id(ca_current)
+            ca_op = "create"
+        ca_instruction = (
+            (f"Original ask: {_prev_clarify['ask']}\n" if _prev_clarify["ask"] else "")
+            + user_text[:4000]
+        )[:4000]
+        try:
+            ca_candidate, ca_err = _author_candidate(
+                state, types, contents, ca_op, ca_instruction, ca_doc_id,
+                paper_model_used, user_text,
+            )
+        except Exception as exc:  # noqa: BLE001 — engine failure is honest
+            ca_candidate, ca_err = None, f"author engine error: {exc.__class__.__name__}"
+        if ca_candidate is not None:
+            state["document"] = ca_candidate
+            state["paper"] = None
+            state["tool_events"].append({
+                "type": "document_edited" if ca_op == "edit" else "document_created",
+                "doc_id": ca_candidate.get("doc_id"),
+                "version": ca_candidate.get("current"),
+                "title": ca_candidate.get("title"),
+                "template": ca_candidate.get("template") or "",
+                "pages": ca_candidate.get("pages") or 1,
+                "summary": _doc_card_summary(state),
+                "origin": "net",
+                "inferred": True,
+                "ts": datetime.now(timezone.utc).isoformat(),
+            })
+            _emit_paper_snapshot(progress, state)
+            reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
+        else:
+            state["tool_events"].append({
+                "type": "author_failed",
+                "detail": (ca_err or "the answers could not be applied")[:160],
+            })
+
     # The PATHOLOGICAL variant: the model DID call author_document, the
     # engine failed, the tool result said so — and the model STILL replied
     # "changed ✓". The tool result is the truth; the chip must mark the
@@ -5167,7 +5307,12 @@ def run_agent_turn(
     # the visible words collapse to ONE short honest line; everything else
     # lives in the card (templates + the remaining questions). THE TYPE
     # QUESTION state (no type in the teacher's words) asks the type itself.
-    if any(e.get("type") == "onboarding_shown" for e in state["tool_events"]):
+    if clarify_blocked_by_doc:
+        # THE DOCUMENT-OWNERS LAW (#92): the doc landed and the model's
+        # clarify mood-noise was suppressed — the leftover "ek chhota
+        # sawal…" lead line never rides a finished document alone.
+        reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
+    elif any(e.get("type") == "onboarding_shown" for e in state["tool_events"]):
         ask_first = any(
             e.get("type") == "onboarding_shown" and not e.get("category")
             for e in state["tool_events"]

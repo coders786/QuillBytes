@@ -30,6 +30,7 @@ export default function ClarifyCard({
   onSubmit,
   answers,
   onAnswer,
+  pending,
 }: {
   questions: ClarifyQuestion[];
   busy: boolean;
@@ -41,6 +42,11 @@ export default function ClarifyCard({
    *  in the swap. One state, both mounts, nothing lost. */
   answers: Record<number, string>;
   onAnswer: (index: number, value: string) => void;
+  /** #92 THE ACCEPTED TAP: the teacher submitted while the stream was
+   *  settling — the answer is queued at the page level and this button
+   *  shows the honest progress instead of falling back to a dead-looking
+   *  disabled slab. */
+  pending?: boolean;
 }) {
   const filled = questions.filter((q, i) => (answers[i] || "").trim()).length;
 
@@ -115,12 +121,19 @@ export default function ClarifyCard({
       <div className="p-3 pt-2">
         <button
           onClick={send}
-          disabled={busy || filled === 0}
+          disabled={busy || pending || filled === 0}
           className="w-full h-12 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-950 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition disabled:opacity-40"
           title="Jawab bhejein — Quill isi par kaam shuru karega"
         >
-          <Send className="w-4 h-4" />
-          <span>Jawab bhejein</span>
+          {pending ? (
+            <span
+              className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin shrink-0"
+              aria-hidden
+            />
+          ) : (
+            <Send className="w-4 h-4" />
+          )}
+          <span>{pending ? "Jawab ja raha hai…" : "Jawab bhejein"}</span>
         </button>
       </div>
     </div>
