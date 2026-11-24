@@ -8,15 +8,16 @@ import {
   geminiKeyLooksValid,
   getGeminiKey,
   getProfile,
+  onboardingLabel,
   saveGeminiKey,
   saveProfile,
+  updateTeacherMemory,
   type TeacherMemoryProfile,
   type TeacherProfile,
 } from "@/lib/api";
 import { downloadBackup, restoreFromBackupFile } from "@/lib/backup";
 import { localChatCount } from "@/lib/chatStore";
 import { getAutoSpeak, setAutoSpeak, stopSpeaking } from "@/lib/voice";
-import MemoryStrip from "@/components/chat/MemoryStrip";
 
 /**
  * SettingsModal — THE CHATGPT-SHAPE SETTINGS (#55: "move the settings like
@@ -51,15 +52,16 @@ interface Props {
   onClose: () => void;
   /** #72: the FIRST MEETING redo door — re-opens the branching wizard. */
   onRedoProfile?: () => void;
-  /** THE MEMORY'S NEW HOME (#85, user mandate: "quill's memory... shouldn't
-   *  show here [chat] it should only show in settings"): the persona facts
-   *  and the current chat's working facts render in the memory section —
-   *  the chat transcript no longer carries them. */
+  /** THE MEMORY'S NEW HOME (#85): the persona facts and the current
+   *  chat's working facts render in the memory section. */
   memoryProfile?: TeacherMemoryProfile | null;
   memoryCurrent?: Record<string, unknown> | null;
-  /** THE MODEL PICKERS (the jargon-sweep chunk): they left the sidebar —
-   *  Settings ▸ Advanced is their one calm home now. Optional props keep
-   *  the modal honest when a host page does not wire them. */
+  /** CHUNK A — THE ONE STORE: when the teacher saves the General pane (or
+   *  clears the memory), the page's live teacherMemory refreshes through
+   *  this door — the digest, the document headers and the Yaad pane all
+   *  read the SAME store, in the same instant. */
+  onMemoryChanged?: (p: TeacherMemoryProfile | null) => void;
+  /** THE MODEL PICKERS (the jargon-sweep chunk). */
   chatModel?: string;
   paperModel?: string;
   onChatModelChange?: (id: string) => void;
@@ -77,6 +79,7 @@ export default function SettingsModal({
   onRedoProfile,
   memoryProfile,
   memoryCurrent,
+  onMemoryChanged,
   chatModel,
   paperModel,
   onChatModelChange,
@@ -98,27 +101,53 @@ export default function SettingsModal({
   // settled reply aloud when it lands. Off by default (classrooms are
   // loud; the speaker button on each reply covers the want in the moment).
   const [autoSpeak, setAutoSpeakState] = useState(false);
+  // CHUNK A — THE ONE STORE's save state: saving | saved | error — the
+  // [Save Changes] button is ALWAYS active and the truth line under it
+  // says exactly what happened (no grey fake [Saved] anymore).
+  const [profSave, setProfSave] = useState<"idle" | "saving" | "saved" | "error">("idle");
+  // The [Clear Old Memory] two-tap confirm.
+  const [clearArm, setClearArm] = useState(false);
+  const [clearBusy, setClearBusy] = useState(false);
 
   useEffect(() => {
     if (!open) return;
-    setProfile(getProfile());
-    setDirty(false);
+    // THE ENTRY PANE (found live): ChatGPT's desktop panel opens with a
+    // section ALREADY chosen (General) — an empty right pane beside the
+    // rail is not their shape. The mobile list → drill-down keeps the
+    // index as its root. THIS EFFECT RUNS ON OPEN ONLY — a save's store
+    // refresh must never yank the teacher back to the index mid-session,
+    // and the save-status ("Saved ✓") belongs to the session too.
+    setTab(
+      typeof window !== "undefined" && window.matchMedia("(min-width: 640px)").matches
+        ? "profile"
+        : null
+    );
+    setProfSave("idle");
+    setClearArm(false);
     setAutoSpeakState(getAutoSpeak());
     const k = getGeminiKey();
     setSavedKey(k);
     setKeyDraft("");
     setShowKey(false);
     setBackupCount(localChatCount());
-    // THE ENTRY PANE (found live): ChatGPT's desktop panel opens with a
-    // section ALREADY chosen (General) — an empty right pane beside the
-    // rail is not their shape. The mobile list → drill-down keeps the
-    // index as its root.
-    setTab(
-      typeof window !== "undefined" && window.matchMedia("(min-width: 640px)").matches
-        ? "profile"
-        : null
-    );
   }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    // THE ONE STORE's SEED LAW: the inputs open on what Quill ACTUALLY
+    // remembers (the teacher-memory profile — the store the document
+    // headers read), falling back to this device's local echo. The old
+    // bug died here: blank General inputs above a document that printed
+    // "Sir Agha Khan Boys Secondary". NOTE: a store refresh after OUR OWN
+    // save reseeds the inputs to the same canonical values but must never
+    // touch the "Saved ✓" status — that reset lives in the open effect.
+    setProfile({
+      name: (memoryProfile?.teacher_name || "").trim() || getProfile().name,
+      school: (memoryProfile?.school_name || "").trim() || getProfile().school,
+    });
+    setDirty(false);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, memoryProfile?.teacher_name, memoryProfile?.school_name]);
 
   const flashSaved = (msg = "Saved on this device") => {
     setFlashMsg(msg);
@@ -139,17 +168,37 @@ export default function SettingsModal({
   };
 
   const persistProfile = (silent: boolean): boolean => {
-    const ok = saveProfile({
-      name: profile.name.trim().slice(0, 80),
-      school: profile.school.trim().slice(0, 120),
-    });
-    if (ok) {
-      setDirty(false);
-      if (!silent) flashSaved();
-    } else {
+    // CHUNK A — THE ONE STORE: the write goes to BOTH shelves — this
+    // device's local echo (offline letterheads) AND the teacher-memory
+    // profile (the store the digest, the Yaad pane and every document
+    // header actually read). One save, both live, nothing disconnected.
+    const name = profile.name.trim().slice(0, 80);
+    const school = profile.school.trim().slice(0, 120);
+    const localOk = saveProfile({ name, school });
+    if (!localOk) {
       flashSaveFail();
+      return false;
     }
-    return ok;
+    setDirty(false);
+    if (silent) {
+      // The nothing-quietly-lost close — keep it quiet, but still sync.
+      void updateTeacherMemory({ teacher_name: name, school_name: school }).then((p) => {
+        if (p) onMemoryChanged?.(p);
+      });
+      return true;
+    }
+    setProfSave("saving");
+    void updateTeacherMemory({ teacher_name: name, school_name: school })
+      .then((p) => {
+        if (p) onMemoryChanged?.(p);
+        setProfSave("saved");
+        flashSaved("Saved ✓ — documents ab isi naam/school se banenge");
+      })
+      .catch(() => {
+        setProfSave("error");
+        flashLine("Server par save nahi hua — dobara koshish karein", true);
+      });
+    return true;
   };
 
   /** THE NOTHING-QUIETLY-LOST EXIT (#54 law, kept in the copy): typing
@@ -255,8 +304,8 @@ export default function SettingsModal({
   const profilePane = (
     <section aria-label="General" role="tabpanel">
       <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
-        Aap ka naam school ke documents par likha jayega. Yeh sirf
-        <b> is phone</b> par mehfooz hota hai.
+        Ye naam aur school Quill ke har document ke sir par chapega — aur har
+        nayi chat mein yaad rakha jayega. Yahan badla, wahan bhi badal gaya.
       </p>
       <div className="space-y-2.5">
         <div>
@@ -293,18 +342,31 @@ export default function SettingsModal({
             autoComplete="organization"
           />
         </div>
-        <button
-          onClick={handleSaveProfile}
-          className={`h-11 px-4 rounded-xl text-white text-xs font-bold transition flex items-center gap-2 ${
-            dirty ? "bg-zinc-900 hover:bg-zinc-700" : "bg-zinc-400 cursor-default"
-          }`}
-          aria-label="Profile save karein"
-        >
-          {dirty ? "Save profile" : "Saved"}
-        </button>
-        <p className="text-[11px] text-zinc-400 leading-snug">
-          Band karne par bhi khula hua naam khud save ho jata hai — kuch chupchap nahi jata.
-        </p>
+        {/* CHUNK A — THE HONEST SAVE: always active, never a grey fake
+            [Saved]; the truth line under it states the plain-English
+            result ("Saved ✓"). */}
+        <div className="flex items-center gap-2.5">
+          <button
+            onClick={handleSaveProfile}
+            disabled={profSave === "saving"}
+            className="h-11 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold transition flex items-center gap-2 disabled:opacity-60"
+            aria-label="Save changes"
+          >
+            {profSave === "saving" ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
+            Save Changes
+          </button>
+          {profSave === "saved" && (
+            <span className="text-[12px] font-bold text-emerald-700 flex items-center gap-1" role="status">
+              <CheckCircle2 className="w-4 h-4" />
+              Saved ✓
+            </span>
+          )}
+          {profSave === "error" && (
+            <span className="text-[12px] font-bold text-red-700" role="alert">
+              Save nahi hua
+            </span>
+          )}
+        </div>
         {onRedoProfile && (
           <button
             onClick={onRedoProfile}
@@ -569,37 +631,125 @@ export default function SettingsModal({
     </section>
   );
 
-  // THE MEMORY'S NEW HOME (#85, user mandate: the memory strip left the
-  // chat transcript — "it should only show in settings"). One calm section:
-  // what Quill remembers (persona + this chat's working facts via the
-  // MemoryStrip renderer), what it means, and the redo door.
+  // THE MEMORY'S NEW HOME (#85) — REBUILT (Chunk A): the facts render FULL
+  // (wrapped rows, never a truncated "Com…"), the current chat's working
+  // facts sit clearly labelled below the standing persona, and the two
+  // honest doors — [Edit] (the 2-step wizard) and [Clear Old Memory] (a
+  // two-tap confirm that wipes the learned store through the SAME
+  // teacher-memory API every other surface reads).
+  const yaadRows: Array<{ label: string; value: string }> = [];
+  if (memoryProfile && typeof memoryProfile === "object") {
+    if (memoryProfile.role)
+      yaadRows.push({ label: "Role", value: onboardingLabel("role", memoryProfile.role) + (memoryProfile.role_other ? ` — ${memoryProfile.role_other}` : "") });
+    if (memoryProfile.class_level)
+      yaadRows.push({ label: "Class", value: onboardingLabel("class_level", memoryProfile.class_level) });
+    if (memoryProfile.subjects?.length)
+      yaadRows.push({ label: "Subjects", value: memoryProfile.subjects.join(", ") });
+    if (memoryProfile.medium)
+      yaadRows.push({ label: "Medium", value: onboardingLabel("medium", memoryProfile.medium) });
+    if (memoryProfile.board)
+      yaadRows.push({ label: "Board", value: onboardingLabel("board", memoryProfile.board) });
+    if (memoryProfile.school_name)
+      yaadRows.push({ label: "School", value: memoryProfile.school_name });
+    if (memoryProfile.teacher_name)
+      yaadRows.push({ label: "Name", value: memoryProfile.teacher_name });
+  }
+  const abhiRows: Array<{ label: string; value: string }> = [];
+  if (memoryCurrent && typeof memoryCurrent === "object") {
+    const cls = String(memoryCurrent.class_or_grade || "").trim();
+    if (cls) abhiRows.push({ label: "Class", value: cls });
+    const subject = String(memoryCurrent.subject_name || "").trim();
+    if (subject) abhiRows.push({ label: "Subject", value: subject });
+    const board = String(memoryCurrent.board || "").trim();
+    if (board) abhiRows.push({ label: "Board", value: board });
+  }
+
+  const handleClearMemory = async () => {
+    if (!clearArm) {
+      setClearArm(true);
+      return;
+    }
+    setClearBusy(true);
+    try {
+      const ok = await updateTeacherMemory({ reset: true });
+      if (ok !== null) {
+        onMemoryChanged?.(null);
+        flashSaved("Yaad saaf ho gayi — Quill naye sire se seekhega");
+      } else {
+        flashLine("Yaad saaf nahi hui — dobara koshish karein", true);
+      }
+    } finally {
+      setClearBusy(false);
+      setClearArm(false);
+    }
+  };
+
   const memoryPane = (
     <section className="p-4 space-y-3" aria-label="Quill ki yaad">
       <div>
         <h3 className="text-[15px] font-bold text-zinc-900">Quill ki yaad</h3>
         <p className="text-[12px] text-zinc-500 leading-relaxed mt-0.5">
           Ye context Quill har chat mein yaad rakhta hai — documents isi
-          hisaab se bante hain. Chat ki screen par ye line nahi dikhti; sirf
-          yahan.
+          hisaab se bante hain. Aap ki NAYI baat hamesha jeet-ti hai: is
+          chat mein jo Board/Class/Subject likha, wohi use hota hai.
         </p>
       </div>
-      <MemoryStrip profile={memoryProfile ?? null} current={memoryCurrent ?? null} />
-      {!memoryProfile || !(memoryProfile.role || memoryProfile.class_level || memoryProfile.board) ? (
+      {yaadRows.length === 0 && abhiRows.length === 0 ? (
         <p className="text-[12px] text-zinc-500 leading-relaxed">
           Abhi kuch yaad nahi — pehla document banate hi Quill seekhna shuru
           kar dega.
         </p>
-      ) : null}
-      {onRedoProfile && (
-        <button
-          onClick={onRedoProfile}
-          className="h-11 px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-xs font-bold flex items-center gap-1.5 transition"
-          title="Profile sawalat dobara kholein"
-        >
-          <UserRound className="w-4 h-4 text-zinc-400" />
-          Yaad badalni hai? Profile dobara bharein
-        </button>
+      ) : (
+        <div className="rounded-xl border border-zinc-200 bg-white divide-y divide-zinc-100">
+          {yaadRows.map(({ label, value }) => (
+            <div key={label} className="px-3 py-2 flex gap-2 items-start">
+              <span className="w-[76px] shrink-0 text-[10.5px] font-bold uppercase tracking-wide text-zinc-400 pt-0.5">
+                {label}
+              </span>
+              <span className="min-w-0 flex-1 text-[13px] font-semibold text-zinc-800 leading-snug break-words">
+                {value}
+              </span>
+            </div>
+          ))}
+          {abhiRows.length > 0 && (
+            <div className="px-3 py-2 bg-emerald-50/60">
+              <p className="text-[10.5px] font-bold uppercase tracking-wide text-emerald-700 mb-1">
+                Is chat ka kaam (aap ki nayi baat)
+              </p>
+              <p className="text-[13px] font-semibold text-zinc-800 leading-snug break-words">
+                {abhiRows.map((r) => `${r.value}`).join(" · ")}
+              </p>
+            </div>
+          )}
+        </div>
       )}
+      <div className="flex flex-wrap items-center gap-2">
+        {onRedoProfile && (
+          <button
+            onClick={onRedoProfile}
+            className="h-11 px-4 rounded-xl border border-zinc-900 bg-white hover:bg-zinc-900 hover:text-white text-zinc-900 text-xs font-bold flex items-center gap-1.5 transition"
+            title="2-step setup dobara kholein"
+          >
+            <UserRound className="w-4 h-4" />
+            Edit
+          </button>
+        )}
+        {(yaadRows.length > 0 || abhiRows.length > 0) && (
+          <button
+            onClick={() => void handleClearMemory()}
+            disabled={clearBusy}
+            className={`h-11 px-4 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60 ${
+              clearArm
+                ? "border-red-600 bg-red-600 text-white hover:bg-red-700"
+                : "border-red-200 bg-white text-red-700 hover:bg-red-50"
+            }`}
+            aria-label="Purani yaad saaf karein"
+          >
+            {clearBusy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Trash2 className="w-4 h-4" />}
+            {clearArm ? "Pakka? Sab yaad bhool jayega" : "Clear Old Memory"}
+          </button>
+        )}
+      </div>
     </section>
   );
 

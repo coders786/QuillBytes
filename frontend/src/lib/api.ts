@@ -1530,7 +1530,7 @@ export interface OnboardingQuestion {
   id: string;
   prompt: string;
   hint: string;
-  kind: "single" | "multi" | "text";
+  kind: "single" | "multi" | "text" | "setup";
   options: OnboardingOption[];
   step: number;
   total: number;
@@ -1615,7 +1615,7 @@ export async function getOnboardingStatus(): Promise<OnboardingStatusOut | null>
 
 export async function answerOnboarding(
   questionId: string,
-  value: string | string[]
+  value: string | string[] | Record<string, string>
 ): Promise<OnboardingAnswerOut | null> {
   try {
     const res = await queuedFetch(`${API_BASE}/onboarding/answer`, {

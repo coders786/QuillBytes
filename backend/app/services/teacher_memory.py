@@ -47,7 +47,7 @@ ROLE_OPTIONS = [
     ("school_teacher", "School teacher hoon"),
     ("academy_ustad", "Academy / tuition parhata hoon"),
     ("principal", "Principal / coordinator hoon"),
-    ("home_tutor", "Ghar par tuition parhata hoon"),
+    ("home_tutor", "Parent / ghar par tuition"),
     # THE WIDER PAKISTAN (#74): Quill's documents are not only exams — the
     # typist types them, the student reads them, the advocate drafts them,
     # and every other kaam still needs an arzi, a letter, a CV.
@@ -414,7 +414,7 @@ def digest_for_prompt(profile: Optional[Dict[str, Any]], max_chars: int = 700) -
             lines.append(f"Last paper: {label}")
     if not lines:
         return ""
-    body = "TEACHER CONTEXT (auto memory, rides every new chat — trust it like the teacher's own words; never re-ask these facts, apply them silently to vague asks like 'make another test like last time'):\n" + "\n".join(f"- {ln}" for ln in lines)
+    body = "TEACHER CONTEXT (standing defaults, auto memory, rides every new chat — apply them silently to vague asks like 'make another test like last time'; the teacher's CURRENT message ALWAYS wins over every line below — an explicit Board/Class/Subject/Year in this turn overrides this memory):\n" + "\n".join(f"- {ln}" for ln in lines)
     return body[:max_chars]
 
 

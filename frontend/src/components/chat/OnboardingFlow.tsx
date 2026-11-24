@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { BookOpen, Briefcase, Check, ChevronLeft, GraduationCap, Home, Keyboard, Loader2, Scale, School, Sparkles, UserCog } from "@/components/icons";
+import { BookOpen, Check, ChevronLeft, GraduationCap, Home, Loader2, School, Sparkles } from "@/components/icons";
 import {
   answerOnboarding,
   backOnboarding,
@@ -10,33 +10,27 @@ import {
   type OnboardingQuestion,
   type TeacherMemoryProfile,
 } from "@/lib/api";
-import VoiceMic from "./VoiceMic";
 
 /**
- * OnboardingFlow — THE FIRST MEETING, THE BIG-COMPANY TAKEOVER (#74).
+ * OnboardingFlow — THE FIRST MEETING, TWO CALM STEPS (Chunk A, user
+ * mandate: "Replace the 7-step onboarding interrogation with a clean,
+ * optional 2-step setup starting strictly at Step 1 of 2 (1: 'Who are
+ * you?' — Teacher / Tuition / Parent / Student; 2: 'Default Medium &
+ * School Name (Optional)'), with a prominent [Skip / Abhi Paper Banayen]
+ * button and < Wapas button.").
  *
- * User mandate: "full screen first time onboarding questions like big
- * companies do — research those and make it frictionless."
+ * THE OLD FLOW'S SINS, FIXED STRUCTURALLY:
+ * - "SAWAL 5/7" on the first screen — impossible now: the server's tree
+ *   has exactly TWO nodes, so the step math can only ever read 1/2 → 2/2.
+ * - Advocate/Typist cards nobody asked for — the wizard offers the FOUR
+ *   honest personas; every deeper fact keeps coming from the turns.
+ * - Options clipped behind the footer — the scrollable middle keeps the
+ *   skip reachable; the skip itself is a PROMINENT bordered button.
+ * - Weak grey "Baad mein" text — now a real [Abhi paper banayen — skip]
+ *   button, always visible, thumb zone.
  *
- * THE RESEARCHED LAWS (Appcues / Growth.Design / NN/g / Duolingo /
- * Grammarly / DocuSign teardowns), each one now structural:
- * - FULL-SCREEN TAKEOVER, ONE QUESTION PER SCREEN — Notion/Duolingo's
- *   pattern; Clay's one-question forms lift completion 60-70%.
- * - THE PROGRESS BAR STAYS HONEST — step/total from the SERVER's branch
- *   math (Zeigarnik: an open loop begs to be closed).
- * - BACK SHIPS WITH SKIP — DocuSign's law; a misclick never costs the
- *   walk. Back UNWRITES the last answer server-side, so the re-ask is
- *   honest and the branches never lie.
- * - SINGLE-SELECT ADVANCES INSTANTLY (one easy tap — Duolingo); multi
- *   keeps its Continue (Grammarly); text keeps Enter.
- * - LATER QUESTIONS CHANGE WITH EARLIER ANSWERS — Appcues' law: a
- *   welcome survey that doesn't branch is a tax. The typist never sees
- *   "kaunse subjects parhati hain?".
- * - THE COMPLETION CELEBRATES — Slack/Wise's milestone joy, then it
- *   leaves the screen on its own.
- * - THE ELDER LAWS HOLD: 52px+ tap targets, big Roman Urdu prompt first,
- *   skip ("Baad mein") always visible, the #73 mic on every text answer,
- *   and NO DEAD END: a failed back/skip answers honestly, never lies.
+ * THE ELDER LAWS HOLD: 56px tap targets, one question per screen, < Wapas
+ * on step 2, no dead end — a failed back/skip answers honestly.
  */
 
 interface Props {
@@ -44,42 +38,40 @@ interface Props {
   onDone: (profile: TeacherMemoryProfile | null) => void;
   onSkip: () => void;
   /** redo mode: renders as a floating sheet over whatever is open —
-   *  the FIRST-TIME meeting is the full-screen takeover (#74). */
+   *  the FIRST-TIME meeting is the full-screen takeover. */
   floating?: boolean;
 }
 
 type Phase = "asking" | "sending" | "backing" | "done";
 
-/** The persona icons — the who-question renders as Notion's big tappable
- *  cards, each persona with its face. */
+/** The persona icons — the who-question renders as big tappable cards. */
 const ROLE_ICONS: Record<string, typeof School> = {
   school_teacher: School,
   academy_ustad: BookOpen,
-  principal: UserCog,
   home_tutor: Home,
   student: GraduationCap,
-  typist: Keyboard,
-  lawyer: Scale,
-  other: Briefcase,
 };
 
 export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floating }: Props) {
   const [question, setQuestion] = useState<OnboardingQuestion>(initialQuestion);
   const [phase, setPhase] = useState<Phase>("asking");
-  const [multi, setMulti] = useState<string[]>([]);
   const [text, setText] = useState("");
+  // THE SETUP STEP's two fields on one screen: default medium (chips) +
+  // the school name (optional text). One [Ho gaya] sends both together.
+  const [mediumPick, setMediumPick] = useState("");
+  const [schoolDraft, setSchoolDraft] = useState("");
   const [err, setErr] = useState<string | null>(null);
   const [finalProfile, setFinalProfile] = useState<TeacherMemoryProfile | null>(null);
   /** The ids the teacher answered THIS visit — the back button exists when
-   *  this stack is non-empty (step 1 has no back; the research law). */
+   *  this stack is non-empty (step 1 has no back; the law). */
   const [trail, setTrail] = useState<string[]>([]);
   const textRef = useRef<HTMLInputElement | null>(null);
 
-  // A new question resets the answer draft (the subjects chips of the NEXT
-  // multi question must never inherit the previous selection).
+  // A new question resets the answer draft.
   useEffect(() => {
-    setMulti([]);
     setText("");
+    setMediumPick("");
+    setSchoolDraft("");
     setErr(null);
   }, [question.id, question.step]);
 
@@ -100,7 +92,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, finalProfile]);
 
-  const send = async (value: string | string[]) => {
+  const send = async (value: string | Record<string, string>) => {
     if (phase !== "asking") return;
     setPhase("sending");
     const out = await answerOnboarding(question.id, value);
@@ -249,23 +241,17 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
             </p>
           )}
 
-          {/* single — ONE EASY TAP (Duolingo): the answer sends instantly. */}
+          {/* single — ONE EASY TAP: the answer sends instantly. */}
           {question.kind === "single" && (
-            <div
-              className={`mt-5 grid gap-2 ${
-                isWho ? "grid-cols-1 sm:grid-cols-2" : "grid-cols-1"
-              }`}
-            >
+            <div className="mt-5 grid gap-2 grid-cols-1">
               {question.options.map((o) => {
-                const Icon = isWho ? ROLE_ICONS[o.value] : undefined;
+                const Icon = ROLE_ICONS[o.value];
                 return (
                   <button
                     key={o.value}
                     onClick={() => void send(o.value)}
                     disabled={phase !== "asking"}
-                    className={`min-h-[56px] w-full text-left px-4 py-2.5 rounded-2xl border border-zinc-200 bg-white hover:border-zinc-900 hover:bg-zinc-900 active:scale-[0.99] text-[14.5px] font-semibold text-zinc-800 hover:text-white transition disabled:opacity-60 flex items-center gap-3 group ${
-                      Icon ? "sm:min-h-[60px]" : ""
-                    }`}
+                    className="min-h-[60px] w-full text-left px-4 py-2.5 rounded-2xl border border-zinc-200 bg-white hover:border-zinc-900 hover:bg-zinc-900 active:scale-[0.99] text-[15px] font-semibold text-zinc-800 hover:text-white transition disabled:opacity-60 flex items-center gap-3 group"
                     aria-label={o.label}
                   >
                     {Icon && (
@@ -283,85 +269,65 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
             </div>
           )}
 
-          {/* multi — chips pick, ONE continue (Grammarly's law: multi keeps
-              its button; instant-advance is only for single questions). */}
-          {question.kind === "multi" && (
+          {/* setup — STEP 2/2: default medium chips + school name (optional)
+              on ONE calm screen. Both optional; one button sends both. */}
+          {question.kind === "setup" && (
             <div className="mt-5">
-              <div className="flex flex-wrap gap-2 justify-center">
+              <div className="grid gap-2">
                 {question.options.map((o) => {
-                  const picked = multi.includes(o.value);
+                  const picked = mediumPick === o.value;
                   return (
                     <button
                       key={o.value}
-                      onClick={() =>
-                        setMulti((m) => (picked ? m.filter((x) => x !== o.value) : [...m, o.value]))
-                      }
+                      onClick={() => setMediumPick(o.value)}
                       aria-pressed={picked}
-                      className={`min-h-[48px] px-4 py-2 rounded-full border text-[13.5px] font-semibold transition active:scale-[0.97] ${
+                      className={`min-h-[56px] w-full text-left px-4 py-2.5 rounded-2xl border text-[15px] font-semibold transition active:scale-[0.99] flex items-center gap-3 ${
                         picked
                           ? "border-emerald-600 bg-emerald-600 text-white"
-                          : "border-zinc-200 bg-white text-zinc-700 hover:border-zinc-400"
+                          : "border-zinc-200 bg-white text-zinc-800 hover:border-zinc-400"
                       }`}
                     >
-                      {picked && <Check className="inline w-3.5 h-3.5 mr-1 -mt-0.5" strokeWidth={3} />}
+                      <span
+                        aria-hidden="true"
+                        className={`w-6 h-6 rounded-full border-2 flex items-center justify-center shrink-0 ${
+                          picked ? "border-white" : "border-zinc-300"
+                        }`}
+                      >
+                        {picked && <Check className="w-3.5 h-3.5" strokeWidth={3} />}
+                      </span>
                       {o.label}
                     </button>
                   );
                 })}
               </div>
+              <input
+                ref={textRef}
+                type="text"
+                value={schoolDraft}
+                onChange={(e) => setSchoolDraft(e.target.value)}
+                maxLength={120}
+                className="mt-3 w-full min-h-[56px] rounded-2xl border border-zinc-200 bg-white px-4 text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
+                placeholder="School ka naam (optional) — e.g. Govt. High School"
+                aria-label="School ka naam (optional)"
+              />
               <button
-                onClick={() => void send(multi)}
-                disabled={phase !== "asking" || multi.length === 0}
-                className="mt-4 min-h-[54px] w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-40 text-white text-[15px] font-bold transition flex items-center justify-center gap-2"
-              >
-                {phase === "sending" ? (
-                  <Loader2 className="w-4 h-4 animate-spin" />
-                ) : (
-                  "Ho gaya — aage barhein"
-                )}
-              </button>
-            </div>
-          )}
-
-          {/* text — auto-focused, Enter sends, the #73 mic dictates. */}
-          {question.kind === "text" && (
-            <form
-              className="mt-5"
-              onSubmit={(e) => {
-                e.preventDefault();
-                void send(text);
-              }}
-            >
-              <div className="flex items-end gap-1.5">
-                <input
-                  ref={textRef}
-                  type="text"
-                  value={text}
-                  onChange={(e) => setText(e.target.value)}
-                  maxLength={120}
-                  className="flex-1 min-w-0 min-h-[56px] rounded-2xl border border-zinc-200 bg-white px-4 text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
-                  placeholder="Naam yahan likhein…"
-                  aria-label={question.prompt}
-                />
-                <VoiceMic
-                  shape="inline"
-                  medium={undefined}
-                  labelHint="jawab mein"
-                  onFinal={(t) => setText((cur) => (cur ? `${cur} ${t}` : t))}
-                />
-              </div>
-              <button
-                type="submit"
+                onClick={() => void send({ medium: mediumPick, school_name: schoolDraft.trim() })}
                 disabled={phase !== "asking"}
-                className="mt-4 min-h-[54px] w-full rounded-2xl bg-zinc-900 hover:bg-zinc-700 active:scale-[0.99] disabled:opacity-40 text-white text-[15px] font-bold transition flex items-center justify-center gap-2"
+                className="mt-4 min-h-[56px] w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-40 text-white text-[15.5px] font-bold transition flex items-center justify-center gap-2"
               >
                 {phase === "sending" ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
-                  "Aage barhein"
+                  <>
+                    <Check className="w-4 h-4" strokeWidth={3} />
+                    Ho gaya — paper banayen
+                  </>
                 )}
               </button>
-            </form>
+              <p className="mt-2 text-[12px] text-zinc-500 text-center leading-snug">
+                Dono optional hain — baad mein Settings se bhi badal sakte hain.
+              </p>
+            </div>
           )}
 
           {err && (
@@ -372,15 +338,17 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
         </div>
       </div>
 
-      {/* THE HONEST EXIT — the research's reframe law: skipping is choosing
-          to just work, and it is always visible, never a trap. */}
+      {/* THE HONEST EXIT — PROMINENT now (the mandate: "a prominent
+          [Skip / Abhi Paper Banayen] button"): a real bordered button in
+          the thumb zone, never a grey whisper. */}
       <div className="shrink-0 px-4 sm:px-6 pb-[max(12px,env(safe-area-inset-bottom))] pt-1">
         <button
           onClick={() => void handleSkip()}
           disabled={phase !== "asking"}
-          className="w-full text-center text-[12.5px] font-semibold text-zinc-400 hover:text-zinc-600 transition py-2.5 min-h-[44px]"
+          className="w-full min-h-[48px] rounded-2xl border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 text-[13.5px] font-bold transition flex items-center justify-center gap-1.5"
+          aria-label="Skip karein — abhi paper banayen"
         >
-          Baad mein — abhi sirf kaam karna hai
+          Abhi paper banayen — skip
         </button>
       </div>
     </div>

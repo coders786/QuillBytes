@@ -5032,6 +5032,7 @@ export default function ChatPage() {
         // the settings panel's "Quill ki yaad" section — never in the chat.
         memoryProfile={teacherMemory}
         memoryCurrent={currentIntake}
+        onMemoryChanged={(p) => setTeacherMemory(p)}
       />
 
       {/* THE ONE VOICE DOOR (#81) — the call lives in the floating bubble
