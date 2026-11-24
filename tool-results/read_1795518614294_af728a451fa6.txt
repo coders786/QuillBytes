@@ -1,0 +1,1305 @@
+     1→"use client";
+     2→
+     3→import {
+     4→  useCallback,
+     5→  useEffect,
+     6→  useMemo,
+     7→  useRef,
+     8→  useState,
+     9→  type ReactNode,
+    10→} from "react";
+    11→import { AlertTriangle, Check, Loader2, MousePointerClick, PencilLine, PlusCircle, Save, Trash2, Undo2, Wand2 } from "@/components/icons";
+    12→import {
+    13→  editDocSelection,
+    14→  isHtmlArtifact,
+    15→  saveComposeArtifact,
+    16→  sniffPaperLanguage,
+    17→  type ComposeSessionState,
+    18→  type DocumentArtifact,
+    19→  type SchoolDocument,
+    20→} from "@/lib/api";
+    21→import type { ExamPaperExtraction } from "@/lib/types";
+    22→import { buildPreviewDoc } from "@/components/chat/A4Preview";
+    23→
+    24→/**
+    25→ * SheetEditor — THE IN-APP EDITOR (#67, user mandate: "add in app editor
+    26→ * and only certain words writing not the whole page generation. again.").
+    27→ *
+    28→ * For years the sheet was a pure viewer ("the sheet is never an editor" was
+    29→ * the law) and every change had to be asked for in the chat. The teacher's
+    30→ * mandate flips that law: the sheet edits NOW, right in the app.
+    31→ *
+    32→ * Three artifact shapes, one editor:
+    33→ *   - html        — the Architect A4 artifact edits IN PLACE: the same
+    34→ *                   true-WYSIWYG iframe flips into designMode and the
+    35→ *                   teacher types directly on the sheet. A save lands as a
+    36→ *                   NEW version of the artifact (audit trail intact).
+    37→ *   - document    — the legacy SchoolDocument's flat fields become labeled
+    38→ *                   editable boxes (body paragraphs and bullets included).
+    39→ *   - paper       — the exam paper's header / sections / question cards
+    40→ *                   become editable fields (text, options, marks).
+    41→ *
+    42→ * THE ONE LAW ("only certain words writing, not the whole page
+    43→ * generation"): whenever Quill helps, the teacher first SELECTS a few words
+    44→ * and says what to do. The backend word_editor answers with ONLY the
+    45→ * replacement words — the client splices them into the selected range, so
+    46→ * the rest of the page is untouched BY CONSTRUCTION. No compose turn, no
+    47→ * artifact rewrite, no drift, nothing to truncate. A one-step "Wapas" undo
+    48→ * covers every applied edit.
+    49→ *
+    50→ * Roman Urdu throughout; 16px inputs (no iOS zoom); ≥44px touch targets;
+    51→ * RTL honored on every editable surface.
+    52→ */
+    53→
+    54→const clone = <T,>(v: T): T => JSON.parse(JSON.stringify(v)) as T;
+    55→
+    56→/** Editable text surfaces: the field editors mix textareas and inputs —
+    57→ *  selection/apply mechanics are identical on both. */
+    58→type TaEl = HTMLTextAreaElement | HTMLInputElement;
+    59→
+    60→function truncate(s: string, n: number): string {
+    61→  const t = (s || "").replace(/\s+/g, " ").trim();
+    62→  return t.length > n ? `${t.slice(0, n)}…` : t;
+    63→}
+    64→
+    65→/** One selection → the brain's ask + the splice that applies the answer. */
+    66→interface EditRequest {
+    67→  /** The field/paragraph text the selection lives in (context only). */
+    68→  context: string;
+    69→  /** The exact selected words — the ONLY thing that gets rewritten. */
+    70→  selection: string;
+    71→  /** Applies the replacement words into the selection; returns the undo. */
+    72→  apply: (replacement: string) => void | (() => void);
+    73→}
+    74→
+    75→const INSTRUCTION_CHIPS: Array<{ label: string; instruction: string }> = [
+    76→  { label: "Asan lafz", instruction: "Aasan aur saral lafz mein likho — matlab wahi rahe" },
+    77→  { label: "Professional", instruction: "Zyada professional aur formal tone mein likho" },
+    78→  { label: "Chhota", instruction: "Mukhtasir karo — matlab wahi, lafz kam" },
+    79→  { label: "Sahi karo", instruction: "Spelling aur grammar ki ghaltiyan theek karo" },
+    80→];
+    81→
+    82→// ---------------------------------------------------------------------------
+    83→// The shared AI word bar — the mandate's visible promise: selection in,
+    84→// replacement words out, the page never regenerated.
+    85→// ---------------------------------------------------------------------------
+    86→
+    87→function AiWordBar({
+    88→  getEditRequest,
+    89→  readSelection,
+    90→  language,
+    91→}: {
+    92→  /** Fresh at submit time — reads live selections from refs, never state. */
+    93→  getEditRequest: () => EditRequest | null;
+    94→  /** Live selected-words preview (polled; works for textareas + iframe). */
+    95→  readSelection: () => string | null;
+    96→  language?: string;
+    97→}) {
+    98→  const [instruction, setInstruction] = useState("");
+    99→  const [busy, setBusy] = useState(false);
+   100→  const [error, setError] = useState<string | null>(null);
+   101→  const [note, setNote] = useState<string | null>(null);
+   102→  const [selPreview, setSelPreview] = useState<string | null>(null);
+   103→  const undoRef = useRef<(() => void) | null>(null);
+   104→
+   105→  // The live selection preview — a cheap DOM read (textarea selectionStart /
+   106→  // iframe getSelection), no state round trips.
+   107→  useEffect(() => {
+   108→    const t = window.setInterval(() => {
+   109→      try {
+   110→        const sel = readSelection();
+   111→        setSelPreview(sel && sel.trim() ? sel : null);
+   112→      } catch {
+   113→        setSelPreview(null);
+   114→      }
+   115→    }, 600);
+   116→    return () => window.clearInterval(t);
+   117→  }, [readSelection]);
+   118→
+   119→  const submit = useCallback(async () => {
+   120→    if (busy) return;
+   121→    const req = getEditRequest();
+   122→    if (!req) {
+   123→      setError("Pehle sheet se kuch lafz select karein — phir Badlein dabayen.");
+   124→      return;
+   125→    }
+   126→    setBusy(true);
+   127→    setError(null);
+   128→    try {
+   129→      const replacement = await editDocSelection(
+   130→        req.context,
+   131→        req.selection,
+   132→        instruction,
+   133→        language
+   134→      );
+   135→      const undo = req.apply(replacement);
+   136→      undoRef.current = typeof undo === "function" ? undo : null;
+   137→      setNote(`Sirf "${truncate(req.selection, 42)}" badla — page ka baqi sab waisa hi.`);
+   138→    } catch (e) {
+   139→      const detail = e instanceof Error ? e.message : "AI lafz nahi badal saka";
+   140→      setError(detail);
+   141→    } finally {
+   142→      setBusy(false);
+   143→    }
+   144→  }, [busy, getEditRequest, instruction, language]);
+   145→
+   146→  const undo = useCallback(() => {
+   147→    const fn = undoRef.current;
+   148→    if (!fn) return;
+   149→    try {
+   150→      fn();
+   151→    } catch {
+   152→      /* the undo target may have unmounted — harmless */
+   153→    }
+   154→    undoRef.current = null;
+   155→    setNote(null);
+   156→  }, []);
+   157→
+   158→  return (
+   159→    <div
+   160→      className="shrink-0 border-t border-zinc-200 bg-zinc-50 px-3 pt-2 pb-2"
+   161→      aria-label="Quill word editor"
+   162→    >
+   163→      <div className="flex items-center gap-1.5 overflow-x-auto sd-chat-scroll pb-1.5">
+   164→        {INSTRUCTION_CHIPS.map((c) => (
+   165→          <button
+   166→            key={c.label}
+   167→            onMouseDown={(e) => e.preventDefault()}
+   168→            onClick={() => setInstruction(c.instruction)}
+   169→            className={`h-8 px-2.5 shrink-0 rounded-full text-[11px] font-bold border transition ${
+   170→              instruction === c.instruction
+   171→                ? "bg-zinc-900 text-white border-zinc-900"
+   172→                : "bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-100"
+   173→            }`}
+   174→            title={c.instruction}
+   175→          >
+   176→            {c.label}
+   177→          </button>
+   178→        ))}
+   179→      </div>
+   180→
+   181→      {selPreview ? (
+   182→        <div className="text-[11px] text-zinc-700 mb-1.5 truncate" dir="auto">
+   183→          <MousePointerClick className="inline w-3 h-3 mr-1 -mt-0.5 text-zinc-400" aria-hidden />
+   184→          Select: <span className="italic font-semibold">&ldquo;{truncate(selPreview, 70)}&rdquo;</span>
+   185→        </div>
+   186→      ) : (
+   187→        <div className="text-[11px] text-zinc-500 mb-1.5">
+   188→          Sheet se lafz select karein — Quill sirf wohi badlega.
+   189→        </div>
+   190→      )}
+   191→
+   192→      <div className="flex items-center gap-1.5">
+   193→        <input
+   194→          value={instruction}
+   195→          onChange={(e) => setInstruction(e.target.value)}
+   196→          onKeyDown={(e) => {
+   197→            if (e.key === "Enter") void submit();
+   198→          }}
+   199→          placeholder="Kya karna hai? (fe: asan lafz)"
+   200→          dir="auto"
+   201→          aria-label="Selection ke liye hukm"
+   202→          className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 px-3 text-[16px] bg-white text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-400"
+   203→        />
+   204→        <button
+   205→          onMouseDown={(e) => e.preventDefault()}
+   206→          onClick={() => void submit()}
+   207→          disabled={busy}
+   208→          className="h-11 shrink-0 px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-1.5 transition disabled:opacity-60"
+   209→          title="Sirf select kiye lafz badlega — poora page kabhi nahi dobara banega"
+   210→          aria-label="Sirf select kiye lafz badlein"
+   211→        >
+   212→          {busy ? <Loader2 className="w-4 h-4 animate-spin" /> : <Wand2 className="w-4 h-4" />}
+   213→          <span>Badlein</span>
+   214→        </button>
+   215→      </div>
+   216→
+   217→      <div className="text-[10.5px] text-zinc-500 mt-1.5 flex items-center gap-1">
+   218→        <Wand2 className="w-3 h-3 shrink-0 text-zinc-400" aria-hidden />
+   219→        Quill sirf select kiye lafz likhta hai — poora page dobara KABHI nahi banta.
+   220→      </div>
+   221→
+   222→      {note && (
+   223→        <div
+   224→          className="mt-1.5 text-[11px] text-emerald-900 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1 flex items-center gap-1.5"
+   225→          role="status"
+   226→        >
+   227→          <Check className="w-3.5 h-3.5 shrink-0 text-emerald-700" aria-hidden />
+   228→          <span className="min-w-0 flex-1 truncate">{note}</span>
+   229→          {undoRef.current && (
+   230→            <button
+   231→              onMouseDown={(e) => e.preventDefault()}
+   232→              onClick={undo}
+   233→              className="shrink-0 h-7 px-2 rounded-md border border-emerald-300 bg-white text-emerald-900 text-[10.5px] font-bold flex items-center gap-1 hover:bg-emerald-100 transition"
+   234→              title="Pichli tabdeeli wapas karein"
+   235→              aria-label="Pichli tabdeeli wapas karein"
+   236→            >
+   237→              <Undo2 className="w-3 h-3" aria-hidden />
+   238→              Wapas
+   239→            </button>
+   240→          )}
+   241→        </div>
+   242→      )}
+   243→
+   244→      {error && (
+   245→        <div
+   246→          className="mt-1.5 text-[11px] text-red-800 bg-red-50 border border-red-200 rounded-lg px-2 py-1 flex items-start gap-1.5"
+   247→          role="alert"
+   248→        >
+   249→          <AlertTriangle className="w-3.5 h-3.5 mt-0.5 shrink-0 text-red-600" aria-hidden />
+   250→          <span className="min-w-0">{error}</span>
+   251→        </div>
+   252→      )}
+   253→    </div>
+   254→  );
+   255→}
+   256→
+   257→// ---------------------------------------------------------------------------
+   258→// The sticky save bar — thumb-reach, safe-area aware.
+   259→// ---------------------------------------------------------------------------
+   260→
+   261→function SaveBar({
+   262→  saving,
+   263→  onSave,
+   264→  onCancel,
+   265→  dirty,
+   266→}: {
+   267→  saving: boolean;
+   268→  onSave: () => void;
+   269→  onCancel: () => void;
+   270→  dirty: boolean;
+   271→}) {
+   272→  return (
+   273→    <div
+   274→      className="shrink-0 border-t border-zinc-200 bg-white px-3 pt-2 flex items-center gap-2"
+   275→      style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
+   276→    >
+   277→      <span className="text-[10.5px] text-zinc-500 flex-1 min-w-0 truncate">
+   278→        {dirty ? "Tabdeeliyan mojood hain" : "Koi tabdeeli nahi — seedha likhna shuru karein"}
+   279→      </span>
+   280→      <button
+   281→        onClick={onCancel}
+   282→        disabled={saving}
+   283→        className="h-11 px-4 rounded-xl border border-zinc-300 text-zinc-700 text-sm font-bold hover:bg-zinc-100 transition disabled:opacity-60"
+   284→        title="Edits rad karein — sheet waisi hi rahegi"
+   285→        aria-label="Edits rad karein"
+   286→      >
+   287→        Rad karein
+   288→      </button>
+   289→      <button
+   290→        onClick={onSave}
+   291→        disabled={saving}
+   292→        className="h-11 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-60"
+   293→        title="Save karein — download/print nayi sheet denge"
+   294→        aria-label="Sheet save karein"
+   295→      >
+   296→        {saving ? <Loader2 className="w-4 h-4 animate-spin" /> : <Save className="w-4 h-4" />}
+   297→        Save karein
+   298→      </button>
+   299→    </div>
+   300→  );
+   301→}
+   302→
+   303→// ---------------------------------------------------------------------------
+   304→// Shared field primitives (doc + paper editors)
+   305→// ---------------------------------------------------------------------------
+   306→
+   307→const TA_CLASS =
+   308→  "w-full min-h-[44px] rounded-lg border border-zinc-300 px-3 py-2 text-[16px] leading-snug bg-white text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-400 resize-y";
+   309→
+   310→function FieldCard({
+   311→  label,
+   312→  children,
+   313→  onRemove,
+   314→}: {
+   315→  label: string;
+   316→  children: ReactNode;
+   317→  onRemove?: () => void;
+   318→}) {
+   319→  return (
+   320→    <div className="rounded-xl border border-zinc-200 bg-white p-2.5">
+   321→      <div className="flex items-center gap-1.5 mb-1.5">
+   322→        <span className="text-[10.5px] font-bold uppercase tracking-wide text-zinc-500">
+   323→          {label}
+   324→        </span>
+   325→        <span className="flex-1" />
+   326→        {onRemove && (
+   327→          <button
+   328→            onClick={onRemove}
+   329→            className="w-8 h-8 rounded-md flex items-center justify-center text-zinc-400 hover:text-red-700 hover:bg-red-50 transition"
+   330→            title="Ye line hatayen"
+   331→            aria-label={`${label} hatayen`}
+   332→          >
+   333→            <Trash2 className="w-4 h-4" aria-hidden />
+   334→          </button>
+   335→        )}
+   336→      </div>
+   337→      {children}
+   338→    </div>
+   339→  );
+   340→}
+   341→
+   342→function ArrayAddRow({ label, onAdd }: { label: string; onAdd: () => void }) {
+   343→  return (
+   344→    <button
+   345→      onClick={onAdd}
+   346→      className="w-full h-10 rounded-xl border border-dashed border-zinc-300 text-zinc-500 hover:text-zinc-800 hover:bg-zinc-50 text-[12px] font-bold flex items-center justify-center gap-1.5 transition"
+   347→      title={`${label} add karein`}
+   348→      aria-label={`${label} add karein`}
+   349→    >
+   350→      <PlusCircle className="w-4 h-4" aria-hidden />
+   351→      {label} add karein
+   352→    </button>
+   353→  );
+   354→}
+   355→
+   356→// ---------------------------------------------------------------------------
+   357→// Mode 1: the Architect A4 artifact — in-place WYSIWYG editing
+   358→// ---------------------------------------------------------------------------
+   359→
+   360→function HtmlSheetEditor({
+   361→  session,
+   362→  artifact,
+   363→  onClose,
+   364→  onSaved,
+   365→}: {
+   366→  session: ComposeSessionState;
+   367→  artifact: DocumentArtifact;
+   368→  onClose: () => void;
+   369→  onSaved: (s: ComposeSessionState) => void;
+   370→}) {
+   371→  const frameRef = useRef<HTMLIFrameElement | null>(null);
+   372→  const wrapRef = useRef<HTMLDivElement | null>(null);
+   373→  const [fit, setFit] = useState(0.5);
+   374→  const [ready, setReady] = useState(false);
+   375→  const [saving, setSaving] = useState(false);
+   376→  const [error, setError] = useState<string | null>(null);
+   377→  const [dirty, setDirty] = useState(false);
+   378→  const dirtyRef = useRef(false);
+   379→
+   380→  // Scale-to-fit: 794px is the A4 sheet at 96dpi.
+   381→  useEffect(() => {
+   382→    const el = wrapRef.current;
+   383→    if (!el) return;
+   384→    const measure = () => {
+   385→      const w = el.clientWidth - 16;
+   386→      if (w > 80) setFit(w / 794);
+   387→    };
+   388→    measure();
+   389→    const ro = new ResizeObserver(measure);
+   390→    ro.observe(el);
+   391→    return () => ro.disconnect();
+   392→  }, []);
+   393→
+   394→  const markDirty = useCallback(() => {
+   395→    dirtyRef.current = true;
+   396→    setDirty(true);
+   397→    const frame = frameRef.current;
+   398→    const idoc = frame?.contentDocument;
+   399→    if (idoc && frame) {
+   400→      const h = idoc.body?.scrollHeight || 0;
+   401→      if (h > 0) frame.style.height = `${h + 24}px`;
+   402→    }
+   403→  }, []);
+   404→
+   405→  const handleLoad = useCallback(() => {
+   406→    const frame = frameRef.current;
+   407→    if (!frame) return;
+   408→    try {
+   409→      const idoc = frame.contentDocument;
+   410→      if (!idoc) return;
+   411→      // THE FLIP: the same true-WYSIWYG sheet becomes an editable page.
+   412→      idoc.designMode = "on";
+   413→      const grow = () => {
+   414→        const h = idoc.body?.scrollHeight || 0;
+   415→        if (h > 0) frame.style.height = `${h + 24}px`;
+   416→      };
+   417→      grow();
+   418→      setTimeout(grow, 300);
+   419→      idoc.addEventListener("input", markDirty);
+   420→      setReady(true);
+   421→    } catch {
+   422→      /* sandboxed math */
+   423→    }
+   424→  }, [markDirty]);
+   425→
+   426→  const doc = useMemo(() => buildPreviewDoc(artifact.html || ""), [artifact.html]);
+   427→
+   428→  const readSelection = useCallback((): string | null => {
+   429→    try {
+   430→      const sel = frameRef.current?.contentWindow?.getSelection();
+   431→      return sel ? sel.toString() : null;
+   432→    } catch {
+   433→      return null;
+   434→    }
+   435→  }, []);
+   436→
+   437→  const getEditRequest = useCallback((): EditRequest | null => {
+   438→    const frame = frameRef.current;
+   439→    const win = frame?.contentWindow;
+   440→    const idoc = frame?.contentDocument;
+   441→    if (!win || !idoc) return null;
+   442→    const sel = win.getSelection();
+   443→    const text = sel ? sel.toString() : "";
+   444→    if (!text.trim()) return null;
+   445→    const anchorNode = sel ? sel.anchorNode : null;
+   446→    const anchorEl =
+   447→      anchorNode instanceof HTMLElement
+   448→        ? anchorNode
+   449→        : ((anchorNode?.parentElement as HTMLElement | null) || null);
+   450→    const context =
+   451→      (anchorEl?.innerText && anchorEl.innerText.slice(0, 8000)) ||
+   452→      (idoc.body?.innerText || "").slice(0, 8000);
+   453→    return {
+   454→      context,
+   455→      selection: text.slice(0, 800),
+   456→      apply: (replacement) => {
+   457→        win.focus();
+   458→        let ok = false;
+   459→        try {
+   460→          ok = idoc.execCommand("insertText", false, replacement);
+   461→        } catch {
+   462→          ok = false;
+   463→        }
+   464→        if (!ok) {
+   465→          // Fallback splice: delete the range, insert the words as a text
+   466→          // node. Still exactly the selection — never more.
+   467→          try {
+   468→            const s = win.getSelection();
+   469→            if (s && s.rangeCount > 0) {
+   470→              const r = s.getRangeAt(0);
+   471→              r.deleteContents();
+   472→              r.insertNode(idoc.createTextNode(replacement));
+   473→            }
+   474→          } catch {
+   475→            /* nothing more we can do — the words stay untouched */
+   476→          }
+   477→        }
+   478→        markDirty();
+   479→        return () => {
+   480→          try {
+   481→            win.focus();
+   482→            idoc.execCommand("undo");
+   483→          } catch {
+   484→            /* native undo stack may be gone — harmless */
+   485→          }
+   486→        };
+   487→      },
+   488→    };
+   489→  }, [markDirty]);
+   490→
+   491→  /** Read the edited html back OUT of the iframe — the preview chrome
+   492→   *  (data-sd-frame / data-sd-print styles) is stripped so the artifact
+   493→   *  keeps only what is its own. */
+   494→  const readHtml = useCallback((): string => {
+   495→    const idoc = frameRef.current?.contentDocument;
+   496→    if (!idoc) return artifact.html;
+   497→    idoc
+   498→      .querySelectorAll("style[data-sd-frame],style[data-sd-print]")
+   499→      .forEach((el) => el.remove());
+   500→    const out = idoc.documentElement.outerHTML;
+   501→    return /^<!DOCTYPE/i.test(artifact.html || "")
+   502→      ? `<!DOCTYPE html>\n${out}`
+   503→      : out;
+   504→  }, [artifact.html]);
+   505→
+   506→  const save = useCallback(async () => {
+   507→    if (saving) return;
+   508→    setSaving(true);
+   509→    setError(null);
+   510→    try {
+   511→      const html = readHtml();
+   512→      const next = await saveComposeArtifact(session.id, {
+   513→        html,
+   514→        note: "App editor",
+   515→      });
+   516→      onSaved(next);
+   517→    } catch (e) {
+   518→      const detail = e instanceof Error ? e.message : "Save nahi hui — dobara koshish karein";
+   519→      setError(detail);
+   520→    } finally {
+   521→      setSaving(false);
+   522→    }
+   523→  }, [readHtml, saving, session.id, onSaved]);
+   524→
+   525→  return (
+   526→    <div className="flex-1 min-h-0 flex flex-col">
+   527→      <div
+   528→        className="shrink-0 flex items-center gap-2 px-3 py-1.5 bg-zinc-50 border-b border-zinc-200 text-[11.5px] font-semibold text-zinc-700"
+   529→        role="status"
+   530→      >
+   531→        <PencilLine className="w-3.5 h-3.5 shrink-0 text-zinc-500" aria-hidden />
+   532→        <span className="min-w-0 flex-1">
+   533→          Seedha sheet par likhein — caret khud aa jayega. Lafz select karke &ldquo;Badlein&rdquo;
+   534→          dabayen to Quill sirf wohi lafz badlega.
+   535→        </span>
+   536→        {dirty && (
+   537→          <span className="shrink-0 rounded-full bg-zinc-900 text-white px-2 py-0.5 text-[9.5px] font-bold">
+   538→            edited
+   539→          </span>
+   540→        )}
+   541→      </div>
+   542→
+   543→      <div
+   544→        ref={wrapRef}
+   545→        className="flex-1 min-h-0 overflow-auto sd-chat-scroll bg-zinc-200 px-2 py-3"
+   546→      >
+   547→        <div className="relative mx-auto origin-top" style={{ width: `${794 * fit}px` }}>
+   548→          {!ready && (
+   549→            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+   550→              <Loader2 className="w-5 h-5 animate-spin text-zinc-400" aria-hidden />
+   551→            </div>
+   552→          )}
+   553→          <iframe
+   554→            ref={frameRef}
+   555→            title="A4 editor — seedha is page par likhein"
+   556→            srcDoc={doc}
+   557→            onLoad={handleLoad}
+   558→            sandbox="allow-same-origin allow-modals"
+   559→            style={{
+   560→              width: "794px",
+   561→              minHeight: "1123px",
+   562→              border: "0",
+   563→              transform: `scale(${fit})`,
+   564→              transformOrigin: "top left",
+   565→              background: "transparent",
+   566→              display: "block",
+   567→              visibility: ready ? "visible" : "hidden",
+   568→            }}
+   569→          />
+   570→        </div>
+   571→      </div>
+   572→
+   573→      {error && (
+   574→        <div
+   575→          className="shrink-0 px-3 py-2 bg-red-50 border-t border-red-200 text-red-800 text-xs font-medium text-center"
+   576→          role="alert"
+   577→        >
+   578→          {error}
+   579→        </div>
+   580→      )}
+   581→
+   582→      <AiWordBar
+   583→        getEditRequest={getEditRequest}
+   584→        readSelection={readSelection}
+   585→        language={artifact.language || session.language}
+   586→      />
+   587→      <SaveBar saving={saving} onSave={() => void save()} onCancel={onClose} dirty={dirty} />
+   588→    </div>
+   589→  );
+   590→}
+   591→
+   592→// ---------------------------------------------------------------------------
+   593→// Mode 2: the legacy SchoolDocument — labeled field editing
+   594→// ---------------------------------------------------------------------------
+   595→
+   596→const DOC_LINE_FIELDS: Array<{ key: keyof SchoolDocument; label: string }> = [
+   597→  { key: "school_name", label: "School ka naam" },
+   598→  { key: "title", label: "Title" },
+   599→  { key: "date_line", label: "Date line" },
+   600→  { key: "to_line", label: "Kis ke naam (To)" },
+   601→  { key: "from_line", label: "Kis se (From)" },
+   602→  { key: "subject_line", label: "Subject" },
+   603→  { key: "salutation", label: "Salam / Khitab" },
+   604→  { key: "closing", label: "Aakhri jumla (Closing)" },
+   605→  { key: "signature_name", label: "Sign ka naam" },
+   606→  { key: "signature_role", label: "Sign ka ohda" },
+   607→  { key: "cc_line", label: "CC line" },
+   608→];
+   609→
+   610→const SINDHI_LETTERS = /[ڪڏٿٽڄڙڱڻ]/;
+   611→const ARABIC_BLOCK = /[\u0600-\u06FF]/;
+   612→
+   613→function docIsRtl(doc: SchoolDocument): boolean {
+   614→  const text = [
+   615→    doc.title,
+   616→    doc.subject_line,
+   617→    doc.salutation,
+   618→    ...(doc.body || []),
+   619→    ...(doc.bullets || []),
+   620→  ]
+   621→    .join(" ");
+   622→  if (SINDHI_LETTERS.test(text)) return true;
+   623→  if (ARABIC_BLOCK.test(text)) return true;
+   624→  return doc.language === "sindhi" || doc.language === "urdu";
+   625→}
+   626→
+   627→function DocFieldsEditor({
+   628→  session,
+   629→  doc,
+   630→  onClose,
+   631→  onSaved,
+   632→}: {
+   633→  session: ComposeSessionState;
+   634→  doc: SchoolDocument;
+   635→  onClose: () => void;
+   636→  onSaved: (s: ComposeSessionState) => void;
+   637→}) {
+   638→  const [draft, setDraft] = useState<SchoolDocument>(() => clone(doc));
+   639→  const draftRef = useRef<SchoolDocument>(draft);
+   640→  draftRef.current = draft;
+   641→  const [saving, setSaving] = useState(false);
+   642→  const [error, setError] = useState<string | null>(null);
+   643→  const [dirty, setDirty] = useState(false);
+   644→  const rtl = useMemo(() => docIsRtl(doc), [doc]);
+   645→  const taRefs = useRef<Record<string, TaEl | null>>({});
+   646→  const lastFocusedKeyRef = useRef<string | null>(null);
+   647→
+   648→  const setLine = useCallback((key: keyof SchoolDocument, v: string) => {
+   649→    setDraft((p) => ({ ...p, [key]: v }));
+   650→    setDirty(true);
+   651→  }, []);
+   652→
+   653→  const setListItem = useCallback(
+   654→    (list: "body" | "bullets", idx: number, v: string) => {
+   655→      setDraft((p) => {
+   656→        const arr = [...(p[list] || [])];
+   657→        arr[idx] = v;
+   658→        return { ...p, [list]: arr };
+   659→      });
+   660→      setDirty(true);
+   661→    },
+   662→    []
+   663→  );
+   664→
+   665→  const addListItem = useCallback((list: "body" | "bullets") => {
+   666→    setDraft((p) => ({ ...p, [list]: [...(p[list] || []), ""] }));
+   667→    setDirty(true);
+   668→  }, []);
+   669→
+   670→  const removeListItem = useCallback((list: "body" | "bullets", idx: number) => {
+   671→    setDraft((p) => {
+   672→      const arr = [...(p[list] || [])];
+   673→      arr.splice(idx, 1);
+   674→      return { ...p, [list]: arr };
+   675→    });
+   676→    setDirty(true);
+   677→  }, []);
+   678→
+   679→  const valueOf = useCallback((key: string): { text: string; where: "line" | "body" | "bullets"; idx?: number } => {
+   680→    if (key.startsWith("body:")) {
+   681→      const idx = Number(key.slice(5));
+   682→      return { text: (draftRef.current.body || [])[idx] || "", where: "body", idx };
+   683→    }
+   684→    if (key.startsWith("bullets:")) {
+   685→      const idx = Number(key.slice(8));
+   686→      return { text: (draftRef.current.bullets || [])[idx] || "", where: "bullets", idx };
+   687→    }
+   688→    return { text: String((draftRef.current as unknown as Record<string, unknown>)[key] ?? ""), where: "line" };
+   689→  }, []);
+   690→
+   691→  const writeValue = useCallback(
+   692→    (key: string, text: string) => {
+   693→      if (key.startsWith("body:")) setListItem("body", Number(key.slice(5)), text);
+   694→      else if (key.startsWith("bullets:")) setListItem("bullets", Number(key.slice(8)), text);
+   695→      else setLine(key as keyof SchoolDocument, text);
+   696→    },
+   697→    [setLine, setListItem]
+   698→  );
+   699→
+   700→  const trackFocus = useCallback((key: string) => {
+   701→    lastFocusedKeyRef.current = key;
+   702→  }, []);
+   703→
+   704→  const readSelection = useCallback((): string | null => {
+   705→    const key = lastFocusedKeyRef.current;
+   706→    if (!key) return null;
+   707→    const el = taRefs.current[key];
+   708→    if (!el) return null;
+   709→    const start = el.selectionStart ?? 0;
+   710→    const end = el.selectionEnd ?? 0;
+   711→    if (end <= start) return null;
+   712→    return el.value.slice(start, end);
+   713→  }, []);
+   714→
+   715→  const getEditRequest = useCallback((): EditRequest | null => {
+   716→    const key = lastFocusedKeyRef.current;
+   717→    if (!key) return null;
+   718→    const el = taRefs.current[key];
+   719→    if (!el) return null;
+   720→    const start = el.selectionStart ?? 0;
+   721→    const end = el.selectionEnd ?? 0;
+   722→    if (end <= start) return null;
+   723→    const info = valueOf(key);
+   724→    const original = info.text;
+   725→    return {
+   726→      context: original,
+   727→      selection: original.slice(start, end),
+   728→      apply: (replacement) => {
+   729→        const spliced = original.slice(0, start) + replacement + original.slice(end);
+   730→        writeValue(key, spliced);
+   731→        return () => writeValue(key, original);
+   732→      },
+   733→    };
+   734→  }, [valueOf, writeValue]);
+   735→
+   736→  const save = useCallback(async () => {
+   737→    if (saving) return;
+   738→    setSaving(true);
+   739→    setError(null);
+   740→    try {
+   741→      const next = await saveComposeArtifact(session.id, {
+   742→        document: clone(draftRef.current),
+   743→      });
+   744→      onSaved(next);
+   745→    } catch (e) {
+   746→      const detail = e instanceof Error ? e.message : "Save nahi hui — dobara koshish karein";
+   747→      setError(detail);
+   748→    } finally {
+   749→      setSaving(false);
+   750→    }
+   751→  }, [saving, session.id, onSaved]);
+   752→
+   753→  const dirProps = { dir: rtl ? ("rtl" as const) : ("ltr" as const) };
+   754→
+   755→  return (
+   756→    <div className="flex-1 min-h-0 flex flex-col">
+   757→      <div
+   758→        className="shrink-0 flex items-center gap-2 px-3 py-1.5 bg-zinc-50 border-b border-zinc-200 text-[11.5px] font-semibold text-zinc-700"
+   759→        role="status"
+   760→      >
+   761→        <PencilLine className="w-3.5 h-3.5 shrink-0 text-zinc-500" aria-hidden />
+   762→        <span className="min-w-0 flex-1">
+   763→          Har field seedha likhein. Lafz select karke Quill se sirf wohi badwaein — poora document
+   764→          nahi banega.
+   765→        </span>
+   766→      </div>
+   767→
+   768→      <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll bg-zinc-100 px-3 py-3 space-y-2.5">
+   769→        {DOC_LINE_FIELDS.map((f) => (
+   770→          <FieldCard key={f.key} label={f.label}>
+   771→            <textarea
+   772→              {...dirProps}
+   773→              ref={(el) => {
+   774→                taRefs.current[f.key as string] = el;
+   775→              }}
+   776→              rows={1}
+   777→              value={String((draft as unknown as Record<string, unknown>)[f.key] ?? "")}
+   778→              onChange={(e) => setLine(f.key, e.target.value)}
+   779→              onFocus={() => trackFocus(f.key as string)}
+   780→              onSelect={() => trackFocus(f.key as string)}
+   781→              aria-label={`${f.label} — seedha likhein`}
+   782→              className={TA_CLASS}
+   783→            />
+   784→          </FieldCard>
+   785→        ))}
+   786→
+   787→        <div className="pt-1">
+   788→          <div className="text-[10.5px] font-bold uppercase tracking-wide text-zinc-500 mb-1.5">
+   789→            Body paragraphs
+   790→          </div>
+   791→          <div className="space-y-2">
+   792→            {(draft.body || []).map((p, i) => (
+   793→              <FieldCard
+   794→                key={`body-${i}`}
+   795→                label={`Paragraph ${i + 1}`}
+   796→                onRemove={() => removeListItem("body", i)}
+   797→              >
+   798→                <textarea
+   799→                  {...dirProps}
+   800→                  ref={(el) => {
+   801→                    taRefs.current[`body:${i}`] = el;
+   802→                  }}
+   803→                  rows={3}
+   804→                  value={p}
+   805→                  onChange={(e) => setListItem("body", i, e.target.value)}
+   806→                  onFocus={() => trackFocus(`body:${i}`)}
+   807→                  onSelect={() => trackFocus(`body:${i}`)}
+   808→                  aria-label={`Paragraph ${i + 1} — seedha likhein`}
+   809→                  className={TA_CLASS}
+   810→                />
+   811→              </FieldCard>
+   812→            ))}
+   813→            <ArrayAddRow label="Paragraph" onAdd={() => addListItem("body")} />
+   814→          </div>
+   815→        </div>
+   816→
+   817→        <div className="pt-1">
+   818→          <div className="text-[10.5px] font-bold uppercase tracking-wide text-zinc-500 mb-1.5">
+   819→            Bullets
+   820→          </div>
+   821→          <div className="space-y-2">
+   822→            {(draft.bullets || []).map((b, i) => (
+   823→              <FieldCard
+   824→                key={`bullet-${i}`}
+   825→                label={`Bullet ${i + 1}`}
+   826→                onRemove={() => removeListItem("bullets", i)}
+   827→              >
+   828→                <textarea
+   829→                  {...dirProps}
+   830→                  ref={(el) => {
+   831→                    taRefs.current[`bullets:${i}`] = el;
+   832→                  }}
+   833→                  rows={1}
+   834→                  value={b}
+   835→                  onChange={(e) => setListItem("bullets", i, e.target.value)}
+   836→                  onFocus={() => trackFocus(`bullets:${i}`)}
+   837→                  onSelect={() => trackFocus(`bullets:${i}`)}
+   838→                  aria-label={`Bullet ${i + 1} — seedha likhein`}
+   839→                  className={TA_CLASS}
+   840→                />
+   841→              </FieldCard>
+   842→            ))}
+   843→            <ArrayAddRow label="Bullet" onAdd={() => addListItem("bullets")} />
+   844→          </div>
+   845→        </div>
+   846→      </div>
+   847→
+   848→      {error && (
+   849→        <div
+   850→          className="shrink-0 px-3 py-2 bg-red-50 border-t border-red-200 text-red-800 text-xs font-medium text-center"
+   851→          role="alert"
+   852→        >
+   853→          {error}
+   854→        </div>
+   855→      )}
+   856→
+   857→      <AiWordBar
+   858→        getEditRequest={getEditRequest}
+   859→        readSelection={readSelection}
+   860→        language={draft.language || session.language}
+   861→      />
+   862→      <SaveBar saving={saving} onSave={() => void save()} onCancel={onClose} dirty={dirty} />
+   863→    </div>
+   864→  );
+   865→}
+   866→
+   867→// ---------------------------------------------------------------------------
+   868→// Mode 3: the exam paper — header / sections / question cards
+   869→// ---------------------------------------------------------------------------
+   870→
+   871→function paperIsRtl(paper: ExamPaperExtraction): boolean {
+   872→  return sniffPaperLanguage(paper) !== "english";
+   873→}
+   874→
+   875→function PaperFieldsEditor({
+   876→  session,
+   877→  paper,
+   878→  onClose,
+   879→  onSaved,
+   880→}: {
+   881→  session: ComposeSessionState;
+   882→  paper: ExamPaperExtraction;
+   883→  onClose: () => void;
+   884→  onSaved: (s: ComposeSessionState) => void;
+   885→}) {
+   886→  const [draft, setDraft] = useState<ExamPaperExtraction>(() => clone(paper));
+   887→  const draftRef = useRef<ExamPaperExtraction>(draft);
+   888→  draftRef.current = draft;
+   889→  const [saving, setSaving] = useState(false);
+   890→  const [error, setError] = useState<string | null>(null);
+   891→  const [dirty, setDirty] = useState(false);
+   892→  const rtl = useMemo(() => paperIsRtl(paper), [paper]);
+   893→  const taRefs = useRef<Record<string, TaEl | null>>({});
+   894→  const lastFocusedKeyRef = useRef<string | null>(null);
+   895→
+   896→  const touch = useCallback(() => setDirty(true), []);
+   897→
+   898→  const setHeaderStr = useCallback((field: string, v: string) => {
+   899→    setDraft((p) => ({ ...p, header: { ...p.header, [field]: v } }));
+   900→    touch();
+   901→  }, [touch]);
+   902→
+   903→  const setHeaderMarks = useCallback((v: string) => {
+   904→    setDraft((p) => {
+   905→      const n = parseFloat(v);
+   906→      return { ...p, header: { ...p.header, total_marks: Number.isFinite(n) ? n : undefined } };
+   907→    });
+   908→    touch();
+   909→  }, [touch]);
+   910→
+   911→  const setSection = useCallback((si: number, field: "section_title" | "section_instructions", v: string) => {
+   912→    setDraft((p) => {
+   913→      const sections = [...p.sections];
+   914→      const sec = { ...sections[si], [field]: v };
+   915→      sections[si] = sec as ExamPaperExtraction["sections"][number];
+   916→      return { ...p, sections };
+   917→    });
+   918→    touch();
+   919→  }, [touch]);
+   920→
+   921→  const mutateItem = useCallback(
+   922→    (si: number, ii: number, fn: (item: ExamPaperExtraction["sections"][number]["items"][number]) => void) => {
+   923→      setDraft((p) => {
+   924→        const sections = p.sections.map((s, i) => {
+   925→          if (i !== si) return s;
+   926→          const items = s.items.map((it, j) => {
+   927→            if (j !== ii) return it;
+   928→            const copy = { ...it };
+   929→            fn(copy);
+   930→            return copy;
+   931→          });
+   932→          return { ...s, items };
+   933→        });
+   934→        return { ...p, sections };
+   935→      });
+   936→      touch();
+   937→    },
+   938→    [touch]
+   939→  );
+   940→
+   941→  const trackFocus = useCallback((key: string) => {
+   942→    lastFocusedKeyRef.current = key;
+   943→  }, []);
+   944→
+   945→  const readSelection = useCallback((): string | null => {
+   946→    const key = lastFocusedKeyRef.current;
+   947→    if (!key) return null;
+   948→    const el = taRefs.current[key];
+   949→    if (!el) return null;
+   950→    const start = el.selectionStart ?? 0;
+   951→    const end = el.selectionEnd ?? 0;
+   952→    if (end <= start) return null;
+   953→    return el.value.slice(start, end);
+   954→  }, []);
+   955→
+   956→  /** Selection → splice request. `target` maps the focused element back to
+   957→   *  the draft path (header / section / question / option fields). */
+   958→  const getEditRequest = useCallback((): EditRequest | null => {
+   959→    const key = lastFocusedKeyRef.current;
+   960→    if (!key) return null;
+   961→    const el = taRefs.current[key];
+   962→    if (!el) return null;
+   963→    const start = el.selectionStart ?? 0;
+   964→    const end = el.selectionEnd ?? 0;
+   965→    if (end <= start) return null;
+   966→    const original = el.value;
+   967→    const writeBack = (text: string) => {
+   968→      const m = key.match(/^(h:|htotal|s:|q:)/);
+   969→      if (!m) return;
+   970→      if (key.startsWith("h:")) setHeaderStr(key.slice(2), text);
+   971→      else if (key.startsWith("s:")) {
+   972→        const [, si, field] = key.split(":");
+   973→        setSection(Number(si), field === "title" ? "section_title" : "section_instructions", text);
+   974→      } else if (key.startsWith("q:")) {
+   975→        const [, si, ii, kind, oi] = key.split(":");
+   976→        const siN = Number(si);
+   977→        const iiN = Number(ii);
+   978→        if (kind === "num") mutateItem(siN, iiN, (it) => (it.question_number = text));
+   979→        else if (kind === "text") mutateItem(siN, iiN, (it) => (it.question_text_verbatim = text));
+   980→        else if (kind === "trans") mutateItem(siN, iiN, (it) => (it.translation_verbatim = text));
+   981→        else if (kind === "opt") mutateItem(siN, iiN, (it) => {
+   982→          const opts = [...(it.options || [])];
+   983→          opts[Number(oi)] = text;
+   984→          it.options = opts;
+   985→        });
+   986→      }
+   987→    };
+   988→    return {
+   989→      context: original,
+   990→      selection: original.slice(start, end),
+   991→      apply: (replacement) => {
+   992→        const spliced = original.slice(0, start) + replacement + original.slice(end);
+   993→        writeBack(spliced);
+   994→        return () => writeBack(original);
+   995→      },
+   996→    };
+   997→  }, [mutateItem, setHeaderStr, setSection]);
+   998→
+   999→  const save = useCallback(async () => {
+  1000→    if (saving) return;
+  1001→    setSaving(true);
+  1002→    setError(null);
+  1003→    try {
+  1004→      const next = await saveComposeArtifact(session.id, {
+  1005→        paper: clone(draftRef.current),
+  1006→      });
+  1007→      onSaved(next);
+  1008→    } catch (e) {
+  1009→      const detail = e instanceof Error ? e.message : "Save nahi hui — dobara koshish karein";
+  1010→      setError(detail);
+  1011→    } finally {
+  1012→      setSaving(false);
+  1013→    }
+  1014→  }, [saving, session.id, onSaved]);
+  1015→
+  1016→  const dirProps = { dir: rtl ? ("rtl" as const) : ("ltr" as const) };
+  1017→
+  1018→  const focusProps = (key: string) => ({
+  1019→    onFocus: () => trackFocus(key),
+  1020→    onSelect: () => trackFocus(key),
+  1021→  });
+  1022→
+  1023→  return (
+  1024→    <div className="flex-1 min-h-0 flex flex-col">
+  1025→      <div
+  1026→        className="shrink-0 flex items-center gap-2 px-3 py-1.5 bg-zinc-50 border-b border-zinc-200 text-[11.5px] font-semibold text-zinc-700"
+  1027→        role="status"
+  1028→      >
+  1029→        <PencilLine className="w-3.5 h-3.5 shrink-0 text-zinc-500" aria-hidden />
+  1030→        <span className="min-w-0 flex-1">
+  1031→          Paper ke har field seedha likhein — sawal, options, marks. Lafz select karke Quill sirf
+  1032→          wohi badlega.
+  1033→        </span>
+  1034→      </div>
+  1035→
+  1036→      <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll bg-zinc-100 px-3 py-3 space-y-2.5">
+  1037→        {/* HEADER */}
+  1038→        <div className="rounded-xl border border-zinc-200 bg-white p-2.5 space-y-2">
+  1039→          <div className="text-[10.5px] font-bold uppercase tracking-wide text-zinc-500">
+  1040→            Paper header
+  1041→          </div>
+  1042→          {(
+  1043→            [
+  1044→              ["institution_name_verbatim", "School ka naam"],
+  1045→              ["exam_title", "Exam ka naam"],
+  1046→              ["class_or_grade", "Class"],
+  1047→              ["subject_name", "Subject"],
+  1048→              ["date_or_session", "Date / session"],
+  1049→            ] as Array<[string, string]>
+  1050→          ).map(([field, label]) => (
+  1051→            <div key={field}>
+  1052→              <label className="sr-only" htmlFor={`h-${field}`}>{label}</label>
+  1053→              <textarea
+  1054→                {...dirProps}
+  1055→                id={`h-${field}`}
+  1056→                ref={(el) => {
+  1057→                  taRefs.current[`h:${field}`] = el;
+  1058→                }}
+  1059→                rows={1}
+  1060→                value={String((draft.header as Record<string, unknown>)[field] ?? "")}
+  1061→                onChange={(e) => setHeaderStr(field, e.target.value)}
+  1062→                {...focusProps(`h:${field}`)}
+  1063→                aria-label={`${label} — seedha likhein`}
+  1064→                placeholder={label}
+  1065→                className={TA_CLASS}
+  1066→              />
+  1067→            </div>
+  1068→          ))}
+  1069→          <div>
+  1070→            <label className="sr-only" htmlFor="htotal">Total marks</label>
+  1071→            <input
+  1072→              id="htotal"
+  1073→              inputMode="decimal"
+  1074→              value={draft.header.total_marks != null ? String(draft.header.total_marks) : ""}
+  1075→              onChange={(e) => setHeaderMarks(e.target.value)}
+  1076→              {...focusProps("htotal")}
+  1077→              aria-label="Total marks — seedha likhein"
+  1078→              placeholder="Total marks"
+  1079→              className={TA_CLASS}
+  1080→            />
+  1081→          </div>
+  1082→        </div>
+  1083→
+  1084→        {/* SECTIONS + QUESTIONS */}
+  1085→        {(draft.sections || []).map((sec, si) => (
+  1086→          <div key={`sec-${si}`} className="space-y-2">
+  1087→            <div className="rounded-xl border border-zinc-200 bg-white p-2.5 space-y-2">
+  1088→              <div className="text-[10.5px] font-bold uppercase tracking-wide text-zinc-500">
+  1089→                Section {si + 1}
+  1090→              </div>
+  1091→              <textarea
+  1092→                {...dirProps}
+  1093→                ref={(el) => {
+  1094→                  taRefs.current[`s:${si}:title`] = el;
+  1095→                }}
+  1096→                rows={1}
+  1097→                value={sec.section_title || ""}
+  1098→                onChange={(e) => setSection(si, "section_title", e.target.value)}
+  1099→                {...focusProps(`s:${si}:title`)}
+  1100→                aria-label={`Section ${si + 1} ka title`}
+  1101→                placeholder="Section title"
+  1102→                className={TA_CLASS}
+  1103→              />
+  1104→              <textarea
+  1105→                {...dirProps}
+  1106→                ref={(el) => {
+  1107→                  taRefs.current[`s:${si}:inst`] = el;
+  1108→                }}
+  1109→                rows={1}
+  1110→                value={sec.section_instructions || ""}
+  1111→                onChange={(e) => setSection(si, "section_instructions", e.target.value)}
+  1112→                {...focusProps(`s:${si}:inst`)}
+  1113→                aria-label={`Section ${si + 1} ki hidayat`}
+  1114→                placeholder="Section ki hidayat (ikhtiyari)"
+  1115→                className={TA_CLASS}
+  1116→              />
+  1117→            </div>
+  1118→
+  1119→            {sec.items.map((item, ii) => (
+  1120→              <div key={`q-${si}-${ii}`} className="rounded-xl border border-zinc-200 bg-white p-2.5 space-y-2">
+  1121→                <div className="flex items-center gap-2">
+  1122→                  <span className="text-[10.5px] font-bold uppercase tracking-wide text-zinc-500">
+  1123→                    Sawal {ii + 1}
+  1124→                  </span>
+  1125→                  <span className="flex-1" />
+  1126→                  <input
+  1127→                    {...dirProps}
+  1128→                    ref={(el) => {
+  1129→                      taRefs.current[`q:${si}:${ii}:num`] = el;
+  1130→                    }}
+  1131→                    value={item.question_number || ""}
+  1132→                    onChange={(e) => mutateItem(si, ii, (it) => (it.question_number = e.target.value))}
+  1133→                    {...focusProps(`q:${si}:${ii}:num`)}
+  1134→                    aria-label={`Sawal ${ii + 1} ka number`}
+  1135→                    placeholder="No."
+  1136→                    className="w-20 h-9 rounded-lg border border-zinc-300 px-2 text-[14px] bg-white text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-400"
+  1137→                  />
+  1138→                  <input
+  1139→                    inputMode="decimal"
+  1140→                    value={item.assigned_marks != null ? String(item.assigned_marks) : ""}
+  1141→                    onChange={(e) => {
+  1142→                      const n = parseFloat(e.target.value);
+  1143→                      mutateItem(si, ii, (it) => (it.assigned_marks = Number.isFinite(n) ? n : undefined));
+  1144→                    }}
+  1145→                    {...focusProps(`q:${si}:${ii}:marks`)}
+  1146→                    aria-label={`Sawal ${ii + 1} ke marks`}
+  1147→                    placeholder="Marks"
+  1148→                    className="w-20 h-9 rounded-lg border border-zinc-300 px-2 text-[14px] bg-white text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-400"
+  1149→                  />
+  1150→                </div>
+  1151→                <textarea
+  1152→                  {...dirProps}
+  1153→                  ref={(el) => {
+  1154→                    taRefs.current[`q:${si}:${ii}:text`] = el;
+  1155→                  }}
+  1156→                  rows={2}
+  1157→                  value={item.question_text_verbatim || ""}
+  1158→                  onChange={(e) =>
+  1159→                    mutateItem(si, ii, (it) => (it.question_text_verbatim = e.target.value))
+  1160→                  }
+  1161→                  {...focusProps(`q:${si}:${ii}:text`)}
+  1162→                  aria-label={`Sawal ${ii + 1} ka text`}
+  1163→                  placeholder="Sawal ka text"
+  1164→                  className={TA_CLASS}
+  1165→                />
+  1166→                {(item.options || []).map((opt, oi) => (
+  1167→                  <div key={`opt-${si}-${ii}-${oi}`} className="flex items-center gap-1.5">
+  1168→                    <textarea
+  1169→                      {...dirProps}
+  1170→                      ref={(el) => {
+  1171→                        taRefs.current[`q:${si}:${ii}:opt:${oi}`] = el;
+  1172→                      }}
+  1173→                      rows={1}
+  1174→                      value={opt}
+  1175→                      onChange={(e) =>
+  1176→                        mutateItem(si, ii, (it) => {
+  1177→                          const opts = [...(it.options || [])];
+  1178→                          opts[oi] = e.target.value;
+  1179→                          it.options = opts;
+  1180→                        })
+  1181→                      }
+  1182→                      {...focusProps(`q:${si}:${ii}:opt:${oi}`)}
+  1183→                      aria-label={`Sawal ${ii + 1}, option ${oi + 1}`}
+  1184→                      placeholder={`Option ${oi + 1}`}
+  1185→                      className={`${TA_CLASS} flex-1 min-w-0`}
+  1186→                    />
+  1187→                    <button
+  1188→                      onClick={() =>
+  1189→                        mutateItem(si, ii, (it) => {
+  1190→                          const opts = [...(it.options || [])];
+  1191→                          opts.splice(oi, 1);
+  1192→                          it.options = opts;
+  1193→                        })
+  1194→                      }
+  1195→                      className="w-9 h-9 shrink-0 rounded-md flex items-center justify-center text-zinc-400 hover:text-red-700 hover:bg-red-50 transition"
+  1196→                      title="Ye option hatayen"
+  1197→                      aria-label={`Option ${oi + 1} hatayen`}
+  1198→                    >
+  1199→                      <Trash2 className="w-4 h-4" aria-hidden />
+  1200→                    </button>
+  1201→                  </div>
+  1202→                ))}
+  1203→                <ArrayAddRow
+  1204→                  label="Option"
+  1205→                  onAdd={() =>
+  1206→                    mutateItem(si, ii, (it) => {
+  1207→                      it.options = [...(it.options || []), ""];
+  1208→                    })
+  1209→                  }
+  1210→                />
+  1211→                <textarea
+  1212→                  {...dirProps}
+  1213→                  ref={(el) => {
+  1214→                    taRefs.current[`q:${si}:${ii}:trans`] = el;
+  1215→                  }}
+  1216→                  rows={1}
+  1217→                  value={item.translation_verbatim || ""}
+  1218→                  onChange={(e) =>
+  1219→                    mutateItem(si, ii, (it) => (it.translation_verbatim = e.target.value))
+  1220→                  }
+  1221→                  {...focusProps(`q:${si}:${ii}:trans`)}
+  1222→                  aria-label={`Sawal ${ii + 1} ka tarjuma`}
+  1223→                  placeholder="Tarjuma (ikhtiyari)"
+  1224→                  className={TA_CLASS}
+  1225→                />
+  1226→              </div>
+  1227→            ))}
+  1228→          </div>
+  1229→        ))}
+  1230→      </div>
+  1231→
+  1232→      {error && (
+  1233→        <div
+  1234→          className="shrink-0 px-3 py-2 bg-red-50 border-t border-red-200 text-red-800 text-xs font-medium text-center"
+  1235→          role="alert"
+  1236→        >
+  1237→          {error}
+  1238→        </div>
+  1239→      )}
+  1240→
+  1241→      <AiWordBar
+  1242→        getEditRequest={getEditRequest}
+  1243→        readSelection={readSelection}
+  1244→        language={sniffPaperLanguage(draft)}
+  1245→      />
+  1246→      <SaveBar saving={saving} onSave={() => void save()} onCancel={onClose} dirty={dirty} />
+  1247→    </div>
+  1248→  );
+  1249→}
+  1250→
+  1251→// ---------------------------------------------------------------------------
+  1252→// The shell — one editor, three artifact shapes
+  1253→// ---------------------------------------------------------------------------
+  1254→
+  1255→export default function SheetEditor({
+  1256→  session,
+  1257→  onClose,
+  1258→  onSaved,
+  1259→}: {
+  1260→  session: ComposeSessionState;
+  1261→  onClose: () => void;
+  1262→  onSaved: (s: ComposeSessionState) => void;
+  1263→}) {
+  1264→  const htmlArtifact = isHtmlArtifact(session.document ?? null)
+  1265→    ? (session.document as DocumentArtifact)
+  1266→    : null;
+  1267→  const sdDoc =
+  1268→    session.document && !isHtmlArtifact(session.document)
+  1269→      ? (session.document as SchoolDocument)
+  1270→      : null;
+  1271→  const paper = session.paper;
+  1272→
+  1273→  const saved = useCallback(
+  1274→    (next: ComposeSessionState) => {
+  1275→      // The close button in the shell header doubles as the cancel door —
+  1276→      // after a save the parent swaps the session and the editor unmounts.
+  1277→      onSaved(next);
+  1278→    },
+  1279→    [onSaved]
+  1280→  );
+  1281→
+  1282→  if (htmlArtifact) {
+  1283→    return (
+  1284→      <HtmlSheetEditor
+  1285→        session={session}
+  1286→        artifact={htmlArtifact}
+  1287→        onClose={onClose}
+  1288→        onSaved={saved}
+  1289→      />
+  1290→    );
+  1291→  }
+  1292→  if (sdDoc) {
+  1293→    return (
+  1294→      <DocFieldsEditor session={session} doc={sdDoc} onClose={onClose} onSaved={saved} />
+  1295→    );
+  1296→  }
+  1297→  if (paper) {
+  1298→    return (
+  1299→      <PaperFieldsEditor session={session} paper={paper} onClose={onClose} onSaved={saved} />
+  1300→    );
+  1301→  }
+  1302→  // No artifact — the sheet editor is not meant to mount at all.
+  1303→  return null;
+  1304→}
+  1305→
