@@ -46,7 +46,9 @@ export interface RetryNotice {
 const AMBER_LINGER_MS = 12000;
 
 function codeLabel(code?: number): string {
-  return code === undefined ? "NET" : String(code);
+  // THE JARGON LAW (the sweep chunk): the verbatim status code never faces
+  // a teacher — the card speaks the situation, not the number.
+  return code === undefined ? "Network" : "Engine";
 }
 
 export function RetryCard({
@@ -93,7 +95,7 @@ export function RetryCard({
           </span>
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5">
-              <span className="rounded-md border border-rose-300 bg-white px-1.5 py-0.5 font-mono text-[11px] font-bold text-rose-700">
+              <span className="rounded-md border border-rose-300 bg-white px-1.5 py-0.5 text-[11px] font-bold text-rose-700">
                 {codeLabel(notice.code)}
               </span>
               <span className="text-[13px] font-bold text-rose-800">
@@ -104,11 +106,10 @@ export function RetryCard({
               {notice.reason
                 ? notice.reason
                 : <>
-                  {notice.max} koshish ke baad bhi ruk gaya
-                  {notice.label ? ` (${notice.label})` : ""}. Neeche Try Again dabayein
-                  ya thori dair baad bhejein.
+                  {notice.max} koshish ke baad bhi ruk gaya. Neeche Try Again
+                  dabayein ya thori dair baad bhejein.
                 </>
-              }
+            }
             </p>
           </div>
           {onDismiss && (
@@ -151,7 +152,7 @@ export function RetryCard({
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
-            <span className="rounded-md border border-amber-300 bg-white/80 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-800">
+            <span className="rounded-md border border-amber-300 bg-white/80 px-1.5 py-0.5 text-[11px] font-bold text-amber-800">
               {codeLabel(notice.code)}
             </span>
             <span className="text-[13px] font-bold text-amber-900">
@@ -163,16 +164,14 @@ export function RetryCard({
           </div>
           <p className="mt-0.5 text-[12.5px] leading-snug text-amber-800">
             {notice.code === 429
-              ? // THE QUOTA WORDING (#58): "resource exhausted" is a velocity
-                // window, not a network lie — the card says what it is.
-                "Gemini ki quota limit lagi — thora ruk kar khud dobara bhej rahe hain"
-              : notice.label
-                ? `${notice.label} ne ${notice.code ?? "network masla"} diya`
-                : "Network mein thori si gadbad"}
-            {" — "}
-            {notice.code === 429
-              ? `Koshish ${notice.attempt} / ${notice.max}.`
-              : `khud dobara bhej rahe hain. Koshish ${notice.attempt} / ${notice.max}.`}
+              ? // THE QUOTA WORDING (#58 + the sweep): no brand, no code — a
+                // velocity window said in one warm line.
+                "Server ki limit lag gayi thi — thora ruk kar khud dobara bhej rahe hain"
+              : isNet
+                ? "Network mein thori si gadbad — khud dobara bhej rahe hain"
+                : "Engine thori masroof tha — khud dobara bhej rahe hain"}
+            {" "}
+            Koshish {notice.attempt} / {notice.max}.
           </p>
           <div className="mt-1.5 flex items-center gap-1" aria-hidden>
             {dots.map((i) => (
@@ -214,10 +213,10 @@ export function RetryChips({ notices }: { notices: RetryNotice[] }) {
         <span
           key={n.key}
           className="inline-flex items-center gap-1 rounded-full border border-amber-200 bg-[#FEF3C7] px-2 py-0.5 text-[10.5px] font-semibold text-amber-800"
-          title={`${n.label || "Network"} ne ${n.code ?? "network masla"} diya — khud retry ho gaya`}
+          title="Beech mein engine busy thi — khud theek ho gaya"
         >
           <RefreshCw className="h-3 w-3" aria-hidden />
-          {n.code === undefined ? "NET" : n.code} · retry {n.attempt}/{n.max}
+          Auto-retry {n.attempt}/{n.max}
         </span>
       ))}
     </div>

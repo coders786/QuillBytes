@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useMemo, useState } from "react";
-import { BookOpenCheck, Check, Copy, FileText, LifeBuoy, Loader2, PanelLeftClose, Plus, Search, Trash2, UserRound, X } from "@/components/icons";
+import { BookOpenCheck, Check, Copy, FileText, LayoutTemplate, LifeBuoy, Loader2, PanelLeftClose, Plus, Search, Trash2, UserRound, X } from "@/components/icons";
 import type { ComposeSessionSummary } from "@/lib/api";
 import { getProfile } from "@/lib/api";
 
@@ -55,10 +55,10 @@ export default function SessionSidebar({
   onClose,
   onCollapse,
   onOpenSavedDocs,
+  onOpenTemplates,
   onOpenHelp,
   onOpenSettings,
   savedDocsCount = 0,
-  brains,
 }: {
   sessions: ComposeSessionSummary[];
   activeId: string | null;
@@ -78,14 +78,15 @@ export default function SessionSidebar({
    *  (the panel is SavedDocsPanel; the old "Saved Format" label lied about
    *  what opens — the picker fix keeps formats in the design shelves). */
   onOpenSavedDocs?: () => void;
+  /** "Saved Templates" — the saved format copies (the format copier). The
+   *  chip LEFT the composer stack (it used to float over document cards);
+   *  its one clean home is this quick-actions row. */
+  onOpenTemplates?: () => void;
   /** "Madad Chahiye?" — the plain-language guide (one-tap, always visible). */
   onOpenHelp?: () => void;
   /** #55: the account chip opens the settings panel (the ChatGPT door). */
   onOpenSettings?: () => void;
   savedDocsCount?: number;
-  /** The model pickers ("the brains") — rendered in the quiet footer,
-   *  one calm home for settings on every screen size. */
-  brains?: React.ReactNode;
 }) {
   const [confirmingId, setConfirmingId] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -333,6 +334,22 @@ export default function SessionSidebar({
           (#70), the device documents safety net, and the plain-language
           guide. */}
       <div className="px-3 py-2.5 border-t border-zinc-200 space-y-1.5">
+        {onOpenTemplates && (
+          <button
+            onClick={onOpenTemplates}
+            className="w-full min-h-[52px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-3 transition"
+            title="Save kiye hue formats — har baar sirf ek tap"
+            aria-label="Saved Templates kholein"
+            aria-haspopup="dialog"
+          >
+            <span className="w-9 h-9 shrink-0 rounded-lg bg-violet-50 text-violet-700 flex items-center justify-center">
+              <LayoutTemplate className="w-5 h-5" strokeWidth={2} />
+            </span>
+            <span className="flex-1 min-w-0 text-[16px] font-semibold text-zinc-800">
+              Saved Templates
+            </span>
+          </button>
+        )}
         {onOpenSavedDocs && (
           <button
             onClick={onOpenSavedDocs}
@@ -369,14 +386,6 @@ export default function SessionSidebar({
           </button>
         )}
       </div>
-
-      {/* The brains — the model pickers' one calm home (see the header
-          comment). Renders nothing when the slot is empty. */}
-      {brains && (
-        <div className="px-3 pb-2.5 border-t border-zinc-100 pt-2.5">
-          {brains}
-        </div>
-      )}
 
       {/* THE ACCOUNT CHIP (#55, the copied ChatGPT door — #56 truth): the
           LAST row of the sidebar. The chip reads the LOCAL profile — a

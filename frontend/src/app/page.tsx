@@ -74,10 +74,8 @@ import {
   useDocHighlight,
 } from "@/lib/docHighlight";
 import {
-  CHAT_MODELS,
   DEFAULT_CHAT_MODEL,
   DEFAULT_PAPER_MODEL,
-  PAPER_MODELS,
   composeQuestionSet,
   composeTurnBody,
   createComposeSession,
@@ -361,7 +359,7 @@ function LandedThinkingChip({ text }: { text: string }) {
         aria-expanded={open}
       >
         <Brain className="w-3 h-3" aria-hidden />
-        Quill ki soch
+        Details (Quill ki soch)
         <ChevronDown
           className={`w-3 h-3 transition-transform ${open ? "rotate-180" : ""}`}
           aria-hidden
@@ -441,30 +439,29 @@ function docCardSummary(s: unknown): string | undefined {
 function draftDisplay(t: string): string {
   if (!t || t.indexOf("<") < 0) return t;
   const cut = t.search(
-    /<(guided_onboarding|show_templates|status_pop|call:|skill_event|template_options|questions_form|guided_)[\s/>]/
+    /<(guided_onboarding|show_templates|status_pop|call:|skill_event|template_options|questions_form|guided_|clarify)[\s/>]/
   );
   const out = cut >= 0 ? t.slice(0, cut) : t;
   return out.replace(/[ \t]{2,}/g, " ").replace(/\n{3,}/g, "\n\n").trimEnd();
 }
 
-function metaStamp(meta: Record<string, unknown> | null | undefined): string | null {
-  if (!meta || typeof meta !== "object") return null;
-  const engine = typeof meta.engine === "string" ? meta.engine : "";
-  const ms = typeof meta.elapsed_ms === "number" ? meta.elapsed_ms : 0;
-  if (!engine) return null;
-  // The model-select feature: the stamp shows the brain that RAN the turn.
-  // (Smart routing resolves "auto" server-side, so the engine id here is the
-  // concrete model that actually ran.)
-  const label = engine.includes("3.7")
-    ? "Gemini 3.7 Flash"
-    : engine.includes("3.6")
-    ? "Gemini 3.6 Flash"
-    : engine.includes("flash-lite")
-    ? "Gemini 3.5 Flash-Lite"
-    : engine.includes("3.5")
-    ? "Gemini 3.5 Flash"
-    : engine;
-  return `${label.replace("Gemini ", "")} · ${(ms / 1000).toFixed(1)}s`;
+/**
+ * humanizeEngineText — the machine half of an engine announcement never
+ * reaches a teacher (user mandate, the jargon-sweep chunk: no model names,
+ * no raw HTTP codes, no "gemma-4-31b-it-3.5-flash ne 503 diya"). A retry
+ * announcement becomes one calm Roman-Urdu line; any other engine-flavored
+ * text loses its model-id tokens.
+ */
+function humanizeEngineText(t: unknown): string {
+  const raw = String(t || "").trim();
+  if (!raw) return "";
+  if (/[\w.\-]+\s+ne\s+\d{3}\s+diya\b/i.test(raw) || /\b(408|429|500|502|503|504)\b/.test(raw)) {
+    return "Engine thori masroof thi — khud dobara koshish chal rahi hai";
+  }
+  return raw
+    .replace(/[A-Za-z0-9._\-]*(?:gemini|gemma|flash|lite)[A-Za-z0-9._\-]*/gi, "engine")
+    .replace(/\s{2,}/g, " ")
+    .trim();
 }
 
 /** The restore payload for a rotated session (send -> 404): the transcript
@@ -674,7 +671,7 @@ export default function ChatPage() {
   // wall of text: collapsed by the first reply token, expandable, and the
   // final strip rides under the landed reply for this turn only.
   const [liveThinking, setLiveThinking] = useState("");
-  const [thinkingOpen, setThinkingOpen] = useState(true);
+  const [thinkingOpen, setThinkingOpen] = useState(false); // raw thinking NEVER opens by default
   // THE HEARTBEAT LINE (#58): the engine's self-replacing liveness ticker
   // ("Quill soch raha hai · 42s") shown in the working row during the silent
   // thinking window — proof the ride is alive, never a frozen spinner.
@@ -1661,7 +1658,7 @@ export default function ChatPage() {
       // strip; the last turn's captured thinking goes with its reply.
       liveThinkingRef.current = "";
       setLiveThinking("");
-      setThinkingOpen(true);
+      setThinkingOpen(false); // the calm line speaks; Details stays a deliberate tap
       setHeartbeatMsg(null);
       setLandedThinking(null);
       setLiveClarify(null); // a fresh turn replaces the live clarify card
@@ -1844,7 +1841,7 @@ export default function ChatPage() {
         if (liveThinkingRef.current.trim()) {
           setLandedThinking(liveThinkingRef.current.trim());
           setLiveThinking("");
-          setThinkingOpen(true);
+          setThinkingOpen(false); // re-arm CLOSED — Details is opt-in, never ambient
         }
         setHeartbeatMsg(null);
         if (next) {
@@ -2008,7 +2005,7 @@ export default function ChatPage() {
             setInput(text);
             setPendingFiles(turnFiles ?? []);
             setError(
-              "Aap ne rok diya — neeche se doosra model chunein aur dobara bhejein."
+              "Aap ne rok diya — neeche se dobara bhejein, ya thori dair baad koshish karein."
             );
           }
         } else if (turnOwnsView()) {
@@ -3453,63 +3450,39 @@ export default function ChatPage() {
     return () => window.removeEventListener("sd-library-quota", onQuota);
   }, []);
 
-  // THE BRAINS PANEL — the two model pickers, ONE calm home in the sidebar
-  // footer (rail + drawer). THE QUIET FORM (user mandate: "this much text
-  // cluttering"): two side-by-side selects, short labels, no explainer
-  // walls — the full model story lives in each option's title.
-  const brainsPanel = (
-    <div>
-      <p className="text-[10.5px] font-bold uppercase tracking-wider text-zinc-400 pb-1.5">
-        The brains
-      </p>
-      <div className="grid grid-cols-2 gap-2">
-        <label className="block min-w-0">
-          <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
-            Chat model
-          </span>
-          <select
-            value={chatModel}
-            onChange={(e) => {
-              setChatModelState(e.target.value);
-              setChatModel(e.target.value);
-            }}
-            disabled={sending}
-            className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-1.5 text-[11.5px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-            aria-label="Chat model — AI ka sochne wala dimagh"
-            title="Chat AI ka dimagh — Smart har message pe khud chunta hai"
-          >
-            {CHAT_MODELS.map((m) => (
-              <option key={m.id} value={m.id} title={m.desc}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label className="block min-w-0">
-          <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
-            Paper engine
-          </span>
-          <select
-            value={paperModel}
-            onChange={(e) => {
-              setPaperModelState(e.target.value);
-              setPaperModel(e.target.value);
-            }}
-            disabled={sending}
-            className="w-full h-9 rounded-lg border border-zinc-200 bg-white px-1.5 text-[11.5px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 disabled:opacity-50 cursor-pointer"
-            aria-label="Paper engine — papers aur documents likhne wala dimagh"
-            title="Yeh dimagh papers aur documents likhta aur edit karta hai"
-          >
-            {PAPER_MODELS.map((m) => (
-              <option key={m.id} value={m.id} title={m.desc}>
-                {m.label}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-    </div>
-  );
+  // THE DESKTOP KEYBOARD LAYER (progressive enhancement — the jargon-sweep
+  // chunk mandate): Esc closes the top-most app surface, Ctrl/Cmd+P prints
+  // the OPEN A4 document (the exact preview iframe, never the app chrome).
+  // Mobile stays 100% single-tap; Enter already works natively in the
+  // Composer, the question modal and the essentials flow — nothing global
+  // is added on top of typing.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        // TOP-MOST FIRST — deterministic winner even if two ever stack.
+        if (savedViewer) return setSavedViewer(null);
+        if (docPaneOpen) return setDocPaneOpen(false);
+        if (savedDoorOpen) return setSavedDoorOpen(false);
+        if (questionModal) return closeQuestionModal();
+        if (settingsOpen) return setSettingsOpen(false);
+        if (sidebarOpen) return setSidebarOpen(false);
+        return;
+      }
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "p") {
+        const preview = savedViewer ? savedPreviewRef.current : docPaneOpen ? previewRef.current : null;
+        if (!preview) return; // no A4 open — the browser prints normally
+        e.preventDefault();
+        preview.print(); // the EXACT A4 preview, never the app chrome
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [savedViewer, docPaneOpen, savedDoorOpen, questionModal, settingsOpen, sidebarOpen]);
+
+  // THE BRAINS MOVE OUT (the jargon-sweep chunk): the raw model pickers left
+  // the sidebar — they live in Settings ▸ Advanced now. The chat brain and
+  // the paper engine keep their state + persistence; the UI no longer faces
+  // a teacher with "Flash-Lite / Gemma" dropdowns.
 
   const railSidebar = (
     <SessionSidebar
@@ -3531,8 +3504,11 @@ export default function ChatPage() {
         setSidebarOpen(false);
       }}
       onOpenSettings={() => setSettingsOpen(true)}
+      onOpenTemplates={() => {
+        setSavedDoorOpen(true);
+        setSidebarOpen(false);
+      }}
       savedDocsCount={savedDocsCount}
-      brains={brainsPanel}
     />
   );
   const drawerSidebar = (
@@ -3560,8 +3536,11 @@ export default function ChatPage() {
         setSidebarOpen(false);
         setSettingsOpen(true);
       }}
+      onOpenTemplates={() => {
+        setSavedDoorOpen(true);
+        setSidebarOpen(false);
+      }}
       savedDocsCount={savedDocsCount}
-      brains={brainsPanel}
     />
   );
 
@@ -3773,7 +3752,6 @@ export default function ChatPage() {
                           ? ("interrogate" as const)
                           : ("details" as const),
                     }));
-                const stamp = m.role === "assistant" ? metaStamp(m.meta) : null;
                 const isLast = i === messages.length - 1;
                 // THE ARRIVAL FX rides the row the transcript DERIVES as the
                 // landing row (the newest document event for a doc, else the
@@ -4148,7 +4126,7 @@ export default function ChatPage() {
                                   : "bg-amber-50 border-amber-300 text-amber-800"
                               }`}
                             >
-                              {String(ev.text || "")}
+                                {humanizeEngineText(ev.text)}
                             </div>
                           </AutoDismiss>
                         ))}
@@ -4211,9 +4189,6 @@ export default function ChatPage() {
                         />
                       )}
 
-                    {stamp && isLast && (
-                      <span className="px-1 mt-0.5 text-[10px] text-zinc-400 font-medium">{stamp}</span>
-                    )}
                   </>
                 );
                 return (
@@ -4307,7 +4282,7 @@ export default function ChatPage() {
                     aria-expanded={thinkingOpen}
                   >
                     <Brain className={thinkingOpen ? "w-3.5 h-3.5" : "w-3.5 h-3.5 opacity-60"} aria-hidden />
-                    {thinkingOpen ? "Quill ki soch" : "Quill ki soch — dekhein"}
+                    Quill soch raha hai — Details
                     <ChevronDown
                       className={`w-3 h-3 transition-transform ${thinkingOpen ? "rotate-180" : ""}`}
                       aria-hidden
@@ -4383,7 +4358,7 @@ export default function ChatPage() {
                     <button
                       onClick={cancelSend}
                       className="mt-2 shrink-0 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-red-400 hover:text-red-700 text-[12px] font-bold transition"
-                      title="Yeh turn cancel karein — doosra model chun kar dobara bhejein"
+                      title="Yeh turn cancel karein"
                     >
                       Cancel
                     </button>
@@ -4618,21 +4593,10 @@ export default function ChatPage() {
               />
             )}
 
-            {/* THE TEMPLATE DOOR (P1): the teacher's saved format copies —
-                one chip, one modal; a pick rides the next turn like any
-                template pick. */}
-            <div className="flex justify-center">
-              <button
-                onClick={() => setSavedDoorOpen((o) => !o)}
-                className="inline-flex items-center gap-1.5 h-11 px-4 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-zinc-500 hover:text-zinc-900 text-[12px] font-bold transition"
-                aria-expanded={savedDoorOpen}
-                aria-haspopup="dialog"
-                title="Save kiye hue formats — har baar sirf ek tap"
-              >
-                <LayoutTemplate className="w-3.5 h-3.5" />
-                Saved Templates
-              </button>
-            </div>
+            {/* THE TEMPLATE DOOR MOVED (the jargon-sweep chunk): the floating
+                "Saved Templates" chip left the composer stack — it lives in
+                the sidebar's quick actions now, where it can never overlap
+                a document card or a chat bubble. */}
 
             {/* THE ONE VOICE DOOR (#81): the single floating Quill button —
                 it hovers just ABOVE the prompt bar (the in-call floating
@@ -4961,7 +4925,7 @@ export default function ChatPage() {
           <button
             onClick={cancelSend}
             className="shrink-0 h-8 px-3 rounded-full border border-white/30 text-white/90 hover:bg-white/10 text-[11px] font-bold transition"
-            title="Yeh turn cancel karein — doosra model chun kar dobara bhejein"
+            title="Yeh turn cancel karein"
           >
             Cancel
           </button>
@@ -5026,11 +4990,22 @@ export default function ChatPage() {
         }}
       />
 
-      {/* SETTINGS — profile + Bring your Own Key (one calm home). */}
+      {/* SETTINGS — profile + Bring your Own Key (one calm home). The model
+          pickers ride along as the Advanced section (jargon-sweep chunk). */}
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onRedoProfile={handleRedoProfile}
+        chatModel={chatModel}
+        paperModel={paperModel}
+        onChatModelChange={(id) => {
+          setChatModelState(id);
+          setChatModel(id);
+        }}
+        onPaperModelChange={(id) => {
+          setPaperModelState(id);
+          setPaperModel(id);
+        }}
         // THE MEMORY'S NEW HOME (#85, user mandate: memory shows in settings
         // only): the persona + the current chat's working facts render in
         // the settings panel's "Quill ki yaad" section — never in the chat.

@@ -188,7 +188,7 @@ export function notifyRetry(attempt: number, max: number, code?: number): void {
     if (Notification.permission !== "granted") return;
     fireNative(
       RETRY_NOTIFY_TITLE,
-      `Hiccup ${code ?? "network"} — retrying (attempt ${attempt} of ${max}). Your document is still coming.`,
+      `Thoda ruk kar dobara koshish chal rahi hai (${attempt}/${max}) — aap ka document ban raha hai.`,
       "sonardocs-retry",
     );
   } catch {
@@ -251,8 +251,10 @@ function setPulse(kind: "retry" | "attention", label: string): void {
 
 /** Pulse the tab title while a retry rides: the ONLY outside channel that
  *  needs zero permission. */
-export function startRetryTitlePulse(attempt: number, max: number, code?: number): void {
-  setPulse("retry", `\u26A0 ${code ?? "Network"} — retry ${attempt}/${max}`);
+export function startRetryTitlePulse(attempt: number, max: number, _code?: number): void {
+  // THE JARGON LAW (the sweep chunk): the tab pulse speaks the situation —
+  // never the raw status code.
+  setPulse("retry", `\u26A0 dobara koshish ${attempt}/${max}`);
 }
 
 /** Stop the retry pulse. If the away bell still has unread news while the

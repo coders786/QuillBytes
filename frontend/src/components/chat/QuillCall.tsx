@@ -231,11 +231,12 @@ export default function QuillCall({ onHandoff, onOpenSettings }: QuillCallProps)
         <button
           type="button"
           onClick={startCall}
-          className="relative w-[52px] h-[52px] rounded-full bg-zinc-900 text-white flex items-center justify-center shadow-lg hover:bg-zinc-700 active:scale-95 transition group"
+          className="relative h-[52px] pl-3.5 pr-4 rounded-full bg-zinc-900 text-white flex items-center gap-2.5 shadow-lg hover:bg-zinc-700 active:scale-95 transition group"
           title="Quill se baat karein — live call"
-          aria-label="Quill se baat karein — live call lagayein"
+          aria-label="Quill Call — awaz se baat lagayein"
         >
           <QuillMarkGlyph />
+          <span className="text-[13px] font-bold tracking-wide">Quill Call</span>
           <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white group-hover:animate-pulse" aria-hidden />
         </button>
       </div>

@@ -3,6 +3,8 @@
 import { useEffect, useState } from "react";
 import { CheckCircle2, Brain, ChevronRight, Download, ExternalLink, Eye, EyeOff, FileJson, KeyRound, Loader2, ShieldCheck, Trash2, Upload, UserRound, X } from "@/components/icons";
 import {
+  CHAT_MODELS,
+  PAPER_MODELS,
   geminiKeyLooksValid,
   getGeminiKey,
   getProfile,
@@ -55,6 +57,13 @@ interface Props {
    *  the chat transcript no longer carries them. */
   memoryProfile?: TeacherMemoryProfile | null;
   memoryCurrent?: Record<string, unknown> | null;
+  /** THE MODEL PICKERS (the jargon-sweep chunk): they left the sidebar —
+   *  Settings ▸ Advanced is their one calm home now. Optional props keep
+   *  the modal honest when a host page does not wire them. */
+  chatModel?: string;
+  paperModel?: string;
+  onChatModelChange?: (id: string) => void;
+  onPaperModelChange?: (id: string) => void;
 }
 
 const inputCls =
@@ -62,7 +71,17 @@ const inputCls =
 
 type Tab = "profile" | "memory" | "backup" | "key";
 
-export default function SettingsModal({ open, onClose, onRedoProfile, memoryProfile, memoryCurrent }: Props) {
+export default function SettingsModal({
+  open,
+  onClose,
+  onRedoProfile,
+  memoryProfile,
+  memoryCurrent,
+  chatModel,
+  paperModel,
+  onChatModelChange,
+  onPaperModelChange,
+}: Props) {
   const [tab, setTab] = useState<Tab | null>(null); // null = the index (mobile root)
   const [profile, setProfile] = useState<TeacherProfile>({ name: "", school: "" });
   const [dirty, setDirty] = useState(false);
@@ -498,6 +517,55 @@ export default function SettingsModal({ open, onClose, onRedoProfile, memoryProf
           <ExternalLink className="w-3.5 h-3.5 text-zinc-400" />
         </a>
       </div>
+
+      {/* ADVANCED — THE MODEL PICKERS (the jargon-sweep chunk): the raw
+          engine names never face a teacher by default; they live behind
+          one deliberate tap, folded, in Settings only. */}
+      <details className="mt-3 rounded-xl border border-zinc-200 bg-white px-3 py-2.5">
+        <summary className="text-[12.5px] font-bold text-zinc-600 cursor-pointer select-none flex items-center justify-between">
+          Advanced — Quill ke engines
+          <span className="text-[10.5px] font-semibold text-zinc-400">optional</span>
+        </summary>
+        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+          <label className="block min-w-0">
+            <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
+              Chat engine
+            </span>
+            <select
+              value={chatModel ?? ""}
+              onChange={(e) => onChatModelChange?.(e.target.value)}
+              className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 cursor-pointer"
+              aria-label="Chat engine"
+            >
+              {CHAT_MODELS.map((m) => (
+                <option key={m.id} value={m.id} title={m.desc}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <label className="block min-w-0">
+            <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
+              Paper engine
+            </span>
+            <select
+              value={paperModel ?? ""}
+              onChange={(e) => onPaperModelChange?.(e.target.value)}
+              className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 cursor-pointer"
+              aria-label="Paper engine"
+            >
+              {PAPER_MODELS.map((m) => (
+                <option key={m.id} value={m.id} title={m.desc}>
+                  {m.label}
+                </option>
+              ))}
+            </select>
+          </label>
+        </div>
+        <p className="text-[11px] text-zinc-400 mt-2 leading-relaxed">
+          Default hi behtareen hai — ye sirf tab badlein jab khaas wajah ho.
+        </p>
+      </details>
     </section>
   );
 
