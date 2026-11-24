@@ -60,6 +60,12 @@ from fastapi import (
 from fastapi.responses import StreamingResponse
 
 from app.api.voice import _transcribe_clip
+from app.voices import (
+    DEFAULT_VOICE,
+    VOICE_SAMPLE_LINE,
+    voice_roster,
+    validate_voice,
+)
 from app.services.compose_agent import _rotating
 from app.services.compose_engine import (
     BYOK_KEY_VAR,
@@ -112,21 +118,29 @@ BRAIN_SYSTEM = (
 # and English) — overridable without a redeploy (the #82 env-flip pattern).
 # ---------------------------------------------------------------------------
 
-_CALL_VOICE_DEFAULT = "Charon"
+_CALL_VOICE_DEFAULT = DEFAULT_VOICE  # "Charon" — the one roster's default
 _CALL_VOICE_VAR = "SD_CALL_VOICE"
 
 
-def _call_voice() -> tuple:
-    """(voice_name, from_env) — the male default or the env override."""
+def _call_voice(requested: str = "") -> tuple:
+    """(voice_name, from_env) — THE TEACHER'S PICK (#91) first: the X-Call-
+    Voice header carries the voice she chose in Settings → Awaaz, validated
+    against the ONE roster; absent or unknown it collapses to the env
+    override, then the male default. A selection that never reached the
+    premium leg was the #88 defect ("mard option doesn't do a single
+    thing") — now the live session itself speaks HER voice."""
+    picked = validate_voice(requested)
+    if picked != DEFAULT_VOICE or (requested or "").strip() == DEFAULT_VOICE:
+        return picked, False
     v = (os.environ.get(_CALL_VOICE_VAR) or "").strip()
     if v:
-        return v, True
-    return _CALL_VOICE_DEFAULT, False
+        return validate_voice(v), True
+    return DEFAULT_VOICE, False
 
 
-def _voice_speech_config() -> Any:  # noqa: ANN401 — SDK types, built lazily
-    """SpeechConfig carrying the male prebuilt voice — defensive across SDK
-    shapes; None = let Google pick. Shapes, newest first:
+def _voice_speech_config(requested: str = "") -> Any:  # noqa: ANN401 — SDK types, built lazily
+    """SpeechConfig carrying the teacher's chosen prebuilt voice (#91) —
+    defensive across SDK shapes; None = let Google pick. Shapes, newest first:
       SpeechConfig(voice_config=VoiceConfig(prebuilt_voice_config=
           PrebuiltVoiceConfig(voice_name=...)))  # current google-genai
       SpeechConfig(voice_config=VoiceConfig(prebuilt_voice_name=...))  # hybrid
@@ -135,7 +149,7 @@ def _voice_speech_config() -> Any:  # noqa: ANN401 — SDK types, built lazily
     try:
         from google.genai import types as _types  # the lazy SDK import law
 
-        name = _call_voice()[0]
+        name = _call_voice(requested)[0]
         attempts = []
         if hasattr(_types, "PrebuiltVoiceConfig"):
             attempts.append(
@@ -168,6 +182,11 @@ def _voice_speech_config() -> Any:  # noqa: ANN401 — SDK types, built lazily
 # shapes below it. The first candidate present on the key's model list wins.
 CALL_LIVE_CANDIDATES = [
     "gemini-3.8-live",
+    # THE MANDATE'S FAMILY (#91): "use gemini 3.5 flash live" — probed from
+    # the production pool 2026-11-24: NO 3.5-flash-live voice model exists
+    # there (only 3.5-live-translate-preview, a translator). It sits in the
+    # ladder honestly: absent today = skipped, present someday = it wins.
+    "gemini-3.5-flash-live",
     "gemini-3.5-live",
     "gemini-live-2.5-flash-preview",
     "gemini-2.5-flash-native-audio-preview-09-2025",
@@ -356,14 +375,14 @@ async def _pump_up(request: Request, session: Any, muted: asyncio.Event) -> Opti
     return "end"
 
 
-async def _relay_down(session: Any, model: str) -> Any:  # noqa: ANN401
+async def _relay_down(session: Any, model: str, voice: str = "") -> Any:  # noqa: ANN401
     """The response generator: server messages → NDJSON frames down."""
     started = time.time()
 
     def line(obj: Dict[str, Any]) -> bytes:
         return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
 
-    yield line({"t": "open", "model": model})
+    yield line({"t": "open", "model": model, "voice": voice})
     try:
         while True:
             if time.time() - started > LEG_CAP_S:
@@ -388,6 +407,7 @@ async def _relay_down(session: Any, model: str) -> Any:  # noqa: ANN401
 async def call_stream(
     request: Request,
     x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+    x_call_voice: Optional[str] = Header(None, alias="X-Call-Voice"),
 ):
     """THE RELAYED LIVE CALL (L1): one duplex NDJSON request = one call leg.
 
@@ -428,7 +448,8 @@ async def call_stream(
         "input_audio_transcription": _types.AudioTranscriptionConfig(),
         "output_audio_transcription": _types.AudioTranscriptionConfig(),
     }
-    speech_cfg = _voice_speech_config()
+    speech_cfg = _voice_speech_config(x_call_voice or "")
+    resolved_voice = _call_voice(x_call_voice or "")[0]  # echoed on "open"
     try:
         config = (
             _types.LiveConnectConfig(speech_config=speech_cfg, **base_cfg)
@@ -456,7 +477,7 @@ async def call_stream(
             )
 
     muted: asyncio.Event = asyncio.Event()
-    gen = _relay_down(session, model)
+    gen = _relay_down(session, model, resolved_voice)
 
     task = asyncio.create_task(_guarded_run(request, session, muted, gen))
 
@@ -636,6 +657,12 @@ def call_capabilities(
         # on the wire (the #82 law: verifiable from the report, not folklore).
         "call_voice": _call_voice()[0],
         "call_voice_from_env": _call_voice()[1],
-        "call_voice_gender": "male (default) — SD_CALL_VOICE overrides",
+        "call_voice_gender": "the ONE roster (#91) — X-Call-Voice carries the teacher's pick",
+        # THE VOICE OPTIONS (#91): the Gemini prebuilt roster the teacher
+        # picks from in Settings → Awaaz — one list, validated server-side,
+        # delivered BY NAME to this live session and to the TTS engine.
+        "voices": voice_roster(),
+        "default_voice": DEFAULT_VOICE,
+        "voice_sample_line": VOICE_SAMPLE_LINE,
         "walkie": "always available (device VAD + /voice/call/turn)",
     }

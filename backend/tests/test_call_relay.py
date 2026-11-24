@@ -431,10 +431,16 @@ def test_call_voice_defaults_to_male_charon(monkeypatch):
     name, from_env = call_mod._call_voice()
     assert name == "Charon"
     assert from_env is False
-    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Orus")
+    # THE #91 ROSTER LAW: env overrides are validated against the ONE
+    # roster — a roster name wins, a non-roster name collapses to default.
+    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Puck")
     name2, from_env2 = call_mod._call_voice()
-    assert name2 == "Orus"
+    assert name2 == "Puck"
     assert from_env2 is True
+    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Orus")  # not on the roster
+    name3, from_env3 = call_mod._call_voice()
+    assert name3 == "Charon"
+    assert from_env3 is True
 
 
 def test_voice_speech_config_carries_the_male_voice():
@@ -447,10 +453,10 @@ def test_voice_speech_config_carries_the_male_voice():
 
 
 def test_voice_speech_config_follows_the_env_override(monkeypatch):
-    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Orus")
+    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Puck")  # a roster name
     cfg = call_mod._voice_speech_config()
     assert cfg is not None
-    assert "Orus" in str(cfg)
+    assert "Puck" in str(cfg)
 
 
 def test_persona_teaches_the_bilingual_law():
@@ -476,8 +482,11 @@ def test_capabilities_reports_the_call_voice(monkeypatch):
     body = r.json()
     assert body["call_voice"] == "Charon"
     assert body["call_voice_from_env"] is False
-    assert "male" in body["call_voice_gender"]
-    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Orus")
+    assert "X-Call-Voice" in body["call_voice_gender"]
+    # THE #91 ROSTER: the options ride the same report
+    assert [v["id"] for v in body["voices"]] == ["Charon", "Puck", "Fenrir", "Kore", "Leda", "Aoede"]
+    assert body["default_voice"] == "Charon"
+    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Puck")  # roster names win
     r2 = client.get("/api/voice/call/capabilities")
-    assert r2.json()["call_voice"] == "Orus"
+    assert r2.json()["call_voice"] == "Puck"
     assert r2.json()["call_voice_from_env"] is True

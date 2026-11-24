@@ -1,74 +1,51 @@
 /**
- * voicePick — THE MALE BILINGUAL VOICE (#88).
+ * voicePick — THE DEVICE FALLBACK SCORER (#91 rewrite of #88).
  *
- * USER MANDATE (verbatim): "quill should be bilingual and have a male voice.
- * currently it has female pre coded hindi voices in call."
+ * USER MANDATE (verbatim): "...the accent is fucked up ... selection the mard
+ * option doesn't do a single thing and also remove hindi and sindhi from
+ * voice completely."
  *
- * THE ROOT CAUSE this module kills: both old TTS paths (the walkie's
- * speakDevice and the auto-speak speak()) picked the FIRST device voice
- * matching a language prefix — zero gender awareness — and the Urdu want-list
- * contained "hi-IN", so on the phones Pakistani teachers actually hold, the
- * first Hindi FEMALE voice (Google हिन्दी / Microsoft Uzma / Heera) won every
- * time. The relay leg had no speech_config at all, so even the premium
- * Gemini-native voice was Google's female default.
+ * #91 DEMOTION: this engine is no longer the app's voice — geminiVoice.ts
+ * is (one Gemini prebuilt voice per reply, fetched as real audio). This
+ * module is the HONEST OFFLINE FALLBACK for when Gemini audio cannot load,
+ * and it is CLEANER than it ever was:
  *
- * THE LAWS HERE:
- *  - MALE FIRST: every device voice is scored — language tier by script,
- *    gender by known voice names (a curated male/female name table for the
- *    voices that actually ship on Windows / Android / iOS / Chrome), quality
- *    boost for Natural/Online/Enhanced voices. The teacher's gender choice
- *    (Mard/Aurat in Settings → Awaaz) flips the table; MALE IS THE DEFAULT.
- *  - BILINGUAL BY CONSTRUCTION: a reply is split into script segments
- *    (Urdu-script sentences vs Latin/Roman sentences); each segment is
- *    spoken with its OWN best voice — Urdu script gets the ur/sd tier,
- *    Roman Urdu/English gets the Indian/UK English tier. One reply, two
- *    tongues, each sounding native — never one Hindi voice reading both.
- *  - THE DEEPENING FALLBACK: when only a known-female or gender-unknown
- *    voice exists for the Urdu tier, the pitch drops to 0.85 — audibly
- *    deeper, honest about being a fallback (the Settings line says the
- *    device decides when it has no male voice).
+ * - HINDI AND SINDHI VOICES ARE BANNED — completely. The old Urdu tier was
+ *   really a Hindi voice (same script) and the Sindhi tier sat right under
+ *   it; that is the accent the teacher heard after the "male for a single
+ *   second" (the Roman segment rode an English male, then the hi/sd ladder
+ *   dumped the Urdu segment onto a Hindi female). The ladder is gone: an
+ *   Urdu-script segment tries a genuine ur-PK/ur-IN device voice and then
+ *   falls to English — hi-IN/sd-PK/skr voices are hard-blocked BEFORE
+ *   scoring and can never win, on any device, ever.
+ * - THE GENDER STILL WORKS on the fallback: callers pass the teacher's
+ *   effective gender (derived from her chosen Gemini voice — one source,
+ *   the sd_voice_id; the old separate sd_voice_gender storage is gone) and
+ *   the scorer ranks English male/female name tables accordingly.
+ * - THE SEGMENTER STAYS: geminiVoice uses it to chunk replies into
+ *   ≤900-char TTS requests and the fallback keeps the same grouping so
+ *   both mouths read a reply in the same order.
  *
  * ONE module, THREE consumers (anti-silo): lib/voice.ts speak() (auto-speak
- * + reply speaker), lib/call.ts speakDevice() (the walkie), SettingsModal
- * (the Mard/Aurat chips + the test button). The relay's male voice lives in
- * backend/app/api/call.py (SD_CALL_VOICE, default Charon).
+ * + reply speaker fallback), lib/call.ts speakDevice() (the walkie turn
+ * fallback), SettingsModal (the device-fallback demo when Gemini audio is
+ * unavailable). The primary mouth lives in backend/app/api/tts.py +
+ * app/voices.py; the relay's voice is the teacher's OWN pick (X-Call-Voice).
  */
 
 export type VoiceGender = "male" | "female";
-
-const GENDER_KEY = "sd_voice_gender";
-
-/** The teacher's voice-gender choice. Default MALE (the #88 mandate). */
-export function getVoiceGender(): VoiceGender {
-  try {
-    return window.localStorage.getItem(GENDER_KEY) === "female" ? "female" : "male";
-  } catch {
-    return "male";
-  }
-}
-
-export function setVoiceGender(g: VoiceGender): boolean {
-  try {
-    window.localStorage.setItem(GENDER_KEY, g === "female" ? "female" : "male");
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /* ------------------------------------------------------------------ */
 /* THE NAME TABLES — voices that actually ship on teacher devices.      */
 /* Matched case-insensitively by substring.                             */
 /* ------------------------------------------------------------------ */
 
-/** Known MALE voice name fragments (Urdu/Hindi first — the scarce ones). */
+/** Known MALE voice name fragments — ENGLISH + genuine-Urdu only. The
+ *  Hindi/Sindhi male names (madhur, hemant…) are gone with their tier. */
 const MALE_NAMES = [
-  // Urdu / Hindi males (Windows: Asad & Madhur & Hemant; iOS: none for ur)
+  // Genuine Urdu males (Windows: Asad; community packs)
   "asad", // Microsoft Asad — Urdu (Pakistan), male
-  "madhur", // Microsoft Madhur — Hindi, male
-  "hemant", // Microsoft Hemant — Hindi, male
-  "rishi", // iOS Rishi — Indian English, male
-  "ravi", // legacy Microsoft Ravi — India, male
+  "shakeel", // community Urdu packs
   // English males across platforms
   "uk english male", // Chrome desktop
   "male", // any name carrying "male" (Chrome names it explicitly)
@@ -87,20 +64,15 @@ const MALE_NAMES = [
   "brian", // Microsoft Brian Online
   "liam",
   "emil", // Android/Chrome some regions
-  "abdullah", // some Arabic-region packs ship male names usable for urdu
-  "shakeel", // community Urdu packs
-  "naayif", // legacy Arabic male
-  "majed", // iOS Majed — Arabic male (reads Urdu script passably)
+  "rishi", // iOS Rishi — Indian English, male
+  "ravi", // legacy Microsoft Ravi — India, male
 ];
 
-/** Known FEMALE voice name fragments — deprioritized unless chosen. */
+/** Known FEMALE voice name fragments — ENGLISH + genuine-Urdu only. The
+ *  Hindi entries (uzma was urdu-female so it stays honest, heera/kalpana/
+ *  neerja/swara/lekha/Google हिन्दी are deleted with their tier). */
 const FEMALE_NAMES = [
-  "uzma", // Microsoft Uzma — Urdu (Pakistan), female (the old default!)
-  "heera", // Microsoft Heera — Hindi, female
-  "kalpana", // Microsoft Kalpana — Hindi, female
-  "neerja", // Microsoft Neerja Online — Hindi, female
-  "swara", // Microsoft Swara — Hindi, female
-  "lekha", // Android Google Lekha — Hindi, female
+  "uzma", // Microsoft Uzma — Urdu (Pakistan), female
   "zira", // Microsoft Zira — US female
   "aria", // Microsoft Aria Online — US female
   "jenny", // Microsoft Jenny Online — US female
@@ -116,8 +88,6 @@ const FEMALE_NAMES = [
   "sonia", // Microsoft Sonia Online — UK female
   "libby", // Microsoft Libby
   "female", // any name carrying "female" (Chrome names it explicitly)
-  "Google हिन्दी", // Android Google Hindi — female
-  "हिन्दी",
 ];
 
 /** Quality boosters — the natural/online voices sound human. */
@@ -144,13 +114,15 @@ export type PickedVoice = {
 
 /**
  * Score one text segment against the device's voices and pick the winner.
- * `isUrduScript` = the segment contains Arabic-block letters.
+ * `isUrduScript` = the segment contains Arabic-block letters. Hindi and
+ * Sindhi voices are BANNED (#91) — they are filtered before scoring and
+ * can never win, no matter what the device ships.
  */
 export function pickVoiceFor(
   text: string,
   opts?: { gender?: VoiceGender; voices?: SpeechSynthesisVoice[] }
 ): PickedVoice {
-  const gender = opts?.gender ?? getVoiceGender();
+  const gender = opts?.gender ?? "male"; // callers pass the teacher's effective gender
   const isUrduScript = /[\u0600-\u06FF]/.test(text);
   const lang = isUrduScript ? "ur-PK" : "en-IN";
   const out = (voice: SpeechSynthesisVoice | null, pitch: number, reason: string): PickedVoice => ({
@@ -162,23 +134,31 @@ export function pickVoiceFor(
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     return out(null, 1, "no-tts");
   }
-  const voices = (opts?.voices ?? window.speechSynthesis.getVoices() ?? []).filter(Boolean);
+  const voices = (opts?.voices ?? window.speechSynthesis.getVoices() ?? [])
+    .filter(Boolean)
+    // THE COMPLETE BAN (#91): Hindi and Sindhi voices never speak again —
+    // not as a tier, not as a fallback, not by accident. hi-* / sd-* /
+    // skr (Saraiki) are filtered BEFORE any scoring.
+    .filter((v) => {
+      const l = (v.lang || "").replace("_", "-").toLowerCase();
+      return !(l.startsWith("hi") || l.startsWith("sd") || l.startsWith("skr"));
+    });
   if (!voices.length) return out(null, 1, "no-voices");
 
   // Language tiers: the FIRST list whose tier has any voice wins the tier.
+  // The old ur→sd→hi→fa ladder is DELETED — an Urdu-script segment tries
+  // a genuine Urdu voice and then honestly falls to English (which reads
+  // Urdu script badly — but the primary Gemini mouth handles the good
+  // case; this ladder only runs when Gemini audio cannot load).
   const tiers: string[][] = isUrduScript
     ? [
-        ["ur-PK", "ur-IN", "ur"], // true Urdu
-        ["sd-PK", "sd", "skr"], // Sindhi reads Urdu script passably
-        ["hi-IN", "hi"], // Hindi tier — same script, accented but honest
-        ["fa", "ar"], // Persian/Arabic — last script-mate resort
-        ["en-IN", "en"], // an English voice reading Urdu script is worst
+        ["ur-PK", "ur-IN", "ur"], // genuine Urdu only — no stand-ins
+        ["en-IN", "en"], // the honest English fallback
       ]
     : [
         ["en-PK", "en-IN"], // Indian/Pakistani English — the natural accent
         ["en-GB"], // UK
         ["en-US", "en-AU", "en"], // the rest of English
-        ["ur", "hi"], // Roman Urdu fallback: an ur/hi voice reading Latin
       ];
 
   let tierLimit = 100;
@@ -223,17 +203,10 @@ export function pickVoiceFor(
     .map((v) => ({ v, ...score(v) }))
     .sort((a, b) => b.s - a.s);
   const win = ranked[0];
-  const winMale = nameHas(win.v.name, MALE_NAMES);
-  const winFemale = !winMale && nameHas(win.v.name, FEMALE_NAMES);
-  // THE DEEPENING FALLBACK: female/unknown voices on the Urdu tier (and the
-  // Hindi/Sindhi stand-in tiers) get deepened unless a female voice is wanted.
-  const deepNeeded =
-    gender === "male" &&
-    !winMale &&
-    (isUrduScript || winFemale) &&
-    tierIdx >= (isUrduScript ? 1 : 2); // true ur-PK male needs no deepening
-  const pitch = deepNeeded ? 0.85 : gender === "female" && winFemale ? 1.05 : 1;
-  return out(win.v, pitch, `${win.why}@tier${tierIdx}`);
+  // THE PITCH HACK IS GONE (#91): the 0.85 deepening existed to disguise a
+  // Hindi female stand-in as a male — the stand-ins are banned now, so the
+  // fallback speaks honestly at natural pitch.
+  return out(win.v, 1, `${win.why}@tier${tierIdx}`);
 }
 
 /* ------------------------------------------------------------------ */
@@ -348,9 +321,3 @@ export function cancelSpeak(): void {
 export function currentSpeakToken(): number {
   return speakToken;
 }
-
-/** A short bilingual demo sentence for the Settings test button — one
- *  Urdu-script segment + one Roman segment so the teacher HEARS both
- *  tongues with the chosen gender in one tap. */
-export const VOICE_TEST_SENTENCE =
-  "آپ کہاں ہیں محترم؟ Main bilkul theek hoon — aap ka test paper tayyar hai!";

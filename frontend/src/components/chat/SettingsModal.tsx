@@ -20,12 +20,19 @@ import { localChatCount } from "@/lib/chatStore";
 import { getAutoSpeak, setAutoSpeak, stopSpeaking } from "@/lib/voice";
 import {
   cancelSpeak,
-  getVoiceGender,
-  setVoiceGender,
   speakBilingual,
-  VOICE_TEST_SENTENCE,
   type VoiceGender,
 } from "@/lib/voicePick";
+import {
+  GEMINI_VOICES,
+  DEFAULT_VOICE_ID,
+  getVoiceId,
+  setVoiceId,
+  getChosenVoice,
+  genderOfVoiceId,
+  playVoiceSample,
+  cancelGemini,
+} from "@/lib/geminiVoice";
 
 /**
  * SettingsModal — THE CHATGPT-SHAPE SETTINGS (#55: "move the settings like
@@ -109,10 +116,12 @@ export default function SettingsModal({
   // settled reply aloud when it lands. Off by default (classrooms are
   // loud; the speaker button on each reply covers the want in the moment).
   const [autoSpeak, setAutoSpeakState] = useState(false);
-  // THE MALE BILINGUAL VOICE (#88): the teacher picks Mard/Aurat — MALE is
-  // the default — and hears it with the test button before trusting it.
-  const [voiceGender, setVoiceGenderState] = useState<VoiceGender>("male");
-  const [voiceTestBusy, setVoiceTestBusy] = useState(false);
+  // THE GEMINI VOICE OPTIONS (#91): the teacher picks ONE of the six
+  // Gemini prebuilt voices — the gender (Mard/Aurat) is now DERIVED from
+  // the pick (one source: sd_voice_id; the old separate gender storage
+  // died because it never reached the premium leg).
+  const [voiceId, setVoiceIdState] = useState<string>(DEFAULT_VOICE_ID);
+  const [sampleVoice, setSampleVoice] = useState<string | null>(null);
   // CHUNK A — THE ONE STORE's save state: saving | saved | error — the
   // [Save Changes] button is ALWAYS active and the truth line under it
   // says exactly what happened (no grey fake [Saved] anymore).
@@ -137,8 +146,8 @@ export default function SettingsModal({
     setProfSave("idle");
     setClearArm(false);
     setAutoSpeakState(getAutoSpeak());
-    setVoiceGenderState(getVoiceGender());
-    setVoiceTestBusy(false);
+    setVoiceIdState(getVoiceId());
+    setSampleVoice(null);
     const k = getGeminiKey();
     setSavedKey(k);
     setKeyDraft("");
@@ -245,25 +254,42 @@ export default function SettingsModal({
     }
   };
 
-  /** THE AWAAZ TEST (#88): one tap — the teacher HEARS the chosen gender
-   *  speak both tongues (Urdu script + Roman) before trusting it. Tap again
-   *  kills the chain (the same cancel door the call's barge-in uses). */
-  const handleVoiceTest = () => {
-    if (voiceTestBusy) {
+  /** THE AUDITION (#91): one fixed bilingual line in the picked voice —
+   *  the server pre-records it on the first tap (the TTS cache) and every
+   *  tap after replays it instantly. Tapping the playing row stops it.
+   *  When Gemini audio cannot load (offline / no TTS model on the pool),
+   *  the honest line says so and the English-only device voice demos the
+   *  FALLBACK — the button is never dead. */
+  const handleSample = (id: string) => {
+    if (sampleVoice === id) {
+      cancelGemini();
       cancelSpeak();
-      setVoiceTestBusy(false);
+      setSampleVoice(null);
       return;
     }
-    setVoiceTestBusy(true);
-    speakBilingual(VOICE_TEST_SENTENCE, {
-      gender: voiceGender,
-      onStart: () => setVoiceTestBusy(true),
-      onEnd: () => setVoiceTestBusy(false),
+    setSampleVoice(id);
+    void playVoiceSample(id, {
+      onEnd: () => setSampleVoice(null),
       onError: () => {
-        setVoiceTestBusy(false);
-        flashLine("Is phone par awaaz nahi chal saki", true);
+        setSampleVoice(null);
+        flashLine("Gemini awaaz is waqt nahi — phone ki awaaz demo hai", true);
+        speakBilingual("Main Quill hoon. Yeh aap ke phone ki awaaz hai.", {
+          gender: genderOfVoiceId(id),
+        });
       },
     });
+  };
+
+  /** Picking a voice IS the real selection: the id rides every spoken
+   *  reply (/api/tts) and the phone call (X-Call-Voice) — the #88 defect
+   *  (a choice that changed nothing audible) is structurally dead. */
+  const pickVoice = (id: string) => {
+    setVoiceIdState(id);
+    if (!setVoiceId(id)) {
+      flashSaveFail();
+      return;
+    }
+    flashSaved(`${id} ki awaaz chuni — call aur jawab doni isi mein hongi`);
   };
 
   /** THE BACKUP FILE (#56) — one tap, one file, the whole library. */
@@ -342,7 +368,10 @@ export default function SettingsModal({
     ].filter(Boolean).length;
   })();
   const memoryHint = memoryFactCount > 0 ? `${memoryFactCount} facts yaad hain` : "Abhi kuch yaad nahi";
-  const voiceHint = `${voiceGender === "male" ? "Mard" : "Aurat"} ki awaaz · auto-speak ${autoSpeak ? "chalu" : "band"}`;
+  // THE ONE SOURCE (#91): the gender label derives from the chosen voice —
+  // the old separate Mard/Aurat storage died with the dead-toggle defect.
+  const voiceGender: VoiceGender = genderOfVoiceId(voiceId);
+  const voiceHint = `${voiceId} (${voiceGender === "male" ? "Mard" : "Aurat"}) · auto-speak ${autoSpeak ? "chalu" : "band"}`;
 
   /* ------------------------------------------------------------------ */
   /* THE SECTION PANES (shared by the desktop rail and the mobile drill)  */
@@ -435,10 +464,10 @@ export default function SettingsModal({
           <Volume2 className="w-4 h-4 text-zinc-400 shrink-0" />
           <span className="min-w-0 flex-1">
             <span className="block text-[12.5px] font-semibold text-zinc-700 leading-tight">
-              Quill ki awaaz — {voiceGender === "male" ? "Mard" : "Aurat"}
+              Quill ki awaaz — {voiceId} ({voiceGender === "male" ? "Mard" : "Aurat"})
             </span>
             <span className="block text-[10.5px] text-zinc-400 leading-tight mt-px">
-              Rang, test aur auto-speak — Awaaz section mein
+              Awaaz ke options aur auto-speak — Awaaz section mein
             </span>
           </span>
           <ChevronRight className="w-4 h-4 text-zinc-300 shrink-0" />
@@ -447,15 +476,15 @@ export default function SettingsModal({
     </section>
   );
 
-  /* THE AWAAZ PANE (#88): the male-bilingual voice made a first-class
-     setting — Mard (default) / Aurat chips, a one-tap bilingual test, and
-     the auto-speak toggle that moved here from General (voice lives with
-     voice; General stays about the name and the school). */
+  /* THE AWAAZ PANE (#91): the Gemini voice options made first-class — six
+     real prebuilt voices with their own audition buttons (the pre-recorded
+     sample), Mard/Aurat as the group view of the ONE roster, and the
+     auto-speak toggle that moved here from #88 (voice lives with voice). */
   const voicePane = (
     <section aria-label="Awaaz" role="tabpanel">
       <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
-        Quill <b>Roman Urdu aur English doni</b> bolta hai — awaaz ka rang yahan chunein. Call mein
-        bhi yehi awaaz chalegi.
+        Quill ab <b>Gemini ki asli awaaz</b> bolta hai — ek hi awaaz poora jawab parhti hai, call
+        mein bhi yehi chalegi. Hindi aur Sindhi machine awazain hamesha ke liye band hain.
       </p>
 
       <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Awaaz ka rang">
@@ -467,12 +496,10 @@ export default function SettingsModal({
               role="radio"
               aria-checked={selected}
               onClick={() => {
-                setVoiceGenderState(g);
-                if (!setVoiceGender(g)) {
-                  flashSaveFail();
-                  return;
-                }
-                flashSaved(g === "male" ? "Mard ki awaaz chuni" : "Aurat ki awaaz chuni");
+                // THE GROUP CHIP: picks that group's default voice — a
+                // chip tap alone still changes what the teacher hears.
+                const first = GEMINI_VOICES.find((v) => v.gender === g);
+                if (first) pickVoice(first.id);
               }}
               className={`min-h-[52px] rounded-xl border text-[13px] font-bold transition flex items-center justify-center gap-2 ${
                 selected
@@ -488,24 +515,56 @@ export default function SettingsModal({
         })}
       </div>
       <p className="text-[11px] text-zinc-400 leading-snug mt-1.5">
-        Mard ki awaaz default hai. Aap ke phone par jo male voice maujood hogi wohi use hogi — na
-        mile to awaaz thandi kar ke sunayi jayegi, taake mard jaisi lage.
+        Neeche ki koi bhi awaaz chunein — har awaaz Urdu aur English doni parhti hai. Jo awaaz
+        yahan chuni, wahi phone call mein bhi bolegi.
       </p>
 
-      <button
-        onClick={handleVoiceTest}
-        className={`mt-3 min-h-[48px] w-full rounded-xl border text-[13px] font-bold transition flex items-center justify-center gap-2 ${
-          voiceTestBusy
+      <div className="mt-2 space-y-1.5" role="radiogroup" aria-label="Gemini awaaz ke options">
+        {GEMINI_VOICES.map((v) => {
+          const selected = voiceId === v.id;
+          const busy = sampleVoice === v.id;
+          const pickCls = selected
             ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
-            : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
-        }`}
-        aria-label="Awaaz sun kar dekhein"
-      >
-        <PlayCircle className="w-5 h-5 shrink-0" />
-        {voiceTestBusy ? "Band karein" : "Awaaz sun kar dekhein"}
-      </button>
+            : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50";
+          return (
+            <div key={v.id} className="flex items-stretch gap-1.5">
+              <button
+                role="radio"
+                aria-checked={selected}
+                onClick={() => pickVoice(v.id)}
+                className={`min-h-[48px] flex-1 min-w-0 rounded-xl border px-3 py-1.5 text-left transition flex flex-col justify-center ${pickCls}`}
+                aria-label={`${v.id} awaaz chunein`}
+              >
+                <span className="text-[13px] font-bold leading-tight truncate">
+                  {v.id} · {v.gender === "male" ? "Mard" : "Aurat"}
+                </span>
+                <span
+                  className={`text-[11px] leading-tight mt-0.5 truncate ${
+                    selected ? "text-zinc-300" : "text-zinc-400"
+                  }`}
+                >
+                  {v.note}
+                </span>
+              </button>
+              <button
+                onClick={() => handleSample(v.id)}
+                className={`w-12 shrink-0 rounded-xl border text-[13px] font-bold transition flex items-center justify-center ${
+                  busy
+                    ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
+                    : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
+                }`}
+                aria-label={busy ? `${v.id} ki awaaz band karein` : `${v.id} ki awaaz sun kar dekhein`}
+                title="Sun kar dekhein"
+              >
+                <PlayCircle className="w-5 h-5 shrink-0" />
+              </button>
+            </div>
+          );
+        })}
+      </div>
       <p className="text-[10.5px] text-zinc-400 leading-snug mt-1">
-        Test mein Urdu aur Roman Urdu doni sunein — doni ka lehja isi awaaz mein aayega.
+        ▶ dabayein aur sunein — pehli tap par awaaz record ho kar tayyar hoti hai, uske baad foran
+        chalti hai. Pasand aaye to naam par tap kar ke chun lein.
       </p>
 
       <div className="pt-2 mt-2 border-t border-zinc-100">

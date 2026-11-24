@@ -29,10 +29,12 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-// THE MALE BILINGUAL VOICE (#88): the shared TTS engine lives in voicePick
-// (male-first scorer, script segmenter, gender pref) — this module keeps the
-// public API and the auto-speak preference, never its own voice table.
+// THE GEMINI MOUTH (#91): speak() rides geminiVoice (one chosen Gemini
+// prebuilt voice per reply, real audio from /api/tts) with THIS module's
+// English-only device scorer as the honest fallback; the auto-speak
+// preference stays here. The device scorer itself lives in voicePick.
 import { speakBilingual, cancelSpeak } from "@/lib/voicePick";
+import { speakGemini, cancelGemini, isGeminiBusy, getEffectiveVoiceGender } from "@/lib/geminiVoice";
 
 // ---------------------------------------------------------------------------
 // support detection — lazily read at CALL time (never cached at module load:
@@ -60,9 +62,11 @@ export const VOICE_LANGS: {
   label: string;
   codes: string[]; // tried in order; the first the engine accepts wins
 }[] = [
-  { key: "urdu", label: "اردو", codes: ["ur-PK", "hi-IN"] },
+  // THE COMPLETE BAN (#91): Hindi is gone from the LISTENING chains too —
+  // Urdu dictation rides genuine Urdu recognizers only.
+  { key: "urdu", label: "اردو", codes: ["ur-PK", "ur-IN"] },
   { key: "english", label: "English", codes: ["en-PK", "en-IN", "en-US"] },
-  { key: "sindhi", label: "سنڌي", codes: ["sd-PK", "sd-IN", "hi-IN"] },
+  { key: "sindhi", label: "سنڌي", codes: ["sd-PK", "sd-IN"] },
 ];
 
 /** The Teacher Context medium (an #72 stored KEY or a learned free text)
@@ -171,7 +175,7 @@ export class VoiceEngine {
       const code = String(e?.error ?? "unknown");
       this.active = false;
       // language-not-supported is RETRYABLE: the next code in the chain
-      // (e.g. sd-PK missing on this browser -> sd-IN -> hi-IN) still speaks
+      // (e.g. sd-PK missing on this browser -> sd-IN) still speaks
       // the teacher's tongue well enough to be useful.
       if (code === "language-not-supported" || code === "bad-language") {
         const next = codes.indexOf(rec.lang) + 1;
@@ -306,18 +310,18 @@ export function setAutoSpeak(on: boolean): boolean {
 
 let speakingToken = 0;
 
-/** Speak a chunk of Quill's words — THE MALE BILINGUAL VOICE (#88).
- *  Delegates to lib/voicePick (the shared male-first scorer + the script
- *  segmenter): Roman Urdu/English segments ride the Indian/UK English tier,
- *  Arabic-script segments ride the ur/sd tier, and the gender choice from
- *  Settings → Awaaz (default MALE — the #88 mandate) shapes the pick; a
- *  female/unknown Urdu-tier fallback is deepened via pitch instead of
- *  being played as the old first-match Hindi female voice. Returns false
- *  when the device cannot speak at all (the honest wire). */
+/** Speak a chunk of Quill's words — THE GEMINI MOUTH (#91): the reply is
+ *  spoken by the teacher's chosen Gemini prebuilt voice (one voice end-to-
+ *  end, real audio from /api/tts, the pick that Settings → Awaaz actually
+ *  changes). When Gemini audio cannot load (offline, no TTS model on the
+ *  pool, play refused) the honest device fallback takes over — English
+ *  voices only, gender derived from the chosen voice, Hindi/Sindhi banned.
+ *  Returns true when the chain was accepted (async from here); false only
+ *  when nothing can speak at all. */
 export function speak(text: string): boolean {
   if (!voiceTtsSupported() || !text.trim()) return false;
   const token = ++speakingToken;
-  return speakBilingual(text, {
+  void speakGemini(text, {
     onStart: () => {
       /* the chain started — nothing extra to do here */
     },
@@ -325,18 +329,26 @@ export function speak(text: string): boolean {
       if (token === speakingToken) speakingToken = 0;
     },
     onError: () => {
-      if (token === speakingToken) speakingToken = 0;
+      if (token !== speakingToken) return; // barged — never fall back
+      speakingToken = 0;
+      // THE HONEST FALLBACK: the English-only device voice (gender from
+      // the chosen Gemini voice) — one accepted chain, never two mouths
+      // fighting for the same sentence.
+      speakBilingual(text, { gender: getEffectiveVoiceGender() });
     },
   });
+  return true;
 }
 
 export function stopSpeaking(): void {
   speakingToken = 0;
-  cancelSpeak();
+  cancelGemini(); // the Gemini mouth stops first
+  cancelSpeak(); // and the device fallback chain with it
 }
 
 export function isSpeaking(): boolean {
   if (!voiceTtsSupported()) return false;
+  if (isGeminiBusy()) return true;
   try {
     return window.speechSynthesis.speaking || speakingToken !== 0;
   } catch {

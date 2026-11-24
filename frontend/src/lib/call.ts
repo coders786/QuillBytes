@@ -38,6 +38,12 @@
 
 import { getGeminiKey } from "@/lib/api";
 import { speakBilingual, cancelSpeak } from "@/lib/voicePick";
+import {
+  speakGemini,
+  cancelGemini,
+  getVoiceId,
+  getEffectiveVoiceGender,
+} from "@/lib/geminiVoice";
 
 // ---------------------------------------------------------------------------
 // the shape the UI speaks
@@ -351,6 +357,11 @@ export class CallEngine {
     };
     const key = getGeminiKey();
     if (key) headers["X-Gemini-Key"] = key;
+    // THE TEACHER'S VOICE ON THE CALL (#91): the relay validates the name
+    // against the ONE roster and the live session speaks HER pick — the
+    // #88 defect (a Settings choice that never reached the premium leg)
+    // dies here.
+    headers["X-Call-Voice"] = getVoiceId();
 
     // THE UP WIRE — the stream enqueues a hello frame IMMEDIATELY: a
     // duplex request whose body never emits a byte never dispatches (found
@@ -554,6 +565,7 @@ export class CallEngine {
         if (this.turnHot * frameMs >= TURN_BARGE_MS) {
           try {
             cancelSpeak();
+            cancelGemini(); // the Gemini mouth barges too (#91)
           } catch {
             /* a silent device barges in silence */
           }
@@ -715,19 +727,16 @@ export class CallEngine {
     })();
   }
 
-  /** The walkie's voice: the device speaks Quill's reply — THE MALE
-   *  BILINGUAL VOICE (#88): the shared voicePick engine (male-first by
-   *  default, Urdu-script and Roman segments each ride their own best
-   *  tongue) replaces the old first-match pick that landed on female
-   *  Hindi voices. */
+  /** The walkie's voice: the device speaks Quill's reply — THE GEMINI
+   *  MOUTH (#91): the teacher's chosen Gemini prebuilt voice, one voice
+   *  end-to-end (no more "male for a single second" then a Hindi-accented
+   *  swap). When Gemini audio cannot load, the honest English-only device
+   *  fallback takes over, gendered by the chosen voice — Hindi/Sindhi are
+   *  banned from every mouth. */
   private speakDevice(text: string): void {
     try {
-      if (!("speechSynthesis" in window)) {
-        this.cb.onStatus("Aap ki baari — boliye");
-        return;
-      }
-      const ok = speakBilingual(text, {
-        rate: 0.98,
+      void speakGemini(text, {
+        voiceId: getVoiceId(),
         onStart: () => {
           this.turnSpeaking = true;
           this.cb.onSpeaking?.(true);
@@ -739,16 +748,32 @@ export class CallEngine {
           if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
         },
         onError: () => {
-          this.turnSpeaking = false;
-          this.cb.onSpeaking?.(false);
-          if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
+          // THE HONEST FALLBACK (once): the English-only device voice —
+          // the same statuses the Gemini chain promised.
+          this.turnSpeaking = true;
+          this.cb.onSpeaking?.(true);
+          this.cb.onStatus("Quill bol raha hai…");
+          const ok = speakBilingual(text, {
+            gender: getEffectiveVoiceGender(),
+            rate: 0.98,
+            onEnd: () => {
+              this.turnSpeaking = false;
+              this.cb.onSpeaking?.(false);
+              if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
+            },
+            onError: () => {
+              this.turnSpeaking = false;
+              this.cb.onSpeaking?.(false);
+              if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
+            },
+          });
+          if (!ok) {
+            this.turnSpeaking = false;
+            this.cb.onSpeaking?.(false);
+            this.cb.onStatus("Aap ki baari — boliye");
+          }
         },
       });
-      if (!ok) {
-        this.turnSpeaking = false;
-        this.cb.onSpeaking?.(false);
-        this.cb.onStatus("Aap ki baari — boliye");
-      }
     } catch {
       this.cb.onStatus("Aap ki baari — boliye");
     }
@@ -934,6 +959,7 @@ export class CallEngine {
     }, 250);
     try {
       cancelSpeak();
+      cancelGemini(); // full stop kills both mouths (#91)
     } catch {
       /* a silent device stays silent */
     }
