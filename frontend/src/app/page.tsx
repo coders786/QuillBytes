@@ -22,7 +22,7 @@ import RecalledPaperCard from "@/components/chat/RecalledPaperCard";
 import { RetryCard, RetryChips, type RetryNotice } from "@/components/chat/RetryCard";
 import SaveFormatCard from "@/components/chat/SaveFormatCard";
 import ReferenceCard from "@/components/chat/ReferenceCard";
-import MemoryStrip from "@/components/chat/MemoryStrip";
+// MemoryStrip moved to SettingsModal (#85) — the chat transcript no longer imports it.
 import OnboardingFlow from "@/components/chat/OnboardingFlow";
 import VoiceSpeakButton from "@/components/chat/VoiceSpeakButton";
 import HelpSheet from "@/components/chat/HelpSheet";
@@ -2361,6 +2361,17 @@ export default function ChatPage() {
     return () => clearTimeout(t);
   }, [vision.state]);
 
+  // THE STUCK-PILL WATCHDOG (#85, user mandate: "it's been 20 minutes still
+  // showing sheet check ho rahi hai"): the "checking" state has a HARD
+  // ceiling — 180s after it lights, whatever hung (the capture raster, the
+  // VLM leg, a frozen tab) stops owning the pill and it stands down
+  // honestly. No state can hold "checking" hostage anymore.
+  useEffect(() => {
+    if (vision.state !== "checking") return;
+    const t = setTimeout(() => setVision({ state: "idle" }), 180_000);
+    return () => clearTimeout(t);
+  }, [vision.state, vision.issues]);
+
   useEffect(() => {
     const doc = session?.document;
     if (!isHtmlArtifact(doc) || sending) return;
@@ -2388,7 +2399,14 @@ export default function ChatPage() {
         // froze ~1.5s on every landing). The QA round waits for the pop
         // to finish and skips itself while the tab is hidden.
         await new Promise((r) => setTimeout(r, 1600));
-        if (cancelled || tabIsHidden()) return;
+        if (cancelled) return;
+        if (tabIsHidden()) {
+          // THE HONEST EXIT (#85): a hidden tab skips its QA round — but the
+          // pill must not keep pretending the check is running. Stand down;
+          // the round re-runs when the mark/arrival re-arms the effect.
+          setVision({ state: "idle" });
+          return;
+        }
         const shots =
           (await captureRef.current?.capturePages(1.0)) ||
           (await previewRef.current?.capturePages(1.0)) ||
@@ -3553,7 +3571,13 @@ export default function ChatPage() {
      asked for in the chat, anchored with the Mark tool. */
 
   return (
-    <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-hidden">
+    // THE CLIP LAW (#85, user mandate — the screenshots showed content
+    // pushed off-screen and the rail's search bar clipped): `overflow-clip`
+    // instead of `overflow-hidden` — a clip container can NEVER be scrolled
+    // (a hidden one can, programmatically: the browser's focus auto-scroll
+    // and select-popups shifted the WHOLE app sideways/up). Nothing escapes
+    // the viewport, and nothing can drag the frame.
+    <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-clip">
       {/* Desktop rail — collapsed to a slim strip (user mandate: every
           surface can close) or the full quiet rail. */}
       {railCollapsed ? (
@@ -4537,10 +4561,12 @@ export default function ChatPage() {
               </button>
             )}
 
-            {/* THE TEACHER CONTEXT STRIP (#71): the honest one-line memory —
-                what Quill carries across ALL chats. Sparse profile renders
-                nothing; this is trust made visible, not chrome. */}
-            <MemoryStrip profile={teacherMemory} current={currentIntake} />
+            {/* THE TEACHER CONTEXT STRIP — RETIRED FROM THE CHAT (#85, user
+                mandate: "quill's memory is shit and it shouldn't show here
+                it should only show in settings"). The memory line no longer
+                rides every turn of the conversation; the same truth (and
+                the current chat's working facts) lives in Settings under
+                "Quill ki yaad". The chat stays chat. */}
 
             {/* THE REFERENCE CARD (#71, the lean web search): after a paper
                 lands, the topic's open study material — YouTube explainers
@@ -5005,6 +5031,11 @@ export default function ChatPage() {
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onRedoProfile={handleRedoProfile}
+        // THE MEMORY'S NEW HOME (#85, user mandate: memory shows in settings
+        // only): the persona + the current chat's working facts render in
+        // the settings panel's "Quill ki yaad" section — never in the chat.
+        memoryProfile={teacherMemory}
+        memoryCurrent={currentIntake}
       />
 
       {/* THE ONE VOICE DOOR (#81) — the call lives in the floating bubble

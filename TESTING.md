@@ -1,0 +1,111 @@
+# TESTING.md — THE TEST LEDGER
+
+**The law of this file (user mandate, 2026-11-24):** this ledger holds ONLY
+the things that are currently IN TEST. It is the staging list between
+"shipped" and "part of the product".
+
+- **Test confirmed** → the feature graduates into the product, its entry is
+  REMOVED from this file, and the real docs/worklog carry it.
+- **Test unsuccessful** → the feature's code is REMOVED from the repo and
+  the entry is removed from this file the same day. No zombie experiments.
+
+Every entry states: what is being tested, where the code lives, how to test
+it, the pass criteria, and the current status. Nothing else lives here.
+
+---
+
+## 1. Gemma 4 test engines — the paper engine's TEST picks
+
+**What:** two Gemma 4 models exposed in THE BRAINS panel's "Paper engine"
+picker as explicitly-labelled TEST options, so the teacher can try a
+low-503 / high-rate-limit family on real formatting work (the "non-OCR,
+no-image-needed" jobs — e.g. plain-text Sindhi formatting).
+
+**Where:**
+- `frontend/src/lib/api.ts` → `PAPER_MODELS` (the two TEST rows)
+- `backend/app/services/compose_agent.py` → `PAPER_MODEL_REGISTRY`
+  (mirror of the picker; unknown ids fall back to `auto`)
+- `backend/app/services/document_architect.py` → the gemma wire law
+  (`_GEMMA_MODEL_RE`; thinking config omitted, code-execution tool kept)
+- `backend/app/services/compose_agent.py` → `_healthy_chain` (an explicit
+  non-chain pick now LEADS the engine chain instead of being ignored)
+
+**Wire truth (probed from production egress, 2026-11-24):**
+
+| model | plain ping | thinking_level | code-execution tool |
+|---|---|---|---|
+| `gemma-4-26b-a4b-it` | ok — 2.4s | 400 REJECTED | ok — 1.2s |
+| `gemma-4-31b-it` | ok — 27s (after one 503) | 400 REJECTED | ok — 48s |
+
+The user mandate asked for "medium thinking" on the gemma — the model
+family itself refuses the knob (`400 INVALID_ARGUMENT: Thinking level is
+not supported for this model`), so the shipped shape is the honest one:
+code execution ON, thinking config OMITTED. That divergence is recorded
+here deliberately.
+
+**How to test:** pick `Gemma 4 Fast (TEST)` in the Paper engine picker →
+send a plain-text formatting ask ("is sindhi paper mein sirf section B ke
+questions rakho aur numbering theek karo") in a chat that has a document.
+Verify the reply lands, the A4 re-renders correctly, and the engine stamp
+in the message meta shows the gemma id.
+
+**Pass criteria:**
+1. A full create turn (no photos) completes on the gemma pick with a
+   correct A4 artifact (page geometry intact, numbering right).
+2. A text-only edit turn sweeps exactly what the words name.
+3. The turn is not slower than the same job on `auto` beyond 2x.
+4. Zero 400s in the backend logs for the turn (the wire stays legal).
+
+**Status:** IN TEST — shipped #85. Not yet exercised on a real full
+document turn by the teacher.
+
+**Removal note:** if the gemma family cannot complete a real paper turn
+cleanly (garbage html, wire 400s, timeouts), the two registry entries, the
+picker rows and the `_GEMMA_MODEL_RE` branch are removed together and this
+section closes. If confirmed good, the entries graduate into the registry
+proper and this section closes.
+
+---
+
+## 2. The candidate engine probe — `/api/compose/ping/engine?model=...`
+
+**What:** the diagnostics ping accepts `model`, `thinking` and `tools`
+query params and fires ONE minimal generate on an arbitrary engine id
+through the real key pool — the gate any future test model passes before
+it earns a registry seat (proof from the real egress, never guesswork).
+
+**Where:** `backend/app/api/compose.py` (`compose_engine_ping`) +
+`backend/app/services/compose_agent.py` (`_engine_candidate_ping`).
+
+**How to test:** `curl ".../api/compose/ping/engine?model=gemma-4-31b-it"`
+→ `{"ok":true,...}`; `...&thinking=medium` → the honest 400 the model
+family gives. Any model id can be proven or rejected in one request.
+
+**Pass criteria:** diagnostics only, no user data, never retried — already
+met at ship. This endpoint is diagnostics infrastructure, not a feature.
+
+**Status:** CONFIRMED (it produced the wire truth above). Graduates with
+the next ledger cleanup — kept here until the gemma test settles so the
+probe stays documented alongside what it proved.
+
+---
+
+## 3. The overflow-clip law — the app frame can never be dragged
+
+**What:** the app root uses `overflow-clip` instead of `overflow-hidden`.
+A hidden container can still be scrolled PROGRAMMATICALLY (the browser's
+focus auto-scroll / native select popups shift the whole app sideways or
+up — the reported "search bar clipped at the top" and "content pushed
+off-screen"); a clip container cannot be scrolled at all.
+
+**Where:** `frontend/src/app/page.tsx` (the root wrapper's class).
+
+**How to test:** at any viewport (mobile 360px, tablet 768px, desktop),
+open the drawer, open the brains select popup, focus every input — the
+frame must never shift; nothing may ever appear clipped at the screen's
+right edge from a scrolled ancestor.
+
+**Pass criteria:** zero horizontal/vertical drift of the app frame through
+a full working session; the drawer, modal and transcript all behave.
+
+**Status:** IN TEST — shipped #85.

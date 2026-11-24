@@ -87,6 +87,9 @@ MAX_ONBOARDING_QUESTIONS = 7
 TITLE_RE = re.compile(r"<title>(.*?)</title>", re.S | re.I)
 H1_RE = re.compile(r"<h1[^>]*>(.*?)</h1>", re.S | re.I)
 PAGE_DIV_RE = re.compile(r"class\s*=\s*[\"'][^\"']*\bpage\b[^\"']*[\"']", re.I)
+# THE GEMMA FAMILY (#85): the test models — the thinking knob is not on
+# this family's wire (400 INVALID_ARGUMENT), the code-execution tool is.
+_GEMMA_MODEL_RE = re.compile(r"^gemma", re.I)
 
 _AUTHOR_SYSTEM_PROMPT: Optional[str] = None
 
@@ -690,11 +693,22 @@ def author_document(
     waives the language thinking floors on a proven no-ink-reading round
     (see thinking_config_for — the 'output quickly' mandate)."""
     is_legacy = DOCUMENT_MODEL.startswith("gemini-2.5")
-    thinking = thinking_config_for(
-        types, is_legacy, language, weight,
-        thinking_floor_override=thinking_floor_override,
-    )
     gen_model = model or DOCUMENT_MODEL
+    # THE GEMMA WIRE LAW (#85): the gemma-4 family PROVED on the real wire
+    # (the candidate probe, 2026-11-24) that it REJECTS thinking_level with
+    # a 400 INVALID_ARGUMENT while ACCEPTING the code-execution tool. The
+    # thinking config is OMITTED on a gemma id — the engine still reads with
+    # its python eyes and writes the full document; only the thinking knob
+    # (which the model does not have) is left off.
+    _is_gemma = bool(_GEMMA_MODEL_RE.match(gen_model))
+    thinking = (
+        None
+        if _is_gemma
+        else thinking_config_for(
+            types, is_legacy, language, weight,
+            thinking_floor_override=thinking_floor_override,
+        )
+    )
     blocks: List[str] = []
     if base_html:
         blocks.append(
@@ -724,7 +738,9 @@ def author_document(
     contents_out = list(conversation_contents or []) + [
         types.Content(role="user", parts=[types.Part.from_text(text="\n\n".join(blocks))])
     ]
-    config = types.GenerateContentConfig(
+    # The config dict is built in steps so a gemma id can omit the thinking
+    # knob entirely (the model 400s on it) while keeping every other law.
+    _config_kwargs: Dict[str, Any] = dict(
         # TEMPERATURE 0.15 (user mandate 2026-11-22: "lower the temperature",
         # was 0.3 — itself an earlier drop from 0.55): the author engine
         # writes school documents and predicted-paper pattern work — a
@@ -733,7 +749,6 @@ def author_document(
         # without the guessy drift.
         temperature=0.15,
         max_output_tokens=MAX_DOCUMENT_TOKENS,
-        thinking_config=thinking,
         system_instruction=_author_system_prompt(),
         # CODE EXECUTION ON THE PAPER MODEL (user mandate 2026-11-24: "use
         # code execution on paper model" — "if it's thinking than it should
@@ -751,6 +766,11 @@ def author_document(
             None if is_legacy else [types.Tool(code_execution=types.ToolCodeExecution())]
         ),
     )
+    # The gemma wire law: the thinking knob rides ONLY when the engine has
+    # one (None on gemma ids — the model rejects the field with a 400).
+    if thinking is not None:
+        _config_kwargs["thinking_config"] = thinking
+    config = types.GenerateContentConfig(**_config_kwargs)
 
     def _pull(resp: Any) -> str:
         raw = (getattr(resp, "text", "") or "").strip()

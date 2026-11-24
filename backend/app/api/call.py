@@ -535,13 +535,23 @@ def call_capabilities(
     if own_key:
         BYOK_KEY_VAR.set(own_key)
     disc = _discover_models()
+    # THE TEXT-FAMILY ROSTER (#85): the discovery already holds every model
+    # name the pool can see — surfacing the general-purpose (non-audio) half
+    # lets a test-model candidate (the gemma family) be picked from the LIVE
+    # roster instead of guessed. Capped; audio families stay in audio_models.
+    _names = disc.get("names") or []
     return {
         "keys": len(_candidate_keys()),
         "live_model": disc.get("live"),
         "live_from_env": disc.get("live_from_env", False),
         "stt_model": disc.get("stt"),
-        "models_seen": len(disc.get("names") or []),
+        "models_seen": len(_names),
         "audio_models": disc.get("audio_models") or [],
+        "text_models": [
+            n for n in _names
+            if not any(h in n for h in _AUDIO_HINTS)
+        ][:80],
+        "gemma_models": [n for n in _names if "gemma" in n.lower()][:40],
         "discovery_error": disc.get("error"),
         "leg_cap_s": LEG_CAP_S,
         "walkie": "always available (device VAD + /voice/call/turn)",

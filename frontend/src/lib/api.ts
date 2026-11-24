@@ -1097,8 +1097,11 @@ export interface ChatModelOption {
 }
 
 export const CHAT_MODELS: ChatModelOption[] = [
+  // THE ONE FLASH-LITE (#85, user mandate: "why two flash lite"): the
+  // duplicate row died — "auto" IS the Flash-Lite chat brain (the #83
+  // architecture law server-side), so the picker shows one honest row per
+  // brain. A stored direct-pick id migrates below.
   { id: "auto", label: "Flash-Lite", desc: "hamesha tez aur bharosemand (default)" },
-  { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "tez aur bharosemand" },
   { id: "gemini-3.5-flash", label: "Flash", desc: "balanced" },
   { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "sab se strong" },
 ];
@@ -1165,6 +1168,15 @@ export const PAPER_MODELS: ChatModelOption[] = [
   { id: "gemini-3.6-flash", label: "Paper 3.6", desc: "vision-strong" },
   { id: "gemini-3.7-flash", label: "Paper 3.7", desc: "strongest, slower" },
   { id: "gemini-3.8-flash", label: "Paper 3.8", desc: "newest" },
+  // THE TEST MODELS (#85, user mandate: "use gemma 4 most powerful model
+  // with medium thinking and code execution to format and do non ocr work
+  // that doesn't need images like sindhi so add it as a test model"). The
+  // wire probe (2026-11-24) proved: code execution ACCEPTED on both,
+  // thinking_level REJECTED on the family (400) — so the desc says the
+  // honest shape. See TESTING.md at the repo root for the promotion/removal
+  // ledger.
+  { id: "gemma-4-26b-a4b-it", label: "Gemma 4 Fast (TEST)", desc: "code execution on · no thinking · sab se tez, low 503" },
+  { id: "gemma-4-31b-it", label: "Gemma 4 31B (TEST)", desc: "code execution on · no thinking · strongest, slower" },
 ];
 
 export const DEFAULT_PAPER_MODEL = PAPER_MODELS[0].id;
@@ -2307,6 +2319,9 @@ export async function runVisionQA(
   docId: string,
   screenshots: string[]
 ): Promise<VisionQAResult> {
+  // (Bounded by backgroundFetch's own 240s abort — the #85 stuck-pill fix
+  // lives in the page-level watchdog: the "checking" state itself can never
+  // outlive a round, whatever step hung.)
   const res = await backgroundFetch(`${API_BASE}/compose/${sessionId}/vision-qa`, {
     method: "POST",
     headers: getHeaders({ "Content-Type": "application/json" }),

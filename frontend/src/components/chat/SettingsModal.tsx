@@ -1,18 +1,20 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, ChevronRight, Download, ExternalLink, Eye, EyeOff, FileJson, KeyRound, Loader2, ShieldCheck, Trash2, Upload, UserRound, X } from "@/components/icons";
+import { CheckCircle2, Brain, ChevronRight, Download, ExternalLink, Eye, EyeOff, FileJson, KeyRound, Loader2, ShieldCheck, Trash2, Upload, UserRound, X } from "@/components/icons";
 import {
   geminiKeyLooksValid,
   getGeminiKey,
   getProfile,
   saveGeminiKey,
   saveProfile,
+  type TeacherMemoryProfile,
   type TeacherProfile,
 } from "@/lib/api";
 import { downloadBackup, restoreFromBackupFile } from "@/lib/backup";
 import { localChatCount } from "@/lib/chatStore";
 import { getAutoSpeak, setAutoSpeak, stopSpeaking } from "@/lib/voice";
+import MemoryStrip from "@/components/chat/MemoryStrip";
 
 /**
  * SettingsModal — THE CHATGPT-SHAPE SETTINGS (#55: "move the settings like
@@ -47,14 +49,20 @@ interface Props {
   onClose: () => void;
   /** #72: the FIRST MEETING redo door — re-opens the branching wizard. */
   onRedoProfile?: () => void;
+  /** THE MEMORY'S NEW HOME (#85, user mandate: "quill's memory... shouldn't
+   *  show here [chat] it should only show in settings"): the persona facts
+   *  and the current chat's working facts render in the memory section —
+   *  the chat transcript no longer carries them. */
+  memoryProfile?: TeacherMemoryProfile | null;
+  memoryCurrent?: Record<string, unknown> | null;
 }
 
 const inputCls =
   "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition";
 
-type Tab = "profile" | "backup" | "key";
+type Tab = "profile" | "memory" | "backup" | "key";
 
-export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
+export default function SettingsModal({ open, onClose, onRedoProfile, memoryProfile, memoryCurrent }: Props) {
   const [tab, setTab] = useState<Tab | null>(null); // null = the index (mobile root)
   const [profile, setProfile] = useState<TeacherProfile>({ name: "", school: "" });
   const [dirty, setDirty] = useState(false);
@@ -216,6 +224,10 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
   const profileHint = profile.name.trim() || "Aap ka naam";
   const backupHint = `${backupCount} chat${backupCount === 1 ? "" : "s"} is phone par`;
   const keyHint = savedKey ? "Apni key chalu" : "QuillBit ka shared key";
+  const memoryHint =
+    memoryProfile && (memoryProfile.role || memoryProfile.class_level || memoryProfile.board)
+      ? "Quill aap ka context yaad hai"
+      : "Abhi kuch yaad nahi";
 
   /* ------------------------------------------------------------------ */
   /* THE SECTION PANES (shared by the desktop rail and the mobile drill)  */
@@ -489,6 +501,40 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
     </section>
   );
 
+  // THE MEMORY'S NEW HOME (#85, user mandate: the memory strip left the
+  // chat transcript — "it should only show in settings"). One calm section:
+  // what Quill remembers (persona + this chat's working facts via the
+  // MemoryStrip renderer), what it means, and the redo door.
+  const memoryPane = (
+    <section className="p-4 space-y-3" aria-label="Quill ki yaad">
+      <div>
+        <h3 className="text-[15px] font-bold text-zinc-900">Quill ki yaad</h3>
+        <p className="text-[12px] text-zinc-500 leading-relaxed mt-0.5">
+          Ye context Quill har chat mein yaad rakhta hai — documents isi
+          hisaab se bante hain. Chat ki screen par ye line nahi dikhti; sirf
+          yahan.
+        </p>
+      </div>
+      <MemoryStrip profile={memoryProfile ?? null} current={memoryCurrent ?? null} />
+      {!memoryProfile || !(memoryProfile.role || memoryProfile.class_level || memoryProfile.board) ? (
+        <p className="text-[12px] text-zinc-500 leading-relaxed">
+          Abhi kuch yaad nahi — pehla document banate hi Quill seekhna shuru
+          kar dega.
+        </p>
+      ) : null}
+      {onRedoProfile && (
+        <button
+          onClick={onRedoProfile}
+          className="h-11 px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-xs font-bold flex items-center gap-1.5 transition"
+          title="Profile sawalat dobara kholein"
+        >
+          <UserRound className="w-4 h-4 text-zinc-400" />
+          Yaad badalni hai? Profile dobara bharein
+        </button>
+      )}
+    </section>
+  );
+
   const SECTION_DEFS: {
     id: Tab;
     label: string;
@@ -496,18 +542,21 @@ export default function SettingsModal({ open, onClose, onRedoProfile }: Props) {
     hint: () => string;
   }[] = [
     { id: "profile", label: "General", icon: UserRound, hint: () => profileHint },
+    { id: "memory", label: "Yaad", icon: Brain, hint: () => memoryHint },
     { id: "backup", label: "Backup", icon: Download, hint: () => backupHint },
     { id: "key", label: "AI Key", icon: KeyRound, hint: () => keyHint },
   ];
 
   const PANE: Record<Tab, React.ReactNode> = {
     profile: profilePane,
+    memory: memoryPane,
     backup: backupPane,
     key: keyPane,
   };
 
   const PANE_LABEL: Record<Tab, string> = {
     profile: "General",
+    memory: "Yaad",
     backup: "Backup",
     key: "AI Key",
   };

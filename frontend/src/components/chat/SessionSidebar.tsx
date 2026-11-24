@@ -6,18 +6,20 @@ import type { ComposeSessionSummary } from "@/lib/api";
 import { getProfile } from "@/lib/api";
 
 /**
- * SessionSidebar — THE ELDER-FRIENDLY RAIL (#71, user mandate):
- * "Keep the sidebar spacious, high-contrast, and unmistakable — fewer
- * nested icons, clearer labels, and forgiving tap targets... 3 Flat
- * Sections Only: New Paper (big primary button at the top), Recent Papers
- * (simple list showing Title + Date), Saved Template & Help (one-tap)."
+ * SessionSidebar — THE QUIET RAIL (#85, user mandate — the prod screenshots
+ * caught the elder-friendly labeled buttons eating the row: titles clipped
+ * to ONE letter while [Kholein][Copy][trash] filled the card):
+ * "Make the card itself clickable to open the document instead of needing a
+ * giant Kholein button on every row. Shrink & de-emphasize secondary
+ * actions... compact icon-only buttons. Enforce text truncation."
  *
- * THE LAW OF THE ROWS (same mandate): 48-56px targets, 16px body text,
- * crisp borders, high contrast — and NEVER a hover-only or kebab-hidden
- * control. Every row carries its own always-visible labeled buttons:
- * [Kholein] opens, [Copy] duplicates ("make another like last time" in one
- * tap — the Teacher Context rides the copy), [Hataein] deletes with a
- * two-tap confirm. No ... menus anywhere.
+ * THE LAW OF THE ROWS (rewritten): the WHOLE ROW opens the chat (one tap,
+ * the honest primary action), the title carries the visual weight with
+ * hard truncate (flex-1 min-w-0), the date stays small and muted, and the
+ * secondary actions are COMPACT ICON-ONLY buttons (Copy, delete) that are
+ * always visible — never hover-hidden, never a kebab. Delete keeps its
+ * two-tap confirm (labeled Haan/Nahi — the one place words still earn
+ * their width). 44px+ tap targets everywhere.
  *
  * THE ACCOUNT CHIP (#55) stays: the settings door is the last row of the
  * rail — copied from ChatGPT, never scrolled away.
@@ -208,23 +210,61 @@ export default function SessionSidebar({
                 return (
                   <li
                     key={s.id}
-                    className={`rounded-xl border transition ${
+                    className={`rounded-xl border transition overflow-hidden ${
                       active
                         ? "border-zinc-900/15 bg-zinc-100"
                         : "border-zinc-200 bg-white hover:border-zinc-300 hover:bg-zinc-50"
                     }`}
                   >
-                    {/* THE ROW: title + when, 56px minimum, crisp border.
-                        Tapping the title text opens too — but the labeled
-                        buttons are the honest primary targets. */}
-                    <div className="flex items-center gap-2 pl-3 pr-2 py-2 min-h-[60px]">
-                      <button
+                    {/* THE ROW (#85): the whole card opens the chat. Title
+                        carries the weight with hard truncate; the actions
+                        are compact icon-only buttons — always visible, never
+                        a kebab, never hover-hidden. Delete keeps the two-tap
+                        labeled confirm. */}
+                    {confirmingId === s.id ? (
+                      <div className="flex items-center gap-2 pl-3 pr-2 py-2 min-h-[52px]">
+                        <span className="text-[12.5px] font-semibold text-red-600 whitespace-nowrap">
+                          Delete pakka?
+                        </span>
+                        <span className="flex-1" />
+                        <button
+                          onClick={() => {
+                            onDelete(s.id);
+                            setConfirmingId(null);
+                          }}
+                          className="h-9 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[13px] font-bold flex items-center gap-1 transition"
+                          title="Delete pakka karein"
+                          aria-label="Delete pakka karein"
+                        >
+                          <Check className="w-4 h-4" strokeWidth={2.5} />
+                          Haan
+                        </button>
+                        <button
+                          onClick={() => setConfirmingId(null)}
+                          className="h-9 px-2.5 rounded-lg border border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-100 text-[13px] font-bold transition"
+                          title="Rehne dein"
+                          aria-label="Delete cancel karein"
+                        >
+                          Nahi
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        role="button"
+                        tabIndex={0}
                         onClick={() => onSelect(s.id)}
-                        className="flex-1 min-w-0 flex items-start gap-2.5 text-left"
+                        onKeyDown={(e) => {
+                          if (e.key === "Enter" || e.key === " ") {
+                            e.preventDefault();
+                            onSelect(s.id);
+                          }
+                        }}
+                        className="flex items-center gap-2 pl-3 pr-2 py-2 min-h-[52px] cursor-pointer"
                         title={s.title}
+                        aria-label={`${s.title} kholein`}
                       >
                         <FileText
-                          className={`w-5 h-5 shrink-0 mt-1 ${
+                          className={`w-[18px] h-[18px] shrink-0 ${
                             active
                               ? "text-zinc-900"
                               : s.has_paper
@@ -233,77 +273,44 @@ export default function SessionSidebar({
                           }`}
                           strokeWidth={active ? 2.25 : 2}
                         />
-                        <span className="min-w-0 flex-1">
+                        <span className="flex-1 min-w-0">
                           <span
-                            className={`block truncate text-[16px] leading-snug ${
+                            className={`block truncate text-[14.5px] leading-snug ${
                               active ? "font-bold text-zinc-900" : "font-semibold text-zinc-800"
                             }`}
                           >
                             {s.title}
                           </span>
                           {when && (
-                            <span className="block truncate text-[13px] text-zinc-500 leading-snug mt-0.5">
+                            <span className="block truncate text-[11.5px] text-zinc-400 leading-snug mt-0.5">
                               {when}
                             </span>
                           )}
                         </span>
-                      </button>
-                      {/* ALWAYS-VISIBLE CONTROLS (#71 mandate): clear words,
-                          never a kebab, never a hover state. */}
-                      {confirmingId === s.id ? (
-                        <span className="flex items-center gap-1.5 shrink-0">
-                          <span className="text-[12.5px] font-semibold text-red-600 whitespace-nowrap">
-                            Pakka?
-                          </span>
-                          <button
-                            onClick={() => {
-                              onDelete(s.id);
-                              setConfirmingId(null);
-                            }}
-                            className="h-9 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[13px] font-bold flex items-center gap-1 transition"
-                            title="Delete pakka karein"
-                            aria-label="Delete pakka karein"
-                          >
-                            <Check className="w-4 h-4" strokeWidth={2.5} />
-                            Haan
-                          </button>
-                          <button
-                            onClick={() => setConfirmingId(null)}
-                            className="h-9 px-2.5 rounded-lg border border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-100 text-[13px] font-bold transition"
-                            title="Rehne dein"
-                            aria-label="Delete cancel karein"
-                          >
-                            Nahi
-                          </button>
-                        </span>
-                      ) : (
-                        <span className="flex items-center gap-1.5 shrink-0">
-                          <button
-                            onClick={() => onSelect(s.id)}
-                            className="h-9 px-2.5 rounded-lg bg-zinc-900 hover:bg-zinc-700 active:scale-[0.98] text-white text-[13px] font-bold flex items-center gap-1 transition"
-                            title="Ye paper kholein"
-                            aria-label={`${s.title} kholein`}
-                          >
-                            Kholein
-                          </button>
+                        <span className="flex items-center gap-0.5 shrink-0">
                           {onDuplicate && (
                             <button
-                              onClick={() => onDuplicate(s.id)}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onDuplicate(s.id);
+                              }}
                               disabled={busy}
-                              className="h-9 px-2.5 rounded-lg border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 active:scale-[0.98] text-[13px] font-bold flex items-center gap-1 transition disabled:opacity-60"
+                              className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-800 hover:bg-zinc-100 active:scale-[0.96] transition disabled:opacity-60"
                               title="Isi jaisa naya banayein — copy"
                               aria-label={`${s.title} ki copy banayein`}
                             >
                               {busy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <Loader2 className="w-4 h-4 animate-spin" />
                               ) : (
-                                <Copy className="w-3.5 h-3.5" strokeWidth={2.25} />
+                                <Copy className="w-4 h-4" strokeWidth={2} />
                               )}
-                              Copy
                             </button>
                           )}
                           <button
-                            onClick={() => setConfirmingId(s.id)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setConfirmingId(s.id);
+                            }}
                             className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-red-600 hover:bg-red-50 transition"
                             title="Chat hataein"
                             aria-label={`${s.title} hataein`}
@@ -311,8 +318,8 @@ export default function SessionSidebar({
                             <Trash2 className="w-4 h-4" strokeWidth={2} />
                           </button>
                         </span>
-                      )}
-                    </div>
+                      </div>
+                    )}
                   </li>
                 );
               })}

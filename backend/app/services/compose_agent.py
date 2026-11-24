@@ -158,7 +158,6 @@ MAX_BATCH_PAGES = MAX_IMAGES_PER_TURN
 # over the default.
 CHAT_MODEL_REGISTRY: Dict[str, str] = {
     "auto": "Flash-Lite — one steady chat brain (default)",
-    "gemini-3.5-flash-lite": "Flash-Lite — fast & steady",
     "gemini-3.5-flash": "Flash — balanced",
     "gemini-3.7-flash": "Flash 3.7 — strongest",
 }
@@ -223,6 +222,17 @@ PAPER_MODEL_REGISTRY: Dict[str, str] = {
     "gemini-3.6-flash": "Flash 3.6 — vision-strong",
     "gemini-3.7-flash": "Flash 3.7 — strongest (slower on heavy documents)",
     "gemini-3.8-flash": "Flash 3.8 — newest",
+    # THE TEST MODELS (#85, user mandate: "use gemma 4 most powerful model
+    # ... add it as a test model so i can test it because it will gonna have
+    # low rate of 503 or high rate limiting"). PROVEN ON THE REAL WIRE
+    # 2026-11-24 (the /compose/ping/engine candidate probe):
+    #   - both ACCEPT the code-execution tool (ok, 1.2s / 48s);
+    #   - both REJECT thinking_level (400 INVALID_ARGUMENT: "Thinking level
+    #     is not supported for this model") — the author engine omits the
+    #     thinking config on gemma ids, so the wire stays legal;
+    #   - the 26b-a4b answered a plain ping in 2.4s, the 31b in 27s.
+    "gemma-4-26b-a4b-it": "TEST — Gemma 4 Fast: code execution on, no thinking (fastest, low 503)",
+    "gemma-4-31b-it": "TEST — Gemma 4 31B (strongest): code execution on, no thinking (slower)",
 }
 # SMART MODELING FOR THE PAPER ENGINE (user mandate): "use Smart modeling for
 # paper vision and ocr and it's creation not just for chat model" — "auto"
@@ -1398,14 +1408,18 @@ def _healthy_chain(head: Optional[str] = None) -> List[str]:
     """The chain ordered cursor-first (the model that last answered goes
     first), with `head` forced to the front when it is a known engine — the
     teacher's pick / the router's route always rides FIRST; the chain only
-    matters when that engine is sick."""
+    matters when that engine is sick. AN EXPLICIT PICK OUTSIDE THE CHAIN
+    (the #85 test models — the gemma family) rides FIRST TOO, with the
+    chain behind it as the sickness net: a deliberate pick must never be
+    silently swapped for a default engine."""
     n = len(_ENGINE_CHAIN)
     ordered = [_ENGINE_CHAIN[(_ENGINE_CHAIN_CURSOR["i"] + k) % n] for k in range(n)]
     if head in _ENGINE_CHAIN:
         ordered = [head] + [m for m in ordered if m != head]
-    else:
-        # an unknown head (stale pick) — the chain's own order stands
-        pass
+    elif head:
+        # an explicit pick outside the chain (test model) leads; the chain
+        # only answers when the pick itself is retryable-sick
+        ordered = [head] + [m for m in ordered if m != head]
     return ordered
 
 
@@ -2972,6 +2986,37 @@ def AGENT_PING_HEAVY(client: Any) -> str:
     _genai, types = _ensure_sdk()
     response = _agent_generate(
         client, types, "Reply with exactly: ok", AGENT_SYSTEM_PROMPT, _build_tools(types)
+    )
+    return (getattr(response, "text", "") or "").strip()
+
+
+def _engine_candidate_ping(
+    client: Any,
+    model_id: str,
+    thinking: str = "none",
+    with_tools: bool = False,
+) -> str:
+    """THE CANDIDATE ENGINE PROBE (#85): one minimal generate on an ARBITRARY
+    model id — the gate a test model (the gemma family) passes before it
+    earns a registry seat. The wire is configurable (thinking level, the
+    code-execution tool) so the probe reports exactly which config shape the
+    engine accepts: a 400 here is the honest 'this engine cannot ride that
+    config', never a silent fallback. No user data involved."""
+    _genai, types = _ensure_sdk()
+    config: Dict[str, Any] = {
+        "temperature": 0,
+        "max_output_tokens": 16,
+    }
+    if thinking in ("low", "medium", "high"):
+        config["thinking_config"] = types.ThinkingConfig(
+            thinking_level=thinking, include_thoughts=False
+        )
+    if with_tools:
+        config["tools"] = [types.Tool(code_execution=types.ToolCodeExecution())]
+    response = client.models.generate_content(
+        model=model_id,
+        contents="Reply with exactly: ok",
+        config=types.GenerateContentConfig(**config),
     )
     return (getattr(response, "text", "") or "").strip()
 
