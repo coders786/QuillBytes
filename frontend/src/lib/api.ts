@@ -1821,7 +1821,7 @@ export function mergeSessionLists(
 export function sessionSummaryOf(s: ComposeSessionState): ComposeSessionSummary {
   return {
     id: s.id,
-    title: s.title || "New paper",
+    title: s.title || "Nayi chat",
     mode: s.mode ?? "chat",
     has_paper: !!s.paper || !!s.document,
     created_at: s.created_at ?? null,

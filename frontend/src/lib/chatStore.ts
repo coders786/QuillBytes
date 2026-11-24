@@ -321,7 +321,7 @@ export function saveLocalChat(s: ComposeSessionState): void {
   }));
   const record: LocalChatRecord = {
     id: s.id,
-    title: s.title || "New paper",
+    title: s.title || "Nayi chat",
     mode: s.mode ?? "chat",
     created_at: s.created_at ?? null,
     updated_at: s.updated_at ?? null,
@@ -521,7 +521,7 @@ export function deriveUniqueChatTitle(
   const clean = (firstMessage || "").replace(/\s+/g, " ").trim();
   let head = clean.split(" ").slice(0, 8).join(" ").slice(0, 60).trim();
   head = head.replace(/[.,;:!()\[\]+]+$/, "").trim();
-  if (!head) head = "New paper";
+  if (!head) head = "Nayi chat";
   const base = `${head} · ${clockStamp(when)}`;
   if (!existingTitles.some((t) => t.toLowerCase() === base.toLowerCase())) {
     return base;

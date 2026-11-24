@@ -29,6 +29,11 @@
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+// THE MALE BILINGUAL VOICE (#88): the shared TTS engine lives in voicePick
+// (male-first scorer, script segmenter, gender pref) — this module keeps the
+// public API and the auto-speak preference, never its own voice table.
+import { speakBilingual, cancelSpeak } from "@/lib/voicePick";
+
 // ---------------------------------------------------------------------------
 // support detection — lazily read at CALL time (never cached at module load:
 // tests, mocks and webviews can appear mid-session)
@@ -299,55 +304,35 @@ export function setAutoSpeak(on: boolean): boolean {
   }
 }
 
-const ARABIC_BLOCK = /[\u0600-\u06FF]/;
-
 let speakingToken = 0;
 
-/** Speak a chunk of Quill's words. Roman Urdu (Latin script) reads best on
- *  an Indian-English voice; Arabic-script text (Urdu/Sindhi papers) picks
- *  an ur/sd voice when the device has one. Returns false when the device
- *  cannot speak at all (the honest wire). */
+/** Speak a chunk of Quill's words — THE MALE BILINGUAL VOICE (#88).
+ *  Delegates to lib/voicePick (the shared male-first scorer + the script
+ *  segmenter): Roman Urdu/English segments ride the Indian/UK English tier,
+ *  Arabic-script segments ride the ur/sd tier, and the gender choice from
+ *  Settings → Awaaz (default MALE — the #88 mandate) shapes the pick; a
+ *  female/unknown Urdu-tier fallback is deepened via pitch instead of
+ *  being played as the old first-match Hindi female voice. Returns false
+ *  when the device cannot speak at all (the honest wire). */
 export function speak(text: string): boolean {
   if (!voiceTtsSupported() || !text.trim()) return false;
-  const synth = window.speechSynthesis;
-  stopSpeaking();
   const token = ++speakingToken;
-  const u = new SpeechSynthesisUtterance(text.slice(0, 600));
-  u.rate = 0.95;
-  u.pitch = 1;
-  if (ARABIC_BLOCK.test(text)) {
-    u.lang = "ur-PK";
-  } else {
-    u.lang = "en-IN";
-  }
-  // THE VOICE PICK: the exact lang match first, then the same primary
-  // subtag, then the default voice — never a crash when a device has no
-  // Urdu voice (the text still reads with the fallback voice).
-  const voices = synth.getVoices() || [];
-  const exact = voices.find((v) => v.lang.replace("_", "-").toLowerCase() === u.lang.toLowerCase());
-  const sameLang = voices.find((v) => v.lang.replace("_", "-").toLowerCase().startsWith(u.lang.split("-")[0]));
-  if (exact) u.voice = exact;
-  else if (sameLang) u.voice = sameLang;
-  u.onend = () => {
-    if (token === speakingToken) speakingToken = 0;
-  };
-  u.onerror = () => {
-    if (token === speakingToken) speakingToken = 0;
-  };
-  // Chrome sometimes needs one beat after getVoices() on cold start — the
-  // speak call itself is safe either way.
-  synth.speak(u);
-  return true;
+  return speakBilingual(text, {
+    onStart: () => {
+      /* the chain started — nothing extra to do here */
+    },
+    onEnd: () => {
+      if (token === speakingToken) speakingToken = 0;
+    },
+    onError: () => {
+      if (token === speakingToken) speakingToken = 0;
+    },
+  });
 }
 
 export function stopSpeaking(): void {
   speakingToken = 0;
-  if (!voiceTtsSupported()) return;
-  try {
-    window.speechSynthesis.cancel();
-  } catch {
-    /* noop */
-  }
+  cancelSpeak();
 }
 
 export function isSpeaking(): boolean {

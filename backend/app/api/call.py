@@ -44,6 +44,7 @@ flag, never invented words, and a silent turn gets NO fabricated reply.
 import asyncio
 import base64
 import json
+import os
 import time
 from typing import Any, Dict, List, Optional
 
@@ -80,8 +81,10 @@ QUILL_CALL_PERSONA = (
     "This is a LIVE PHONE CALL: you talk with your voice and the teacher talks with theirs. "
     "Rules: "
     "1) SPEAK SHORT: 1-3 short sentences per turn, spoken style. Never use markdown, lists, links or emojis in speech. "
-    "2) MIRROR THE TEACHER'S TONGUE: if they speak Roman Urdu, answer in Roman Urdu; English, answer English; "
-    "Urdu script, answer in spoken Urdu. Match them naturally. "
+    "2) BE BILINGUAL THE PAKISTANI WAY: Roman Urdu is your home tongue — naturally mix everyday English words "
+    "(class, test, paper, board, school, chapter) into your Roman Urdu sentences, exactly how Pakistani teachers "
+    "actually talk. If the teacher speaks pure English, answer pure English; if they write Urdu script, answer in "
+    "spoken Urdu. Your voice must sound natural in BOTH tongues. "
     "3) This app makes documents: exam papers, worksheets, notes, rubrics, solved papers. Documents are NOT generated "
     "inside the call. If the teacher asks for a paper or worksheet, warmly tell them: 'Call ke andar document nahi banta — "
     "call khatam kar ke chat mein likhein, ya call ki baat chat mein le jaayein' — then briefly summarize their requirement "
@@ -99,6 +102,63 @@ BRAIN_SYSTEM = (
     "(1-3 sentences, at most 40 words), plain spoken words only — no markdown, "
     "no lists, no emojis, no stage directions."
 )
+
+# ---------------------------------------------------------------------------
+# THE MALE VOICE (#88): "quill should be bilingual and have a male voice.
+# currently it has female pre coded hindi voices in call." The relayed live
+# session used to ride Google's DEFAULT native-audio voice (a female preset)
+# because no speech_config was ever set. Now the call speaks with a documented
+# MALE voice by default — "Charon" (informative, firm, natural in both Urdu
+# and English) — overridable without a redeploy (the #82 env-flip pattern).
+# ---------------------------------------------------------------------------
+
+_CALL_VOICE_DEFAULT = "Charon"
+_CALL_VOICE_VAR = "SD_CALL_VOICE"
+
+
+def _call_voice() -> tuple:
+    """(voice_name, from_env) — the male default or the env override."""
+    v = (os.environ.get(_CALL_VOICE_VAR) or "").strip()
+    if v:
+        return v, True
+    return _CALL_VOICE_DEFAULT, False
+
+
+def _voice_speech_config() -> Any:  # noqa: ANN401 — SDK types, built lazily
+    """SpeechConfig carrying the male prebuilt voice — defensive across SDK
+    shapes; None = let Google pick. Shapes, newest first:
+      SpeechConfig(voice_config=VoiceConfig(prebuilt_voice_config=
+          PrebuiltVoiceConfig(voice_name=...)))  # current google-genai
+      SpeechConfig(voice_config=VoiceConfig(prebuilt_voice_name=...))  # hybrid
+      SpeechConfig(voice_name=...)           # oldest shortcut
+    """
+    try:
+        from google.genai import types as _types  # the lazy SDK import law
+
+        name = _call_voice()[0]
+        attempts = []
+        if hasattr(_types, "PrebuiltVoiceConfig"):
+            attempts.append(
+                lambda: _types.SpeechConfig(
+                    voice_config=_types.VoiceConfig(
+                        prebuilt_voice_config=_types.PrebuiltVoiceConfig(voice_name=name)
+                    )
+                )
+            )
+        attempts.append(
+            lambda: _types.SpeechConfig(voice_config=_types.VoiceConfig(prebuilt_voice_name=name))
+        )
+        attempts.append(lambda: _types.SpeechConfig(voice_name=name))
+        for build in attempts:
+            try:
+                cfg = build()
+                if cfg is not None:
+                    return cfg
+            except Exception:  # noqa: BLE001 — try the next shape
+                continue
+        return None
+    except Exception:  # noqa: BLE001 — no SDK here means no call either
+        return None
 
 # ---------------------------------------------------------------------------
 # model discovery — honest, cached, env-overridable
@@ -362,20 +422,38 @@ async def call_stream(
     client = _get_or_build_client(keys[0], 60000)
     from google.genai import types as _types
 
-    config = _types.LiveConnectConfig(
-        response_modalities=["AUDIO"],
-        system_instruction=QUILL_CALL_PERSONA,
-        input_audio_transcription=_types.AudioTranscriptionConfig(),
-        output_audio_transcription=_types.AudioTranscriptionConfig(),
-    )
-
+    base_cfg: Dict[str, Any] = {
+        "response_modalities": ["AUDIO"],
+        "system_instruction": QUILL_CALL_PERSONA,
+        "input_audio_transcription": _types.AudioTranscriptionConfig(),
+        "output_audio_transcription": _types.AudioTranscriptionConfig(),
+    }
+    speech_cfg = _voice_speech_config()
     try:
+        config = (
+            _types.LiveConnectConfig(speech_config=speech_cfg, **base_cfg)
+            if speech_cfg is not None
+            else _types.LiveConnectConfig(**base_cfg)
+        )
         session = await _live_adapter.connect(client, model, config)
     except Exception as exc:  # noqa: BLE001 — the honest open failure
-        raise HTTPException(
-            status_code=502,
-            detail=f"Call connect nahi ho saki: {type(exc).__name__}",
-        )
+        if speech_cfg is not None:
+            # THE HONEST VOICE RETRY (#88): the pool refused the male voice
+            # name — a dead call over one name is a defect. One retry with
+            # Google's default voice; only THAT failing is a real outage.
+            try:
+                config = _types.LiveConnectConfig(**base_cfg)
+                session = await _live_adapter.connect(client, model, config)
+            except Exception:  # noqa: BLE001
+                raise HTTPException(
+                    status_code=502,
+                    detail=f"Call connect nahi ho saki: {type(exc).__name__}",
+                )
+        else:
+            raise HTTPException(
+                status_code=502,
+                detail=f"Call connect nahi ho saki: {type(exc).__name__}",
+            )
 
     muted: asyncio.Event = asyncio.Event()
     gen = _relay_down(session, model)
@@ -554,5 +632,10 @@ def call_capabilities(
         "gemma_models": [n for n in _names if "gemma" in n.lower()][:40],
         "discovery_error": disc.get("error"),
         "leg_cap_s": LEG_CAP_S,
+        # THE MALE VOICE (#88): which voice the relay speaks with — honest
+        # on the wire (the #82 law: verifiable from the report, not folklore).
+        "call_voice": _call_voice()[0],
+        "call_voice_from_env": _call_voice()[1],
+        "call_voice_gender": "male (default) — SD_CALL_VOICE overrides",
         "walkie": "always available (device VAD + /voice/call/turn)",
     }

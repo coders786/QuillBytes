@@ -418,3 +418,66 @@ def test_stream_endpoint_requires_keys(monkeypatch):
     _with_pool(monkeypatch, [])
     r = client.post("/api/voice/call/stream", content=b"")
     assert r.status_code == 503
+
+
+# ---------------------------------------------------------------------------
+# #88 — THE MALE BILINGUAL VOICE: the relay leg speaks with a MALE voice
+# (default Charon, env-overridable), the persona teaches bilingual speech,
+# and the capabilities report states the voice honestly.
+# ---------------------------------------------------------------------------
+
+def test_call_voice_defaults_to_male_charon(monkeypatch):
+    monkeypatch.delenv(call_mod._CALL_VOICE_VAR, raising=False)
+    name, from_env = call_mod._call_voice()
+    assert name == "Charon"
+    assert from_env is False
+    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Orus")
+    name2, from_env2 = call_mod._call_voice()
+    assert name2 == "Orus"
+    assert from_env2 is True
+
+
+def test_voice_speech_config_carries_the_male_voice():
+    cfg = call_mod._voice_speech_config()
+    # the SDK is present in the suite's venv; the config must carry Charon
+    # whatever shape the SDK exposes (voice_config.prebuilt_voice_name or
+    # the older voice_name kwarg) — assert on the serialized truth.
+    assert cfg is not None
+    assert "Charon" in str(cfg)
+
+
+def test_voice_speech_config_follows_the_env_override(monkeypatch):
+    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Orus")
+    cfg = call_mod._voice_speech_config()
+    assert cfg is not None
+    assert "Orus" in str(cfg)
+
+
+def test_persona_teaches_the_bilingual_law():
+    p = call_mod.QUILL_CALL_PERSONA
+    assert "BILINGUAL" in p, "rule 2 must name the bilingual law"
+    assert "Roman Urdu" in p and "English" in p
+    # the walkie brain inherits the persona verbatim
+    assert call_mod.BRAIN_SYSTEM.startswith(call_mod.QUILL_CALL_PERSONA)
+
+
+def test_capabilities_reports_the_call_voice(monkeypatch):
+    _with_pool(monkeypatch, ["K1"])
+    monkeypatch.delenv(call_mod._CALL_VOICE_VAR, raising=False)
+    disc = {
+        "live": "gemini-3.8-live",
+        "live_from_env": False,
+        "stt": None,
+        "names": [],
+        "error": None,
+    }
+    monkeypatch.setattr(call_mod, "_discover_models", lambda force=False: disc)
+    r = client.get("/api/voice/call/capabilities")
+    body = r.json()
+    assert body["call_voice"] == "Charon"
+    assert body["call_voice_from_env"] is False
+    assert "male" in body["call_voice_gender"]
+    monkeypatch.setenv(call_mod._CALL_VOICE_VAR, "Orus")
+    r2 = client.get("/api/voice/call/capabilities")
+    assert r2.json()["call_voice"] == "Orus"
+    assert r2.json()["call_voice_from_env"] is True

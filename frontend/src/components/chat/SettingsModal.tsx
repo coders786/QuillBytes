@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState } from "react";
-import { CheckCircle2, Brain, ChevronRight, Download, ExternalLink, Eye, EyeOff, FileJson, KeyRound, Loader2, ShieldCheck, Trash2, Upload, UserRound, X } from "@/components/icons";
+import { Brain, BookOpen, ChevronRight, CheckCircle2, Download, ExternalLink, Eye, EyeOff, FileJson, GraduationCap, KeyRound, Layers, Loader2, PlayCircle, School, ShieldCheck, Trash2, Upload, UserRound, Volume2, X } from "@/components/icons";
 import {
   CHAT_MODELS,
   PAPER_MODELS,
@@ -18,6 +18,14 @@ import {
 import { downloadBackup, restoreFromBackupFile } from "@/lib/backup";
 import { localChatCount } from "@/lib/chatStore";
 import { getAutoSpeak, setAutoSpeak, stopSpeaking } from "@/lib/voice";
+import {
+  cancelSpeak,
+  getVoiceGender,
+  setVoiceGender,
+  speakBilingual,
+  VOICE_TEST_SENTENCE,
+  type VoiceGender,
+} from "@/lib/voicePick";
 
 /**
  * SettingsModal — THE CHATGPT-SHAPE SETTINGS (#55: "move the settings like
@@ -71,7 +79,7 @@ interface Props {
 const inputCls =
   "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition";
 
-type Tab = "profile" | "memory" | "backup" | "key";
+type Tab = "profile" | "memory" | "voice" | "backup" | "key";
 
 export default function SettingsModal({
   open,
@@ -101,6 +109,10 @@ export default function SettingsModal({
   // settled reply aloud when it lands. Off by default (classrooms are
   // loud; the speaker button on each reply covers the want in the moment).
   const [autoSpeak, setAutoSpeakState] = useState(false);
+  // THE MALE BILINGUAL VOICE (#88): the teacher picks Mard/Aurat — MALE is
+  // the default — and hears it with the test button before trusting it.
+  const [voiceGender, setVoiceGenderState] = useState<VoiceGender>("male");
+  const [voiceTestBusy, setVoiceTestBusy] = useState(false);
   // CHUNK A — THE ONE STORE's save state: saving | saved | error — the
   // [Save Changes] button is ALWAYS active and the truth line under it
   // says exactly what happened (no grey fake [Saved] anymore).
@@ -125,6 +137,8 @@ export default function SettingsModal({
     setProfSave("idle");
     setClearArm(false);
     setAutoSpeakState(getAutoSpeak());
+    setVoiceGenderState(getVoiceGender());
+    setVoiceTestBusy(false);
     const k = getGeminiKey();
     setSavedKey(k);
     setKeyDraft("");
@@ -231,6 +245,27 @@ export default function SettingsModal({
     }
   };
 
+  /** THE AWAAZ TEST (#88): one tap — the teacher HEARS the chosen gender
+   *  speak both tongues (Urdu script + Roman) before trusting it. Tap again
+   *  kills the chain (the same cancel door the call's barge-in uses). */
+  const handleVoiceTest = () => {
+    if (voiceTestBusy) {
+      cancelSpeak();
+      setVoiceTestBusy(false);
+      return;
+    }
+    setVoiceTestBusy(true);
+    speakBilingual(VOICE_TEST_SENTENCE, {
+      gender: voiceGender,
+      onStart: () => setVoiceTestBusy(true),
+      onEnd: () => setVoiceTestBusy(false),
+      onError: () => {
+        setVoiceTestBusy(false);
+        flashLine("Is phone par awaaz nahi chal saki", true);
+      },
+    });
+  };
+
   /** THE BACKUP FILE (#56) — one tap, one file, the whole library. */
   const handleBackup = async () => {
     setBackupBusy(true);
@@ -292,10 +327,22 @@ export default function SettingsModal({
   const profileHint = profile.name.trim() || "Aap ka naam";
   const backupHint = `${backupCount} chat${backupCount === 1 ? "" : "s"} is phone par`;
   const keyHint = savedKey ? "Apni key chalu" : "QuillBit ka shared key";
-  const memoryHint =
-    memoryProfile && (memoryProfile.role || memoryProfile.class_level || memoryProfile.board)
-      ? "Quill aap ka context yaad hai"
-      : "Abhi kuch yaad nahi";
+  // THE HONEST COUNT (#88): the rail states HOW MUCH is remembered, not a
+  // vague "context yaad hai".
+  const memoryFactCount = (() => {
+    if (!memoryProfile || typeof memoryProfile !== "object") return 0;
+    return [
+      memoryProfile.role,
+      memoryProfile.class_level,
+      memoryProfile.medium,
+      memoryProfile.board,
+      memoryProfile.school_name,
+      memoryProfile.teacher_name,
+      memoryProfile.subjects?.length ? "1" : "",
+    ].filter(Boolean).length;
+  })();
+  const memoryHint = memoryFactCount > 0 ? `${memoryFactCount} facts yaad hain` : "Abhi kuch yaad nahi";
+  const voiceHint = `${voiceGender === "male" ? "Mard" : "Aurat"} ki awaaz · auto-speak ${autoSpeak ? "chalu" : "band"}`;
 
   /* ------------------------------------------------------------------ */
   /* THE SECTION PANES (shared by the desktop rail and the mobile drill)  */
@@ -304,8 +351,8 @@ export default function SettingsModal({
   const profilePane = (
     <section aria-label="General" role="tabpanel">
       <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
-        Ye naam aur school Quill ke har document ke sir par chapega — aur har
-        nayi chat mein yaad rakha jayega. Yahan badla, wahan bhi badal gaya.
+        Ye naam aur school Quill ke har document ke sir par chapega — aur har nayi chat mein yaad
+        rakha jayega. Yahan badla, wahan bhi badal jayega.
       </p>
       <div className="space-y-2.5">
         <div>
@@ -370,7 +417,7 @@ export default function SettingsModal({
         {onRedoProfile && (
           <button
             onClick={onRedoProfile}
-            className="min-h-[44px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[12.5px] font-bold transition flex items-center justify-center gap-2"
+            className="min-h-[44px] w-full rounded-xl text-zinc-500 hover:text-zinc-800 hover:bg-zinc-50 text-[12px] font-semibold transition flex items-center justify-center gap-2"
             aria-label="Profile ke sawal dobara kholein"
           >
             <UserRound className="w-4 h-4 text-zinc-400" />
@@ -378,47 +425,128 @@ export default function SettingsModal({
           </button>
         )}
 
-        {/* THE UNIVERSAL VOICE (#73): Quill ki awaaz — the auto-read toggle. */}
-        <div className="pt-2 mt-2 border-t border-zinc-100">
-          <label className="flex items-center justify-between gap-3 min-h-[44px] cursor-pointer select-none">
-            <span className="min-w-0">
-              <span className="block text-[13px] font-semibold text-zinc-800 leading-tight">
-                Quill ki awaaz (auto-speak)
-              </span>
-              <span className="block text-[11px] text-zinc-400 leading-tight mt-0.5">
-                Har jawab Quill khud parhe — bina mic ke bhi sun kar samajh aayega
-              </span>
+        {/* THE VOICE LINE (#88): the voice settings earned their own section —
+            General points to it in one honest line, the Awaaz pane owns it. */}
+        <button
+          onClick={() => setTab("voice")}
+          className="min-h-[44px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition"
+          aria-label="Awaaz settings kholein"
+        >
+          <Volume2 className="w-4 h-4 text-zinc-400 shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[12.5px] font-semibold text-zinc-700 leading-tight">
+              Quill ki awaaz — {voiceGender === "male" ? "Mard" : "Aurat"}
             </span>
-            <input
-              type="checkbox"
-              className="sr-only"
-              checked={autoSpeak}
-              onChange={(e) => {
-                const on = e.target.checked;
-                setAutoSpeakState(on);
-                if (setAutoSpeak(on)) {
-                  if (!on) stopSpeaking();
-                  flashSaved(on ? "Quill ab jawab parhe ga" : "Auto-speak band");
-                } else {
+            <span className="block text-[10.5px] text-zinc-400 leading-tight mt-px">
+              Rang, test aur auto-speak — Awaaz section mein
+            </span>
+          </span>
+          <ChevronRight className="w-4 h-4 text-zinc-300 shrink-0" />
+        </button>
+      </div>
+    </section>
+  );
+
+  /* THE AWAAZ PANE (#88): the male-bilingual voice made a first-class
+     setting — Mard (default) / Aurat chips, a one-tap bilingual test, and
+     the auto-speak toggle that moved here from General (voice lives with
+     voice; General stays about the name and the school). */
+  const voicePane = (
+    <section aria-label="Awaaz" role="tabpanel">
+      <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
+        Quill <b>Roman Urdu aur English doni</b> bolta hai — awaaz ka rang yahan chunein. Call mein
+        bhi yehi awaaz chalegi.
+      </p>
+
+      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Awaaz ka rang">
+        {(["male", "female"] as VoiceGender[]).map((g) => {
+          const selected = voiceGender === g;
+          return (
+            <button
+              key={g}
+              role="radio"
+              aria-checked={selected}
+              onClick={() => {
+                setVoiceGenderState(g);
+                if (!setVoiceGender(g)) {
                   flashSaveFail();
+                  return;
                 }
+                flashSaved(g === "male" ? "Mard ki awaaz chuni" : "Aurat ki awaaz chuni");
               }}
-              aria-label="Quill ki awaaz auto-speak toggle"
-            />
-            <span
-              aria-hidden="true"
-              className={`w-11 h-6 rounded-full transition relative shrink-0 ${
-                autoSpeak ? "bg-emerald-600" : "bg-zinc-300"
+              className={`min-h-[52px] rounded-xl border text-[13px] font-bold transition flex items-center justify-center gap-2 ${
+                selected
+                  ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
+                  : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
               }`}
+              aria-label={g === "male" ? "Mard ki awaaz" : "Aurat ki awaaz"}
             >
-              <span
-                className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
-                  autoSpeak ? "left-[22px]" : "left-0.5"
-                }`}
-              />
+              <UserRound className="w-4 h-4 shrink-0" />
+              {g === "male" ? "Mard" : "Aurat"}
+            </button>
+          );
+        })}
+      </div>
+      <p className="text-[11px] text-zinc-400 leading-snug mt-1.5">
+        Mard ki awaaz default hai. Aap ke phone par jo male voice maujood hogi wohi use hogi — na
+        mile to awaaz thandi kar ke sunayi jayegi, taake mard jaisi lage.
+      </p>
+
+      <button
+        onClick={handleVoiceTest}
+        className={`mt-3 min-h-[48px] w-full rounded-xl border text-[13px] font-bold transition flex items-center justify-center gap-2 ${
+          voiceTestBusy
+            ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
+            : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
+        }`}
+        aria-label="Awaaz sun kar dekhein"
+      >
+        <PlayCircle className="w-5 h-5 shrink-0" />
+        {voiceTestBusy ? "Band karein" : "Awaaz sun kar dekhein"}
+      </button>
+      <p className="text-[10.5px] text-zinc-400 leading-snug mt-1">
+        Test mein Urdu aur Roman Urdu doni sunein — doni ka lehja isi awaaz mein aayega.
+      </p>
+
+      <div className="pt-2 mt-2 border-t border-zinc-100">
+        <label className="flex items-center justify-between gap-3 min-h-[44px] cursor-pointer select-none">
+          <span className="min-w-0">
+            <span className="block text-[13px] font-semibold text-zinc-800 leading-tight">
+              Quill ki awaaz (auto-speak)
             </span>
-          </label>
-        </div>
+            <span className="block text-[11px] text-zinc-400 leading-tight mt-0.5">
+              Har jawab Quill khud parhe — bina mic ke bhi sun kar samajh aayega
+            </span>
+          </span>
+          <input
+            type="checkbox"
+            className="sr-only"
+            checked={autoSpeak}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setAutoSpeakState(on);
+              if (setAutoSpeak(on)) {
+                if (!on) stopSpeaking();
+                flashSaved(on ? "Quill ab jawab parhe ga" : "Auto-speak band");
+              } else {
+                flashSaveFail();
+              }
+            }}
+            aria-label="Quill ki awaaz auto-speak toggle"
+          />
+          <span
+            aria-hidden="true"
+            className={`w-11 h-6 rounded-full transition relative shrink-0 ${
+              autoSpeak ? "bg-emerald-600" : "bg-zinc-300"
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
+                autoSpeak ? "left-[22px]" : "left-0.5"
+              }`}
+            />
+          </span>
+        </label>
       </div>
     </section>
   );
@@ -631,37 +759,38 @@ export default function SettingsModal({
     </section>
   );
 
-  // THE MEMORY'S NEW HOME (#85) — REBUILT (Chunk A): the facts render FULL
-  // (wrapped rows, never a truncated "Com…"), the current chat's working
-  // facts sit clearly labelled below the standing persona, and the two
-  // honest doors — [Edit] (the 2-step wizard) and [Clear Old Memory] (a
-  // two-tap confirm that wipes the learned store through the SAME
-  // teacher-memory API every other surface reads).
-  const yaadRows: Array<{ label: string; value: string }> = [];
+  // THE MEMORY'S NEW HOME (#85) — REBUILT AGAIN (#88): the standing facts
+  // render as labelled rows with an icon tile each (a fact you can scan, not
+  // a wall of caps), the current chat's working facts sit in their own
+  // emerald card (labelled rows, never one joined line), the "nayi baat"
+  // law is a visible badge, the empty state explains what memory IS, and
+  // the two honest doors stay: [Edit] (dark, primary) and [Clear Old
+  // Memory] (red ghost, two-tap).
+  const yaadRows: Array<{ label: string; value: string; icon: typeof UserRound }> = [];
   if (memoryProfile && typeof memoryProfile === "object") {
     if (memoryProfile.role)
-      yaadRows.push({ label: "Role", value: onboardingLabel("role", memoryProfile.role) + (memoryProfile.role_other ? ` — ${memoryProfile.role_other}` : "") });
+      yaadRows.push({ label: "Role", value: onboardingLabel("role", memoryProfile.role) + (memoryProfile.role_other ? ` — ${memoryProfile.role_other}` : ""), icon: UserRound });
     if (memoryProfile.class_level)
-      yaadRows.push({ label: "Class", value: onboardingLabel("class_level", memoryProfile.class_level) });
+      yaadRows.push({ label: "Class", value: onboardingLabel("class_level", memoryProfile.class_level), icon: GraduationCap });
     if (memoryProfile.subjects?.length)
-      yaadRows.push({ label: "Subjects", value: memoryProfile.subjects.join(", ") });
+      yaadRows.push({ label: "Subjects", value: memoryProfile.subjects.join(", "), icon: BookOpen });
     if (memoryProfile.medium)
-      yaadRows.push({ label: "Medium", value: onboardingLabel("medium", memoryProfile.medium) });
+      yaadRows.push({ label: "Medium", value: onboardingLabel("medium", memoryProfile.medium), icon: Layers });
     if (memoryProfile.board)
-      yaadRows.push({ label: "Board", value: onboardingLabel("board", memoryProfile.board) });
+      yaadRows.push({ label: "Board", value: onboardingLabel("board", memoryProfile.board), icon: School });
     if (memoryProfile.school_name)
-      yaadRows.push({ label: "School", value: memoryProfile.school_name });
+      yaadRows.push({ label: "School", value: memoryProfile.school_name, icon: School });
     if (memoryProfile.teacher_name)
-      yaadRows.push({ label: "Name", value: memoryProfile.teacher_name });
+      yaadRows.push({ label: "Name", value: memoryProfile.teacher_name, icon: UserRound });
   }
-  const abhiRows: Array<{ label: string; value: string }> = [];
+  const abhiRows: Array<{ label: string; value: string; icon: typeof UserRound }> = [];
   if (memoryCurrent && typeof memoryCurrent === "object") {
     const cls = String(memoryCurrent.class_or_grade || "").trim();
-    if (cls) abhiRows.push({ label: "Class", value: cls });
+    if (cls) abhiRows.push({ label: "Class", value: cls, icon: GraduationCap });
     const subject = String(memoryCurrent.subject_name || "").trim();
-    if (subject) abhiRows.push({ label: "Subject", value: subject });
+    if (subject) abhiRows.push({ label: "Subject", value: subject, icon: BookOpen });
     const board = String(memoryCurrent.board || "").trim();
-    if (board) abhiRows.push({ label: "Board", value: board });
+    if (board) abhiRows.push({ label: "Board", value: board, icon: School });
   }
 
   const handleClearMemory = async () => {
@@ -689,40 +818,87 @@ export default function SettingsModal({
       <div>
         <h3 className="text-[15px] font-bold text-zinc-900">Quill ki yaad</h3>
         <p className="text-[12px] text-zinc-500 leading-relaxed mt-0.5">
-          Ye context Quill har chat mein yaad rakhta hai — documents isi
-          hisaab se bante hain. Aap ki NAYI baat hamesha jeet-ti hai: is
-          chat mein jo Board/Class/Subject likha, wohi use hota hai.
+          Ye context Quill har chat mein yaad rakhta hai — documents isi hisaab se bante hain.
         </p>
+        {/* THE LAW AS A BADGE (#88): the current-message-wins rule was buried
+            in a paragraph — now it is the visible promise. */}
+        <div className="mt-2 inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-1">
+          <Brain className="w-3.5 h-3.5 text-emerald-600 shrink-0" strokeWidth={2} />
+          <span className="text-[11px] font-bold text-emerald-800">
+            Aap ki NAYI baat hamesha jeet-ti hai
+          </span>
+        </div>
       </div>
       {yaadRows.length === 0 && abhiRows.length === 0 ? (
-        <p className="text-[12px] text-zinc-500 leading-relaxed">
-          Abhi kuch yaad nahi — pehla document banate hi Quill seekhna shuru
-          kar dega.
-        </p>
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-4 py-6 text-center">
+          <span
+            className="w-11 h-11 rounded-full bg-zinc-200 text-zinc-400 flex items-center justify-center mx-auto mb-2"
+            aria-hidden="true"
+          >
+            <Brain className="w-5 h-5" />
+          </span>
+          <p className="text-[13px] font-bold text-zinc-700 leading-tight">Abhi kuch yaad nahi</p>
+          <p className="text-[11.5px] text-zinc-500 leading-snug mt-1 max-w-[280px] mx-auto">
+            Pehla document banate hi Quill seekhna shuru kar dega — class, board, subjects, sab
+            khud note karega. Koi sawal ka jhanghat nahi.
+          </p>
+        </div>
       ) : (
-        <div className="rounded-xl border border-zinc-200 bg-white divide-y divide-zinc-100">
-          {yaadRows.map(({ label, value }) => (
-            <div key={label} className="px-3 py-2 flex gap-2 items-start">
-              <span className="w-[76px] shrink-0 text-[10.5px] font-bold uppercase tracking-wide text-zinc-400 pt-0.5">
-                {label}
-              </span>
-              <span className="min-w-0 flex-1 text-[13px] font-semibold text-zinc-800 leading-snug break-words">
-                {value}
-              </span>
+        <>
+          {yaadRows.length > 0 && (
+            <div className="rounded-xl border border-zinc-200 bg-white divide-y divide-zinc-100">
+              {yaadRows.map(({ label, value, icon: Icon }) => (
+                <div key={label} className="px-3 py-2.5 flex gap-2.5 items-start">
+                  <span
+                    className="w-7 h-7 shrink-0 rounded-lg bg-zinc-100 text-zinc-500 flex items-center justify-center"
+                    aria-hidden="true"
+                  >
+                    <Icon className="w-4 h-4" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[10.5px] font-bold uppercase tracking-wide text-zinc-400 leading-none pt-0.5">
+                      {label}
+                    </span>
+                    <span className="block text-[13px] font-semibold text-zinc-800 leading-snug break-words mt-0.5">
+                      {value}
+                    </span>
+                  </span>
+                </div>
+              ))}
             </div>
-          ))}
+          )}
           {abhiRows.length > 0 && (
-            <div className="px-3 py-2 bg-emerald-50/60">
+            <div className="rounded-xl border border-emerald-200 bg-emerald-50/60 px-3 py-2.5">
               <p className="text-[10.5px] font-bold uppercase tracking-wide text-emerald-700 mb-1">
                 Is chat ka kaam (aap ki nayi baat)
               </p>
-              <p className="text-[13px] font-semibold text-zinc-800 leading-snug break-words">
-                {abhiRows.map((r) => `${r.value}`).join(" · ")}
-              </p>
+              <div className="space-y-1.5">
+                {abhiRows.map(({ label, value, icon: Icon }) => (
+                  <div key={label} className="flex gap-2.5 items-start">
+                    <span
+                      className="w-6 h-6 shrink-0 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center"
+                      aria-hidden="true"
+                    >
+                      <Icon className="w-3.5 h-3.5" />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[10.5px] font-bold uppercase tracking-wide text-emerald-600 leading-none pt-0.5">
+                        {label}
+                      </span>
+                      <span className="block text-[13px] font-semibold text-zinc-800 leading-snug break-words mt-0.5">
+                        {value}
+                      </span>
+                    </span>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
-        </div>
+        </>
       )}
+      <p className="text-[11px] text-zinc-400 leading-snug">
+        Quill documents banate hue khud seekhta hai — alag se koi form nahi bharna parta.
+      </p>
       <div className="flex flex-wrap items-center gap-2">
         {onRedoProfile && (
           <button
@@ -761,6 +937,7 @@ export default function SettingsModal({
   }[] = [
     { id: "profile", label: "General", icon: UserRound, hint: () => profileHint },
     { id: "memory", label: "Yaad", icon: Brain, hint: () => memoryHint },
+    { id: "voice", label: "Awaaz", icon: Volume2, hint: () => voiceHint },
     { id: "backup", label: "Backup", icon: Download, hint: () => backupHint },
     { id: "key", label: "AI Key", icon: KeyRound, hint: () => keyHint },
   ];
@@ -768,6 +945,7 @@ export default function SettingsModal({
   const PANE: Record<Tab, React.ReactNode> = {
     profile: profilePane,
     memory: memoryPane,
+    voice: voicePane,
     backup: backupPane,
     key: keyPane,
   };
@@ -775,6 +953,7 @@ export default function SettingsModal({
   const PANE_LABEL: Record<Tab, string> = {
     profile: "General",
     memory: "Yaad",
+    voice: "Awaaz",
     backup: "Backup",
     key: "AI Key",
   };

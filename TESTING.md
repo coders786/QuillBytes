@@ -137,3 +137,40 @@ the measure never resolves while the frame still shows about:blank (the
 load-order race that silently returned [] on 2026-11-24).
 
 **Status:** IN TEST — shipped #86 (ux-rebuild 4/5).
+
+## 5. The male bilingual voice on REAL devices — #88's hearing test
+
+**What:** Quill's voice is now male-by-default and bilingual — the relay leg
+speaks with the male native voice `Charon` (SD_CALL_VOICE overrides), the
+device TTS legs (the walkie + auto-speak) pick through the male-first scorer
+in `voicePick.ts` (curated male/female name tables per platform, language
+tiers per script, pitch 0.85 deepening when only a female/unknown voice
+exists for Urdu), and replies are segmented by script so Urdu-script and
+Roman sentences each ride their own best tongue. The wire truth (relay side)
+is verifiable: `/api/voice/call/capabilities` reports
+`call_voice: "Charon"` and the persona carries the bilingual law — both
+pinned in `tests/test_call_relay.py` (5 new pins, suite 564 green).
+
+**What CANNOT be proven headless:** what it SOUNDS like on a teacher's real
+phone. The scorer's male name tables (Asad/Madhur/Hemant/Rishi + the
+English males) and the 0.85 deepening are heuristics until a human ear
+confirms them.
+
+**Where:** `frontend/src/lib/voicePick.ts` (one engine, three consumers:
+`lib/voice.ts` speak, `lib/call.ts` speakDevice, the Settings test button),
+`backend/app/api/call.py` (`_call_voice`, `_voice_speech_config`, persona
+rule 2, capabilities), `frontend/src/components/chat/SettingsModal.tsx`
+(the Awaaz section: Mard/Aurat chips, bilingual test button).
+
+**How to test:** on a real Android/iPhone — Settings → Awaaz → [Awaaz sun
+kar dekhein]: Urdu-script + Roman sentences must BOTH sound male (or
+audibly deepened) and native to their tongue. Then Quill Call: speak one
+Roman Urdu line + one English line; the reply voice must be male on both
+legs (relay = Charon; walkie = the device pick). Switching to Aurat must
+flip the voice audibly.
+
+**Pass criteria:** no female Hindi voice by default on any leg; the call
+still connects if the pool refuses the voice name (the honest retry);
+bilingual replies never read Roman text with an Urdu-script-only accent.
+
+**Status:** IN TEST — shipped #88 (awaiting a real teacher's ear).

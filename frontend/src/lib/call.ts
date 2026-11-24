@@ -37,6 +37,7 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { getGeminiKey } from "@/lib/api";
+import { speakBilingual, cancelSpeak } from "@/lib/voicePick";
 
 // ---------------------------------------------------------------------------
 // the shape the UI speaks
@@ -552,7 +553,7 @@ export class CallEngine {
         this.turnHot += 1;
         if (this.turnHot * frameMs >= TURN_BARGE_MS) {
           try {
-            window.speechSynthesis?.cancel();
+            cancelSpeak();
           } catch {
             /* a silent device barges in silence */
           }
@@ -714,41 +715,40 @@ export class CallEngine {
     })();
   }
 
-  /** The walkie's voice: the device speaks Quill's reply. */
+  /** The walkie's voice: the device speaks Quill's reply — THE MALE
+   *  BILINGUAL VOICE (#88): the shared voicePick engine (male-first by
+   *  default, Urdu-script and Roman segments each ride their own best
+   *  tongue) replaces the old first-match pick that landed on female
+   *  Hindi voices. */
   private speakDevice(text: string): void {
     try {
-      const synth = window.speechSynthesis;
-      if (!synth) {
+      if (!("speechSynthesis" in window)) {
         this.cb.onStatus("Aap ki baari — boliye");
         return;
       }
-      const u = new SpeechSynthesisUtterance(text);
-      const isUrdu = /[\u0600-\u06FF]/.test(text);
-      u.lang = isUrdu ? "ur-PK" : "en-IN";
-      const voices = synth.getVoices();
-      const want = isUrdu ? ["ur-PK", "ur", "hi-IN"] : ["en-IN", "en-GB", "en-US"];
-      const v =
-        voices.find((x) => want.some((w) => x.lang?.toLowerCase().startsWith(w.toLowerCase()))) ||
-        null;
-      if (v) u.voice = v;
-      u.rate = 0.98;
-      u.onstart = () => {
-        this.turnSpeaking = true;
-        this.cb.onSpeaking?.(true);
-        this.cb.onStatus("Quill bol raha hai…");
-      };
-      u.onend = () => {
+      const ok = speakBilingual(text, {
+        rate: 0.98,
+        onStart: () => {
+          this.turnSpeaking = true;
+          this.cb.onSpeaking?.(true);
+          this.cb.onStatus("Quill bol raha hai…");
+        },
+        onEnd: () => {
+          this.turnSpeaking = false;
+          this.cb.onSpeaking?.(false);
+          if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
+        },
+        onError: () => {
+          this.turnSpeaking = false;
+          this.cb.onSpeaking?.(false);
+          if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
+        },
+      });
+      if (!ok) {
         this.turnSpeaking = false;
         this.cb.onSpeaking?.(false);
-        if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
-      };
-      u.onerror = () => {
-        this.turnSpeaking = false;
-        this.cb.onSpeaking?.(false);
-        if (!this.stopped) this.cb.onStatus("Aap ki baari — boliye");
-      };
-      synth.cancel();
-      synth.speak(u);
+        this.cb.onStatus("Aap ki baari — boliye");
+      }
     } catch {
       this.cb.onStatus("Aap ki baari — boliye");
     }
@@ -933,7 +933,7 @@ export class CallEngine {
       }
     }, 250);
     try {
-      window.speechSynthesis?.cancel();
+      cancelSpeak();
     } catch {
       /* a silent device stays silent */
     }
