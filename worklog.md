@@ -2975,3 +2975,21 @@ E2E (local stack :3110←:8111, Playwright chromium, mobile 390×844 — 19/19 P
 DEPLOY: deploy_vercel_v2.py from the canonical flow; prod verification below (health service name "QuillBytes Backend", sw.js + manifest live on prod, homepage title QuillBytes).
 
 NEXT: S4 (the response floor: lazy Gemini imports in the serverless entry, fast schema early-exit, gated bom1-region + school-hours cron warm pings documented, cache-first-revalidate for teacher-memory/onboarding); then the GEMMA-4 purge queue (#90+ order per the earlier mandate) and the TTFA instrumentation debate if the user wants numbers.
+
+## #90 — 2026-11-24 · THE + NEW BUTTON IS A CLEAN SLATE: the finished essentials walk dies, the composer opens empty, and the flow asks again from "Ek tap mein:"
+
+USER MANDATE (verbatim): "clicking the new plus button should remove this and start from fresh. and asks again." (screenshot: the finished Leave-application walk — "Tayyar — main ne neeche likh diya hai." + "Write my leave application — cx." sitting in the composer — survived the + New tap untouched)
+
+GATE 1 — CAUSE & EFFECT: the walk's progress lives in EssentialsFlow's own useState; the component mounts only in the empty-chat branch, so a New tap ON the scratch view (session == null — exactly the screenshot's state) never unmounted it and the finished walk ("Tayyar…", "Dobara shuru karein", "Ek sawal peeche") rode on. And the composer survived it too, by a second bug: resetToNewChat stashed the leaving draft under the "__new__" bag and then instantly "restored" THAT VERY STASH (self-stash round-trip), so #51's "the new view gets its own bag" was false — New was a visual no-op. Both together: tap + New, nothing on screen changed.
+
+GATE 2 — THE PLAN (one lever, three edits, all in page.tsx): a flowEpoch state bumped by resetToNewChat, EssentialsFlow mounted with key={flowEpoch} (a remount can only start at the first ask), and the draft head split by WHICH chat is being left. Every New surface already funnels through newPaper → resetToNewChat (header ×2, sidebar ×2, the row button), so one lever covers all entries; the popstate handler shares the same reset.
+
+GATE 3 — THE BUILD: (1) THE FLOW EPOCH — every reset bump remounts the walk, so it asks again from "Ek tap mein:" with no done bubble and no back/restart links. (2) THE CLEAN-SLATE LAW — New tapped ON the scratch view empties the scratch bag, clearDraftLocal("__new__") (the #89 mount guard would otherwise resurrect the killed text on the next reload), and opens an empty composer with no pending files: an explicit fresh start. (3) THE #51 LAW UNTOUCHED — New tapped from a REAL chat stashes that chat's draft to itself and restores the scratch view's own older bag (the detour protection), byte-for-byte the old branch; the #89 plain-reload guard (type → reload → text returns) is untouched because it only runs on mount.
+
+GATES: tsc --noEmit clean; mirror pre-flight 0-diff (backend untouched, pytest not needed for a zero-backend-delta chunk).
+
+E2E (sandbox dev server :3110, Playwright chromium, desktop 1280×900, 12/12 PASS): the full user repro — onboarding (Teacher → skip) → Leave application tile → "cx" topic → "Tayyar" done bubble + composer "Write my leave application — cx."; tap + New → walk restarts at "Ek tap mein:", done bubble and restart link GONE, composer EMPTY, sd_draft___new__ cleared; reload after New → draft stays dead (no resurrection); #89 pin — fresh unsent draft "half thought" survives a plain reload; #51 pin — seeded library chat (sd_chats_index + sd_chat_e2e-chat-1) opens from the sidebar, + New from that real chat restores "scratch note" into the composer AND restarts the walk. Screenshot: upload/p90_new_fresh.png.
+
+DEPLOY: deploy_vercel_v2.py from the canonical flow; prod repro E2E below.
+
+NOT DONE (honest): the sidebar "Naya Question Paper" button and the popstate path share the same reset (covered by construction, spot-checked via the header button only); nothing else.

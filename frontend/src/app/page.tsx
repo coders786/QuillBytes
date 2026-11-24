@@ -821,6 +821,12 @@ export default function ChatPage() {
   // toggle; the teacher's own taps (a doc card, a notification) are the
   // only other openers. The viewer rises from the middle of the screen.
   const [docPaneOpen, setDocPaneOpen] = useState(false);
+  // THE FLOW EPOCH (#90): bumped by every resetToNewChat — the Essentials
+  // walk mounts with key={flowEpoch}, so a bump remounts it and a remount
+  // can only start at the first ask. The walk's progress lives in the
+  // component's own useState; without the key, a New tap ON the empty view
+  // never unmounted it and the finished walk survived the tap.
+  const [flowEpoch, setFlowEpoch] = useState(0);
   // THE ARRIVAL CHOREOGRAPHY (user mandate, 2026-11-16): when a doc or a
   // reply lands, the delivering message gets the monochrome circle + flash
   // + 0.5s pop. THE REWRITE (2026-11-18): the fx carries NO message index
@@ -2567,25 +2573,47 @@ export default function ChatPage() {
   // New button (which then pushes a clean "/" history entry) and the
   // popstate handler (which re-plays the URL the browser handed back).
   const resetToNewChat = useCallback(() => {
-    // #51: the draft typed in the chat being left stays THAT chat's —
-    // stashed, restored on return; the new view gets its own bag.
-    draftBagRef.current[sessionIdRef.current ?? "__new__"] = {
-      text: inputRef.current,
-      files: pendingFilesRef.current,
-    };
-    // THE DRAFT GUARD (#89): the stash also lands in localStorage so a
-    // reload, a crash or a phone call keeps the half-written ask.
-    saveDraftLocal(sessionIdRef.current ?? "__new__", inputRef.current);
-    const freshBag = draftBagRef.current["__new__"];
+    // THE CLEAN-SLATE LAW (#90, user mandate: "+ new should remove this and
+    // start from fresh… and asks again"): a New tap ON the scratch view (no
+    // session id) is an explicit fresh start — the composer text and the
+    // stored scratch draft die HERE. The old code self-stashed the draft
+    // under "__new__" and instantly restored that very stash, so New was a
+    // visual no-op; clearing the stored draft also keeps a post-New reload
+    // from resurrecting the killed text (the #89 mount guard reads it).
+    // New tapped from a REAL chat keeps the #51 law untouched — that chat's
+    // draft stashes to itself and the scratch view restores its own older
+    // bag (the detour protection). Either way the epoch bump remounts the
+    // Essentials walk so it asks again from "Ek tap mein:".
+    const leavingId = sessionIdRef.current;
+    if (leavingId) {
+      // #51: the draft typed in the chat being left stays THAT chat's —
+      // stashed, restored on return; the new view gets its own bag.
+      draftBagRef.current[leavingId] = {
+        text: inputRef.current,
+        files: pendingFilesRef.current,
+      };
+      // THE DRAFT GUARD (#89): the stash also lands in localStorage so a
+      // reload, a crash or a phone call keeps the half-written ask.
+      saveDraftLocal(leavingId, inputRef.current);
+      const freshBag = draftBagRef.current["__new__"];
+      const restoredNewText = freshBag?.text ?? loadDraftLocal("__new__");
+      setInput(restoredNewText);
+      if (restoredNewText && !freshBag) {
+        draftBagRef.current["__new__"] = { text: restoredNewText, files: [] };
+      }
+      setPendingFiles(freshBag?.files ?? []);
+    } else {
+      // THE SCRATCH SLATE DIES: emptied bag + cleared localStorage draft —
+      // the composer opens empty and stays empty across reloads.
+      draftBagRef.current["__new__"] = { text: "", files: [] };
+      clearDraftLocal("__new__");
+      setInput("");
+      setPendingFiles([]);
+    }
+    setFlowEpoch((e) => e + 1); // the walk restarts — it asks again
     setSession(null);
     setPaperOpen(false);
     setDocPaneOpen(false); // a new chat starts with the doc panel collapsed
-    const restoredNewText = freshBag?.text ?? loadDraftLocal("__new__");
-    setInput(restoredNewText);
-    if (restoredNewText && !freshBag) {
-      draftBagRef.current["__new__"] = { text: restoredNewText, files: [] };
-    }
-    setPendingFiles(freshBag?.files ?? []);
     setError(null);
     setFailedSend(null);
     setPages(1);
@@ -3800,7 +3828,7 @@ export default function ChatPage() {
                     on the hero read as noise — the placeholder, the
                     subtitle and the tiles below already teach it. */}
                 <div className="mt-5 w-full flex justify-center">
-                  <EssentialsFlow onCompose={handleEssentialsCompose} />
+                  <EssentialsFlow key={flowEpoch} onCompose={handleEssentialsCompose} />
                 </div>
               </div>
             </div>
