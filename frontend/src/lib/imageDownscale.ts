@@ -3,11 +3,18 @@
  * URLs so a 12MP teacher photo never becomes a 4MB request body.
  */
 
-/** Downscale a picked image file to a JPEG data URL, long edge ≤1600px —
- *  the same pipeline the AR camera overlay uses for shutter captures. */
+/** Downscale a picked image file to a JPEG data URL, long edge ≤2048px —
+ *  the same pipeline the AR camera overlay uses for shutter captures.
+ *  THE VISION FIDELITY LAW (#96, user mandate: "mostly its vision ability
+ *  is not working correctly"): the 1600px edge + 0.85 JPEG erased exactly
+ *  the ink a school sheet's reading depends on — nuqta dots, faint
+ *  handwriting, thin table rules. 2048px at quality 0.9 keeps those
+ *  letters alive on the wire (≈9M-char payload budget still holds: one
+ *  sheet ≈ 0.8-1.2M chars base64), and the server rides the photos at
+ *  MEDIA_RESOLUTION_HIGH so the detail survives the model side too. */
 export async function fileToJpegDataUrl(file: File): Promise<string> {
-  const MAX_EDGE = 1600;
-  const QUALITY = 0.85;
+  const MAX_EDGE = 2048;
+  const QUALITY = 0.9;
   let source: CanvasImageSource;
   let width: number;
   let height: number;

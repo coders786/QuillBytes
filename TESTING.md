@@ -465,3 +465,130 @@ screenshots p01–p04; zero page errors; settings card measured fixed
 surprising her and editing is findable without help.
 
 ---
+
+---
+
+## 12. THE ONE EXPORT DOOR + the model selector + the two author lanes — #96
+
+**What:** the owner's verdict ("see those two images of in preview no export
+happend fix it. keep the pdf highest fidelity, also fix that three export
+options, keep one icon that means export… fix the pdf making pipeline make
+one pipeline and integrate that in whole app… add a model selector because
+only gemini lite is breaking in thinking, source and model papers gathering,
+probability calculation, a certain paper format… the prompt is unoptimized…
+add fewshots of complete thoughts and code execution processes and how to
+gather data from the web and keep it lowest temperature possible… mostly its
+vision ability is not working correctly… optimize it's system prompt for non
+ocr paper making becuase ocr paper making is different… give the prompt bar
+the ability to copy nad paste images, pdfs") broke into six root-caused
+fixes:
+
+(A) THE DEAD EXPORTS (the screenshots): the preview sheet's html document
+had THREE export buttons and NONE worked — the dark "Print" button called
+`frame.contentWindow.print()` inside an iframe sandboxed
+`allow-same-origin` WITHOUT `allow-modals` (print silently ignored), and
+"Share karein" + the printer icon hit `GET /compose/{id}/pdf`, which
+409s html artifacts by design (`client_print`). Measured: every button
+either did nothing or raised the red "PDF nahi bani" strip. Now: ONE
+Export icon (the tray-arrow glyph) opens a menu — PDF save / WhatsApp
+Share / Print / Photo save (Gallery, html only) — and EVERY row rides
+`delivery.exportArtifact()`: html documents capture through the SAME
+offscreen engine the preview renders (A4CaptureHost) and bind into the
+PDF at exact A4 geometry (the PDF is pixel-for-pixel the preview —
+highest fidelity); papers keep the server renderer behind the same door.
+The iframe print path is gone; the sandbox carries `allow-modals` as
+belt-and-braces; failures print their real reason in the strip.
+
+(B) THE MODEL SELECTOR: the pickers were buried in Settings ▸ AI Key ▸
+Advanced. Now a header brain-chip (label = current chat brain) opens the
+brains sheet in one tap — chat brain rows (Flash-Lite default, Flash,
+Flash 3.6, Flash 3.7, Gemini 4, Gemini 4 Max) and paper engine rows
+(Smart default, Flash-Lite, 3.5-3.8, Paper 4 / 4 Neon / 4 Max, Gemma
+test pair), 52px rows, persisted through the SAME stores Settings uses.
+THE WIRE PROBE (2026-11-25, the ping oracle on the real key pool):
+`gemini-3.1-pro-preview` → **404 NOT_FOUND (dead — removed from every
+selector, marked retired in the provider roster)**; `gemini-4-hydrogen` →
+alive (region-block from sandbox = exists), `gemini-4-neon/carbon/argon`
+→ alive (429 capacity states, never rejections). The Gemini 4 family is
+THE upgrade path the selector now offers. The provider fallback default
+is pinned (`DEFAULT_MODEL_ID = gemini-3.7-flash`) so the reordered
+registry never silently promotes the slowest engine.
+
+(C) THE TWO AUTHOR LANES (the prompt system): ONE author engine, TWO
+constitutions, loaded per call — `lane="create"` (the plan-first paper
+etiquette: inventory → blueprint → arithmetic check → write, plus the
+long worked few-shots: the complete-thought example, the prediction-math
+example with a real python block, the web-source example) and
+`lane="copy"` (the faithful digital-perfect reproduction: verbatim law,
+the zoom-first reading protocol with its PIL crop few-shot, the nuqta
+audit, the diff check). The lane rides the chat brain's
+`author_document` FUNCTION CALL (`lane` enum param — the intelligent
+intent analysis the owner mandated) with a deterministic backstop
+(`resolve_author_lane`): attachment + explicit copy/digitize/replicate
+words FORCE copy even against the model's pick; a design-reference photo
+with a new-paper ask stays create.
+
+(D) THE TEMPERATURE + VISION LAWS: author temperature 0.15 → **0.0**;
+chat loop 0.3 → **0.1** (the lowest a conversational reply can carry);
+batch page-reader already 0.0. Photo turns ride
+`MEDIA_RESOLUTION_HIGH` on current 3.x/4 engines — in the chat loop
+(`has_images`), the author round (`has_images`), and the batch reader;
+omitted on legacy 2.5 and the gemma family (both probe-proven to reject
+the knob). Client capture raised to 2048px @ JPEG 0.9 (was 1600/0.85 —
+the exact detail range where nuqta dots and faint ink died), camera
+overlay matched.
+
+(E) THE PASTE DOOR: the composer textarea accepts clipboard FILES
+(screenshots, PDFs, photos copied anywhere) into the SAME attachment tray
+the paperclip feeds — one validator (`acceptPickedFiles`), text-only
+pastes never intercepted.
+
+(F) THE CHIP FIX: the chat's paper-toolchip Share button routed html
+artifacts to the 409ing server endpoint — now html rides instantShare
+(capture engine) at the source.
+
+**Where:** `frontend/src/lib/delivery.ts` (exportArtifact — the one
+door), `frontend/src/components/chat/PaperSheet.tsx` (rebuilt header: ONE
+Export icon + menu + its own capture host + honest failure strip),
+`frontend/src/components/chat/ModelPickerSheet.tsx` (new),
+`frontend/src/app/page.tsx` (header chip, sheet wiring, chip share fix,
+paste validator refactor), `frontend/src/components/chat/Composer.tsx`
+(paste), `frontend/src/lib/api.ts` (model rows), `frontend/src/lib/imageDownscale.ts`,
+`frontend/src/components/camera/CameraOverlay.tsx`, `frontend/src/components/icons.tsx`
+(Export glyph); backend `compose_agent.py` (lane param + backstop +
+registries + chat temps + media_resolution + prompt laws + few-shots),
+`document_architect.py` (two lane constitutions + author temp 0.0 +
+media_resolution), `gemini_provider.py` (roster: Gemini 4 family in,
+3.1-pro-preview retired-404, pinned fallback), `main.py` (pinned probe
+defaults).
+
+**How to test:** (1) open a document's preview (card → Kholein → pencil →
+close editor, or the pane) — the header shows exactly ONE export icon;
+tap it — the menu lists PDF / WhatsApp / Print / (Photo on html) with
+44px rows; tap PDF save — a real .pdf downloads (verified: blob created,
+no red strip, desktop + 390px mobile); (2) paste a screenshot into the
+composer — the tray chip lands, Send arms; paste text — nothing
+intercepted; (3) tap the header brain chip — the sheet lists both
+brains; pick Gemini 4 Max — the chip label flips and
+`localStorage.sd_chat_model == "gemini-4-carbon"`; Settings ▸ Advanced
+shows the same value; (4) chat with a photo + "yeh digital copy banao" —
+the author round must ride lane=copy (heartbeat says "Asli sheet copy ho
+rahi hai"); a fresh "make a paper…" ask rides create; (5) offline print
+menu still works on papers (server renderer).
+
+**Pass criteria:** browser-verified — export menu 4×44px rows on 390px
+and 1280px, PDF blob produced on both (window.__blobUrls counter), zero
+red failure strip, zero page errors across the whole drill; sticky
+footer held (footerBottom == innerHeight == 844); picker persistence
+verified via localStorage; pytest 623 passed incl. the 18 new #96 pins
+(lane constitutions, lane backstop, dead-Pro exclusion, Gemini 4
+acceptance, temps 0.0/0.1, media_resolution on/off per engine family);
+`tsc --noEmit` exit 0. Real-model turn E2E stays a PROD-only check
+(the sandbox egress is region-blocked for generateContent — the honest
+failure path was verified instead); the Gemini 4 graduation probe runs
+against prod after deploy (`/api/compose/ping/engine?model=…`).
+
+**Status:** IN TEST — UI and pipeline paths browser-proven on the dev
+build (desktop + mobile 390px); the model picks await the teacher's
+verdict on real devices; the Gemini 4 rows carry the 2026-11-25 probe
+evidence and graduate/remove per the ledger law.

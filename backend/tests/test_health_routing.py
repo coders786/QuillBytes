@@ -48,7 +48,10 @@ def test_health_reports_known_model_without_warning(client, monkeypatch):
 
 
 def test_health_warns_when_env_model_is_unknown(client, monkeypatch):
-    fallback = next(iter(GeminiDocumentProvider.MODEL_REGISTRY))
+    # THE PINNED FALLBACK (#96): the registry leads with the Gemini 4
+    # family now, so the stale-env fallback is the explicit DEFAULT_MODEL_ID
+    # (the production Flash), never "whatever iteration order put first".
+    fallback = GeminiDocumentProvider.DEFAULT_MODEL_ID
     monkeypatch.setattr(settings, "GEMINI_MODEL", "gemini-9.9-totally-retired")
     res = client.get("/api/health")
     assert res.status_code == 200

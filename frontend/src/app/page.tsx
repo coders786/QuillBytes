@@ -33,6 +33,7 @@ import OnboardingFlow from "@/components/chat/OnboardingFlow";
 import VoiceSpeakButton from "@/components/chat/VoiceSpeakButton";
 import HelpSheet from "@/components/chat/HelpSheet";
 import SettingsModal from "@/components/chat/SettingsModal";
+import ModelPickerSheet from "@/components/chat/ModelPickerSheet";
 import QuillCall from "@/components/chat/QuillCall";
 import SavedDocsPanel, {
   collectSavedDocs,
@@ -105,6 +106,7 @@ import {
   forgetSession,
   getChatModel,
   getPaperModel,
+  chatModelLabel,
   getTeacherMemory,
   getOnboardingStatus,
   restartOnboarding,
@@ -789,6 +791,10 @@ export default function ChatPage() {
   const [savedOpen, setSavedOpen] = useState(false);
   // SETTINGS (profile + Bring your Own Key) — one calm home, in the header.
   const [settingsOpen, setSettingsOpen] = useState(false);
+  // THE VISIBLE MODEL SELECTOR (#96): one tap from the header opens the
+  // brains sheet — the buried Settings ▸ Advanced fold is no longer the
+  // only door to a stronger engine.
+  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [savedViewer, setSavedViewer] = useState<SavedDocRow | null>(null);
   const savedCaptureRef = useRef<A4CaptureHandle | null>(null);
   const savedPreviewRef = useRef<A4PreviewHandle | null>(null);
@@ -3040,13 +3046,13 @@ export default function ChatPage() {
       reader.readAsDataURL(f);
     });
 
-  /** Accept every picked photo/PDF into the tray (user mandate: "add as
-   *  many images or docs they wants… wait for user to send"). NOTHING is
-   *  transmitted here — the tray empties only on Send. */
-  const handleGalleryPick = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const picked = Array.from(e.target.files || []);
-      e.target.value = "";
+  /** THE ONE ATTACH VALIDATOR (#96): the paperclip, the camera and the NEW
+   *  paste door all land here — accept every picked photo/PDF into the
+   *  tray (user mandate: "add as many images or docs they wants… wait for
+   *  user to send"). NOTHING is transmitted here — the tray empties only
+   *  on Send. */
+  const acceptPickedFiles = useCallback(
+    async (picked: File[]): Promise<void> => {
       if (!picked.length) return;
       const room = MAX_ATTACHMENTS - pendingFiles.length;
       if (room <= 0) {
@@ -3112,6 +3118,15 @@ export default function ChatPage() {
       setError(null);
     },
     [pendingFiles]
+  );
+
+  const handleGalleryPick = useCallback(
+    async (e: React.ChangeEvent<HTMLInputElement>) => {
+      const picked = Array.from(e.target.files || []);
+      e.target.value = "";
+      await acceptPickedFiles(picked);
+    },
+    [acceptPickedFiles]
   );
 
   /** A camera capture lands in the same tray — it does NOT fire by itself
@@ -3804,6 +3819,22 @@ export default function ChatPage() {
             </div>
           </div>
 
+          {/* THE MODEL SELECTOR (#96, user mandate: "add a model selector
+              because only gemini lite is breaking in thinking, source and
+              model papers gathering, probability calculation, a certain
+              paper format"): one visible chip in the header — the current
+              chat brain on the label, the brains sheet on the tap. The
+              Settings ▸ Advanced fold stays in sync (same store). */}
+          <button
+            onClick={() => setModelPickerOpen(true)}
+            className="h-9 px-2 sm:px-2.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition shrink-0"
+            title="Model selector — Quill ka chat brain aur paper engine chunein"
+            aria-label="Model selector kholen"
+          >
+            <Brain className="w-[15px] h-[15px]" />
+            <span className="hidden md:inline font-bold">{chatModelLabel(chatModel)}</span>
+          </button>
+
           {/* MY SAVED DOCUMENTS at the top of the mobile screen (user
               mandate: the safety net lives in the header too). Icon-only on
               a phone — the label breathes on wider screens. */}
@@ -4062,6 +4093,14 @@ export default function ChatPage() {
                             }}
                             onShare={() => {
                               if (!session) return;
+                              // THE ONE EXPORT DOOR (#96): an html artifact
+                              // rides the capture engine (instantShare) —
+                              // the server endpoint 409s html documents, so
+                              // the direct call was a guaranteed red error.
+                              if (htmlArtifact) {
+                                void instantShare();
+                                return;
+                              }
                               shareComposePdf(session.id, session.title || "paper")
                                 .then((how) => {
                                   if (how === "downloaded") {
@@ -4809,6 +4848,7 @@ export default function ChatPage() {
               suggestCamera={suggestCamera}
               onOpenCamera={() => setCameraOpen(true)}
               onAttach={(e) => void handleGalleryPick(e)}
+              onPasteFiles={(files) => void acceptPickedFiles(files)}
               hasAttachments={pendingFiles.length > 0}
             />
           </div>
@@ -5211,6 +5251,23 @@ export default function ChatPage() {
 
       {/* SETTINGS — profile + Bring your Own Key (one calm home). The model
           pickers ride along as the Advanced section (jargon-sweep chunk). */}
+      {/* THE MODEL SELECTOR SHEET (#96): both brains, honest trade-offs,
+          persisted through the SAME stores Settings uses. */}
+      <ModelPickerSheet
+        open={modelPickerOpen}
+        chatModel={chatModel}
+        paperModel={paperModel}
+        onPickChat={(id) => {
+          setChatModelState(id);
+          setChatModel(id);
+        }}
+        onPickPaper={(id) => {
+          setPaperModelState(id);
+          setPaperModel(id);
+        }}
+        onClose={() => setModelPickerOpen(false)}
+      />
+
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}

@@ -56,7 +56,7 @@ def _script_agent(monkeypatch, steps, author_html=GOOD_HTML):
     def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False):
         step = steps.pop(0) if steps else {"text": "ok"}
         return _FakeResponse(
             calls=[_FakeCallLike(c["name"], c.get("args")) for c in step.get("calls", [])],
@@ -66,7 +66,8 @@ def _script_agent(monkeypatch, steps, author_html=GOOD_HTML):
     def _fake_author(client, types, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
-                     thinking_floor_override=None):
+                     thinking_floor_override=None, lane="create",
+                     has_images=False):
         return author_html
 
     monkeypatch.setattr(ca, "_rotating", _fake_rotating)
@@ -98,7 +99,7 @@ def test_document_persists_through_the_router(api, monkeypatch):
     def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False):
         step = steps.pop(0) if steps else {"text": "ok"}
         return _FakeResponse(
             calls=[_FakeCallLike(c["name"], c.get("args")) for c in step.get("calls", [])],
@@ -108,7 +109,8 @@ def test_document_persists_through_the_router(api, monkeypatch):
     def _fake_author(client, types, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
-                     thinking_floor_override=None):
+                     thinking_floor_override=None, lane="create",
+                     has_images=False):
         seen_ops.append(operation)
         return v2 if current_html else GOOD_HTML
 

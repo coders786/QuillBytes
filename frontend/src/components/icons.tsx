@@ -415,6 +415,17 @@ export const HardDriveUpload = (p: SonarIconProps) => (
   </IconBase>
 );
 
+/** THE ONE EXPORT GLYPH (#96, user mandate: "keep one icon that means
+ *  export in that icon all kinds of exports are possible") — the tray with
+ *  the upward arrow: PDF, share, print and gallery all live behind it. */
+export const Export = (p: SonarIconProps) => (
+  <IconBase {...p}>
+    <path d="M4.4 13.5v5a1.9 1.9 0 0 0 1.9 1.9h11.4a1.9 1.9 0 0 0 1.9-1.9v-5" />
+    <path d="M12 14.2V3.9" />
+    <path d="M8.2 7.4 12 3.6l3.8 3.8" />
+  </IconBase>
+);
+
 export const HelpCircle = (p: SonarIconProps) => (
   <IconBase {...p}>
     <circle cx="12" cy="12" r="8.7" />

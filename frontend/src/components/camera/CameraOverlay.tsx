@@ -21,13 +21,17 @@ import type { GuidanceChecks } from "@/hooks/useCameraGuidance";
 export interface CameraOverlayProps {
   open: boolean;
   onClose: () => void;
-  onCapture: (dataUrl: string) => void; // JPEG data URL, ≤1600px long edge
+  onCapture: (dataUrl: string) => void; // JPEG data URL, ≤2048px long edge
 }
 
-/** Captures are downscaled so the long edge never exceeds 1600px. */
-const MAX_CAPTURE_EDGE = 1600;
-/** JPEG quality for shutter captures and gallery imports. */
-const JPEG_QUALITY = 0.85;
+/** Captures are downscaled so the long edge never exceeds 2048px — THE
+ *  VISION FIDELITY LAW (#96): 1600px erased the nuqta dots and faint
+ *  handwriting the paper engine reads; the camera is the app's primary
+ *  eyes, so it keeps the ink alive (matches the gallery's 2048 law). */
+const MAX_CAPTURE_EDGE = 2048;
+/** JPEG quality for shutter captures and gallery imports — 0.9 so thin
+ *  strokes survive compression (was 0.85; the dots paid for it). */
+const JPEG_QUALITY = 0.9;
 /** Shutter unlocks at 3 of 4 guidance checks (all 4 is the ideal shot). */
 const MIN_SCORE = 3;
 /** How long a gallery-read failure stays on the pill before hints return. */

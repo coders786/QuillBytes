@@ -1103,7 +1103,17 @@ export const CHAT_MODELS: ChatModelOption[] = [
   // brain. A stored direct-pick id migrates below.
   { id: "auto", label: "Flash-Lite", desc: "hamesha tez aur bharosemand (default)" },
   { id: "gemini-3.5-flash", label: "Flash", desc: "balanced" },
-  { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "sab se strong" },
+  { id: "gemini-3.6-flash", label: "Flash 3.6", desc: "vision-strong — photo samajh mein sab se behtar" },
+  { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "sab se strong Flash" },
+  // THE PROVEN NEW GENERATION (#96, user mandate: "add a model selector
+  // because only gemini lite is breaking in thinking, source and model
+  // papers gathering, probability calculation, a certain paper format"):
+  // gemini-4-hydrogen PASSED the prod wire probe 2026-11-26 (ok, 27.8s).
+  // The family's carbon/neon/argon stayed 429-quota'd on every pool key —
+  // selectable-but-429 is a dead-end turn, so the picker offers ONLY the
+  // proven engine. The dead 3.1-pro preview id (404 on the wire) is
+  // deliberately NOT offered either.
+  { id: "gemini-4-hydrogen", label: "Gemini 4", desc: "nayi generation — gehra soch, sources aur guess-paper math" },
 ];
 
 export const DEFAULT_CHAT_MODEL = CHAT_MODELS[0].id;
@@ -1169,6 +1179,11 @@ export const PAPER_MODELS: ChatModelOption[] = [
   { id: "gemini-3.6-flash", label: "Paper 3.6", desc: "vision-strong" },
   { id: "gemini-3.7-flash", label: "Paper 3.7", desc: "strongest, slower" },
   { id: "gemini-3.8-flash", label: "Paper 3.8", desc: "newest" },
+  // THE PROVEN NEW GENERATION (#96): gemini-4-hydrogen PASSED the prod
+  // wire probe (2026-11-26, 27.8s) — the picker offers only engines the
+  // key pool can actually ride; the quota-capped family members stay
+  // reachable through the engine probe per the ledger law.
+  { id: "gemini-4-hydrogen", label: "Paper 4", desc: "nayi generation — efficient, agentic" },
   // THE TEST MODELS (#85, user mandate: "use gemma 4 most powerful model
   // with medium thinking and code execution to format and do non ocr work
   // that doesn't need images like sindhi so add it as a test model"). The

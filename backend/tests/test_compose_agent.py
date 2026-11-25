@@ -100,7 +100,7 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
     def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False):
         recorded["agent_calls"] += 1
         recorded["agent_models"].append(model)
         recorded["agent_contents"].append(contents)
@@ -116,7 +116,8 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
     def _fake_author(client, types, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
-                     thinking_floor_override=None):
+                     thinking_floor_override=None, lane="create",
+                     has_images=False):
         recorded["author_calls"] += 1
         recorded["author_requests"].append({
             "instruction": instruction,
@@ -2317,7 +2318,8 @@ def test_exam_safety_net_injects_the_canonical_base(monkeypatch):
     def _fake_author(client, types_, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
-                     thinking_floor_override=None):
+                     thinking_floor_override=None, lane="create",
+                     has_images=False):
         captured["base_html"] = base_html
         captured["operation"] = operation
         return GOOD_HTML

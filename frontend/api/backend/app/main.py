@@ -93,7 +93,7 @@ def health_check():
     resolved_default = (
         requested_model
         if configured_known
-        else next(iter(GeminiDocumentProvider.MODEL_REGISTRY))
+        else GeminiDocumentProvider.DEFAULT_MODEL_ID
     )
     gemini_configured = bool(settings.GEMINI_API_KEY and len(settings.GEMINI_API_KEY) > 20)
     if gemini_configured:
@@ -170,7 +170,7 @@ def engine_test(model: Optional[str] = None, tools: bool = False):
     resolved = (
         model
         if model in GeminiDocumentProvider.ALLOWED_MODELS
-        else next(iter(GeminiDocumentProvider.MODEL_REGISTRY))
+        else GeminiDocumentProvider.DEFAULT_MODEL_ID
     )
     key = settings.GEMINI_API_KEY
     if not key or len(key) < 20:

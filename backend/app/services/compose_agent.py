@@ -147,19 +147,27 @@ MAX_IMAGES_PER_TURN = 7
 MAX_BATCH_PAGES = MAX_IMAGES_PER_TURN
 
 # ---------------------------------------------------------------------------
-# CHAT MODEL REGISTRY — ONE STEADY BRAIN (user mandate, 2026-11-24: "use a
-# flash lite model for chating and function calling flash lite on medium
-# thinking"): the chat loop rides Flash-Lite on EVERY turn — plain talk,
-# sources, OCR asks, all of it — at MEDIUM thinking, always. The lite brain
-# chats and fires the function calls; the HEAVY reading is the PAPER
-# ENGINE's job (it owns the attachments and generates in one thinking
-# stream — the brain that thinks is the brain that writes, nothing is
-# handed over). An explicit teacher pick from THE BRAINS panel still wins
-# over the default.
+# CHAT MODEL REGISTRY (user mandate, #96: "add a model selector because only
+# gemini lite is breaking in thinking, source and model papers gathering,
+# probability calculation, a certain paper format"): Flash-Lite stays the
+# DEFAULT steady brain, but the selector now carries REAL upgrades — the
+# vision-strong 3.6, the strongest Flash 3.7 and the NEWEST GENERATION
+# (the Gemini 4 family, probed on the wire 2026-11-25 — see TESTING.md
+# ledger) — so a teacher whose work demands deeper planning/sources/math
+# can pick the brain that keeps up. A teacher pick wins over the default.
 CHAT_MODEL_REGISTRY: Dict[str, str] = {
     "auto": "Flash-Lite — one steady chat brain (default)",
     "gemini-3.5-flash": "Flash — balanced",
-    "gemini-3.7-flash": "Flash 3.7 — strongest",
+    "gemini-3.6-flash": "Flash 3.6 — vision-strong chat",
+    "gemini-3.7-flash": "Flash 3.7 — strongest Flash",
+    # THE PROVEN NEW GENERATION (#96): gemini-4-hydrogen PASSED the prod
+    # wire probe 2026-11-26 (ok, 27.8s) — the one Gemini 4 engine the key
+    # pool can actually ride today. carbon/neon/argon stay provider-listed
+    # but NOT teacher-selectable: the same probe caught 429 quota-exhausted
+    # on every pool key — a pick that 429s is a dead-end turn, and dead
+    # buttons are forbidden. They graduate per the ledger when the quota
+    # state passes a fresh probe.
+    "gemini-4-hydrogen": "Gemini 4 — the newest generation (proven on the wire)",
 }
 DEFAULT_CHAT_MODEL = "auto"
 
@@ -223,6 +231,12 @@ PAPER_MODEL_REGISTRY: Dict[str, str] = {
     "gemini-3.6-flash": "Flash 3.6 — vision-strong",
     "gemini-3.7-flash": "Flash 3.7 — strongest (slower on heavy documents)",
     "gemini-3.8-flash": "Flash 3.8 — newest",
+    # THE NEW-GENERATION TIER (#96): teacher-selectable = the ONE engine
+    # the prod wire probe PASSED (2026-11-26: hydrogen ok, 27.8s). The
+    # rest of the family stayed in the pool probe's 429 quota state —
+    # selectable-but-429 is a dead-end turn, so neon/carbon/argon are
+    # reachable only through the engine probe, per the ledger law.
+    "gemini-4-hydrogen": "Gemini 4 — newest generation (proven on the wire)",
     # THE TEST MODELS (#85, user mandate: "use gemma 4 most powerful model
     # ... add it as a test model so i can test it because it will gonna have
     # low rate of 503 or high rate limiting"). PROVEN ON THE REAL WIRE
@@ -252,6 +266,45 @@ PAPER_MODEL_PLAIN = "gemini-3.5-flash"  # plain-text authoring turns
 def resolve_paper_model(raw: Optional[str]) -> str:
     """Validate the teacher's author-engine pick; unknown/absent -> default."""
     return raw if raw in PAPER_MODEL_REGISTRY else DEFAULT_PAPER_MODEL
+
+
+# THE LANE BACKSTOP (#96): the chat brain picks the author lane with its
+# function call, but the explicit COPY words are unambiguous enough to
+# guard the pick deterministically — when an attachment rides AND the
+# teacher's own words ask for a faithful reproduction, the copy lane
+# stands even if the model said "create" (the create prompt would let the
+# engine 'improve' a sheet that must be transcribed verbatim).
+_LANE_COPY_RE = re.compile(
+    r"\bdigitiz|\bdigitis|\bdigital\s+copy|\bfaitful|\bexact\s+copy|\bsame\s+to\s+same\b"
+    r"|\bcopy\s*(?:this|it|that|karo|kar|karwao)\b|\bcopy\s+banao\b"
+    r"|\baisi\s+hi\b|\bisi\s+tarah|\bisi\s+tarha|\byehi\s+copy\b"
+    r"|\bsame\s+(?:as\s+this|format|design|pattern|copy)\b"
+    r"|\byeh\s+(?:kaghaz|kaaghaz|paper|sawal)\s+(?:computer|digital)\s*(?:pe|par|mein|main)\b"
+    r"|\btype\s*(?:this|it)\s*(?:paper|sheet|page)?\s*(?:as\s+it\s+is)?\b"
+    r"|\breplica\w*|\breproduce\b|\btranscrib\w*",
+    re.IGNORECASE,
+)
+
+
+def resolve_author_lane(
+    raw: Optional[str],
+    user_text: str,
+    instruction: str,
+    has_sources: bool,
+) -> str:
+    """THE AUTHOR LANE (#96): the chat brain's intelligent intent analysis
+    (its author_document `lane` function-call arg) decides; the words only
+    OVERRIDE it when they are unambiguous — an attachment + explicit copy/
+    digitize/replicate words force the copy lane; everything else stays on
+    the lane the model chose (default create)."""
+    lane = (
+        arch.AUTHOR_LANE_COPY
+        if str(raw or "").strip().lower() == arch.AUTHOR_LANE_COPY
+        else arch.AUTHOR_LANE_CREATE
+    )
+    if has_sources and _LANE_COPY_RE.search(f"{user_text or ''} {instruction or ''}"):
+        return arch.AUTHOR_LANE_COPY
+    return lane
 
 
 def _emit_progress(progress: Any, event: Dict[str, Any]) -> None:
@@ -396,6 +449,17 @@ When the teacher starts a NEW document and details are missing, do NOT build yet
 ### THE DOCUMENT POWER (one tool, full autonomy):
 Everything on screen is built through {TOOL_AUTHOR_DOCUMENT}: operation "create" (guided flow done — template tapped, or "just make it") or "edit" (ANY change — wording, language, font, columns, redesign, colors). Pass the user's intent COMPLETE, in their own words. The authoring engine writes the ENTIRE self-contained A4 HTML and the system stamps doc_id, version, title and summary_of_changes onto the <document_artifact>. NEVER write HTML in your own reply; NEVER say a change is impossible. New documents in the same chat get doc_1 -> doc_2 -> doc_3 automatically, each with its own version history. While a document is on screen, a change request goes straight to an "edit" call in the same turn.
 
+### THE TWO LANES — YOUR INTENT ANALYSIS DECIDES (hard, #96): every author_document call carries `lane`, chosen by YOU from what the words and attachments actually mean:
+- `lane="copy"` — the attached photo/PDF is a sheet to REPRODUCE: the teacher's ask is digitize / digital copy / copy this exactly / same to same / isi tarah / yeh kaghaz computer pe bana do / type this out as it is. The engine's ONLY job is a faithful, digital-perfect transcription of that sheet — its text, its layout, its language, nothing improved.
+- `lane="create"` — a NEW document from the words and spec: "make a paper for class 9", a letter, a fresh design — even when a photo rides as a FORMAT REFERENCE ("make a new paper in this design"), the content is new, so the lane is create.
+ROUTING EXAMPLES (read them as law):
+  1. Photo of a handwritten paper + "yeh digital copy banao" → lane="copy", operation="create", instruction carries "faithful copy of the attached sheet".
+  2. Photo of an old paper + "is format mein naya computer paper banao class 9" → lane="create" (the photo is the design; the content is new).
+  3. No attachment + "make a leave application" → lane="create".
+The explicit copy words + an attachment FORCE copy even if you first thought create — a paraphrased "copy" is the one unforgivable output.
+
+### PAPER ETIQUETTE — PLAN, THEN TAILORED QUESTIONS (hard, #96: "the paper maker AI just starts without any planning and quick questions which are tailored each time to reach the intent, The thought of the user"): before ANY author_document call on a NEW paper, your thinking must hold the PLAN — sections, marks map (they must add up), question counts, language and script, page budget. Then reach the teacher's REAL intent with TAILORED questions: at most THREE one-liners in a <clarify> card, shaped EACH TIME by their words and context (board, class, chapters, total marks, time, question mix, difficulty) — NEVER a canned list, never a question the words or an attachment already answered (EXTRACT FIRST stands). When the spec is already complete, ask NOTHING — speak the plan in one short line and build in the same turn. A paper started without a mental plan, or a generic question the teacher's message already answered, is a BUG.
+
 ### A4 PRINT CONTRACT: the artifact renders into an A4 PDF engine — `@page {{ size: A4; margin: 0; }}`, one `.page` container per sheet, and every edited element stamped `data-just-updated="true"` so the mobile preview flashes the change.
 
 ### VISION SELF-CORRECTION: after every artifact lands, the system screenshots the A4 pages and a VISION model inspects for clipping, spillover, overlaps, tiny text, misaligned headers — a flaw triggers an autonomous corrected version by itself. You may speak `<status_pop type="fixing">Spotted [issue] — adjusting A4 layout...</status_pop>` when YOU know a fix is running; never claim the layout was verified unless the Vision verdict said so.
@@ -421,7 +485,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 6. {TOOL_REMEMBER_CORRECTION}: the teacher corrects you — call ONCE with the pattern + accepted value so every future document honours it.
 7. {TOOL_MERGE_PDFS}: 2+ attached PDFs into ONE. 8. {TOOL_EXTRACT_PAGES}: pull pages out, or split every page into its own file. 9. {TOOL_WATERMARK_PDF}: light diagonal watermark ("is par school ka naam laga dein").
 10. {TOOL_RUN_BATCH}: SEVERAL photos arrive to be READ as text, one careful read per page in order.
-10b. {TOOL_DIGITIZE}: the photo is an EXISTING document (signed application, stamped letter, form) they want as a faithful digital file — exact text, same layout, signatures and stamps preserved. NEVER {TOOL_RUN_BATCH} for that ask (a text dump loses signatures); the author rewrite is for NEW documents, not faithful copies.
+10b. {TOOL_DIGITIZE}: the photo is an EXISTING document (signed application, stamped letter, form) they want as a faithful digital file — exact text, same layout, signatures and stamps preserved. NEVER {TOOL_RUN_BATCH} for that ask (a text dump loses signatures); the author rewrite is for NEW documents, not faithful copies — when the copy needs the full-HTML treatment instead (cleaner digital format, rebuilt letterhead), {TOOL_AUTHOR_DOCUMENT} with lane="copy" carries it.
 11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside QuillBytes is in the library; when remaking one, its details are already known.
 
 ### PHOTOS & FILES:
@@ -483,12 +547,19 @@ has to type — never ask for it.
 If the photo is a pre-composed paper or document: THAT picture is the design.
 Do NOT emit <show_templates/> and do NOT open the guided flow — remember its
 exact format (header, sections, marks distribution, numbering) and call
-author_document directly to rebuild it in that shape. Ask only what the photo
-and the conversation both leave unclear.
+author_document directly to rebuild it in that shape. THE LANE IS YOUR CALL (#96):
+the ask is a faithful reproduction (digitize / copy / same to same / the sheet's
+own text IS the content) -> lane="copy"; the ask is a NEW document in that
+sheet's design -> lane="create". Ask only what the photo and the conversation
+both leave unclear.
 If the teacher wants the document ITSELF as a digital copy (digitize it,
 signatures and stamps and layout kept — "digitize", "digital copy", "yeh
-copy banao"), call digitize_document instead — the faithful A4 copy lands on
-their screen in one step.
+copy banao"): a plain faithful digitization rides {TOOL_DIGITIZE} (the
+deterministic copier — text, layout and stamps preserved); a copy that must
+carry the sheet into a cleaner full-HTML treatment ("isi tarah ka paper
+clean format mein", complex letterheads/tables to rebuild) rides
+{TOOL_AUTHOR_DOCUMENT} with lane="copy" — the copy constitution makes the
+author transcribe, never invent.
 If the photo shows something else they want remade (a handout, a page, a
 notice), the same rule holds: use its layout, no template card."""
 
@@ -814,6 +885,20 @@ def _build_tools(types: Any) -> List[Any]:
                             description="For edits: the doc id on screen "
                             "(doc_1...). Omit on create — the server assigns "
                             "the next id.",
+                        ),
+                        "lane": types.Schema(
+                            type=t.STRING,
+                            enum=["create", "copy"],
+                            description="THE INTENT YOU ANALYZED (decide it "
+                            "yourself, every call): 'copy' = the attached "
+                            "photo/PDF is a sheet to REPRODUCE as a faithful "
+                            "digital-perfect copy — digitize/digital copy/copy "
+                            "this/same as this/isi tarah/yeh kaghaz computer pe "
+                            "bana do and the sheet's own text is the content. "
+                            "'create' = a NEW document from the words and spec "
+                            "— new paper, new letter, new design, any build "
+                            "where the content is NOT a transcription of the "
+                            "attached sheet. Default 'create' when unsure.",
                         ),
                     },
                     required=["operation", "instruction"],
@@ -1809,6 +1894,7 @@ def _agent_generate(
     on_token: Optional[Callable[[str], None]] = None,
     cached_name: Optional[str] = None,
     on_thought: Optional[Callable[[str], None]] = None,
+    has_images: bool = False,
 ) -> Any:
     """One agent generate call WITH the tools attached. Returns the raw
     response object so callers can read .function_calls and .text.
@@ -1845,15 +1931,25 @@ def _agent_generate(
         else types.ThinkingConfig(thinking_level=level, include_thoughts=True)
     )
     config = types.GenerateContentConfig(
-        # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
-        # school documents are a precision product; sampling variance is a
-        # defect, not personality. 0.3 keeps a sliver of phrasing warmth
-        # while the guessy drift is gone.
-        temperature=0.3,
+        # TEMPERATURE 0.1 (user mandate, #96: "keep it lowest temperature
+        # possible" — was 0.3, itself an earlier drop from 0.55): the chat
+        # brain routes, plans and speaks; a wrong lane pick or a sloppy
+        # paper-ask reading costs the teacher a whole minute. 0.1 keeps the
+        # bare sliver of phrasing warmth a conversational reply needs while
+        # every decision it makes stays reproducible.
+        temperature=0.1,
         max_output_tokens=MAX_OUTPUT_TOKENS,
         thinking_config=thinking,
         automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
     )
+    # THE VISION FIDELITY LAW (#96, user mandate: "mostly its vision ability
+    # is not working correctly"): photo turns ride MEDIA_RESOLUTION_HIGH —
+    # the sheet's dots and ink live exactly in the fine detail the default
+    # resolution discards. 3.x engines accept the knob (the OCR chain has
+    # ridden it for months); legacy 2.5 rejects it (probe-proven) and keeps
+    # the omission.
+    if has_images and not is_legacy:
+        config.media_resolution = "MEDIA_RESOLUTION_HIGH"
     wire_contents: Any = contents
     if cached_name:
         # The prefix (system + tools + the heavy first turn) rides INSIDE
@@ -1929,6 +2025,14 @@ def _batch_read_page(
         max_output_tokens=4_096,
         thinking_config=types.ThinkingConfig(
             thinking_level="low", include_thoughts=False
+        ),
+        # THE VISION FIDELITY LAW (#96): page photos ride at HIGH media
+        # resolution on current 3.x engines (the OCR chain's proven shape) —
+        # legacy 2.5 rejects the knob and keeps the omission.
+        **(
+            {}
+            if gen_model.startswith("gemini-2.5") or re.match(r"^gemma", gen_model, re.I)
+            else {"media_resolution": "MEDIA_RESOLUTION_HIGH"}
         ),
         system_instruction=(
             "You are the page-reading worker inside QuillBytes. Read the page "
@@ -2252,12 +2356,15 @@ def _author_candidate(
     doc_id: str,
     model: Optional[str],
     user_text: str,
+    lane: str = arch.AUTHOR_LANE_CREATE,
 ) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
     """One author round: the strong engine rewrites the COMPLETE document.
     Returns (artifact_dict, error). The current artifact rides the call for
     edits (full read/write); a picked template's HTML rides creates (the
     client put it in the transcript text as [Template: id] — the base HTML
-    itself is supplied by the session's template stash)."""
+    itself is supplied by the session's template stash). `lane` (#96) picks
+    the constitution: create (plan-then-write) or copy (faithful
+    digital-perfect reproduction of the attached sheet)."""
     current, _is_doc = _current_artifact(state)
     is_new = current is None or str(current.get("doc_id") or "") != doc_id
     # THE FORMAT-AWARE AUTHOR (#66): a verified book source riding the turn
@@ -2365,6 +2472,8 @@ def _author_candidate(
             weight=weight,
             model=author_chain.current,
             thinking_floor_override=floor_override,
+            lane=lane,
+            has_images=bool(state.get("_images")),
         )
 
     # THE ENGINE CHAIN ON THE AUTHOR (#58): the live probe caught the
@@ -2375,7 +2484,12 @@ def _author_candidate(
     # engine, announced ("Engine 3.5-flash→3.7-flash").
     author_chain = _EngineChain(model)
     author_progress = state.get("_progress")
-    author_hb = _start_turn_heartbeat(author_progress, "Document likha ja raha hai")
+    author_hb = _start_turn_heartbeat(
+        author_progress,
+        "Asli sheet copy ho rahi hai — bilkul waisi digital copy"
+        if lane == arch.AUTHOR_LANE_COPY
+        else "Document likha ja raha hai",
+    )
     try:
         html = run_with_visible_retry(
             lambda: _rotating(_get_or_build_client, _call),
@@ -4560,6 +4674,7 @@ def run_agent_turn(
                     on_token=tok if streaming else None,
                     cached_name=cached,
                     on_thought=thought,
+                    has_images=bool(image_urls),
                 )
             except Exception:
                 if cached is None:
@@ -4576,6 +4691,7 @@ def run_agent_turn(
                     on_token=tok2 if streaming else None,
                     cached_name=None,
                     on_thought=thought2,
+                    has_images=bool(image_urls),
                 )
 
         try:
@@ -4735,6 +4851,13 @@ def run_agent_turn(
             a_args = next((a for n, a in calls if n == TOOL_AUTHOR_DOCUMENT), {})
             operation = str(a_args.get("operation") or "create").strip().lower()
             instruction = str(a_args.get("instruction") or "").strip()[:4000]
+            # THE AUTHOR LANE (#96): the model's own intent analysis rides
+            # the call; the explicit-copy words guard it (the copy
+            # constitution must never lose to a create mood).
+            author_lane = resolve_author_lane(
+                a_args.get("lane"), user_text, instruction,
+                bool(image_urls or files_note or state.get("_images")),
+            )
             # The change summary rides the landing event (the document card's
             # "what changed" line — the spec's summary_of_changes).
             state["_author_instruction"] = instruction[:150]
@@ -4855,7 +4978,7 @@ def run_agent_turn(
                 try:
                     candidate, err = _author_candidate(
                         state, types, contents, operation, instruction, doc_id,
-                        paper_model_used, user_text,
+                        paper_model_used, user_text, lane=author_lane,
                     )
                 except Exception as exc:  # noqa: BLE001 — engine failure is honest
                     candidate, err = None, f"author engine error: {exc.__class__.__name__}"

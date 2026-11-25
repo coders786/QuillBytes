@@ -11,6 +11,13 @@ import { Camera, ImagePlus, Send } from "@/components/icons";
  * button inverts to solid black when the agent asks for a photo. Muted
  * monochrome throughout.
  *
+ * THE PASTE DOOR (#96, user mandate: "give the prompt bar the ability to
+ * copy and paste images, pdfs and other stuffs"): files pasted from the
+ * clipboard (a screenshot copied to the clipboard, a PDF copied from the
+ * desktop, a photo copied from WhatsApp Web) land in the SAME attachment
+ * tray the paperclip feeds — one validator, zero separate paths. A paste
+ * with no files stays native text paste and is never intercepted.
+ *
  * SETTINGS LEFT THE COMPOSER (#55): the gear that lived here for one
  * build moved to the SIDEBAR'S BOTTOM — the copied ChatGPT door ("tap
  * your name at the bottom of the left sidebar"). The composer keeps its
@@ -27,11 +34,6 @@ import { Camera, ImagePlus, Send } from "@/components/icons";
  * controls at all — the phone coin and the dictation mic are gone. The
  * only voice in the app is the floating Quill call bubble that hovers
  * above this bar (QuillCall, rendered by the page).
- *
- * THE HEIGHT LAW (user mandate: "why is the prompt box so big"): the box is
- * ONE line whenever the value is empty — the inline grow-height is CLEARED,
- * never allowed to latch a stale measurement; it grows only with real
- * content, capped, and shrinks back the moment the message clears.
  */
 
 export default function Composer({
@@ -42,6 +44,7 @@ export default function Composer({
   suggestCamera,
   onOpenCamera,
   onAttach,
+  onPasteFiles,
   disabled,
   hasAttachments,
 }: {
@@ -52,6 +55,9 @@ export default function Composer({
   suggestCamera: boolean;
   onOpenCamera: () => void;
   onAttach: (e: React.ChangeEvent<HTMLInputElement>) => void;
+  /** Files pasted into the textarea (#96) — the SAME validator the
+   *  paperclip uses runs on them caller-side. */
+  onPasteFiles?: (files: File[]) => void;
   disabled?: boolean;
   /** Pending PDF attachments — an attachment alone is sendable. */
   hasAttachments?: boolean;
@@ -89,6 +95,16 @@ export default function Composer({
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
               if (canSend) onSend();
+            }
+          }}
+          onPaste={(e) => {
+            // THE PASTE DOOR (#96): clipboard FILES land in the attachment
+            // tray (the same validator as the paperclip); a text-only paste
+            // stays native and is never intercepted.
+            const files = Array.from(e.clipboardData?.files || []);
+            if (files.length && onPasteFiles && !disabled && !sending) {
+              e.preventDefault();
+              onPasteFiles(files);
             }
           }}
           rows={1}

@@ -1606,18 +1606,34 @@ class GeminiDocumentProvider:
     # -image/-tts/-live, none of them general-purpose text engines). 2.5 models
     # accept thinking_budget only (no thinking_level); handled per-request below.
     MODEL_REGISTRY: Dict[str, Dict[str, str]] = {
+        # THE GEMINI 4 FAMILY (#96, probed on the REAL wire from PROD
+        # 2026-11-26): hydrogen PASSED (ok, 27.8s — proven, teacher-
+        # selectable); carbon/neon/argon answered 429 quota-exhausted on
+        # every pool key (alive but capacity-capped — provider-listed only,
+        # they graduate per the ledger when a fresh probe passes).
+        "gemini-4-carbon": {"label": "Gemini 4 Carbon", "status": "preview", "note": "Strongest of the family — 429 quota-capped on this pool (prod probe 2026-11-26); not teacher-selectable yet"},
+        "gemini-4-neon": {"label": "Gemini 4 Neon", "status": "preview", "note": "Fast frontier — 429 quota-capped on this pool (prod probe 2026-11-26); not teacher-selectable yet"},
+        "gemini-4-hydrogen": {"label": "Gemini 4 Hydrogen", "status": "stable", "note": "PROVEN on prod 2026-11-26 (ok, 27.8s) — the Gemini 4 pick"},
+        "gemini-4-argon": {"label": "Gemini 4 Argon", "status": "preview", "note": "Efficient frontier — 429 quota-capped on this pool (prod probe 2026-11-26); not teacher-selectable yet"},
         "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "status": "stable", "note": "Newest Flash engine"},
         "gemini-3.7-flash": {"label": "Gemini 3.7 Flash", "status": "stable", "note": "Production Flash engine — recommended"},
         "gemini-3.6-flash": {"label": "Gemini 3.6 Flash", "status": "stable", "note": ""},
         "gemini-3.5-flash": {"label": "Gemini 3.5 Flash", "status": "stable", "note": ""},
         "gemini-3.5-flash-lite": {"label": "Gemini 3.5 Flash-Lite", "status": "stable", "note": ""},
         "gemini-3.1-flash-lite": {"label": "Gemini 3.1 Flash-Lite", "status": "stable", "note": "3.1 Flash tier (no bare 3.1-flash exists)"},
-        "gemini-3.1-pro-preview": {"label": "Gemini 3.1 Pro (preview)", "status": "preview", "note": "Highest capability Pro tier"},
+        # THE DEAD PRO (#96 probe, 2026-11-25): 404 NOT_FOUND on this key
+        # pool — it is NOT selectable anywhere (resolvers reject it).
+        "gemini-3.1-pro-preview": {"label": "Gemini 3.1 Pro (preview)", "status": "retired", "note": "404 NOT_FOUND at Google on this pool — engine probe 2026-11-25; the Gemini 4 family is the upgrade path"},
         "gemini-2.5-flash": {"label": "Gemini 2.5 Flash", "status": "retired", "note": "404 NOT_FOUND at Google (retired upstream) — engine probe 2026-10-30; pick a 3.x engine"},
         "gemini-2.5-flash-lite": {"label": "Gemini 2.5 Flash-Lite", "status": "stable", "note": "Legacy lite — thinking via budget"},
         "gemini-2.5-pro": {"label": "Gemini 2.5 Pro", "status": "retired", "note": "404 NOT_FOUND at Google (retired upstream) — engine probe 2026-10-30; pick a 3.x engine"},
     }
     ALLOWED_MODELS = tuple(MODEL_REGISTRY.keys())
+    # The deployment fallback default (#96): the registry's iteration order
+    # now leads with the Gemini 4 family (the selector's headline), so the
+    # "stale env" fallback must NOT silently become the slowest engine — it
+    # pins to the production Flash.
+    DEFAULT_MODEL_ID = "gemini-3.7-flash"
     ALLOWED_THINKING_LEVELS = ("low", "medium", "high")
     # 2.5-generation models speak thinking_budget, not thinking_level.
     THINKING_BUDGET_MAP = {"low": 512, "medium": 2048, "high": 12288}
@@ -1652,7 +1668,7 @@ class GeminiDocumentProvider:
         if settings.GEMINI_MODEL in self.ALLOWED_MODELS:
             default_model = settings.GEMINI_MODEL
         else:
-            default_model = next(iter(self.MODEL_REGISTRY))
+            default_model = self.DEFAULT_MODEL_ID
             logger.warning(
                 "GEMINI_MODEL '%s' is not a known engine — model routing fell "
                 "back to '%s'. Fix the deployment env.",

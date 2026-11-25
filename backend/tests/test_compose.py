@@ -171,7 +171,7 @@ def fake_agent(monkeypatch):
     def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False):
         if recorded["fail_generate"]:
             raise RuntimeError("agent exploded")
         recorded["agent_systems"].append(system)
@@ -190,7 +190,8 @@ def fake_agent(monkeypatch):
     def _fake_author(client, types, contents, instruction="", base_html="",
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
-                     thinking_floor_override=None):
+                     thinking_floor_override=None, lane="create",
+                     has_images=False):
         recorded["author_calls"] += 1
         recorded["author_requests"].append({
             "instruction": instruction,

@@ -140,3 +140,111 @@ export async function downloadComposeFile(fileId: string, filename?: string): Pr
   a.remove();
   window.setTimeout(() => URL.revokeObjectURL(url), 60_000);
 }
+
+// ---------------------------------------------------------------------------
+// THE ONE EXPORT DOOR (#96, user mandate: "fix the pdf making pipeline make
+// one pipeline and integrate that in whole app. becuase you're making
+// seperate features latetly for each page" + "keep the pdf highest
+// fidelity"). EVERY artifact export in the app — the preview sheet's menu,
+// the chat card, the saved viewer — goes through THIS function:
+//   1. An HTML artifact (the Architect's A4 document) renders through the
+//      CAPTURE ENGINE — the same offscreen renderer the preview uses — and
+//      binds into the PDF at exact A4 geometry. Pixel-for-pixel what the
+//      teacher sees, RTL and Nastaliq shaped by the browser itself. The
+//      old shape (the server 409ing html documents while the iframe's
+//      print() silently died in its sandbox) is gone: one door, zero dead
+//      buttons.
+//   2. Everything else (board papers, structured documents) keeps the
+//      server renderer through the same door — one action layer, four
+//      honest outcomes.
+// The error strings are TEACHER-facing (Urdu/Roman Urdu): they surface
+// verbatim in the preview's failure strip — never a silent catch again.
+// ---------------------------------------------------------------------------
+
+export type ExportKind = "pdf" | "share" | "print" | "image";
+
+export type ExportOutcome = "shared" | "downloaded" | "cancelled" | "printed";
+
+/** The capture handle's shape (structurally A4CaptureHandle — a type-only
+ *  import keeps the component out of this module's graph). */
+export type CaptureLike = {
+  capturePages: (scale?: number) => Promise<string[]>;
+};
+
+export async function exportArtifact(opts: {
+  kind: ExportKind;
+  title: string;
+  /** The server-rendered fallback path (paper / structured sessions). */
+  sessionId?: string;
+  /** The live html artifact — presence routes the job to the capture
+   *  engine (highest fidelity). */
+  htmlArtifact?: unknown;
+  capture?: CaptureLike | null;
+}): Promise<ExportOutcome> {
+  const { kind, title, sessionId, htmlArtifact, capture } = opts;
+  // --- THE CAPTURE PIPELINE (html artifacts) -----------------------------
+  if (htmlArtifact && capture) {
+    const shots = await capture.capturePages(2).catch(() => [] as string[]);
+    if (shots.length) {
+      const { buildA4PdfBlob } = await import("@/lib/instantPdf");
+      if (kind === "image") {
+        return saveImageToGallery(shots, title);
+      }
+      const blob = await buildA4PdfBlob(shots, title);
+      if (kind === "pdf") {
+        triggerDownload(blob, `${safeFileName(title)}.pdf`);
+        return "downloaded";
+      }
+      if (kind === "share") {
+        const file = new File([blob], `${safeFileName(title)}.pdf`, { type: "application/pdf" });
+        return shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
+      }
+      // print — the REAL pdf opens in a fresh tab; the browser prints it 1:1.
+      return printBlob(blob, `${safeFileName(title)}.pdf`);
+    }
+    // The capture engine returned nothing (a parked iframe hiccup) — fall
+    // through to the server path when one exists; otherwise the honest
+    // failure lands in the caller's strip.
+    if (!sessionId) {
+      throw new Error(
+        "Export engine ne page capture nahi kiya — thori dair baad koshish karein."
+      );
+    }
+  }
+  // --- THE SERVER PIPELINE (papers / structured documents / fallback) ----
+  if (!sessionId) {
+    throw new Error("Is document ko export karne ka koi rasta nahi bana.");
+  }
+  const blob = await pdfBlob(sessionId);
+  if (kind === "pdf") {
+    triggerDownload(blob, `${safeFileName(title)}.pdf`);
+    return "downloaded";
+  }
+  if (kind === "share") {
+    const file = new File([blob], `${safeFileName(title)}.pdf`, { type: "application/pdf" });
+    return shareFile(file, title, { fallbackText: `Here's my paper: ${title}` });
+  }
+  if (kind === "image") {
+    // A server PDF has no gallery shots — the honest answer, not a silent
+    // no-op (the preview menu only offers Photo on html documents).
+    throw new Error("Photo save sirf preview wale documents par hai.");
+  }
+  return printBlob(blob, `${safeFileName(title)}.pdf`);
+}
+
+/** Open a PDF blob in a fresh tab (the browser's viewer → print). Popup
+ *  blocked → an automatic download so the teacher is never stranded. */
+async function printBlob(blob: Blob, filename: string): Promise<ExportOutcome> {
+  const url = URL.createObjectURL(blob);
+  const win = window.open(url, "_blank", "noopener");
+  if (!win) {
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+  }
+  window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
+  return "printed";
+}
