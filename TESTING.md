@@ -685,3 +685,10 @@ honored first. The full spoken-audio E2E needs a real mic + Live quota
 (headless has neither) — the transport, tools config, executor mapping and
 UI hot-reload are pinned by the suite and the wire probes; the human-ear
 hearing test graduates this entry per the ledger law.
+
+## 14. THE SIGHT PASS + the Dubai region — #98
+- The mobile type ladder is LIVE on prod: [10px]->12, [11px]->13, [12px]->14, [13px]->15, text-xs->14 at 390px viewport (computed styles, not screenshots); desktop 1280px keeps stock sizes byte-identical (11px stays 11px).
+- WYSIWYG law held: the A4 preview iframe (fixed 210mm ~794px internal viewport) cannot match the <640px media query, PaperPreview rides scoped pt CSS, print is @media print — a phone reads bigger, the print is unchanged.
+- The full golden path ran on the NEW dub1 function region: real Gemini author engine wrote "Application for Leave" (Doc 1 v1) end to end, zero location/quota errors; /api/health green after deploy (READY 65s).
+- Security headers live on the deployment bundle (nosniff + strict referrer policy); no X-Frame-Options / Permissions-Policy by design (same-origin preview iframes + the voice mic must keep working).
+- Honest limits: Pakistan real-device rendering untested here (headless desktop browser only); the dub1 latency win is bounded by the Gemini call itself (multi-second), the hop saving (~200ms/round-trip) benefits every relay/stream turn.
