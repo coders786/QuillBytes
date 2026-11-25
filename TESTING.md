@@ -303,3 +303,45 @@ history reader); tsc clean; mirror 0-diff. Prod E2E below.
 **Status:** IN TEST — the mechanics are pin-proven; the prod repro with
 real Gemini (fresh chat → board card → tap → board-honoring paper)
 ships this chunk; graduates when the tap test passes on a real phone.
+
+## 9. The settings pane that never moves — #93's toast law
+
+**What:** every settings action flashes a confirmation toast (voice pick,
+Save Changes, Save key, Backup, memory clear), and that toast used to
+render as a THIRD flex-row sibling inside the settings dialog card — it
+joined the desktop row as a content-width item (~380px), ate the free
+space, and flex-shrink crushed the flex-1 pane toward zero (measured
+live: 402px → 0px while the flash was visible → 402px when it timed
+out). That is the user's before/after screenshot: the one-word-per-line
+sliver with the X colliding into the section title existed exactly while
+"Charon ki awaaz chuni…" was on screen, on EVERY pane, because every
+pane flashes. The toast is now an absolute overlay pinned to the
+relative card — zero layout participation, the pane can never move.
+
+**Where:** `frontend/src/components/chat/SettingsModal.tsx` — the
+saved-flash block only (absolute bottom-right overlay, max-w-[85%],
+pointer-events-none, animate-fade-in). Commit 4fb37a02 on main.
+
+**How to test (any device):** Settings → Awaaz → tap a voice row (the
+flash appears) → the pane must NOT move: the full voice list stays laid
+out, the X stays in its corner, the toast floats at the card corner and
+fades. Repeat on General (Save Changes) and AI Key (Save key). On
+mobile: the drill-down pane must hold full width with the toast
+wrapping at the sheet's bottom corner.
+
+**Pass criteria:** pane width identical with and without the flash
+(desktop measured 402px, mobile 356px); no horizontal scrollbar ever
+appears during a flash; the X never collides with the section title.
+
+**Headless proof (this ship):** live repro before the fix — 402px → 0px
+during flash → 402px after expiry (dev build, 1280×800, screenshot);
+after the fix — 402px DURING the flash with the toast visible
+bottom-right (desktop screenshot; General and AI Key panes 402px), and
+the 390×844 drill-down holds 356px during the flash with the toast
+wrapping cleanly (mobile screenshot); `tsc --noEmit` exit 0 on the full
+frontend tree.
+
+**Status:** IN TEST — mechanics are browser-proven on the dev build;
+the fix is committed to main (4fb37a02) and prod activation rides the
+usual deploy path. Graduates when the teacher confirms settings stop
+jumping on her phone.
