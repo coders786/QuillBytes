@@ -592,3 +592,96 @@ against prod after deploy (`/api/compose/ping/engine?model=…`).
 build (desktop + mobile 390px); the model picks await the teacher's
 verdict on real devices; the Gemini 4 rows carry the 2026-11-25 probe
 evidence and graduate/remove per the ledger law.
+
+---
+
+## 13. THE LIVE DOCUMENT CALL — native Gemini Live, hands-free tools — #97
+
+**What:** the owner's mandate ("升级为 Gemini Live API… 全程免动手… 联网搜索…
+自主函数调用… 先追问与探讨，再动手执行") landed as SIX systems on the
+existing relayed-live-call architecture:
+
+(A) THE THINKING LADDER: the session head is now
+`gemini-3.8-live-extended-thinking` (ListModels-proven on the pool), falling
+to `gemini-3.8-live` → `gemini-3.1-flash-live-preview` → the native-audio
+shapes → the honored-if-it-ever-appears `gemini-3.5-flash-live`. Reasoning
+is ON during the call.
+
+(B) THE NATIVE TOOLS: the LiveConnectConfig now carries
+`tools=[Tool(function_declarations=[6 document functions]),
+Tool(google_search=GoogleSearch())]` — `create_document`, `update_section`,
+`append_content`, `rewrite_block`, `read_document`, `save_call_notes` —
+declared ON THE WIRE so the model calls them autonomously mid-speech. The
+relay executes each INLINE (asyncio.to_thread, 180s budget) against the
+teacher's REAL compose session (X-Call-Session + X-Institution-Id headers →
+the per-instance DB → the SAME author engine the chat writes with, the
+lane constitutions included), saves the versioned artifact, streams
+`status` + `doc` frames down, and feeds `send_tool_response` back into the
+SAME conversation — the model speaks the honest result and keeps talking.
+
+(C) THE PARTNER PERSONA: THINK FIRST / BRAINSTORM & ARGUE / BUILD ONLY ON
+AGREEMENT / ITERATE BY VOICE / ground facts via web search — the old
+"Documents are NOT generated inside the call" refusal is deleted text.
+
+(D) THE CROSS-LEG CONTEXT: the client sends `{"t":"ctx","lines":[...]}`
+(its rolling transcript) right after each leg opens; the relay injects it
+as the session's opening note — a redial no longer lobotomizes the
+partner.
+
+(E) THE CASCADE IS GONE: `/voice/call/turn` (device VAD → STT ladder →
+text brain → device TTS — the traditional STT→LLM→TTS chain) is DELETED
+(prod tombstone: 404); `_brain_reply`/`BRAIN_SYSTEM` are gone from the
+module; a refused relay is an honest error card, never a robotic
+fallback. Untouched on purpose (different modules): `/voice/transcribe`
+(the composer's dictation mic) and `/voice/speak` (the Awaaz audition).
+
+(F) THE CONNECT RESILIENCE (found live on prod): the newer google-genai
+(3.6.x, the unpinned `>=1.0.0` float) returns `aio.live.connect` as an
+ASYNC CONTEXT MANAGER — awaiting it died with
+`TypeError: _AsyncGeneratorContextManager can't be used in 'await'` on
+every call. The adapter now accepts BOTH shapes (enters the CM, owns its
+lifetime in close()), and the handshake walks (model × key) — three live
+tiers × three pool keys — because the 1011 quota dies per-key AND per-tier;
+the default-voice retry rides last; the model that actually connected is
+the one announced on the `open` frame.
+
+**Where:** `backend/app/api/call.py` (rewritten), `frontend/src/lib/call.ts`
+(relay-only rewrite; ctx frame; status/doc/note frames; onDocument +
+onToolStatus callbacks), `frontend/src/components/chat/QuillCall.tsx`
+(sessionId prop, document-landing pill), `frontend/src/app/page.tsx`
+(onDocument → fetchComposeSession hot-refresh). `tests/test_call_relay.py`
+rewritten (30 pins); `tests/test_voices_tts.py` route pin fixed to a
+functional probe (the newer FastAPI folds routers into opaque
+_IncludedRouter objects — path introspection lied).
+
+**How to test:** (1) `GET /api/voice/call/capabilities` must report the
+thinking-first live model, the six tools, `grounding: google_search`,
+`walkie_removed: true`; (2) `POST /api/voice/call/turn` must 404; (3) tap
+Quill Call in Chrome — the bubble goes live, speak a paper ask — Quill must
+ask 2-4 tailored questions first (board/class/marks), then build on
+agreement: the document lands mid-call (the green pill in the bubble, the
+chat card + preview hot-reload), and spoken edits ("Section B mushkil kar
+do") produce surgical versions; (4) speak over Quill while he talks — his
+audio stops instantly (native `interrupted` → the queue clears); (5) a
+BYOK key in Settings rides the call first (X-Gemini-Key).
+
+**Pass criteria:** pytest **635 passed, 0 failures** (30 call pins: the
+tools on the wire, the partner persona with the refusal line DEAD, the
+executor's honest payloads + create-lane mapping + doc_2 lineage, the
+inline tool round's status/doc frames + function responses, the tool
+budget wall, the ctx injection, the walkie tombstones); `tsc --noEmit` 0;
+mirror 0-diff; prod capabilities verified live (thinking model + tools +
+grounding + walkie 404); the leg handshake verified to REACH Google's Live
+wire from prod (the pre-fix local TypeError is gone; the wire now answers
+Google's own verdict).
+
+**Status:** IN TEST — code complete and deployed; the SERVER POOL's Live
+quota is exhausted TODAY (the wire's own answer: `1011 You exceeded your
+current quota` across keys × tiers — the same capacity family the #96
+probes caught as 429s on the fresh models), so pool-ride calls return the
+honest quota message until Google's window resets or the project bills; a
+teacher's OWN key (Settings → AI Key) connects against HER quota and is
+honored first. The full spoken-audio E2E needs a real mic + Live quota
+(headless has neither) — the transport, tools config, executor mapping and
+UI hot-reload are pinned by the suite and the wire probes; the human-ear
+hearing test graduates this entry per the ledger law.

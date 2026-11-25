@@ -1,10 +1,11 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Mic, MicOff, PhoneOff, ShieldAlert, X } from "@/components/icons";
+import { FileCheck, Mic, MicOff, PhoneOff, ShieldAlert, X } from "@/components/icons";
 import QuillPen from "./QuillPen";
 import {
-  CallEngine,
+  QuillCallEngine,
+  type CallDocumentLanded,
   type CallLine,
   type CallPhase,
 } from "@/lib/call";
@@ -36,6 +37,12 @@ export interface QuillCallProps {
   onHandoff?: (text: string) => void;
   /** The Settings door — offered when the key is missing or rejected. */
   onOpenSettings?: () => void;
+  /** #97: the chat session the call builds documents into — absent means
+   *  a chat-only call (the model says so honestly). */
+  sessionId?: string | null;
+  /** #97: a document landed (or a new version) mid-call — the page
+   *  refetches the session so the card and preview hot-reload. */
+  onDocument?: (doc: CallDocumentLanded) => void;
 }
 
 function fmtClock(total: number): string {
@@ -51,7 +58,7 @@ function transcriptToDraft(lines: CallLine[]): string {
   return `Call ki baat-cheet:\n${body}\nAb is hisaab se document banayein.`;
 }
 
-export default function QuillCall({ onHandoff, onOpenSettings }: QuillCallProps) {
+export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocument }: QuillCallProps) {
   const [phase, setPhase] = useState<CallPhase>("idle");
   const [status, setStatus] = useState("Quill ko call lag rahi hai…");
   const [lines, setLines] = useState<CallLine[]>([]);
@@ -61,8 +68,11 @@ export default function QuillCall({ onHandoff, onOpenSettings }: QuillCallProps)
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState<{ msg: string; code: string } | null>(null);
   const [secs, setSecs] = useState(0);
+  // #97 THE LIVE LANDING: the document the call just built — the pill
+  // shows it, the page hot-reloads the chat UI around it.
+  const [docLanded, setDocLanded] = useState<CallDocumentLanded | null>(null);
 
-  const engineRef = useRef<CallEngine | null>(null);
+  const engineRef = useRef<QuillCallEngine | null>(null);
   const clockRef = useRef(0);
   const ringARef = useRef<HTMLDivElement | null>(null);
   const ringBRef = useRef<HTMLDivElement | null>(null);
@@ -118,10 +128,12 @@ export default function QuillCall({ onHandoff, onOpenSettings }: QuillCallProps)
     setMuted(false);
     setSecs(0);
     secsRef.current = 0;
+    setDocLanded(null);
     setPhase("connecting");
     setStatus("Quill ko call lag rahi hai…");
 
-    const engine = new CallEngine({
+    const engine = new QuillCallEngine({
+      sessionId,
       callbacks: {
         onPhase: (p) => setPhase(p),
         onStatus: (s) => setStatus(s),
@@ -156,6 +168,10 @@ export default function QuillCall({ onHandoff, onOpenSettings }: QuillCallProps)
           setPhase("ended");
           setStatus("Call khatam");
           stopClock();
+        },
+        onDocument: (doc) => {
+          setDocLanded(doc);
+          onDocument?.(doc);
         },
       },
     });
@@ -393,6 +409,21 @@ export default function QuillCall({ onHandoff, onOpenSettings }: QuillCallProps)
           </p>
         )}
       </div>
+
+      {/* THE LIVE LANDING PILL (#97): the document the call built — the
+          card and the A4 preview have already hot-reloaded behind it. */}
+      {docLanded && (
+        <div className="border-t border-emerald-100 bg-emerald-50/70 px-3.5 py-2 animate-fade-in" role="status">
+          <div className="flex items-center gap-2">
+            <FileCheck className="w-4 h-4 text-emerald-600 shrink-0" />
+            <p className="flex-1 text-[12px] font-semibold text-emerald-900 leading-snug truncate">
+              {docLanded.title || "Document"} · v{docLanded.version || 1}
+              {docLanded.pages ? ` · ${docLanded.pages} page${docLanded.pages > 1 ? "s" : ""}` : ""}
+              {" — chat mein khula hai"}
+            </p>
+          </div>
+        </div>
+      )}
 
       {/* THE DOORS — ended: the call's words ride into the composer */}
       {phase === "ended" && (

@@ -4831,6 +4831,23 @@ export default function ChatPage() {
                 No full-screen call, no mic icon, no phone icon anywhere. */}
             <OfflinePill />
             <QuillCall
+              sessionId={session?.id ?? null}
+              onDocument={() => {
+                // #97 THE LIVE LANDING: the call built/edited a document —
+                // refetch the session so the card, the doc pane and the
+                // saved-library copy all hot-reload while Quill keeps
+                // talking (the pill in the bubble confirms it).
+                const id = sessionIdRef.current;
+                if (!id) return;
+                fetchComposeSession(id)
+                  .then((s) => {
+                    setSession((cur) => (cur?.id === s.id ? s : cur));
+                    saveLocalChat(s);
+                  })
+                  .catch(() => {
+                    /* the next turn or reopen refreshes anyway */
+                  });
+              }}
               onHandoff={(text) => {
                 setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n\n${text}` : text));
               }}

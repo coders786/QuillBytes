@@ -125,9 +125,15 @@ def test_speech_config_carries_the_requested_voice():
     assert default is not None
 
 
-def test_stream_accepts_the_voice_header_route():
-    routes = {getattr(r, "path", "") for r in app.routes}
-    assert "/api/voice/call/stream" in routes
+def test_stream_accepts_the_voice_header_route(monkeypatch):
+    """#97 NOTE: the newer FastAPI folds included routers into opaque
+    _IncludedRouter objects whose .path is empty — route-set introspection
+    LIES (the #82-era pin flapped on framework upgrades). The wire is the
+    truth: the route exists when the app answers it — a keyless pool
+    returns the honest 503 from the call route itself."""
+    monkeypatch.setattr(call_mod, "_candidate_keys", lambda: [], raising=True)
+    r = TestClient(app).post("/api/voice/call/stream", content=b"")
+    assert r.status_code == 503
 
 
 # ------------------------------------------------------------- the TTS law

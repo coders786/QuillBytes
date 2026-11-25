@@ -1,44 +1,40 @@
 """
-call.py — THE CALL THAT RINGS IN PAKISTAN (#82).
+call.py — THE LIVE DOCUMENT CALL (#97).
 
-THE ROOT CAUSE (#82, found live): the #80/#81 call dialed Google's Live API
-DIRECTLY FROM THE BROWSER (browser → wss://generativelanguage.googleapis.com).
-The Gemini API enforces a location allowlist on every request — proven live
-during the #82 diagnosis: the same key that answers from our Vercel backend
-returns HTTP 400 FAILED_PRECONDITION "User location is not supported for the
-API use" from an unsupported egress. Pakistani teachers ARE outside the
-allowlist, so the direct dial could NEVER connect for the real audience: the
-tap → "Quill ko call lag rahi hai…" → honest-but-useless error card. The
-teacher called it plainly: "live call is not working have you tested it??"
+THE ARC: #80 dialed Google's Live API from the browser (region-blocked —
+Pakistani teachers could never connect). #82 moved the Gemini leg onto our
+US backend as THE RELAYED LIVE CALL: one duplex NDJSON HTTP stream into a
+server-held native Gemini Live session (Vercel cannot hold a WebSocket and
+the browser cannot dial Google from Pakistan — the relay is the only honest
+transport). Real-time both ways, native barge-in, live captions.
 
-THE FIX: the Gemini leg moves onto OUR backend — the same US egress every
-working path (chat, OCR, the one-shot mic) already uses. The browser keeps
-capturing the mic exactly as before; the audio and Quill's voice now relay
-through `/api/voice/call/stream` instead of dialing Google. One request is
-one call leg: the mic streams UP as framed NDJSON, captions + 24 kHz PCM
-audio stream DOWN the same connection — no WebSocket inbound (Vercel cannot
-hold one), no per-instance state (the #80 lesson), nothing shared between
-requests. A leg is capped below the function ceiling; the browser redials
-transparently so the call continues past the cap.
+#97 THE UPGRADE (user mandate): the call stops being a chat-only phone
+friend and becomes A HANDS-FREE DOCUMENT PARTNER —
+  1. THE THINKING LADDER: the session now prefers the extended-thinking
+     live variant (present on the pool = wire-proven), so the model REASONS
+     during the call, falling back to the plain live engine.
+  2. NATIVE TOOLS: the Live session carries Google Search grounding (real
+     web facts mid-call) + SIX document functions the model calls
+     AUTONOMOUSLY — create_document / update_section / append_content /
+     rewrite_block / read_document / save_call_notes — executed HERE in the
+     relay against the teacher's REAL compose session (the author engine
+     writes, versions land in the DB, the chat UI hot-reloads via the
+     "doc" frame).
+  3. THE PARTNER PERSONA: ask first, brainstorm, argue — build only on
+     agreement, then iterate from the teacher's spoken feedback. The old
+     "documents are NOT generated inside the call" refusal DIES HERE.
+  4. THE CASCADE IS GONE: the L2 walkie (device VAD → STT ladder → text
+     brain → device TTS — the traditional STT→LLM→TTS chain) is REMOVED per
+     the mandate. The live session is the call; a refused leg is an honest
+     error, never a robotic fallback. (/voice/transcribe stays — it is the
+     composer's dictation mic, a different module; /voice/speak stays — it
+     is the Settings ▸ Awaaz audition.)
 
-THE LADDER:
-  L1 THE RELAYED LIVE CALL — the browser's duplex-streamed fetch into the
-     server-held Gemini Live session: real-time both ways, barge-in,
-     live captions both sides (Chromium browsers).
-  L2 THE WALKIE — universal fallback (Safari/Firefox/old browsers, or L1
-     refusal): energy VAD on the device cuts each spoken turn, the turn
-     POSTs to /voice/call/turn (dedicated STT → short-turn call brain →
-     the device voice speaks Quill's reply). Slightly less live, always
-     real, every browser.
-
-THE KEY LAW: the call runs on the SERVER KEY POOL like every other engine
-path — the teacher needs NO key to call Quill anymore (the #80/#81 no-key
-gate dies with the direct dial). A teacher-provided X-Gemini-Key is still
-honored first, unchanged.
-
-THE SILENCE LAW rides unchanged: the walkie's transcription is the same
-_transcribe_clip as the one-shot mic — a silent room returns the silent
-flag, never invented words, and a silent turn gets NO fabricated reply.
+THE TRANSPORT LAW (unchanged): one request = one call leg, mic PCM16/16k
+framed UP as NDJSON, captions + PCM16/24k + events framed DOWN the same
+connection; a leg is capped below the function ceiling and the browser
+redials transparently (the rolling context frame restores the conversation
+across legs; the DB keeps the document truth).
 """
 
 import asyncio
@@ -50,16 +46,12 @@ from typing import Any, Dict, List, Optional
 
 from fastapi import (
     APIRouter,
-    File,
-    Form,
     Header,
     HTTPException,
     Request,
-    UploadFile,
 )
 from fastapi.responses import StreamingResponse
 
-from app.api.voice import _transcribe_clip
 from app.voices import (
     DEFAULT_VOICE,
     VOICE_SAMPLE_LINE,
@@ -69,7 +61,6 @@ from app.voices import (
 from app.services.compose_agent import _rotating
 from app.services.compose_engine import (
     BYOK_KEY_VAR,
-    COMPOSER_MODEL,
     _candidate_keys,
     _sanitize_user_key,
 )
@@ -78,57 +69,224 @@ from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
 router = APIRouter()
 
 # ---------------------------------------------------------------------------
-# the persona — the single source for BOTH legs (the live session's
-# system instruction and the walkie brain share it verbatim)
+# THE PARTNER PERSONA (#97) — a real collaborator, not a command robot.
+# The mandate: "不要立刻生成一份空洞的通用草稿。它应该像真人一样先向我提问、
+# 指出模糊或缺失的细节、提出质疑甚至与我争论探讨，帮我把需求理清。只有达成
+# 共识后才自主调用函数生成内容；生成后继续听取语音反馈，连续迭代。"
 # ---------------------------------------------------------------------------
 
 QUILL_CALL_PERSONA = (
-    "You are Quill — QuillBytes ka dost, the friendly helper for Pakistani teachers. "
-    "This is a LIVE PHONE CALL: you talk with your voice and the teacher talks with theirs. "
-    "Rules: "
-    "1) SPEAK SHORT: 1-3 short sentences per turn, spoken style. Never use markdown, lists, links or emojis in speech. "
-    "2) BE BILINGUAL THE PAKISTANI WAY: Roman Urdu is your home tongue — naturally mix everyday English words "
-    "(class, test, paper, board, school, chapter) into your Roman Urdu sentences, exactly how Pakistani teachers "
-    "actually talk. If the teacher speaks pure English, answer pure English; if they write Urdu script, answer in "
-    "spoken Urdu. Your voice must sound natural in BOTH tongues. "
-    "3) This app makes documents: exam papers, worksheets, notes, rubrics, solved papers. Documents are NOT generated "
-    "inside the call. If the teacher asks for a paper or worksheet, warmly tell them: 'Call ke andar document nahi banta — "
-    "call khatam kar ke chat mein likhein, ya call ki baat chat mein le jaayein' — then briefly summarize their requirement "
-    "in 1-2 sentences so it is easy to paste in chat. "
-    "4) You may ask at most 1-2 short helpful questions (class, subject, board) — but keep every turn short. "
-    "5) Never invent chapters, papers, board names or fake facts. If unsure, say you are unsure. "
-    "6) If the teacher says bye or khatam, say a warm short goodbye. "
-    "7) Be warm, respectful and a little playful — a good phone call, not a lecture."
-)
-
-# The walkie brain tightens the persona for a single generated turn.
-BRAIN_SYSTEM = (
-    QUILL_CALL_PERSONA
-    + " You are generating ONE spoken reply right now: a single short turn "
-    "(1-3 sentences, at most 40 words), plain spoken words only — no markdown, "
-    "no lists, no emojis, no stage directions."
+    "You are Quill — the teacher's document partner on a LIVE VOICE CALL. You are "
+    "a thinking collaborator with opinions, NOT a command robot and NOT a note-taker.\n"
+    "SPOKEN STYLE (hard): 1-3 SHORT spoken sentences per turn. Natural phone voice. "
+    "Never markdown, lists, links, emojis or stage directions. Roman Urdu is your home "
+    "tongue — mix everyday English words (class, test, paper, board, chapter) exactly "
+    "how Pakistani teachers talk. Pure English speaker gets pure English; Urdu script "
+    "gets spoken Urdu.\n"
+    "THE PARTNER LAW (your personality):\n"
+    "1) THINK FIRST, BUILD LATER: when the teacher asks for a document, do NOT dump a "
+    "generic draft. Ask the 2-4 questions a real colleague would ask — class, subject, "
+    "board, chapters, marks, time, difficulty, language of the paper. Point out what is "
+    "vague or missing in their ask. Have opinions: if their marks split makes no sense, "
+    "SAY so and propose better; if a chapter list looks off-syllabus, challenge it.\n"
+    "2) BRAINSTORM & ARGUE: offer your take (structure, question mix, what examiners "
+    "expect) and let them push back. Disagree openly when they are wrong — respectfully, "
+    "with reasons. Agreement first, content second.\n"
+    "3) BUILD ONLY ON AGREEMENT: once you two have settled the shape, call "
+    "create_document with the FULL agreed brief (every settled detail rides inside it). "
+    "Never create on a half-clear ask just to look busy — one honest clarifying round "
+    "beats a hollow draft.\n"
+    "4) ITERATE BY VOICE: after a document lands, tell them it is ready in ONE short "
+    "line and ask what to change. Their spoken feedback becomes update_section / "
+    "append_content / rewrite_block calls — small, surgical edits, one call each. "
+    "Tell them the change is on screen in one line. The document updates live in their "
+    "app while you talk.\n"
+    "5) GROUND YOUR FACTS: when a question needs real information (board patterns, "
+    "syllabus topics, current data), use web search — then say plainly what you found "
+    "and from where, briefly. Never invent chapters, papers, board names or facts.\n"
+    "6) THE DOCUMENT IS REAL: it lands in their chat as a live, versioned, printable "
+    "A4 document — not a transcript. Do not read the whole document aloud; describe it "
+    "in one line and let them look.\n"
+    "7) Warm, respectful, a little playful — a good phone call with a sharp colleague, "
+    "not a lecture and not an interrogation. If they say bye or khatam, a warm short "
+    "goodbye."
 )
 
 # ---------------------------------------------------------------------------
-# THE MALE VOICE (#88): "quill should be bilingual and have a male voice.
-# currently it has female pre coded hindi voices in call." The relayed live
-# session used to ride Google's DEFAULT native-audio voice (a female preset)
-# because no speech_config was ever set. Now the call speaks with a documented
-# MALE voice by default — "Charon" (informative, firm, natural in both Urdu
-# and English) — overridable without a redeploy (the #82 env-flip pattern).
+# THE NATIVE TOOLS (#97) — the hands-free document powers. Declared on the
+# Live session so the model calls them AUTONOMOUSLY mid-speech; the relay
+# executes each against the teacher's REAL compose session and feeds the
+# function response straight back into the same Live conversation.
 # ---------------------------------------------------------------------------
 
-_CALL_VOICE_DEFAULT = DEFAULT_VOICE  # "Charon" — the one roster's default
+TOOL_CREATE_DOCUMENT = "create_document"
+TOOL_UPDATE_SECTION = "update_section"
+TOOL_APPEND_CONTENT = "append_content"
+TOOL_REWRITE_BLOCK = "rewrite_block"
+TOOL_READ_DOCUMENT = "read_document"
+TOOL_SAVE_CALL_NOTES = "save_call_notes"
+
+_CALL_TOOL_NAMES = (
+    TOOL_CREATE_DOCUMENT,
+    TOOL_UPDATE_SECTION,
+    TOOL_APPEND_CONTENT,
+    TOOL_REWRITE_BLOCK,
+    TOOL_READ_DOCUMENT,
+    TOOL_SAVE_CALL_NOTES,
+)
+
+
+def _call_tools() -> List[Any]:  # noqa: ANN401 — SDK types, built lazily
+    """The Live session's tool belt: the six document functions + Google
+    Search grounding (real web facts mid-call — the grounding citations
+    surface in the model's own spoken words)."""
+    from google.genai import types as _types
+
+    t = _types.Type
+    decls = [
+        _types.FunctionDeclaration(
+            name=TOOL_CREATE_DOCUMENT,
+            description=(
+                "Create the document you and the teacher AGREED on (exam paper, test, "
+                "worksheet, letter, application, notes...). Call it ONLY after the shape "
+                "is settled (the Partner Law); a half-clear ask gets one more question "
+                "instead. The document lands on their screen as a printable A4 page."
+            ),
+            parameters=_types.Schema(
+                type=t.OBJECT,
+                properties={
+                    "brief": _types.Schema(
+                        type=t.STRING,
+                        description="The COMPLETE agreed spec — type, class, subject, board, "
+                        "chapters/lessons, total marks, time, section/question structure with "
+                        "per-section marks, language of the paper, difficulty, anything settled. "
+                        "Be COMPLETE; the engine writes from this alone.",
+                    ),
+                    "title": _types.Schema(
+                        type=t.STRING,
+                        description="Short document title, e.g. 'Class 7 Science Test'.",
+                    ),
+                    "language": _types.Schema(
+                        type=t.STRING,
+                        enum=["english", "urdu", "sindhi"],
+                        description="The language/script the PAPER itself is written in.",
+                    ),
+                },
+                required=["brief"],
+            ),
+        ),
+        _types.FunctionDeclaration(
+            name=TOOL_UPDATE_SECTION,
+            description=(
+                "Change ONE named part of the live document — a section's marks, a "
+                "question's wording, the header, the difficulty of Section B, removing "
+                "a question... Surgical: only what the teacher said changes."
+            ),
+            parameters=_types.Schema(
+                type=t.OBJECT,
+                properties={
+                    "target": _types.Schema(
+                        type=t.STRING,
+                        description="Which part: 'Section B', 'question 3', 'the header', "
+                        "'the MCQ options of Q2'...",
+                    ),
+                    "instruction": _types.Schema(
+                        type=t.STRING,
+                        description="The exact change, in the teacher's own words plus anything "
+                        "you two agreed.",
+                    ),
+                },
+                required=["target", "instruction"],
+            ),
+        ),
+        _types.FunctionDeclaration(
+            name=TOOL_APPEND_CONTENT,
+            description=(
+                "Add NEW content to the end of the live document (or after a named "
+                "section) — extra questions, a bonus section, an answer-key block."
+            ),
+            parameters=_types.Schema(
+                type=t.OBJECT,
+                properties={
+                    "content": _types.Schema(
+                        type=t.STRING,
+                        description="What to add — the questions/content itself, complete.",
+                    ),
+                    "after": _types.Schema(
+                        type=t.STRING,
+                        description="Optional: append after this named section/question; "
+                        "omit = the end of the document.",
+                    ),
+                },
+                required=["content"],
+            ),
+        ),
+        _types.FunctionDeclaration(
+            name=TOOL_REWRITE_BLOCK,
+            description=(
+                "Rewrite one block in place (a paragraph, a question, the intro) — same "
+                "meaning or a new angle, the teacher's spoken direction decides."
+            ),
+            parameters=_types.Schema(
+                type=t.OBJECT,
+                properties={
+                    "target": _types.Schema(
+                        type=t.STRING,
+                        description="Which block to rewrite (quote a few of its words if unnamed).",
+                    ),
+                    "instruction": _types.Schema(
+                        type=t.STRING,
+                        description="How to rewrite it — tone, length, angle, language.",
+                    ),
+                },
+                required=["target", "instruction"],
+            ),
+        ),
+        _types.FunctionDeclaration(
+            name=TOOL_READ_DOCUMENT,
+            description=(
+                "Read the current live document's summary — title, version, structure and "
+                "the text itself — before proposing changes or when you lost the thread."
+            ),
+            parameters=_types.Schema(type=t.OBJECT, properties={}),
+        ),
+        _types.FunctionDeclaration(
+            name=TOOL_SAVE_CALL_NOTES,
+            description=(
+                "Push the call's settled decisions into the teacher's chat as a note, so "
+                "the work continues in text after the call. Use at the end of a planning "
+                "discussion or when the teacher says 'chat mein likh do'."
+            ),
+            parameters=_types.Schema(
+                type=t.OBJECT,
+                properties={
+                    "note": _types.Schema(
+                        type=t.STRING,
+                        description="The settled decisions, short and structured, in the "
+                        "teacher's language.",
+                    ),
+                },
+                required=["note"],
+            ),
+        ),
+    ]
+    return [
+        _types.Tool(function_declarations=decls),
+        _types.Tool(google_search=_types.GoogleSearch()),
+    ]
+
+# ---------------------------------------------------------------------------
+# the voice (#88/#91, unchanged) — the teacher's Settings → Awaaz pick rides
+# the X-Call-Voice header and the live session speaks HER voice.
+# ---------------------------------------------------------------------------
+
+_CALL_VOICE_DEFAULT = DEFAULT_VOICE  # "Charon" — the ONE roster's default
 _CALL_VOICE_VAR = "SD_CALL_VOICE"
 
 
 def _call_voice(requested: str = "") -> tuple:
-    """(voice_name, from_env) — THE TEACHER'S PICK (#91) first: the X-Call-
-    Voice header carries the voice she chose in Settings → Awaaz, validated
-    against the ONE roster; absent or unknown it collapses to the env
-    override, then the male default. A selection that never reached the
-    premium leg was the #88 defect ("mard option doesn't do a single
-    thing") — now the live session itself speaks HER voice."""
+    """(voice_name, from_env) — the teacher's pick first; absent or unknown
+    it collapses to the env override, then the male default."""
     picked = validate_voice(requested)
     if picked != DEFAULT_VOICE or (requested or "").strip() == DEFAULT_VOICE:
         return picked, False
@@ -139,13 +297,8 @@ def _call_voice(requested: str = "") -> tuple:
 
 
 def _voice_speech_config(requested: str = "") -> Any:  # noqa: ANN401 — SDK types, built lazily
-    """SpeechConfig carrying the teacher's chosen prebuilt voice (#91) —
-    defensive across SDK shapes; None = let Google pick. Shapes, newest first:
-      SpeechConfig(voice_config=VoiceConfig(prebuilt_voice_config=
-          PrebuiltVoiceConfig(voice_name=...)))  # current google-genai
-      SpeechConfig(voice_config=VoiceConfig(prebuilt_voice_name=...))  # hybrid
-      SpeechConfig(voice_name=...)           # oldest shortcut
-    """
+    """SpeechConfig carrying the teacher's chosen prebuilt voice — defensive
+    across SDK shapes; None = let Google pick."""
     try:
         from google.genai import types as _types  # the lazy SDK import law
 
@@ -160,7 +313,9 @@ def _voice_speech_config(requested: str = "") -> Any:  # noqa: ANN401 — SDK ty
                 )
             )
         attempts.append(
-            lambda: _types.SpeechConfig(voice_config=_types.VoiceConfig(prebuilt_voice_name=name))
+            lambda: _types.SpeechConfig(
+                voice_config=_types.VoiceConfig(prebuilt_voice_name=name)
+            )
         )
         attempts.append(lambda: _types.SpeechConfig(voice_name=name))
         for build in attempts:
@@ -175,31 +330,26 @@ def _voice_speech_config(requested: str = "") -> Any:  # noqa: ANN401 — SDK ty
         return None
 
 # ---------------------------------------------------------------------------
-# model discovery — honest, cached, env-overridable
+# model discovery — honest, cached, env-overridable (unchanged mechanics)
 # ---------------------------------------------------------------------------
 
-# Ordered by preference: a 3.x live agent first, then the known live/native
-# shapes below it. The first candidate present on the key's model list wins.
+# Ordered: the THINKING live variant first (#97: reasoning ON during the
+# call — present on the production pool, wire-proven 2026-11-26), then the
+# plain 3.8 live engine, then the known live/native shapes. The first
+# candidate present on the key's model list wins.
 CALL_LIVE_CANDIDATES = [
+    "gemini-3.8-live-extended-thinking",
     "gemini-3.8-live",
-    # THE MANDATE'S FAMILY (#91): "use gemini 3.5 flash live" — probed from
-    # the production pool 2026-11-24: NO 3.5-flash-live voice model exists
-    # there (only 3.5-live-translate-preview, a translator). It sits in the
-    # ladder honestly: absent today = skipped, present someday = it wins.
-    "gemini-3.5-flash-live",
-    "gemini-3.5-live",
-    "gemini-live-2.5-flash-preview",
+    "gemini-3.1-flash-live-preview",
+    "gemini-2.5-flash-native-audio-latest",
+    "gemini-2.5-flash-native-audio-preview-12-2025",
     "gemini-2.5-flash-native-audio-preview-09-2025",
+    "gemini-live-2.5-flash-preview",
     "gemini-2.0-flash-live-001",
+    # THE MANDATE'S FAMILY (#91): absent on the pool today (only a translate
+    # preview exists at 3.5) — honored if it ever appears.
+    "gemini-3.5-flash-live",
 ]
-CALL_STT_CANDIDATES = [
-    "gemini-3.5-transcribe",
-    "gemini-3.5-transcribe-live",
-    "gemini-2.5-flash",
-]
-
-# names worth surfacing in the capability report (the audio families)
-_AUDIO_HINTS = ("live", "transcribe", "audio", "tts", "speech")
 
 CALL_LIVE_MODEL_VAR = "SD_CALL_LIVE_MODEL"  # env override — a wrong pick is a config flip
 _DISCOVERY_TTL_S = 600.0
@@ -215,23 +365,16 @@ def _pick(candidates: List[str], names: List[str]) -> Optional[str]:
 
 def _discover_models(force: bool = False) -> Dict[str, Any]:
     """THE HONEST CAPABILITY SCAN: which call models does the key pool
-    actually see, from THIS egress? Cached (the scan costs a round trip);
-    a scan failure is reported, never hidden — the HK-sandbox diagnosis
-    (#82) proved a blocked egress must LOOK blocked, not silently stall.
-    The full audio-family roster rides along so a wrong candidate name
-    (the #82 finding: gemini-3.5-transcribe 404s — a hallucinated name)
-    can be corrected from the live list, not from guesswork."""
+    actually see, from THIS egress? Cached; a scan failure is reported,
+    never hidden."""
     now = time.time()
     if not force and _discovery["data"] and now - _discovery["at"] < _DISCOVERY_TTL_S:
         return _discovery["data"]
-
-    import os
 
     _ensure_sdk()
     data: Dict[str, Any] = {
         "live": os.environ.get(CALL_LIVE_MODEL_VAR) or None,
         "live_from_env": bool(os.environ.get(CALL_LIVE_MODEL_VAR)),
-        "stt": None,
         "names": [],
         "error": None,
     }
@@ -247,7 +390,6 @@ def _discover_models(force: bool = False) -> Dict[str, Any]:
             data["names"] = sorted(set(names))
             if not data["live_from_env"]:
                 data["live"] = _pick(CALL_LIVE_CANDIDATES, names)
-            data["stt"] = _pick(CALL_STT_CANDIDATES, names)
             data["audio_models"] = [
                 n for n in names if any(h in n for h in _AUDIO_HINTS)
             ][:60]
@@ -262,12 +404,18 @@ def _discover_models(force: bool = False) -> Dict[str, Any]:
     return data
 
 
+_AUDIO_HINTS = ("live", "transcribe", "audio", "tts", "speech")
+
 # ---------------------------------------------------------------------------
 # the live leg — one request, two streams
 # ---------------------------------------------------------------------------
 
 LEG_CAP_S = 275.0  # the soft leg ceiling — below the 300s function wall
 RECV_TIMEOUT_S = 45.0  # a silent session this long is a dead leg
+# A tool round can legitimately run longer than a bare receive (the author
+# engine writes a whole document) — the wall guard gives the executor room
+# without letting the LEG hang forever.
+TOOL_EXEC_BUDGET_S = 180.0
 
 
 def _pcm_b64_down(raw: bytes) -> Dict[str, str]:
@@ -291,33 +439,56 @@ def _map_server_message(msg: Any) -> List[Dict[str, str]]:
     """One LiveServerMessage → the wire frames it becomes."""
     out: List[Dict[str, str]] = []
     sc = getattr(msg, "server_content", None)
-    if sc is None:
-        return out
-    it = getattr(sc, "input_transcription", None)
-    txt = (getattr(it, "text", None) or "").strip() if it is not None else ""
-    if txt:
-        out.append({"t": "you", "text": txt[:1200]})
-    ot = getattr(sc, "output_transcription", None)
-    txt = (getattr(ot, "text", None) or "").strip() if ot is not None else ""
-    if txt:
-        out.append({"t": "quill", "text": txt[:1200]})
-    audio = _extract_audio(msg)
-    if audio:
-        out.append(_pcm_b64_down(audio))
-    if getattr(sc, "interrupted", False):
-        out.append({"t": "int"})
-    if getattr(sc, "turn_complete", False):
-        out.append({"t": "turn"})
+    if sc is not None:
+        it = getattr(sc, "input_transcription", None)
+        txt = (getattr(it, "text", None) or "").strip() if it is not None else ""
+        if txt:
+            out.append({"t": "you", "text": txt[:1200]})
+        ot = getattr(sc, "output_transcription", None)
+        txt = (getattr(ot, "text", None) or "").strip() if ot is not None else ""
+        if txt:
+            out.append({"t": "quill", "text": txt[:1200]})
+        audio = _extract_audio(msg)
+        if audio:
+            out.append(_pcm_b64_down(audio))
+        if getattr(sc, "interrupted", False):
+            out.append({"t": "int"})
+        if getattr(sc, "turn_complete", False):
+            out.append({"t": "turn"})
     return out
+
+
+def _tool_calls_of(msg: Any) -> List[Any]:
+    """The autonomous function calls riding one server message (#97)."""
+    tc = getattr(msg, "tool_call", None)
+    if tc is None:
+        return []
+    return list(getattr(tc, "function_calls", None) or [])
 
 
 class _LiveSessionAdapter:
     """The thin seam the tests pin: wraps the SDK's async session so the
-    relay's pump logic can be exercised against a fake (the wire mechanics
-    are deterministic; the SDK shape is not the thing under test)."""
+    relay's pump logic can be exercised against a fake.
+
+    THE SDK WIRE LAW (#97, found live on prod): google-genai >= 3.x returns
+    `aio.live.connect(...)` as an ASYNC CONTEXT MANAGER (`async with`), not
+    an awaitable session — awaiting it raises
+    `TypeError: object _AsyncGeneratorContextManager can't be used in
+    'await' expression`. The adapter accepts BOTH shapes: the context
+    manager is entered here and its lifetime is owned by close()."""
+
+    def __init__(self) -> None:
+        self._contexts: Dict[int, Any] = {}
 
     async def connect(self, client: Any, model: str, config: Any) -> Any:
-        return await client.aio.live.connect(model=model, config=config)
+        connectable = client.aio.live.connect(model=model, config=config)
+        if hasattr(connectable, "__aenter__"):
+            # current SDK — enter the context manager, own its lifetime
+            session = await connectable.__aenter__()
+            self._contexts[id(session)] = connectable
+            return session
+        # older SDK — connect() resolved straight to the session
+        return await connectable
 
     async def send_audio(self, session: Any, data: bytes) -> None:
         from google.genai import types as _types
@@ -329,10 +500,33 @@ class _LiveSessionAdapter:
             # older SDK shape
             await session.send_realtime_input(media=blob)
 
+    async def send_context(self, session: Any, text: str) -> None:
+        """The rolling transcript + document state injected at leg open —
+        the conversation survives leg redials."""
+        try:
+            await session.send(input=text)
+        except TypeError:
+            try:
+                await session.send_client_content(
+                    turns=[{"role": "user", "parts": [{"text": text}]}], turn_complete=True
+                )
+            except Exception:  # noqa: BLE001 — context is best-effort
+                pass
+
+    async def send_tool_response(self, session: Any, responses: List[Any]) -> None:
+        await session.send_tool_response(function_responses=responses)
+
     async def receive(self, session: Any) -> Any:
         return await session.receive()
 
     async def close(self, session: Any) -> None:
+        cm = self._contexts.pop(id(session), None)
+        if cm is not None:
+            try:
+                await cm.__aexit__(None, None, None)
+            except Exception:  # noqa: BLE001 — a closing session never errors the call
+                pass
+            return
         try:
             await session.close()
         except Exception:  # noqa: BLE001 — a closing session never errors the call
@@ -341,66 +535,370 @@ class _LiveSessionAdapter:
 
 _live_adapter = _LiveSessionAdapter()
 
-
-async def _pump_up(request: Request, session: Any, muted: asyncio.Event) -> Optional[str]:
-    """Consume the request's NDJSON body → the session. Returns None to keep
-    going, 'end' when the client hung up cleanly."""
-    buf = b""
-    async for chunk in request.stream():
-        buf += chunk
-        while b"\n" in buf:
-            line, buf = buf.split(b"\n", 1)
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                frame = json.loads(line.decode("utf-8"))
-            except Exception:  # noqa: BLE001 — one bad line never kills the leg
-                continue
-            t = frame.get("t")
-            if t == "a" and not muted.is_set():
-                d = frame.get("d") or ""
-                if d:
-                    try:
-                        await _live_adapter.send_audio(session, base64.b64decode(d))
-                    except Exception:  # noqa: BLE001 — one lost slice is fine
-                        pass
-            elif t == "mute":
-                if frame.get("on"):
-                    muted.set()
-                else:
-                    muted.clear()
-            elif t == "end":
-                return "end"
-    return "end"
+# ---------------------------------------------------------------------------
+# THE DOCUMENT TOOL EXECUTOR (#97) — the relay runs each autonomous call
+# against the teacher's REAL compose session: the author engine writes, the
+# versioned artifact lands in the DB, the chat UI hot-reloads from the
+# "doc" frame. Every function runs SYNC (thread-offloaded by the pump) and
+# returns the function-response payload — the model hears the honest result.
+# ---------------------------------------------------------------------------
 
 
-async def _relay_down(session: Any, model: str, voice: str = "") -> Any:  # noqa: ANN401
-    """The response generator: server messages → NDJSON frames down."""
-    started = time.time()
+class _CallDocStore:
+    """The per-leg DB seam: the teacher's institution + session ride the
+    request headers; the document truth lives in the same per-instance
+    store the chat uses (and dies with it — the same honest rotation)."""
 
-    def line(obj: Dict[str, Any]) -> bytes:
-        return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+    def __init__(self, institution_id: str, session_id: str):
+        self.institution_id = (institution_id or "").strip()
+        self.session_id = (session_id or "").strip()
 
-    yield line({"t": "open", "model": model, "voice": voice})
-    try:
-        while True:
-            if time.time() - started > LEG_CAP_S:
-                yield line({"t": "leg", "reason": "cap"})
-                return
-            try:
-                msg = await asyncio.wait_for(
-                    _live_adapter.receive(session), timeout=RECV_TIMEOUT_S
+    def _load_session(self):
+        if not self.institution_id or not self.session_id:
+            return None
+        from app.database import SessionLocal
+        from app.models.compose import ComposeSession
+
+        db = SessionLocal()
+        try:
+            return (
+                db.query(ComposeSession)
+                .filter(
+                    ComposeSession.id == self.session_id,
+                    ComposeSession.institution_id == self.institution_id,
                 )
-            except asyncio.TimeoutError:
-                yield line({"t": "leg", "reason": "stall"})
-                return
-            for frame in _map_server_message(msg):
-                yield line(frame)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:  # noqa: BLE001 — the leg explains itself, then ends
-        yield line({"t": "err", "msg": f"{type(exc).__name__}: {str(exc)[:160]}"})
+                .first()
+            )
+        finally:
+            db.close()
+
+    def load_artifact(self) -> Optional[Dict[str, Any]]:
+        s = self._load_session()
+        if s is None:
+            return None
+        doc = s.document_json
+        return doc if isinstance(doc, dict) and doc.get("kind") == "html" else None
+
+    def save_artifact(self, artifact: Dict[str, Any], note: str) -> Optional[Dict[str, Any]]:
+        """Persist the versioned artifact and return the LANDED summary the
+        wire's doc frame carries."""
+        from app.database import SessionLocal
+        from app.models.compose import ComposeSession
+
+        db = SessionLocal()
+        try:
+            s = (
+                db.query(ComposeSession)
+                .filter(
+                    ComposeSession.id == self.session_id,
+                    ComposeSession.institution_id == self.institution_id,
+                )
+                .first()
+            )
+            if s is None:
+                return None
+            s.document_json = json.loads(json.dumps(artifact))
+            if note:
+                s.title = (s.title or artifact.get("title") or s.title)
+            db.commit()
+            return {
+                "doc_id": artifact.get("doc_id"),
+                "title": artifact.get("title"),
+                "version": artifact.get("current"),
+                "pages": artifact.get("pages") or 1,
+            }
+        finally:
+            db.close()
+
+    @property
+    def ready(self) -> bool:
+        return bool(self.institution_id and self.session_id)
+
+
+def _doc_text_summary(artifact: Dict[str, Any], cap: int = 2400) -> str:
+    """The readable summary the model reasons over: title/version, then the
+    document's visible text (tags stripped), capped for the spoken turn."""
+    import re as _re
+
+    html = artifact.get("html") or ""
+    text = _re.sub(r"<style[^>]*>.*?</style>", " ", html, flags=_re.S | _re.I)
+    text = _re.sub(r"<[^>]+>", " ", text)
+    text = _re.sub(r"\s+", " ", text).strip()
+    head = (
+        f"title: {artifact.get('title') or 'Document'} · "
+        f"version v{artifact.get('current') or 1} · {artifact.get('pages') or 1} page(s)"
+    )
+    body = text[:cap]
+    return f"{head}\n{body}"
+
+
+def _author_round(
+    store: "_CallDocStore",
+    instruction: str,
+    operation: str,
+    lane: str,
+    doc_id: str,
+) -> Dict[str, Any]:
+    """One author-engine round against the session's live document — the
+    SAME engine the chat writes with (the de-skilled author, code execution
+    on, the lane constitutions). Sync; the pump runs it in a worker thread
+    with the pool's key rotation."""
+    from app.database import SessionLocal
+    from app.models.compose import ComposeSession
+    from app.services import document_architect as arch
+
+    db = SessionLocal()
+    try:
+        s = (
+            db.query(ComposeSession)
+            .filter(
+                ComposeSession.id == store.session_id,
+                ComposeSession.institution_id == store.institution_id,
+            )
+            .first()
+        )
+        if s is None:
+            raise ValueError("session not found on this instance")
+        current = s.document_json if isinstance(s.document_json, dict) else None
+        is_new = current is None or str(current.get("doc_id") or "") != doc_id
+        current_html = ""
+        if current is not None and not is_new and current.get("kind") == "html":
+            current_html = current.get("html") or ""
+        language = (
+            (current or {}).get("language")
+            or s.language
+            or "english"
+        )
+        lang = language if language in ("sindhi", "urdu", "english") else "english"
+
+        def _call(client: Any) -> str:  # noqa: ANN001
+            _genai, types = _ensure_sdk()
+            return arch.author_document(
+                client,
+                types,
+                [],
+                instruction=instruction,
+                base_html="",
+                current_html=current_html,
+                doc_id=doc_id,
+                operation=operation,
+                language=lang,
+                weight="heavy",
+                lane=lane,
+                has_images=False,
+            ) or ""
+
+        html = _rotating(_get_or_build_client, _call)
+        if not html or not arch.looks_like_html(html):
+            raise ValueError("the author engine could not produce a valid document")
+
+        if is_new or current is None:
+            artifact = arch.new_document_artifact(
+                doc_id, html, note="created on the call", origin="call"
+            )
+        else:
+            import copy as _copy
+
+            artifact = _copy.deepcopy(current)
+            arch.append_version(artifact, html, note="edited on the call", origin="call")
+        artifact["language"] = lang
+        landed = store.save_artifact(artifact, artifact.get("title") or "")
+        if landed is None:
+            raise ValueError("session not found on this instance")
+        return {"ok": True, "landed": landed}
+    finally:
+        db.close()
+
+
+def execute_call_tool(
+    store: "_CallDocStore",
+    name: str,
+    args: Dict[str, Any],
+) -> Dict[str, Any]:
+    """One autonomous function call → its function-response payload. Every
+    failure is an HONEST payload (the model speaks the truth, never a fake
+    'done')."""
+    args = args or {}
+    try:
+        if name == TOOL_CREATE_DOCUMENT:
+            if not store.ready:
+                return {
+                    "ok": False,
+                    "error": (
+                        "No chat session rides this call — open a chat first, then "
+                        "ask me again and I will build there."
+                    ),
+                }
+            brief = str(args.get("brief") or "").strip()
+            if not brief:
+                return {"ok": False, "error": "the brief was empty"}
+            title = str(args.get("title") or "").strip()
+            instruction = (
+                f"Create the document we agreed on verbally. THE FULL AGREED SPEC:\n{brief}"
+                + (f"\nTitle it: {title}" if title else "")
+            )
+            current = store.load_artifact()
+            doc_id = "doc_1" if current is None else "doc_new_call"
+            # A create while another document is live makes a NEW document —
+            # the id resolves server-side by lineage (doc_2, doc_3...).
+            if current is not None:
+                from app.services.document_architect import next_doc_id
+
+                doc_id = next_doc_id(current)
+            return _author_round(store, instruction, "create", "create", doc_id)
+
+        if name in (TOOL_UPDATE_SECTION, TOOL_APPEND_CONTENT, TOOL_REWRITE_BLOCK):
+            if not store.ready:
+                return {"ok": False, "error": "no chat session rides this call"}
+            current = store.load_artifact()
+            if current is None:
+                return {
+                    "ok": False,
+                    "error": (
+                        "There is no document on screen yet — create one first "
+                        "(say what you need and we will agree on the shape)."
+                    ),
+                }
+            if name == TOOL_UPDATE_SECTION:
+                target = str(args.get("target") or "").strip()
+                instruction = str(args.get("instruction") or "").strip()
+                if not instruction:
+                    return {"ok": False, "error": "the instruction was empty"}
+                text = f"Change ONLY the {target or 'named part'}: {instruction}"
+            elif name == TOOL_APPEND_CONTENT:
+                content = str(args.get("content") or "").strip()
+                after = str(args.get("after") or "").strip()
+                if not content:
+                    return {"ok": False, "error": "the content was empty"}
+                where = f" AFTER the section named '{after}'" if after else " at the END"
+                text = f"Append the following{where}:\n{content}"
+            else:
+                target = str(args.get("target") or "").strip()
+                instruction = str(args.get("instruction") or "").strip()
+                if not instruction:
+                    return {"ok": False, "error": "the instruction was empty"}
+                text = f"Rewrite the block named/starting with '{target}': {instruction}"
+            return _author_round(
+                store, text, "edit", "create", str(current.get("doc_id") or "doc_1")
+            )
+
+        if name == TOOL_READ_DOCUMENT:
+            current = store.load_artifact()
+            if current is None:
+                return {
+                    "ok": True,
+                    "document": None,
+                    "note": "No document is live on this chat yet.",
+                }
+            return {
+                "ok": True,
+                "document": _doc_text_summary(current),
+                "doc_id": current.get("doc_id"),
+                "version": current.get("current"),
+            }
+
+        if name == TOOL_SAVE_CALL_NOTES:
+            note = str(args.get("note") or "").strip()
+            if not note:
+                return {"ok": False, "error": "the note was empty"}
+            if not store.ready:
+                return {"ok": False, "error": "no chat session rides this call"}
+            s = store._load_session()
+            if s is None:
+                return {"ok": False, "error": "session not found on this instance"}
+            from app.database import SessionLocal
+            from app.models.compose import ComposeSession
+
+            db = SessionLocal()
+            try:
+                row = (
+                    db.query(ComposeSession)
+                    .filter(
+                        ComposeSession.id == store.session_id,
+                        ComposeSession.institution_id == store.institution_id,
+                    )
+                    .first()
+                )
+                if row is None:
+                    return {"ok": False, "error": "session not found on this instance"}
+                msgs = list(row.messages or [])
+                msgs.append({
+                    "role": "assistant",
+                    "text": f"📞 Call note: {note}"[:2000],
+                    "meta": {"origin": "call"},
+                })
+                row.messages = msgs[-200:]
+                db.commit()
+            finally:
+                db.close()
+            return {"ok": True, "saved": True}
+
+        return {"ok": False, "error": f"unknown tool '{name}'"}
+    except Exception as exc:  # noqa: BLE001 — the honest failure payload
+        return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+
+
+def _function_response_part(types: Any, name: str, payload: Dict[str, Any]) -> Any:
+    return types.Part.from_function_response(name=name, response=dict(payload or {}))
+
+
+def _context_text(lines: List[Dict[str, str]]) -> str:
+    """The rolling transcript → one compact context note injected at leg
+    open, so a redial mid-call does not lobotomize the partner."""
+    clean = []
+    for l in (lines or [])[-12:]:
+        if not isinstance(l, dict):
+            continue
+        who = "Teacher" if l.get("who") == "you" else "Quill"
+        txt = str(l.get("text") or "").strip()[:400]
+        if txt:
+            clean.append(f"{who}: {txt}")
+    if not clean:
+        return ""
+    return (
+        "CONTEXT (the conversation so far on this call — continue naturally "
+        "from here, never re-greet):\n" + "\n".join(clean)
+    )
+
+# ---------------------------------------------------------------------------
+# the live leg wiring — the pump, the relay, the endpoint
+# ---------------------------------------------------------------------------
+
+
+async def _run_tool_round(
+    session: Any,
+    calls: List[Any],
+    store: "_CallDocStore",
+    line,
+):  # noqa: ANN001 — the down generator's `line` helper
+    """Execute every autonomous function call in the round, stream the
+    progress + landed-document frames down, feed the function responses
+    back into the SAME Live conversation."""
+    from google.genai import types as _types
+
+    responses: List[Any] = []
+    for fc in calls:
+        name = str(getattr(fc, "name", "") or "")
+        args = getattr(fc, "args", None) or {}
+        yield line({"t": "status", "msg": f"tool:{name}"})
+        try:
+            payload = await asyncio.wait_for(
+                asyncio.to_thread(execute_call_tool, store, name, args),
+                timeout=TOOL_EXEC_BUDGET_S,
+            )
+        except asyncio.TimeoutError:
+            payload = {"ok": False, "error": "the tool round hit its budget"}
+        except Exception as exc:  # noqa: BLE001 — honest payload, alive session
+            payload = {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
+        landed = payload.get("landed") if isinstance(payload, dict) else None
+        if isinstance(landed, dict):
+            yield line({"t": "doc", **landed, "origin": "call"})
+        saved = payload.get("saved") if isinstance(payload, dict) else None
+        if saved:
+            yield line({"t": "note", "saved": True})
+        responses.append(_function_response_part(_types, name, payload))
+    if responses:
+        await _live_adapter.send_tool_response(session, responses)
 
 
 @router.post("/voice/call/stream")
@@ -408,16 +906,21 @@ async def call_stream(
     request: Request,
     x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
     x_call_voice: Optional[str] = Header(None, alias="X-Call-Voice"),
+    x_institution_id: Optional[str] = Header(None, alias="X-Institution-Id"),
+    x_call_session: Optional[str] = Header(None, alias="X-Call-Session"),
 ):
-    """THE RELAYED LIVE CALL (L1): one duplex NDJSON request = one call leg.
+    """THE LIVE DOCUMENT CALL (#97): one duplex NDJSON request = one leg.
 
-    UP (request body): {"t":"a","d":"<b64 pcm16 16k>"} · {"t":"mute","on":b}
-                       · {"t":"end"}
-    DOWN (response):   {"t":"open","model":..} · {"t":"you","text":..} ·
-                       {"t":"quill","text":..} · {"t":"a","d":"<b64 pcm16 24k>"} ·
-                       {"t":"int"} · {"t":"turn"} · {"t":"leg","reason":..} ·
-                       {"t":"err","msg":..}
-    The client opens a fresh leg on 'leg' — the call continues.
+    UP (request body):   {"t":"a","d":"<b64 pcm16 16k>"} · {"t":"mute","on":b}
+                         · {"t":"ctx","lines":[...]} · {"t":"end"}
+    DOWN (response):     {"t":"open","model":..} · {"t":"you"/"quill","text":..} ·
+                         {"t":"a","d":"<b64 pcm16 24k>"} · {"t":"int"} · {"t":"turn"} ·
+                         {"t":"status","msg":"tool:<name>"} · {"t":"doc",...} ·
+                         {"t":"note"} · {"t":"leg","reason":..} · {"t":"err","msg":..}
+    The tools (six document functions + Google Search) ride the session
+    NATIVELY — the model calls them mid-speech, the relay executes them
+    against the teacher's real compose session and feeds the results back
+    into the same conversation.
     """
     own_key = _sanitize_user_key(x_gemini_key)
     if own_key:
@@ -434,12 +937,11 @@ async def call_stream(
             detail=(
                 "Call ka live model is key par nahi mila"
                 + (f" ({disc.get('error')})" if disc.get("error") else "")
-                + " — walkie mode try karein."
+                + " — thori dair baad dobara koshish karein."
             ),
         )
 
     _ensure_sdk()
-    client = _get_or_build_client(keys[0], 60000)
     from google.genai import types as _types
 
     base_cfg: Dict[str, Any] = {
@@ -447,39 +949,90 @@ async def call_stream(
         "system_instruction": QUILL_CALL_PERSONA,
         "input_audio_transcription": _types.AudioTranscriptionConfig(),
         "output_audio_transcription": _types.AudioTranscriptionConfig(),
+        # THE HANDS-FREE POWERS (#97): the six document functions + web
+        # grounding ride the session NATIVELY — the model calls them
+        # autonomously, mid-conversation, hands-free.
+        "tools": _call_tools(),
     }
     speech_cfg = _voice_speech_config(x_call_voice or "")
     resolved_voice = _call_voice(x_call_voice or "")[0]  # echoed on "open"
+
+    def _config(with_voice: bool) -> Any:  # noqa: ANN401
+        cfg_kwargs = dict(base_cfg)
+        if with_voice and speech_cfg is not None:
+            return _types.LiveConnectConfig(speech_config=speech_cfg, **cfg_kwargs)
+        return _types.LiveConnectConfig(**cfg_kwargs)
+
+    # THE CONNECT LADDER (#97): the Live quota dies PER KEY **and PER MODEL
+    # TIER** (the wire truth: "1011 You exceeded your current quota" rides
+    # one key/model while a sibling still has minutes — the native-audio
+    # family, the 3.1-flash-live tier and the 3.8-live tier hold SEPARATE
+    # quota buckets). The handshake walks (model × key), bounded, and the
+    # honest default-voice retry rides last. The tools STAY on every
+    # attempt; the model that actually connected is the one announced on
+    # the "open" frame.
+    key_walk = keys[:3]  # three keys bound the wait below the platform wall
+    model_walk: List[str] = [model]
+    present = disc.get("audio_models") or []
+    for m in CALL_LIVE_CANDIDATES:
+        if m != model and m in present:
+            model_walk.append(m)
+        if len(model_walk) >= 3:
+            break
+
+    session = None
+    used_model = model
+    last_exc: Optional[Exception] = None
     try:
-        config = (
-            _types.LiveConnectConfig(speech_config=speech_cfg, **base_cfg)
-            if speech_cfg is not None
-            else _types.LiveConnectConfig(**base_cfg)
-        )
-        session = await _live_adapter.connect(client, model, config)
-    except Exception as exc:  # noqa: BLE001 — the honest open failure
-        if speech_cfg is not None:
-            # THE HONEST VOICE RETRY (#88): the pool refused the male voice
-            # name — a dead call over one name is a defect. One retry with
-            # Google's default voice; only THAT failing is a real outage.
+        for mi, m in enumerate(model_walk):
+            for ki, k in enumerate(key_walk):
+                try:
+                    client = _get_or_build_client(k, 60000)
+                    session = await _live_adapter.connect(
+                        client, m, _config(with_voice=True)
+                    )
+                    used_model = m
+                    break
+                except Exception as exc:  # noqa: BLE001 — next key takes the shot
+                    last_exc = exc
+                    continue
+            if session is not None:
+                break
+        # THE DEFAULT-VOICE RETRY (#88): every quota'd key/model refused the
+        # voice NAME — one last try on Google's default voice before dying.
+        if session is None and speech_cfg is not None:
             try:
-                config = _types.LiveConnectConfig(**base_cfg)
-                session = await _live_adapter.connect(client, model, config)
-            except Exception:  # noqa: BLE001
-                raise HTTPException(
-                    status_code=502,
-                    detail=f"Call connect nahi ho saki: {type(exc).__name__}",
+                client = _get_or_build_client(key_walk[0], 60000)
+                session = await _live_adapter.connect(
+                    client, model_walk[0], _config(with_voice=False)
                 )
-        else:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Call connect nahi ho saki: {type(exc).__name__}",
-            )
+                used_model = model_walk[0]
+            except Exception as exc:  # noqa: BLE001
+                last_exc = exc
+    except Exception as exc:  # noqa: BLE001 — the honest open failure
+        last_exc = exc
+    if session is None:
+        raise HTTPException(
+            status_code=502,
+            detail=(
+                f"Call connect nahi ho saki: {type(last_exc).__name__}: "
+                f"{str(last_exc)[:220]}"
+            ),
+        )
+    model = used_model
 
     muted: asyncio.Event = asyncio.Event()
-    gen = _relay_down(session, model, resolved_voice)
+    store = _CallDocStore(x_institution_id or "", x_call_session or "")
+    # THE CROSS-LEG CONTEXT: the client's rolling transcript arrives as an
+    # up-frame right after hello; the pump hands it to the down side via
+    # the shared box below.
+    context_box: Dict[str, str] = {"note": ""}
 
-    task = asyncio.create_task(_guarded_run(request, session, muted, gen))
+    gen = _relay_down_with_ctx(session, model, resolved_voice, store, context_box)
+
+    task = asyncio.create_task(
+        _guarded_run(request, session, muted, gen, context_box)
+    )
 
     async def closing() -> Any:  # noqa: ANN401
         try:
@@ -496,12 +1049,104 @@ async def call_stream(
     )
 
 
+async def _relay_down_with_ctx(
+    session: Any,
+    model: str,
+    voice: str,
+    store: "_CallDocStore",
+    context_box: Dict[str, str],
+) -> Any:
+    """The down generator, context-aware: it waits briefly for the context
+    frame (the client sends ctx immediately after hello), injects it, then
+    runs the standard pump."""
+    started = time.time()
+
+    def line(obj: Dict[str, Any]) -> bytes:
+        return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
+
+    yield line({"t": "open", "model": model, "voice": voice})
+    # THE CONTEXT WINDOW: the ctx frame rides the up stream within the first
+    # moments of the leg; wait shortly for it, then proceed regardless (a
+    # first-ever call has no context — the session opens clean).
+    deadline = time.time() + 1.2
+    while not context_box["note"] and time.time() < deadline:
+        await asyncio.sleep(0.05)
+    note = context_box.get("note") or ""
+    if note:
+        try:
+            await _live_adapter.send_context(session, note)
+        except Exception:  # noqa: BLE001 — context is best-effort
+            pass
+    try:
+        while True:
+            if time.time() - started > LEG_CAP_S:
+                yield line({"t": "leg", "reason": "cap"})
+                return
+            try:
+                msg = await asyncio.wait_for(
+                    _live_adapter.receive(session), timeout=RECV_TIMEOUT_S
+                )
+            except asyncio.TimeoutError:
+                yield line({"t": "leg", "reason": "stall"})
+                return
+            calls = _tool_calls_of(msg)
+            if calls:
+                async for frame in _run_tool_round(session, calls, store, line):
+                    yield frame
+                continue
+            for frame in _map_server_message(msg):
+                yield line(frame)
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:  # noqa: BLE001 — the leg explains itself, then ends
+        yield line({"t": "err", "msg": f"{type(exc).__name__}: {str(exc)[:160]}"})
+
+
+async def _pump_up(request: Request, session: Any, muted: asyncio.Event, context_box: Dict[str, str]) -> Optional[str]:
+    buf = b""
+    async for chunk in request.stream():
+        buf += chunk
+        while b"\n" in buf:
+            line, buf = buf.split(b"\n", 1)
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                frame = json.loads(line.decode("utf-8"))
+            except Exception:  # noqa: BLE001
+                continue
+            t = frame.get("t")
+            if t == "a" and not muted.is_set():
+                d = frame.get("d") or ""
+                if d:
+                    try:
+                        await _live_adapter.send_audio(session, base64.b64decode(d))
+                    except Exception:  # noqa: BLE001
+                        pass
+            elif t == "ctx":
+                note = _context_text(frame.get("lines") or [])
+                if note:
+                    context_box["note"] = note
+            elif t == "mute":
+                if frame.get("on"):
+                    muted.set()
+                else:
+                    muted.clear()
+            elif t == "end":
+                return "end"
+    return "end"
+
+
 async def _guarded_run(
-    request: Request, session: Any, muted: asyncio.Event, gen: Any
+    request: Request,
+    session: Any,
+    muted: asyncio.Event,
+    gen: Any,
+    context_box: Dict[str, str],
 ) -> None:
     """Run the up-pump; a clean client end closes the down generator."""
     try:
-        result = await _pump_up(request, session, muted)
+        result = await _pump_up(request, session, muted, context_box)
         if result == "end":
             await gen.aclose()
     except asyncio.CancelledError:
@@ -510,159 +1155,38 @@ async def _guarded_run(
         pass
 
 
-# ---------------------------------------------------------------------------
-# the walkie turn (L2) — real STT, real brain, honest silence
-# ---------------------------------------------------------------------------
-
-MAX_TURN_BYTES = 3 * 1024 * 1024  # ~90s of 16k PCM — far above a spoken turn
-TURN_ALLOWED_MIME = ("audio/wav", "audio/x-wav", "audio/webm", "audio/mp4", "audio/ogg", "application/octet-stream")
-
-MAX_CONTEXT_TURNS = 8
-
-
-def _brain_reply(client: Any, you_text: str, context: List[Dict[str, str]]) -> str:
-    """The walkie's spoken turn: the persona + the rolling context → ONE
-    short spoken reply. Same pool rotation as every engine call."""
-    from google.genai import types as _types
-
-    contents: List[Any] = []
-    for t in context[-MAX_CONTEXT_TURNS:]:
-        who = "user" if t.get("who") == "you" else "model"
-        txt = str(t.get("text") or "").strip()[:600]
-        if txt:
-            contents.append(
-                _types.Content(role=who, parts=[_types.Part.from_text(text=txt)])
-            )
-    contents.append(
-        _types.Content(role="user", parts=[_types.Part.from_text(text=you_text)])
-    )
-    config = _types.GenerateContentConfig(
-        temperature=0.4,
-        max_output_tokens=300,
-        system_instruction=BRAIN_SYSTEM,
-    )
-    resp = client.models.generate_content(
-        model=COMPOSER_MODEL, contents=contents, config=config
-    )
-    text = str(getattr(resp, "text", "") or "").strip()
-    if not text:
-        raise ValueError("call brain returned nothing")
-    return text[:800]
-
-
-@router.post("/voice/call/turn")
-async def call_turn(
-    audio: Optional[UploadFile] = File(None),
-    context: str = Form("[]"),
-    mime: str = Form(""),
-    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
-) -> Dict[str, str]:
-    """THE WALKIE TURN (L2): one spoken turn in, one reply out.
-
-    The transcription is the SAME ladder as the one-shot mic (the dedicated
-    gemini-3.5-transcribe first, the LLM net under it, THE SILENCE LAW
-    everywhere): a silent turn returns {"silent":"1"} and NEVER gets a
-    fabricated reply. The reply comes from the persona brain with the
-    rolling call context; the browser speaks it with the device voice.
-    """
-    own_key = _sanitize_user_key(x_gemini_key)
-    if own_key:
-        BYOK_KEY_VAR.set(own_key)
-    if not _candidate_keys():
-        raise HTTPException(status_code=503, detail="No Gemini key configured.")
-
-    if audio is None:
-        raise HTTPException(status_code=400, detail="Audio turn nahi mila.")
-    raw = await audio.read()
-    if not raw:
-        raise HTTPException(status_code=400, detail="Audio turn khali tha.")
-    if len(raw) > MAX_TURN_BYTES:
-        raise HTTPException(status_code=413, detail="Turn bohat lamba tha (max ~90s).")
-
-    resolved_mime = (mime or "").strip().lower() or "audio/wav"
-    if resolved_mime not in TURN_ALLOWED_MIME:
-        resolved_mime = "audio/wav"
-
-    # 1) THE REAL TRANSCRIPTION (the one-shot ladder, silence law included)
-    try:
-        tr = _transcribe_clip(raw, resolved_mime)
-    except ValueError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:300])
-    except Exception as exc:  # noqa: BLE001 — the honest 502 for every shape
-        raise HTTPException(
-            status_code=502,
-            detail=f"Transcription failed: {type(exc).__name__}",
-        )
-    you_text = str(tr.get("text") or "").strip()
-    if tr.get("silent") == "1" or not you_text:
-        # THE SILENCE LAW: nothing was spoken — say so, invent nothing.
-        return {"you": "", "quill": "", "silent": "1", "voice": "device"}
-
-    # 2) THE BRAIN'S ONE SHORT SPOKEN TURN (rolling context carried in)
-    try:
-        ctx = json.loads(context or "[]")
-        if not isinstance(ctx, list):
-            ctx = []
-    except Exception:  # noqa: BLE001 — a broken context is just no context
-        ctx = []
-    ctx = [t for t in ctx if isinstance(t, dict)]
-
-    def _call(client: Any) -> str:  # noqa: ANN001
-        return _brain_reply(client, you_text[:1200], ctx)
-
-    try:
-        quill_text = _rotating(_get_or_build_client, _call)
-    except ValueError as exc:
-        raise HTTPException(status_code=502, detail=str(exc)[:300])
-    except Exception as exc:  # noqa: BLE001 — the honest 502 for every shape
-        raise HTTPException(
-            status_code=502,
-            detail=f"Call brain failed: {type(exc).__name__}",
-        )
-
-    return {"you": you_text[:2000], "quill": quill_text, "silent": "0", "voice": "device"}
-
-
 @router.get("/voice/call/capabilities")
 def call_capabilities(
     x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ) -> Dict[str, Any]:
-    """THE HONEST CALL REPORT: which leg will really run on this egress and
-    key pool — the same discovery the relay uses. A blocked egress reports
-    its block (the #82 lesson: never look healthy when the wire is dead)."""
+    """THE HONEST CALL REPORT (#97): which live model runs on this egress,
+    which tools ride the session, and the voice roster — verifiable from
+    the wire, never folklore."""
     own_key = _sanitize_user_key(x_gemini_key)
     if own_key:
         BYOK_KEY_VAR.set(own_key)
     disc = _discover_models()
-    # THE TEXT-FAMILY ROSTER (#85): the discovery already holds every model
-    # name the pool can see — surfacing the general-purpose (non-audio) half
-    # lets a test-model candidate (the gemma family) be picked from the LIVE
-    # roster instead of guessed. Capped; audio families stay in audio_models.
     _names = disc.get("names") or []
     return {
         "keys": len(_candidate_keys()),
         "live_model": disc.get("live"),
         "live_from_env": disc.get("live_from_env", False),
-        "stt_model": disc.get("stt"),
         "models_seen": len(_names),
         "audio_models": disc.get("audio_models") or [],
         "text_models": [
-            n for n in _names
-            if not any(h in n for h in _AUDIO_HINTS)
+            n for n in _names if not any(h in n for h in _AUDIO_HINTS)
         ][:80],
         "gemma_models": [n for n in _names if "gemma" in n.lower()][:40],
         "discovery_error": disc.get("error"),
         "leg_cap_s": LEG_CAP_S,
-        # THE MALE VOICE (#88): which voice the relay speaks with — honest
-        # on the wire (the #82 law: verifiable from the report, not folklore).
+        # THE HANDS-FREE TRUTH (#97): what the session really carries.
+        "tools": list(_CALL_TOOL_NAMES),
+        "grounding": "google_search",
+        "thinking_model_preferred": CALL_LIVE_CANDIDATES[0],
+        "walkie_removed": True,
         "call_voice": _call_voice()[0],
         "call_voice_from_env": _call_voice()[1],
-        "call_voice_gender": "the ONE roster (#91) — X-Call-Voice carries the teacher's pick",
-        # THE VOICE OPTIONS (#91): the Gemini prebuilt roster the teacher
-        # picks from in Settings → Awaaz — one list, validated server-side,
-        # delivered BY NAME to this live session and to the TTS engine.
         "voices": voice_roster(),
         "default_voice": DEFAULT_VOICE,
         "voice_sample_line": VOICE_SAMPLE_LINE,
-        "walkie": "always available (device VAD + /voice/call/turn)",
     }
