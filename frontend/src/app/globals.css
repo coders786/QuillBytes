@@ -349,3 +349,52 @@
     box-shadow: 0 0 0 2px transparent;
   }
 }
+
+/* ==================================================================
+ * #98 THE SIGHT PASS — audience-tuned mobile type ladder
+ * ==================================================================
+ * Audience: Pakistani school teachers, many 45-70+, often with
+ * presbyopia / weak eyesight, on ~390px phones. The desktop-density
+ * census (104x text-[11px], 77x text-[10px], 51x text-[12px],
+ * 44x text-[13px], 8x text-[9px], 52x text-xs, 106x text-sm) puts
+ * body copy at 10-14px on mobile -> teachers pinch-zoom -> layout
+ * breaks -> friction. This ladder re-tunes the SAME utilities every
+ * screen already uses, phones only (<640px):
+ *
+ *   [9px]->11  [10px]->12  [11px]->13  [12px]->14  [13px]->15
+ *   [14px]->16 [15px]->17  text-xs 12->14  text-sm 14->16
+ *
+ * WYSIWYG GUARANTEE: the A4 document preview renders inside a fixed
+ * 210mm (~794px) iframe, so these viewport-scoped (<640px) rules can
+ * never apply inside it; PaperPreview uses scoped pt-based CSS, not
+ * Tailwind utilities. Print output is @media print — untouched. What
+ * the teacher reads on a phone gets bigger; what prints stays exactly
+ * the same.
+ *
+ * LINE-HEIGHT LAW: font-size rides normal-specificity rules (placed
+ * after @tailwind utilities -> wins); line-height fallbacks ride
+ * :where() (zero specificity) so any explicit leading-* class on the
+ * element keeps winning — dense chips keep their intended rhythm.
+ *
+ * CASCADE NOTE: deliberately UNLAYERED. Verified live: these rules
+ * must stay after the @tailwind utilities directive and outside any
+ * @layer to win on mobile without a single !important.
+ * ================================================================== */
+@media (max-width: 639.98px) {
+  .text-\[9px\]  { font-size: 11px; }
+  .text-\[10px\] { font-size: 12px; }
+  .text-\[11px\] { font-size: 13px; }
+  .text-\[12px\] { font-size: 14px; }
+  .text-\[13px\] { font-size: 15px; }
+  .text-\[14px\] { font-size: 16px; }
+  .text-\[15px\] { font-size: 17px; }
+  .text-xs { font-size: 14px; line-height: 20px; }
+  .text-sm { font-size: 16px; line-height: 24px; }
+  :where(.text-\[9px\])  { line-height: 1.3; }
+  :where(.text-\[10px\]) { line-height: 1.3; }
+  :where(.text-\[11px\]) { line-height: 1.35; }
+  :where(.text-\[12px\]) { line-height: 1.4; }
+  :where(.text-\[13px\]) { line-height: 1.4; }
+  :where(.text-\[14px\]) { line-height: 1.45; }
+  :where(.text-\[15px\]) { line-height: 1.5; }
+}
