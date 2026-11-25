@@ -632,6 +632,11 @@ export default function ChatPage() {
   inputRef.current = input;
   const [cameraOpen, setCameraOpen] = useState(false);
   const [paperOpen, setPaperOpen] = useState(false);
+  // THE ONE EDIT DOOR (#95): the intent that opened PaperSheet. Edit doors
+  // (the DocumentCard's [Edit karein], the doc pane's pencil) set it true so
+  // the sheet lands ALREADY in editor mode; every view-opener resets it —
+  // one tap from "here is my document" into "change it".
+  const [paperOpenInEdit, setPaperOpenInEdit] = useState(false);
   // THE FLOATING VOICE — OVERHAULED (mandates #1-#5): the old drop-in
   // recording card is GONE. The hands-free agent (VAD → ASR → converse →
   // TTS with barge-in) is wired right after `messages`/`send` below; the
@@ -4122,7 +4127,10 @@ export default function ChatPage() {
                         surfaced inside the conversation. */}
                     {composedEvent && paper && (
                       <button
-                        onClick={() => setPaperOpen(true)}
+                        onClick={() => {
+                          setPaperOpenInEdit(false);
+                          setPaperOpen(true);
+                        }}
                         className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm group"
                       >
                         <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
@@ -4191,6 +4199,20 @@ export default function ChatPage() {
                                   justArrived={justArrived}
                                   onOpen={() =>
                                     void withCardVersion(cardV, () => setDocPaneOpen(true))
+                                  }
+                                  onEdit={() =>
+                                    // THE ONE EDIT DOOR (#95): the card's
+                                    // Edit karein rides the SAME law as the
+                                    // pane's edit — the card's version is
+                                    // pinned first, the pane (z-55) closes
+                                    // before the editor sheet (z-50) opens,
+                                    // or the editor would open INVISIBLE
+                                    // underneath.
+                                    void withCardVersion(cardV, () => {
+                                      setDocPaneOpen(false);
+                                      setPaperOpenInEdit(true);
+                                      setPaperOpen(true);
+                                    })
                                   }
                                   onDownload={() =>
                                     void withCardVersion(cardV, () => void instantDownload())
@@ -4998,8 +5020,10 @@ export default function ChatPage() {
                   onEdit={() => {
                     // The pane (z-55) sits above PaperSheet (z-50) — close
                     // the pane first or the artifact view opens INVISIBLE
-                    // underneath it.
+                    // underneath it. #95: an edit intent opens the editor
+                    // DIRECTLY — no view-then-edit-again second tap.
                     setDocPaneOpen(false);
+                    setPaperOpenInEdit(true);
                     setPaperOpen(true);
                   }}
                   onToggleMarks={() => setMarkMode((v) => !v)}
@@ -5076,7 +5100,11 @@ export default function ChatPage() {
           composing={false}
           pages={pages}
           onPagesChange={setPages}
-          onClose={() => setPaperOpen(false)}
+          startInEdit={paperOpenInEdit}
+          onClose={() => {
+            setPaperOpen(false);
+            setPaperOpenInEdit(false);
+          }}
           onMakeMain={async (version) => {
             const sid = session.id;
             const next = await selectPaperVersion(sid, version);

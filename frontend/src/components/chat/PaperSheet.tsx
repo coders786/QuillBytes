@@ -32,6 +32,7 @@ export default function PaperSheet({
   onPagesChange,
   onMakeMain,
   onArtifactSaved,
+  startInEdit = false,
 }: {
   session: ComposeSessionState;
   composing: boolean;
@@ -43,6 +44,11 @@ export default function PaperSheet({
    *  session so the preview, the download and the chat all serve the edited
    *  sheet. */
   onArtifactSaved?: (s: ComposeSessionState) => void;
+  /** THE ONE EDIT DOOR (#95): when the opener was an EDIT intent (the
+   *  DocumentCard's [Edit karein], the doc pane's edit pencil), the sheet
+   *  opens DIRECTLY in editor mode — one tap from the card into editing,
+   *  never view-then-edit-again. */
+  startInEdit?: boolean;
 }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -50,8 +56,9 @@ export default function PaperSheet({
   const [verIdx, setVerIdx] = useState(0);
   // THE EDITOR MODE (#67, user mandate: "add in app editor and only certain
   // words writing not the whole page generation"): the sheet flips between
-  // pure artifact view and the in-app editor.
-  const [editing, setEditing] = useState(false);
+  // pure artifact view and the in-app editor. #95: an edit-intent opener
+  // (the card's [Edit karein]) lands here ALREADY editing.
+  const [editing, setEditing] = useState(startInEdit);
 
   const paperSet = session.paper?.paper_set ?? null;
   const mainIndex = session.paper?.main_index ?? 0;
@@ -145,7 +152,10 @@ export default function PaperSheet({
                 aria-label="App editor kholen"
               >
                 <PencilLine className="w-4 h-4" />
-                <span className="hidden sm:inline">Edit karein</span>
+                {/* #95: the label shows on PHONES too — an icon-only pencil
+                    among four grey header icons was the second of the two
+                    hidden edit doors; a verb beats a glyph for elders. */}
+                <span>Edit karein</span>
               </button>
             )}
         <button

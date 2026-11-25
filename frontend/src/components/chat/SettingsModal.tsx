@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Brain, BookOpen, ChevronRight, CheckCircle2, Download, ExternalLink, Eye, EyeOff, FileJson, GraduationCap, KeyRound, Layers, Loader2, PlayCircle, School, ShieldCheck, Trash2, Upload, UserRound, Volume2, X } from "@/components/icons";
 import {
   CHAT_MODELS,
@@ -129,6 +129,11 @@ export default function SettingsModal({
   // The [Clear Old Memory] two-tap confirm.
   const [clearArm, setClearArm] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
+  // THE NAVIGATION CONTRACT (#95): the pane's scroll container — a NEW pane
+  // must never inherit the previous pane's scroll position (the container
+  // is one stable div whose children swap; without the reset, scrollTop
+  // silently carries from Awaaz into Backup, AI Key, everywhere).
+  const paneScrollRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (!open) return;
@@ -145,6 +150,9 @@ export default function SettingsModal({
     );
     setProfSave("idle");
     setClearArm(false);
+    // A leftover flash must never greet the next session (close mid-flash
+    // → reopen → the old toast rode into the fresh session before #95).
+    setSavedFlash(false);
     setAutoSpeakState(getAutoSpeak());
     setVoiceIdState(getVoiceId());
     setSampleVoice(null);
@@ -171,6 +179,25 @@ export default function SettingsModal({
     setDirty(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, memoryProfile?.teacher_name, memoryProfile?.school_name]);
+
+  // THE NAVIGATION CONTRACT (#95) — the state-breakage killer. Measured
+  // live (agent-browser, this repo): (a) the saved-flash toast rendered at
+  // CARD level, so an error born in Awaaz stayed pinned over the mobile
+  // index and rode into EVERY pane the teacher opened next (screenshot
+  // m08); (b) a voice audition's fallback speech kept talking after the
+  // teacher left Awaaz (even after the whole panel closed); (c) the shared
+  // scroll container carried scrollTop from one pane into the next. A pane
+  // change now ENDS the previous pane's session: the toast, the audio and
+  // the scroll all die with the pane that birthed them. One law, every
+  // pane — the systemic "before/after" breakage, fixed at the root.
+  useEffect(() => {
+    if (!open) return;
+    setSavedFlash(false);
+    setSampleVoice(null);
+    cancelGemini();
+    cancelSpeak();
+    if (paneScrollRef.current) paneScrollRef.current.scrollTop = 0;
+  }, [tab, open]);
 
   const flashSaved = (msg = "Saved on this device") => {
     setFlashMsg(msg);
@@ -225,9 +252,14 @@ export default function SettingsModal({
   };
 
   /** THE NOTHING-QUIETLY-LOST EXIT (#54 law, kept in the copy): typing
-   *  left unsaved is saved on the way out and the teacher is told. */
+   *  left unsaved is saved on the way out and the teacher is told.
+   *  #95: the exit also owns the AUDIO — an audition (or its device-voice
+   *  fallback) must never keep talking after the panel is gone. */
   const close = () => {
     if (dirty) persistProfile(true);
+    setSampleVoice(null);
+    cancelGemini();
+    cancelSpeak();
     onClose();
   };
 
@@ -1031,7 +1063,7 @@ export default function SettingsModal({
         tabIndex={-1}
       />
       <div
-        className="relative w-full sm:max-w-2xl h-[86vh] sm:h-auto sm:max-h-[72vh] flex flex-col sm:flex-row rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-zinc-200 animate-pop-in overflow-hidden"
+        className="relative w-full sm:max-w-2xl h-[86vh] sm:h-[72vh] flex flex-col sm:flex-row rounded-t-3xl sm:rounded-3xl bg-white shadow-2xl border border-zinc-200 animate-pop-in overflow-hidden"
         style={{ scrollbarWidth: "thin" }}
       >
         {/* THE DESKTOP LEFT NAV RAIL (the copied ChatGPT shape): the section
@@ -1107,6 +1139,7 @@ export default function SettingsModal({
           </div>
 
           <div
+            ref={paneScrollRef}
             className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll px-4 sm:px-6 py-4"
             style={{ scrollbarWidth: "thin" }}
           >

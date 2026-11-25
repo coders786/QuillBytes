@@ -396,3 +396,68 @@ the radar `diagnostics` field were shipped so the wire states its own
 truth; search lights up automatically when Google's grounding quota resets
 (daily, ~midnight Pacific / ~13:30 PKT). Until then a prediction ask
 honestly builds a normal paper without the intelligence layer.
+
+## 11. Settings state that dies with its pane + the one-tap edit door — #95
+
+**What:** two user-verdict fixes in one chunk.
+(A) THE SETTINGS NAVIGATION CONTRACT — the owner's standing verdict
+("see before and after… it fucks UI and UX up of settings, and this
+persists in every single setting") had one root left after #93's toast
+overlay: the dialog had NO navigation lifecycle. Measured live before
+this chunk: (1) the desktop card auto-height breathed between sections —
+General 457px → Awaaz 576px → Yaad 439px, the card top jumping
+171 → 112 → 181px on every rail tap (the whole panel dances, the X moves);
+(2) a toast born in one pane stayed pinned over the mobile index and rode
+into every next pane (the Awaaz error toast captured ON the index);
+(3) a voice audition's device-voice fallback kept talking after leaving
+Awaaz, even after closing the whole panel; (4) the shared scroll
+container carried scrollTop from one pane into the next. The contract
+now: a pane change ENDS the previous pane's session — flash cleared,
+audio cancelled (cancelGemini + cancelSpeak), scroll reset; the card is
+FIXED at 72vh on desktop (86vh mobile, unchanged); close() owns the audio.
+(B) THE ONE EDIT DOOR — the owner's second verdict ("the editing feature
+is very complex… find why and how to make it prominent"). Measured: the
+finished document card offered share/save only (no edit where the doc is
+born); the first edit door was a 28px-tall icon-only pencil in the doc
+pane toolbar (measured 32×28px, label hidden on phones, sitting between
+version chips and zoom — the app's own 44px law violated); the second
+door made you tap "Edit karein" AGAIN on a view screen — 3+ taps of
+hidden doors before the first edit. Now: the card carries a labeled 44px
+[Edit karein] door (doors row: Kholein + Edit karein; exports row:
+Photo save + PDF save), and EVERY edit door (card button, pane pencil)
+opens the App editor DIRECTLY (startInEdit) — one tap from the card into
+editing.
+
+**Where:** `frontend/src/components/chat/SettingsModal.tsx` (the nav
+contract effect, fixed height, close() audio, scroll ref),
+`frontend/src/components/chat/DocumentCard.tsx` (onEdit prop + two-row
+action layout), `frontend/src/app/page.tsx` (paperOpenInEdit intent state
+wired to both edit doors + the card's onEdit), `frontend/src/components/chat/PaperSheet.tsx`
+(startInEdit prop, always-visible "Edit karein" label on phones).
+Frontend-only; backend untouched (pytest state unchanged at 606).
+
+**How to test:** (1) Desktop Settings → click through General / Yaad /
+Awaaz / Backup / AI Key — the card must NEVER resize or move (constant
+576px at 1280×800); scroll Awaaz, switch to Backup — Backup must open at
+its top; (2) Awaaz → tap ▶ on any voice (an honest error toast appears
+offline) → go back — the index must be toast-free; (3) tap ▶ then close
+Settings — nothing keeps talking; (4) chat with a document → the card
+must show Kholein | Edit karein on one row, Photo save | PDF save on the
+next → tap Edit karein — the App editor must open DIRECTLY (no view in
+between); (5) Kholein → pane → the pencil — the editor must also open
+directly; (6) the paper card ("tap to open") still opens the VIEW, not
+the editor.
+
+**Pass criteria:** card height identical across all five sections
+(measured 576px/576px/576px General/Awaaz/Backup at 1280×800); no toast
+visible on the index or any pane it wasn't born in (verified
+`toastInDom:false` in DOM); speechSynthesis idle after close (cancel
+chain: close() → cancelSpeak() → speechSynthesis.cancel(), verified in
+source + live close); one tap card → editor (verified live: "App editor"
+heading present after a single card tap); tsc --noEmit exit 0.
+
+**Status:** IN TEST — all six checks browser-proven on the dev build
+(screenshots m23–m27, d06); graduates when the teacher confirms settings
+stop surprising her and editing is findable without help.
+
+---

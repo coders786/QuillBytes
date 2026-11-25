@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from "react";
-import { FileDown, FileText, ImageDown, MessageCircle } from "@/components/icons";
+import { FileDown, FileText, ImageDown, MessageCircle, PencilLine } from "@/components/icons";
 import { triggerGuidancePop } from "@/lib/guidance";
 
 /**
@@ -35,6 +35,12 @@ interface DocumentCardProps {
   /** Just landed this turn — pop in, flash emerald, glow the share/save. */
   justArrived?: boolean;
   onOpen: () => void;
+  /** THE EDIT DOOR ON THE CARD (#95): the document is born here, so the
+   *  way to CHANGE it must live here too — labeled, 44px, one tap into the
+   *  editor. Before #95 the card offered share/save only and editing hid
+   *  behind a 28px icon-only pencil two surfaces deep (the owner's verdict:
+   *  "the editing feature is very complex… make it prominent"). */
+  onEdit?: () => void;
   onDownload: () => void;
   /** THE PRIMARY SHARE — the real PDF file into WhatsApp / Email / apps. */
   onShare: () => void;
@@ -66,6 +72,7 @@ export default function DocumentCard({
   busy = false,
   justArrived = false,
   onOpen,
+  onEdit,
   onDownload,
   onShare,
   onSavePicture,
@@ -213,6 +220,13 @@ export default function DocumentCard({
         <p className="px-0.5 mt-1.5 text-[10.5px] font-semibold text-zinc-400 leading-tight">
           PDF print ke liye · Photo gallery mein jayegi
         </p>
+        {/* THE TWO DOORS THEN THE TWO EXPORTS (#95): row one opens the
+            document — Kholein (see it) beside Edit karein (change it), both
+            labeled at 44px, the editor reachable from the very place the
+            document landed; row two exports files — Photo save, PDF save.
+            The old single trio buried edit two surfaces deep (an icon-only
+            28×28px pencil, measured) and gave the card no way to change
+            anything it had just made. */}
         <div className="mt-1.5 flex gap-2">
           <button
             id={`doccard-primary-${docId}-v${version}`}
@@ -224,6 +238,20 @@ export default function DocumentCard({
             <FileText className="w-[18px] h-[18px] shrink-0" />
             <span className="truncate">Kholein</span>
           </button>
+          {onEdit && (
+            <button
+              onClick={onEdit}
+              disabled={busy}
+              className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              title="Edit karein — line pe tap karein, chun kar badlein; Quill sirf chuni hui lines badalta hai"
+              aria-label="Edit karein — document badalne ka editor kholein"
+            >
+              <PencilLine className="w-[18px] h-[18px] shrink-0" />
+              <span className="truncate">Edit karein</span>
+            </button>
+          )}
+        </div>
+        <div className={`${onEdit ? "mt-2" : "mt-1.5"} flex gap-2`}>
           <button
             id={`doccard-pic-${docId}-v${version}`}
             onClick={onSavePicture}
