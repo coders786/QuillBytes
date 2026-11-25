@@ -1,0 +1,629 @@
+     1→"use client";
+     2→
+     3→import {
+     4→  useCallback,
+     5→  useEffect,
+     6→  useImperativeHandle,
+     7→  useMemo,
+     8→  useRef,
+     9→  useState,
+    10→  type Ref,
+    11→} from "react";
+    12→import { Check, Eye, Loader2, PencilLine, PenLine, Printer, ZoomIn, ZoomOut } from "@/components/icons";
+    13→// S3 (#89): html2canvas is lazy — loaded only if the browser-engine raster
+    14→// can't handle a page. It no longer rides the first paint.
+    15→import { captureSheetsWithBrowserEngine } from "@/lib/a4Raster";
+    16→import type { DocumentArtifact } from "@/lib/api";
+    17→
+    18→/**
+    19→ * A4Preview — THE TRUE WYSIWYG VIEWER (the de-skilling pivot).
+    20→ *
+    21→ * The document IS the html the AI wrote. It renders inside a sandboxed
+    22→ * iframe at strict A4 sheet size (210mm x 297mm, `@page { size: A4;
+    23→ * margin: 0; }`), scaled to fit — the on-screen page breaks, margins and
+    24→ * overflows are EXACTLY what the print pipeline produces, so "Download
+    25→ * PDF" simply prints this very iframe (user mandate: "the preview pane
+    26→ * must display ... a strict 210mm x 297mm ... canvas with @page CSS rules
+    27→ * that matches the PDF 1:1").
+    28→ *
+    29→ * THE VIEWER, NOT AN ADJUSTER (user mandate): this pane shows the document
+    30→ * and sends it (print / PDF). It never edits — changes are asked for in
+    31→ * the chat. What it DOES carry is THE MARKER: the teacher taps "Mark",
+    32→ * drops numbered pins on the sheet where something should change, and the
+    33→ * NEXT chat message rides those anchors ("Mark 1 at 62% from the top").
+    34→ *
+    35→ * Hot reload: the srcdoc swaps the moment the artifact's html changes —
+    36→ * the teacher sees every author edit land live. Version chips flip between
+    37→ * the versioned states deterministically (select_version). capturePages()
+    38→ * screenshots every rendered sheet for THE VISION SELF-CORRECTION LOOP.
+    39→ */
+    40→
+    41→/** The frame CSS injected INSIDE the iframe: the preview chrome (gray
+    42→ *  backdrop, sheet shadows, sheet gap) that must NOT print — plus the
+    43→ *  data-just-updated flash contract: the blocks the AI just edited flash
+    44→ *  with a soft amber highlight box for 600ms when the freshly edited
+    45→ *  document opens (the spec's Visual Change Highlighting). */
+    46→const FRAME_CSS = `
+    47→  html, body { margin: 0; padding: 0; background: #e4e4e7; }
+    48→  body { -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+    49→  .page {
+    50→    margin: 8mm auto !important;
+    51→    background: #fff !important;
+    52→    box-shadow: 0 1px 3px rgba(0,0,0,.25), 0 6px 18px rgba(0,0,0,.12) !important;
+    53→    overflow: hidden;
+    54→  }
+    55→  @media print {
+    56→    html, body { background: #fff; }
+    57→    .page {
+    58→      margin: 0 !important;
+    59→      box-shadow: none !important;
+    60→    }
+    61→  }
+    62→  @keyframes sd-just-updated-flash {
+    63→    0% { background-color: #FEF3C7; box-shadow: 0 0 0 2.5px #f59e0b; }
+    64→    60% { background-color: #FEF3C7; box-shadow: 0 0 0 2.5px #f59e0b; }
+    65→    100% { background-color: transparent; box-shadow: 0 0 0 0 transparent; }
+    66→  }
+    67→  [data-just-updated="true"], [data-just-updated="True"], [data-just-updated] {
+    68→    animation: sd-just-updated-flash 600ms ease-out 1 both;
+    69→    border-radius: 2px;
+    70→  }
+    71→`;
+    72→
+    73→/** Inject the print contract + the frame chrome into an artifact's html. */
+    74→export function buildPreviewDoc(html: string): string {
+    75→  const frame = `<style data-sd-frame>${FRAME_CSS}</style>`;
+    76→  const print = `<style data-sd-print>@page { size: A4; margin: 0; }</style>`;
+    77→  if (/<\/head>/i.test(html)) {
+    78→    return html.replace(/<\/head>/i, `${print}${frame}</head>`);
+    79→  }
+    80→  if (/<body[^>]*>/i.test(html)) {
+    81→    return html.replace(/<body[^>]*>/i, (m) => `${m}${print}${frame}`);
+    82→  }
+    83→  // No structure at all — wrap it.
+    84→  return `<!DOCTYPE html><html><head><meta charset="utf-8">${print}${frame}</head><body><div class="page">${html}</div></body></html>`;
+    85→}
+    86→
+    87→export interface A4PreviewHandle {
+    88→  /** Screenshot every rendered A4 sheet, in order (the vision QA input).
+    89→   *  `scale` bumps the capture resolution — 2 gives print-quality sheets
+    90→   *  for the instant PDF export. */
+    91→  capturePages: (scale?: number) => Promise<string[]>;
+    92→  /** Print the EXACT preview (the chat's Download-PDF button for the html
+    93→   *  artifact — what you see is the PDF). */
+    94→  print: () => void;
+    95→}
+    96→
+    97→/** THE SPOT the teacher pinned, measured by the pane at tap time. */
+    98→export interface MarkSpot {
+    99→  /** 1-based page the pin lives on (measured from the real .page boxes). */
+   100→  page: number;
+   101→  /** Horizontal position within that page, 0-100 (% from the page's left edge). */
+   102→  xPct: number;
+   103→  /** Vertical position within that page, 0-100 (% from the page's top edge). */
+   104→  yPct: number;
+   105→  /** Absolute layout Y inside the iframe content (px) — the pin renders
+   106→   *  exactly here at any zoom (× the current scale). */
+   107→  topPx: number;
+   108→}
+   109→
+   110→export interface A4Mark extends MarkSpot {
+   111→  /** Stable React key (the pin's LABEL is always its document order —
+   112→   *  remove one and the rest renumber themselves). */
+   113→  key: number;
+   114→}
+   115→
+   116→interface A4PreviewProps {
+   117→  artifact: DocumentArtifact;
+   118→  /** Busy while the turn streams — the chips stay disabled. */
+   119→  busy?: boolean;
+   120→  /** Tap a version chip -> the parent runs select_version + refreshes. */
+   121→  onVersionChange?: (v: number) => void;
+   122→  /** THE MARKER — pins the teacher drops, anchored into the next message.
+   123→   *  A pin lands EXACTLY where the teacher tapped (page + x + y measured
+   124→   *  from the real sheet boxes), never snapped to a center line. */
+   125→  markMode?: boolean;
+   126→  marks?: A4Mark[];
+   127→  onToggleMarks?: () => void;
+   128→  onAddMark?: (spot: MarkSpot) => void;
+   129→  onRemoveMark?: (key: number) => void;
+   130→  /** CHUNK 4 — the EDIT DOOR: opens the artifact view (PaperSheet) whose
+   131→   *  Edit button leads to the Question & Section Card Editor. The pane
+   132→   *  itself stays a pure viewer/print surface (Chunk 2 unifies the
+   133→   *  viewers; this bridge just makes the editor reachable from the doc). */
+   134→  onEdit?: () => void;
+   135→  ref?: Ref<A4PreviewHandle>;
+   136→}
+   137→
+   138→export default function A4Preview({
+   139→  artifact,
+   140→  busy = false,
+   141→  onVersionChange,
+   142→  markMode = false,
+   143→  marks = [],
+   144→  onToggleMarks,
+   145→  onAddMark,
+   146→  onRemoveMark,
+   147→  onEdit,
+   148→  ref,
+   149→}: A4PreviewProps) {
+   150→  const frameRef = useRef<HTMLIFrameElement | null>(null);
+   151→  const wrapRef = useRef<HTMLDivElement | null>(null);
+   152→  const contentRef = useRef<HTMLDivElement | null>(null);
+   153→  const [fit, setFit] = useState(0.5);
+   154→  const [zoom, setZoom] = useState(1);
+   155→  const zoomRef = useRef(1);
+   156→  useEffect(() => {
+   157→    zoomRef.current = zoom;
+   158→  }, [zoom]);
+   159→  const [pageCount, setPageCount] = useState(1);
+   160→  const [ready, setReady] = useState(false);
+   161→  // The iframe's LAYOUT height (it is transform-scaled on screen) — the
+   162→  // marker's math needs layout*zoom to know where the VISIBLE sheet ends.
+   163→  const [frameH, setFrameH] = useState(1123);
+   164→  const switching = false;
+   165→  // THE MARKER'S MAP: each rendered .page's box in iframe LAYOUT px, so a
+   166→  // tap converts into (page, % down the page, % across the page) — anchors
+   167→  // the AI can actually find, pins that stay put through zoom and re-fit.
+   168→  const pageRectsRef = useRef<Array<{ top: number; left: number; width: number; height: number }>>([]);
+   169→  const measurePages = useCallback((idoc: Document) => {
+   170→    try {
+   171→      pageRectsRef.current = Array.from(
+   172→        idoc.querySelectorAll<HTMLElement>(".page")
+   173→      ).map((p) => ({
+   174→        top: p.offsetTop,
+   175→        left: p.offsetLeft,
+   176→        width: p.offsetWidth || 794,
+   177→        height: p.offsetHeight || 1123,
+   178→      }));
+   179→    } catch {
+   180→      pageRectsRef.current = [];
+   181→    }
+   182→  }, []);
+   183→
+   184→  // Scale-to-fit: the A4 sheet is 794px wide at 96dpi (210mm); the pane's
+   185→  // content box decides the base scale, the zoom knob multiplies it.
+   186→  useEffect(() => {
+   187→    const el = wrapRef.current;
+   188→    if (!el) return;
+   189→    const measure = () => {
+   190→      const w = el.clientWidth - 24;
+   191→      if (w > 80) setFit(w / 794);
+   192→    };
+   193→    measure();
+   194→    const ro = new ResizeObserver(measure);
+   195→    ro.observe(el);
+   196→    return () => ro.disconnect();
+   197→  }, []);
+   198→
+   199→  // THE PINCH (#59, user mandate: the single letter "can be zoomed in and
+   200→  // zoomed out on" — on a phone that means FINGERS, not tiny +/- buttons):
+   201→  // two fingers on the sheet pinch the zoom between the same 0.4–2.5 band
+   202→  // the buttons use. Native listeners (React's root touchmove is passive,
+   203→  // so preventDefault would never stick) with { passive: false } on the
+   204→  // move; the wrapper's touch-action keeps one-finger scroll with the
+   205→  // browser and claims the pinch for us.
+   206→  useEffect(() => {
+   207→    const el = wrapRef.current;
+   208→    if (!el) return;
+   209→    let pinch: { dist: number; zoom: number } | null = null;
+   210→    const twoDist = (t: TouchList) =>
+   211→      Math.hypot(t[0].clientX - t[1].clientX, t[0].clientY - t[1].clientY);
+   212→    const onStart = (e: TouchEvent) => {
+   213→      pinch =
+   214→        e.touches.length === 2
+   215→          ? { dist: twoDist(e.touches), zoom: zoomRef.current }
+   216→          : null;
+   217→    };
+   218→    const onMove = (e: TouchEvent) => {
+   219→      if (!pinch || e.touches.length !== 2) return;
+   220→      const d = twoDist(e.touches);
+   221→      if (pinch.dist <= 0 || d <= 0) return;
+   222→      e.preventDefault();
+   223→      const next = Math.min(2.5, Math.max(0.4, pinch.zoom * (d / pinch.dist)));
+   224→      setZoom(+next.toFixed(3));
+   225→    };
+   226→    const onEnd = () => {
+   227→      pinch = null;
+   228→    };
+   229→    el.addEventListener("touchstart", onStart, { passive: true });
+   230→    el.addEventListener("touchmove", onMove, { passive: false });
+   231→    el.addEventListener("touchend", onEnd, { passive: true });
+   232→    el.addEventListener("touchcancel", onEnd, { passive: true });
+   233→    return () => {
+   234→      el.removeEventListener("touchstart", onStart);
+   235→      el.removeEventListener("touchmove", onMove);
+   236→      el.removeEventListener("touchend", onEnd);
+   237→      el.removeEventListener("touchcancel", onEnd);
+   238→    };
+   239→  }, []);
+   240→
+   241→  // HOT RELOAD: the srcdoc swaps the moment the artifact's html changes.
+   242→  const doc = useMemo(() => buildPreviewDoc(artifact.html || ""), [artifact.html]);
+   243→
+   244→  const handleLoad = useCallback(() => {
+   245→    const frame = frameRef.current;
+   246→    if (!frame) return;
+   247→    setReady(true);
+   248→    try {
+   249→      // measurePages runs inside the block below (it needs the document).
+   250→      const idoc = frame.contentDocument;
+   251→      if (!idoc) return;
+   252→      const pages = idoc.querySelectorAll(".page");
+   253→      setPageCount(Math.max(1, pages.length));
+   254→      measurePages(idoc);
+   255→      // The iframe grows with its content; the wrapper scrolls.
+   256→      const grow = () => {
+   257→        const h = idoc.body?.scrollHeight || 0;
+   258→        if (h > 0) {
+   259→          frame.style.height = `${h + 24}px`;
+   260→          setFrameH(h + 24);
+   261→        }
+   262→        measurePages(idoc); // late fonts move the page boxes too
+   263→      };
+   264→      grow();
+   265→      setTimeout(grow, 250); // late fonts / images
+   266→    } catch {
+   267→      /* sandboxed math */
+   268→    }
+   269→  }, []);
+   270→
+   271→  const scale = Math.max(0.12, fit * zoom);
+   272→
+   273→  const printDocument = useCallback(() => {
+   274→    const frame = frameRef.current;
+   275→    if (!frame?.contentWindow) return;
+   276→    // The EXACT preview prints — same html, same @page rules: the PDF is
+   277→    // 1:1 with what the teacher sees (true WYSIWYG, no second engine).
+   278→    frame.contentWindow.focus();
+   279→    frame.contentWindow.print();
+   280→  }, []);
+   281→
+   282→  // The vision QA loop's client half — screenshots of every sheet, at any
+   283→  // capture scale (1.2 = the QA round; 2 = print-quality for the PDF).
+   284→  // THE BROWSER-ENGINE RASTER FIRST (#48): the sheet is re-rendered by the
+   285→  // SAME engine that draws this preview (SVG foreignObject), so Arabic-script
+   286→  // shaping, bidi, tables and headers survive byte-for-byte — html2canvas
+   287→  // (which re-implements text layout and floats RTL words) only stands in as
+   288→  // the fallback for pages it can handle (external images).
+   289→  const capturePages = useCallback(async (scale = 1.2): Promise<string[]> => {
+   290→    const frame = frameRef.current;
+   291→    const idoc = frame?.contentDocument;
+   292→    if (!idoc) return [];
+   293→    const sheets = Array.from(idoc.querySelectorAll<HTMLElement>(".page"));
+   294→    // #51 (the whole document or nothing): the old slice(0, 4) silently
+   295→    // truncated a 5+ page paper — page 5 onward just never reached the PDF
+   296→    // or the gallery, while the chip promised "A4 · 7p". Every page goes.
+   297→    const targets = sheets.length ? sheets : [idoc.body];
+   298→    const engineShots = await captureSheetsWithBrowserEngine(
+   299→      idoc,
+   300→      targets,
+   301→      scale,
+   302→      scale >= 2 ? "image/png" : "image/jpeg",
+   303→      scale >= 2 ? undefined : 0.86
+   304→    );
+   305→    if (engineShots && engineShots.length === targets.length) return engineShots;
+   306→    const { default: html2canvas } = await import("html2canvas");
+   307→    const shots: string[] = [];
+   308→    for (const el of targets) {
+   309→      const canvas = await html2canvas(el, {
+   310→        scale,
+   311→        useCORS: true,
+   312→        backgroundColor: "#ffffff",
+   313→        logging: false,
+   314→        windowWidth: el.scrollWidth || 794,
+   315→        windowHeight: el.scrollHeight || 1123,
+   316→      });
+   317→      shots.push(
+   318→        scale >= 2
+   319→          ? canvas.toDataURL("image/png")
+   320→          : canvas.toDataURL("image/jpeg", 0.82)
+   321→      );
+   322→    }
+   323→    return shots;
+   324→  }, []);
+   325→
+   326→  useImperativeHandle(ref, () => ({ capturePages, print: printDocument }), [
+   327→    capturePages,
+   328→    printDocument,
+   329→  ]);
+   330→
+   331→  const pickVersion = useCallback(
+   332→    (v: number) => {
+   333→      if (busy || switching || v === artifact.current) return;
+   334→      // The parent owns the session id + the API call (select_version is a
+   335→      // real persisted mutation); the chip only signals the intent.
+   336→      onVersionChange?.(v);
+   337→    },
+   338→    [artifact.current, busy, switching, onVersionChange]
+   339→  );
+   340→
+   341→  const versions = artifact.versions || [];
+   342→
+   343→  /** THE MARKER (rebuilt): a tap on the shield converts into REAL sheet
+   344→   *  coordinates — which page, how far down THAT page, how far across —
+   345→   *  and the pin renders exactly at the tap point (layout px × the live
+   346→   *  scale). No more center-snapping: the pin is where the finger was. */
+   347→  const handleCanvasClick = useCallback(
+   348→    (e: React.MouseEvent) => {
+   349→      if (!markMode || !onAddMark) return;
+   350→      const el = contentRef.current;
+   351→      if (!el || scale <= 0) return;
+   352→      const rects = pageRectsRef.current;
+   353→      if (!rects.length) return;
+   354→      const rect = el.getBoundingClientRect();
+   355→      // Visual px -> iframe LAYOUT px (the iframe is transform-scaled).
+   356→      const layoutX = (e.clientX - rect.left) / scale;
+   357→      const layoutY = (e.clientY - rect.top) / scale;
+   358→      let idx = rects.findIndex(
+   359→        (r) => layoutY >= r.top && layoutY < r.top + r.height
+   360→      );
+   361→      if (idx === -1) idx = layoutY < rects[0].top ? 0 : rects.length - 1;
+   362→      const r = rects[idx];
+   363→      const clampPct = (v: number, lo: number, hi: number) =>
+   364→        Math.round(Math.min(hi, Math.max(lo, v)) * 10) / 10;
+   365→      const xPct = clampPct(((layoutX - r.left) / r.width) * 100, 3, 97);
+   366→      const yPct = clampPct(((layoutY - r.top) / r.height) * 100, 2, 98);
+   367→      onAddMark({
+   368→        page: idx + 1,
+   369→        xPct,
+   370→        yPct,
+   371→        topPx: Math.round(r.top + (yPct / 100) * r.height),
+   372→      });
+   373→    },
+   374→    [markMode, onAddMark, scale]
+   375→  );
+   376→
+   377→  // THE PIN LABELS: always sequential in document order (top-to-bottom,
+   378→  // left-to-right) — remove pin 2 and 3 becomes 2, every time.
+   379→  const orderedMarks = useMemo(
+   380→    () => [...marks].sort((a, b) => a.topPx - b.topPx || a.xPct - b.xPct),
+   381→    [marks]
+   382→  );
+   383→
+   384→  return (
+   385→    <div className="flex flex-col h-full min-h-0 bg-zinc-200">
+   386→      {/* Toolbar — identity left, the viewer's tools right. No editing. */}
+   387→      <div className="shrink-0 h-11 flex items-center gap-1 px-2 border-b border-zinc-300 bg-white/85 backdrop-blur">
+   388→        <span className="flex items-center gap-1.5 min-w-0 text-[11px] font-bold text-zinc-700">
+   389→          <Eye className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+   390→          <span className="truncate max-w-[110px] sm:max-w-[200px]">{artifact.title || "Document"}</span>
+   391→          <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 px-1.5 py-0.5 text-[9.5px] font-bold text-zinc-500">
+   392→            A4 · {pageCount}p
+   393→          </span>
+   394→        </span>
+   395→
+   396→        <div className="flex-1" />
+   397→
+   398→        {/* Version chips — the versioned states, one tap each. #51: they
+   399→            used to be desktop-only (hidden below the sm breakpoint) — the
+   400→            mobile doc pane, where mobile-first teachers live, had NO way to
+   401→            see an old version at all. Now they show everywhere, scrollable. */}
+   402→        {versions.length > 1 && (
+   403→          <div
+   404→            className="flex items-center gap-1 mr-1 overflow-x-auto sd-chat-scroll max-w-[42%]"
+   405→            role="tablist"
+   406→            aria-label="Document versions"
+   407→          >
+   408→            {versions.map((v) => (
+   409→              <button
+   410→                key={v.v}
+   411→                role="tab"
+   412→                aria-selected={v.v === artifact.current}
+   413→                disabled={busy || switching}
+   414→                onClick={() => void pickVersion(v.v)}
+   415→                title={v.note ? `v${v.v} — ${v.note}` : `Version ${v.v}`}
+   416→                className={`h-6 min-w-6 px-1.5 rounded-md text-[10px] font-bold border transition ${
+   417→                  v.v === artifact.current
+   418→                    ? "bg-zinc-900 text-white border-zinc-900"
+   419→                    : "bg-white text-zinc-500 border-zinc-300 hover:border-zinc-500 hover:text-zinc-800"
+   420→                } disabled:opacity-50`}
+   421→              >
+   422→                v{v.v}
+   423→              </button>
+   424→            ))}
+   425→          </div>
+   426→        )}
+   427→
+   428→        {/* THE EDIT DOOR (Chunk 4): the card editor lives behind the
+   429→            artifact view — one tap from the doc itself. */}
+   430→        {onEdit && (
+   431→          <button
+   432→            onClick={onEdit}
+   433→            className="h-7 px-2 rounded-md border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 text-[11px] font-bold flex items-center gap-1 transition"
+   434→            title="Edit karein — sawal cards chun kar badlein"
+   435→            aria-label="Document edit kholen"
+   436→          >
+   437→            <PencilLine className="w-3.5 h-3.5" />
+   438→            <span className="hidden sm:inline">Edit</span>
+   439→          </button>
+   440→        )}
+   441→
+   442→        {/* THE MARKER (user mandate): tap Mark, tap the sheet, pin the
+   443→            spot — then ask in the chat; the pins ride the next message.
+   444→            The badge shows how many pins are waiting. */}
+   445→        {onToggleMarks && (
+   446→          <button
+   447→            onClick={onToggleMarks}
+   448→            className={`relative w-7 h-7 rounded-md flex items-center justify-center transition ${
+   449→              markMode
+   450→                ? "bg-zinc-900 text-white"
+   451→                : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+   452→            }`}
+   453→            title={markMode ? "Marking chalu — sheet par tap karein" : "Koi jagah mark karein"}
+   454→            aria-label="Document par jagah mark karein"
+   455→            aria-pressed={markMode}
+   456→          >
+   457→            <PenLine className="w-4 h-4" />
+   458→            {marks.length > 0 && (
+   459→              <span
+   460→                className="absolute -top-1 -right-1 min-w-[14px] h-[14px] px-0.5 rounded-full bg-red-500 text-white text-[9px] font-bold flex items-center justify-center"
+   461→                aria-hidden
+   462→              >
+   463→                {marks.length}
+   464→              </span>
+   465→            )}
+   466→          </button>
+   467→        )}
+   468→        <button
+   469→          onClick={() => setZoom((z) => Math.max(0.4, +(z - 0.15).toFixed(2)))}
+   470→          className="w-7 h-7 rounded-md flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40"
+   471→          title="Zoom out"
+   472→          aria-label="Zoom out"
+   473→        >
+   474→          <ZoomOut className="w-4 h-4" />
+   475→        </button>
+   476→        <button
+   477→          onClick={() => setZoom((z) => Math.min(2.5, +(z + 0.15).toFixed(2)))}
+   478→          className="w-7 h-7 rounded-md flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40"
+   479→          title="Zoom in"
+   480→          aria-label="Zoom in"
+   481→        >
+   482→          <ZoomIn className="w-4 h-4" />
+   483→        </button>
+   484→        <button
+   485→          onClick={() => setZoom(1)}
+   486→          className="h-7 px-1.5 rounded-md text-[10px] font-bold text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+   487→          title="Reset zoom"
+   488→        >
+   489→          {Math.round(scale * 100)}%
+   490→        </button>
+   491→        <button
+   492→          onClick={printDocument}
+   493→          className="h-7 px-2.5 rounded-md bg-zinc-900 hover:bg-zinc-700 text-white text-[11px] font-bold flex items-center gap-1.5 transition"
+   494→          title="Print karein — bilkul yehi page print hoga"
+   495→          aria-label="Print the exact A4 view"
+   496→        >
+   497→          <Printer className="w-3.5 h-3.5" />
+   498→          <span className="hidden sm:inline">Print</span>
+   499→        </button>
+   500→      </div>
+   501→
+   502→      {/* THE MARK-MODE GUIDE (the old mode was a silent icon): one calm
+   503→          amber line that says exactly what marking is for, with the live
+   504→          count and a thumb-reach Done. */}
+   505→      {markMode && (
+   506→        <div
+   507→          className="shrink-0 flex items-center gap-2 px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11.5px] font-semibold text-amber-900"
+   508→          role="status"
+   509→        >
+   510→          <PenLine className="w-3.5 h-3.5 shrink-0 text-amber-700" />
+   511→          <span className="min-w-0 flex-1">
+   512→            Sheet par tap karein — pin lag jayega · pin pe tap karein to hat jayega
+   513→            {marks.length > 0
+   514→              ? marks.length === 1
+   515→                ? " · 1 pin agle message mein jayega"
+   516→                : ` · ${marks.length} pins agle message mein jayenge`
+   517→              : ""}
+   518→          </span>
+   519→          <button
+   520→            onClick={onToggleMarks}
+   521→            className="shrink-0 h-7 px-2.5 rounded-md bg-amber-900 hover:bg-amber-800 text-white text-[11px] font-bold flex items-center gap-1 transition"
+   522→            title="Marking mukammal"
+   523→            aria-label="Marking mukammal"
+   524→          >
+   525→            <Check className="w-3.5 h-3.5" />
+   526→            Done
+   527→          </button>
+   528→        </div>
+   529→      )}
+   530→
+   531→      {/* The A4 canvas — a pure viewer; in mark mode the SHIELD below
+   532→          catches taps (this wrapper must NOT also listen — one tap, one
+   533→          pin; the shield is the single entry). */}
+   534→      <div
+   535→        ref={wrapRef}
+   536→        className={`flex-1 min-h-0 overflow-auto sd-chat-scroll px-2 py-3 [touch-action:pan-x_pan-y] ${
+   537→          markMode ? "cursor-crosshair select-none" : ""
+   538→        }`}
+   539→      >
+   540→        <div
+   541→          ref={contentRef}
+   542→          className="relative mx-auto origin-top transition-[width] duration-150"
+   543→          style={{ width: `${794 * scale}px` }}
+   544→        >
+   545→          {!ready && (
+   546→            <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+   547→              <Loader2 className="w-5 h-5 animate-spin text-zinc-400" />
+   548→            </div>
+   549→          )}
+   550→          <iframe
+   551→            ref={frameRef}
+   552→            title="A4 document preview — exactly what prints"
+   553→            srcDoc={doc}
+   554→            onLoad={handleLoad}
+   555→            sandbox="allow-same-origin allow-modals"
+   556→            style={{
+   557→              width: "794px",
+   558→              minHeight: "1123px",
+   559→              border: "0",
+   560→              transform: `scale(${scale})`,
+   561→              transformOrigin: "top left",
+   562→              background: "transparent",
+   563→              display: "block",
+   564→              visibility: ready ? "visible" : "hidden",
+   565→            }}
+   566→          />
+   567→          {/* THE MARK SHIELD: in mark mode a transparent sheet rides ABOVE
+   568→              the iframe — the sandboxed document would swallow every click
+   569→              otherwise, and the pins would never land. Its height is the
+   570→              VISIBLE sheet (layout × zoom), never the raw layout box. */}
+   571→          {markMode && (
+   572→            <div
+   573→              className="absolute left-0 right-0 top-0 z-[5] cursor-crosshair"
+   574→              style={{ height: frameH * scale }}
+   575→              onClick={handleCanvasClick}
+   576→              aria-label="Sheet par jagah mark karein"
+   577→              role="application"
+   578→            />
+   579→          )}
+   580→          {/* THE PINS — each one exactly where the teacher tapped: layout
+   581→              px × the live scale (tracks zoom), horizontal % of the sheet.
+   582→              Counter-scaled size keeps them crisp at any zoom; the LABEL is
+   583→              the document order, renumbered the moment one is removed. */}
+   584→          {orderedMarks.map((mk, i) => (
+   585→            <button
+   586→              key={mk.key}
+   587→              onClick={(e) => {
+   588→                e.stopPropagation();
+   589→                if (markMode) onRemoveMark?.(mk.key);
+   590→              }}
+   591→              className={`absolute z-10 flex items-center justify-center rounded-full font-bold shadow-md transition ${
+   592→                markMode
+   593→                  ? "bg-red-500 text-white hover:bg-red-600 ring-2 ring-white"
+   594→                  : "bg-red-500 text-white ring-2 ring-white"
+   595→              }`}
+   596→              style={{
+   597→                top: `${mk.topPx * scale}px`,
+   598→                left: `${mk.xPct}%`,
+   599→                width: `${22 / scale}px`,
+   600→                height: `${22 / scale}px`,
+   601→                fontSize: `${11 / scale}px`,
+   602→                transform: "translate(-50%, -50%)",
+   603→              }}
+   604→              title={
+   605→                markMode
+   606→                  ? `Mark ${i + 1} (page ${mk.page}) — hatane ke liye tap karein`
+   607→                  : `Mark ${i + 1} — page ${mk.page}, ${Math.round(mk.yPct)}% neeche`
+   608→              }
+   609→              aria-label={`Mark ${i + 1}, page ${mk.page}${markMode ? " — hatane ke liye tap karein" : ""}`}
+   610→            >
+   611→              {i + 1}
+   612→            </button>
+   613→          ))}
+   614→        </div>
+   615→      </div>
+   616→
+   617→      {/* The quiet footer — one fact left, one cue right. No dead chevrons. */}
+   618→      <div className="shrink-0 h-8 flex items-center justify-between px-3 text-[10px] font-semibold text-zinc-500 bg-white/70 border-t border-zinc-300">
+   619→        <span>A4 · 210 × 297 mm</span>
+   620→        {marks.length > 0 && (
+   621→          <span className="text-red-600">
+   622→            {marks.length === 1 ? "1 mark" : `${marks.length} marks`} page{marks.length === 1 ? ` ${orderedMarks[0]?.page}` : `s ${Array.from(new Set(orderedMarks.map((m) => m.page))).join(", ")}`} par — chat mein batayen kya badalna hai
+   623→          </span>
+   624→        )}
+   625→      </div>
+   626→    </div>
+   627→  );
+   628→}
+   629→

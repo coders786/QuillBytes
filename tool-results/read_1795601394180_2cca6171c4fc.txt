@@ -1,0 +1,910 @@
+     1→"use client";
+     2→
+     3→import {
+     4→  useCallback,
+     5→  useEffect,
+     6→  useMemo,
+     7→  useRef,
+     8→  useState,
+     9→} from "react";
+    10→import {
+    11→  AlertTriangle,
+    12→  ArrowDown,
+    13→  ArrowUp,
+    14→  Check,
+    15→  ListChecks,
+    16→  Loader2,
+    17→  PencilLine,
+    18→  PlusCircle,
+    19→  Square,
+    20→  Trash2,
+    21→  Type,
+    22→  Undo2,
+    23→  Wand2,
+    24→} from "@/components/icons";
+    25→import {
+    26→  editDocSelection,
+    27→  saveComposeArtifact,
+    28→  type ComposeSessionState,
+    29→  type DocumentArtifact,
+    30→} from "@/lib/api";
+    31→import {
+    32→  addCardAfter,
+    33→  applyCardText,
+    34→  deleteCards,
+    35→  measureOverflowPages,
+    36→  moveCardsRun,
+    37→  parseDocCards,
+    38→  reflowDoc,
+    39→  sanitizeText,
+    40→  sectionSelection,
+    41→  serializeDoc,
+    42→  tidyAiText,
+    43→  walkDocCards,
+    44→  type DocCard,
+    45→  type ParsedDoc,
+    46→  type UndoOp,
+    47→} from "@/lib/cardDoc";
+    48→import { EditorSaveBar } from "@/components/chat/EditorSaveBar";
+    49→
+    50→/**
+    51→ * CardDocEditor — THE MOBILE-FIRST QUESTION & SECTION CARD EDITOR
+    52→ * (Chunk 4, user mandate: "users on phones can tap whole questions/lines,
+    53→ * multi-select multiple items at once, edit/simplify/delete with 1-tap
+    54→ * Undo").
+    55→ *
+    56→ * The A4 sheet stays the view/print truth (the other tab renders the same
+    57→ * WYSIWYG iframe as always). Editing, though, never asks for a fingertip
+    58→ * drag-selection ever again:
+    59→ *
+    60→ *   - EVERY block of the document is a tappable card (a line, a question,
+    61→ *     an option line, a heading = a section). One tap selects it; the
+    62→ *     checkbox fills. Taps are the whole interaction — no hover, no drag.
+    63→ *   - MULTI-SELECT: tap more cards to grow the selection; one chip on a
+    64→ *     selected section sweeps "poora section" (heading + its questions).
+    65→ *   - PLAIN-LANGUAGE ACTIONS on the selection: [Edit Text] (single card),
+    66→ *     [Asan lafz], [Sahi karo], a free instruction + [Badlein] (Quill
+    67→ *     rewrites ONLY the selected cards through the word-surgery endpoint —
+    68→ *     the rest of the page is untouched by construction), [Delete],
+    69→ *     [Upar]/[Neeche] reorder, [+ Naya Sawal].
+    70→ *   - 1-TAP UNDO "Wapas": every action pushes its exact inverse; one tap
+    71→ *     reverses one action (a 5-card delete restores 5 cards at once);
+    72→ *     Ctrl/Cmd+Z rides the same stack on desktop.
+    73→ *   - THE OVERFLOW GUARD: after every change a hidden measure frame reads
+    74→ *     the real A4 boxes — if the last page grew past 297mm, a calm amber
+    75→ *     line says so, and Save runs the deterministic reflow (whole cards
+    76→ *     move to the next page; nothing is ever clipped silently).
+    77→ *
+    78→ * Roman Urdu labels, 16px inputs (no iOS zoom), ≥44px targets, per-card
+    79→ * RTL direction.
+    80→ */
+    81→
+    82→const MAX_AI_CARDS = 6; // one tap = at most 6 word-surgery calls (time-bounded)
+    83→const MAX_AI_CHARS = 750; // the backend's selection cap is 800 — stay inside
+    84→
+    85→type AiAction = "easy" | "correct" | "custom";
+    86→
+    87→const AI_INSTRUCTIONS: Record<AiAction, string> = {
+    88→  easy: "Aasan aur saral lafz mein likho — matlab wahi rahe",
+    89→  correct: "Spelling aur grammar ki ghaltiyan theek karo — matlab wahi rahe",
+    90→  custom: "",
+    91→};
+    92→
+    93→/** One universal, truthful label set — a paper's question and a letter's
+    94→ *  paragraph are the same thing here: a LINE the teacher tapped whole. */
+    95→function cardLabel(card: DocCard, blockNo: number): string {
+    96→  if (card.kind === "section") return "Section";
+    97→  if (card.kind === "table") return "Table";
+    98→  return `Line ${blockNo}`;
+    99→}
+   100→
+   101→/** The zero-jargon law: a raw fetch/HTTP message never reaches a teacher. */
+   102→function humanError(e: unknown): string {
+   103→  const raw = e instanceof Error ? e.message : "";
+   104→  if (raw && !/\d{3}|http|fetch|network|failed|error/i.test(raw)) return raw;
+   105→  return "Quill abhi jawab nahi de saka — thori dair baad dobara koshish karein. Aap ki tabdeeliyan mehfooz hain.";
+   106→}
+   107→
+   108→export default function CardDocEditor({
+   109→  session,
+   110→  artifact,
+   111→  onClose,
+   112→  onSaved,
+   113→}: {
+   114→  session: ComposeSessionState;
+   115→  artifact: DocumentArtifact;
+   116→  onClose: () => void;
+   117→  onSaved: (s: ComposeSessionState) => void;
+   118→}) {
+   119→  // --- the parsed document + its ordered cards -----------------------------
+   120→  const parsedRef = useRef<ParsedDoc | null>(null);
+   121→  const [cards, setCards] = useState<DocCard[]>([]);
+   122→  const [docRtl, setDocRtl] = useState(false);
+   123→
+   124→  // --- interaction state ----------------------------------------------------
+   125→  const [selected, setSelected] = useState<string[]>([]);
+   126→  const [editingId, setEditingId] = useState<string | null>(null);
+   127→  const [draft, setDraft] = useState("");
+   128→  const [instruction, setInstruction] = useState("");
+   129→  const [undoStack, setUndoStack] = useState<UndoOp[]>([]);
+   130→  const [dirty, setDirty] = useState(false);
+   131→  const [overflowPages, setOverflowPages] = useState<number[]>([]);
+   132→  const [measuring, setMeasuring] = useState(false);
+   133→
+   134→  // --- ai + save state -------------------------------------------------------
+   135→  const [aiBusy, setAiBusy] = useState(false);
+   136→  const [aiProgress, setAiProgress] = useState<string | null>(null);
+   137→  const [saving, setSaving] = useState(false);
+   138→  const [reflowing, setReflowing] = useState(false);
+   139→  const [note, setNote] = useState<string | null>(null);
+   140→  const [error, setError] = useState<string | null>(null);
+   141→
+   142→  const language = useMemo(
+   143→    () => (artifact.language as string) || session.language || undefined,
+   144→    [artifact.language, session.language]
+   145→  );
+   146→
+   147→  /** Parse once per artifact version; afterwards the registry re-walks the
+   148→   *  same DOM so ids (React keys + selection) survive every mutation. */
+   149→  useEffect(() => {
+   150→    const parsed = parseDocCards(artifact.html || "");
+   151→    parsedRef.current = parsed;
+   152→    setCards(parsed.cards);
+   153→    setDocRtl(parsed.docRtl);
+   154→    setSelected([]);
+   155→    undoStackRef.current = [];
+   156→    setUndoStack([]);
+   157→    setDirty(false);
+   158→    setNote(null);
+   159→    setError(null);
+   160→  }, [artifact.html]);
+   161→
+   162→  /* Dev diagnostics (harmless in prod): a live peek at the registry for
+   163→     E2E debugging — card count and whether the first card's element is
+   164→     still connected to the parsed document. The reflow probe runs the
+   165→     deterministic page-fitter against any html a test feeds it. */
+   166→  useEffect(() => {
+   167→    (window as unknown as Record<string, unknown>).__QUILL_CARDDOC__ = () => ({
+   168→      cards: cards.length,
+   169→      firstConnected: cards.length ? cards[0].el.isConnected : null,
+   170→      inParsed:
+   171→        cards.length && parsedRef.current
+   172→          ? parsedRef.current.doc.contains(cards[0].el)
+   173→          : null,
+   174→      parseId: parsedRef.current ? parsedRef.current.counter.n : null,
+   175→    });
+   176→    (window as unknown as Record<string, unknown>).__QUILL_REFLOW_TEST__ = (
+   177→      html: string
+   178→    ) =>
+   179→      import("@/lib/cardDoc").then((m) =>
+   180→        m.reflowDoc(html).then((r) => ({ moved: r.moved, stillOver: r.stillOver }))
+   181→      );
+   182→    (window as unknown as Record<string, unknown>).__QUILL_MEASURE_TEST__ = (
+   183→      html: string
+   184→    ) =>
+   185→      import("@/lib/cardDoc").then((m) =>
+   186→        m.measureOverflowPages(html).then((r) => JSON.stringify(r))
+   187→      );
+   188→  }, [cards]);
+   189→
+   190→  const refresh = useCallback(() => {
+   191→    const parsed = parsedRef.current;
+   192→    if (!parsed) return;
+   193→    setCards(walkDocCards(parsed));
+   194→  }, []);
+   195→
+   196→  /* THE 1-TAP UNDO PAIR — every mutation pushes its exact inverse onto a
+   197→     REF-backed stack. The ref (not updater math) exists because undo RUNS
+   198→     a side effect; React strict mode double-invokes updaters and must
+   199→     never fire an undo twice. Ctrl/Cmd+Z rides the same stack. */
+   200→  const undoStackRef = useRef<UndoOp[]>([]);
+   201→  const pushUndo = useCallback((op: UndoOp) => {
+   202→    undoStackRef.current = [...undoStackRef.current.slice(-24), op];
+   203→    setUndoStack(undoStackRef.current);
+   204→    setDirty(true);
+   205→  }, []);
+   206→  const undo = useCallback(() => {
+   207→    const stack = undoStackRef.current;
+   208→    if (stack.length === 0) return;
+   209→    const op = stack[stack.length - 1];
+   210→    try {
+   211→      op();
+   212→    } catch {
+   213→      /* the DOM moved on — harmless */
+   214→    }
+   215→    undoStackRef.current = stack.slice(0, -1);
+   216→    setUndoStack(undoStackRef.current);
+   217→    refresh();
+   218→    setNote("Wapas kar diya.");
+   219→    setOverflowPages([]);
+   220→  }, [refresh]);
+   221→  useEffect(() => {
+   222→    if (!dirty || aiBusy || saving) return;
+   223→    const t = window.setTimeout(() => {
+   224→      const parsed = parsedRef.current;
+   225→      if (!parsed) return;
+   226→      setMeasuring(true);
+   227→      measureOverflowPages(serializeDoc(parsed, artifact.html || "")).then((over) => {
+   228→        setOverflowPages(over);
+   229→        setMeasuring(false);
+   230→      });
+   231→    }, 650);
+   232→    return () => window.clearTimeout(t);
+   233→  }, [cards, dirty, aiBusy, saving, artifact.html]);
+   234→
+   235→  // --- selection -------------------------------------------------------------
+   236→
+   237→  const cardById = useMemo(() => {
+   238→    const m = new Map<string, DocCard>();
+   239→    for (const c of cards) m.set(c.id, c);
+   240→    return m;
+   241→  }, [cards]);
+   242→
+   243→  const toggleSelect = useCallback((id: string) => {
+   244→    setEditingId(null);
+   245→    setSelected((prev) =>
+   246→      prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
+   247→    );
+   248→  }, []);
+   249→
+   250→  const clearSelection = useCallback(() => setSelected([]), []);
+   251→
+   252→  const selectWholeSection = useCallback(() => {
+   253→    const sid = selected.find((id) => cardById.get(id)?.kind === "section");
+   254→    if (!sid) return;
+   255→    setSelected(sectionSelection(cards, sid));
+   256→  }, [cards, cardById, selected]);
+   257→
+   258→  // Contiguous run (needed for reorder); null when scattered/empty.
+   259→  const contiguousRun = useMemo(() => {
+   260→    if (selected.length === 0) return null;
+   261→    const idxs = selected
+   262→      .map((id) => cards.findIndex((c) => c.id === id))
+   263→      .filter((i) => i >= 0)
+   264→      .sort((a, b) => a - b);
+   265→    if (idxs.length !== selected.length) return null;
+   266→    for (let k = 1; k < idxs.length; k++) {
+   267→      if (idxs[k] !== idxs[k - 1] + 1) return null;
+   268→    }
+   269→    return idxs;
+   270→  }, [cards, selected]);
+   271→
+   272→  const canMoveUp = !!contiguousRun && contiguousRun[0] > 0;
+   273→  const canMoveDown =
+   274→    !!contiguousRun && contiguousRun[contiguousRun.length - 1] < cards.length - 1;
+   275→
+   276→  const selectedCards = useMemo(
+   277→    () => selected.map((id) => cardById.get(id)).filter((c): c is DocCard => !!c),
+   278→    [selected, cardById]
+   279→  );
+   280→  const aiTargets = useMemo(
+   281→    () => selectedCards.filter((c) => c.kind !== "table" && !c.hasMedia),
+   282→    [selectedCards]
+   283→  );
+   284→  const lockedCount = selectedCards.length - aiTargets.length;
+   285→
+   286→  // --- mutations --------------------------------------------------------------
+   287→
+   288→  const commitTextEdit = useCallback(
+   289→    (card: DocCard, text: string) => {
+   290→      const clean = sanitizeText(text);
+   291→      if (!clean) {
+   292→        // An emptied card is a delete — never a blank hole on the sheet.
+   293→        const op = deleteCards([card]);
+   294→        op();
+   295→        pushUndo(op);
+   296→        setNote("Khali line hat gayi.");
+   297→        refresh();
+   298→        return;
+   299→      }
+   300→      if (clean === card.edit.trim()) {
+   301→        setEditingId(null);
+   302→        return;
+   303→      }
+   304→      const op = applyCardText(card, clean);
+   305→      // The card now has real text — it no longer needs the fresh-card
+   306→      // marker that keeps empty new cards visible to the walker.
+   307→      card.el.removeAttribute("data-sd-new");
+   308→      pushUndo(op);
+   309→      setNote("Sirf yehi line badli — page ka baqi sab waisa hi.");
+   310→      setEditingId(null);
+   311→      refresh();
+   312→    },
+   313→    [pushUndo, refresh]
+   314→  );
+   315→
+   316→  const runAi = useCallback(
+   317→    async (action: AiAction) => {
+   318→      if (aiBusy || aiTargets.length === 0) return;
+   319→      const instr =
+   320→        action === "custom"
+   321→          ? sanitizeText(instruction)
+   322→          : AI_INSTRUCTIONS[action];
+   323→      if (!instr) {
+   324→        setError("Pehle likhein Quill kya kare — phir Badlein dabayen.");
+   325→        return;
+   326→      }
+   327→      const targets = aiTargets.slice(0, MAX_AI_CARDS);
+   328→      const skipped = aiTargets.length - targets.length;
+   329→      const tooLong = targets.filter((c) => c.edit.length > MAX_AI_CHARS);
+   330→      const usable = targets.filter((c) => c.edit.length <= MAX_AI_CHARS);
+   331→      if (usable.length === 0) {
+   332→        setError(
+   333→          "Yeh lamba text AI ke ek jhatke se bada hai — usay [Edit Text] se khud badlein."
+   334→        );
+   335→        return;
+   336→      }
+   337→      setAiBusy(true);
+   338→      setError(null);
+   339→      setNote(null);
+   340→      const parsed = parsedRef.current;
+   341→      const context = (parsed?.doc.body.textContent || "").replace(/\s+/g, " ").slice(0, 3000);
+   342→      const appliedOps: UndoOp[] = [];
+   343→      let failAt: number | null = null;
+   344→      try {
+   345→        for (let i = 0; i < usable.length; i++) {
+   346→          const card = usable[i];
+   347→          setAiProgress(
+   348→            `Quill line ${i + 1}/${usable.length} badal raha hai — bas chand second…`
+   349→          );
+   350→          const replacement = tidyAiText(
+   351→            await editDocSelection(context, card.edit, instr, language)
+   352→          );
+   353→          if (!replacement) {
+   354→            failAt = i;
+   355→            break;
+   356→          }
+   357→          appliedOps.push(applyCardText(card, replacement));
+   358→        }
+   359→      } catch (e) {
+   360→        failAt = appliedOps.length;
+   361→        setError(humanError(e));
+   362→      }
+   363→      if (appliedOps.length > 0) {
+   364→        for (const op of appliedOps) op();
+   365→        const compound: UndoOp = () => {
+   366→          [...appliedOps].reverse().forEach((op) => op());
+   367→        };
+   368→        pushUndo(compound);
+   369→        refresh();
+   370→        let msg =
+   371→          appliedOps.length === 1
+   372→            ? "1 line badli — page ka baqi sab waisa hi."
+   373→            : `${appliedOps.length} lines badlin — page ka baqi sab waisa hi.`;
+   374→        if (failAt != null) {
+   375→          msg += ` Line ${failAt + 1} par AI ruk gaya — baqi badal gayin.`;
+   376→        }
+   377→        if (tooLong.length > 0) {
+   378→          msg += ` ${tooLong.length} lambi line AI se nahi badli (text bohat lamba hai — Edit Text se khud badlein).`;
+   379→        }
+   380→        if (skipped > 0) {
+   381→          msg += ` ${skipped} aur chuni thin — ek waqt mein ${MAX_AI_CARDS} lines.`;
+   382→        }
+   383→        setNote(msg);
+   384→      } else if (failAt == null) {
+   385→        setError("AI ne khaali jawab diya — dobara koshish karein.");
+   386→      }
+   387→      setAiProgress(null);
+   388→      setAiBusy(false);
+   389→    },
+   390→    [aiBusy, aiTargets, instruction, language, pushUndo, refresh]
+   391→  );
+   392→
+   393→  const runDelete = useCallback(() => {
+   394→    if (selectedCards.length === 0) return;
+   395→    const n = selectedCards.length;
+   396→    // deleteCards APPLIES the removal at call time and returns the UNDO —
+   397→    // push it, never call it (calling it would undo the delete at once).
+   398→    const op = deleteCards(selectedCards);
+   399→    pushUndo(op);
+   400→    setSelected([]);
+   401→    setNote(
+   402→      n === 1
+   403→        ? "1 line hat gayi — Wapas se wapas aa jayegi."
+   404→        : `${n} lines hat gayin — Wapas se sab wapas aa jayengi.`
+   405→    );
+   406→    refresh();
+   407→  }, [pushUndo, refresh, selectedCards]);
+   408→
+   409→  const runMove = useCallback(
+   410→    (dir: -1 | 1) => {
+   411→      if (contiguousRun == null) return;
+   412→      // moveCardsRun applies the move at call time; the return is the UNDO.
+   413→      const op = moveCardsRun(cards, selected, dir);
+   414→      if (!op) return;
+   415→      pushUndo(op);
+   416→      setNote(dir === -1 ? "Upar kar diya." : "Neeche kar diya.");
+   417→      refresh();
+   418→    },
+   419→    [contiguousRun, cards, pushUndo, refresh, selected]
+   420→  );
+   421→
+   422→  const runAdd = useCallback(() => {
+   423→    const parsed = parsedRef.current;
+   424→    if (!parsed) return;
+   425→    const ref =
+   426→      selected.length > 0
+   427→        ? cardById.get(selected[selected.length - 1]) || cards[cards.length - 1] || null
+   428→        : cards[cards.length - 1] || null;
+   429→    // An EMPTY new card — typing happens in the inline editor that opens
+   430→    // right after; an empty confirm deletes it, so junk never reaches a save.
+   431→    // addCardAfter inserts at call time; the return is the UNDO.
+   432→    const op = addCardAfter(parsed, ref, "");
+   433→    pushUndo(op);
+   434→    refresh();
+   435→    const next = walkDocCards(parsed);
+   436→    const newCard =
+   437→      next.find((c) => !cards.some((old) => old.id === c.id)) || null;
+   438→    setSelected([]);
+   439→    if (newCard) {
+   440→      setEditingId(newCard.id);
+   441→      setDraft("");
+   442→    }
+   443→  }, [cardById, cards, docRtl, pushUndo, refresh, selected]);
+   444→
+   445→  /* The undo pair lives ABOVE (right after refresh) so every callback's
+   446→     dependency array can reference it safely. */
+   447→
+   448→  // Ctrl/Cmd+Z rides the same stack (desktop progressive enhancement).
+   449→  useEffect(() => {
+   450→    const onKey = (e: KeyboardEvent) => {
+   451→      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") {
+   452→        const target = e.target as HTMLElement | null;
+   453→        const inField =
+   454→          target &&
+   455→          (target.tagName === "INPUT" ||
+   456→            target.tagName === "TEXTAREA" ||
+   457→            target.isContentEditable);
+   458→        if (inField) return; // the field's own native undo wins
+   459→        e.preventDefault();
+   460→        undo();
+   461→      }
+   462→    };
+   463→    window.addEventListener("keydown", onKey);
+   464→    return () => window.removeEventListener("keydown", onKey);
+   465→  }, [undo]);
+   466→
+   467→  // --- save (with the deterministic reflow) ----------------------------------
+   468→
+   469→  const save = useCallback(async () => {
+   470→    const parsed = parsedRef.current;
+   471→    if (!parsed || saving) return;
+   472→    setSaving(true);
+   473→    setError(null);
+   474→    try {
+   475→      let html = serializeDoc(parsed, artifact.html || "");
+   476→      if (parsed.hasPages && dirty) {
+   477→        setReflowing(true);
+   478→        const r = await reflowDoc(html);
+   479→        html = r.html;
+   480→        setReflowing(false);
+   481→        setOverflowPages(r.stillOver);
+   482→        if (r.moved > 0) {
+   483→          setNote(
+   484→            r.moved === 1
+   485→              ? "1 line agli page par gayi — kuch bhi kata nahi."
+   486→              : `${r.moved} lines agli pages par gayin — kuch bhi kata nahi.`
+   487→          );
+   488→        }
+   489→      }
+   490→      const next = await saveComposeArtifact(session.id, {
+   491→        html,
+   492→        note: "Card editor",
+   493→      });
+   494→      onSaved(next);
+   495→    } catch (e) {
+   496→      setReflowing(false);
+   497→      setError(
+   498→        e instanceof Error && e.message && !/\d{3}|http|fetch|network|failed|error/i.test(e.message)
+   499→          ? e.message
+   500→          : "Save nahi hui — dobara koshish karein. Aap ki tabdeeliyan is page par mehfooz hain."
+   501→      );
+   502→    } finally {
+   503→      setSaving(false);
+   504→    }
+   505→  }, [artifact.html, dirty, onSaved, saving, session.id]);
+   506→
+   507→  // --- render -----------------------------------------------------------------
+   508→
+   509→  const selectionCount = selected.length;
+   510→  const single =
+   511→    selectionCount === 1 ? cardById.get(selected[0]) || null : null;
+   512→  const canEditText =
+   513→    !!single && single.kind !== "table" && !single.hasMedia && editingId == null;
+   514→
+   515→  let blockCounter = 0;
+   516→
+   517→  return (
+   518→    <div className="flex-1 min-h-0 flex flex-col">
+   519→      {/* THE HINT — one calm line that says the whole contract. */}
+   520→      <div
+   521→        className="shrink-0 flex items-center gap-2 px-3 py-1.5 bg-zinc-50 border-b border-zinc-200 text-[11.5px] font-semibold text-zinc-700"
+   522→        role="status"
+   523→      >
+   524→        <ListChecks className="w-3.5 h-3.5 shrink-0 text-zinc-500" aria-hidden />
+   525→        <span className="min-w-0 flex-1">
+   526→          Line pe tap karein — chun kar badlein. Quill sirf chuni hui lines badalta hai, poora
+   527→          page kabhi nahi.
+   528→        </span>
+   529→        {dirty && (
+   530→          <span className="shrink-0 rounded-full bg-zinc-900 text-white px-2 py-0.5 text-[9.5px] font-bold">
+   531→            edited
+   532→          </span>
+   533→        )}
+   534→      </div>
+   535→
+   536→      {/* THE OVERFLOW GUARD — honest, non-blocking, bottom-anchored copy. */}
+   537→      {(overflowPages.length > 0 || measuring) && (
+   538→        <div
+   539→          className="shrink-0 flex items-center gap-2 px-3 py-1.5 bg-amber-50 border-b border-amber-200 text-[11px] font-semibold text-amber-900"
+   540→          role="status"
+   541→        >
+   542→          {measuring ? (
+   543→            <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-amber-700" aria-hidden />
+   544→          ) : (
+   545→            <AlertTriangle className="w-3.5 h-3.5 shrink-0 text-amber-700" aria-hidden />
+   546→          )}
+   547→          <span className="min-w-0 flex-1">
+   548→            {measuring
+   549→              ? "Pages check ho rahe hain…"
+   550→              : `Page ${overflowPages.join(", ")} lamba ho gaya hai — Save karte waqt Quill lines agli page par khud le jayega (kuch kata nahi).`}
+   551→          </span>
+   552→        </div>
+   553→      )}
+   554→
+   555→      {/* THE CARDS — the whole document, one tappable line each. */}
+   556→      <div
+   557→        className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll bg-zinc-100 px-3 py-3"
+   558→        role="list"
+   559→        aria-label="Document ke sawal cards"
+   560→      >
+   561→        {cards.length === 0 && (
+   562→          <div className="text-[12px] text-zinc-500 text-center py-8">
+   563→            Is document mein koi editable line nahi mili.
+   564→          </div>
+   565→        )}
+   566→        {cards.map((card, i) => {
+   567→          const prev = i > 0 ? cards[i - 1] : null;
+   568→          const showPage = !prev || prev.page !== card.page;
+   569→          const isSel = selected.includes(card.id);
+   570→          if (card.kind === "block") blockCounter++;
+   571→          const label = cardLabel(card, blockCounter);
+   572→          return (
+   573→            <div key={card.id} role="listitem">
+   574→              {showPage && (
+   575→                <div className="flex items-center gap-2 my-2 first:mt-0" aria-hidden>
+   576→                  <span className="h-px flex-1 bg-zinc-300" />
+   577→                  <span className="text-[9.5px] font-bold uppercase tracking-wide text-zinc-400">
+   578→                    Page {card.page}
+   579→                  </span>
+   580→                  <span className="h-px flex-1 bg-zinc-300" />
+   581→                </div>
+   582→              )}
+   583→              {editingId === card.id ? (
+   584→                /* THE INLINE EDITOR — one card's own text, 16px, RTL-aware. */
+   585→                <div className="rounded-xl border-2 border-zinc-900 bg-white p-2.5 mb-2">
+   586→                  <div className="text-[10.5px] font-bold uppercase tracking-wide text-zinc-500 mb-1.5 flex items-center gap-1.5">
+   587→                    <PencilLine className="w-3 h-3" aria-hidden />
+   588→                    {label} likhein
+   589→                  </div>
+   590→                  <textarea
+   591→                    autoFocus
+   592→                    rows={Math.min(6, Math.max(2, card.edit.split("\n").length + 1))}
+   593→                    value={draft}
+   594→                    onChange={(e) => setDraft(e.target.value)}
+   595→                    dir={card.rtl ? "rtl" : "ltr"}
+   596→                    aria-label={`${label} ka naya text`}
+   597→                    className="w-full rounded-lg border border-zinc-300 px-3 py-2 text-[16px] leading-snug bg-white text-zinc-900 focus:outline-none focus:ring-2 focus:ring-zinc-400 resize-y"
+   598→                  />
+   599→                  <div className="flex items-center gap-2 mt-2">
+   600→                    <button
+   601→                      onClick={() => commitTextEdit(card, draft)}
+   602→                      className="h-11 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-1.5 transition"
+   603→                      aria-label="Text theek karein"
+   604→                    >
+   605→                      <Check className="w-4 h-4" aria-hidden />
+   606→                      Theek hai
+   607→                    </button>
+   608→                    <button
+   609→                      onClick={() => {
+   610→                        setEditingId(null);
+   611→                        setDraft("");
+   612→                      }}
+   613→                      className="h-11 px-4 rounded-xl border border-zinc-300 text-zinc-700 text-sm font-bold hover:bg-zinc-100 transition"
+   614→                      aria-label="Editing rad karein"
+   615→                    >
+   616→                      Rad karein
+   617→                    </button>
+   618→                    <span className="flex-1" />
+   619→                    <span className="text-[10px] text-zinc-400 hidden sm:inline">
+   620→                      Enter = nayi line
+   621→                    </span>
+   622→                  </div>
+   623→                </div>
+   624→              ) : (
+   625→                <div
+   626→                  role="button"
+   627→                  tabIndex={0}
+   628→                  aria-pressed={isSel}
+   629→                  aria-label={`${label}: ${card.text.slice(0, 80)}`}
+   630→                  onClick={() => toggleSelect(card.id)}
+   631→                  onKeyDown={(e) => {
+   632→                    if (e.key === "Enter" || e.key === " ") {
+   633→                      e.preventDefault();
+   634→                      toggleSelect(card.id);
+   635→                    }
+   636→                  }}
+   637→                  className={`w-full text-left rounded-xl border p-2.5 mb-2 transition select-none ${
+   638→                    isSel
+   639→                      ? "border-zinc-900 bg-white ring-2 ring-zinc-900/15"
+   640→                      : "border-zinc-200 bg-white hover:border-zinc-400"
+   641→                  }`}
+   642→                >
+   643→                  <div className="flex items-start gap-2.5">
+   644→                    <span
+   645→                      className={`shrink-0 w-6 h-6 rounded-md border flex items-center justify-center mt-0.5 transition ${
+   646→                        isSel
+   647→                          ? "bg-zinc-900 border-zinc-900 text-white"
+   648→                          : "bg-white border-zinc-400 text-transparent"
+   649→                      }`}
+   650→                      aria-hidden
+   651→                    >
+   652→                      <Check className="w-4 h-4" />
+   653→                    </span>
+   654→                    <span className="min-w-0 flex-1">
+   655→                      <span className="flex items-center gap-1.5 mb-0.5">
+   656→                        <span className="text-[9.5px] font-bold uppercase tracking-wide text-zinc-400">
+   657→                          {label}
+   658→                        </span>
+   659→                        {card.kind === "table" && (
+   660→                          <span className="text-[9px] font-bold rounded-full bg-zinc-100 border border-zinc-200 px-1.5 text-zinc-500">
+   661→                            table — select/delete only
+   662→                          </span>
+   663→                        )}
+   664→                        {card.hasMedia && (
+   665→                          <span className="text-[9px] font-bold rounded-full bg-zinc-100 border border-zinc-200 px-1.5 text-zinc-500">
+   666→                            tasveer
+   667→                          </span>
+   668→                        )}
+   669→                      </span>
+   670→                      <span
+   671→                        dir={card.rtl ? "rtl" : "ltr"}
+   672→                        className={`block text-[13.5px] leading-snug text-zinc-800 ${
+   673→                          isSel ? "" : "line-clamp-2"
+   674→                        }`}
+   675→                      >
+   676→                        {card.text}
+   677→                      </span>
+   678→                    </span>
+   679→                  </div>
+   680→                </div>
+   681→              )}
+   682→            </div>
+   683→          );
+   684→        })}
+   685→      </div>
+   686→
+   687→      {/* THE SELECTION ACTIONS — plain-language, thumb-zone, only when a
+   688→          selection exists (zero dead buttons). */}
+   689→      {selectionCount > 0 && (
+   690→        <div className="shrink-0 border-t border-zinc-200 bg-white px-3 pt-2 pb-1.5">
+   691→          <div className="flex items-center gap-1.5 overflow-x-auto sd-chat-scroll pb-1.5">
+   692→            {canEditText && (
+   693→              <button
+   694→                onClick={() => {
+   695→                  if (!single) return;
+   696→                  setEditingId(single.id);
+   697→                  setDraft(single.edit);
+   698→                }}
+   699→                className="h-11 px-3 shrink-0 rounded-full border border-zinc-900 bg-white text-zinc-900 text-[12.5px] font-bold flex items-center gap-1.5 hover:bg-zinc-900 hover:text-white transition"
+   700→                aria-label="Text badlein"
+   701→              >
+   702→                <Type className="w-4 h-4" aria-hidden />
+   703→                Edit Text
+   704→              </button>
+   705→            )}
+   706→            {single?.kind === "section" && (
+   707→              <button
+   708→                onClick={selectWholeSection}
+   709→                className="h-11 px-3 shrink-0 rounded-full border border-zinc-300 bg-white text-zinc-700 text-[12.5px] font-bold flex items-center gap-1.5 hover:bg-zinc-100 transition"
+   710→                aria-label="Poora section chunein"
+   711→                title="Section + iske saari lines ek saath chun lo"
+   712→              >
+   713→                <ListChecks className="w-4 h-4" aria-hidden />
+   714→                Poora section
+   715→              </button>
+   716→            )}
+   717→            {aiTargets.length > 0 && (
+   718→              <>
+   719→                <button
+   720→                  onClick={() => void runAi("easy")}
+   721→                  disabled={aiBusy}
+   722→                  className="h-11 px-3 shrink-0 rounded-full border border-zinc-300 bg-white text-zinc-700 text-[12.5px] font-bold flex items-center gap-1.5 hover:bg-zinc-100 transition disabled:opacity-60"
+   723→                  aria-label="Asan lafz mein badlein"
+   724→                >
+   725→                  <Wand2 className="w-4 h-4" aria-hidden />
+   726→                  Asan lafz
+   727→                </button>
+   728→                <button
+   729→                  onClick={() => void runAi("correct")}
+   730→                  disabled={aiBusy}
+   731→                  className="h-11 px-3 shrink-0 rounded-full border border-zinc-300 bg-white text-zinc-700 text-[12.5px] font-bold flex items-center gap-1.5 hover:bg-zinc-100 transition disabled:opacity-60"
+   732→                  aria-label="Spelling grammar theek karein"
+   733→                >
+   734→                  <Check className="w-4 h-4" aria-hidden />
+   735→                  Sahi karo
+   736→                </button>
+   737→              </>
+   738→            )}
+   739→            <button
+   740→              onClick={runDelete}
+   741→              disabled={aiBusy}
+   742→              className="h-11 px-3 shrink-0 rounded-full border border-red-300 bg-white text-red-700 text-[12.5px] font-bold flex items-center gap-1.5 hover:bg-red-50 transition disabled:opacity-60"
+   743→              aria-label="Chuni hui lines hatayen"
+   744→            >
+   745→              <Trash2 className="w-4 h-4" aria-hidden />
+   746→              Delete ({selectionCount})
+   747→            </button>
+   748→            <button
+   749→              onClick={() => runMove(-1)}
+   750→              disabled={!canMoveUp || aiBusy}
+   751→              className="h-11 px-3 shrink-0 rounded-full border border-zinc-300 bg-white text-zinc-700 text-[12.5px] font-bold flex items-center gap-1.5 hover:bg-zinc-100 transition disabled:opacity-40"
+   752→              aria-label="Upar karein"
+   753→              title={
+   754→                contiguousRun == null
+   755→                  ? "Reorder ke liye lagatar (paas paas) cards chunein"
+   756→                  : "Upar karein"
+   757→              }
+   758→            >
+   759→              <ArrowUp className="w-4 h-4" aria-hidden />
+   760→              Upar
+   761→            </button>
+   762→            <button
+   763→              onClick={() => runMove(1)}
+   764→              disabled={!canMoveDown || aiBusy}
+   765→              className="h-11 px-3 shrink-0 rounded-full border border-zinc-300 bg-white text-zinc-700 text-[12.5px] font-bold flex items-center gap-1.5 hover:bg-zinc-100 transition disabled:opacity-40"
+   766→              aria-label="Neeche karein"
+   767→              title={
+   768→                contiguousRun == null
+   769→                  ? "Reorder ke liye lagatar (paas paas) cards chunein"
+   770→                  : "Neeche karein"
+   771→              }
+   772→            >
+   773→              <ArrowDown className="w-4 h-4" aria-hidden />
+   774→              Neeche
+   775→            </button>
+   776→            <button
+   777→              onClick={clearSelection}
+   778→              className="h-11 px-3 shrink-0 rounded-full text-zinc-500 text-[12px] font-bold hover:bg-zinc-100 transition"
+   779→              aria-label="Selection clear karein"
+   780→            >
+   781→              Clear
+   782→            </button>
+   783→          </div>
+   784→          {lockedCount > 0 && (
+   785→            <div className="text-[10px] text-zinc-500">
+   786→              {lockedCount} chuni hui line table/tasveer hai — AI text usay nahi badalta; delete
+   787→              aur reorder chalti hain.
+   788→            </div>
+   789→          )}
+   790→        </div>
+   791→      )}
+   792→
+   793→      {/* THE AI INSTRUCTION — free words on the selection. */}
+   794→      <div className="shrink-0 border-t border-zinc-200 bg-zinc-50 px-3 pt-2 pb-1">
+   795→        <div className="flex items-center gap-1.5">
+   796→          <input
+   797→            value={instruction}
+   798→            onChange={(e) => setInstruction(e.target.value)}
+   799→            onKeyDown={(e) => {
+   800→              if (e.key === "Enter" && selectionCount > 0) void runAi("custom");
+   801→            }}
+   802→            placeholder={
+   803→              selectionCount > 0
+   804→                ? "Chuni hui lines ke saath kya karein? (fe: sawal chhota karo)"
+   805→                : "Pehle line chunein — phir yahan hukm likhein"
+   806→            }
+   807→            dir="auto"
+   808→            aria-label="Chuni hui lines ke liye hukm"
+   809→            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 px-3 text-[16px] bg-white text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-400"
+   810→          />
+   811→          <button
+   812→            onClick={() => void runAi("custom")}
+   813→            disabled={aiBusy || selectionCount === 0}
+   814→            className="h-11 shrink-0 px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center gap-1.5 transition disabled:opacity-60"
+   815→            title="Sirf chuni hui lines badlega — poora page kabhi nahi banega"
+   816→            aria-label="Chuni hui lines badlein"
+   817→          >
+   818→            {aiBusy ? (
+   819→              <Loader2 className="w-4 h-4 animate-spin" />
+   820→            ) : (
+   821→              <Wand2 className="w-4 h-4" />
+   822→            )}
+   823→            <span>Badlein</span>
+   824→          </button>
+   825→        </div>
+   826→        <div className="text-[10.5px] text-zinc-500 mt-1.5 flex items-center gap-1">
+   827→          <Wand2 className="w-3 h-3 shrink-0 text-zinc-400" aria-hidden />
+   828→          Quill sirf chuni hui lines likhta hai — poora page dobara KABHI nahi banta.
+   829→        </div>
+   830→        {aiProgress && (
+   831→          <div
+   832→            className="mt-1.5 text-[11px] text-zinc-800 bg-white border border-zinc-300 rounded-lg px-2 py-1 flex items-center gap-1.5"
+   833→            role="status"
+   834→          >
+   835→            <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin" aria-hidden />
+   836→            {aiProgress}
+   837→          </div>
+   838→        )}
+   839→      </div>
+   840→
+   841→      {/* THE FOOTER — add + undo always in thumb reach. */}
+   842→      <div
+   843→        className="shrink-0 border-t border-zinc-200 bg-white px-3 pt-2 flex items-center gap-2"
+   844→        style={{ paddingBottom: "max(0.5rem, env(safe-area-inset-bottom))" }}
+   845→      >
+   846→        <button
+   847→          onClick={runAdd}
+   848→          disabled={aiBusy || saving || reflowing}
+   849→          className="h-11 px-3 rounded-xl border border-dashed border-zinc-400 text-zinc-700 text-[12.5px] font-bold flex items-center gap-1.5 hover:bg-zinc-100 transition disabled:opacity-60"
+   850→          aria-label="Nayi line add karein"
+   851→        >
+   852→          <PlusCircle className="w-4 h-4" aria-hidden />
+   853→          Nayi Line
+   854→        </button>
+   855→        <span className="flex-1" />
+   856→        <button
+   857→          onClick={undo}
+   858→          disabled={undoStack.length === 0 || aiBusy || saving || reflowing}
+   859→          className={`h-11 px-3 rounded-xl text-[12.5px] font-bold flex items-center gap-1.5 transition disabled:opacity-40 ${
+   860→            undoStack.length > 0
+   861→              ? "border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white"
+   862→              : "border border-zinc-200 text-zinc-400"
+   863→          }`}
+   864→          title="Pichli tabdeeli wapas (Ctrl+Z bhi chalta hai)"
+   865→          aria-label={`Wapas — ${undoStack.length} tabdeeliyan undo ho sakti hain`}
+   866→        >
+   867→          <Undo2 className="w-4 h-4" aria-hidden />
+   868→          Wapas{undoStack.length > 0 ? ` (${undoStack.length})` : ""}
+   869→        </button>
+   870→      </div>
+   871→
+   872→      {reflowing && (
+   873→        <div
+   874→          className="shrink-0 px-3 py-2 bg-zinc-50 border-t border-zinc-200 text-zinc-700 text-xs font-semibold text-center"
+   875→          role="status"
+   876→        >
+   877→          Pages theek ho rahe hain — lines pooray-pooray move hongi…
+   878→        </div>
+   879→      )}
+   880→
+   881→      {note && (
+   882→        <div
+   883→          className="shrink-0 px-3 py-2 bg-emerald-50 border-t border-emerald-200 text-emerald-900 text-xs font-medium"
+   884→          role="status"
+   885→        >
+   886→          <Check className="inline w-3.5 h-3.5 mr-1 -mt-0.5 text-emerald-700" aria-hidden />
+   887→          {note}
+   888→        </div>
+   889→      )}
+   890→
+   891→      {error && (
+   892→        <div
+   893→          className="shrink-0 px-3 py-2 bg-red-50 border-t border-red-200 text-red-800 text-xs font-medium"
+   894→          role="alert"
+   895→        >
+   896→          <AlertTriangle className="inline w-3.5 h-3.5 mr-1 -mt-0.5 text-red-600" aria-hidden />
+   897→          {error}
+   898→        </div>
+   899→      )}
+   900→
+   901→      <EditorSaveBar
+   902→        saving={saving}
+   903→        onSave={() => void save()}
+   904→        onCancel={onClose}
+   905→        dirty={dirty}
+   906→      />
+   907→    </div>
+   908→  );
+   909→}
+   910→
