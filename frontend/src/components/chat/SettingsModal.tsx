@@ -1145,11 +1145,18 @@ export default function SettingsModal({
           </div>
         </div>
 
-        {/* saved flash */}
+        {/* saved flash — THE TOAST LAW (#93): the flash used to render as a
+            THIRD flex-row sibling of the card, so every save / voice-pick /
+            backup message joined the row as a content-width item, ate the
+            free space and CRUSHED the flex-1 pane to a one-word-per-line
+            sliver (measured 0px live) until the flash timed out — that is
+            why "every single setting" broke the same way. Absolute on the
+            relative card = a pure overlay with ZERO layout participation:
+            the pane can never move because of a message again. */}
         {savedFlash && (
-          <div className="sticky bottom-0 px-5 pb-3 pointer-events-none self-end">
+          <div className="absolute bottom-3 right-4 sm:bottom-4 sm:right-5 z-10 max-w-[85%] pointer-events-none animate-fade-in">
             <div
-              className={`mx-auto w-fit rounded-full text-[11px] font-semibold px-3 py-1.5 shadow-lg ${
+              className={`w-fit max-w-full rounded-full text-[11px] font-semibold px-3 py-1.5 shadow-lg text-left ${
                 flashBad ? "bg-red-600/90 text-white" : "bg-zinc-900/90 text-white"
               }`}
               role="status"
