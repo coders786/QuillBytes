@@ -157,7 +157,7 @@ export function PaperViewer({
           </div>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto live-scroll px-5 py-5">
-          <pre className="whitespace-pre-wrap font-sans text-[15px] leading-relaxed">
+          <pre className="whitespace-pre-wrap font-sans text-[17px] leading-relaxed md:text-base">
             {doc.content}
           </pre>
         </div>

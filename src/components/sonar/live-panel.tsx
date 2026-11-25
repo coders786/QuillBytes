@@ -181,14 +181,14 @@ export function LivePanel({
             >
               {live.userText && (
                 <div className="flex justify-end">
-                  <p className="max-w-[85%] rounded-2xl rounded-br-sm bg-neutral-900 px-4 py-2.5 text-[15px] leading-snug text-white">
+                  <p className="max-w-[85%] rounded-2xl rounded-br-sm bg-neutral-900 px-4 py-3 text-[17px] leading-relaxed text-white">
                     {live.userText}
                   </p>
                 </div>
               )}
               {live.assistantText && (
                 <div className="flex justify-start">
-                  <p className="max-w-[85%] rounded-2xl rounded-bl-sm border bg-white px-4 py-2.5 text-[15px] leading-snug">
+                  <p className="max-w-[85%] rounded-2xl rounded-bl-sm border bg-white px-4 py-3 text-[17px] leading-relaxed">
                     {live.assistantText}
                   </p>
                 </div>

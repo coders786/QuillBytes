@@ -100,7 +100,7 @@ export function ChatView({
               >
                 <div className="max-w-[88%] space-y-2">
                   <div
-                    className={`whitespace-pre-wrap rounded-2xl px-4 py-2.5 text-[15px] leading-snug ${
+                    className={`whitespace-pre-wrap rounded-2xl px-4 py-3 text-[17px] leading-relaxed md:text-base ${
                       m.role === "user"
                         ? "rounded-br-sm bg-neutral-900 text-white"
                         : "rounded-bl-sm border bg-card"
@@ -109,7 +109,7 @@ export function ChatView({
                     {m.content}
                     {m.source === "voice" && (
                       <span
-                        className="ml-2 inline-block align-middle text-[11px] uppercase tracking-wide opacity-60"
+                        className="ml-2 inline-block align-middle text-[11px] uppercase tracking-wide opacity-80"
                         title="Bolkar kaha gaya"
                       >
                         awaz

@@ -56,7 +56,9 @@
   --secondary: oklch(0.97 0 0);
   --secondary-foreground: oklch(0.205 0 0);
   --muted: oklch(0.97 0 0);
-  --muted-foreground: oklch(0.556 0 0);
+  /* #25 sight pass: 0.556 -> 0.47 raises caption contrast to ~7:1 on white
+     so weak/presbyopic eyes read metadata without pinch-zoom */
+  --muted-foreground: oklch(0.47 0 0);
   --accent: oklch(0.97 0 0);
   --accent-foreground: oklch(0.205 0 0);
   --destructive: oklch(0.577 0.245 27.325);
@@ -90,7 +92,8 @@
   --secondary: oklch(0.269 0 0);
   --secondary-foreground: oklch(0.985 0 0);
   --muted: oklch(0.269 0 0);
-  --muted-foreground: oklch(0.708 0 0);
+  /* #25 sight pass: 0.708 -> 0.78 keeps the same contrast lift on dark */
+  --muted-foreground: oklch(0.78 0 0);
   --accent: oklch(0.269 0 0);
   --accent-foreground: oklch(0.985 0 0);
   --destructive: oklch(0.704 0.191 22.216);
@@ -118,6 +121,54 @@
   }
   body {
     @apply bg-background text-foreground;
+    /* stop iOS Safari from silently re-shrinking text; zoom stays allowed */
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+}
+
+/*
+ * ============================================================
+ * #25 THE SIGHT PASS — audience-tuned type scale (mobile-first)
+ * ============================================================
+ * Audience: Pakistani school teachers, many 45-70+, often with
+ * presbyopia / weak eyesight, on ~390px phones. Desktop-scale
+ * utilities (14px body, 12px captions, 11px footers) force them
+ * to pinch-zoom. This layer re-tunes the SAME utilities every
+ * screen already uses, so the whole app lifts at once:
+ *
+ *   text-sm   14px -> 16px   (body copy, buttons, rows)
+ *   text-xs   12px -> 14px   (metadata, chips, captions)
+ *   text-[11px] 11px -> 13px (footer strip, tagline)
+ *   text-[15px] 15px -> 17px (bubbles, transcripts, reader)
+ *
+ * Scope: phones (<640px) only — desktop layout and density are
+ * untouched. New screens inherit the floor automatically: keep
+ * using the stock utilities and they stay legible by construction.
+ *
+ * CASCADE NOTE: deliberately UNLAYERED (no @layer). Tailwind v4
+ * emits its utilities inside @layer utilities; unlayered rules
+ * beat layered ones in the CSS cascade-layers model, so these
+ * mobile overrides always win without !important. Do NOT wrap
+ * this block in @layer — Tailwind v4's compiler drops it.
+ * ============================================================
+ */
+@media (max-width: 639.98px) {
+  .text-sm {
+    font-size: 1rem; /* 16px */
+    line-height: 1.5rem;
+  }
+  .text-xs {
+    font-size: 0.875rem; /* 14px */
+    line-height: 1.25rem;
+  }
+  .text-\[11px\] {
+    font-size: 0.8125rem; /* 13px */
+    line-height: 1.25rem;
+  }
+  .text-\[15px\] {
+    font-size: 1.0625rem; /* 17px */
+    line-height: 1.6rem;
   }
 }
 

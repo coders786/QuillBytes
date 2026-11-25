@@ -257,7 +257,7 @@ export default function Home() {
             <div className="live-scroll mx-auto flex max-w-3xl gap-2 overflow-x-auto px-4 py-2">
               <button
                 onClick={newChat}
-                className={`shrink-0 rounded-full border px-3.5 py-2 text-sm font-semibold transition ${
+                className={`shrink-0 rounded-full border px-3.5 py-2.5 text-sm font-semibold transition ${
                   activeConvId === null
                     ? "border-neutral-900 bg-neutral-900 text-white"
                     : "bg-card hover:bg-accent"
@@ -269,7 +269,7 @@ export default function Home() {
                 <button
                   key={c.id}
                   onClick={() => openConversation(c.id)}
-                  className={`max-w-44 shrink-0 truncate rounded-full border px-3.5 py-2 text-sm transition ${
+                  className={`max-w-44 shrink-0 truncate rounded-full border px-3.5 py-2.5 text-sm transition ${
                     activeConvId === c.id
                       ? "border-neutral-900 bg-neutral-900 text-white"
                       : "bg-card hover:bg-accent"
