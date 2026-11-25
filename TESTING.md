@@ -345,3 +345,54 @@ frontend tree.
 the fix is committed to main (4fb37a02) and prod activation rides the
 usual deploy path. Graduates when the teacher confirms settings stop
 jumping on her phone.
+
+---
+
+## 10. The prediction paper (probability edition) + the readable source PDFs — #94
+
+**What:** (a) an EXPLICIT guess/prediction ask ("guess paper", "2027
+prediction", "andaza") flips the author engine into the PROBABILITY
+EDITION — the research digest that rides the turn (this year's forums +
+YouTube coaches + the NEXT-YEAR scan) becomes the dataset, the code-execution
+tool computes per-question likelihood, and the paper carries a PREDICTION
+SUMMARY box + chance labels; (b) attached PDFs are READABLE SOURCES now —
+their real text rides the author instruction (the paperclip feeds the
+writing brain, not just merge/watermark); (c) the Flash-Lite (latest lite
+engine) is a real Paper-engine pick.
+
+**Where:**
+- `backend/app/services/compose_agent.py` → `_PREDICTION_ASK_RE`,
+  `_PREDICTION_MATH_NOTE`, `_attached_pdf_digests`, `_next_year_note`, the
+  `_author_candidate` injections, `PAPER_MODEL_REGISTRY` (Flash-Lite row);
+- `backend/app/services/book_source.py` → `find_prediction` (the ONE-WAVE
+  search law + the next-year scan + the FULL-POOL key walk + the honest
+  `_LAST_SEARCH_ERROR` breadcrumb), `last_search_error()`;
+- `backend/app/services/pdf_tools.py` → `extract_text_digest`;
+- `backend/app/services/topic_radar.py` → the `diagnostics` field on an
+  empty answer;
+- `frontend/src/lib/api.ts` → `PAPER_MODELS` Flash-Lite row.
+
+**How to test:** (1) new chat → "Make a 2027 prediction guess paper for
+Class 9 Computer Science, BSEK Karachi pattern." → the turn should ride the
+predictor chip and the paper should open with a PREDICTION SUMMARY and
+per-question chances; (2) Settings → AI Key → Advanced → Paper engine → the
+"Flash-Lite" row must exist; (3) paperclip → attach a real past-paper PDF →
+"make my paper exactly from this" → the built paper should follow the
+attachment's real questions; (4) health probe:
+`GET /api/compose/topic-radar?topic=...&force=true` — an empty answer must
+carry `diagnostics` saying WHY.
+
+**Pass criteria:** the prediction turn shows the source chip and lands a
+paper with the summary + chances; the attached-PDF paper follows the PDF's
+real content; the picker shows Flash-Lite; the radar diagnostics tell the
+truth on an empty wire.
+
+**Current status:** IN TEST — mechanics pinned (13 pytest pins, 606 green)
+and the board-chip golden path is browser-proven on prod (chip tap wakes
+the send button; BISE Lahore paper built end to end). THE LIVE SEARCH WIRE
+IS QUOTA-GATED RIGHT NOW: every pool key answers 429 RESOURCE_EXHAUSTED on
+grounding (generation quota is fine — papers build) — the full-pool walk +
+the radar `diagnostics` field were shipped so the wire states its own
+truth; search lights up automatically when Google's grounding quota resets
+(daily, ~midnight Pacific / ~13:30 PKT). Until then a prediction ask
+honestly builds a normal paper without the intelligence layer.

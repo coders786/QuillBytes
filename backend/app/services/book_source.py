@@ -139,6 +139,21 @@ def _strip_html(raw: str, max_chars: int = 3800) -> str:
 # search backends: Gemini grounding (the real Google index) -> DDG HTML
 # ---------------------------------------------------------------------------
 
+# THE HONEST BREADCRUMB (#94, zero-silent-failure law): the search chain
+# swallows every failure by design (a dead search can never kill a turn) —
+# but a swallowed error with no trace made the WHOLE predictor silently
+# no-op on prod and nobody could tell why. The last failure of each backend
+# stays readable here; the topic radar attaches it to an empty answer so a
+# broken wire says WHY instead of just "empty".
+_LAST_SEARCH_ERROR: Dict[str, str] = {}
+
+
+def last_search_error() -> Dict[str, str]:
+    """The last swallowed failure of each backend (gemini / ddg), for
+    honest diagnostics — never the user's problem to fix, always the
+    operator's to read."""
+    return dict(_LAST_SEARCH_ERROR)
+
 def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> List[Dict[str, str]]:
     """Google Search grounding on the SAME cheap lite brain. Returns
     [{title, url, snippet}] parsed from the grounding chunks; failures are
@@ -150,9 +165,16 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> L
         genai, types = _ensure_sdk()
         keys = _candidate_keys()
         if not keys:
+            _LAST_SEARCH_ERROR["gemini"] = "no API key on the pool"
             return []
+        # THE FULL-POOL WALK (#94, the prod 429 finding): grounding carries
+        # its OWN quota (separate from generation — papers built fine while
+        # search answered 429 RESOURCE_EXHAUSTED). The old keys[:3] walk died
+        # on three dead keys while four live ones sat waiting. A search is
+        # ONE call per key — walk the WHOLE pool before declaring the wire
+        # dead.
         last_exc: Optional[BaseException] = None
-        for key in keys[:3]:
+        for key in keys:
             try:
                 client = _get_or_build_client(key, settings.SOURCE_SEARCH_TIMEOUT_S * 1000)
                 resp = client.models.generate_content(
@@ -198,11 +220,16 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> L
                     return out[:max_results]
             except Exception as exc:  # noqa: BLE001 — walk the key pool
                 last_exc = exc
+                _LAST_SEARCH_ERROR["gemini"] = (
+                    f"{exc.__class__.__name__}: {str(exc)[:220]}"
+                )
                 continue
         if last_exc is not None:
             log.warning("gemini source search failed: %s", last_exc.__class__.__name__)
-    except Exception:  # noqa: BLE001
-        pass
+        else:
+            _LAST_SEARCH_ERROR["gemini"] = "grounding answered with no chunks"
+    except Exception as exc:  # noqa: BLE001 — the outer guard keeps the record too
+        _LAST_SEARCH_ERROR["gemini"] = f"{exc.__class__.__name__}: {str(exc)[:220]}"
     return []
 
 
@@ -221,6 +248,9 @@ def _search_via_ddg(query: str, max_results: int) -> List[Dict[str, str]]:
         max_bytes=3_000_000,
     )
     if resp is None:
+        _LAST_SEARCH_ERROR["ddg"] = (
+            "html.duckduckgo.com unreachable from this egress (datacenter IP block / timeout)"
+        )
         return []
     out: List[Dict[str, str]] = []
     seen: set = set()
@@ -483,14 +513,39 @@ def prediction_year() -> int:
 
 def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str, Any]]:
     """Fallback 3 — the predictor: forum threads + YouTube coach guess-paper
-    videos for the subject/class/board in the CURRENT year. Returns a
-    'prediction' bundle (PATTERNS and high-frequency topics — never treated
-    as a verified syllabus), or None when the web has nothing."""
+    videos for the subject/class/board in the CURRENT year, PLUS the
+    next-year (yr + 1) scan (#94 — "coaching centers this year and next like
+    2027 prediction papers"). Returns a 'prediction' bundle (PATTERNS and
+    high-frequency topics — never treated as a verified syllabus), or None
+    when the web has nothing.
+
+    THE ONE-WAVE SEARCH LAW (#94, the prod finding): the four probes used to
+    run in SEQUENCE inside resolve_book_source's executor wall (~22s) — a
+    slow grounding day ate the whole budget and the turn landed with NO
+    intelligence (the live repro: the paper built, the predictor chip never
+    did). Every probe now leaves in ONE parallel wave; the wall can no
+    longer be eaten four times over."""
     yr = int(year or prediction_year())
+    probe_qs = [
+        f"youtube {query} {yr} guess paper important questions",
+        f"{query} {yr} guess paper important questions",
+        f"{query} {yr + 1} prediction paper expected questions",
+        f"coaching {query} {yr + 1} guess paper important questions",
+    ]
+    wave: List[List[Dict[str, Any]]] = [[], [], [], []]
+    with ThreadPoolExecutor(max_workers=4) as wave_pool:
+        futs = [wave_pool.submit(search_web, q, 10 if i < 2 else 6) for i, q in enumerate(probe_qs)]
+        for i, f in enumerate(futs):
+            try:
+                wave[i] = f.result(timeout=max(6, int(settings.SOURCE_SEARCH_TIMEOUT_S)) + 4)
+            except Exception:  # noqa: BLE001 — a dead probe is an empty probe
+                wave[i] = []
+    yt_results, web_results, ny1_results, ny2_results = wave
+
     # (a) YouTube coach predictions — the guess-paper circuit.
     yt_items: List[Dict[str, Any]] = []
     seen: set = set()
-    for r in search_web(f"youtube {query} {yr} guess paper important questions", 10):
+    for r in yt_results:
         m = _YT_RE.search(r["url"])
         if not m or m.group(1) in seen:
             continue
@@ -503,32 +558,75 @@ def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str
         })
         if len(yt_items) >= 4:
             break
+
     # (b) forum threads + guess-paper pages — fetched, kept as excerpts.
     forum_items: List[Dict[str, Any]] = []
-    results = search_web(f"{query} {yr} guess paper important questions", 8)
     candidates = [
-        r for r in results
+        r for r in web_results
         if not _YT_RE.search(r["url"]) and not _looks_like_pdf_url(r["url"])
     ]
-    for r in candidates[:3]:
-        resp = _fetch(r["url"], max_bytes=1_500_000)
+    fetch_targets = [r["url"] for r in candidates[:3]]
+
+    def _fetch_one(u: str) -> Optional[Dict[str, Any]]:
+        resp = _fetch(u, max_bytes=1_500_000)
         if resp is None:
-            continue
+            return None
         ctype = str(resp.headers.get("content-type", ""))
         if "html" not in ctype and "text" not in ctype:
-            continue
+            return None
         excerpt = _strip_html(resp.text if isinstance(resp.text, str) else "", 2800)
         if len(excerpt) < 200:
+            return None
+        return {"url": u, "excerpt": excerpt}
+
+    if fetch_targets:
+        with ThreadPoolExecutor(max_workers=3) as fetch_pool:
+            fetched = list(fetch_pool.map(_fetch_one, fetch_targets))
+        for got in fetched:
+            if got is None or len(forum_items) >= 2:
+                continue
+            src = next((r for r in candidates if r["url"] == got["url"]), {})
+            forum_items.append({
+                "kind": "forum",
+                "title": (src.get("title") or got["url"])[:200],
+                "url": got["url"],
+                "excerpt": got["excerpt"],
+            })
+
+    # (c) THE NEXT-YEAR SCAN (#94): link-only — titles + snippets carry the
+    # signal (already in the wave, just classified here).
+    ny_items: List[Dict[str, Any]] = []
+    ny_seen: set = set()
+    for r in [*ny1_results, *ny2_results]:
+        u = r["url"]
+        if _YT_RE.search(u) or u in ny_seen or _looks_like_pdf_url(u):
             continue
-        forum_items.append({
-            "kind": "forum",
-            "title": (r.get("title") or r["url"])[:200],
-            "url": r["url"],
-            "excerpt": excerpt,
+        ny_seen.add(u)
+        ny_items.append({
+            "kind": "next_year",
+            "title": (r.get("title") or u)[:200],
+            "url": u,
+            "excerpt": (r.get("snippet") or "")[:220],
         })
-        if len(forum_items) >= 2:
+        if len(ny_items) >= 4:
             break
     if not yt_items and not forum_items:
+        if ny_items:
+            # nothing for THIS year, but the next-year scan answered — an
+            # honest bundle of the forward-looking signals alone.
+            return {
+                "source_kind": "prediction",
+                "status": "ready",
+                "title": f"Next-year prediction signals ({yr + 1})",
+                "primary_url": ny_items[0]["url"],
+                "urls": [i["url"] for i in ny_items][:5],
+                "content_text": "",
+                "format_notes": (
+                    f"the {yr + 1} prediction circuit (coaching centers, "
+                    "link-only) — forward-looking PATTERNS, not a verified syllabus"
+                ),
+                "material": ny_items,
+            }
         # link-only results beat nothing — the teacher can open them
         if candidates:
             return {
@@ -550,18 +648,23 @@ def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str
         bits.append(f"{len(forum_items)} forum/guess-paper page(s)")
     if yt_items:
         bits.append(f"{len(yt_items)} YouTube coach video(s)")
+    if ny_items:
+        bits.append(f"{len(ny_items)} next-year ({yr + 1}) signal(s)")
     return {
         "source_kind": "prediction",
         "status": "ready",
         "title": f"Predicted {yr} paper — " + " + ".join(bits),
         "primary_url": forum_items[0]["url"] if forum_items else yt_items[0]["url"],
-        "urls": [i["url"] for i in forum_items + yt_items][:8],
+        "urls": [i["url"] for i in forum_items + yt_items + ny_items][:8],
         "content_text": "\n\n---\n\n".join(i["excerpt"] for i in forum_items)[:7000],
         "format_notes": (
-            f"forum threads + YouTube coach predictions for the {yr} paper — "
-            "question PATTERNS and high-frequency topics, not a verified syllabus"
+            f"forum threads + YouTube coach predictions for the {yr} paper"
+            + (f" + the {yr + 1} next-year scan — "
+               "question PATTERNS and high-frequency topics, not a verified syllabus"
+               if ny_items else
+               " — question PATTERNS and high-frequency topics, not a verified syllabus")
         ),
-        "material": forum_items + yt_items,
+        "material": forum_items + yt_items + ny_items,
     }
 
 
@@ -677,7 +780,12 @@ def _resolve_network(
             _emit(f"Quill forums aur YouTube coaches ki {prediction_year()} prediction dekh raha hai…")
             return find_prediction(query)
 
-        budget = min(22.0, max(12.0, float(settings.SOURCE_SEARCH_TIMEOUT_S) * 3))
+        # THE WALL (#79 + #94): the search wave runs four probes AT ONCE and
+        # the fetch wave follows (parallel) — worst case is one search cap +
+        # one fetch cap, not four searches in sequence. The ceiling moves
+        # 22s -> 27s so the second wave always gets its shot; typical runs
+        # still land inside ~12s.
+        budget = min(27.0, max(14.0, float(settings.SOURCE_SEARCH_TIMEOUT_S) * 3))
         pred: Optional[Dict[str, Any]] = None
         papers: Optional[Dict[str, Any]] = None
         pool = ThreadPoolExecutor(max_workers=2)

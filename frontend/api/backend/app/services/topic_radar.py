@@ -357,6 +357,18 @@ def resolve_topic_radar(
         "pdfs": bundle.get("pdfs") or [],
         "cached": False,
     }
+    if out["status"] == "empty":
+        # THE HONEST BREADCRUMB (#94): an empty answer must say WHY it is
+        # empty (grounding 400? DDG blocked? no key?) — the swallowed error
+        # stays out of the cache (it is live truth, not a cached fact).
+        try:
+            from app.services import book_source as _bs_mod
+
+            errs = _bs_mod.last_search_error()
+            if errs:
+                out["diagnostics"] = errs
+        except Exception:  # noqa: BLE001
+            pass
     with _MEM_LOCK:
         _MEM[key] = (time.time() + _MEM_TTL_S, dict(out))
         if len(_MEM) > _MEM_CAP:

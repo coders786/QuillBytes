@@ -93,6 +93,57 @@ def count_pages(data: bytes) -> int:
         return 0
 
 
+def extract_text_digest(
+    data: bytes, max_pages: int = 6, max_chars: int = 3500
+) -> str:
+    """THE READABLE SOURCE (#94, media support — user mandate: "add media
+    support basically users can add sources to make the desired document and
+    AI might intelligently able to read it"): the real TEXT of an attached
+    PDF, page-marked, so the AUTHOR engine can build FROM the attachment
+    (the paperclip used to be manipulation-only — merge/extract/watermark —
+    the teacher's past-paper PDF never reached the writing brain).
+
+    Honest empty string on anything unreadable — an encrypted file (empty
+    password tried), a scanned-images sheet (no text layer), garbage bytes.
+    NEVER raises: a dead attachment can never kill a turn."""
+    try:
+        reader = _reader(data, "PDF")
+    except Exception:
+        return ""
+    try:
+        if getattr(reader, "is_encrypted", False):
+            try:
+                if not reader.decrypt(""):
+                    return ""
+            except Exception:
+                return ""
+        total = len(reader.pages)
+        pages = min(total, max(0, int(max_pages)))
+        bits: List[str] = []
+        used = 0
+        for i in range(pages):
+            try:
+                txt = (reader.pages[i].extract_text() or "").strip()
+            except Exception:
+                txt = ""
+            if not txt:
+                continue
+            block = f"[page {i + 1}] {txt}"
+            if bits and used + len(block) > max_chars:
+                break
+            block = block[: max(0, max_chars - used)]
+            bits.append(block)
+            used += len(block) + 2
+            if used >= max_chars:
+                break
+        out = "\n\n".join(bits)
+        if total > pages and out:
+            out += f"\n\n[document has {total} pages total — first {pages} shown]"
+        return out[:max_chars]
+    except Exception:
+        return ""
+
+
 def describe_files(files: List[Dict[str, Any]]) -> str:
     """The FILES block that rides into the agent's context so the lite model
     can reason over the attachments by name and page count — and KNOWS that

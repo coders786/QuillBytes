@@ -218,6 +218,7 @@ def smart_route_chat_model(
 
 PAPER_MODEL_REGISTRY: Dict[str, str] = {
     "auto": "Smart — routes itself per turn (default)",
+    "gemini-3.5-flash-lite": "Flash-Lite — latest lite engine, lightest + fastest",
     "gemini-3.5-flash": "Author engine — fast, reliable",
     "gemini-3.6-flash": "Flash 3.6 — vision-strong",
     "gemini-3.7-flash": "Flash 3.7 — strongest (slower on heavy documents)",
@@ -534,6 +535,103 @@ _PREDICTION_TURN_NOTE = (
     "stays out even if a forum guessed it. In your reply never print the "
     "research steps.\n\n"
 )
+
+# THE EXPLICIT PREDICTION ASK (#94, user mandate: "add gemini latest lite
+# flash model for paper and give it search capabilities and code execution
+# to do probability math to guess this year paper using maths, data gathered
+# through web like coaching centers this year and next like 2027 prediction
+# papers"): the teacher is not merely writing a paper while research rides —
+# they ASKED for the guess paper itself. Roman-Urdu and Urdu included.
+_PREDICTION_ASK_RE = re.compile(
+    r"\bguess\s*papers?\b|\bgess\s*papers?\b|\bpredict\w*\b"
+    r"|\bexpected\s*(?:paper|questions?|sawal\w*)\b|\bmost\s+probable\b"
+    r"|\bprobabilit\w*\b|\bandaza\w*\b|اندازا|اندازہ"
+    r"|\b20\d\d\s*(?:prediction|guess|expected)\b"
+    r"|\bimport?ant\s+questions?\s+(?:for|of)\b",
+    re.IGNORECASE,
+)
+
+# THE PROBABILITY EDITION (#94): on an EXPLICIT prediction ask the author
+# flips into the math mode — the "never print expected claims" constitution
+# rule is WAIVED for THIS document (the teacher ordered the prediction
+# product; a guess paper without chances is a stub). The math itself is
+# MANDATED through the code-execution tool the author already rides.
+_PREDICTION_MATH_NOTE = (
+    "THE PROBABILITY EDITION (#94, user mandate: 'give it search capabilities "
+    "and code execution to do probability math to guess this year paper using "
+    "maths, data gathered through web like coaching centers this year and next "
+    "like 2027 prediction papers'): the teacher EXPLICITLY asked for a "
+    "guess/predicted paper, so the rule against 'expected/predicted' claims is "
+    "WAIVED for THIS document — this paper IS the prediction product. Do the "
+    "MATH yourself: use your code-execution tool to count how often each "
+    "topic/question-type appears across the research digest (past-paper "
+    "patterns, forum threads, YouTube-coach and coaching-center guess papers "
+    "for THIS year and the NEXT-year signals below), turn the counts into a "
+    "likelihood percentage per question, and rank by it. Then LABEL every "
+    "question with its computed chance in the paper's own language and digit "
+    "style (e.g. 'Chances: 85%' on English, 'ممکن: ۸۵٪' on Sindhi/Urdu), and "
+    "open the paper with a compact 'PREDICTION SUMMARY' box: the expected exam "
+    "shape plus the top five most likely questions with their chances. A "
+    "percentage with no pattern behind it is fabrication — leave it out. The "
+    "teacher's subject/chapter list still bounds the paper."
+)
+
+# THE MEDIA SOURCE (#94, user mandate: "add media support basically users can
+# add sources to make the desired document and AI might intelligently able to
+# read it"): attached PDFs ride the paperclip as REAL sources now — their
+# extracted text joins the author instruction the way a verified book source
+# does, so "make my paper from this past paper" works from the ATTACHMENT.
+_SOURCE_PDF_NOTE = (
+    "THE TEACHER'S ATTACHED SOURCE PDFs (#94 — the paperclip now FEEDS the "
+    "writing brain): read the extracted text below as SOURCE material and "
+    "build the document FROM its real content — structure, question wording, "
+    "exercises, numbering — exactly the way a named book source is honored. "
+    "Where the teacher's ask maps onto this source, follow it; reuse its real "
+    "question wording rather than inventing parallel text."
+)
+
+
+def _attached_pdf_digests(files: List[Dict[str, Any]]) -> str:
+    """Text digests of up to two attached PDFs, for the author instruction.
+    Unreadable/encrypted/scanned attachments honestly digest nothing (the
+    photos path is the reader for those) — the note simply stays off."""
+    out: List[str] = []
+    for f in (files or [])[:2]:
+        data = f.get("data") if isinstance(f, dict) else None
+        if not isinstance(data, (bytes, bytearray)) or not data:
+            continue
+        digest = pdf_tools.extract_text_digest(bytes(data))
+        if not digest:
+            continue
+        name = str(f.get("name") or "source.pdf")[:120]
+        out.append(f"--- SOURCE: {name} ---\n{digest}")
+    if not out:
+        return ""
+    return "\n\n".join(out)[:9000]
+
+
+def _next_year_note(bundle: Dict[str, Any]) -> str:
+    """THE NEXT-YEAR SIGNALS (#94): the predictor's next-year (e.g. 2027)
+    items, formatted as the pattern math's second signal."""
+    items = [
+        m
+        for m in (bundle.get("material") or [])
+        if isinstance(m, dict) and m.get("kind") == "next_year"
+    ]
+    if not items:
+        return ""
+    lines = []
+    for m in items[:5]:
+        line = f"- {str(m.get('title') or '')[:110]} — {str(m.get('url') or '')[:120]}"
+        exc = str(m.get("excerpt") or "")[:160]
+        if exc:
+            line += f" | {exc}"
+        lines.append(line)
+    return (
+        "NEXT-YEAR SIGNALS (the guess-paper circuit one year ahead — the "
+        "coaching centers' forward look; use as the second signal in the "
+        "pattern math):\n" + "\n".join(lines)
+    )
 
 
 def _prediction_query(user_text: str, intake: Optional[Dict[str, Any]]) -> str:
@@ -2169,6 +2267,54 @@ def _author_candidate(
     _src_note = bs.author_note(state.get("book_sources"))
     if _src_note:
         instruction = (instruction + "\n\n" + _src_note)[:8000]
+    # THE MEDIA SOURCE (#94): attached PDFs ride the paperclip as REAL
+    # sources now — their text digests join the instruction so the author
+    # writes FROM the attachment (the teacher's past-paper PDF becomes the
+    # spec, not just a merge/watermark target). A scanned sheet digests
+    # nothing honestly — the photos path stays the reader there.
+    _pdf_digest = _attached_pdf_digests(state.get("files") or [])
+    if _pdf_digest:
+        instruction = (
+            instruction
+            + "\n\n"
+            + _SOURCE_PDF_NOTE
+            + "\n"
+            + _pdf_digest
+        )
+        _emit_progress(state.get("_progress"), {
+            "type": "status",
+            "phase": "engine",
+            "message": "Aap ki PDF source parh li gayi — Quill isi ke content se document banayega",
+        })
+    # THE PROBABILITY EDITION (#94): an EXPLICIT guess/prediction ask flips
+    # the author into the math mode — the research digest that already rides
+    # the turn (this year's forums/coaches + the next-year scan) becomes the
+    # dataset, the code-execution tool computes the per-question chances,
+    # and the paper carries the PREDICTION SUMMARY + chance labels.
+    _pred_bundle = next(
+        (
+            b
+            for b in (state.get("book_sources") or [])
+            if isinstance(b, dict) and b.get("source_kind") == "prediction"
+        ),
+        None,
+    )
+    if (
+        _pred_bundle is not None
+        and _PREDICTION_ASK_RE.search(f"{user_text or ''} {instruction or ''}")
+    ):
+        _ny = _next_year_note(_pred_bundle)
+        instruction = (
+            instruction
+            + "\n\n"
+            + _PREDICTION_MATH_NOTE
+            + (("\n\n" + _ny) if _ny else "")
+        )
+        _emit_progress(state.get("_progress"), {
+            "type": "status",
+            "phase": "engine",
+            "message": "Prediction math chal raha hai — web ke data se chances nikale ja rahe hain",
+        })
     base_html = state.get("_template_base_html") or ""
     # THE EXAM SAFETY NET (#48): a NEW document whose words (the teacher's
     # ask or the author instruction carrying them) name an exam paper, with
