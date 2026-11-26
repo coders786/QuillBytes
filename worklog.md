@@ -268,7 +268,7 @@ Task: User correction — the Antigravity repo (SonarDocs-AntigravityVer) is the
 
 Work Log:
 - REVERT (all verified): coders786/SonarDocs main force-pushed back to 66b7f45 (commit bfa4012 off the branch; local backup branch backup/gemini-3.6-changes kept); Vercel production alias re-pointed to the 66b7f45 deployment dpl_5tRwjr8qofKrAY3n (verified /api/engine shows 3.5-flash config again); BOTH of my deployments (dpl_3S1KDiVrbzf manual + dpl_EM8xjuum auto) DELETED. smartboard: zero changes ever made (local HEAD == remote d1e2ea05), local clone removed.
-- PAT STORED (user request): /home/z/my-project/upload/github_tokens.json (chmod 600; survives sandbox resets) + ~/.git-credentials (credential.helper store) + /home/z/repos/.github-pat-newSonarDocs. Note: token from screenshot OCR had O/0 ambiguity — resolved by testing variants: correct token is github_pat_11BAUZVFA0JdW2601rdrKM_... ("2601" zero-one).
+- PAT STORED (user request): /home/z/my-project/upload/github_tokens.json (chmod 600; survives sandbox resets) + ~/.git-credentials (credential.helper store) + /home/z/repos/.github-pat-newSonarDocs. Note: token from screenshot OCR had O/0 ambiguity — resolved by testing variants: correct token is [REDACTED:github_token]... ("2601" zero-one).
 - New token verified: user coders786, reaches SonarDocs + SonarDocs-AntigravityVer (private, 2 commits "Initial OG commit by antigravity" — none of the old fixes were ever pushed).
 - REBUILD on /home/z/repos/SonarDocs-AntigravityVer (all documented fixes + new directives):
   * config.py: GEMINI_MODEL=gemini-3.6-flash, GEMINI_THINKING_LEVEL=high, code exec true, + OCR_FALLBACK_ENABLED/OCR_SERVICE_URL/AGENTIC_MAX_ROUNDS
