@@ -3728,7 +3728,7 @@ export default function ChatPage() {
     // (a hidden one can, programmatically: the browser's focus auto-scroll
     // and select-popups shifted the WHOLE app sideways/up). Nothing escapes
     // the viewport, and nothing can drag the frame.
-    <div className="h-dvh flex bg-zinc-100 text-zinc-900 overflow-clip">
+    <div className="h-dvh flex bg-white text-zinc-900 overflow-clip">
       {/* Desktop rail — collapsed to a slim strip (user mandate: every
           surface can close) or the full quiet rail. */}
       {railCollapsed ? (
@@ -4620,7 +4620,7 @@ export default function ChatPage() {
             MOBILE FIX: the bottom padding honors the safe-area inset so the
             iPhone home indicator never sits on top of the input. */}
         <footer
-          className="shrink-0 bg-zinc-100 px-2.5 sm:px-4 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
+          className="shrink-0 bg-white px-2.5 sm:px-4 pt-1 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
         >
           <div className="relative max-w-2xl mx-auto space-y-1">
             {pendingFiles.length > 0 && (

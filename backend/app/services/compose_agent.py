@@ -84,6 +84,7 @@ from app.services import digitizer as dig
 from app.services import templates_library
 from app.services import book_source as bs
 from app.services import paper_blueprint as pb
+from app.services import paper_author as pa
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
     emit_retry_event,
@@ -1536,14 +1537,26 @@ def _current_artifact(state: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], 
 
 
 def _generation_language(state: Dict[str, Any], contents: Any) -> str:
-    """The language the author is about to WRITE in: an existing artifact's
-    script decides; otherwise the conversation's script decides."""
+    """The language the author is about to WRITE in. THE EXPLICIT WORD LAW
+    (#100, found live through the sectioned round): when the teacher's own
+    words name the language ("class 9 urdu bsek"), that word WINS — the
+    exam-net seed template's script must never hijack an Urdu paper into
+    Sindhi labels. Otherwise an existing artifact's script decides; else
+    the conversation's script."""
+    texts = _contents_texts(contents)
+    if isinstance(contents, str):
+        texts = [contents]
+    blob = " ".join(texts)
+    if _SINDHI_WORD_RE.search(blob):
+        return "sindhi"
+    if _URDU_WORD_RE.search(blob):
+        return "urdu"
     current, _is_doc = _current_artifact(state)
     if current:
         lang = _artifact_language(current)
         if lang != DEFAULT_LANGUAGE or current.get("kind") == "html":
             return lang
-    return _texts_language(_contents_texts(contents))
+    return _texts_language(texts)
 
 
 def _artifact_language(artifact: Dict[str, Any]) -> str:
@@ -1733,6 +1746,257 @@ def _chain_announce(progress: Any, chain: "_EngineChain") -> Callable[[Optional[
         _emit_progress(progress, {"type": "token", "reset": True})
         emit_retry_event(progress, chain.hop_label() or "Gemini", code, nxt, mx)
     return _announce
+
+
+# THE SECTIONED PAPER AUTHOR (#100): the production truth the user's
+# screenshots kept showing — the ONE giant author call (full A4 html, 32k
+# output tokens) is the wire shape that still dies whole on a degraded
+# Google hour, so NO paper ever lands ("still showing nothing, not a single
+# paper"). The #99 oracle proved the small PLAIN shape answers even in the
+# same hour. So a blueprint paper's content is now written SECTION BY
+# SECTION: one small plain streaming call per section (JSON only, no tools),
+# each on the engine chain with its own stall guard — and the COMPLETE
+# design (header, sections, marks grid, MCQ letters, pagination) renders in
+# CODE from the blueprint (paper_author.build_sectioned_paper_html). One
+# slow section hops engines without killing the paper; the design can never
+# drift from the standardized layout; the printed totals are recomputed
+# from the ACTUAL items.
+_SECTION_STALL_S = 55.0   # a silent section wire (small calls answer fast)
+_SECTION_WALL_S = 95.0    # per-attempt ceiling — three sections still fit
+                          # the turn deadline with room for the landing
+
+
+def _section_model_call(
+    client: Any,
+    types: Any,
+    model: str,
+    system: str,
+    user_text: str,
+    on_progress: Optional[Any] = None,
+) -> str:
+    """THE SECTION WIRE (#100): one small PLAIN streamed call — no tools,
+    no media, a few thousand output tokens (the healthy shape class). A
+    retryable code re-raises for the chain hop; a non-retryable streamed-
+    shape rejection falls back to the proven blocking call for THIS attempt.
+    Legacy 2.5 engines speak thinking budgets, current speak levels."""
+    is_legacy = model.startswith("gemini-2.5")
+    if is_legacy:
+        thinking = types.ThinkingConfig(thinking_budget=512, include_thoughts=False)
+    else:
+        thinking = types.ThinkingConfig(thinking_level="low", include_thoughts=False)
+    config = types.GenerateContentConfig(
+        temperature=0.0,
+        max_output_tokens=6000,
+        system_instruction=system,
+        thinking_config=thinking,
+    )
+    contents = [types.Content(role="user", parts=[types.Part.from_text(text=user_text)])]
+
+    def _blocking() -> str:
+        resp = client.models.generate_content(model=model, contents=contents, config=config)
+        return str(getattr(resp, "text", "") or "")
+
+    parts_text: List[str] = []
+    try:
+        stream = client.models.generate_content_stream(
+            model=model, contents=contents, config=config
+        )
+        for chunk in stream:
+            if on_progress is not None:
+                try:
+                    on_progress()
+                except Exception:  # noqa: BLE001 — a probe hiccup never kills the write
+                    pass
+            for candidate in getattr(chunk, "candidates", None) or []:
+                content = getattr(candidate, "content", None)
+                for part in getattr(content, "parts", None) or []:
+                    ptext = getattr(part, "text", None)
+                    if ptext and not getattr(part, "thought", False):
+                        parts_text.append(ptext)
+        return "".join(parts_text)
+    except Exception as exc:  # noqa: BLE001
+        from app.services.dispatch import is_retryable_status as _irt, upstream_status_code as _usc
+        code = _usc(exc)
+        if _irt(code):
+            raise
+        # the wire refused the streamed shape for this engine — the blocking
+        # call owns this attempt (the wall guard still bounds it)
+        log.warning(
+            "section stream rejected by the wire (%s) — blocking fallback rides",
+            str(exc)[:140],
+        )
+        return _blocking()
+
+
+def _sectioned_paper_round(
+    state: Dict[str, Any],
+    types: Any,
+    doc_id: str,
+    user_text: str,
+    instruction: str,
+    model: Optional[str],
+    language: Optional[str],
+    bp: Dict[str, Any],
+) -> Tuple[Optional[str], Optional[str]]:
+    """Write the blueprint's paper section by section and render the design
+    in code. Returns (html, None) when EVERY section landed, or
+    (None, reason) so the caller falls through to the proven single-call
+    author (the safety net — never a half paper)."""
+    language = (language or "english").strip().lower() or "english"
+    progress = state.get("_progress")
+    deadline = float(state.get("_turn_deadline") or 0.0)
+    intake = state.get("intake") or {}
+    research_note = bs.author_note(state.get("book_sources"))
+
+    # THE PREDICTION-LITE SCORER (#100): an explicit prediction ask computes
+    # its chance buckets IN CODE from the research digest's real text — the
+    # code-execution wire shape (the sickest shape on the degraded wire) has
+    # no job here anymore. No digest, no claims.
+    pred_bundle = next(
+        (
+            b
+            for b in (state.get("book_sources") or [])
+            if isinstance(b, dict) and b.get("source_kind") == "prediction"
+        ),
+        None,
+    )
+    pred_labels = None
+    if pred_bundle is not None and _PREDICTION_ASK_RE.search(
+        f"{user_text or ''} {instruction or ''}"
+    ):
+        digest_text = bs.digest_for_prompt(pred_bundle, 3000)
+        topics_text = str(intake.get("topics") or "") or (user_text or "")
+        pred_labels = pa.prediction_labels(topics_text, digest_text)
+        if pred_labels:
+            _emit_progress(progress, {
+                "type": "status", "phase": "engine",
+                "message": "Prediction chances code se nikal liye — web research ke pattern counts se",
+            })
+
+    subject = str(intake.get("subject_name") or "").strip()
+    if not subject and language in ("urdu", "sindhi"):
+        subject = "Urdu" if language == "urdu" else "Sindhi"
+    ctx = {
+        "school": str(intake.get("school_name") or "").strip(),
+        "exam_title": pa.exam_title_for(user_text or "", intake, language),
+        "subject": subject,
+        "class_label": str(
+            intake.get("class_or_grade")
+            or (f"Class {bp.get('class_num')}" if bp.get("class_num") else "")
+        ).strip(),
+        "language": language,
+        "prediction": pred_labels,
+    }
+
+    # THE VISIBLE PLAN (the "didn't thought of anything" mandate): the
+    # teacher watches the plan before any question is written — the exact
+    # sections and the verified marks arithmetic, both code-made.
+    plan_bits = [
+        f"{s.get('name')}: {s.get('question_count')}×{s.get('per_question_marks')}"
+        for s in (bp.get("sections") or [])
+    ]
+    _emit_progress(progress, {
+        "type": "status", "phase": "engine",
+        "message": (
+            "Plan code se tayyar — " + ", ".join(plan_bits)
+            + f" = {bp.get('total_marks')} marks (hisaab verify ho chuka)"
+        ),
+    })
+
+    chain = _EngineChain(model)
+    sections_data: List[Dict[str, Any]] = []
+
+    def _drive_section(spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+        sys_p = pa.section_system_prompt(language)
+        user_p = pa.section_user_prompt(
+            bp, spec, user_text or instruction, language,
+            research_note, pa.prediction_section_note(pred_labels),
+        )
+        last: List[float] = [time.time()]
+        mode = {"stream": True}
+        corrected = {"once": False}
+        spec_count = int(spec.get("question_count") or 0)
+
+        def _touch() -> None:
+            last[0] = time.time()
+
+        def _wall() -> float:
+            remaining = (deadline - time.time()) if deadline else _SECTION_WALL_S
+            return max(20.0, min(_SECTION_WALL_S, remaining))
+
+        def _parse_to_items(raw: str) -> List[Dict[str, Any]]:
+            data = pa.parse_section_json(raw)
+            return pa.normalize_section_items(data, spec, language)
+
+        def _attempt(client: Any) -> Optional[Dict[str, Any]]:
+            raw = _run_with_stall_guard(
+                lambda: _section_model_call(
+                    client, types, chain.current, sys_p, user_p, on_progress=_touch
+                ),
+                _SECTION_STALL_S, _wall(), last, mode_ref=mode,
+            )
+            items = _parse_to_items(raw)
+            if items and len(items) < spec_count and not corrected["once"]:
+                # THE EXACT-COUNT CORRECTIVE RIDE: one explicit resend ask —
+                # a short section is printed honestly (the renderer recomputes
+                # the totals), but one correction first is cheap.
+                corrected["once"] = True
+                retry_user = user_p + (
+                    f"\n\nSYSTEM NOTE: your reply carried {len(items)} item(s); this section "
+                    f"needs EXACTLY {spec_count}. Resend the COMPLETE JSON object with "
+                    f"exactly {spec_count} items."
+                )
+                raw2 = _run_with_stall_guard(
+                    lambda: _section_model_call(
+                        client, types, chain.current, sys_p, retry_user, on_progress=_touch
+                    ),
+                    _SECTION_STALL_S, _wall(), last, mode_ref=mode,
+                )
+                items2 = _parse_to_items(raw2)
+                if len(items2) > len(items):
+                    items = items2
+            if not items:
+                return None
+            data = pa.parse_section_json(raw)
+            instr = str((data or {}).get("instructions") or "")
+            return {"instructions": instr, "items": items}
+
+        try:
+            return run_with_visible_retry(
+                lambda: _rotating(_get_or_build_client, _attempt, pass_key=True),
+                announce=_chain_announce(progress, chain),
+                pause=(
+                    (lambda s: None if (time.time() + 8.0) > deadline else time.sleep(s))
+                    if deadline
+                    else time.sleep
+                ),
+            )
+        except Exception:  # noqa: BLE001 — a dead section falls to the safety net
+            return None
+
+    for spec in bp.get("sections") or []:
+        hb = _start_turn_heartbeat(
+            progress,
+            f"Section {spec.get('name')} likhi ja rahi hai"
+            f" ({spec.get('question_count')} sawal · {spec.get('marks')} marks)",
+        )
+        try:
+            data = _drive_section(spec)
+        finally:
+            if hb is not None:
+                hb.set()
+        if data is None:
+            return None, f"section {spec.get('name')} could not be written"
+        sections_data.append(data)
+
+    _emit_progress(progress, {
+        "type": "status", "phase": "engine",
+        "message": "Kaghaz jama ho raha hai — design aur marks hisaab code se verify ho chuka",
+    })
+    html = pa.build_sectioned_paper_html(bp, sections_data, ctx)
+    if not html or not arch.looks_like_html(html):
+        return None, "the sectioned renderer produced nothing"
+    return html, None
 
 
 # THE WALL GUARD (#58): the live probe caught the failure class precisely —
@@ -2568,6 +2832,58 @@ def _author_candidate(
         images=state.get("_images") or [],
         image_data_url=(state.get("_images") or [None])[0],
     )
+
+    # THE SECTIONED GATE (#100): a NEW blueprint paper with no photos/PDFs
+    # and no teacher-DELIBERATE template pick writes its content in small
+    # sections and renders the design in code (the standardized layout the
+    # user mandates). The auto exam-net seed does NOT block it — the seed is
+    # exactly the standardized-design placeholder the sectioned renderer
+    # replaces, and the paper lands as v2 on the seed's v1 lineage (the
+    # honest seed-then-fill story the chip already shows). A real picked
+    # template does block it (the replica law — the teacher's chosen design
+    # is the SPEC); edits, the copy lane and media turns keep the proven
+    # single-call author.
+    _bp_state = state.get("_blueprint")
+    _base_id = str(state.get("_template_base_id") or "")
+    _teacher_picked = bool(base_html) and not _base_id.startswith("tpl_exam_solved_")
+    _seed_current = (
+        current is not None
+        and current.get("kind") == "html"
+        and str(current.get("origin") or "") == "exam-template"
+    )
+    if (
+        isinstance(_bp_state, dict)
+        and (_bp_state.get("sections") or [])
+        and (is_new or _seed_current)
+        and lane == arch.AUTHOR_LANE_CREATE
+        and not state.get("_images")
+        and not (state.get("files") or [])
+        and not _teacher_picked
+    ):
+        _sec_html, _sec_err = _sectioned_paper_round(
+            state, types, doc_id, user_text, instruction, model, language,
+            bp=_bp_state,
+        )
+        if _sec_html:
+            if _seed_current:
+                artifact = copy.deepcopy(current)
+                arch.append_version(
+                    artifact, _sec_html,
+                    note=instruction[:150] or "the paper content",
+                    origin="author",
+                )
+            else:
+                artifact = arch.new_document_artifact(
+                    doc_id, _sec_html,
+                    template=_base_id,
+                    note=instruction[:150] or "created",
+                    origin="author",
+                )
+            artifact["language"] = _artifact_language(artifact)
+            return artifact, None
+        # (None, reason) — the single-call author below is the safety net;
+        # the honest reason rides the logs for the ledger.
+        log.warning("sectioned paper round fell through: %s", str(_sec_err)[:160])
 
     def _call(client: Any) -> Optional[str]:
         # THE PROBE (#99): every streamed byte the author wire delivers
@@ -4662,10 +4978,18 @@ def run_agent_turn(
     # CONTENT follow-ups ("chapter 1 to 4, predicted mcqs") both ride it;
     # the pred:: cache makes every repeat instant and free.
     _prediction_bundle: Optional[Dict[str, Any]] = None
+    # THE RESEARCH ON EVERY PAPER TURN (#100, user mandate: "i clicked on
+    # regenerate and this happened … didn't execute web search skill didn't
+    # calculated. nothing did"): the old `not regenerate` flag here SKIPPED
+    # the web-research walk on exactly the turn the teacher presses when
+    # nothing landed — the regenerate rode ZERO research, ZERO prediction
+    # counts, and the rail stayed silent (the live screenshots). The flag
+    # is dead: the pred:: cache (memory -> DB) makes an already-researched
+    # ask ~0ms free, and the #99 wire_down law stores NOTHING on weather —
+    # so a retry is precisely the turn that MUST re-attempt the search.
     if (
         db is not None
         and user_text
-        and not regenerate
         and not _book_bundle
         and _exam_ask(user_text)
         and _settings.SOURCE_SEARCH_ENABLED
@@ -4692,7 +5016,7 @@ def run_agent_turn(
             # WHY on the rail when it was the wire (quota/transport, the #94
             # prod finding), never a silent skip the teacher reads as
             # "Quill ignored my research ask".
-            if not regenerate and _settings.SOURCE_SEARCH_ENABLED and bs.wire_down():
+            if _settings.SOURCE_SEARCH_ENABLED and bs.wire_down():
                 _emit_progress(progress, {
                     "type": "status", "phase": "engine",
                     "message": (
@@ -4797,6 +5121,9 @@ def run_agent_turn(
         # THE PAPER BLUEPRINT (#99): the code-computed plan riding the
         # author instruction (None when this turn is not an exam ask).
         "_blueprint_note": _blueprint_note_text,
+        # THE SECTIONED AUTHOR'S SPEC (#100): the blueprint dict itself (the
+        # note is for prompts; the dict drives the sectioned round).
+        "_blueprint": _blueprint,
     }
     if _book_bundle is not None:
         state["book_sources"] = [_book_bundle]
