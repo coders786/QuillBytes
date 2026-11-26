@@ -79,6 +79,7 @@ from app.services.gemini_provider import (
 )
 from app.config import settings as _settings
 from app.services import pdf_tools
+from app.services import doc_text
 from app.services import document_architect as arch
 from app.services import digitizer as dig
 from app.services import templates_library
@@ -146,6 +147,13 @@ TOOL_RECALL_PAPER = "recall_paper"
 # real PDF first, YouTube lessons second, past papers last — every resolve
 # CACHED API-side so the second ask is instant and free.
 TOOL_FIND_BOOK = "find_book_source"
+
+# THE WEB SEARCH TOOL (user mandate, 2026-11-26: "web search"): the open
+# web — facts, news, current info, anything the teacher asks to look up —
+# through the SAME grounded search chain the book radar rides (Gemini
+# grounding -> DDG). The result list is the truth; an empty or wire-down
+# result says so honestly (never invented links).
+TOOL_WEB_SEARCH = "web_search"
 
 # Photos per turn (camera path AND attach-tray path).
 MAX_IMAGES_PER_TURN = 7
@@ -492,11 +500,12 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 10. {TOOL_RUN_BATCH}: SEVERAL photos arrive to be READ as text, one careful read per page in order.
 10b. {TOOL_DIGITIZE}: the photo is an EXISTING document (signed application, stamped letter, form) they want as a faithful digital file — exact text, same layout, signatures and stamps preserved. NEVER {TOOL_RUN_BATCH} for that ask (a text dump loses signatures); the author rewrite is for NEW documents, not faithful copies — when the copy needs the full-HTML treatment instead (cleaner digital format, rebuilt letterhead), {TOOL_AUTHOR_DOCUMENT} with lane="copy" carries it.
 11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside QuillBytes is in the library; when remaking one, its details are already known.
+12. {TOOL_WEB_SEARCH}: the OPEN WEB — the teacher asks to look something up ("web se maloomat lao", "search karo", latest scheme, today's news, a date, a name). ONE call with search_query in searchable words; the returned result list is the truth — mine it, cite the link only when asked where it came from. NEVER invent results; an empty or wire-down result is said honestly, and a from-memory answer is marked as not from the web.
 
 ### PHOTOS & FILES:
 - Photo arrives: read it with your eyes, {TOOL_SAVE_INTAKE} every key fact (school, class, subject, exam title, date, time, marks, sections, counts). THE FRICTION RULE: a fact the photo shows is a fact the teacher never types.
 - Pre-composed paper/document photo: THAT picture is the design — no <guided_onboarding>, no template card; rebuild it in its exact shape via {TOOL_AUTHOR_DOCUMENT}, asking only what the photo and conversation both leave unclear. EXACT-COPY ask ("digitize this", "yeh kaghaz computer pe bana do", "make a PDF exactly like this"): {TOOL_DIGITIZE} in this turn; confirm in ONE short sentence.
-- PDFs arrive through the paperclip; photos through the camera. A PDF action with no attached files: ask them to attach — never pretend a file is there.
+- PDFs arrive through the paperclip; photos through the camera; typed .txt/.docx documents ride the SAME paperclip — their FULL text already rides this turn's context, so read the attached document directly and build from its real words (a paper, a letter, notes, a rewrite — whatever the ask needs). NEVER ask the teacher to paste text that an attached document already carries; a damaged/empty extraction is said honestly once.
 - FREE CHAT: a greeting or off-topic talk gets 1-3 warm sentences back; no tools, no steering into documents.
 
 ### THE FORMAT RULE (frictionless — hard, #81 user mandate: "see if 'use which format' ask … only asks if there isn't any mention of format in given or if there is nothing attached, be smart and be frictionless"):
@@ -506,6 +515,8 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 - Asking a format question that the words or an attachment already answer is a BUG, not helpfulness.
 
 ### BOOK RADAR (#66): the teacher names a BOOK, textbook, guide, past papers or wants content FROM a specific book — call {TOOL_FIND_BOOK} with book_query = the book in searchable words (title + class + subject + board). The radar finds the book's real PDF — or YouTube lessons, or its past papers — and CACHES it: a repeat ask is instant and free. Write FROM the source's REAL chapter names, exercises and question patterns (format aware); never invent a different book's structure. Mention the source in one short line; print the link only if they ask where it came from.
+
+### WEB SEARCH (the open web — user mandate: "web search"): the teacher asks to look something up on the internet or needs CURRENT facts (news, dates, schemes, names, results) — call {TOOL_WEB_SEARCH} with search_query in searchable words, in this turn. The result list is the truth: answer from it, and keep the reply in the teacher's language. Cite the source link only when they ask where it came from. If the search returned nothing or the wire is down, say so plainly — never dress up a from-memory answer as a web result.
 
 ### THE BOARD QUESTION (hard mandate — user: "make quill ask more questions if there is no source, like which board, if the text is web based"): an exam written WITHOUT a found book source is a WEB-BASED paper — its question pattern, marks scheme and paper shape depend on the BOARD. When the radar found no source (or no book was named) and the board is NOT already known from the words, intake or a photo, you MUST ask the board BEFORE authoring — speak a <clarify> card with EXACTLY this question and options:
 `<clarify><question label="Kaunsa board follow karein?" options="BSEK Karachi (Sindh)|BISE Lahore (Punjab)|BISE Rawalpindi|Federal Board (FBISE)|Agha Khan Board|Cambridge|Koi bhi / General" /></clarify>`
@@ -1224,6 +1235,29 @@ def _build_tools(types: Any) -> List[Any]:
                         ),
                     },
                     required=["book_query"],
+                ),
+            ),
+            types.FunctionDeclaration(
+                name=TOOL_WEB_SEARCH,
+                description=(
+                    "WEB SEARCH — search the open internet RIGHT NOW for "
+                    "facts, news, current info, dates, names, or anything "
+                    "the teacher asks to look up ('web se maloomat lao', "
+                    "'search karo', 'latest scheme check karo'). Returns the "
+                    "real result links with snippets. Call it whenever the "
+                    "answer needs the live web — never guess current facts."
+                ),
+                parameters=types.Schema(
+                    type=t.OBJECT,
+                    properties={
+                        "search_query": types.Schema(
+                            type=t.STRING,
+                            description="The search in clear searchable words "
+                            "(the teacher's language is fine — Urdu/Sindhi/"
+                            "English all search).",
+                        ),
+                    },
+                    required=["search_query"],
                 ),
             ),
         ]),
@@ -3234,6 +3268,67 @@ def _execute_tool(
             ),
         }
 
+    if name == TOOL_WEB_SEARCH:
+        # THE WEB SEARCH TOOL (user mandate: "web search"): the open web
+        # through the grounded chain — Gemini grounding first, DDG second,
+        # both fail soft. The results are the truth; empty/wire-down is
+        # said honestly (the #94 zero-silent-failure law).
+        query = str((args or {}).get("search_query") or "").strip()[:400]
+        if not query:
+            return False, {
+                "searched": False,
+                "error": "search_query is required — pass the look-up in searchable words.",
+            }
+        try:
+            results = bs.search_web(query, 8)
+        except Exception as exc:  # noqa: BLE001 — a dead search never kills a turn
+            results = []
+            state["tool_events"].append({
+                "type": "web_searched", "query": query[:120],
+                "ok": False, "why": exc.__class__.__name__,
+            })
+            return True, {
+                "searched": False,
+                "error": f"search failed ({exc.__class__.__name__}) — tell the teacher the web lookup did not go through and answer from what you know, marked as not from the web.",
+            }
+        state["tool_events"].append({
+            "type": "web_searched", "query": query[:120],
+            "ok": bool(results), "count": len(results),
+            "source_origin": "tool",
+        })
+        if not results:
+            wire = bs.wire_down()
+            return True, {
+                "searched": False,
+                "results": [],
+                "note": (
+                    ("The web lookup could not reach the search wire right "
+                     "now (quota/network weather) — say so plainly and "
+                     "answer from what you know, marked as not from the web.")
+                    if wire else
+                    ("The web returned nothing usable for that query — try "
+                     "ONE reworded search if the ask depends on it, else say "
+                     "the web had nothing and answer from what you know.")
+                ),
+            }
+        return True, {
+            "searched": True,
+            "query": query[:200],
+            "results": [
+                {
+                    "title": str(r.get("title") or "")[:200],
+                    "url": str(r.get("url") or "")[:400],
+                    "snippet": str(r.get("snippet") or "")[:600],
+                }
+                for r in results[:8]
+            ],
+            "note": (
+                "These are REAL results from the live web. Mine them for the "
+                "answer; print a link only when the teacher asks where it "
+                "came from; never invent results beyond this list."
+            ),
+        }
+
     if name == TOOL_FIND_BOOK:
         # THE BOOK RADAR (#66): resolve the named book through the cached
         # web chain and hand the model the compact digest — the model goes
@@ -4903,6 +4998,7 @@ def run_agent_turn(
     institution_id: Optional[str] = None,
     document: Optional[Dict[str, Any]] = None,
     files: Optional[List[Dict[str, Any]]] = None,
+    doc_files: Optional[List[Dict[str, Any]]] = None,
     save_file: Optional[Any] = None,
     images: Optional[List[str]] = None,
     progress: Optional[Callable[[Dict[str, Any]], None]] = None,
@@ -4988,6 +5084,12 @@ def run_agent_turn(
     _genai, types = _ensure_sdk()
     tools = _build_tools(types)
     files_note = pdf_tools.describe_files(files or [])
+    # THE DOC DOOR (user mandate: "add urdu docs like txt and other doc type
+    # input support and processing"): attached .txt/.docx documents are
+    # ALREADY text — the API extracted them (doc_text service); the FULL
+    # extracted text rides this turn as source material. Typed documents
+    # need no vision pass and no pdf skill — the words ARE the payload.
+    docs_note = doc_text.describe_docs(doc_files or [])
     contents: Any = _build_user_content(paper, history, user_text, normalized_intake, document)
     # THE TEACHER CONTEXT (#71, inter-chat memory): the standing profile
     # (class, subjects, school, usual exam shape, recent topics, last paper)
@@ -4998,6 +5100,8 @@ def run_agent_turn(
         contents = contents + "\n\n" + teacher_context.strip()
     if files_note:
         contents = contents + "\n\n" + files_note
+    if docs_note:
+        contents = contents + "\n\n" + docs_note
     if regenerate:
         contents = contents + "\n\n" + _REGENERATE_NOTE
     # THE EXAM NET (#48, user mandate: "every paper should follow this

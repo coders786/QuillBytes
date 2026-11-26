@@ -121,7 +121,7 @@ export default function Composer({
           <input
             ref={galleryRef}
             type="file"
-            accept="image/jpeg,image/png,image/webp,application/pdf"
+            accept="image/jpeg,image/png,image/webp,application/pdf,.txt,.docx,text/plain,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
             multiple
             onChange={onAttach}
             className="hidden"
@@ -132,8 +132,8 @@ export default function Composer({
             onClick={() => galleryRef.current?.click()}
             disabled={sending || disabled}
             className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
-            title="Photo ya PDF attach karein"
-            aria-label="Photo ya PDF attach karein"
+            title="Photo, PDF ya document (.txt/.docx) attach karein"
+            aria-label="Photo, PDF ya document (.txt/.docx) attach karein"
           >
             <ImagePlus className="w-[18px] h-[18px]" />
           </button>

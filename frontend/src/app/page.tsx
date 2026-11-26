@@ -225,7 +225,7 @@ const MAX_PAYLOAD_CHARS = 9_000_000;
  *  camera path AND picked images ride the same tray) or a PDF. NOTHING
  *  auto-sends: the tray only empties when the teacher presses Send. */
 interface PendingAttachment {
-  kind: "image" | "pdf";
+  kind: "image" | "pdf" | "doc";
   name: string;
   data_url: string;
 }
@@ -1644,24 +1644,26 @@ export default function ChatPage() {
             .join("; ")}.)`
         : "";
       const turnFiles = files && files.length ? files.slice(0, MAX_ATTACHMENTS) : undefined;
-      // Split the tray: photos ride the images list, PDFs ride files.
+      // Split the tray: photos ride the images list; PDFs and typed
+      // .txt/.docx documents ride files (the server routes PDFs to the pdf
+      // skills and docs to the text extractor — the DOC door).
       const images = (turnFiles || []).filter((f) => f.kind === "image").map((f) => f.data_url);
-      const pdfs: ComposeFilePayload[] = (turnFiles || [])
-        .filter((f) => f.kind === "pdf")
+      const filePayloads: ComposeFilePayload[] = (turnFiles || [])
+        .filter((f) => f.kind === "pdf" || f.kind === "doc")
         .map((f) => ({ name: f.name, data_url: f.data_url }));
       const isRegenerate = Boolean(opts?.regenerate);
       if (sending) return null;
       // A REGENERATE carries no words by definition (the retry button) —
       // the empty-payload guard releases for it; the backend makes text
       // optional on a regenerate turn.
-      if (!text && !images.length && !pdfs.length && !isRegenerate) return null;
+      if (!text && !images.length && !filePayloads.length && !isRegenerate) return null;
       // THE OFFLINE SEND LAW (#89, YouTube-style): no internet never loses
       // a word — the message queues in sd_outbox and auto-sends through the
       // REAL streaming path when the connection returns (this chat open,
       // turn idle). Photos cannot queue (payload law) and say so honestly
       // instead of failing into a dead fetch.
       if (!isRegenerate && typeof navigator !== "undefined" && !navigator.onLine) {
-        if (images.length || pdfs.length) {
+        if (images.length || filePayloads.length) {
           setError("Photo ke saath bhejne ke liye internet chahiye — abhi internet nahi hai. Sirf lafz queue ho sakte hain.");
           return null;
         }
@@ -1754,7 +1756,7 @@ export default function ChatPage() {
       const body = composeTurnBody(
         text ? text + markNote : text,
         images.length ? images : undefined,
-        pdfs.length ? pdfs : undefined,
+        filePayloads.length ? filePayloads : undefined,
         chatModel,
         paperModel,
         isRegenerate,
@@ -1786,7 +1788,7 @@ export default function ChatPage() {
                 session.mode || "chat",
                 images[0],
                 restorePayloadOf(session),
-                pdfs.length ? pdfs : undefined,
+                filePayloads.length ? filePayloads : undefined,
                 images.length > 1 ? images.slice(1) : undefined,
                 chatModel,
                 paperModel,
@@ -1819,7 +1821,7 @@ export default function ChatPage() {
                 session.id,
                 text,
                 images.length ? images : undefined,
-                pdfs.length ? pdfs : undefined,
+                filePayloads.length ? filePayloads : undefined,
                 chatModel,
                 paperModel,
                 aborter.signal,
@@ -1862,7 +1864,7 @@ export default function ChatPage() {
                 "chat",
                 images[0],
                 restorePayloadOf(fresh),
-                pdfs.length ? pdfs : undefined,
+                filePayloads.length ? filePayloads : undefined,
                 images.length > 1 ? images.slice(1) : undefined,
                 chatModel,
                 paperModel,
@@ -1886,7 +1888,7 @@ export default function ChatPage() {
                 fresh.id,
                 text,
                 images.length ? images : undefined,
-                pdfs.length ? pdfs : undefined,
+                filePayloads.length ? filePayloads : undefined,
                 chatModel,
                 paperModel,
                 aborter.signal,
@@ -3063,12 +3065,44 @@ export default function ChatPage() {
         return;
       }
       let pdfCount = pendingFiles.filter((f) => f.kind === "pdf").length;
+      let docCount = pendingFiles.filter((f) => f.kind === "doc").length;
       const accepted: PendingAttachment[] = [];
       for (const f of picked.slice(0, room)) {
         const isPdf = f.type === "application/pdf";
         const isImage = f.type.startsWith("image/");
-        if (!isPdf && !isImage) {
-          setError(`"${f.name}" — photos and PDF files only. (Sirf photos aur PDF files.)`);
+        // THE DOC DOOR (user mandate: "add urdu docs like txt and other doc
+        // type input support and processing"): typed .txt/.docx documents
+        // ride the SAME tray; the server extracts their FULL text (Urdu,
+        // Sindhi, English — any encoding) as source material for the turn.
+        const lowered = (f.name || "").toLowerCase();
+        const isTxt = f.type === "text/plain" || lowered.endsWith(".txt") || lowered.endsWith(".text");
+        const isDocx =
+          lowered.endsWith(".docx") ||
+          f.type === "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        if (!isPdf && !isImage && !isTxt && !isDocx) {
+          setError(`"${f.name}" — photos, PDFs and .txt/.docx documents only. (Sirf photos, PDF aur .txt/.docx files.)`);
+          continue;
+        }
+        if (isTxt || isDocx) {
+          if (docCount >= MAX_PDF_FILES) {
+            setError(`Up to ${MAX_PDF_FILES} documents per message — send the rest in the next one.`);
+            continue;
+          }
+          if (f.size > MAX_PDF_BYTES) {
+            setError(`"${f.name}" is too large — the limit is 2.5MB per document.`);
+            continue;
+          }
+          try {
+            const dataUrl = await readAsDataUrl(f);
+            if (!dataUrl.startsWith("data:")) {
+              setError(`Couldn't read "${f.name}" — try again.`);
+              continue;
+            }
+            accepted.push({ kind: "doc", name: f.name || (isDocx ? "document.docx" : "document.txt"), data_url: dataUrl });
+            docCount += 1;
+          } catch {
+            setError(`Couldn't read "${f.name}" — try again.`);
+          }
           continue;
         }
         if (isPdf) {

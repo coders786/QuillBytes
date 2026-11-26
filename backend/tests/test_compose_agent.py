@@ -185,12 +185,13 @@ def _file_state(files, saved=None):
 # tool declarations + roster — THE DE-SKILLED WIRE
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_thirteen_functions():
+def test_tools_declare_exactly_fourteen_functions():
     """THE DE-SKILLING MANDATE: the restricted skills are gone. One document
     power (author_document — full HTML read/write) + eleven honest
     utilities + the document digitizer (digitize_document — faithful copies
     with signatures/stamps/layout) + THE BOOK RADAR (find_book_source — the
-    cached web source chain, #66). No compose_paper, no edit_artifact, no
+    cached web source chain, #66) + WEB SEARCH (web_search — the open web on
+    demand, 2026-11-26 user mandate). No compose_paper, no edit_artifact, no
     create_document, no surgical workers, no set_layout, no interrogate."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
@@ -204,6 +205,7 @@ def test_tools_declare_exactly_thirteen_functions():
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
         "run_batch_ocr", "recall_paper",
         "digitize_document", "find_book_source",
+        "web_search",
     }
     by_name = {d.name: d for d in decls}
     # THE DOCUMENT POWER: operation + instruction required; doc_id optional.

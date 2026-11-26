@@ -55,6 +55,7 @@ from app.services import document_architect as arch
 from app.services import templates_library
 from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
 from app.services import pdf_tools
+from app.services import doc_text
 from app.services.word_editor import WordEngineDown, WordEditorError, rewrite_selection
 from app.schemas.document import SchoolDocument
 from app.services import teacher_memory as _tmem
@@ -107,21 +108,33 @@ def _sniff_language(text: str) -> str:
     return "english"
 
 
-def _decode_files(files: Optional[List[Any]]) -> List[Dict[str, Any]]:
-    """Validate + decode the turn's attached PDFs into the shape the agent's
-    pdf-manipulation skills consume: [{name, data(bytes), pages}]. Raises
-    ValueError (router -> friendly 422) on anything unreadable — the pdf
-    skill messages are already teacher-facing."""
-    out: List[Dict[str, Any]] = []
+def _decode_files(files: Optional[List[Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Validate + decode the turn's attachments, split by kind:
+    - PDFs -> the shape the pdf-manipulation skills consume:
+      [{name, data(bytes), pages}]
+    - .txt/.docx documents -> the DOC door (doc_text service): their text
+      is extracted server-side and rides the turn as source material
+      [{name, kind: 'doc', doc_kind, text, chars, truncated}]
+    Raises ValueError (router -> friendly 422) on anything unreadable —
+    the pdf/doc skill messages are already teacher-facing."""
+    pdfs: List[Dict[str, Any]] = []
+    docs: List[Dict[str, Any]] = []
     for i, f in enumerate(files or [], 1):
-        name = (getattr(f, "name", None) or f"file-{i}.pdf").strip()[:160]
+        fallback = f"file-{i}.pdf"
+        name = (getattr(f, "name", None) or fallback).strip()[:160]
         data_url = getattr(f, "data_url", None) or ""
+        if doc_text.looks_like_doc(name, data_url):
+            try:
+                docs.append(doc_text.decode_doc_file(name, data_url))
+            except doc_text.DocTextError as exc:
+                raise ValueError(str(exc))
+            continue
         try:
             data, pages = pdf_tools.decode_pdf_data_url(data_url, name)
         except pdf_tools.PdfSkillError as exc:
             raise ValueError(str(exc))
-        out.append({"name": name, "data": data, "pages": pages})
-    return out
+        pdfs.append({"name": name, "data": data, "pages": pages})
+    return pdfs, docs
 
 
 def _collect_images(dto: Any) -> List[str]:
@@ -379,13 +392,13 @@ def create_compose_session(
     has_photo = bool(turn_images)
     result: Optional[Dict[str, Any]] = None
     try:
-        turn_files = _decode_files(dto.files)
+        turn_files, doc_files = _decode_files(dto.files)
     except ValueError as exc:
         # FIX-1: no orphan session on a failed first turn.
         db.delete(s)
         db.commit()
         raise HTTPException(status_code=422, detail=str(exc))
-    has_files = bool(turn_files)
+    has_files = bool(turn_files or doc_files)
     if first or has_photo or has_files:
         meta: Dict[str, Any] = {}
         if has_photo:
@@ -396,7 +409,9 @@ def create_compose_session(
             if len(turn_images) > 1:
                 meta["images"] = turn_images
         if has_files:
-            meta["file_names"] = [f["name"] for f in turn_files]
+            meta["file_names"] = [f["name"] for f in turn_files] + [
+                d["name"] for d in doc_files
+            ]
         if getattr(dto, "template", None):
             meta["template_selected"] = str(dto.template)[:80]
         _append(db, s, "teacher", first, meta or None)
@@ -414,6 +429,7 @@ def create_compose_session(
                 institution_id=institution_id,
                 document=s.document_json,
                 files=turn_files,
+                doc_files=doc_files,
                 save_file=_save_file_factory(db, s, institution_id),
                 images=turn_images,
                 chat_model=dto.model,
@@ -855,6 +871,7 @@ def _stage_teacher_turn(
     turn_files: List[Dict[str, Any]],
     template_pick: Optional[str] = None,
     skip_append: bool = False,
+    doc_files: Optional[List[Dict[str, Any]]] = None,
 ) -> List[Dict[str, Any]]:
     """Append the teacher message (+ attachment meta + the TEMPLATE pick),
     sniff the language once, and return the prior history for the agent.
@@ -876,8 +893,10 @@ def _stage_teacher_turn(
         meta["image_data_url"] = turn_images[0]
         if len(turn_images) > 1:
             meta["images"] = turn_images
-    if turn_files:
-        meta["file_names"] = [f["name"] for f in turn_files]
+    if turn_files or doc_files:
+        meta["file_names"] = [f["name"] for f in turn_files] + [
+            d["name"] for d in (doc_files or [])
+        ]
     if template_pick:
         meta["template_selected"] = template_pick[:80]
     if meta:
@@ -934,12 +953,13 @@ def send_compose_message(
     text = (dto.text or "").strip()[:4000]
     turn_images = _collect_images(dto)
     try:
-        turn_files = _decode_files(dto.files)
+        turn_files, doc_files = _decode_files(dto.files)
     except ValueError as exc:
-        # PDF attachment failed validation — nothing is persisted.
+        # PDF/doc attachment failed validation — nothing is persisted.
         raise HTTPException(status_code=422, detail=str(exc))
     prior = _stage_teacher_turn(
-        db, s, text, turn_images, turn_files, dto.template, skip_append=bool(dto.regenerate)
+        db, s, text, turn_images, turn_files, dto.template,
+        skip_append=bool(dto.regenerate), doc_files=doc_files,
     )
     mode = _resolve_mode(s.mode)
     try:
@@ -953,6 +973,7 @@ def send_compose_message(
             institution_id=institution_id,
             document=s.document_json,
             files=turn_files,
+            doc_files=doc_files,
             save_file=_save_file_factory(db, s, institution_id),
             images=turn_images,
             chat_model=dto.model,
@@ -1032,7 +1053,7 @@ def send_compose_message_stream(
     text = (dto.text or "").strip()[:4000]
     turn_images = _collect_images(dto)
     try:
-        turn_files = _decode_files(dto.files)
+        turn_files, doc_files = _decode_files(dto.files)
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc))
 
@@ -1051,7 +1072,8 @@ def send_compose_message_stream(
             BYOK_KEY_VAR.set(own_key)
         try:
             prior = _stage_teacher_turn(
-                db, s, text, turn_images, turn_files, dto.template, skip_append=bool(dto.regenerate)
+                db, s, text, turn_images, turn_files, dto.template,
+                skip_append=bool(dto.regenerate), doc_files=doc_files,
             )
             mode = _resolve_mode(s.mode)
             try:
@@ -1065,6 +1087,7 @@ def send_compose_message_stream(
                     institution_id=institution_id,
                     document=s.document_json,
                     files=turn_files,
+                    doc_files=doc_files,
                     save_file=_save_file_factory(db, s, institution_id),
                     images=turn_images,
                     progress=_progress,
