@@ -136,7 +136,15 @@ def _strip_html(raw: str, max_chars: int = 3800) -> str:
 
 
 # ---------------------------------------------------------------------------
-# search backends: Gemini grounding (the real Google index) -> DDG HTML
+# search backends: Gemini grounding (the real Google index) -> the no-key
+# ladder. (#103) The prod finding: the grounding pool can sit fully 429'd
+# while html.duckduckgo.com answers datacenter egress with an anti-bot
+# challenge page (reachable, ZERO parseable results — the old code recorded
+# no error there, so the wire read "genuinely empty" when it was weather).
+# The ladder is now: gemini grounding -> ddg html -> ddg lite -> bing html
+# -> mojeek — four independent no-key witnesses, each timeout-capped at a
+# hard 8s so the whole ladder stays far inside the 282s turn wall, every
+# failure honestly breadcrumb'd.
 # ---------------------------------------------------------------------------
 
 # THE HONEST BREADCRUMB (#94, zero-silent-failure law): the search chain
@@ -163,10 +171,14 @@ def last_search_error() -> Dict[str, str]:
 # every later paper ask skipped research even after the quota reset. The
 # probe below separates the two: when every recorded backend error is a
 # wire failure, the failure is a WEATHER report, not a FACT — never cached.
+# (#103) "challenge|anti-bot|captcha|forbidden" join the wire vocabulary: a
+# search page that ANSWERS with an anti-bot challenge parsed zero results is
+# a degraded wire, never a genuine "the web has nothing".
 _WIRE_DOWN_RE = re.compile(
     r"429|resource_exhausted|quota|exceeded|unavailable|unauthenticated|"
     r"permission|permission_denied|deadline|timeout|timed?\s*out|unreachable|"
-    r"connection|internal|unbounded|50[023]|no\s+api\s+key",
+    r"connection|internal|unbounded|50[023]|no\s+api\s+key|"
+    r"challenge|anti-bot|captcha|forbidden",
     re.IGNORECASE,
 )
 
@@ -305,6 +317,39 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> L
     return []
 
 
+_NOKEY_SEARCH_TIMEOUT_S = 8
+
+
+def _zero_parse_note(host: str) -> str:
+    """The honest breadcrumb for 'the page arrived but no result anchors
+    parsed' — a challenge/anomaly page. The wording joins _WIRE_DOWN_RE's
+    vocabulary so wire_down() classifies it as WEATHER, never as a genuine
+    'the web has nothing'."""
+    return (
+        f"{host} answered but 0 result anchors parsed "
+        "(anti-bot challenge / anomaly page likely)"
+    )
+
+
+def _anchors_with_class(html: str, class_token: str) -> List[Tuple[str, str]]:
+    """Every <a ...> whose class attribute carries `class_token`, as
+    (href, inner_html) pairs — attribute-order-proof (href may precede or
+    follow class), which is exactly how real-world search markup drifts."""
+    out: List[Tuple[str, str]] = []
+    for m in re.finditer(r"<a\b([^>]*)>(.*?)</a>", html, re.DOTALL):
+        attrs, inner = m.group(1), m.group(2)
+        if not re.search(
+            r"class\s*=\s*[\"'][^\"']*\b" + re.escape(class_token) + r"\b",
+            attrs,
+        ):
+            continue
+        hm = re.search(r"href\s*=\s*[\"']([^\"']+)[\"']", attrs)
+        if not hm:
+            continue
+        out.append((hm.group(1), inner))
+    return out
+
+
 _DDG_RESULT_RE = re.compile(
     r"<a[^>]+class=\"result__a\"[^>]+href=\"([^\"]+)\"[^>]*>(.*?)</a>", re.DOTALL
 )
@@ -342,6 +387,11 @@ def _search_via_ddg(query: str, max_results: int) -> List[Dict[str, str]]:
         out.append({"title": _strip_html(title, 140), "url": real, "snippet": ""})
         if len(out) >= max_results:
             break
+    if not out:
+        # (#103) reachable but zero parseable anchors = a challenge/anomaly
+        # page — breadcrumb it as WIRE weather (never silent, never read as
+        # a genuine "the web has nothing").
+        _LAST_SEARCH_ERROR["ddg"] = _zero_parse_note("html.duckduckgo.com")
     return out
 
 
@@ -350,10 +400,133 @@ def _ddg_result_iter(text: str):
         yield m.group(1), m.group(2)
 
 
+def _search_via_ddg_lite(query: str, max_results: int) -> List[Dict[str, str]]:
+    """(#103) The second no-key witness: DuckDuckGo's LITE endpoint — a
+    separate route (different handler, simpler table markup, `result-link`
+    anchors) that frequently answers when the html endpoint challenges."""
+    host = "lite.duckduckgo.com"
+    resp = _fetch(
+        "https://lite.duckduckgo.com/lite/?q=" + urllib.parse.quote(query),
+        timeout_s=_NOKEY_SEARCH_TIMEOUT_S,
+        max_bytes=3_000_000,
+    )
+    if resp is None:
+        _LAST_SEARCH_ERROR["ddg_lite"] = (
+            f"{host} unreachable from this egress (datacenter IP block / timeout)"
+        )
+        return []
+    out: List[Dict[str, str]] = []
+    seen: set = set()
+    for href, title_html in _anchors_with_class(resp.text, "result-link"):
+        real = href
+        if "uddg=" in href:
+            try:
+                real = urllib.parse.unquote(href.split("uddg=")[1].split("&")[0])
+            except Exception:  # noqa: BLE001
+                real = href
+        if not real.startswith("http") or real in seen:
+            continue
+        seen.add(real)
+        out.append({"title": _strip_html(title_html, 140), "url": real, "snippet": ""})
+        if len(out) >= max_results:
+            break
+    if not out:
+        _LAST_SEARCH_ERROR["ddg_lite"] = _zero_parse_note(host)
+    return out
+
+
+def _search_via_bing(query: str, max_results: int) -> List[Dict[str, str]]:
+    """(#103) The third no-key witness: Bing's HTML result page — the
+    b_algo <li> blocks carry an <h2><a href>…</a></h2> title anchor; Bing
+    is the major engine most tolerant of datacenter egress, and it answers
+    WITHOUT any key."""
+    host = "www.bing.com"
+    resp = _fetch(
+        "https://" + host + "/search?q=" + urllib.parse.quote(query)
+        + "&count=" + str(max(10, max_results)) + "&setlang=en",
+        timeout_s=_NOKEY_SEARCH_TIMEOUT_S,
+        max_bytes=3_000_000,
+    )
+    if resp is None:
+        _LAST_SEARCH_ERROR["bing"] = (
+            f"{host} unreachable from this egress (datacenter IP block / timeout)"
+        )
+        return []
+    out: List[Dict[str, str]] = []
+    seen: set = set()
+    for block in re.finditer(
+        r"<li\b[^>]*class=\"b_algo\"[^>]*>(.*?)</li>", resp.text, re.DOTALL
+    ):
+        anchor = re.search(
+            r"<h2[^>]*>\s*<a[^>]+href=\"(https?://[^\"]+)\"[^>]*>(.*?)</a>",
+            block.group(1),
+            re.DOTALL,
+        )
+        if not anchor:
+            continue
+        url, title = anchor.group(1), anchor.group(2)
+        if url in seen:
+            continue
+        seen.add(url)
+        snippet_m = re.search(r"<p[^>]*>(.*?)</p>", block.group(1), re.DOTALL)
+        out.append(
+            {
+                "title": _strip_html(title, 140),
+                "url": url,
+                "snippet": _strip_html(snippet_m.group(1), 240) if snippet_m else "",
+            }
+        )
+        if len(out) >= max_results:
+            break
+    if not out:
+        _LAST_SEARCH_ERROR["bing"] = _zero_parse_note(host)
+    return out
+
+
+def _search_via_mojeek(query: str, max_results: int) -> List[Dict[str, str]]:
+    """(#103) The fourth no-key witness: Mojeek — an independent index
+    with its own crawler, historically the most bot-patient of the open
+    engines; its result anchors carry class="title"."""
+    host = "www.mojeek.com"
+    resp = _fetch(
+        "https://" + host + "/search?q=" + urllib.parse.quote(query),
+        timeout_s=_NOKEY_SEARCH_TIMEOUT_S,
+        max_bytes=3_000_000,
+    )
+    if resp is None:
+        _LAST_SEARCH_ERROR["mojeek"] = (
+            f"{host} unreachable from this egress (datacenter IP block / timeout)"
+        )
+        return []
+    out: List[Dict[str, str]] = []
+    seen: set = set()
+    for href, title_html in _anchors_with_class(resp.text, "title"):
+        if not href.startswith("http") or href in seen:
+            continue
+        seen.add(href)
+        out.append(
+            {"title": _strip_html(title_html, 140), "url": href, "snippet": ""}
+        )
+        if len(out) >= max_results:
+            break
+    if not out:
+        _LAST_SEARCH_ERROR["mojeek"] = _zero_parse_note(host)
+    return out
+
+
 def search_web(query: str, max_results: int = 8) -> List[Dict[str, str]]:
-    """The unified search: Gemini grounding first (the real index, Pakistan-
-    relevant), the DDG HTML endpoint second. Both fail soft."""
-    for backend in (_search_via_gemini, _search_via_ddg):
+    """The unified search (#103 ladder): Gemini grounding first (the real
+    index, Pakistan-relevant), then FOUR independent no-key witnesses —
+    ddg html, ddg lite, bing html, mojeek — each capped at 8s so the whole
+    ladder stays far inside the 282s turn wall. Every backend fail-soft;
+    the last error of each stays readable via last_search_error()."""
+    for backend in (
+        _search_via_gemini,
+        _search_via_ddg,
+        _search_via_ddg_lite,
+        _search_via_bing,
+        _search_via_mojeek,
+    ):
         results = backend(query, max_results)
         if results:
             return results

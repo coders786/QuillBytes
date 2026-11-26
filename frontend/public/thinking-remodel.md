@@ -105,8 +105,11 @@ one unforgivable answer.
   encoding-safe) and the text rides the turn — the model reads the typed
   document with its own eyes. `backend/app/services/doc_text.py`.
 - **THE WEB SEARCH TOOL (2026-11-26):** the open web on demand —
-  `web_search` in the tool roster, grounded through the same chain as the
-  book radar; results are the truth, wire-down is said honestly.
+  `web_search` in the tool roster, grounded through the search ladder
+  (#103: Gemini grounding -> DDG html -> DDG lite -> Bing html -> Mojeek,
+  four independent no-key witnesses at a hard 8s cap each); results are
+  the truth, wire-down is said honestly, and a challenge page is weather,
+  never a genuine "the web has nothing".
 - **THE BOOK RADAR (#66) + THE PREDICTOR (#79):** the standing research
   passes — every exam turn rides research; caches make repeats free.
 
