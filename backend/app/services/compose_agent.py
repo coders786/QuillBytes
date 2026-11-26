@@ -1869,6 +1869,13 @@ def _sectioned_paper_round(
     deadline = float(state.get("_turn_deadline") or 0.0)
     intake = state.get("intake") or {}
     research_note = bs.author_note(state.get("book_sources"))
+    # THE PAPER BRIEF (#101, the topic-drift fix): the section briefs ride
+    # the session's ACCUMULATED ask — the original exam ask (which carries
+    # the teacher's TOPICS) plus the current turn's variant words ("make it
+    # unsolved") — never the bare follow-up alone. The live repro: a
+    # "make it unsolved" brief alone produced an off-syllabus paper (civics
+    # questions in an Urdu-lazmi paper!).
+    ask = str(state.get("_paper_brief") or "").strip() or (user_text or instruction or "")
 
     # THE PREDICTION-LITE SCORER (#100): an explicit prediction ask computes
     # its chance buckets IN CODE from the research digest's real text — the
@@ -1887,7 +1894,7 @@ def _sectioned_paper_round(
         f"{user_text or ''} {instruction or ''}"
     ):
         digest_text = bs.digest_for_prompt(pred_bundle, 3000)
-        topics_text = str(intake.get("topics") or "") or (user_text or "")
+        topics_text = str(intake.get("topics") or "") or ask
         pred_labels = pa.prediction_labels(topics_text, digest_text)
         if pred_labels:
             _emit_progress(progress, {
@@ -1900,7 +1907,10 @@ def _sectioned_paper_round(
         subject = "Urdu" if language == "urdu" else "Sindhi"
     ctx = {
         "school": str(intake.get("school_name") or "").strip(),
-        "exam_title": pa.exam_title_for(user_text or "", intake, language),
+        # THE BRIEF carries the exam type ("urdu lazmi final term" lives in
+        # the ORIGINAL ask, not the follow-up "make it unsolved") — the
+        # regenerated paper keeps its Annual/Final identity. (#101)
+        "exam_title": pa.exam_title_for(ask, intake, language),
         "subject": subject,
         "class_label": str(
             intake.get("class_or_grade")
@@ -1938,7 +1948,7 @@ def _sectioned_paper_round(
     def _drive_section(spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         sys_p = pa.section_system_prompt(language)
         user_p = pa.section_user_prompt(
-            bp, spec, user_text or instruction, language,
+            bp, spec, ask, language,
             research_note, pa.prediction_section_note(pred_labels),
         )
         last: List[float] = [time.time()]
@@ -2915,10 +2925,22 @@ def _author_candidate(
     _bp_state = state.get("_blueprint")
     _base_id = str(state.get("_template_base_id") or "")
     _teacher_picked = bool(base_html) and not _base_id.startswith("tpl_exam_solved_")
+    # THE LINEAGE LAW (#101, the user's "the second paper is not coming"):
+    # the exam-net lineage is identified by its TEMPLATE (tpl_exam_solved_*),
+    # never by the mutable origin tag — the #99 safety net lands the seed
+    # lineage as origin="author", which made every FOLLOW-UP content turn
+    # ("make it unsolved", "change the marks") forget the paper was the
+    # exam-net's, skip the sectioned code renderer, and fall to the giant
+    # single-call author — the exact wire shape that dies whole on a
+    # degraded hour. The template field is stamped by BOTH landing paths
+    # and append_version never touches it: the lineage remembers itself.
     _seed_current = (
         current is not None
         and current.get("kind") == "html"
-        and str(current.get("origin") or "") == "exam-template"
+        and (
+            str(current.get("origin") or "") == "exam-template"
+            or str(current.get("template") or "").startswith("tpl_exam_solved_")
+        )
     )
     if (
         isinstance(_bp_state, dict)
@@ -5170,6 +5192,22 @@ def run_agent_turn(
         user_parts = non_text + ([types.Part.from_text(text="\n\n".join(texts))] if texts else [])
         contents = [types.Content(role="user", parts=user_parts)]
 
+    # THE PAPER BRIEF (#101, the topic-drift fix): a follow-up paper turn
+    # ("make it unsolved", "change the marks") carries the VARIANT, not the
+    # topics — the topics live in the session's ORIGINAL exam ask. Walk the
+    # history backwards for the latest teacher message that names an exam
+    # paper and join it under the current words: the sectioned briefs ride
+    # both, so the regenerated questions stay on the teacher's syllabus.
+    _paper_brief = (user_text or "").strip()
+    if history:
+        for _m in reversed(history):
+            if not isinstance(_m, dict) or _m.get("role") != "teacher":
+                continue
+            _t = str(_m.get("text") or "").strip()
+            if _t and _exam_ask(_t) and _t != _paper_brief:
+                _paper_brief = f"{_t}\n{_paper_brief}".strip()
+                break
+
     state: Dict[str, Any] = {
         "intake": normalized_intake,
         "paper": None,
@@ -5201,6 +5239,13 @@ def run_agent_turn(
         # THE SECTIONED AUTHOR'S SPEC (#100): the blueprint dict itself (the
         # note is for prompts; the dict drives the sectioned round).
         "_blueprint": _blueprint,
+        # THE PAPER BRIEF (#101, the topic-drift fix): the session's
+        # accumulated paper ask — the original exam ask from the history
+        # (which carries the teacher's TOPICS) joined with the current
+        # turn's words (which carry the VARIANT: "make it unsolved"). A
+        # follow-up turn's section briefs ride BOTH — the questions stay on
+        # the teacher's syllabus instead of drifting off-paper.
+        "_paper_brief": _paper_brief,
     }
     if _book_bundle is not None:
         state["book_sources"] = [_book_bundle]
@@ -5536,6 +5581,10 @@ def run_agent_turn(
         # and burns latency, so the loop resolves it once; the executor only
         # does the bookkeeping + replays the gate's verdict.
         author_requested = any(name == TOOL_AUTHOR_DOCUMENT for name, _ in calls)
+        # THE LANDING TRUTH's anchor (#101): the turn's OWN record that the
+        # brain asked the author engine for a change — the deterministic
+        # change-intent the final reply is judged against.
+        state["_author_requested"] = author_requested
         if author_requested and state.get("_author_candidate") is None and state.get("_author_blocked") is None:
             a_args = next((a for n, a in calls if n == TOOL_AUTHOR_DOCUMENT), {})
             operation = str(a_args.get("operation") or "create").strip().lower()
@@ -6346,21 +6395,30 @@ def run_agent_turn(
         (_doc_now or {}).get("title") if isinstance(_doc_now, dict) else None,
     )
 
-    # THE FALSE-SUCCESS NET (#99, caught LIVE on production in this very
-    # delivery's E2E): the author engine failed all its bounded attempts and
-    # the lite brain still answered "Tayar hai — paper screen par aa gaya
-    # hai. Check kar lein." — A LIE. Only the v1 exam seed existed (the
-    # landing event never fired), and the teacher reads the lie as the
-    # parse confirmation the mandate complains about ("taking longer time to
-    # show IF the paper is correctly generated and parsed"). When this
-    # turn's author failed and the words CLAIM a landed document, the
-    # deterministic honest story replaces them — the teacher always knows
-    # the truth and owns the one-word retry.
+    # THE FALSE-SUCCESS NET — THE LANDING TRUTH LAW (#101, caught LIVE on
+    # production twice, the second time through the user's own screenshot:
+    # "Ho gaya — unsolved question paper tayyar hai, check karein." with NO
+    # second paper ever coming). #99 keyed the net on the FAILURE FLAGS —
+    # but several flag-less paths produce the same lie: the author request
+    # that never resolved, the blocked gate the brain misreads, the
+    # tool-call that died before a flag was set. The GROUND TRUTH is
+    # simpler and total: did THIS TURN land a document version? A reply
+    # that CLAIMS a landed document on a turn with a change intent (the
+    # brain's author request, a blocked gate, or a recorded failure) and
+    # NO landing event is a lie — the deterministic honest story replaces
+    # it. A question turn ("is the paper ready?") carries no change intent
+    # and answers freely — precision holds.
+    _landed_this_turn = any(
+        e.get("type") in _DOC_LANDED_TYPES for e in state["tool_events"]
+    )
     if (
         reply
+        and not _landed_this_turn
         and (
             state.get("_author_failed")
             or any(e.get("type") == "author_failed" for e in state["tool_events"])
+            or state.get("_author_requested")
+            or state.get("_author_blocked")
         )
         and _SUCCESS_CLAIM_RE.search(reply)
     ):

@@ -26,7 +26,7 @@ from app.services import compose_agent as ca
 from app.services import paper_author as pa
 from app.services import paper_blueprint as pb
 
-from test_compose_agent import _patch_agent
+from test_compose_agent import _patch_agent, GOOD_HTML
 
 
 BP_75 = pb.build_blueprint("bsek", "BSEK Karachi (Sindh)", 9, "language", 75)
@@ -594,3 +594,112 @@ def test_author_attempt_survives_the_real_pool_walk(monkeypatch):
     result = ca.run_agent_turn(None, [], ASK)
     assert result["document"] is not None, "THE AUTHOR MUST LAND THROUGH THE REAL POOL WALK"
     assert seen["author"] >= 1, "THE AUTHOR FAKE MUST HAVE RIDDEN THE WIRE"
+
+
+# ---------------------------------------------------------------------------
+# #101 — THE PAPER LINEAGE REMEMBERS ITSELF: the second paper comes, on
+# topic, and no done-claim survives a no-landing turn. (The user's own
+# screenshot: "Ho gaya — unsolved question paper tayyar hai" with NO second
+# paper — the safety-net landing stamped origin="author", the gate forgot
+# the seed lineage, the follow-up fell to the storm-prone giant call.)
+# ---------------------------------------------------------------------------
+
+def test_seed_lineage_survives_the_safety_net_landing(monkeypatch):
+    """THE LINEAGE LAW: a follow-up content turn on a paper that landed via
+    the SAFETY NET (origin="author", template=tpl_exam_solved_*) still rides
+    the sectioned round — the template field is the lineage, not the mutable
+    origin tag."""
+    rec = _patch_agent(
+        monkeypatch,
+        [
+            # turn 1: the sectioned round FAILS (storm) -> the safety net lands
+            {"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                        "args": {"operation": "create", "instruction": "urdu paper"}}]},
+            # turn 2: "make it unsolved" — must ride the SECTIONED round again
+            {"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                        "args": {"operation": "edit", "instruction": "make it unsolved"}}]},
+        ],
+    )
+    section_calls = {"n": 0}
+
+    def _dying_section(client, types, model, system, user_text, on_progress=None, mode_ref=None):
+        # a storm-dead section wire: the sectioned round falls to the net
+        section_calls["n"] += 1
+        return "not json at all"
+
+    monkeypatch.setattr(ca, "_section_model_call", _dying_section)
+    r1 = ca.run_agent_turn(None, [], ASK)
+    assert r1["document"] is not None  # the safety net landed the first paper
+    doc1 = r1["document"]
+    assert doc1.get("template", "").startswith("tpl_exam_solved_"), (
+        f"THE SEED LINEAGE MUST CARRY ITS TEMPLATE: {doc1.get('template')!r}"
+    )
+    # turn 2 rides the SAME session (document + history carried, like the UI)
+    section_calls["n"] = 0
+    r2 = ca.run_agent_turn(
+        None,
+        [{"role": "teacher", "text": ASK}, {"role": "assistant", "text": "Ho gaya"}],
+        "now make it unsolved. only question paper",
+        document=doc1,
+    )
+    assert section_calls["n"] >= 1, (
+        "THE FOLLOW-UP MUST RIDE THE SECTIONED ROUND — the lineage remembers "
+        f"itself (section calls fired: {section_calls['n']})"
+    )
+    assert r2["document"] is not None and r2["document"]["current"] >= 3
+
+
+def test_paper_brief_carries_the_original_topics(monkeypatch):
+    """THE TOPIC-DRIFT FIX: the follow-up's section briefs carry the session's
+    ORIGINAL exam ask (the topics live there) + the current variant words —
+    never the bare 'make it unsolved' alone (the live repro produced an
+    off-syllabus civics paper from a bare follow-up)."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                     "args": {"operation": "edit", "instruction": "make it unsolved"}}]}],
+    )
+    wire = _patch_section_wire(monkeypatch)
+    doc = ca.arch.new_document_artifact(
+        "doc_1", GOOD_HTML, template="tpl_exam_solved_ur", origin="author",
+    )
+    ca.run_agent_turn(
+        None,
+        [{"role": "teacher", "text": ASK}],
+        "now make it unsolved. only question paper",
+        document=doc,
+    )
+    assert wire["prompts"], "sections must have run"
+    briefs = "\n".join(wire["prompts"])
+    assert "naam deo maali" in briefs, "THE ORIGINAL TOPICS MUST RIDE THE FOLLOW-UP BRIEFS"
+    assert "unsolved" in briefs or "question paper" in briefs
+
+
+def test_landing_truth_law_swaps_the_lie_on_a_no_landing_turn(monkeypatch):
+    """THE LANDING TRUTH LAW: a done-claim reply on a turn where the brain
+    asked the author engine but NO landing event fired is a LIE — swapped
+    for the honest story, whatever flag-less path produced it."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                     "args": {"operation": "edit", "instruction": "make it unsolved"}}]}],
+        author_result="none",  # the author engine dies
+    )
+    monkeypatch.setattr(ca, "_section_model_call", lambda *a, **k: "not json at all")
+    doc = ca.arch.new_document_artifact(
+        "doc_1", GOOD_HTML, template="tpl_exam_solved_ur", origin="author",
+    )
+    result = ca.run_agent_turn(
+        None,
+        [{"role": "teacher", "text": ASK}],
+        "now make it unsolved. only question paper",
+        document=doc,
+    )
+    assert not any(
+        e.get("type") in ca._DOC_LANDED_TYPES for e in (result.get("tool_events") or [])
+    ), "NO LANDING MAY FIRE ON A DEAD TURN"
+    reply = result.get("reply") or ""
+    doc_out = result.get("document")
+    assert doc_out is None or doc_out.get("current", 1) == 1  # nothing new landed
+    assert "go on" in reply.lower(), "THE HONEST STORY OWNS THE RETRY"
+    assert not ca._SUCCESS_CLAIM_RE.search(reply), f"THE LIE MUST NOT SURVIVE: {reply[:120]}"
