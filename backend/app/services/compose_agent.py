@@ -1992,19 +1992,16 @@ def _sectioned_paper_round(
             instr = str((data or {}).get("instructions") or "")
             return {"instructions": instr, "items": items}
 
-        try:
-            return run_with_visible_retry(
-                lambda: _rotating(_get_or_build_client, _attempt, pass_key=True),
-                announce=_chain_announce(progress, chain),
-                attempts=len(chain.models),
-                pause=(
-                    (lambda s: None if (time.time() + 8.0) > deadline else time.sleep(s))
-                    if deadline
-                    else time.sleep
-                ),
-            )
-        except Exception:  # noqa: BLE001 — a dead section falls to the safety net
-            return None
+        return run_with_visible_retry(
+            lambda: _rotating(_get_or_build_client, _attempt, pass_key=True),
+            announce=_chain_announce(progress, chain),
+            attempts=len(chain.models),
+            pause=(
+                (lambda s: None if (time.time() + 8.0) > deadline else time.sleep(s))
+                if deadline
+                else time.sleep
+            ),
+        )
 
     for spec in bp.get("sections") or []:
         hb = _start_turn_heartbeat(
@@ -2014,6 +2011,22 @@ def _sectioned_paper_round(
         )
         try:
             data = _drive_section(spec)
+        except Exception as exc:  # noqa: BLE001 — a dead section falls to the safety net
+            # THE HONEST WIRE DIAG (#100): the exhaustion story rides the rail
+            # verbatim — class + message — so a degraded hour is READABLE
+            # (which shape died, on which engine), never a silent fall-through
+            # the ledger has to guess about.
+            _emit_progress(progress, {
+                "type": "status", "phase": "engine",
+                "message": (
+                    f"Section {spec.get('name')} ka wire masla — "
+                    f"{exc.__class__.__name__}: {str(exc)[:120]}"
+                ),
+            })
+            return None, (
+                f"section {spec.get('name')} wire failure: "
+                f"{exc.__class__.__name__}: {str(exc)[:140]}"
+            )
         finally:
             if hb is not None:
                 hb.set()
