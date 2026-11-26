@@ -17,6 +17,10 @@ export async function POST(req: Request) {
       typeof body?.conversationId === "string" && body.conversationId
         ? body.conversationId
         : null;
+    const chosenTemplate =
+      typeof body?.chosenTemplate === "string" && body.chosenTemplate
+        ? body.chosenTemplate
+        : undefined;
 
     if (!text) {
       return NextResponse.json(
@@ -29,6 +33,7 @@ export async function POST(req: Request) {
       text,
       conversationId,
       source: source as "chat" | "voice",
+      chosenTemplate,
     });
 
     return NextResponse.json(outcome);

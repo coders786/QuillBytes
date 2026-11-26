@@ -22,8 +22,12 @@ export default function Home() {
   const [sending, setSending] = useState(false);
   const [liveOpen, setLiveOpen] = useState(false);
   const [viewerDoc, setViewerDoc] = useState<DocFull | null>(null);
+  /** The pending paper request waiting for the teacher's template choice. */
+  const [templateAsk, setTemplateAsk] = useState<{ request: string } | null>(null);
   const activeConvRef = useRef<string | null>(null);
   activeConvRef.current = activeConvId;
+  const threadRef = useRef<SonarThread | null>(null);
+  threadRef.current = thread;
 
   /* ---------------- loaders ---------------- */
 
@@ -71,10 +75,11 @@ export default function Home() {
   /* ---------------- chat send (typed path) ---------------- */
 
   const handleSend = useCallback(
-    async (text: string) => {
+    async (text: string, chosenTemplate?: string) => {
       const clean = text.trim();
       if (!clean || sending) return;
       setSending(true);
+      setTemplateAsk(null);
       const tmpMsg = {
         id: `tmp-${Date.now()}`,
         role: "user" as const,
@@ -100,6 +105,7 @@ export default function Home() {
             conversationId: activeConvRef.current,
             text: clean,
             source: "chat",
+            chosenTemplate,
           }),
         });
         const data = await res.json();
@@ -117,6 +123,12 @@ export default function Home() {
           activeConvRef.current = newId;
           void refreshConversations();
         }
+        /* Golu asked for a template choice — remember the request so the
+           chips can re-fire it once the teacher picks one. */
+        const asked = (data.clientActions ?? []).some(
+          (a: ClientAction) => a.type === "show_templates"
+        );
+        if (asked) setTemplateAsk({ request: clean });
         await loadThread(newId);
         if ((data.changes?.length ?? 0) > 0) void refreshDocuments();
       } catch {
@@ -153,11 +165,18 @@ export default function Home() {
       for (const a of actions) {
         if (a.type === "open_chat") {
           setTab("chat");
-          setActiveConvId(a.id);
-          activeConvRef.current = a.id;
-          void loadThread(a.id);
+          setActiveConvId(a.id ?? null);
+          activeConvRef.current = a.id ?? null;
+          if (a.id) void loadThread(a.id);
         } else if (a.type === "open_document") {
-          void openDocument(a.id);
+          void openDocument(a.id ?? "");
+        } else if (a.type === "show_templates") {
+          /* Chips render inside the chat; the pending request is the last
+             teacher turn (typed or voice) from the thread. */
+          const lastUser = [...(threadRef.current?.messages ?? [])]
+            .reverse()
+            .find((m) => m.role === "user");
+          setTemplateAsk({ request: lastUser?.content ?? "" });
         }
       }
     },
@@ -193,6 +212,7 @@ export default function Home() {
     setActiveConvId(null);
     activeConvRef.current = null;
     setThread(null);
+    setTemplateAsk(null);
   }, []);
 
   /* ---------------- render ---------------- */
@@ -292,6 +312,13 @@ export default function Home() {
             onSend={(t) => void handleSend(t)}
             onOpenDoc={(id) => void openDocument(id)}
             onNewChat={newChat}
+            templateAsk={templateAsk}
+            onPickTemplate={(templateId) => {
+              const request =
+                templateAsk?.request ||
+                "Template chun liya hai — ab upar wala paper bana dein.";
+              void handleSend(request, templateId);
+            }}
           />
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto live-scroll">

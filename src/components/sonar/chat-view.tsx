@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { PAPER_TEMPLATES } from "@/lib/sonar/templates";
 import type { DocMeta, SonarThread } from "@/lib/sonar/types";
 
 const KIND_ICON: Record<string, typeof FileText> = {
@@ -34,12 +35,16 @@ export function ChatView({
   onSend,
   onOpenDoc,
   onNewChat,
+  templateAsk,
+  onPickTemplate,
 }: {
   thread: SonarThread | null;
   sending: boolean;
   onSend: (text: string) => void;
   onOpenDoc: (id: string) => void;
   onNewChat: () => void;
+  templateAsk: { request: string } | null;
+  onPickTemplate: (templateId: string) => void;
 }) {
   const [draft, setDraft] = useState("");
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -149,6 +154,46 @@ export function ChatView({
               <div className="flex items-center gap-2 rounded-2xl rounded-bl-sm border bg-card px-4 py-3 text-sm text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
                 Golu kaam kar raha hai...
+              </div>
+            </div>
+          )}
+
+          {/* THE TEMPLATE DOOR — chips Golu opens when the teacher's paper
+              needs a layout choice. Tap one and the paper gets made. */}
+          {templateAsk && !sending && (
+            <div
+              className="rounded-2xl border-2 border-emerald-600/40 bg-emerald-50 p-4"
+              role="group"
+              aria-label="Paper template ki choice"
+            >
+              <p className="text-[15px] font-semibold text-emerald-900">
+                Kaunsa template chahiye?
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Ek chip dabayein — foran wahin bana dega.
+              </p>
+              <div className="mt-3 grid gap-2">
+                {PAPER_TEMPLATES.map((t) => (
+                  <button
+                    key={t.id}
+                    onClick={() => onPickTemplate(t.id)}
+                    disabled={sending}
+                    className="flex min-h-12 w-full items-center gap-3 rounded-xl border bg-card px-4 py-2.5 text-left transition hover:border-emerald-600 hover:bg-accent disabled:opacity-50"
+                    aria-label={`Template chunein: ${t.label}`}
+                  >
+                    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-600">
+                      <FileText className="h-4 w-4 text-white" aria-hidden />
+                    </span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block text-[15px] font-semibold">
+                        {t.label}
+                      </span>
+                      <span className="block text-xs text-muted-foreground">
+                        {t.desc}
+                      </span>
+                    </span>
+                  </button>
+                ))}
               </div>
             </div>
           )}

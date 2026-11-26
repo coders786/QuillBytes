@@ -1,5 +1,11 @@
 import { db } from "@/lib/db";
-import { executeTool, TOOL_MANUAL, type ExecutedTool } from "./agent-tools";
+import {
+  executeTool,
+  buildToolManual,
+  type ExecutedTool,
+  type TurnToolCtx,
+} from "./agent-tools";
+import { getTemplate } from "./templates";
 
 /**
  * The Sonar brain — ONE agent loop shared by typed chat AND live voice.
@@ -12,6 +18,8 @@ export type AgentTurn = {
   text: string;
   conversationId?: string | null;
   source: "chat" | "voice";
+  /** Set when the teacher tapped a template chip — skips the ask round-trip. */
+  chosenTemplate?: string;
 };
 
 export type ActivityItem = {
@@ -23,7 +31,10 @@ export type ActivityItem = {
 
 export type ChangeItem = NonNullable<ExecutedTool["change"]>;
 
-export type ClientAction = { type: "open_chat" | "open_document"; id: string };
+export type ClientAction = {
+  type: "open_chat" | "open_document" | "show_templates";
+  id?: string;
+};
 
 export type AgentOutcome = {
   conversationId: string;
@@ -46,15 +57,22 @@ Reply with ONLY a JSON object, no other text:
 - "tools": OPTIONAL list, max 3 per turn. Omit the key when you need none.
 - After you receive TOOL_RESULTS, reply again in the same JSON format.
 
+THE PAPER FLOW (follow in order):
+1. Teacher asks for a NEW paper/worksheet. If they already NAMED the style (MCQ, fill in the blanks, annual exam, class test), map it to the matching template id yourself. If NOT named: call ask_template_selection FIRST — chips appear on their screen — and in "say" ask which template they want. NEVER create a paper without a chosen template.
+2. Once the template is known (their words, a picked chip, or a marker in the conversation), call create_document WITH "template": the engine researches real model papers on the web, plans the questions, and prints the exact layout. Put every detail (class, subject, topics, marks, count, language) into "brief".
+3. Teacher wants changes in an existing paper -> read_document (if you need its id, use the conversation context below or search_all), then edit_document with a clear instruction. The engine carries the paper's full content itself.
+4. Letters/notes need no template — create_document directly.
+
+QUESTION-PAPER LAW: papers are QUESTION papers ONLY. If asked for answers or a solved version, politely explain aap sirf question paper bana sakte hain.
+
 RULES:
 - The user's words may come from VOICE transcription — small typos or odd spellings are normal; interpret generously.
-- To make/changes papers: use create_document / edit_document. For edits, read_document first, then edit_document.
 - When the user refers to "the paper/chat" without ids and it is ambiguous, use look_around or search_all instead of guessing.
 - If something fails, say so honestly in simple words and suggest what to do next.
 - You work for the teacher: never mention tools, JSON, engines, or technical words in "say".
 `.trim();
 
-const appSnapshot = async () => {
+const appSnapshot = async (conversationId: string | null) => {
   try {
     const [chatCount, docCount] = await Promise.all([
       db.conversation.count(),
@@ -70,9 +88,38 @@ const appSnapshot = async () => {
       take: 5,
       select: { id: true, title: true },
     });
-    return { chatCount, docCount, recentChats, recentDocs };
+    /* The current conversation's own papers — "the paper" always resolves. */
+    const conversationDocs = conversationId
+      ? await db.document.findMany({
+          where: { conversationId },
+          orderBy: { updatedAt: "desc" },
+          select: { id: true, title: true, kind: true, version: true },
+        })
+      : [];
+    return { chatCount, docCount, recentChats, recentDocs, conversationDocs };
   } catch {
-    return { chatCount: 0, docCount: 0, recentChats: [], recentDocs: [] };
+    return {
+      chatCount: 0,
+      docCount: 0,
+      recentChats: [],
+      recentDocs: [],
+      conversationDocs: [],
+    };
+  }
+};
+
+/** THE PAST CONTEXT CACHE — recent turns of THIS conversation ride into the
+ * loop, so conversational edits and references keep their memory. */
+const recentHistory = async (conversationId: string, limit = 12) => {
+  try {
+    const rows = await db.message.findMany({
+      where: { conversationId },
+      orderBy: { createdAt: "desc" },
+      take: limit,
+    });
+    return rows.reverse(); // oldest -> newest
+  } catch {
+    return [];
   }
 };
 
@@ -125,7 +172,16 @@ export async function runAgentTurn(turn: AgentTurn): Promise<AgentOutcome> {
   });
 
   /* 3. Run the tool loop -------------------------------------------------- */
-  const snapshot = await appSnapshot();
+  const snapshot = await appSnapshot(conversationId);
+  const history = conversationId ? await recentHistory(conversationId) : [];
+  const historyLines = history
+    .filter((m) => m.content.trim())
+    .map(
+      (m) =>
+        `${m.role === "user" ? "teacher" : "golu"}: ${m.content.slice(0, 240).replace(/\s+/g, " ")}`
+    );
+  const chosen = turn.chosenTemplate ? getTemplate(turn.chosenTemplate) : null;
+
   const messages: Array<{ role: "assistant" | "user"; content: string }> = [
     { role: "assistant", content: SYSTEM_PROMPT },
     {
@@ -134,14 +190,29 @@ export async function runAgentTurn(turn: AgentTurn): Promise<AgentOutcome> {
     },
     {
       role: "assistant",
-      content: TOOL_MANUAL,
+      content: buildToolManual(),
     },
-    { role: "user", content: text },
   ];
+
+  if (historyLines.length > 0) {
+    messages.push({
+      role: "assistant",
+      content: `THIS CONVERSATION SO FAR (past context cache):
+${historyLines.join("\n")}`,
+    });
+  }
+  if (chosen) {
+    messages.push({
+      role: "assistant",
+      content: `THE TEACHER JUST PICKED A TEMPLATE CHIP on their screen: "${chosen.label}" (template id: "${chosen.id}"). Call create_document NOW with template "${chosen.id}" — do NOT call ask_template_selection again. Carry every detail of the teacher's request into "brief".`,
+    });
+  }
+  messages.push({ role: "user", content: text });
 
   const activity: ActivityItem[] = [];
   const changes: ChangeItem[] = [];
   const clientActions: ClientAction[] = [];
+  const turnCtx: TurnToolCtx = { templateAsked: false };
   let firstCreatedDocId: string | undefined;
   let reply = "";
 
@@ -174,7 +245,8 @@ export async function runAgentTurn(turn: AgentTurn): Promise<AgentOutcome> {
       if (!t || typeof t.name !== "string") continue;
       const executed = await executeTool(
         { name: t.name, args: (t.args ?? {}) as Record<string, unknown> },
-        conversationId
+        conversationId,
+        turnCtx
       );
       activity.push({
         tool: executed.name,
@@ -213,7 +285,7 @@ export async function runAgentTurn(turn: AgentTurn): Promise<AgentOutcome> {
         anyClientAction
           ? "(Note: the requested item was already opened on the user's screen.)"
           : ""
-      }\nContinue in the SAME strict JSON format. If everything the user asked is done, reply with the final "say" and no tools.`,
+      }${turnCtx.templateAsked ? "\n(STRICT: template chips are on the teacher's screen — do NOT create any paper this turn. Ask which template they want and wait.)" : ""}\nContinue in the SAME strict JSON format. If everything the user asked is done, reply with the final "say" and no tools.`,
     });
   }
 

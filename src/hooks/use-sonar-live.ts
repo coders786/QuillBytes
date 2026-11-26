@@ -33,7 +33,10 @@ type TurnResponse = {
   reply: string;
   activity: LiveActivity[];
   changes: LiveChange[];
-  clientActions: { type: "open_chat" | "open_document"; id: string }[];
+  clientActions: {
+    type: "open_chat" | "open_document" | "show_templates";
+    id?: string;
+  }[];
   documentId?: string;
 };
 

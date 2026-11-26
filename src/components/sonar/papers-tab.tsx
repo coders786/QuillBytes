@@ -4,6 +4,10 @@ import { useMemo, useState } from "react";
 import { FileText, PenLine, BookOpen, StickyNote, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import {
+  looksLikeHtmlDoc,
+  sanitizePaperHtml,
+} from "@/lib/sonar/templates";
 import type { DocMeta } from "@/lib/sonar/types";
 
 const KIND_ICON: Record<string, typeof FileText> = {
@@ -98,12 +102,24 @@ export function PaperViewer({
   onClose: () => void;
 }) {
   if (!doc) return null;
+  const isHtmlDoc = looksLikeHtmlDoc(doc.content);
 
   const print = () => {
     const w = window.open("", "_blank");
     if (!w) return;
-    w.document.write(
-      `<html><head><title>${doc.title}</title><style>
+    if (isHtmlDoc) {
+      /* The paper fragment is self-contained (inline styles) — print it as-is. */
+      w.document.write(
+        `<!doctype html><html><head><meta charset="utf-8"><title>${doc.title
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")}</title><style>
+          body{margin:0;background:#ffffff;font-family:Georgia,'Traditional Arabic',serif;}
+          @page{margin:14mm;}
+        </style></head><body>${sanitizePaperHtml(doc.content)}</body></html>`
+      );
+    } else {
+      w.document.write(
+        `<html><head><title>${doc.title}</title><style>
         body{font-family:Georgia,serif;max-width:720px;margin:40px auto;padding:0 24px;line-height:1.5;}
         pre{white-space:pre-wrap;font-family:inherit;font-size:15px;}
         h1{font-size:20px;border-bottom:2px solid #222;padding-bottom:8px;}
@@ -112,7 +128,8 @@ export function PaperViewer({
         .replace(/&/g, "&amp;")
         .replace(/</g, "&lt;")}</pre>
       </body></html>`
-    );
+      );
+    }
     w.document.close();
     w.focus();
     w.print();
@@ -123,7 +140,7 @@ export function PaperViewer({
       className="fixed inset-0 z-50 flex flex-col bg-black/50 p-0 md:p-6"
       role="dialog"
       aria-modal="true"
-      aria-label={`Paper: ${doc.title}`}
+      aria-label={`Paper: ${doc?.title ?? ""}`}
       onClick={(e) => {
         if (e.target === e.currentTarget) onClose();
       }}
@@ -131,9 +148,9 @@ export function PaperViewer({
       <div className="flex min-h-0 flex-1 flex-col bg-background md:mx-auto md:max-w-2xl md:rounded-2xl md:border md:shadow-2xl">
         <header className="flex items-center justify-between gap-3 border-b px-4 py-3">
           <div className="min-w-0">
-            <h2 className="truncate text-base font-bold">{doc.title}</h2>
+            <h2 className="truncate text-base font-bold">{doc?.title}</h2>
             <p className="text-xs text-muted-foreground">
-              {doc.kind} · v{doc.version} · A4 print ready
+              {doc?.kind} · v{doc?.version} · A4 print ready
             </p>
           </div>
           <div className="flex shrink-0 gap-2">
@@ -156,10 +173,22 @@ export function PaperViewer({
             </Button>
           </div>
         </header>
-        <div className="min-h-0 flex-1 overflow-y-auto live-scroll px-5 py-5">
-          <pre className="whitespace-pre-wrap font-sans text-[17px] leading-relaxed md:text-base">
-            {doc.content}
-          </pre>
+        <div className="min-h-0 flex-1 overflow-y-auto live-scroll px-3 py-4 sm:px-5">
+          {doc && isHtmlDoc ? (
+            /* THE MODEL-PAPER SHEET — the paper's own layout, mounted on the
+               app's card token (no grey, no offset: white sheet on token bg). */
+            <div
+              className="mx-auto max-w-[720px] overflow-hidden rounded-xl border bg-card shadow-sm"
+              data-testid="paper-html-sheet"
+              dangerouslySetInnerHTML={{
+                __html: sanitizePaperHtml(doc.content),
+              }}
+            />
+          ) : (
+            <pre className="whitespace-pre-wrap font-sans text-[17px] leading-relaxed md:text-base">
+              {doc?.content}
+            </pre>
+          )}
         </div>
         <footer className="border-t px-4 py-2 text-center text-xs text-muted-foreground">
           Jo aap dekh rahe hain wahi print hoga.

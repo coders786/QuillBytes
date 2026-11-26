@@ -1,5 +1,19 @@
 # TESTING.md — only what was actually tested (ship #24, 2026-11-24)
 
+## Verified green (#26 template door + HTML paper engine, 2026-11-26)
+- `bunx tsc --noEmit -p tsconfig.json` — zero errors in `src/`; `bun run lint` — clean
+- E2E Turn A (curl, real LLM): paper request WITHOUT template → `ask_template_selection` fires, `show_templates` clientAction returned, ZERO documents created (pipeline-enforced: create_document refuses `awaiting_teacher_choice` once the ask fired in the same turn)
+- E2E Turn B (curl): chip pick `chosenTemplate=annual_exam` → paper created v1 as full HTML (`<!--sonarpaper-v1` marker, `sd-paper` div, bordered header table, 10 numbered questions, inline `____` blanks) — NO answer key, NO ruled writing lines (renderer has no answer fields at all)
+- E2E Turn C (curl): conversational edit "sirf 5 sawal rakhein + title Class 6" → `edit_document` carried the FULL previous HTML, returned FULL edited HTML → v2, 5 questions, title updated, structure intact (2721 bytes), still no answers
+- Answer-key refusal (curl): "answer key bana dein" → honest refusal in Roman Urdu, zero changes
+- Web search research live: AgentEvent rows `web_search_research` on BOTH paper creations ("Model paper research web search se hui")
+- Past context cache: brain loop carries last 12 conversation turns + current conversation's docs — the chip-pick turn (bare "ye wala bana dein") produced the correct paper from the cached request
+- Renderer unit checks (bun): Sindhi spec → `dir="rtl"` + Sindhi header labels (شاگرد جو نالو / ڪل مارڪون) + "سوال" heading; `computeTotalMarks` exact ("25" as declared); mcq/class_test totals computed in code (`n × per`, sum); `sanitizePaperHtml` strips script/on*/iframe, keeps paper; `stripAnswerSections` removes Answer Key heading, keeps questions
+- Mobile 390×844 (agent-browser): suggestion bubble tap → 4 template chips render (44px+ rows, emerald token panel) → "Annual Exam" chip tap → doc card lands → viewer opens HTML sheet: white `--card` bg lab(100 0 0), 1px token border, 720px centered, table collapse, questions live, `scrollWidth == 390`, zero console errors
+- Desktop 1280×800 regression: footer bottom == viewport, zero dialogs, zero page errors; chips cleared after pick
+- Fixed en route: PaperViewer null-doc guard regression (empty dialog overlay caught live in first snapshot, restored `if (!doc) return null`); templates.ts client/server split (SDK author moved to server-only agent-tools — client bundle was pulling `fs/promises` via the SDK import trace)
+
+
 ## Verified green (#25 sight pass, 2026-11-26)
 - `bunx tsc --noEmit -p tsconfig.json` — zero errors in `src/` (examples/+skills/ sandbox scaffolding errors pre-existing, untouched)
 - `bun run lint` — zero errors
