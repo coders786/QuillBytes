@@ -1957,7 +1957,13 @@ def _sectioned_paper_round(
             data = pa.parse_section_json(raw)
             return pa.normalize_section_items(data, spec, language)
 
-        def _attempt(client: Any) -> Optional[Dict[str, Any]]:
+        def _attempt(client: Any, _key: Any = None) -> Optional[Dict[str, Any]]:
+            # (_key rides the _rotating(pass_key=True) contract — the section
+            # wire needs no per-key cache, but the signature must ACCEPT it:
+            # the live TypeError "takes 1 positional argument but 2 were
+            # given" killed every section attempt before the wire ever saw
+            # one — the harness fake passed one arg, the real pool walk
+            # passes two.)
             raw = _run_with_stall_guard(
                 lambda: _section_model_call(
                     client, types, chain.current, sys_p, user_p,
@@ -2989,7 +2995,15 @@ def _author_candidate(
         )
         return max(20.0, min(_AUTHOR_WALL_S, remaining))
 
-    def _author_attempt(client: Any) -> Optional[str]:
+    def _author_attempt(client: Any, _key: Any = None) -> Optional[str]:
+        # (_key rides the _rotating(pass_key=True) contract — REGRESSION
+        # FOUND ON PROD (#100): #99's stall-guard refactor dropped the key
+        # param while keeping pass_key=True, so EVERY author call since #99
+        # died on "takes 1 positional argument but 2 were given" BEFORE the
+        # wire ever saw one — the harness fake called fn(object()) and hid
+        # it. The wire-storm verdicts stacked on top of a dead author; the
+        # wiring pin (test_section_round_survives_the_real_pool_walk's
+        # sibling below) makes the two-arg contract unshippable-to-break.)
         if _deadline and (time.time() + 18.0) > _deadline:
             raise RuntimeError(
                 "Gemini author attempt skipped past its wall (the visible retry takes over)"

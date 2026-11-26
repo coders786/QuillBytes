@@ -536,3 +536,61 @@ def test_section_rides_walk_the_full_chain(monkeypatch):
     result = ca.run_agent_turn(None, [], ASK)
     assert result["document"] is not None, "THE PAPER MUST LAND ON LITE"
     assert "gemini-3.5-flash-lite" in seen["models"], "LITE MUST RIDE"
+
+
+# The REAL pool walk, captured before any patching — the wiring pin's spine.
+REAL_ROTATING = ca._rotating
+
+
+def test_section_round_survives_the_real_pool_walk(monkeypatch):
+    """THE WIRING PIN (the live TypeError law, found on prod): the sectioned
+    round must run through the REAL _rotating pool walk — which calls
+    fn(client, key) under pass_key=True — not just the harness fake. The
+    first prod deploy died on '_attempt() takes 1 positional argument but 2
+    were given' with every mocked pin green; this pin makes that class
+    impossible to ship again."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                     "args": {"operation": "create", "instruction": "urdu paper"}}]}],
+    )
+    monkeypatch.setattr(ca, "_rotating", REAL_ROTATING)
+    monkeypatch.setattr(ca, "_get_or_build_client", lambda key, timeout_ms=None: object())
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
+    monkeypatch.setattr(
+        ca, "_section_model_call",
+        lambda client, types, model, system, user_text, on_progress=None, mode_ref=None: (
+            '{"instructions": "حل کریں", "items": ['
+            '{"q": "سوال ۱", "options": ["ا", "ب", "ج", "د"], "marks": 1},'
+            '{"q": "سوال ۲", "marks": 4}]}'
+        ),
+    )
+    result = ca.run_agent_turn(None, [], ASK)
+    assert result["document"] is not None, "THE SECTIONED ROUND MUST LAND THROUGH THE REAL POOL WALK"
+
+
+def test_author_attempt_survives_the_real_pool_walk(monkeypatch):
+    """THE WIRING PIN'S SIBLING — THE AUTHOR (#99's hidden regression, found
+    on prod): #99's stall-guard refactor dropped the key param while keeping
+    pass_key=True, so every author call since #99 died on '_author_attempt()
+    takes 1 positional argument but 2 were given' BEFORE the wire — the
+    harness fake called fn(object()) and hid it. The real pool walk must
+    carry the author's html through."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                     "args": {"operation": "create", "instruction": "urdu paper"}}]}],
+    )
+    monkeypatch.setattr(ca, "_rotating", REAL_ROTATING)
+    monkeypatch.setattr(ca, "_get_or_build_client", lambda key, timeout_ms=None: object())
+    monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
+    seen = {"author": 0}
+
+    def _fake_author(client, types, contents, **kw):
+        seen["author"] += 1
+        return "<!DOCTYPE html><html><body><div class='page'>wired author paper</div></body></html>"
+
+    monkeypatch.setattr(ca.arch, "author_document", _fake_author)
+    result = ca.run_agent_turn(None, [], ASK)
+    assert result["document"] is not None, "THE AUTHOR MUST LAND THROUGH THE REAL POOL WALK"
+    assert seen["author"] >= 1, "THE AUTHOR FAKE MUST HAVE RIDDEN THE WIRE"

@@ -98,7 +98,11 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
     queue = list(steps)
 
     def _fake_rotating(builder, fn, pass_key=False):
-        return fn(object())
+        # THE REAL CONTRACT (the #100 live TypeError law): pass_key=True
+        # hands fn the KEY STRING too — fn(client, key). The old fake called
+        # fn(object()) unconditionally, so any fn built for the two-arg
+        # contract passed every pin and died on the first real turn.
+        return fn(object(), "key-A") if pass_key else fn(object())
 
     def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         recorded["agent_calls"] += 1
