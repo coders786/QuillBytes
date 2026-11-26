@@ -37,7 +37,7 @@ export default function RootLayout({
 }) {
   return (
     <html lang="en">
-      <body className="bg-zinc-100 text-zinc-900 antialiased">
+      <body className="bg-white text-zinc-900 antialiased">
         {children}
         {/* The offline shell (#89): registers the service worker that lets
             the app open with no internet at all. Renders nothing. */}
