@@ -493,3 +493,46 @@ def test_author_transport_death_falls_back_to_blocking():
     )
     assert out is not None and "transport law paper" in out
     assert calls["stream"] == 1 and calls["blocking"] == 1
+
+
+def test_section_chain_reaches_lite_at_position_two():
+    """THE STORM LAW (the live oracle, 2026-11-26): 3.5/3.7/3.8-flash all
+    503'd 'high demand' while gemini-3.5-flash-lite answered in 598ms — and
+    the section walk (dispatch default: 3 attempts) exhausted at index 3,
+    NEVER REACHING lite at index 4. The section chain now carries lite at
+    position TWO and rides the chain's FULL length."""
+    chain = ca._EngineChain("gemini-3.5-flash", prefer="gemini-3.5-flash-lite")
+    assert chain.models[0] == "gemini-3.5-flash"  # the routed pick rides first
+    assert chain.models[1] == "gemini-3.5-flash-lite"  # the storm engine second
+    assert len(chain.models) == len(ca._ENGINE_CHAIN)  # the full roster rides
+    assert ca._EngineChain("gemini-3.5-flash-lite").models[0] == "gemini-3.5-flash-lite"
+    # an explicit pick outside the roster still leads; lite still sits second
+    chain2 = ca._EngineChain("gemma-4-test", prefer="gemini-3.5-flash-lite")
+    assert chain2.models[0] == "gemma-4-test" and chain2.models[1] == "gemini-3.5-flash-lite"
+
+
+def test_section_rides_walk_the_full_chain(monkeypatch):
+    """A section whose head engines keep dying walks to the chain's END —
+    the lite ride lands the section (the paper lands on the one healthy
+    engine), never an exhausted-at-3 walk that never tried it."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                     "args": {"operation": "create", "instruction": "urdu paper"}}]}],
+    )
+    seen = {"models": []}
+
+    def _dying_then_lite(client, types, model, system, user_text, on_progress=None, mode_ref=None):
+        seen["models"].append(model)
+        if model != "gemini-3.5-flash-lite":
+            exc = RuntimeError("503 UNAVAILABLE high demand")
+            exc.code = 503
+            raise exc
+        return (
+            '{"instructions": "حل کریں", "items": [{"q": "سوال", "options": ["ا", "ب", "ج", "د"], "marks": 1}]}'
+        )
+
+    monkeypatch.setattr(ca, "_section_model_call", _dying_then_lite)
+    result = ca.run_agent_turn(None, [], ASK)
+    assert result["document"] is not None, "THE PAPER MUST LAND ON LITE"
+    assert "gemini-3.5-flash-lite" in seen["models"], "LITE MUST RIDE"

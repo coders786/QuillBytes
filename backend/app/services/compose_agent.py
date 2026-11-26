@@ -1679,14 +1679,18 @@ _ENGINE_CHAIN: List[str] = [
 _ENGINE_CHAIN_CURSOR = {"i": 0}
 
 
-def _healthy_chain(head: Optional[str] = None) -> List[str]:
+def _healthy_chain(head: Optional[str] = None, prefer: Optional[str] = None) -> List[str]:
     """The chain ordered cursor-first (the model that last answered goes
     first), with `head` forced to the front when it is a known engine — the
     teacher's pick / the router's route always rides FIRST; the chain only
     matters when that engine is sick. AN EXPLICIT PICK OUTSIDE THE CHAIN
     (the #85 test models — the gemma family) rides FIRST TOO, with the
     chain behind it as the sickness net: a deliberate pick must never be
-    silently swapped for a default engine."""
+    silently swapped for a default engine. `prefer` (#100's SECTION RIDES):
+    a small-call ride slots ONE proven-cheap engine (the lite brain — today's
+    only healthy engine during the capacity storm, 598ms while every big
+    engine 503'd) at position TWO — the pick rides first, the paper still
+    LANDS when the pick's tier is capacity-dead."""
     n = len(_ENGINE_CHAIN)
     ordered = [_ENGINE_CHAIN[(_ENGINE_CHAIN_CURSOR["i"] + k) % n] for k in range(n)]
     if head in _ENGINE_CHAIN:
@@ -1695,6 +1699,12 @@ def _healthy_chain(head: Optional[str] = None) -> List[str]:
         # an explicit pick outside the chain (test model) leads; the chain
         # only answers when the pick itself is retryable-sick
         ordered = [head] + [m for m in ordered if m != head]
+    if (
+        prefer in _ENGINE_CHAIN
+        and len(ordered) > 1
+        and ordered[0] != prefer
+    ):
+        ordered = [ordered[0], prefer] + [m for m in ordered[1:] if m != prefer]
     return ordered
 
 
@@ -1704,8 +1714,8 @@ class _EngineChain:
     announce closure advances it so the hop lands BEFORE the next attempt
     fires — never a silent reroute)."""
 
-    def __init__(self, head: Optional[str]) -> None:
-        self.models = _healthy_chain(head if head in _ENGINE_CHAIN else head)
+    def __init__(self, head: Optional[str], prefer: Optional[str] = None) -> None:
+        self.models = _healthy_chain(head if head in _ENGINE_CHAIN else head, prefer=prefer)
         self.idx = 0
         self.hopped_from: Optional[str] = None
         self.hopped_to: Optional[str] = None
@@ -1915,7 +1925,14 @@ def _sectioned_paper_round(
         ),
     })
 
-    chain = _EngineChain(model)
+    # THE STORM LAW (#100, the live oracle): sections are SMALL calls — the
+    # chain carries the lite brain at position TWO (today's capacity storm:
+    # lite 598ms healthy while 3.5/3.7-flash 503'd 'high demand'), and the
+    # ride walks the chain's FULL length — a walk that stops at attempt 3
+    # (the dispatch default) never reaches lite at index 4, which is exactly
+    # how today's sections died: three capacity-dead engines, the one
+    # healthy engine never tried.
+    chain = _EngineChain(model, prefer="gemini-3.5-flash-lite")
     sections_data: List[Dict[str, Any]] = []
 
     def _drive_section(spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
@@ -1979,6 +1996,7 @@ def _sectioned_paper_round(
             return run_with_visible_retry(
                 lambda: _rotating(_get_or_build_client, _attempt, pass_key=True),
                 announce=_chain_announce(progress, chain),
+                attempts=len(chain.models),
                 pause=(
                     (lambda s: None if (time.time() + 8.0) > deadline else time.sleep(s))
                     if deadline
