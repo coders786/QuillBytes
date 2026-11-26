@@ -5,10 +5,17 @@ export const maxDuration = 120;
 
 const MAX_CHUNK = 950;
 
+/**
+ * Sentence-enders include Urdu danda (۔), Arabic question mark (؟) and
+ * Arabic comma (،) — otherwise a long Urdu reply never splits and rides
+ * to TTS as one giant chunk (the "Urdu speaking breaks" failure).
+ */
+const SENTENCE_RE = /[^.!?۔؟]+[.!?۔؟]+["']?\s*|[^.!?۔؟]+$/g;
+
 function splitForSpeech(text: string): string[] {
   const clean = text.replace(/\s+/g, " ").trim();
   if (clean.length <= MAX_CHUNK) return [clean];
-  const sentences = clean.match(/[^.!?]+[.!?]+["']?\s*/g) || [clean];
+  const sentences = clean.match(SENTENCE_RE) || [clean];
   const chunks: string[] = [];
   let current = "";
   for (const s of sentences) {

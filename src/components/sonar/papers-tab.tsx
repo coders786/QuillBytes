@@ -5,6 +5,7 @@ import { FileText, PenLine, BookOpen, StickyNote, Search } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
+  isRtlText,
   looksLikeHtmlDoc,
   sanitizePaperHtml,
 } from "@/lib/sonar/templates";
@@ -165,6 +166,36 @@ export function PaperViewer({
             <Button
               variant="outline"
               size="lg"
+              asChild
+              className="min-h-12 px-3 font-semibold"
+            >
+              <a
+                href={`/api/documents/${doc.id}/export?format=txt`}
+                download
+                aria-label={`TXT download: ${doc.title}`}
+                data-testid="export-txt"
+              >
+                TXT
+              </a>
+            </Button>
+            <Button
+              variant="outline"
+              size="lg"
+              asChild
+              className="min-h-12 px-3 font-semibold"
+            >
+              <a
+                href={`/api/documents/${doc.id}/export?format=docx`}
+                download
+                aria-label={`DOCX download: ${doc.title}`}
+                data-testid="export-docx"
+              >
+                DOCX
+              </a>
+            </Button>
+            <Button
+              variant="outline"
+              size="lg"
               onClick={onClose}
               aria-label="Band karein"
               className="min-h-12 px-4 font-semibold"
@@ -185,7 +216,12 @@ export function PaperViewer({
               }}
             />
           ) : (
-            <pre className="whitespace-pre-wrap font-sans text-[17px] leading-relaxed md:text-base">
+            <pre
+              dir="auto"
+              className={`whitespace-pre-wrap font-sans text-[17px] leading-relaxed md:text-base ${
+                isRtlText(doc?.content ?? "") ? "font-urdu" : ""
+              }`}
+            >
               {doc?.content}
             </pre>
           )}

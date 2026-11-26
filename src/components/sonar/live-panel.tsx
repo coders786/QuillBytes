@@ -26,6 +26,7 @@ import { Switch } from "@/components/ui/switch";
 import { ScrollArea } from "@/components/ui/scroll-area";
 import { Orb, PhaseLabel } from "@/components/sonar/orb";
 import { useSonarLive, type ClientAction } from "@/hooks/use-sonar-live";
+import { isRtlText } from "@/lib/sonar/templates";
 
 const TOOL_ICON: Record<string, typeof Eye> = {
   look_around: Eye,
@@ -38,6 +39,13 @@ const TOOL_ICON: Record<string, typeof Eye> = {
   edit_document: FilePen,
   open_chat: SquareArrowOutUpRight,
   open_document: SquareArrowOutUpRight,
+  web_search_research: Search,
+  pipeline_research: Search,
+  pipeline_constraints: List,
+  pipeline_pool: BookOpen,
+  pipeline_scoring: Activity,
+  pipeline_assembly: FileText,
+  pipeline_validation: Eye,
 };
 
 type UpgradeEvent = {
@@ -181,14 +189,24 @@ export function LivePanel({
             >
               {live.userText && (
                 <div className="flex justify-end">
-                  <p className="max-w-[85%] rounded-2xl rounded-br-sm bg-neutral-900 px-4 py-3 text-[17px] leading-relaxed text-white">
+                  <p
+                    dir={isRtlText(live.userText) ? "rtl" : "ltr"}
+                    className={`max-w-[85%] rounded-2xl rounded-br-sm bg-neutral-900 px-4 py-3 text-[17px] leading-relaxed text-white ${
+                      isRtlText(live.userText) ? "font-urdu text-right" : ""
+                    }`}
+                  >
                     {live.userText}
                   </p>
                 </div>
               )}
               {live.assistantText && (
                 <div className="flex justify-start">
-                  <p className="max-w-[85%] rounded-2xl rounded-bl-sm border bg-white px-4 py-3 text-[17px] leading-relaxed">
+                  <p
+                    dir={isRtlText(live.assistantText) ? "rtl" : "ltr"}
+                    className={`max-w-[85%] rounded-2xl rounded-bl-sm border bg-white px-4 py-3 text-[17px] leading-relaxed ${
+                      isRtlText(live.assistantText) ? "font-urdu text-right" : ""
+                    }`}
+                  >
                     {live.assistantText}
                   </p>
                 </div>

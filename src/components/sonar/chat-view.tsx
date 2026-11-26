@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { PAPER_TEMPLATES } from "@/lib/sonar/templates";
+import { isRtlText, PAPER_TEMPLATES } from "@/lib/sonar/templates";
 import type { DocMeta, SonarThread } from "@/lib/sonar/types";
 
 const KIND_ICON: Record<string, typeof FileText> = {
@@ -29,6 +29,8 @@ const SUGGESTIONS = [
   "Photosynthesis ke short notes banao",
 ];
 
+export type TurnActivity = { tool: string; summary: string; ok: boolean; at: string };
+
 export function ChatView({
   thread,
   sending,
@@ -37,6 +39,7 @@ export function ChatView({
   onNewChat,
   templateAsk,
   onPickTemplate,
+  turnActivity,
 }: {
   thread: SonarThread | null;
   sending: boolean;
@@ -45,6 +48,8 @@ export function ChatView({
   onNewChat: () => void;
   templateAsk: { request: string } | null;
   onPickTemplate: (templateId: string) => void;
+  /** The last turn's honest pipeline trace (research/planning/calculations). */
+  turnActivity: TurnActivity[] | null;
 }) {
   const [draft, setDraft] = useState("");
   const bottomRef = useRef<HTMLDivElement | null>(null);
@@ -98,6 +103,7 @@ export function ChatView({
               m.documentId
                 ? (thread?.documents ?? []).find((d) => d.id === m.documentId)
                 : undefined;
+            const rtl = isRtlText(m.content);
             return (
               <div
                 key={m.id}
@@ -105,7 +111,10 @@ export function ChatView({
               >
                 <div className="max-w-[88%] space-y-2">
                   <div
+                    dir={rtl ? "rtl" : "ltr"}
                     className={`whitespace-pre-wrap rounded-2xl px-4 py-3 text-[17px] leading-relaxed md:text-base ${
+                      rtl ? "font-urdu text-right" : ""
+                    } ${
                       m.role === "user"
                         ? "rounded-br-sm bg-neutral-900 text-white"
                         : "rounded-bl-sm border bg-card"
@@ -153,9 +162,36 @@ export function ChatView({
             <div className="flex justify-start">
               <div className="flex items-center gap-2 rounded-2xl rounded-bl-sm border bg-card px-4 py-3 text-sm text-muted-foreground">
                 <Loader2 className="h-4 w-4 animate-spin" aria-hidden />
-                Golu kaam kar raha hai...
+                Golu kaam kar raha hai... (research, planning, calculations)
               </div>
             </div>
+          )}
+
+          {/* THE HONEST PIPELINE RAIL — the last turn's real stages:
+              web research, planning, calculations, validation. */}
+          {turnActivity && turnActivity.length > 0 && !sending && (
+            <section
+              aria-label="Golu ne kya kiya"
+              className="rounded-xl border bg-muted/40 px-4 py-3"
+              data-testid="pipeline-rail"
+            >
+              <p className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+                Golu ne kya kiya — asli steps
+              </p>
+              <ul className="mt-2 space-y-1.5">
+                {turnActivity.slice(0, 10).map((a, i) => (
+                  <li key={`${a.tool}-${i}`} className="flex items-start gap-2 text-[13px]">
+                    <span
+                      className={`mt-1 inline-block h-2 w-2 shrink-0 rounded-full ${
+                        a.ok ? "bg-emerald-600" : "bg-amber-500"
+                      }`}
+                      aria-hidden
+                    />
+                    <span className="min-w-0 flex-1 text-foreground/90">{a.summary}</span>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
 
           {/* THE TEMPLATE DOOR — chips Golu opens when the teacher's paper

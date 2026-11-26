@@ -1,21 +1,15 @@
 import { db } from "@/lib/db";
 import {
-  AUTHOR_SYSTEM,
-  SCHEMA_NOTES,
-  balancedJson,
-  coerceSpec,
-  computeTotalMarks,
   getTemplate,
   isPaperKind,
   looksLikeHtmlDoc,
   PAPER_TEMPLATES,
-  renderPaperHtml,
   sanitizePaperHtml,
   stripAnswerSections,
   type GeneratedPaper,
-  type PaperSpec,
   type PaperTemplateId,
 } from "./templates";
+import { runPaperPipeline, PipelineError } from "./paper-pipeline";
 
 /**
  * Sonar agent tools — the hands of the brain.
@@ -32,6 +26,8 @@ export type ExecutedTool = {
   summary: string; // Roman Urdu human line for the activity feed
   ok: boolean;
   data?: unknown; // compact result fed back to the brain
+  /** Extra honest stage lines (the paper pipeline trace) for the feed. */
+  extraActivity?: Array<{ tool: string; summary: string; ok: boolean }>;
   clientAction?: {
     type: "open_chat" | "open_document" | "show_templates";
     id?: string;
@@ -116,80 +112,46 @@ async function generateDocumentBody(
 }
 
 /* ------------------------------------------------------------------ */
-/* THE PAPER AUTHOR (server-side): research -> strict JSON -> render   */
+/* THE PAPER AUTHOR (server-side): the 4-stage deterministic pipeline  */
 /* ------------------------------------------------------------------ */
-
-/** One web-search research shot (real model-paper structure). Wire-down = skip, never block. */
-async function researchShot(brief: string): Promise<{ used: boolean; digest: string }> {
-  try {
-    const ZAI = (await import("z-ai-web-dev-sdk")).default;
-    const zai = await ZAI.create();
-    const res = (await zai.functions.invoke("web_search", {
-      query: `${brief.slice(0, 120)} model paper exam pattern Pakistan school`,
-      num: 4,
-    })) as Array<{ name?: string; snippet?: string }>;
-    const lines = (Array.isArray(res) ? res : [])
-      .slice(0, 4)
-      .map((r) => `- ${String(r?.name ?? "").slice(0, 80)}: ${String(r?.snippet ?? "").slice(0, 140)}`)
-      .filter((l) => l.length > 4);
-    if (lines.length === 0) return { used: false, digest: "" };
-    return { used: true, digest: lines.join("\n").slice(0, 900) };
-  } catch {
-    return { used: false, digest: "" };
-  }
-}
-
-async function authorCall(
-  templateId: PaperTemplateId,
-  brief: string,
-  research: string,
-  retryNote = ""
-): Promise<PaperSpec> {
-  const ZAI = (await import("z-ai-web-dev-sdk")).default;
-  const zai = await ZAI.create();
-  const completion = await zai.chat.completions.create({
-    messages: [
-      { role: "assistant", content: AUTHOR_SYSTEM },
-      {
-        role: "user",
-        content: `TEMPLATE: ${templateId}\nSCHEMA: ${SCHEMA_NOTES[templateId]}\n${
-          research ? `RESEARCH NOTES (real model-paper references — follow the local pattern):\n${research}\n` : ""
-        }${retryNote ? "YOUR PREVIOUS REPLY WAS NOT VALID JSON — return ONLY the JSON object now.\n" : ""}TEACHER'S REQUEST: ${brief}\n\nReturn the strict JSON paper spec now.`,
-      },
-    ],
-    thinking: { type: "disabled" },
-  });
-  const raw = completion.choices[0]?.message?.content ?? "";
-  const jsonStr = balancedJson(raw);
-  if (!jsonStr) throw new Error("author returned no JSON object");
-  const spec = coerceSpec(JSON.parse(jsonStr), templateId);
-  if (!spec) throw new Error("author JSON failed validation");
-  return spec;
-}
 
 /**
  * The full generation pipeline for one paper:
- * research (web search) -> strict JSON spec (retry once) -> code-rendered HTML.
- * Throws with honest messages; the tool layer turns failures into honest UI.
+ * research (3 web searches) -> constraints + blueprint (code arithmetic)
+ * -> candidate pool -> Beta-Binomial scoring + stratified sampling
+ * -> code-rendered HTML -> validation gate (totals/coverage/negative laws).
+ * Every stage lands in the AgentEvent ledger so the activity feed shows
+ * exactly what was planned, researched, calculated and validated.
  */
 export async function generatePaperHtml(
   templateId: PaperTemplateId,
-  brief: string
+  brief: string,
+  conversationId: string | null
 ): Promise<GeneratedPaper> {
-  const research = await researchShot(brief);
-  let spec: PaperSpec;
+  let result;
   try {
-    spec = await authorCall(templateId, brief, research.digest);
-  } catch {
-    spec = await authorCall(templateId, brief, research.digest, "retry");
+    result = await runPaperPipeline(templateId, brief);
+  } catch (e) {
+    /* Even a dead run tells its honest story in the ledger. */
+    if (e instanceof PipelineError) {
+      for (const st of e.stages) {
+        await logEvent(`pipeline_${st.stage}`, st.summary, conversationId, st.detail ?? null);
+      }
+    }
+    throw e;
   }
-  const html = stripAnswerSections(renderPaperHtml(templateId, spec));
-  const { total } = computeTotalMarks(templateId, spec);
+
+  /* Stage trace -> the honest ledger (each line visible in the UI feed). */
+  for (const st of result.stages) {
+    await logEvent(`pipeline_${st.stage}`, st.summary, conversationId, st.detail ?? null);
+  }
+
   return {
-    html,
-    questionCount: spec.questions.length,
-    totalMarks: total,
-    researchUsed: research.used,
+    html: result.html,
+    questionCount: result.questionCount,
+    totalMarks: result.totalMarks,
+    researchUsed: result.researchUsed,
+    pipeline: result.stages.map((s) => ({ stage: s.stage, ok: s.ok, summary: s.summary })),
   };
 }
 
@@ -208,7 +170,7 @@ AVAILABLE TOOLS (use only these names):
 - write_to_chat          args: {"chat_id": "...", "text": "..."} — post a message INTO any chat (as Golu).
 - search_all             args: {"query": "..."} — search across ALL chats and papers.
 - ask_template_selection args: {} — show the teacher the paper TEMPLATE picker chips on screen. CALL THIS FIRST for every new paper/worksheet when no template is known yet. It opens the choice chips; you just ask which one they want in "say".
-- create_document        args: {"title": "...", "kind": "paper|worksheet|letter|notes", "brief": "...", "template": "<template_id>"} — generate a COMPLETE paper/document.
+- create_document        args: {"title": "...", "kind": "paper|worksheet|letter|notes", "brief": "...", "template": "<template_id>"} — generate a COMPLETE paper/document. The engine then runs its honest pipeline automatically: web research on real model papers -> planning + blueprint -> candidate scoring and sampling calculations -> code-rendered layout -> validation (exact totals, topic coverage, zero answer keys, zero writing lines). Put every detail (class, subject, topics, marks, count, language) into "brief".
   TEMPLATE LAW: papers/worksheets REQUIRE a template. The teacher must have CHOSEN one (picked a chip, or clearly named the style in their words). If not chosen yet: call ask_template_selection FIRST — never create a paper without it.
 - read_document          args: {"doc_id": "..."} — read a paper (read BEFORE editing).
 - edit_document          args: {"doc_id": "...", "instruction": "..."} — change an existing paper per the instruction. The engine gets the paper's FULL current content and returns the FULL edited version (new version, nothing lost).
@@ -470,7 +432,7 @@ export async function executeTool(
               },
             };
           }
-          const paper = await generatePaperHtml(template.id, brief);
+          const paper = await generatePaperHtml(template.id, brief, activeConversationId);
           const doc = await db.document.create({
             data: {
               title,
@@ -504,6 +466,11 @@ export async function executeTool(
             name,
             ok: true,
             summary,
+            extraActivity: paper.pipeline.map((p) => ({
+              tool: `pipeline_${p.stage}`,
+              summary: p.summary,
+              ok: p.ok,
+            })),
             change: {
               kind: "document_created",
               documentId: doc.id,
@@ -520,6 +487,7 @@ export async function executeTool(
               questions: paper.questionCount,
               total_marks: paper.totalMarks,
               question_paper_only: true,
+              pipeline: paper.pipeline,
             },
           };
         }

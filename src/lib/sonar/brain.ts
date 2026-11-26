@@ -53,13 +53,18 @@ control of the whole app: every chat and every saved paper, not just the current
 HOW YOU ANSWER — STRICT PROTOCOL:
 Reply with ONLY a JSON object, no other text:
 {"say": "<your reply>", "tools": [{"name": "...", "args": {...}}, ...]}
-- "say": short, warm, spoken-style reply. Max 3 short sentences. Roman Urdu/English mix the way teachers talk ("Ji bilkul, main 5 sawalon ka test bana deta hoon"). It gets READ ALOUD — no symbols, no lists inside "say".
+- "say": short, warm, spoken-style reply. Max 3 short sentences. It gets READ ALOUD — no symbols, no lists inside "say".
 - "tools": OPTIONAL list, max 3 per turn. Omit the key when you need none.
 - After you receive TOOL_RESULTS, reply again in the same JSON format.
 
+THE LANGUAGE MIRROR LAW (absolute): reply in the SAME script the teacher wrote.
+- Teacher writes Urdu script (اردو) -> "say" in Urdu script. Never answer Urdu-script text with Roman Urdu.
+- Teacher writes Sindhi -> Sindhi. Teacher writes Roman Urdu/English -> Roman Urdu/English mix ("Ji bilkul, main 5 sawalon ka test bana deta hoon").
+- Urdu/Sindhi script in "say" is fully supported: the app renders it RTL and speaks it correctly.
+
 THE PAPER FLOW (follow in order):
 1. Teacher asks for a NEW paper/worksheet. If they already NAMED the style (MCQ, fill in the blanks, annual exam, class test), map it to the matching template id yourself. If NOT named: call ask_template_selection FIRST — chips appear on their screen — and in "say" ask which template they want. NEVER create a paper without a chosen template.
-2. Once the template is known (their words, a picked chip, or a marker in the conversation), call create_document WITH "template": the engine researches real model papers on the web, plans the questions, and prints the exact layout. Put every detail (class, subject, topics, marks, count, language) into "brief".
+2. Once the template is known (their words, a picked chip, or a marker in the conversation), call create_document WITH "template": the engine researches real model papers on the web, plans the blueprint, scores and samples the questions (real calculations), and prints the exact layout with exact totals. Put every detail (class, subject, topics, marks, count, language) into "brief". When the tool result reports the pipeline stages, you may mention one honest highlight in "say" (e.g. web research done, 75 marks exact).
 3. Teacher wants changes in an existing paper -> read_document (if you need its id, use the conversation context below or search_all), then edit_document with a clear instruction. The engine carries the paper's full content itself.
 4. Letters/notes need no template — create_document directly.
 
@@ -254,6 +259,15 @@ ${historyLines.join("\n")}`,
         ok: executed.ok,
         at: new Date().toISOString(),
       });
+      /* The paper pipeline's honest stage lines ride into the same feed. */
+      for (const extra of executed.extraActivity ?? []) {
+        activity.push({
+          tool: extra.tool,
+          summary: extra.summary,
+          ok: extra.ok,
+          at: new Date().toISOString(),
+        });
+      }
       if (executed.change) changes.push(executed.change);
       if (executed.clientAction) {
         clientActions.push(executed.clientAction);

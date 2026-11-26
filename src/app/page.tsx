@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Mic, GraduationCap } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/hooks/use-toast";
-import { ChatView } from "@/components/sonar/chat-view";
+import { ChatView, type TurnActivity } from "@/components/sonar/chat-view";
 import { PapersTab, PaperViewer } from "@/components/sonar/papers-tab";
 import { LivePanel } from "@/components/sonar/live-panel";
 import type { ClientAction } from "@/hooks/use-sonar-live";
@@ -24,6 +24,8 @@ export default function Home() {
   const [viewerDoc, setViewerDoc] = useState<DocFull | null>(null);
   /** The pending paper request waiting for the teacher's template choice. */
   const [templateAsk, setTemplateAsk] = useState<{ request: string } | null>(null);
+  /** The last turn's honest pipeline trace (research/planning/calculations). */
+  const [turnActivity, setTurnActivity] = useState<TurnActivity[] | null>(null);
   const activeConvRef = useRef<string | null>(null);
   activeConvRef.current = activeConvId;
   const threadRef = useRef<SonarThread | null>(null);
@@ -80,6 +82,7 @@ export default function Home() {
       if (!clean || sending) return;
       setSending(true);
       setTemplateAsk(null);
+      setTurnActivity(null);
       const tmpMsg = {
         id: `tmp-${Date.now()}`,
         role: "user" as const,
@@ -129,6 +132,7 @@ export default function Home() {
           (a: ClientAction) => a.type === "show_templates"
         );
         if (asked) setTemplateAsk({ request: clean });
+        setTurnActivity(Array.isArray(data.activity) && data.activity.length > 0 ? data.activity : null);
         await loadThread(newId);
         if ((data.changes?.length ?? 0) > 0) void refreshDocuments();
       } catch {
@@ -319,6 +323,7 @@ export default function Home() {
                 "Template chun liya hai — ab upar wala paper bana dein.";
               void handleSend(request, templateId);
             }}
+            turnActivity={turnActivity}
           />
         ) : (
           <div className="min-h-0 flex-1 overflow-y-auto live-scroll">

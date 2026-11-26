@@ -188,3 +188,14 @@
   scrollbar-color: oklch(0.556 0 0 / 0.45) transparent;
 }
 
+
+/* Urdu / Sindhi in-chat rendering (RTL script support).
+   Unlayered by law: Tailwind v4 silently drops @layer utilities additions
+   (see CASCADE NOTE above) — this block must stay outside any @layer. */
+.font-urdu {
+  font-family: "Noto Nastaliq Urdu", "Jameel Noori Nastaleeq", "Urdu Typesetting",
+    "Noto Naskh Arabic", "Traditional Arabic", "Segoe UI", serif;
+  line-height: 2.1;
+  word-break: normal;
+  overflow-wrap: anywhere;
+}

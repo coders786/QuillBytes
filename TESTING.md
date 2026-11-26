@@ -55,3 +55,28 @@
 - Acoustic barge-in intentionally disabled (self-echo risk); tap-to-interrupt tested via code path only
 - Gemini Live API: region-blocked from sandbox (400 "User location is not supported" on all 4 keys) — cannot be tested from here; engine endpoints are swappable for later
 - Deploy (upload/deploy_vercel_v2.py) intentionally NOT run — user tests first
+
+## Verified green (ship #27 — 4-stage pipeline + in-chat Urdu + TXT/DOCX export, 2026-11-26)
+- `bunx tsc --noEmit -p tsconfig.json` — zero errors in `src/`; `bun run lint` — clean
+- DETERMINISTIC CORE (bun sanity script, not committed):
+  - annual_exam blueprint math: 15×1 + 6×5 + 5×6 = **75 exact** (BSEK shape), sections/labels/arithmetic all computed in code
+  - renderer: SECTION headings, (A)-(D) MCQ letters, "یا" OR-choice parts, RTL dir, header table
+  - exporters: paperToText numbered lines 26/26 exact, legacy plain-text passthrough, entity decode
+- REAL PIPELINE GOLDEN PATH (live wire, typed chat): "Class 5 Math ka MCQ test — 8 sawal" → **49.9s turn**: research 8 sources (web_search) → pool 12 candidates → Beta-Binomial + stratified sampling ("12 pool se 8 chune, hit p̄=0.678±σ, entropy bits") → assembly → validation (total 8 code-recomputed, topics 3/3, answer keys 0, writing lines 0). Paper: 8 × 4 options (A)-(D), zero answers, zero ruled lines
+- TEMPLATE CHIPS GATE (live): style-less Sindhi paper request → `ask_template_selection` fired, chips shown, NO over-eager create; chip tap → paper landed
+- CONVERSATIONAL EDIT FULL-HTML (live): "sirf 5 sawal rakho + title 'Sindhi Class Test 6'" → v2 with exactly 5 questions + new title, structure/language/marker intact, sanitized + answer-stripped
+- URDU MIRROR LAW (live): Urdu-script input → pure Urdu-script reply (80 Arabic chars, 0 Latin), 2.5s
+- IN-CHAT URDU RENDER (agent-browser 390×844): Urdu bubble `dir=rtl` → computed `direction: rtl`, `text-align: right`, Nastaliq font stack live, line-height 35.7px; live-panel transcript same treatment
+- TTS splitter: Urdu danda (۔) + ؟ sentence-enders now split long Urdu replies (previous regex never split them → giant chunks)
+- TXT EXPORT (curl): 5979 bytes, numbered questions preserved, header table flattened, RFC 5987 UTF-8 filename, `text/plain; charset=utf-8`
+- DOCX EXPORT (curl + zip inspection): 22KB valid OOXML package ([Content_Types].xml + _rels + word/document.xml), 62 paragraphs, `w:bidi` + `w:rtl` runs + complex-script font for Urdu, no answer leakage
+- PAPER VIEWER (browser): white token sheet `lab(100 0 0)` (no grey), 366px on mobile, TXT + DOCX buttons at 48px touch height with correct hrefs
+- HONEST PIPELINE RAIL (browser, after real turn): 7 lines visible — research / pool / planning / calculations / assembly / validation + create — the "didn't think / didn't search / didn't calculate" complaint is answered by real, visible stage lines
+- HONEST DEAD GRADE (live, wire-down window): pool deadline crossed at 66.5s → author fallback → upstream 500 → "Author bhi fail hua (LLM wire down) — paper nahi bana" in the ledger AND to the teacher (no false success)
+- FOOTER + LAYOUT: footer bottom == viewport at 390×844 and 1280×800; `scrollWidth` 390/1280 (no overflow); zero console errors
+- Budget law: pipeline fits 105s inside the route's 120s cap (research 15s → pool min(70, left-35) → author fallback min(30, left-6))
+
+## Not testable here (honest limits)
+- DOCX opened in real Microsoft Word (sandbox has no Word) — package structure validated by zip/OOXML inspection; Word compatibility expected via standard minimal OOXML + font substitution
+- Monte Carlo loop replaced by analytical moments (same law, O(n)) — N-draw simulation not run at runtime
+- Pool path on the exact 75-mark annual exam live (wire flapped during that window; the landed 75-mark paper used the author-fallback mode with the same validation gate) — the sampled path proved itself live on the MCQ + class-test turns
