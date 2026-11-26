@@ -54,3 +54,6 @@ server.log
 /skills/tool-results/
 tool-results/
 upload/github_tokens.json
+
+# Token vault files stay untracked forever (purge law)
+upload/tokens.txt
