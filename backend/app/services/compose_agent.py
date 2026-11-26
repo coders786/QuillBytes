@@ -1964,13 +1964,31 @@ def _sectioned_paper_round(
             # given" killed every section attempt before the wire ever saw
             # one — the harness fake passed one arg, the real pool walk
             # passes two.)
-            raw = _run_with_stall_guard(
-                lambda: _section_model_call(
-                    client, types, chain.current, sys_p, user_p,
-                    on_progress=_touch, mode_ref=mode,
-                ),
-                _SECTION_STALL_S, _wall(), last, mode_ref=mode,
-            )
+            try:
+                raw = _run_with_stall_guard(
+                    lambda: _section_model_call(
+                        client, types, chain.current, sys_p, user_p,
+                        on_progress=_touch, mode_ref=mode,
+                    ),
+                    _SECTION_STALL_S, _wall(), last, mode_ref=mode,
+                )
+            except Exception as exc:  # noqa: BLE001 — announced, then re-raised
+                # THE KEY-MAP DIAG (#100): WHICH pool slot died, on WHICH
+                # engine, with WHAT class — index only, never key material.
+                try:
+                    _keys = _candidate_keys() or []
+                    _slot = (_keys.index(_key) + 1) if _key in _keys else 0
+                except Exception:  # noqa: BLE001
+                    _slot, _keys = 0, []
+                _emit_progress(progress, {
+                    "type": "status", "phase": "engine",
+                    "message": (
+                        f"Section {spec.get('name')} · {chain.current.replace('gemini-', '')}"
+                        f" · key#{_slot}/{len(_keys)} · "
+                        f"{exc.__class__.__name__}: {str(exc)[:90]}"
+                    ),
+                })
+                raise
             items = _parse_to_items(raw)
             if items and len(items) < spec_count and not corrected["once"]:
                 # THE EXACT-COUNT CORRECTIVE RIDE: one explicit resend ask —
