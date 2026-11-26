@@ -20,6 +20,7 @@ paper ever lands. These pins hold the fix's four laws:
      research digest's real counts; no digest, no claims.
 """
 import pytest
+from types import SimpleNamespace
 
 from app.services import compose_agent as ca
 from app.services import paper_author as pa
@@ -61,7 +62,7 @@ def _patch_section_wire(monkeypatch, calls=None):
     keyed by the section name riding the prompt."""
     recorded = {"prompts": [], "systems": [], "models": []}
 
-    def _fake_call(client, types, model, system, user_text, on_progress=None):
+    def _fake_call(client, types, model, system, user_text, on_progress=None, mode_ref=None):
         recorded["prompts"].append(user_text)
         recorded["systems"].append(system)
         recorded["models"].append(model)
@@ -382,3 +383,113 @@ def test_section_prompts_carry_the_research_note_when_the_wire_answers():
     assert note.strip()
     up = pa.section_user_prompt(BP_75, BP_75["sections"][0], ASK, "urdu", note, "")
     assert "RESEARCHED PATTERN FACTS" in up
+
+
+# ---------------------------------------------------------------------------
+# THE TRANSPORT LAW (#100, the live ping oracle): today's degraded wire reset
+# STREAMED connections in ~3s (code None) while the SAME engines' blocking
+# calls answered (lite 346ms, 3.7 41s, heavy 2s). A transport death is the
+# STREAMING SHAPE dying, not the engine — the blocking call owns the attempt.
+# A retryable HTTP code (503 high-demand etc.) is the ENGINE's weather — the
+# chain hops.
+# ---------------------------------------------------------------------------
+
+class _FakeTypes:
+    class Part:
+        @staticmethod
+        def from_text(text):
+            import types as _t
+            return SimpleNamespace(text=text)
+
+    class Content:
+        def __init__(self, role, parts):
+            self.role = role
+            self.parts = parts
+
+    @staticmethod
+    def ThinkingConfig(**kw):
+        return SimpleNamespace(**kw)
+
+    @staticmethod
+    def GenerateContentConfig(**kw):
+        return SimpleNamespace(**kw)
+
+    class Tool:
+        def __init__(self, **kw):
+            self.__dict__.update(kw)
+
+    class ToolCodeExecution:
+        pass
+
+
+def _fake_client_stream_dies_blocking_answers(blocking_reply):
+    calls = {"stream": 0, "blocking": 0}
+
+    def _gen_stream(**kw):
+        calls["stream"] += 1
+        raise ConnectionError("connection reset by peer")  # NO .code — transport death
+
+    def _gen_blocked(**kw):
+        calls["blocking"] += 1
+
+        class _Resp:
+            text = blocking_reply
+
+        return _Resp()
+
+    client = SimpleNamespace(
+        models=SimpleNamespace(generate_content_stream=_gen_stream, generate_content=_gen_blocked)
+    )
+    return client, calls
+
+
+def test_section_transport_death_falls_back_to_blocking():
+    """THE PIN THAT HOLDS TODAY'S PROD OUTAGE: the streamed connection resets
+    (no HTTP code) — the blocking call answers the section and the section's
+    mode flips to blocking (the guard judges by the wall alone)."""
+    section_json = '{"instructions": "حل کریں", "items": [{"q": "سوال 1", "options": ["الف", "ب", "ج", "د"], "marks": 1}]}'
+    client, calls = _fake_client_stream_dies_blocking_answers(section_json)
+    mode = {"stream": True}
+    out = ca._section_model_call(
+        client, _FakeTypes, "gemini-3.5-flash", "sys", "user prompt", mode_ref=mode
+    )
+    assert "سوال 1" in out
+    assert calls["stream"] == 1 and calls["blocking"] == 1  # stream first, blocking owns it
+    assert mode["stream"] is False  # the rest of the section rides blocking
+
+
+def test_section_retryable_code_still_hops_the_chain():
+    """A 503 WITH a code is the ENGINE's capacity weather — re-raised so the
+    chain hops engines (never swallowed, never a silent same-engine retry)."""
+    client, calls = _fake_client_stream_dies_blocking_answers("x")
+
+    def _gen_stream_503(**kw):
+        raise RuntimeError("503 UNAVAILABLE high demand")
+
+    exc = RuntimeError("503 UNAVAILABLE high demand")
+    exc.code = 503
+
+    def _gen_stream_503(**kw):
+        raise exc
+
+    client.models.generate_content_stream = _gen_stream_503
+    with pytest.raises(RuntimeError):
+        ca._section_model_call(client, _FakeTypes, "gemini-3.5-flash", "sys", "u")
+    assert calls["blocking"] == 0  # the blocking shape never fired — the chain hops
+
+
+def test_author_transport_death_falls_back_to_blocking():
+    """THE SAME LAW IN THE AUTHOR (#99's streaming author): the streamed
+    connection resets (no code) — the blocking generate_content owns the
+    attempt and the paper's html still lands."""
+    html_body = ("<!DOCTYPE html><html><head><style>.page{width:210mm}</style>"
+                 "</head><body><div class=\"page\">transport law paper</div></body></html>")
+    client, calls = _fake_client_stream_dies_blocking_answers(
+        f'<document_artifact id="doc_1">{html_body}</document_artifact>'
+    )
+    out = ca.arch.author_document(
+        client, _FakeTypes, [],
+        instruction="write the paper", on_progress=lambda: None,
+    )
+    assert out is not None and "transport law paper" in out
+    assert calls["stream"] == 1 and calls["blocking"] == 1

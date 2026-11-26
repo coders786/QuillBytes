@@ -982,6 +982,7 @@ def author_document(
         # byte-identical. The probe fires per chunk: a flowing write never
         # trips the stall guard, a dead wire trips it fast.
         parts_text: List[str] = []
+        html: Optional[str] = None  # set by the transport-death blocking fallback
         try:
             stream = client.models.generate_content_stream(
                 model=gen_model, contents=contents_out, config=config
@@ -1001,19 +1002,34 @@ def author_document(
         except StreamShapeRejected:
             raise
         except Exception as exc:  # noqa: BLE001
-            # THE WIRE-SHAPE LAW (#99): a NON-retryable rejection of the
-            # streamed shape itself (400-class — some engine/tool combos
-            # refuse streaming) is not the paper's failure — the proven
-            # blocking shape owns this attempt. Retryable codes (429/5xx)
-            # re-raise untouched: the dispatch chain hops, as designed.
+            # THE WIRE-SHAPE LAW (#99) + THE TRANSPORT LAW (#100): a
+            # NON-retryable rejection of the streamed shape itself (400-class
+            # — some engine/tool combos refuse streaming) is not the paper's
+            # failure — the proven blocking shape owns this attempt. A
+            # TRANSPORT-LEVEL death (no HTTP code — the connection itself
+            # reset; today's degraded wire reset streamed connections in ~3s
+            # while the SAME engines' blocking calls answered — the ping
+            # oracle: lite 346ms, 3.7 41s, heavy 2s) is the STREAMING SHAPE
+            # dying, not the engine: the blocking call owns this attempt too
+            # (the wall guard still bounds it). A retryable HTTP CODE
+            # (429/5xx — the engine's own capacity weather, per-engine)
+            # re-raises untouched: the dispatch chain hops ENGINES, as
+            # designed.
             from app.services.dispatch import upstream_status_code, is_retryable_status
             code = upstream_status_code(exc)
-            if is_retryable_status(code):
+            if code is not None and is_retryable_status(code):
                 raise
-            raise StreamShapeRejected(
-                f"{exc.__class__.__name__}: {str(exc)[:200]}"
-            ) from exc
-        html = _pull_raw("".join(parts_text))
+            if code is None:
+                response = client.models.generate_content(
+                    model=gen_model, contents=contents_out, config=config
+                )
+                html = _pull(response)
+            else:
+                raise StreamShapeRejected(
+                    f"{exc.__class__.__name__}: {str(exc)[:200]}"
+                ) from exc
+        if html is None:
+            html = _pull_raw("".join(parts_text))
     else:
         response = client.models.generate_content(model=gen_model, contents=contents_out, config=config)
         html = _pull(response)

@@ -1773,12 +1773,18 @@ def _section_model_call(
     system: str,
     user_text: str,
     on_progress: Optional[Any] = None,
+    mode_ref: Optional[Dict[str, bool]] = None,
 ) -> str:
     """THE SECTION WIRE (#100): one small PLAIN streamed call — no tools,
     no media, a few thousand output tokens (the healthy shape class). A
-    retryable code re-raises for the chain hop; a non-retryable streamed-
-    shape rejection falls back to the proven blocking call for THIS attempt.
-    Legacy 2.5 engines speak thinking budgets, current speak levels."""
+    retryable HTTP CODE re-raises for the engine-chain hop (capacity weather
+    is per-engine — the ping oracle). A transport-level death (no code — the
+    streamed CONNECTION reset; today's degraded wire reset streams in ~3s
+    while the same engines' blocking calls answered) and a non-retryable
+    streamed-shape rejection fall back to the proven blocking call for THIS
+    attempt — and mode_ref flips to blocking so the stall guard judges the
+    silence-free shape by the wall alone. Legacy 2.5 engines speak thinking
+    budgets, current speak levels."""
     is_legacy = model.startswith("gemini-2.5")
     if is_legacy:
         thinking = types.ThinkingConfig(thinking_budget=512, include_thoughts=False)
@@ -1817,10 +1823,16 @@ def _section_model_call(
     except Exception as exc:  # noqa: BLE001
         from app.services.dispatch import is_retryable_status as _irt, upstream_status_code as _usc
         code = _usc(exc)
-        if _irt(code):
+        if code is not None and _irt(code):
             raise
-        # the wire refused the streamed shape for this engine — the blocking
-        # call owns this attempt (the wall guard still bounds it)
+        # THE TRANSPORT LAW (#100): a transport-level death (no HTTP code —
+        # the streamed connection reset) and a non-retryable streamed-shape
+        # rejection both mean the STREAMING SHAPE died, not the engine — the
+        # blocking call owns this attempt (the wall guard still bounds it),
+        # and the rest of this section rides blocking (the guard judges by
+        # the wall alone — a blocking call is silent by nature).
+        if isinstance(mode_ref, dict):
+            mode_ref["stream"] = False
         log.warning(
             "section stream rejected by the wire (%s) — blocking fallback rides",
             str(exc)[:140],
@@ -1931,7 +1943,8 @@ def _sectioned_paper_round(
         def _attempt(client: Any) -> Optional[Dict[str, Any]]:
             raw = _run_with_stall_guard(
                 lambda: _section_model_call(
-                    client, types, chain.current, sys_p, user_p, on_progress=_touch
+                    client, types, chain.current, sys_p, user_p,
+                    on_progress=_touch, mode_ref=mode,
                 ),
                 _SECTION_STALL_S, _wall(), last, mode_ref=mode,
             )
@@ -1948,7 +1961,8 @@ def _sectioned_paper_round(
                 )
                 raw2 = _run_with_stall_guard(
                     lambda: _section_model_call(
-                        client, types, chain.current, sys_p, retry_user, on_progress=_touch
+                        client, types, chain.current, sys_p, retry_user,
+                        on_progress=_touch, mode_ref=mode,
                     ),
                     _SECTION_STALL_S, _wall(), last, mode_ref=mode,
                 )
