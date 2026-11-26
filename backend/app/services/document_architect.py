@@ -105,6 +105,16 @@ _GEMMA_MODEL_RE = re.compile(r"^gemma", re.I)
 # on the author_document call; a deterministic backstop guards the pick.
 AUTHOR_LANE_CREATE = "create"
 AUTHOR_LANE_COPY = "copy"
+
+
+class StreamShapeRejected(RuntimeError):
+    """The engine refused the STREAMED wire shape itself (a non-retryable
+    400-class rejection — some engine/tool combos do). #99: the caller
+    falls back to the proven blocking call for that attempt instead of
+    failing the paper; retryable codes never land here (they re-raise for
+    the dispatch chain hop)."""
+
+
 _AUTHOR_PROMPTS: Dict[str, str] = {}
 
 
@@ -816,6 +826,8 @@ def author_document(
     thinking_floor_override: Optional[str] = None,
     lane: str = AUTHOR_LANE_CREATE,
     has_images: bool = False,
+    on_progress: Optional[Any] = None,
+    need_code_exec: bool = True,
 ) -> Optional[str]:
     """THE DE-SKILLED AUTHOR: one call on the paper engine that outputs the
     COMPLETE self-contained A4 HTML for the document. `base_html` is the
@@ -833,7 +845,15 @@ def author_document(
     function call; the deterministic backstop lives caller-side.
     `has_images` raises the attached photos to MEDIA_RESOLUTION_HIGH — the
     nuqta dots live at the small scales the default resolution throws away
-    (the OCR chain already rode HIGH; the author engine now does too)."""
+    (the OCR chain already rode HIGH; the author engine now does too).
+
+    THE PROGRESS PROBE (#99, the "look at time also" mandate): the primary
+    call STREAMS when `on_progress` is set — the callback fires on every
+    chunk the wire delivers, so the caller's stall guard can tell a slow
+    write (bytes flowing — let it finish) from a dead one (silence — hop
+    the engine chain). The aggregated text feeds the SAME artifact-tag
+    extraction and sanitizers the blocking path used; nothing about the
+    output shape changes."""
     is_legacy = DOCUMENT_MODEL.startswith("gemini-2.5")
     gen_model = model or DOCUMENT_MODEL
     # THE GEMMA WIRE LAW (#85): the gemma-4 family PROVED on the real wire
@@ -904,8 +924,21 @@ def author_document(
         # the thinking twice over and died whole in the 503 storm. No
         # handoff: one engine, one job, end to end. Legacy 2.5 engines keep
         # the tool off (the old SDK shape there).
+        #
+        # THE CODE-EXEC BUDGET LAW (#99, the production ping oracle): the
+        # tool CHANGES the wire shape — on a degraded Google hour the
+        # tool-carrying shape crawls (a one-line ping rode 148s on 3.7-flash
+        # while the plain shape answered in 3s) or hangs outright. A PLAIN
+        # paper ask needs NO python anymore: #99's blueprint computes the
+        # marks arithmetic in code before the call, so the model has nothing
+        # to execute. The tool rides ONLY the turns that genuinely execute:
+        # a source digest (book/prediction chances), an explicit prediction
+        # ask, or the copy lane's zoom-first reading. Plain papers get the
+        # fast, healthy shape.
         tools=(
-            None if is_legacy else [types.Tool(code_execution=types.ToolCodeExecution())]
+            [types.Tool(code_execution=types.ToolCodeExecution())]
+            if (need_code_exec and not is_legacy)
+            else None
         ),
     )
     # THE VISION FIDELITY LAW (#96, user mandate: "mostly its vision ability
@@ -932,8 +965,58 @@ def author_document(
             return sanitize_document_html(m.group(2) or "")
         return sanitize_document_html(raw)
 
-    response = client.models.generate_content(model=gen_model, contents=contents_out, config=config)
-    html = _pull(response)
+    def _pull_raw(raw: str) -> str:
+        """The streamed aggregate rides the SAME extraction as `resp.text` —
+        thought/code parts were already excluded during accumulation."""
+        raw = (raw or "").strip()
+        if ARTIFACT_TAG_RE.search(raw):
+            m = ARTIFACT_TAG_RE.search(raw)
+            return sanitize_document_html(m.group(2) or "")
+        return sanitize_document_html(raw)
+
+    if on_progress is not None:
+        # THE STREAMED AUTHOR (#99): chunks accumulate into the same text the
+        # blocking call's `resp.text` carried — text parts only (thought and
+        # code-execution parts carry no visible `.text` here), so the
+        # artifact-tag extraction and every sanitizer downstream stay
+        # byte-identical. The probe fires per chunk: a flowing write never
+        # trips the stall guard, a dead wire trips it fast.
+        parts_text: List[str] = []
+        try:
+            stream = client.models.generate_content_stream(
+                model=gen_model, contents=contents_out, config=config
+            )
+            for chunk in stream:
+                if on_progress is not None:
+                    try:
+                        on_progress()
+                    except Exception:  # noqa: BLE001 — a probe hiccup never kills the write
+                        pass
+                for candidate in getattr(chunk, "candidates", None) or []:
+                    content = getattr(candidate, "content", None)
+                    for part in getattr(content, "parts", None) or []:
+                        ptext = getattr(part, "text", None)
+                        if ptext and not getattr(part, "thought", False):
+                            parts_text.append(ptext)
+        except StreamShapeRejected:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            # THE WIRE-SHAPE LAW (#99): a NON-retryable rejection of the
+            # streamed shape itself (400-class — some engine/tool combos
+            # refuse streaming) is not the paper's failure — the proven
+            # blocking shape owns this attempt. Retryable codes (429/5xx)
+            # re-raise untouched: the dispatch chain hops, as designed.
+            from app.services.dispatch import upstream_status_code, is_retryable_status
+            code = upstream_status_code(exc)
+            if is_retryable_status(code):
+                raise
+            raise StreamShapeRejected(
+                f"{exc.__class__.__name__}: {str(exc)[:200]}"
+            ) from exc
+        html = _pull_raw("".join(parts_text))
+    else:
+        response = client.models.generate_content(model=gen_model, contents=contents_out, config=config)
+        html = _pull(response)
     # THE REPLICA GUARDS (#47, the replica law's teeth — deterministic, zero
     # tokens): the design source is the base template (creates) or the live
     # document (edits — the seed path). Two structural checks, one

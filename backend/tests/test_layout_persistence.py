@@ -56,7 +56,7 @@ def _script_agent(monkeypatch, steps, author_html=GOOD_HTML):
     def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         step = steps.pop(0) if steps else {"text": "ok"}
         return _FakeResponse(
             calls=[_FakeCallLike(c["name"], c.get("args")) for c in step.get("calls", [])],
@@ -67,7 +67,7 @@ def _script_agent(monkeypatch, steps, author_html=GOOD_HTML):
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
                      thinking_floor_override=None, lane="create",
-                     has_images=False):
+                     has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         return author_html
 
     monkeypatch.setattr(ca, "_rotating", _fake_rotating)
@@ -81,12 +81,12 @@ def test_document_persists_through_the_router(api, monkeypatch):
     a RELOAD must see it (SQLAlchemy silently skipping the UPDATE is the
     exact bug class the layout worker hit in production)."""
     steps = [
-        # turn 2: the author call + the no-call continuation that closes it
+        # turn 2: the author call — #99's FAST LANDING ends the turn at the
+        # landing, so each turn consumes exactly ONE scripted step
         {"calls": [{"name": "author_document",
                     "args": {"operation": "create", "instruction": "a letter"}}],
          "text": ""},
-        {"text": "tayyar"},
-        # turn 3: an edit lands version 2
+        # turn 3: an edit lands version 2 (the same one-step shape)
         {"calls": [{"name": "author_document",
                     "args": {"operation": "edit", "instruction": "tone softer",
                              "doc_id": "doc_1"}}],
@@ -99,7 +99,7 @@ def test_document_persists_through_the_router(api, monkeypatch):
     def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         step = steps.pop(0) if steps else {"text": "ok"}
         return _FakeResponse(
             calls=[_FakeCallLike(c["name"], c.get("args")) for c in step.get("calls", [])],
@@ -110,7 +110,7 @@ def test_document_persists_through_the_router(api, monkeypatch):
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
                      thinking_floor_override=None, lane="create",
-                     has_images=False):
+                     has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         seen_ops.append(operation)
         return v2 if current_html else GOOD_HTML
 

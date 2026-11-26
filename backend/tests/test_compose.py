@@ -171,7 +171,7 @@ def fake_agent(monkeypatch):
     def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         if recorded["fail_generate"]:
             raise RuntimeError("agent exploded")
         recorded["agent_systems"].append(system)
@@ -191,7 +191,7 @@ def fake_agent(monkeypatch):
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
                      thinking_floor_override=None, lane="create",
-                     has_images=False):
+                     has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         recorded["author_calls"] += 1
         recorded["author_requests"].append({
             "instruction": instruction,
@@ -389,7 +389,10 @@ def test_api_create_with_first_message_composes(client, fake_agent):
     assert doc["current"] == 1 and len(doc["versions"]) == 1
     roles = [m["role"] for m in body["messages"]]
     assert roles == ["teacher", "assistant"]  # NO greeting seed (user mandate) — straight to work
-    assert "تيار" in body["messages"][-1]["text"]
+    # #99 THE FAST LANDING: the reply is the deterministic landing sentence
+    # (the artifact's own name + version), not model-composed words
+    assert "tayyar hai" in body["messages"][-1]["text"]
+    assert "Leave Application" in body["messages"][-1]["text"]
     meta = body["messages"][-1]["meta"]
     assert meta["function_calling"] is True
     assert meta["function_calls"] == 2

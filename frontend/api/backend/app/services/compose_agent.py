@@ -55,6 +55,7 @@ hand-authored document. Tags never reach the teacher's screen (stripped).
 import contextvars
 import copy
 import json
+import logging
 import re
 import threading
 import time
@@ -82,6 +83,7 @@ from app.services import document_architect as arch
 from app.services import digitizer as dig
 from app.services import templates_library
 from app.services import book_source as bs
+from app.services import paper_blueprint as pb
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
     emit_retry_event,
@@ -91,6 +93,8 @@ from app.services.dispatch import (
     run_with_visible_retry,
     upstream_status_code,
 )
+
+log = logging.getLogger("sonardocs.compose_agent")
 
 AGENT_MAX_STEPS = 6  # generate calls per teacher turn (loop + retries)
 MAX_OUTPUT_TOKENS = 24_000
@@ -770,6 +774,38 @@ def _doc_card_summary(state: Dict[str, Any]) -> str:
     if cls:
         bits.append(cls if re.search(r"\bclass\b", cls, re.I) else f"Class {cls}")
     return " · ".join(bits)[:150]
+
+
+# THE FALSE-SUCCESS CLAIM READER (#99): done-ness assertions the lite brain
+# speaks when an author round failed — "Tayar hai", "paper screen par aa
+# gaya", "ready". A NEGATED claim ("tayyar nahi") never matches, so an
+# honest failure wording passes through untouched.
+_SUCCESS_CLAIM_RE = re.compile(
+    r"(?:tayyar|tayar|taiyar|ready|ban\s+gaya|ho\s+gaya|taiyaar)[a-z]*\s*"
+    r"(?:hai|ho\s+gaya|kar\s*di(?:ya)?|hain)?\s*[—!.,]"
+    r"|(?:paper|document)\s+screen\s*par\s*aa\s*gaya"
+    r"|neche\s*(?:dekhein|hai)",
+    re.IGNORECASE,
+)
+
+
+def _doc_landed_reply(state: Dict[str, Any]) -> str:
+    """THE FAST LANDING's words (#99, user mandate: "why it is taking longer
+    time to show if the paper is correctly generated and parsed"): the
+    deterministic bilingual confirmation for a landed document — title,
+    version and pages read straight from the artifact, ZERO model latency.
+    The parse/hygiene passes are DONE inside the author round; the teacher
+    learns the paper is ready in seconds, not minutes."""
+    doc = state.get("document") or {}
+    title = re.sub(r"\s+", " ", str(doc.get("title") or "").strip())
+    version = doc.get("current") or 1
+    pages = doc.get("pages") or 1
+    if title:
+        return (
+            f"Ho gaya — \u201c{title[:70]}\u201d tayyar hai (v{version}, {pages} "
+            f"page) — neeche Kholein ya PDF save karein ✓"
+        )
+    return "Ho gaya — aap ka document tayyar hai — neeche dekhein ✓"
 
 
 def _deecho_reply(
@@ -1723,12 +1759,77 @@ def _run_with_wall_guard(fn: Callable[[], Any], budget_s: float) -> Any:
         try:
             return fut.result(timeout=budget_s)
         except _FutureTimeout:
+            # THE MESSAGE LAW (found live while wiring the author guard):
+            # upstream_status_code() scans the message for a 3-digit HTTP-ish
+            # code — "120s wall guard" parsed as code 120, which is NOT in
+            # the retryable set, so a stalled attempt died WITHOUT the chain
+            # hop the #58 design promised. The message stays digit-free; the
+            # exact budget rides the logs, not the exception text.
+            log.warning(
+                "wall guard killed a stalled attempt at %.0fs", budget_s
+            )
             raise RuntimeError(
-                f"Gemini attempt stalled past its {int(budget_s)}s wall guard"
+                "Gemini attempt stalled past its wall guard (no bytes flowing)"
             ) from None
     finally:
         # wait=False: the (possibly still-hung) worker dies on the SDK's own
         # request timeout; nothing about it joins or blocks this turn.
+        ex.shutdown(wait=False)
+
+
+_AUTHOR_STALL_S = 75.0  # a silent author wire (thinking + code-exec pauses stay well under it)
+_AUTHOR_WALL_S = 260.0  # absolute ceiling — under the function's own three-hundred-second wall
+
+
+def _run_with_stall_guard(
+    fn: Callable[[], Any],
+    stall_s: float,
+    wall_s: float,
+    last_ref: List[float],
+    mode_ref: Optional[Dict[str, bool]] = None,
+) -> Any:
+    """THE AUTHOR'S WALL (#99): the author round writes a COMPLETE multi-page
+    document — a flat budget would kill legit slow streams mid-write, and no
+    budget lets one hung request silently eat the whole function window (the
+    production finding: "Document likha ja raha hai" ticked to ~280s, then
+    the maxDuration wall killed the turn with NOTHING saved). The guard
+    tracks REAL progress instead: `last_ref[0]` is the epoch of the freshest
+    streamed byte — silence past `stall_s` (a dead wire) or total time past
+    `wall_s` raises a RETRYABLE failure, so run_with_visible_retry hops the
+    engine chain and the teacher sees the honest retry card instead of a
+    silent death. `mode_ref={"stream": False}` (the blocking fallback
+    attempt) judges by the WALL alone — a blocking call is silent by nature
+    until it lands, so byte-stalling cannot be judged there."""
+    ex = ThreadPoolExecutor(max_workers=1)
+    started = time.time()
+    last_ref[0] = started
+    stream_judged = not (isinstance(mode_ref, dict) and mode_ref.get("stream") is False)
+    try:
+        fut = ex.submit(fn)
+        while True:
+            remaining_stall = stall_s - (time.time() - last_ref[0])
+            remaining_wall = wall_s - (time.time() - started)
+            wait = max(0.5, min(remaining_stall, remaining_wall, 5.0))
+            try:
+                return fut.result(timeout=wait)
+            except _FutureTimeout:
+                silent_for = time.time() - last_ref[0]
+                total = time.time() - started
+                if stream_judged and silent_for > stall_s:
+                    log.warning(
+                        "stall guard killed the author attempt after %.0fs of silence", silent_for
+                    )
+                    raise RuntimeError(
+                        "Gemini author attempt stalled — no fresh bytes past its stall guard"
+                    ) from None
+                if total > wall_s:
+                    log.warning(
+                        "author wall reached after %.0fs total", total
+                    )
+                    raise RuntimeError(
+                        "Gemini author attempt ended past its wall (the paper will retry on the next engine)"
+                    ) from None
+    finally:
         ex.shutdown(wait=False)
 
 
@@ -2374,6 +2475,14 @@ def _author_candidate(
     _src_note = bs.author_note(state.get("book_sources"))
     if _src_note:
         instruction = (instruction + "\n\n" + _src_note)[:8000]
+    # THE PAPER BLUEPRINT RIDES THE AUTHOR (#99, user mandate: "it's not
+    # properly planning, doing calculations"): the code-computed plan is the
+    # instruction's FIRST part — the strong engine executes the shape and
+    # the verified marks arithmetic instead of re-deriving it in thinking.
+    # The cap lifts when the blueprint rides so nothing load-bearing is cut.
+    _bp_note = str(state.get("_blueprint_note") or "")
+    if _bp_note:
+        instruction = (_bp_note + "\n\n" + instruction)[:10000]
     # THE MEDIA SOURCE (#94): attached PDFs ride the paperclip as REAL
     # sources now — their text digests join the instruction so the author
     # writes FROM the attachment (the teacher's past-paper PDF becomes the
@@ -2461,6 +2570,9 @@ def _author_candidate(
     )
 
     def _call(client: Any) -> Optional[str]:
+        # THE PROBE (#99): every streamed byte the author wire delivers
+        # refreshes _author_last — the stall guard reads it from outside
+        # the worker thread.
         return arch.author_document(
             client, types, contents,
             instruction=instruction,
@@ -2474,7 +2586,96 @@ def _author_candidate(
             thinking_floor_override=floor_override,
             lane=lane,
             has_images=bool(state.get("_images")),
+            on_progress=_author_touch,
+            need_code_exec=_needs_exec,
         )
+
+    # THE CODE-EXEC BUDGET (#99, the ping oracle's teeth): python rides ONLY
+    # the turns that genuinely execute — a research/book digest (prediction
+    # chances), an explicit prediction ask, or the copy lane's zoom-first
+    # reading. Plain papers need nothing: the #99 blueprint already computed
+    # the marks arithmetic in code, so the model has nothing to run — and on
+    # a degraded Google hour the plain shape is the one that still answers.
+    _needs_exec = bool(
+        (state.get("book_sources") or [])
+        or (state.get("_images") or [])
+        or _PREDICTION_ASK_RE.search(f"{user_text or ''} {instruction or ''}")
+    )
+
+    # THE AUTHOR'S STALL GUARD (#99): the author round is the one call that
+    # writes a COMPLETE multi-page document — a hung engine used to eat the
+    # whole function window silently (the production finding: the heartbeat
+    # ticked past 280s, then the maxDuration wall killed the turn with
+    # NOTHING saved — no document, no reply, no error card). The guard now
+    # watches REAL streamed progress and hands a retryable failure to the
+    # visible retry + engine chain the moment the wire goes silent.
+    # THE TURN DEADLINE (#99) shrinks the wall every attempt rides: near the
+    # function's wall each attempt fails fast (retryable), the deadline-aware
+    # pause stops burning backoff seconds, and the turn completes with the
+    # honest failure instead of dying mid-attempt at the wall.
+    _author_last: List[float] = [time.time()]
+    _author_mode = {"stream": True}
+    _deadline = float(state.get("_turn_deadline") or 0.0)
+
+    def _author_touch() -> None:
+        _author_last[0] = time.time()
+
+    def _author_wall() -> float:
+        remaining = (
+            (_deadline - time.time())
+            if _deadline
+            else _AUTHOR_WALL_S
+        )
+        return max(20.0, min(_AUTHOR_WALL_S, remaining))
+
+    def _author_attempt(client: Any) -> Optional[str]:
+        if _deadline and (time.time() + 18.0) > _deadline:
+            raise RuntimeError(
+                "Gemini author attempt skipped past its wall (the visible retry takes over)"
+            )
+        try:
+            return _run_with_stall_guard(
+                lambda: _call(client),
+                _AUTHOR_STALL_S,
+                _author_wall(),
+                _author_last,
+                mode_ref=_author_mode,
+            )
+        except arch.StreamShapeRejected as exc:
+            # THE WIRE-SHAPE FALLBACK (#99): this engine/tool combo refused
+            # the streamed wire (a 400-class rejection, not the paper's
+            # failure). The proven BLOCKING shape owns this attempt — the
+            # guard switches to wall-clock-only (a blocking call is silent
+            # by nature until it lands, so byte-stalling cannot be judged),
+            # and the wall still caps the attempt inside the function's
+            # ceiling. The rejection itself rides the logs for the ledger.
+            log.warning(
+                "streamed author rejected by the wire (%s) — the blocking shape owns this attempt",
+                str(exc)[:160],
+            )
+            _author_mode["stream"] = False
+            _author_last[0] = time.time()
+            return _run_with_stall_guard(
+                lambda: arch.author_document(
+                    client, types, contents,
+                    instruction=instruction,
+                    base_html=base_html,
+                    current_html=current_html,
+                    doc_id=doc_id,
+                    operation="edit" if (current is not None and not is_new) else "create",
+                    language=language,
+                    weight=weight,
+                    model=author_chain.current,
+                    thinking_floor_override=floor_override,
+                    lane=lane,
+                    has_images=bool(state.get("_images")),
+                    need_code_exec=_needs_exec,
+                ),
+                _AUTHOR_STALL_S,
+                _author_wall(),
+                _author_last,
+                mode_ref=_author_mode,
+            )
 
     # THE ENGINE CHAIN ON THE AUTHOR (#58): the live probe caught the
     # author engine's DEFAULT model (gemini-3.5-flash) 503ing on the
@@ -2492,12 +2693,25 @@ def _author_candidate(
     )
     try:
         html = run_with_visible_retry(
-            lambda: _rotating(_get_or_build_client, _call),
+            lambda: _rotating(
+                _get_or_build_client,
+                _author_attempt,
+                pass_key=True,
+            ),
             # THE VISIBLE RETRY rides the author round too — a 429/5xx while the
             # document is being written is announced on the stream (the curated
             # card + the outside notification fire) and the round retries —
             # now on the NEXT chain engine, never the same sick model.
             announce=_chain_announce(author_progress, author_chain),
+            # THE DEADLINE-AWARE PAUSE (#99): past the turn's wall the
+            # backoff seconds stop burning — the three attempts exhaust
+            # instantly and the turn lands its honest ending INSIDE the
+            # function's wall.
+            pause=(
+                (lambda s: None if (time.time() + 8.0) > _deadline else time.sleep(s))
+                if _deadline
+                else time.sleep
+            ),
         )
     finally:
         if author_hb is not None:
@@ -4296,6 +4510,16 @@ def run_agent_turn(
     Returns {reply, paper|None, document, changed, intake, tool_events, meta}.
     """
     t0 = time.time()
+    # THE TURN DEADLINE (#99, the production finding twice in one day): the
+    # Vercel function carries a hard wall (maxDuration 300). A slow engine
+    # hour used to spend that wall on silent retries and the function died
+    # MID-TURN — the client saw the stream close with no terminal frame and
+    # silently rolled the teacher's words back into the composer. Five
+    # minutes of waiting, then NOTHING. The deadline now rules every budget
+    # below (chat attempts, author stall wall, retry pauses): past it, the
+    # turn completes with the honest failure story INSIDE the wall — an
+    # error card the teacher can act on, never a silent death.
+    turn_deadline = t0 + 282.0
     mode = mode if mode in _MODE_ADDENDUM or mode == "chat" else "chat"
     picked_chat_model = resolve_chat_model(chat_model)
     if picked_chat_model == "auto":
@@ -4464,6 +4688,55 @@ def run_agent_turn(
             contents = contents + "\n\n" + _PREDICTION_TURN_NOTE + bs.digest_for_prompt(_prediction_bundle, 1600)
         else:
             _prediction_bundle = None
+            # THE HONEST WIRE (#99): research ran and came back empty — say
+            # WHY on the rail when it was the wire (quota/transport, the #94
+            # prod finding), never a silent skip the teacher reads as
+            # "Quill ignored my research ask".
+            if not regenerate and _settings.SOURCE_SEARCH_ENABLED and bs.wire_down():
+                _emit_progress(progress, {
+                    "type": "status", "phase": "engine",
+                    "message": (
+                        "Web research ki wire is waqt masroof hai — board pattern "
+                        "memory se paper ban raha hai"
+                    ),
+                })
+
+    # THE PAPER BLUEPRINT + THE PAST-CONTEXT CACHE (#99, user mandate: "it's
+    # not properly planning, doing calculations, didn't researched that how
+    # the model paper looks etc etc so fix it. have a past context cache"):
+    # every exam ask rides a DETERMINISTIC plan — sections, question counts
+    # and the marks arithmetic are computed in code (never re-derived in the
+    # model's thinking), cached per (board, class, subject-family) in the
+    # SAME SourceCache store as the book radar, so the FIRST teacher's plan —
+    # enriched with whatever the research wire taught — is every later turn's
+    # instant context. Zero network required: the offline board pattern
+    # carries the turn even when research is dark.
+    _blueprint: Optional[Dict[str, Any]] = None
+    _blueprint_note_text = ""
+    if user_text and _exam_ask(user_text):
+        try:
+            _blueprint = pb.resolve_blueprint(
+                db, user_text[:400], normalized_intake,
+                institution_id=institution_id,
+                research_bundle=_prediction_bundle,
+            )
+        except Exception:  # noqa: BLE001 — the blueprint never kills a turn
+            _blueprint = None
+        if _blueprint is not None:
+            _blueprint_note_text = pb.blueprint_note(_blueprint)
+            contents = contents + "\n\n" + _blueprint_note_text
+            _emit_progress(progress, {
+                "type": "status", "phase": "engine",
+                "message": (
+                    "Board pattern tayyar hai — Section A/B/C ka plan aur marks "
+                    "hisaab code se ho chuka"
+                    + (
+                        " (web research bhi shamil hai)"
+                        if _prediction_bundle
+                        else " (memory se — repeat asks ab instant hain)"
+                    )
+                ),
+            })
 
     image_processed = False
     image_urls: List[str] = []
@@ -4504,6 +4777,7 @@ def run_agent_turn(
         "session_document": document,
         "_db": db,
         "_institution_id": institution_id,
+        "_turn_deadline": turn_deadline,
         "files": files or [],
         "_save_file": save_file,
         "_progress": progress,
@@ -4520,6 +4794,9 @@ def run_agent_turn(
         "_memory_index": _sanitize_memory_index(memory_index),
         # THE BOOK RADAR (#66): the resolved web sources riding this turn.
         "book_sources": [],
+        # THE PAPER BLUEPRINT (#99): the code-computed plan riding the
+        # author instruction (None when this turn is not an exam ask).
+        "_blueprint_note": _blueprint_note_text,
     }
     if _book_bundle is not None:
         state["book_sources"] = [_book_bundle]
@@ -4700,10 +4977,17 @@ def run_agent_turn(
             # hops to the next engine, announced. Budgets: 75s plain talk /
             # 120s with sources (photos/PDFs think longer before first
             # token) — three bounded attempts always fit the 300s window.
-            _chat_budget = (
-                _CHAT_ATTEMPT_BUDGET_SOURCES_S
-                if (image_urls or files_note)
-                else _CHAT_ATTEMPT_BUDGET_PLAIN_S
+            # THE TURN DEADLINE (#99) shrinks the budget near the wall and
+            # the deadline-aware pause stops burning backoff seconds past
+            # it, so the turn ALWAYS lands its honest ending inside the
+            # function's wall instead of dying mid-flight.
+            _chat_budget = min(
+                (
+                    _CHAT_ATTEMPT_BUDGET_SOURCES_S
+                    if (image_urls or files_note)
+                    else _CHAT_ATTEMPT_BUDGET_PLAIN_S
+                ),
+                max(15.0, turn_deadline - time.time()),
             )
             response = run_with_visible_retry(
                 lambda: _rotating(
@@ -4714,6 +4998,7 @@ def run_agent_turn(
                     pass_key=True,
                 ),
                 announce=_chain_announce(progress, chat_chain),
+                pause=lambda s: None if (turn_deadline - time.time()) < 8.0 else time.sleep(s),
             )
         finally:
             if _hb_stop is not None:
@@ -5040,10 +5325,50 @@ def run_agent_turn(
         contents.append(types.Content(role="model", parts=model_parts))
         contents.append(types.Content(role="user", parts=function_response_parts))
 
+        # THE FAST LANDING (#99, user mandate: "why it is taking longer time
+        # to show if the paper is correctly generated and parsed"): the
+        # document is ON the teacher's screen the moment this tool round
+        # lands it — the parse, hygiene and page passes are DONE inside the
+        # author/digitizer round itself. The old loop called the chat brain
+        # ONE more time just to compose a confirmation sentence: 45-130s of
+        # "Quill soch raha hai" AFTER the paper was ready — and one 429 in
+        # that window turned a finished turn into "Koshish 2/3", a full
+        # restart of work that had already shipped. The wire's own
+        # one-landing-per-turn contract (the replay guard in the executor)
+        # means the turn is OVER here by design. End it: the deterministic
+        # confirmation names the artifact, in seconds. The teacher's next
+        # message owns every further change.
+        if (
+            state.get("_author_blocked") is None
+            and not state.get("_author_failed")
+            and any(
+                e.get("type") in _DOC_LANDED_TYPES for e in state["tool_events"]
+            )
+        ):
+            reply = _doc_landed_reply(state)
+            break
+
     # Static fallback replies are bilingual Roman Urdu + English (hard user
     # mandate).
     if reply is None:
-        if state.get("document") is not None:
+        if state.get("_author_failed") or any(
+            e["type"] == "author_failed" for e in state["tool_events"]
+        ):
+            # THE HONEST WALL STORY (#99): the engine hour was slow and the
+            # turn's bounded retries ran out INSIDE the deadline — the
+            # teacher reads WHY and owns the one-word retry, instead of the
+            # old dead silence ("Got it — samajh gaya" said nothing about a
+            # paper that never came). THIS OUTRANKS THE SEED: an exam turn
+            # with only the v1 design on screen (no author fill) is a FAILED
+            # paper turn, not a landed one.
+            reply = (
+                "Maaf kijiye — document ka engine is waqt masroof hai aur is "
+                "turn mein tayyar nahi ho saka. Likh dein 'go on' — main foran "
+                "dobara koshish karta hoon. (Sorry — the document engine is "
+                "busy and it could not finish this turn. Say 'go on' and I "
+                "will retry right away.)"
+            )
+        elif state.get("document") is not None:
             reply = "Here's your document ✓ — aap ka document tayyar hai. ✓"
         elif any(
             e["type"] in ("templates_shown", "onboarding_shown")
@@ -5616,6 +5941,32 @@ def run_agent_turn(
         state["tool_events"],
         (_doc_now or {}).get("title") if isinstance(_doc_now, dict) else None,
     )
+
+    # THE FALSE-SUCCESS NET (#99, caught LIVE on production in this very
+    # delivery's E2E): the author engine failed all its bounded attempts and
+    # the lite brain still answered "Tayar hai — paper screen par aa gaya
+    # hai. Check kar lein." — A LIE. Only the v1 exam seed existed (the
+    # landing event never fired), and the teacher reads the lie as the
+    # parse confirmation the mandate complains about ("taking longer time to
+    # show IF the paper is correctly generated and parsed"). When this
+    # turn's author failed and the words CLAIM a landed document, the
+    # deterministic honest story replaces them — the teacher always knows
+    # the truth and owns the one-word retry.
+    if (
+        reply
+        and (
+            state.get("_author_failed")
+            or any(e.get("type") == "author_failed" for e in state["tool_events"])
+        )
+        and _SUCCESS_CLAIM_RE.search(reply)
+    ):
+        reply = (
+            "Maaf kijiye — document ka engine is waqt masroof hai aur is "
+            "turn mein tayyar nahi ho saka. Likh dein 'go on' — main foran "
+            "dobara koshish karta hoon. (Sorry — the document engine is "
+            "busy and it could not finish this turn. Say 'go on' and I "
+            "will retry right away.)"
+        )
 
     return {
         "reply": (reply or "").strip(),

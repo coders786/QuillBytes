@@ -146,7 +146,7 @@ def _fake_sdk(monkeypatch, steps, gen_failures=0):
         return fn(object())
 
     def _fake_agent_generate(client, types, contents, system, tools, model=None,
-                             thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False):
+                             thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         state["gen_calls"] += 1
         if state["gen_calls"] <= gen_failures:
             raise _FakeStatusError(503, "503 UNAVAILABLE")
@@ -164,7 +164,7 @@ def _fake_sdk(monkeypatch, steps, gen_failures=0):
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
                      thinking_floor_override=None, lane="create",
-                     has_images=False):
+                     has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         return GOOD_HTML
 
     monkeypatch.setattr(ca, "_rotating", _fake_rotating)

@@ -154,6 +154,78 @@ def last_search_error() -> Dict[str, str]:
     operator's to read."""
     return dict(_LAST_SEARCH_ERROR)
 
+
+# THE HONEST WIRE (#99, user mandate: "didn't researched that how the model
+# paper looks ... so fix it"): a quota/transport failure (429
+# RESOURCE_EXHAUSTED, timeouts, datacenter-IP blocks) and a genuine "the web
+# has nothing" USED to land in the same negative cache — one 429 during
+# Google's grounded search remembered "empty" for SOURCE_TTL_EMPTY_HOURS and
+# every later paper ask skipped research even after the quota reset. The
+# probe below separates the two: when every recorded backend error is a
+# wire failure, the failure is a WEATHER report, not a FACT — never cached.
+_WIRE_DOWN_RE = re.compile(
+    r"429|resource_exhausted|quota|exceeded|unavailable|unauthenticated|"
+    r"permission|permission_denied|deadline|timeout|timed?\s*out|unreachable|"
+    r"connection|internal|unbounded|50[023]|no\s+api\s+key",
+    re.IGNORECASE,
+)
+
+
+def wire_down() -> bool:
+    """True when every backend that reported an error reported a
+    quota/transport failure — the search WIRE is down, the web was not
+    genuinely empty. Zero errors recorded (or at least one genuine
+    'answered, nothing found') means the wire is up."""
+    errs = last_search_error()
+    if not errs:
+        return False
+    vals = [str(v) for v in errs.values()]
+    return all(_WIRE_DOWN_RE.search(v) for v in vals)
+
+
+def cache_get(db: Any, key: str) -> Optional[Dict[str, Any]]:
+    """The two warm layers, no network: memory row first, then the DB row.
+    Returns the stored bundle (with `cache_state` hit_memory/hit_db and the
+    incremented hits meter) or None. The blueprint radar (#99) reads
+    through the same store as the book radar — one cache, one price story."""
+    now = time.time()
+    with _MEM_LOCK:
+        entry = _MEM.get(key)
+        if entry and entry[0] > now:
+            b = dict(entry[1])
+            b["hits"] = int(b.get("hits") or 0) + 1
+            b["cache_state"] = "hit_memory"
+            _MEM[key] = (entry[0], b)
+            return b
+    row = _db_lookup(db, key)
+    if row is not None:
+        exp = _as_aware(row.expires_at)
+        if exp is None or exp > datetime.now(timezone.utc):
+            b = row.to_bundle()
+            row.hits = int(row.hits or 0) + 1
+            b["hits"] = row.hits
+            try:
+                db.commit()
+            except Exception:  # noqa: BLE001 — a sick DB never kills a read
+                try:
+                    db.rollback()
+                except Exception:  # noqa: BLE001
+                    pass
+            b["cache_state"] = "hit_db"
+            _mem_put(key, b)
+            return b
+    return None
+
+
+def cache_put(
+    db: Any, key: str, bundle: Dict[str, Any], institution_id: Optional[str] = None
+) -> None:
+    """Store one bundle through both warm layers (memory + DB), the same
+    TTL law `_mem_put`/`_db_store` already carry for the kind/status pair."""
+    _mem_put(key, bundle)
+    _db_store(db, key, bundle, institution_id)
+
+
 def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> List[Dict[str, str]]:
     """Google Search grounding on the SAME cheap lite brain. Returns
     [{title, url, snippet}] parsed from the grounding chunks; failures are
@@ -928,6 +1000,19 @@ def resolve_book_source(
 
     bundle = _resolve_network((query or "").strip()[:400], progress, mode=mode)
     if not bundle:
+        # THE SOFT-FAIL LAW (#99): a wire failure (quota/transport — the
+        # #94 prod finding) is WEATHER, not a fact about the web. The old
+        # code negative-cached it as "empty" for hours and research stayed
+        # dark long after Google's quota reset. When the wire is down the
+        # failure is returned uncached — the NEXT turn retries for free,
+        # and the moment the quota resets research lights up with zero
+        # code changes (the #94 promise, now actually delivering).
+        if wire_down():
+            return {
+                **base,
+                "cache_state": "wire_down",
+                "elapsed_ms": int((time.time() - started) * 1000),
+            }
         bundle = {
             "source_kind": "none",
             "status": "empty",

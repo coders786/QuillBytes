@@ -100,7 +100,7 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
     def _fake_rotating(builder, fn, pass_key=False):
         return fn(object())
 
-    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False):
+    def _fake_agent_generate(client, types, contents, system, tools, model=None, thinking_level="medium", on_token=None, cached_name=None, on_thought=None, has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         recorded["agent_calls"] += 1
         recorded["agent_models"].append(model)
         recorded["agent_contents"].append(contents)
@@ -117,7 +117,7 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
                      thinking_floor_override=None, lane="create",
-                     has_images=False):
+                     has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         recorded["author_calls"] += 1
         recorded["author_requests"].append({
             "instruction": instruction,
@@ -129,6 +129,7 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
             "weight": weight,
             "model": model,
             "thinking_floor_override": thinking_floor_override,
+            "need_code_exec": need_code_exec,
         })
         if author_fail or author_result == "none":
             return None
@@ -639,10 +640,11 @@ def test_new_document_mid_chat_gets_the_next_doc_id(monkeypatch):
                                "args": {"operation": "create",
                                         "instruction": "invoice for stationery"}}],
                     "text": ""}
-    # two turns, each: the author call + the no-call continuation that closes it
+    # two turns, each landing its document — #99's FAST LANDING ends the
+    # turn deterministically at the landing, so each turn consumes exactly
+    # one scripted step (no continuation step exists anymore)
     _patch_agent(monkeypatch, [
-        _author_step, {"text": "Pehla tayyar."},
-        dict(_author_step), {"text": "Invoice tayyar."},
+        _author_step, dict(_author_step),
     ])
     result = ca.run_agent_turn(
         None, picked_history, "ab aik invoice banao",
@@ -1951,7 +1953,11 @@ def test_document_landing_silences_the_clarify_card(monkeypatch):
     assert "document_created" in kinds or "document_edited" in kinds
     assert "clarify_shown" not in kinds  # the doc owns the turn
     assert "chhota sawal" not in result["reply"]
-    assert "Here's your document" in result["reply"]
+    # #99 THE FAST LANDING: the turn ENDS at the landing — the clarify step
+    # never even runs (one agent call, one author call), and the reply is
+    # the deterministic landing sentence naming the artifact.
+    assert rec["agent_calls"] == 1
+    assert "tayyar hai" in result["reply"]
 
 
 def test_clarify_answer_net_builds_from_the_composed_answers(monkeypatch):
@@ -2319,7 +2325,7 @@ def test_exam_safety_net_injects_the_canonical_base(monkeypatch):
                      current_html="", doc_id="doc_1", operation="create",
                      language=None, weight="light", model=None,
                      thinking_floor_override=None, lane="create",
-                     has_images=False):
+                     has_images=False, on_progress=None, need_code_exec=True, **kwargs):
         captured["base_html"] = base_html
         captured["operation"] = operation
         return GOOD_HTML
