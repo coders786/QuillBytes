@@ -504,6 +504,30 @@ export default function SettingsModal({
           </span>
           <ChevronRight className="w-4 h-4 text-zinc-300 shrink-0" />
         </button>
+
+        {/* THE THINKING REMODEL DOC (user mandate: "specially the thinking
+            remodeling doc"): one honest line that opens the canonical
+            /thinking-remodel.md — how Quill's reasoning is remodeled (the
+            free-thinking law, the two-lane sizer, the live thinking strip,
+            the visible plan + heartbeats), served from this same deploy. */}
+        <a
+          href="/thinking-remodel.md"
+          target="_blank"
+          rel="noreferrer"
+          className="min-h-[44px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition"
+          aria-label="How Quill thinks — thinking remodel doc kholein"
+        >
+          <Eye className="w-4 h-4 text-zinc-400 shrink-0" />
+          <span className="min-w-0 flex-1">
+            <span className="block text-[12.5px] font-semibold text-zinc-700 leading-tight">
+              How Quill thinks — the thinking remodel
+            </span>
+            <span className="block text-[10.5px] text-zinc-400 leading-tight mt-px">
+              Free thinking, the live strip, the visible plan — poori doc
+            </span>
+          </span>
+          <ExternalLink className="w-4 h-4 text-zinc-300 shrink-0" />
+        </a>
       </div>
     </section>
   );

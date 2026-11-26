@@ -1072,7 +1072,9 @@ async function composeJson<T>(res: Response): Promise<T> {
 }
 
 /** One PDF file attached to a chat turn — the pdf-manipulation skills'
- *  (merge / extract / watermark) input. Max 6 files, ~2.5MB decoded each
+ *  (merge / extract / watermark) input; typed .txt/.docx documents ride the
+ *  SAME list — the server extracts their text as source material (the DOC
+ *  door). Max 6 files, ~2.5MB decoded each
  *  (serverless body-limit reality, mirrored from the backend schema). */
 export interface ComposeFilePayload {
   name: string;

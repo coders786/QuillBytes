@@ -27,17 +27,21 @@ MAX_IMAGE_DATA_URL_CHARS = 1_500_000
 class ComposeFileIn(BaseModel):
     """One file attached to a chat turn — a data URL plus an optional
     display name. PDFs ride `files` (the pdf-manipulation skills consume
-    them), photos ride `images` (the attach-tray path — several per turn)."""
+    them), .txt/.docx documents ride the SAME field (doc_text extracts
+    their text as source material), photos ride `images` (the attach-tray
+    path — several per turn)."""
 
     name: Optional[str] = Field(
         default=None,
         max_length=160,
-        description="Display file name, e.g. 'class-5-papers.pdf'. Defaults to file-N.pdf",
+        description="Display file name, e.g. 'class-5-papers.pdf' or 'urdu-notes.docx'. Defaults to file-N.pdf",
     )
     data_url: str = Field(
         ...,
         max_length=MAX_FILE_DATA_URL_CHARS,
-        description="The PDF as a data:application/pdf;base64,... URL (max ~2.5MB decoded)",
+        description="data:application/pdf;base64,... (PDF skills), data:text/plain;base64,... or "
+        "data:application/vnd.openxmlformats-officedocument.wordprocessingml.document;base64,... "
+        "(.txt/.docx docs — max ~2.5MB decoded each)",
     )
 
 
@@ -104,7 +108,7 @@ class ComposeSessionCreate(BaseModel):
     files: Optional[List[ComposeFileIn]] = Field(
         default=None,
         max_length=MAX_FILES_PER_MESSAGE,
-        description="PDF files attached to the FIRST message (the pdf-manipulation skills' input)",
+        description="PDF AND .txt/.docx files attached to the FIRST message (pdf skills / doc text extraction)",
     )
     images: Optional[List[ComposeFileIn]] = Field(
         default=None,
@@ -177,8 +181,9 @@ class ComposeMessageIn(BaseModel):
     files: Optional[List[ComposeFileIn]] = Field(
         default=None,
         max_length=MAX_FILES_PER_MESSAGE,
-        description="PDF files attached this turn (merge / extract / watermark skills' input) — "
-        "max 6 files, ~2.5MB decoded each (serverless body-limit reality)",
+        description="PDF and .txt/.docx files attached this turn (merge / extract / watermark skills' "
+        "input; docs are text-extracted as source material) — max 6 files, ~2.5MB decoded each "
+        "(serverless body-limit reality)",
     )
     images: Optional[List[ComposeFileIn]] = Field(
         default=None,
