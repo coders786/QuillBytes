@@ -799,11 +799,17 @@ export interface ComposeToolEvent {
   /** code_executed — what ran ("blueprint marks verify (python)") and the
    *  one-line outcome ("marks 60/60 · sections complete"). */
   label?: string;
+  /** code_executed — what ran + its one-line outcome; edit_failed — the
+   *  honest reason the claimed change did not apply. ONE declaration: a
+   *  duplicate `detail` (plus a narrower `source_origin` re-declare)
+   *  failed next build's typecheck and froze the whole deployment. */
   detail?: string;
   /** code_executed — the sandbox's own log/problems JSON (excerpt). */
   log?: string;
   /** web_searched / code_executed — where the event was born
-   *  (tool | prefetch | predictor | bsek-research | sandbox). */
+   *  (tool | prefetch | predictor | bsek-research | sandbox); source_found
+   *  narrows it to "tool" | "prefetch" (the chip tells the same honest
+   *  story either way). */
   source_origin?: string;
   reason?: string;
   fields?: Record<string, string>;
@@ -846,8 +852,6 @@ export interface ComposeToolEvent {
     };
     /** paper_composed(edited) — which application path ran (ops | rewrite). */
     path?: string;
-    /** edit_failed — the honest reason the claimed change did not apply. */
-    detail?: string;
     /** file_ready — a PDF the agent's manipulation skills produced. */
     file_id?: string;
     filename?: string;
@@ -901,9 +905,6 @@ export interface ComposeToolEvent {
     doc_id?: string;
     version?: number;
     origin?: string;
-    /** source_found (#66) — the deterministic prefetch vs the model's own
-     *  tool call (the chip tells the same honest story either way). */
-    source_origin?: "tool" | "prefetch";
     /** pdf_ready — the html artifact prints from the EXACT A4 preview. */
     client_print?: boolean;
     /** Forward-compatible: the engine may attach other fields. */
