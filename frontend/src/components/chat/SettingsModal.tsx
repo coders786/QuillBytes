@@ -799,8 +799,9 @@ export default function SettingsModal({
       </div>
       {keyDraft.trim() && !geminiKeyLooksValid(keyDraft) && (
         <p className="text-[11px] text-amber-700 mt-1.5">
-          Hmm — a Gemini key usually starts with <span className="font-mono">AIza</span>. Saving
-          anyway is allowed; Google will honestly refuse an invalid one.
+          Hmm — a Gemini key usually starts with <span className="font-mono">AIza</span> (ya naya
+          AI Studio <span className="font-mono">AQ.</span>). Saving anyway is allowed; Google will
+          honestly refuse an invalid one.
         </p>
       )}
 

@@ -73,9 +73,13 @@ const ACTIVITY_EVENTS: (keyof WindowEventMap)[] = [
 
 export function useIdleWindow(onIdle: () => void, idleMs: number, enabled: boolean): void {
   // The callback is read through a ref so callers can pass an inline
-  // closure without re-binding the listeners every render.
+  // closure without re-binding the listeners every render. The ref is
+  // refreshed in an EFFECT (React's refs law: never write ref.current
+  // during render — the render phase must stay pure).
   const cbRef = useRef(onIdle);
-  cbRef.current = onIdle;
+  useEffect(() => {
+    cbRef.current = onIdle;
+  }, [onIdle]);
 
   const lastRef = useRef<number>(0);
   const firedRef = useRef<boolean>(false);

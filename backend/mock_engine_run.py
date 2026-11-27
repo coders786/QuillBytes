@@ -15,6 +15,7 @@ from types import SimpleNamespace
 import uvicorn
 
 from app.main import app
+from app.services import book_source as bs
 from app.services import compose_agent as ca
 from app.services import document_architect as arch
 
@@ -60,6 +61,27 @@ def _stub_agent_generate(client, types, contents, system, tools, model=ca.COMPOS
     except Exception:
         blob = str(contents)
     low = blob.lower()
+    # THE WEB SEARCH TOOL PATH (the citations-bar E2E): a "search test" ask
+    # calls web_search with sample results — the frontend Sources chip must
+    # render them as real citations.
+    if "search test" in low and '"authored"' not in low:
+        return SimpleNamespace(
+            text="",
+            candidates=[],
+            function_calls=[SimpleNamespace(
+                name=ca.TOOL_WEB_SEARCH,
+                args={"search_query": "islamiat class 10 BSEK karachi model paper 2026"},
+            )],
+        )
+    # THE PAPER TURN (#101-c replay, the 2026-11-28 screenshot scenario):
+    # the exam ask where the brain makes NO function call and CLAIMS the
+    # paper is ready — exactly the false-success that shipped empty on
+    # production. The real nets (seed-then-fill, create-ask) must convert
+    # this into a REAL landed paper; the stub says the lie verbatim.
+    if ("paper" in low and any(w in low for w in ("islamiat", "exam", "bsek", "urdu", "sindhi", "science", "math", "model"))):
+        return _resp(
+            "Ho gaya — paper tayyar hai, niche check karein!"
+        )
     # The create ask: speak the guided onboarding block (Rule 1).
     if (
         any(w in low for w in ("cover", "invoice", "certificate", "notice",
@@ -88,6 +110,64 @@ def _stub_agent_generate(client, types, contents, system, tools, model=ca.COMPOS
             )],
         )
     return _resp(READY_REPLY)
+
+
+# --------------------------------------------------------------------------
+# THE SECTION WIRE STUB (the paper path, 2026-11-28): the sectioned round's
+# small plain calls answer with the JSON the section prompt demands — count
+# and kind parsed from the prompt's own SECTION SPEC line, MCQ items carrying
+# 4 options. The scheme-extractor probe (system prompt names a scheme
+# extractor) answers honestly empty: the research text is empty in the
+# sandbox (the search wire is geo-blocked), and an empty extraction is the
+# CORRECT answer that lets the coded fallback ride.
+# --------------------------------------------------------------------------
+
+import json as _json
+import re as _re
+
+
+def _stub_section_model_call(client, types, model, system, user_text,
+                             on_progress=None, mode_ref=None, **kwargs):
+    if "scheme extractor" in (system or ""):
+        return '{"sections": []}'
+    m = _re.search(r"exactly\s+(\d+)\s+questions\s+x\s+(\d+)", user_text or "")
+    count = int(m.group(1)) if m else 6
+    per = int(m.group(2)) if m else 2
+    is_mcq = bool(_re.search(r"Write\s+MCQ\s+section|OBJECTIVE MCQs", user_text or ""))
+    items = []
+    for i in range(count):
+        if is_mcq:
+            items.append({
+                "q": f"Sample MCQ {i + 1}: which option is correct?",
+                "options": ["Opt A", "Opt B", "Opt C", "Opt D"],
+                "marks": per,
+            })
+        else:
+            items.append({"q": f"Sample question {i + 1} — answer briefly.", "marks": per})
+    instr = "فصل کے مطابق سوالات حل کریں۔" if ("urdu" in (user_text or "").lower() or "اردو" in (user_text or "")) else "Answer any questions from this section."
+    return _json.dumps({"instructions": instr, "items": items}, ensure_ascii=False)
+
+
+def _stub_search_web(query: str, limit: int = 8):
+    """THE CITATIONS WIRE STUB: real-shaped search results for the
+    Sources chip (the sandbox's real chain is geo-blocked)."""
+    return [
+        {
+            "title": f"BSEK Karachi Model Paper 2026 — {query[:40]}",
+            "url": "https://bsek.edu.pk/model-papers-2026",
+            "snippet": "Official model paper pattern for the annual examination.",
+        },
+        {
+            "title": f"YouTube coach prediction — {query[:40]}",
+            "url": "https://www.youtube.com/watch?v=samplecoach",
+            "snippet": "Most important questions for this year's paper.",
+        },
+        {
+            "title": f"Past papers 5 years — {query[:40]}",
+            "url": "https://pastpapers.example.pk/islamiat",
+            "snippet": "Section scheme mined from the last five annual papers.",
+        },
+    ][:max(1, min(limit, 8))]
 
 
 # --------------------------------------------------------------------------
@@ -183,18 +263,24 @@ class _DummyClient:
 def main() -> None:
     ca._agent_generate = _stub_agent_generate
     ca._get_or_build_client = lambda *a, **k: _DummyClient()
+    ca._section_model_call = _stub_section_model_call
+    # THE CITATIONS WIRE (the Sources-chip E2E): the search chain is
+    # geo-blocked in this sandbox — the stub returns real-shaped results so
+    # the frontend bar renders actual citations.
+    bs.search_web = _stub_search_web
     arch.author_document = _stub_author_document
     arch.analyze_render = _stub_analyze_render
     ca.arch.author_document = _stub_author_document
     ca.arch.analyze_render = _stub_analyze_render
 
-    config = uvicorn.Config(app, host="127.0.0.1", port=8111, log_level="warning")
-    server = uvicorn.Server(config)
-    threading.Thread(target=server.run, daemon=True).start()
-    print("MOCK BACKEND READY on :8111", flush=True)
-    import signal
-
-    signal.pause()
+    import os as _os
+    _port = int(_os.environ.get("MOCK_PORT", "8111"))
+    # THE MAIN-THREAD SERVER (the 2026-11-28 stability fix: the old
+    # daemon-thread Server.run() kept dying after its first requests —
+    # uvicorn's signal capture wants the main thread; running here means
+    # the harness survives as long as the process does).
+    print(f"MOCK BACKEND READY on :{_port}", flush=True)
+    uvicorn.run(app, host="127.0.0.1", port=_port, log_level="warning")
 
 
 if __name__ == "__main__":

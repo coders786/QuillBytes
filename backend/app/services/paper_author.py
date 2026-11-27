@@ -733,14 +733,21 @@ def section_user_prompt(
             "them; choose the best fit for THIS section from them):\n" + topics[:1600]
         )
     if research_note:
+        # THE FULL-DIGEST LAW (2026-11-28 rigid-scheme fix — the old 800-char
+        # cap amputated the research: scheme facts, YouTube coach patterns and
+        # topic frequencies got truncated exactly where the section briefs
+        # needed them, so the writer fell back to the generic shape). The
+        # research rides WHOLE (3500 chars — the section call's budget is
+        # 6000 output tokens; input is cheap, hallucination is not).
         parts.append(
             "RESEARCHED PATTERN FACTS (live web research — past papers, model "
-            "papers and coach videos for THIS subject; the GROUNDING LAW makes "
-            "these the section's source of truth: prefer the question shapes and "
-            "topics these sources name, never invent beyond them):\n" + research_note[:800]
+            "papers, YouTube coach videos, forums for THIS subject; the "
+            "GROUNDING LAW makes these the section's source of truth: the "
+            "section's topics, question shapes and depth come FROM these "
+            "facts, never invent beyond them):\n" + research_note[:3500]
         )
     if prediction_note:
-        parts.append("PREDICTION CONTEXT:\n" + prediction_note[:600])
+        parts.append("PREDICTION CONTEXT (forum/coach guesses — mine the patterns, print no claim):\n" + prediction_note[:2000])
     parts.append(shape)
     if rtl:
         # THE ZERO-LATIN LAW (#8-a) — the closing line on every RTL section

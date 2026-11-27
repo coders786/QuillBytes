@@ -33,11 +33,16 @@ export function getGuestId(): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Sindhi-specific letters (ڪ ڏ ٿ ٽ ڄ ڙ ڱ ڻ) — Urdu shares the Arabic block
+ * Sindhi-specific letters (ڪ ڏ ٽ ٿ ڄ ڻ ڱ ڙ) — Urdu shares the Arabic block
  * but not these. ﷺ (U+FDFA) lives OUTSIDE the Arabic block, so an English
  * paper carrying the honorific still sniffs as English.
+ * THE ں FIX (user bug report, 2026-11-28: "the paper is forced to be
+ * written in sindhi"): the old class carried U+06BA NOON GHUNNA (ں) — an
+ * EVERYDAY URDU letter (میں، ہیں، لکھیں) — so every Urdu paper's preview
+ * chrome/labels sniffed "sindhi". U+06BA is NOT Sindhi-specific; the
+ * correct 8-letter twin already lived in SheetEditor.tsx:570.
  */
-const SINDHI_LETTERS = /[ڪڏٿٽڄڙڱڻں]/;
+const SINDHI_LETTERS = /[ڪڏٿٽڄڙڱڻ]/;
 const ARABIC_BLOCK = /[\u0600-\u06FF]/;
 
 /**
@@ -165,9 +170,15 @@ export function saveProfile(profile: TeacherProfile): boolean {
   }
 }
 
-/** Loose AIza… check — matches Google's stable key shape, for the UI hint. */
+/** Loose key-shape check for the UI hint — THE TWO REAL SHAPES (measured
+ *  2026-11-27): the classic `AIza…` AND the new AI Studio long-lived keys
+ *  that ship as `AQ.…` (a real AQ. key completed models.list() with 65
+ *  models from US egress — scolding it in Settings was wrong). */
+const GEMINI_KEY_SHAPES = [/^AIza[0-9A-Za-z_-]{20,}$/, /^AQ\.[A-Za-z0-9._-]{20,}$/];
+
 export function geminiKeyLooksValid(key: string): boolean {
-  return /^AIza[0-9A-Za-z_-]{20,}$/.test(key.trim());
+  const k = key.trim();
+  return GEMINI_KEY_SHAPES.some((re) => re.test(k));
 }
 
 function byokHeaders(): Record<string, string> {
@@ -771,11 +782,35 @@ export interface ComposeToolEvent {
     | "questions_shuffled"
     | "paper_translated"
     | "recalled"
-    | "source_found";
+    | "source_found"
+    | "web_searched"
+    | "code_executed";
   /** source_found — the cache story: true = instant + free lookup. */
   cached?: boolean;
   /** source_found — the resolved source's link. */
   url?: string;
+  /** web_searched — the query that rode the wire (the bar's label). */
+  query?: string;
+  /** web_searched / code_executed — the honest pass|fail verdict. */
+  ok?: boolean;
+  /** web_searched — the REAL results the turn grounded on: the citations
+   *  bar renders every title + link (no more count-only chip). */
+  results?: Array<{ title?: string; url?: string }>;
+  /** code_executed — what ran ("blueprint marks verify (python)") and the
+   *  one-line outcome ("marks 60/60 · sections complete"). */
+  label?: string;
+  /** code_executed — what ran + its one-line outcome; edit_failed — the
+   *  honest reason the claimed change did not apply. ONE declaration: a
+   *  duplicate `detail` (plus a narrower `source_origin` re-declare)
+   *  failed next build's typecheck and froze the whole deployment. */
+  detail?: string;
+  /** code_executed — the sandbox's own log/problems JSON (excerpt). */
+  log?: string;
+  /** web_searched / code_executed — where the event was born
+   *  (tool | prefetch | predictor | bsek-research | sandbox); source_found
+   *  narrows it to "tool" | "prefetch" (the chip tells the same honest
+   *  story either way). */
+  source_origin?: string;
   reason?: string;
   fields?: Record<string, string>;
   /** legacy events — the question COUNT; onboarding_shown — the fields. */
@@ -817,8 +852,6 @@ export interface ComposeToolEvent {
     };
     /** paper_composed(edited) — which application path ran (ops | rewrite). */
     path?: string;
-    /** edit_failed — the honest reason the claimed change did not apply. */
-    detail?: string;
     /** file_ready — a PDF the agent's manipulation skills produced. */
     file_id?: string;
     filename?: string;
@@ -872,9 +905,6 @@ export interface ComposeToolEvent {
     doc_id?: string;
     version?: number;
     origin?: string;
-    /** source_found (#66) — the deterministic prefetch vs the model's own
-     *  tool call (the chip tells the same honest story either way). */
-    source_origin?: "tool" | "prefetch";
     /** pdf_ready — the html artifact prints from the EXACT A4 preview. */
     client_print?: boolean;
     /** Forward-compatible: the engine may attach other fields. */

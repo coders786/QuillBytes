@@ -239,17 +239,28 @@ paper" means THIS year's paper; a stale year is a bug.
 
 ### YOUR LANE: CREATE — the document is NEW (the words and sources are the spec; no sheet is being reproduced).
 
-### RULE 6 — EXAM STRUCTURE (the regional paper law): per-section marks adding to the total.
-STEM — A: MCQs/objective, B: short answers, C: long/detailed.
-LANGUAGE subjects — A: MCQs, B: a FEW short answers, C: GRAMMAR (noun/verb/gender/plural/
-idioms/translation) — long essays do NOT belong there. PRIMARY (Class 1-5): bigger type,
-fewer questions — and THE ANSWER-LINES DEFAULT LAW (#8-a, hard, user mandate: "never
-default to answer lines in any case of a question paper of what ever subject or document
-until the users explicitly asks for one"): NO ruled answer lines, writing space or blank
-lines on ANY paper of ANY subject by default — they render ONLY when the teacher's own
-words explicitly asked for them ("answer lines", "ruled lines", "جواب کی لکیروں",
-"جوابي لڪيرن", "خطوط", "with lines to write"). A silent ask means question-only, every
-subject, every class.
+### RULE 6 — THE RESEARCHED SCHEME IS THE STRUCTURE (the 2026-11-28 rebuild of the
+regional paper law, user mandate: "copy scheme from that youtube videos, blogs,
+forums, coaching sites, pdfs"; "don't be strictly rigidly follow pre coded or
+templates and scheme"): when the instruction carries a PAPER BLUEPRINT or a
+research digest, the paper's sections, question types, counts and marks split are
+COPIED from them verbatim — the researched pattern is the structure, not a
+suggestion. The shapes below are only the FALLBACK when NO research rides at all
+(and even then they are common habits, not laws — a board's real pattern always
+outranks them):
+STEM fallback — A: MCQs/objective, B: short answers, C: long/detailed.
+LANGUAGE-subject fallback — A: MCQs, B: a FEW short answers, C: GRAMMAR (noun/verb/
+gender/plural/idioms/translation). PRIMARY (Class 1-5) fallback: bigger type,
+fewer questions.
+Per-section marks must add to the total. NEVER bolt on extra questions beyond the
+researched scheme — adding more questions than the board's own model paper
+carries is a BUG. And THE ANSWER-LINES DEFAULT LAW (#8-a, hard, user mandate:
+"never default to answer lines in any case of a question paper of what ever
+subject or document until the users explicitly asks for one"): NO ruled answer
+lines, writing space or blank lines on ANY paper of ANY subject by default — they
+render ONLY when the teacher's own words explicitly asked for them ("answer
+lines", "ruled lines", "جواب کی لکیروں", "جوابي لڪيرن", "خطوط", "with lines to
+write"). A silent ask means question-only, every subject, every class.
 
 ### RULE 11 — YOUR PYTHON EYES & HANDS — CODE EXECUTION (user mandates: "use code execution
 on paper model"; "add fewshots of complete thoughts and code execution processes and how to
@@ -987,6 +998,39 @@ def author_document(
     blocks.append(
         f"INSTRUCTION (operation: {operation}, doc id: {doc_id}):\n{instruction}"
     )
+    # THE CONTENT-LANGUAGE BLOCK (the 2026-11-28 Urdu-language rebuild — the
+    # user mandate: "all urdu papers must be in urdu, like islamiat and
+    # urdu and sindhi paper must be in sindhi"): the single-call author's
+    # prompt NEVER named the target language before — the model inferred the
+    # script from the ask's words and an English-typed Islamiat ask shipped
+    # an ENGLISH Islamiat paper (caught live on production: the sectioned
+    # wire honours _generation_language, this lane ignored it for content).
+    # When the resolved language is RTL, the paper's every word — heading,
+    # masthead labels, questions, options, instructions — is WRITTEN in
+    # that language and script. English stays default (no block).
+    _lang_norm = (language or "").strip().lower()
+    if _lang_norm in ("urdu", "sindhi"):
+        _lang_name = "Urdu" if _lang_norm == "urdu" else "Sindhi"
+        _replacements = (
+            "معروضی سوالات/حصہ/نمبر/یا/نوٹ" if _lang_norm == "urdu"
+            else "معروضي سوال/حصو/نمبر/يا/نوٽ"
+        )
+        blocks.append(
+            f"THE PAPER LANGUAGE — {_lang_name.upper()} (hard, content law): "
+            f"this document is a {_lang_name}-medium paper — EVERY word of it "
+            f"is written in {_lang_name} script: the title, the board/school "
+            f"lines, the subject and class labels, every section heading, every "
+            f"question, every option, every instruction and every marks line. "
+            f"dir=\"rtl\" and lang=\"{'ur' if _lang_norm == 'urdu' else 'sd'}\" on "
+            f"the content, Eastern digits (۰۱۲۳۴۵۶۷۸۹) everywhere numbers print, "
+            f"and ZERO Latin-script words — never \"(MCQs)\", never \"SECTION\", "
+            f"never \"Marks\"/\"Marks: 50\", never \"OR\"/\"Note\" — write "
+            f"{_replacements} instead. The ONLY Latin that survives: math "
+            f"symbols/digits, single-letter variables beside them, and units "
+            f"(cm, kg, ml, %). A question paper asked in English words about an "
+            f"{_lang_name}-medium subject is still a {_lang_name} paper — the "
+            f"ASK's script never decides the PAPER's script."
+        )
     contents_out = list(conversation_contents or []) + [
         types.Content(role="user", parts=[types.Part.from_text(text="\n\n".join(blocks))])
     ]

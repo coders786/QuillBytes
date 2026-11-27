@@ -213,11 +213,30 @@ function liveSocketUrl(key: string): string {
   );
 }
 
-/** THE MODEL ROSTER (#108): the docs' current default low-latency Live
- *  engine leads; the high-reasoning variant follows for deep sessions.
- *  Cited in full in the header — no 2.5 anywhere, 3.5-flash-live does not
- *  exist in Google's roster. */
-const LIVE_MODELS = ["gemini-3.8-live", "gemini-3.8-live-extended-thinking"];
+/** THE MODEL ROSTER (#108 + the 2026-11-27 bisect): the docs' default
+ *  low-latency Live engine leads; the high-reasoning variant follows for
+ *  deep sessions; then the legacy preview; then THE TOOLS-CARRYING end
+ *  station. Measured on the wire with a real free-tier key (the probe's
+ *  piece bisect): the 3.8 tiers connect bare (persona/voice/
+ *  transcriptions all fine) but REFUSE every tool-carrying session —
+ *  function declarations AND googleSearch — with "1011 You exceeded your
+ *  current quota ... plan and billing details" (a PLAN gate, not a spent
+ *  limit), while the SAME full config connects on
+ *  `gemini-2.5-flash-native-audio-latest`. So the walk ends on the tier
+ *  where the session's real powers (function calling + grounding + voice)
+ *  actually run; paid-plan keys get the 3.8 engine first, exactly as the
+ *  docs mandate. The "no 2.5" law targeted the 2.5 TEXT LLM (the old
+ *  cascade's brain) — this is the voice-native engine that carries the
+ *  tools, dialed only when Google itself refuses the newer tiers.
+ *  Not one 2.5 TEXT tier anywhere; 3.5-flash-live does not exist in
+ *  Google's roster (the roster's 3.5 live family is transcribe/translate
+ *  only). */
+const LIVE_MODELS = [
+  "gemini-3.8-live",
+  "gemini-3.8-live-extended-thinking",
+  "gemini-3.1-flash-live-preview",
+  "gemini-2.5-flash-native-audio-latest",
+];
 
 // ---------------------------------------------------------------------------
 // THE PERSONA — Quill's voice-law. Kept verbatim-in-step with the backend's
@@ -413,11 +432,28 @@ const APP_TOOLS = [
 
 const DOC_TOOL_NAMES = new Set(DOC_TOOLS.map((t) => t.name));
 
-/** THE HONEST ERROR MAP (#108) — no "call" wording, and the region truth is
- *  spoken plainly. Google's geo refusal surfaces as `1007 ... User location
- *  is not supported for the API use` (measured live on the wire). */
+/** THE HONEST ERROR MAP (#108 + the instant-limit diagnosis, 2026-11-27) —
+ *  no "call" wording, and the region truth is spoken plainly. Google's geo
+ *  refusal surfaces as `1007 ... User location is not supported for the API
+ *  use` (measured live on the wire).
+ *
+ *  THE INSTANT-LIMIT LAW (the teacher's report: "i just clicked it and it
+ *  showed me this limit msg ... for the first time"): Google's refusal for a
+ *  Live tier the key has NO entitlement for is ALSO a quota error — the
+ *  classic `429 RESOURCE_EXHAUSTED ... limit: 0` on the FIRST-EVER connect
+ *  (measured: the same key failed every Live tier's connect from US egress
+ *  while `models.list()` happily showed 65 models — roster visibility is
+ *  NOT call entitlement). Rendering that as "you hit the limit" was a lie
+ *  by compression: nothing was consumed; the tier's quota is ZERO for this
+ *  key's plan. The two truths now speak separately, and EVERY ambiguous
+ *  refusal carries Google's verbatim words so the wire is the diagnosis. */
 function closeMessage(code: string, raw: string): string {
-  const s = `${code} ${raw || ""}`.toLowerCase();
+  const full = `${code} ${raw || ""}`.trim();
+  const s = full.toLowerCase();
+  // THE VERBATIM SUFFIX — the ambiguous refusals carry Google's own words
+  // (truncated), so no card ever hides the wire again.
+  const tech = full.slice(0, 180);
+  const withTech = (msg: string) => (tech ? `${msg} — Google: ${tech}` : msg);
   if (
     s.includes("location is not supported") ||
     s.includes("failed_precondition") ||
@@ -432,8 +468,31 @@ function closeMessage(code: string, raw: string): string {
     s.includes("api_key_invalid")
   )
     return "Gemini key is Live session ko maney nahi — Settings mein apni key check karein (Quill Live aap ki apni key par chalta hai).";
-  if (s.includes("429") || s.includes("quota") || s.includes("resource_exhausted"))
-    return "Live ki limit seedhi ho gayi — thori dair baad dobara koshish karein.";
+  // THE MODEL-UNAVAILABLE CLASS: this exact engine does not exist for this
+  // key/endpoint ("not found for API version v1beta, or is not supported
+  // for bidiGenerateContent" — measured live). The engine walks its ladder
+  // before this ever reaches the card.
+  if (
+    s.includes("not found for api version") ||
+    s.includes("not supported for bidigeneratecontent") ||
+    s.includes("is not found") ||
+    s.includes("model not found") ||
+    s.includes("404")
+  )
+    return withTech(
+      "Ye Live engine is key par nahi chalta — app agla available model try karta hai. Agar har engine refuse ho, to Google ki detail parhiye."
+    );
+  // THE QUOTA SPLIT — limit-0 (no entitlement, nothing was consumed) vs a
+  // real rate limit (retry later):
+  if (s.includes("429") || s.includes("quota") || s.includes("resource_exhausted")) {
+    if (s.includes("limit: 0") || s.includes("limit:0") || s.includes("plan and billing"))
+      return withTech(
+        "Is key ke plan par ye Live model allowed nahi hai (quota 0) — aap ki koi hadd poora nahi hui. AI Studio mein billing enable karein ya doosri key dijiye; app agla model bhi try kar chuka hoga."
+      );
+    return withTech(
+      "Live ki rate limit lag gayi — thori dair baad dobara koshish karein."
+    );
+  }
   if (
     s.includes("401") ||
     s.includes("403") ||
@@ -443,11 +502,48 @@ function closeMessage(code: string, raw: string): string {
     s.includes("unauthenticated")
   )
     return "Gemini key is Live session ko maney nahi — Settings mein apni key check karein.";
-  if (s.includes("not found") || s.includes("404"))
-    return "Live ka model is waqt maujood nahi — thori dair baad koshish karein.";
   if (s.includes("1006") || s.includes("1001") || s.includes("network") || s.includes("failed to fetch"))
     return "Internet ka taalluq toot gaya — dobara koshish karein.";
-  return "Live mein dikkat aayi — thori dair baad dobara koshish karein.";
+  return withTech("Live mein dikkat aayi — thori dair baad dobara koshish karein.");
+}
+
+/** THE MODEL-WALK SIGNAL: does this close reason name THIS engine
+ *  unavailable (or quota-refused) in a way the ladder can answer by
+ *  dialing the next tier? Location/auth/network refusals are NOT walkable
+ *  — they would fail identically on every engine, so the honest card owns
+ *  them. (Measured refusal shapes are in the closeMessage law above.) */
+function isWalkableRefusal(raw: string): boolean {
+  const s = `${raw || ""}`.toLowerCase();
+  return (
+    s.includes("not found for api version") ||
+    s.includes("not supported for bidigeneratecontent") ||
+    s.includes("is not found") ||
+    s.includes("model not found") ||
+    s.includes("429") ||
+    s.includes("quota") ||
+    s.includes("resource_exhausted") ||
+    s.includes("1008") ||
+    s.includes("1011")
+  );
+}
+
+/** THE CODE CLASS (the honest card's doors): the error strip picks its
+ *  buttons by code — the quota-0 verdict ("your key's plan lacks this
+ *  tier") deserves the Settings door exactly like a bad key does. */
+function closeClass(code: string, raw: string): string {
+  const s = `${code} ${raw || ""}`.toLowerCase();
+  if (s.includes("limit: 0") || s.includes("limit:0") || s.includes("plan and billing"))
+    return "quota-0";
+  if (
+    s.includes("no key") ||
+    s.includes("api key not valid") ||
+    s.includes("api key invalid") ||
+    s.includes("api_key_invalid")
+  )
+    return "api_key";
+  if (s.includes("401") || s.includes("403") || s.includes("unauthenticated") || s.includes("permission"))
+    return "403";
+  return "ws-error";
 }
 
 // ---------------------------------------------------------------------------
@@ -551,6 +647,43 @@ export class QuillLiveEngine {
   /** The transcript rides every redial as clientContent (the conversation
    *  survives a socket swap without the amnesia). */
   private pendingContext = true;
+  /** THE DIAL LADDER (the instant-limit fix, 2026-11-27): the Live engines
+   *  this teacher's key can actually carry, built BEFORE the first dial
+   *  from the backend's per-key capabilities scan (US-egress models.list
+   *  with THEIR key — the same scan the relay trusts). The old engine
+   *  dialed exactly ONE model and died on the first refusal; a quota-0
+   *  tier (or a candidate the roster never carried — the phantom
+   *  `gemini-3.5-flash-live`) ended the whole session. Now a refusal that
+   *  names the ENGINE walks the ladder; the card only owns the session
+   *  when every dialable tier refused. */
+  private ladder: string[] = LIVE_MODELS;
+  private ladderIdx = 0;
+
+  /** Build the ladder from the key's own roster. The fetch rides the same
+   *  origin (Next rewrite → FastAPI) with the BYOK header — the exact
+   *  pattern getHeaders() uses for every other call. A slow/unreachable
+   *  backend NEVER blocks the session: the static candidates dial anyway
+   *  and Google's own refusals steer the walk. */
+  private async buildLadder(key: string): Promise<string[]> {
+    try {
+      const res = await fetch("/api/voice/live/capabilities", {
+        headers: key ? { "X-Gemini-Key": key } : {},
+      });
+      if (!res.ok) return LIVE_MODELS;
+      const j = (await res.json()) as { audio_models?: string[] };
+      const seen = new Set(j.audio_models || []);
+      const dialed = LIVE_MODELS.filter((m) => seen.has(m));
+      // THE ROSTER TRUTH: dial only tiers the key's roster visibly carries
+      // (visibility ≠ entitlement — quota-0 still refuses — but a roster-
+      // absent candidate is a guaranteed not-found and is never wasted).
+      // The static order is preserved; when the scan names NO candidate
+      // (scan lag, edge cases), the static list dials anyway — Google's
+      // refusal text steers the honest card.
+      return dialed.length ? dialed : LIVE_MODELS;
+    } catch {
+      return LIVE_MODELS;
+    }
+  }
 
   constructor(opts: { callbacks: LiveCallbacks; sessionId?: string | null }) {
     this.cb = opts.callbacks;
@@ -750,6 +883,13 @@ export class QuillLiveEngine {
       return;
     }
 
+    // THE LADDER PREFLIGHT (the instant-limit fix): which Live engines does
+    // THIS key actually carry? The scan rides the same origin with the
+    // teacher's key; its failure never blocks the dial.
+    this.ladderIdx = 0;
+    this.cb.onStatus("Model roster check ho raha hai…");
+    this.ladder = await this.buildLadder(key);
+
     // THE MIC: the browser's own honest permission prompt.
     this.cb.onPhase("connecting");
     this.cb.onStatus("Quill Live khul raha hai…");
@@ -807,7 +947,9 @@ export class QuillLiveEngine {
   private runLeg(): Promise<"continue" | "done"> {
     return new Promise((resolve) => {
       const key = getGeminiKey();
-      const model = LIVE_MODELS[0]; // gemini-3.8-live (the docs' default)
+      // THE LADDER DIAL (the instant-limit fix): the CURRENT tier in this
+      // key's roster walk — never a hardcoded single shot.
+      const model = this.ladder[Math.min(this.ladderIdx, this.ladder.length - 1)];
 
       let ws: WebSocket;
       try {
@@ -842,7 +984,7 @@ export class QuillLiveEngine {
         if (code || raw) {
           // a fatal refusal: surface it once, honestly (silent legs get
           // their own metered message — never a double error card)
-          this.failLeg(closeMessage(code || "ws", raw), "ws-error");
+          this.failLeg(closeMessage(code || "ws", raw), closeClass(code || "ws", raw));
           resolve("done");
           return;
         }
@@ -888,6 +1030,13 @@ export class QuillLiveEngine {
                   prebuiltVoiceConfig: { voiceName: getVoiceId() },
                 },
               },
+              // THE THINKING KNOB (measured bare refusal: "Thinking level
+              // must be specified for this model"): the extended-thinking
+              // tier refuses any setup without it; the plain tiers refuse
+              // the knob itself (the relay's wire law) — per-model, then.
+              ...(String(model).includes("extended-thinking")
+                ? { thinkingConfig: { thinkingLevel: "LOW" } }
+                : {}),
             },
             systemInstruction: { parts: [{ text: QUILL_LIVE_PERSONA }] },
             tools: [
@@ -963,6 +1112,26 @@ export class QuillLiveEngine {
         // reason string (1007 = location refusal, measured live). A bare
         // 1006/abnormal close is a network leg → redial.
         if (code === "1007" || code === "1008" || code === "1011" || code === "4400" || reason) {
+          // THE MODEL WALK (the instant-limit fix, 2026-11-27): a refusal
+          // that names the ENGINE (not-found / engine mismatch / quota-0
+          // entitlement) must not end the session while the ladder still
+          // holds an untried tier. Advance, tell the teacher plainly, and
+          // redial — the card only owns the session when the LAST tier
+          // refused. Location/auth refusals are never walkable: every
+          // engine would fail identically, so the honest card owns them.
+          if (isWalkableRefusal(reason) && this.ladderIdx < this.ladder.length - 1) {
+            this.ladderIdx += 1;
+            const next = this.ladder[this.ladderIdx];
+            this.cb.onStatus(
+              `Ye engine (${model}) is key par nahi chala — agla model try ho raha hai (${next})…`
+            );
+            // A REFUSAL IS CONTENT, NOT SILENCE: the walk's dead legs must
+            // not feed the silent-leg meter (it speaks only about OPEN,
+            // mute sessions).
+            this.legHadContent = true;
+            settle("continue", "", "");
+            return;
+          }
           settle("done", code || "ws", reason);
           return;
         }

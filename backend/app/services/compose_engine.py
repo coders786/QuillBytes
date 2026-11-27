@@ -595,7 +595,12 @@ def _paper_pin_view(paper_json: Optional[str]) -> str:
 # -------------------------------------------------------------------------
 BYOK_KEY_VAR: "contextvars.ContextVar[str]" = contextvars.ContextVar("sd_byok_key", default="")
 
-_BYOK_KEY_RE = re.compile(r"^AIza[0-9A-Za-z_\-]{20,}$")
+# THE TWO KEY SHAPES (2026-11-27): `AIza…` is Google's classic key prefix;
+# the new AI Studio long-lived keys ship as `AQ.…` (measured live: a real
+# `AQ.` key completed models.list() with 65 models from US egress — it IS a
+# valid Gemini key). The old regex called every `AQ.` key "not real" and the
+# Settings hint scolded a perfectly working key.
+_BYOK_KEY_RE = re.compile(r"^(?:AIza[0-9A-Za-z_\-]{20,}|AQ\.[A-Za-z0-9._\-]{20,})$")
 
 
 def _sanitize_user_key(raw: Optional[str]) -> str:
