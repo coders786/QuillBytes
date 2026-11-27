@@ -1800,75 +1800,13 @@ async def live_probe(
 
     # THE PIECE BISECT (the instant-limit root, 2026-11-27): the wire
     # already showed bare = OK but full = "exceeded your current quota" on
-    # EVERY model — so the trigger rides the SETUP PAYLOAD, not the key's
-    # Live entitlement. Each piece is added cumulatively on the first
-    # connectable model until Google's quota refusal appears — the FIRST
-    # failing piece is the trigger (suspects: googleSearch grounding, the
-    # ten function declarations, the voice, the transcriptions, the
-    # persona).
-    def _piece_configs() -> List[Dict[str, Any]]:
-        pieces: List[Dict[str, Any]] = []
-        steps: List[tuple] = [
-            ("modality", {}),
-            ("system_instruction", {"system_instruction": QUILL_CALL_PERSONA}),
-            (
-                "voice",
-                {"speech_config": _voice_speech_config("")},
-            ),
-            (
-                "transcriptions",
-                {
-                    "input_audio_transcription": _types.AudioTranscriptionConfig(),
-                    "output_audio_transcription": _types.AudioTranscriptionConfig(),
-                },
-            ),
-            ("function_tools", {"tools": _call_tools(non_blocking=True)}),
-            ("google_search", {"tools": [_types.Tool(google_search=_types.GoogleSearch())]}),
-        ]
-        acc: Dict[str, Any] = {"response_modalities": ["AUDIO"]}
-        for name, kw in steps:
-            acc = {**acc, **kw}
-            pieces.append({"piece": name, "config": acc})
-        return pieces
-
-    piece_report: List[Dict[str, Any]] = []
-    bisect_model = ""
-    for m in probe_models[:8]:
-        if m in connectable:
-            bisect_model = m
-            break
-    if bisect_model:
-        try:
-            session = await asyncio.wait_for(
-                _live_adapter.connect(client, bisect_model, _bare_cfg()),
-                timeout=PROBE_TIMEOUT_S,
-            )
-            try:
-                await _live_adapter.close(session)
-            except Exception:  # noqa: BLE001
-                pass
-            for step in _piece_configs():
-                entry_p: Dict[str, Any] = {"piece": step["piece"]}
-                sess2 = None
-                try:
-                    sess2 = await asyncio.wait_for(
-                        _live_adapter.connect(client, bisect_model, step["config"]),
-                        timeout=PROBE_TIMEOUT_S,
-                    )
-                    entry_p["ok"] = True
-                    entry_p["error"] = None
-                except Exception as exc:  # noqa: BLE001 — the refusal IS the data
-                    entry_p["ok"] = False
-                    entry_p["error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
-                finally:
-                    if sess2 is not None:
-                        try:
-                            await _live_adapter.close(sess2)
-                        except Exception:  # noqa: BLE001
-                            pass
-                piece_report.append(entry_p)
-        except Exception as exc:  # noqa: BLE001
-            piece_report.append({"piece": "bisect", "ok": False, "error": f"{type(exc).__name__}: {str(exc)[:240]}"})
+    # the 3.8 tier while the SAME full config CONNECTS on the 2.5
+    # native-audio tiers — so the trigger is TIER-SPECIFIC. Each setup
+    # piece is added cumulatively on the first connectable model until
+    # Google's refusal appears — the FIRST failing piece is the trigger
+    # (suspects: googleSearch grounding, the ten function declarations,
+    # the voice, the transcriptions, the persona). RUNS AFTER the attempt
+    # loop below — connectable must exist first.
 
     for m in probe_models[:8]:
         entry: Dict[str, Any] = {
@@ -1916,6 +1854,58 @@ async def live_probe(
                     except Exception:  # noqa: BLE001
                         pass
         attempts.append(entry)
+
+    # THE PIECE BISECT (runs AFTER the loop — connectable now exists):
+    # cumulative setup pieces on the FIRST connectable model; the first
+    # refused piece is the tier's real trigger.
+    def _piece_configs() -> List[Dict[str, Any]]:
+        pieces: List[Dict[str, Any]] = []
+        steps: List[tuple] = [
+            ("modality", {}),
+            ("system_instruction", {"system_instruction": QUILL_CALL_PERSONA}),
+            ("voice", {"speech_config": _voice_speech_config("")}),
+            (
+                "transcriptions",
+                {
+                    "input_audio_transcription": _types.AudioTranscriptionConfig(),
+                    "output_audio_transcription": _types.AudioTranscriptionConfig(),
+                },
+            ),
+            ("function_tools", {"tools": _call_tools(non_blocking=True)}),
+            ("google_search", {"tools": [_types.Tool(google_search=_types.GoogleSearch())]}),
+        ]
+        acc: Dict[str, Any] = {"response_modalities": ["AUDIO"]}
+        for name, kw in steps:
+            acc = {**acc, **kw}
+            pieces.append({"piece": name, "config": acc})
+        return pieces
+
+    piece_report: List[Dict[str, Any]] = []
+    bisect_model = ""
+    for m in connectable:
+        bisect_model = m
+        break
+    if bisect_model:
+        for step in _piece_configs():
+            entry_p: Dict[str, Any] = {"piece": step["piece"]}
+            sess2 = None
+            try:
+                sess2 = await asyncio.wait_for(
+                    _live_adapter.connect(client, bisect_model, step["config"]),
+                    timeout=PROBE_TIMEOUT_S,
+                )
+                entry_p["ok"] = True
+                entry_p["error"] = None
+            except Exception as exc:  # noqa: BLE001 — the refusal IS the data
+                entry_p["ok"] = False
+                entry_p["error"] = f"{type(exc).__name__}: {str(exc)[:240]}"
+            finally:
+                if sess2 is not None:
+                    try:
+                        await _live_adapter.close(sess2)
+                    except Exception:  # noqa: BLE001
+                        pass
+            piece_report.append(entry_p)
 
     return {
         "ok": True,
