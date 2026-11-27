@@ -29,6 +29,7 @@ class Settings(BaseSettings):
     # to YouTube lessons / 5-year past papers, CACHE it API-side so repeats
     # cost nothing). The chain runs once per normalized book query; every
     # later ask reads the cache.
+    PAPER_RESEARCH_REQUIRED: bool = Field(default=True, description="Require evidence-backed research before creating exam papers")
     SOURCE_SEARCH_ENABLED: bool = Field(default=True, description="Enable the web book-source resolver (PDF -> YouTube -> past papers)")
     SOURCE_SEARCH_TIMEOUT_S: int = Field(default=9, description="Per-web-search timeout in seconds")
     SOURCE_FETCH_TIMEOUT_S: int = Field(default=15, description="Per-page/PDF fetch timeout in seconds")

@@ -75,10 +75,16 @@ const A4CaptureHost = forwardRef(function A4CaptureHost(
     }
     const idoc = frameRef.current?.contentDocument;
     if (!idoc) return [];
+    if (idoc.fonts) await Promise.race([idoc.fonts.ready, new Promise((r) => setTimeout(r, 3000))]);
     const sheets = Array.from(idoc.querySelectorAll<HTMLElement>(".page"));
     // #51 (the whole document or nothing): the old slice(0, 4) silently
     // truncated every export past page 4. Every page goes.
     const targets = sheets.length ? sheets : [idoc.body];
+    if (scale >= 2 && targets.some((el) => el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2)) {
+      // A fixed-height page can hide overflowing text while still appearing
+      // A4-shaped. Never export a silently clipped screenshot.
+      throw new Error("Page overflow: use browser print to preserve content and font size.");
+    }
     // THE BROWSER-ENGINE RASTER FIRST (#48): the QA screenshots and the
     // instant PDF both come from the SAME engine that renders the preview
     // (SVG foreignObject — real glyph shaping, real bidi). html2canvas's

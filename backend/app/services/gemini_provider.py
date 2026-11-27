@@ -3144,7 +3144,8 @@ class GeminiDocumentProvider:
                 out_tokens += int(getattr(retry_fn, "last_out", 0) or 0)
                 structured = _try_parse(raw2)
                 if structured is None:
-                    self._emit(job_id, "status", stage="page", message=f"JSON retry still unparsable: {parse_err['msg'][:200]} | retry raw: {re.sub(r'\s+', ' ', (raw2 or ''))[:220]}")
+                    retry_excerpt = re.sub(r"\s+", " ", (raw2 or ""))[:220]
+                    self._emit(job_id, "status", stage="page", message=f"JSON retry still unparsable: {parse_err['msg'][:200]} | retry raw: {retry_excerpt}")
             except Exception as e:
                 err_msg = str(e)
                 self._emit(job_id, "status", stage="page", message=f"JSON retry failed: {err_msg[:150]}")

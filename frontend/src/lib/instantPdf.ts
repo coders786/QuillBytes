@@ -9,13 +9,9 @@
  * teacher saw is pixel-for-pixel what they download — one engine, zero
  * drift, no server round-trip.
  *
- * THE NO-SQUEEZE LAW (#85, user mandate: "the pdf is okay one page another
- * page is bugged and squeezed"): a captured sheet whose aspect ratio drifts
- * off A4 (an author-written page whose box collapsed or grew past 297mm)
- * is NEVER stretched to fill an A4 page — stretching is the squeeze. Each
- * page is PLACED instead: an A4-shaped shot prints full-bleed; any other
- * shape is contained (scaled to fit inside A4, centred on white) so every
- * glyph keeps its true proportions.
+ * Oversized or non-A4 captures are rejected instead of silently shrinking
+ * their text. Download callers can then offer browser print as a fallback.
+ * This does not itself repair the underlying HTML pagination.
  *
  * S3 (#89): jsPDF is LAZY — the export action awaits its module, so the
  * whole PDF engine (~350KB) leaves the teacher's first paint.
@@ -92,22 +88,10 @@ export async function buildA4PdfBlob(shots: string[], title: string): Promise<Bl
       // An honest A4 sheet — the exact full-bleed print the export promises.
       pdf.addImage(dataUrl, "PNG", 0, 0, A4_W_MM, A4_H_MM, undefined, "FAST");
     } else {
-      // THE NO-SQUEEZE LAW: a drifted sheet is contained inside A4 —
-      // scaled to fit, centred, white margins where it falls short. The
-      // glyphs keep their true shape; nothing is stretched ever.
-      const scale = Math.min(A4_W_MM / dims!.w, A4_H_MM / dims!.h);
-      const w = dims!.w * scale;
-      const h = dims!.h * scale;
-      pdf.addImage(
-        dataUrl,
-        "PNG",
-        (A4_W_MM - w) / 2,
-        (A4_H_MM - h) / 2,
-        w,
-        h,
-        undefined,
-        "FAST"
-      );
+      // Do not shrink an oversized sheet into a single A4 page: it makes
+      // the text smaller than other pages. The caller falls back to browser
+      // printing, which can paginate the original HTML instead of squeezing it.
+      throw new Error("Page is not A4-sized; use browser print to preserve font size.");
     }
   });
   return pdf.output("blob");

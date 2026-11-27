@@ -2336,10 +2336,12 @@ export default function ChatPage() {
       await downloadA4PdfFromShots(shots, title);
       flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
     } catch {
+      setToast("Page size needs adjustment — opening print so the text is not shrunk.");
       try {
-        previewRef.current?.print();
+        if (!previewRef.current) throw new Error("preview unavailable");
+        previewRef.current.print();
       } catch {
-        setError("The PDF didn't come through — try again in a moment.");
+        setError("The PDF could not be exported. Open the preview and use Print / Save as PDF.");
       }
     } finally {
       setPdfBusy(false);
@@ -2369,8 +2371,10 @@ export default function ChatPage() {
         // to pop when the teacher backed out of the WhatsApp sheet.
         flashDeliveryPill("Bhej diya!", 2500);
       }
-    } catch {
-      setError("Sharing didn't go through — try again in a moment.");
+    } catch (err) {
+      setError(err instanceof Error && /not A4-sized|Page overflow/.test(err.message)
+        ? "A page is too tall to share without shrinking. Open the preview and use Print / Save as PDF."
+        : "Sharing didn't go through — try again in a moment.");
     } finally {
       setShareBusy(false);
     }

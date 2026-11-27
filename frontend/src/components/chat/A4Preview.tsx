@@ -57,6 +57,8 @@ const FRAME_CSS = `
     .page {
       margin: 0 !important;
       box-shadow: none !important;
+      overflow: visible !important;
+      height: auto !important;
     }
   }
   @keyframes sd-just-updated-flash {
@@ -73,7 +75,12 @@ const FRAME_CSS = `
 /** Inject the print contract + the frame chrome into an artifact's html. */
 export function buildPreviewDoc(html: string): string {
   const frame = `<style data-sd-frame>${FRAME_CSS}</style>`;
-  const print = `<style data-sd-print>@page { size: A4; margin: 0; }</style>`;
+  const print = `<style data-sd-print>
+    @font-face { font-family: 'Amiri'; src: url('/fonts/Amiri-Regular.ttf') format('truetype'); font-weight: 400; }
+    @font-face { font-family: 'Amiri'; src: url('/fonts/Amiri-Bold.ttf') format('truetype'); font-weight: 700; }
+    @font-face { font-family: 'Lateef'; src: url('/fonts/Lateef-Regular.ttf') format('truetype'); font-weight: 400; }
+    @page { size: A4; margin: 0; }
+  </style>`;
   if (/<\/head>/i.test(html)) {
     return html.replace(/<\/head>/i, `${print}${frame}</head>`);
   }
@@ -290,11 +297,17 @@ export default function A4Preview({
     const frame = frameRef.current;
     const idoc = frame?.contentDocument;
     if (!idoc) return [];
+    if (idoc.fonts) await Promise.race([idoc.fonts.ready, new Promise((r) => setTimeout(r, 3000))]);
     const sheets = Array.from(idoc.querySelectorAll<HTMLElement>(".page"));
     // #51 (the whole document or nothing): the old slice(0, 4) silently
     // truncated a 5+ page paper — page 5 onward just never reached the PDF
     // or the gallery, while the chip promised "A4 · 7p". Every page goes.
     const targets = sheets.length ? sheets : [idoc.body];
+    if (scale >= 2 && targets.some((el) => el.scrollHeight > el.clientHeight + 2 || el.scrollWidth > el.clientWidth + 2)) {
+      // A fixed-height page can hide overflowing text while still appearing
+      // A4-shaped. Never export a silently clipped screenshot.
+      throw new Error("Page overflow: use browser print to preserve content and font size.");
+    }
     const engineShots = await captureSheetsWithBrowserEngine(
       idoc,
       targets,
@@ -498,6 +511,35 @@ export default function A4Preview({
           <span className="hidden sm:inline">Print</span>
         </button>
       </div>
+
+      {artifact.research && (
+        <details className="border-b border-zinc-200 bg-white px-3 py-2 text-xs text-zinc-700">
+          <summary className="cursor-pointer font-semibold">Research sources ({artifact.research.sources?.length || 0})</summary>
+          <p className="mt-2 text-zinc-500">Sources for the original generation. Check relevance, edition and current status before use; later edits may not be reviewed.</p>
+          <ul className="mt-2 space-y-1">
+            {(artifact.research.sources || []).map((source) => (
+              <li key={source.id}>
+                {source.id} · {source.kind} · {(source.url || "").startsWith("https://") ? (
+                  <a href={source.url} target="_blank" rel="noopener noreferrer" className="underline">{source.title || source.url}</a>
+                ) : (source.title || "Source")}
+              </li>
+            ))}
+          </ul>
+          {(artifact.research.evidence || []).map((item, index) => (
+            <p className="mt-2 text-zinc-600" key={`${item.source_id}-${index}`}>
+              {item.source_id}{item.page != null ? ` · page ${item.page}` : ""}: “{item.quote}”
+            </p>
+          ))}
+          {artifact.research.prediction?.summary && (
+            <div className="mt-2 text-zinc-500">
+              <p>Coaching search summary (unverified): {artifact.research.prediction.summary}</p>
+              {(artifact.research.prediction.urls || []).filter((url) => url.startsWith("https://")).map((url, index) => (
+                <a key={url} href={url} target="_blank" rel="noopener noreferrer" className="mr-2 underline">Prediction source {index + 1}</a>
+              ))}
+            </div>
+          )}
+        </details>
+      )}
 
       {/* THE MARK-MODE GUIDE (the old mode was a silent icon): one calm
           amber line that says exactly what marking is for, with the live

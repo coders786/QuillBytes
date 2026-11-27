@@ -221,16 +221,12 @@ def duration_label(minutes: Any, language: str) -> str:
 # ---------------------------------------------------------------------------
 
 _JSON_SHAPE = (
-    'Reply with ONLY a JSON object (no markdown fences, no prose):\n'
-    '{{"instructions": "<one short section instruction line in the paper\'s '
-    'language>", "items": [\n'
-    '  {{"q": "<question text>", "options": ["<opt>", "<opt>", "<opt>", "<opt>"], '
-    '"marks": <n>}},   <- MCQ items carry exactly 4 options\n'
-    '  {{"q": "<question text>", "marks": <n>}}                <- short/long items '
-    'carry NO options\n'
-    ']}}\n'
+    'Reply with ONLY a JSON object (no markdown fences or prose). '
+    'Use this valid shape: {{"instructions":"Answer all questions", "items":'
+    '[{{"q":"Question text", "options":["First", "Second", "Third", "Fourth"], "marks":1}}]}}. '
+    'MCQs require four distinct options; omit options for short and long questions. '
     'Write exactly {count} items. The paper language is {lang_uc}: question text '
-    'AND options in that language and its own digits — {lang_law}'
+    'and options must be in that language and its own digits — {lang_law}'
 )
 
 
@@ -402,6 +398,10 @@ def normalize_section_items(
         if not q:
             continue
         item: Dict[str, Any] = {"q": q, "marks": per}
+        if raw_item.get("source_id") is not None:
+            item["source_id"] = str(raw_item.get("source_id"))[:20]
+        if raw_item.get("source_page") is not None:
+            item["source_page"] = raw_item.get("source_page")
         if kind == "mcq":
             opts = []
             for o in (raw_item.get("options") or [])[:4]:
@@ -413,6 +413,24 @@ def normalize_section_items(
             item["options"] = opts
         out.append(item)
     return out
+
+
+def validate_section_items(items: List[Dict[str, Any]], section: Dict[str, Any]) -> Optional[str]:
+    """Reject incomplete sections and structurally invalid or duplicate MCQs."""
+    expected = int(section.get("question_count") or 0)
+    if len(items) != expected:
+        return f"expected {expected} questions, received {len(items)}"
+    seen = set()
+    for item in items:
+        question = " ".join(str(item.get("q") or "").split()).casefold()
+        if not question or question in seen:
+            return "empty or duplicate question"
+        seen.add(question)
+        if section.get("kind") == "mcq":
+            options = [" ".join(str(o).split()).casefold() for o in item.get("options", [])]
+            if len(options) != 4 or not all(options) or len(set(options)) != 4:
+                return "each MCQ needs four distinct non-empty options"
+    return None
 
 
 # ---------------------------------------------------------------------------
@@ -552,6 +570,7 @@ def _question_html(
     number: int,
     language: str,
     section: Dict[str, Any],
+    answer_space: bool = True,
 ) -> str:
     """One question block: the number prefix, the text, MCQ options with
     code-attached letters, ruled answer lines for written questions."""
@@ -567,7 +586,7 @@ def _question_html(
         for i, opt in enumerate(item.get("options") or []):
             L = letters[i] if i < len(letters) else f"({i + 1})"
             chunks.append(f'<p class="option-line">{_esc(L)} {_esc(str(opt))}</p>')
-    else:
+    elif answer_space:
         per = int(section.get("per_question_marks") or 1)
         if kind == "long":
             lines = 10 if per >= 12 else 6
@@ -614,7 +633,9 @@ def build_sectioned_paper_html(
     dir_attr = "rtl" if rtl else "ltr"
     lang_attr = {"urdu": "ur", "sindhi": "sd", "english": "en"}.get(language, "en")
 
-    school = str(ctx.get("school") or "").strip() or lbl["school_fallback"]
+    school = str(ctx.get("school") or "").strip()
+    if not school and not ctx.get("question_only"):
+        school = lbl["school_fallback"]
     exam_title = str(ctx.get("exam_title") or "").strip() or exam_title_for("", {}, language)
     klass = str(ctx.get("class_label") or "").strip()
     subject = str(ctx.get("subject") or "").strip()
@@ -633,7 +654,8 @@ def build_sectioned_paper_html(
     ]
     if rtl:
         header_bits.append(f'<div class="bismillah">{_esc(lbl["bismillah"])}</div>')
-    header_bits.append(f'<h1 class="school-name">{_esc(school)}</h1>')
+    if school:
+        header_bits.append(f'<h1 class="school-name">{_esc(school)}</h1>')
     header_bits.append(f'<div class="exam-line">{_esc(exam_title)}</div>')
     meta_spans: List[str] = []
     if klass:
@@ -719,7 +741,8 @@ def build_sectioned_paper_html(
             pages[-1].append(open_block)
         for item in items:
             number += 1
-            qhtml = _question_html(item, number, language, spec)
+            qhtml = _question_html(item, number, language, spec,
+                                   answer_space=not ctx.get("question_only") or bool(ctx.get("answer_space")))
             cost = _rows_cost(item, spec)
             if is_mcq:
                 # MCQs share the 2-col block; the block itself is atomic per
@@ -738,7 +761,7 @@ def build_sectioned_paper_html(
     body_pages = "".join(
         '<div class="page">' + "".join(blocks) + "</div>" for blocks in pages
     )
-    foot = f'<div class="paper-foot">{_esc(school)}</div>'
+    foot = f'<div class="paper-foot">{_esc(school)}</div>' if school else ""
     last_page_close = "</div>"
     # the footer joins the LAST page (never a stray footer-only sheet)
     if body_pages.endswith("</div>"):
