@@ -20,7 +20,7 @@ Sindhi/Urdu.
 """
 from typing import Any, Dict, List, Optional, Tuple
 
-CATALOG_VERSION = 4
+CATALOG_VERSION = 3
 
 # THE DOCUMENT CATEGORIES (STAGE 1 of the flow) — the canonical, ordered
 # list the category grid renders. Each category owns EXACTLY 4 templates
@@ -286,36 +286,6 @@ _register(
     "#3f3f46",
     _solved_paper_html("en"),
 )
-
-
-def _unsolved_paper_html(lang: str) -> str:
-    """Blank student-facing exam layouts; placeholders are not factual questions."""
-    labels = {
-        "en": ("Unsolved Examination Paper", "School Name", "Examination / Session", "Class", "Subject", "Marks", "Time", "Student Name", "Roll Number", "Section A — Multiple Choice", "[Question]", "[Option]", "Section B — Written Questions", "[Write your answer here]", "ltr"),
-        "ur": ("غیر حل شدہ امتحانی پرچہ", "اسکول کا نام", "امتحان / سال", "جماعت", "مضمون", "کل نمبر", "وقت", "طالب علم کا نام", "رول نمبر", "حصہ الف — کثیر الانتخاب سوالات", "[سوال]", "[انتخاب]", "حصہ ب — تحریری سوالات", "[یہاں جواب لکھیں]", "rtl"),
-        "sd": ("غير حل ٿيل امتحاني پرچو", "اسڪول جو نالو", "امتحان / سال", "جماعت", "مضمون", "ڪل نمبر", "وقت", "شاگرد جو نالو", "رول نمبر", "حصو الف — گهڻ چونڊ سوال", "[سوال]", "[چونڊ]", "حصو ب — تحريري سوال", "[هتي جواب لکو]", "rtl"),
-    }
-    title, school, exam, grade, subject, marks, time, name, roll, mcq, question, option, written, response, direction = labels[lang]
-    css = _SOLVED_CSS_EN if lang == "en" else _SOLVED_CSS_RTL
-    return f'''<!DOCTYPE html><html lang="{lang}" dir="{direction}"><head><meta charset="utf-8">
-<title>{title}</title><style>{css}
-.blank-line {{ border-bottom: 1px solid #888; height: 10mm; }}
-</style></head><body><div class="page">
-<div class="p-school">[{school}]</div><div class="p-exam">[{exam}]</div>
-<div class="p-meta">{grade}: [ ] &nbsp; {subject}: [ ] &nbsp; {marks}: [ ] &nbsp; {time}: [ ]</div>
-<div class="p-meta">{name}: __________________ &nbsp; {roll}: __________________</div><div class="p-rule"></div>
-<div class="p-section">{mcq}</div><div class="p-item">1. {question}</div>
-<div class="p-opt">(a) {option}</div><div class="p-opt">(b) {option}</div>
-<div class="p-opt">(c) {option}</div><div class="p-opt">(d) {option}</div>
-<div class="p-section">{written}</div><div class="p-item">2. {question}</div>
-<div>{response}</div><div class="blank-line"></div><div class="blank-line"></div><div class="blank-line"></div>
-<div class="p-footer">[{school}] | 1</div></div></body></html>'''
-
-
-for _lang, _label in (("en", "English"), ("ur", "Urdu"), ("sd", "Sindhi")):
-    _register(f"tpl_exam_unsolved_{_lang}", f"Unsolved Paper — {_label}", "exam",
-              "Student-facing blank exam layout with unmarked options and writing space; no answers or answer key.",
-              "#3f3f46", _unsolved_paper_html(_lang))
 
 
 # ---------------------------------------------------------------------------

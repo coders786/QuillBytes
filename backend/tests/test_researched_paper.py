@@ -26,7 +26,7 @@ def plan(bundle):
 
 
 def test_research_fails_closed_without_grounding():
-    with pytest.raises(rp.ResearchIncomplete, match="Mandatory web research"):
+    with pytest.raises(rp.ResearchIncomplete, match="prediction"):
         rp.research(BRIEF, search=lambda *_: [], read=lambda *_: None)
 
 
@@ -137,33 +137,16 @@ def test_research_reads_ten_distinct_official_sources_and_all_categories():
     assert all(s["url"].startswith("https://fbise.edu.pk/") for s in bundle["sources"])
 
 
-def test_same_document_can_supply_multiple_categories():
-    def search(query, limit):
-        return [{"url": "https://fbise.edu.pk/shared.pdf"}]
-    def read(url, board):
-        return {"url": url, "pages": [{"page": 1, "text": "A shared official source for several categories."}]}
-    bundle = rp.research(BRIEF, search=search, read=read)
-    assert {s["kind"] for s in bundle["sources"]} >= {"scheme", "model", "textbook", "past"}
-
-
-def test_prediction_leads_are_not_required_when_grounded_research_succeeds():
+def test_research_does_not_count_duplicate_documents():
     def search(query, limit):
         for kind, suffix in rp.KINDS.items():
             if suffix in query:
-                return [] if kind == "predictions" else [{"url": f"https://fbise.edu.pk/{kind}.pdf"}]
+                return [{"url": f"https://fbise.edu.pk/{kind}-{i}.pdf"} for i in range(2)]
         return []
     def read(url, board):
-        return {"url": url, "pages": [{"page": 1, "text": f"Official content {url}"}]}
-    bundle = rp.research(BRIEF, search=search, read=read)
-    assert bundle["prediction_status"] == "no_leads"
-    assert len(bundle["sources"]) == 4
-
-
-def test_grounding_provider_failure_is_actionable():
-    def fail(*_):
-        raise RuntimeError("Gemini grounding quota/rate limit (ClientError)")
-    with pytest.raises(rp.ResearchIncomplete, match="quota/rate limit"):
-        rp.research(BRIEF, search=fail)
+        return {"url": url, "pages": [{"page": 1, "text": "Identical copied document content"}]}
+    with pytest.raises(rp.ResearchIncomplete, match="read 1 distinct"):
+        rp.research(BRIEF, search=search, read=read)
 
 
 def test_research_is_default_for_new_papers(monkeypatch):
@@ -182,37 +165,3 @@ def test_textbook_context_prioritizes_requested_chapter_pages():
     context = rp.source_context(bundle)
     assert "Chapter 9 force and motion exercises" in context
     assert "[S3 textbook page 8" in context
-
-
-def test_unsolved_template_variants_are_available_and_have_no_answers():
-    from app.services import templates_library as tl
-    for lang, direction in (("en", "ltr"), ("ur", "rtl"), ("sd", "rtl")):
-        html, tid = tl.template_html(f"tpl_exam_unsolved_{lang}")
-        assert tid and f'dir="{direction}"' in html
-        assert 'class="p-ans"' not in html and 'class="p-tick"' not in html
-        assert 'class="blank-line"' in html
-
-
-def test_grounded_search_does_not_treat_model_urls_as_grounding(monkeypatch):
-    from app.services import book_source
-    monkeypatch.setattr(book_source, "_candidate_keys", lambda: ["test"])
-    monkeypatch.setattr(book_source, "_get_or_build_client", lambda *a: Obj(models=Obj(
-        generate_content=lambda **kw: Obj(candidates=[], text="https://fbise.edu.pk/invented.pdf"))))
-    assert book_source._search_via_gemini("query", 5, grounded_only=True) == []
-    assert book_source._search_via_gemini("query", 5)[0]["url"].endswith("invented.pdf")
-
-
-def test_grounded_search_retries_transient_errors_without_exposing_secrets(monkeypatch):
-    from app.services import book_source
-    class QuotaError(Exception):
-        code = 429
-    calls = []
-    def generate(**kw):
-        calls.append(kw)
-        raise QuotaError("secret API key")
-    monkeypatch.setattr(book_source, "_candidate_keys", lambda: ["secret"])
-    monkeypatch.setattr(book_source, "_get_or_build_client", lambda *a: Obj(models=Obj(generate_content=generate)))
-    monkeypatch.setattr(book_source.time, "sleep", lambda _: None)
-    with pytest.raises(RuntimeError, match="quota/rate limit") as error:
-        book_source._search_via_gemini("query", 5, grounded_only=True)
-    assert len(calls) == 2 and "secret" not in str(error.value)

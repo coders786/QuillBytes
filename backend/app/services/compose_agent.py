@@ -1948,7 +1948,7 @@ def _sectioned_paper_round(
         "language": language,
         "prediction": pred_labels,
         "question_only": bool(state.get("_strict_research")),
-        "answer_space": bool(str(state.get("_template_base_id") or "").startswith("tpl_exam_unsolved_") or re.search(r"answer\s*(?:space|lines)|ruled\s*lines", ask, re.I)),
+        "answer_space": bool(re.search(r"answer\s*(?:space|lines)|ruled\s*lines", ask, re.I)),
     }
 
     # THE VISIBLE PLAN (the "didn't thought of anything" mandate): the
@@ -2897,14 +2897,8 @@ def _author_candidate(
             if not _settings.SOURCE_SEARCH_ENABLED:
                 raise rp.ResearchIncomplete("Web research is disabled. Enable it before creating a paper.")
             bundle = rp.research(brief)
-            try:
-                bundle["prediction"] = _rotating(_get_or_build_client,
-                    lambda client: rp.prediction_with_gemini(bundle, client, types, model or PAPER_MODEL))
-            except Exception as exc:
-                log.warning("Supplementary coaching search unavailable: %s", exc.__class__.__name__)
-                bundle["prediction"] = {"status": "unavailable", "summary": "", "urls": []}
-                _emit_progress(state.get("_progress"), {"type": "status", "phase": "engine",
-                    "message": "Coaching predictions could not be verified; continuing with official evidence."})
+            bundle["prediction"] = _rotating(_get_or_build_client,
+                lambda client: rp.prediction_with_gemini(bundle, client, types, model or PAPER_MODEL))
             plan = _rotating(_get_or_build_client,
                 lambda client: rp.plan_with_gemini(bundle, client, types,
                     model or PAPER_MODEL, pb.detect_total(paper_ask, intake)))
