@@ -88,6 +88,9 @@ def _patch_agent(monkeypatch, steps, author_result="html", author_fail=False):
     {"calls": [...], "text": ...} responses consumed in order (the last one
     repeats when exhausted). author_result: "html" -> GOOD_HTML, "none" ->
     failed author, or a full html string."""
+    # These legacy agent tests use fake author calls and no research provider.
+    # Strict research behavior is exercised separately in test_researched_paper.py.
+    monkeypatch.setattr(ca._settings, "PAPER_RESEARCH_REQUIRED", False)
     recorded = {
         "author_calls": 0,
         "author_requests": [],

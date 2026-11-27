@@ -30,3 +30,10 @@ def db_session(db_engine):
     session.close()
     transaction.rollback()
     connection.close()
+
+
+@pytest.fixture(autouse=True)
+def legacy_offline_mode(monkeypatch):
+    """Existing mocked tests exercise offline behavior; strict gate tests enable it explicitly."""
+    from app.config import settings
+    monkeypatch.setattr(settings, "PAPER_RESEARCH_REQUIRED", False)
