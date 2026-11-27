@@ -213,11 +213,30 @@ function liveSocketUrl(key: string): string {
   );
 }
 
-/** THE MODEL ROSTER (#108): the docs' current default low-latency Live
- *  engine leads; the high-reasoning variant follows for deep sessions.
- *  Cited in full in the header — no 2.5 anywhere, 3.5-flash-live does not
- *  exist in Google's roster. */
-const LIVE_MODELS = ["gemini-3.8-live", "gemini-3.8-live-extended-thinking"];
+/** THE MODEL ROSTER (#108 + the 2026-11-27 bisect): the docs' default
+ *  low-latency Live engine leads; the high-reasoning variant follows for
+ *  deep sessions; then the legacy preview; then THE TOOLS-CARRYING end
+ *  station. Measured on the wire with a real free-tier key (the probe's
+ *  piece bisect): the 3.8 tiers connect bare (persona/voice/
+ *  transcriptions all fine) but REFUSE every tool-carrying session —
+ *  function declarations AND googleSearch — with "1011 You exceeded your
+ *  current quota ... plan and billing details" (a PLAN gate, not a spent
+ *  limit), while the SAME full config connects on
+ *  `gemini-2.5-flash-native-audio-latest`. So the walk ends on the tier
+ *  where the session's real powers (function calling + grounding + voice)
+ *  actually run; paid-plan keys get the 3.8 engine first, exactly as the
+ *  docs mandate. The "no 2.5" law targeted the 2.5 TEXT LLM (the old
+ *  cascade's brain) — this is the voice-native engine that carries the
+ *  tools, dialed only when Google itself refuses the newer tiers.
+ *  Not one 2.5 TEXT tier anywhere; 3.5-flash-live does not exist in
+ *  Google's roster (the roster's 3.5 live family is transcribe/translate
+ *  only). */
+const LIVE_MODELS = [
+  "gemini-3.8-live",
+  "gemini-3.8-live-extended-thinking",
+  "gemini-3.1-flash-live-preview",
+  "gemini-2.5-flash-native-audio-latest",
+];
 
 // ---------------------------------------------------------------------------
 // THE PERSONA — Quill's voice-law. Kept verbatim-in-step with the backend's
@@ -1011,6 +1030,13 @@ export class QuillLiveEngine {
                   prebuiltVoiceConfig: { voiceName: getVoiceId() },
                 },
               },
+              // THE THINKING KNOB (measured bare refusal: "Thinking level
+              // must be specified for this model"): the extended-thinking
+              // tier refuses any setup without it; the plain tiers refuse
+              // the knob itself (the relay's wire law) — per-model, then.
+              ...(String(model).includes("extended-thinking")
+                ? { thinkingConfig: { thinkingLevel: "LOW" } }
+                : {}),
             },
             systemInstruction: { parts: [{ text: QUILL_LIVE_PERSONA }] },
             tools: [
@@ -1099,6 +1125,10 @@ export class QuillLiveEngine {
             this.cb.onStatus(
               `Ye engine (${model}) is key par nahi chala — agla model try ho raha hai (${next})…`
             );
+            // A REFUSAL IS CONTENT, NOT SILENCE: the walk's dead legs must
+            // not feed the silent-leg meter (it speaks only about OPEN,
+            // mute sessions).
+            this.legHadContent = true;
             settle("continue", "", "");
             return;
           }

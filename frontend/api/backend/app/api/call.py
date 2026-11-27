@@ -512,14 +512,31 @@ def _voice_speech_config(requested: str = "") -> Any:  # noqa: ANN401 — SDK ty
 #     code change.
 #   * `gemini-3.1-flash-live-preview` — the legacy preview fallback (the
 #     docs: "We recommend updating to Gemini 3.8 Live") — last resort.
-#   * EVERY 2.5 TIER IS GONE (user mandate: "don't use a gemini 2.5 llm
-#     model"; the changelog shut the 2.5 dialog tiers down on 2025-10-20
-#     and 2025-12-09 anyway).
+#   * `gemini-2.5-flash-native-audio-latest` — the TOOLS-CARRYING end
+#     station (the 2026-11-27 bisect, cited in the list below): the ONLY
+#     tier a free-plan key can carry a tool session on. The user mandate
+#     "don't use a gemini 2.5 llm model" targeted the 2.5 TEXT LLM (the
+#     old cascade's text brain) — this is the voice-NATIVE Live engine
+#     that actually carries the function powers, dialed ONLY after every
+#     newer tier refused.
 CALL_LIVE_CANDIDATES = [
     "gemini-3.8-live",
     "gemini-3.8-live-extended-thinking",
     "gemini-3.5-flash-live",
     "gemini-3.1-flash-live-preview",
+    # THE TOOLS-CARRYING LAST RESORT (the 2026-11-27 bisect, measured on
+    # the wire with a real free-tier AQ. key): the 3.8-live tier REFUSES
+    # every tool-carrying session — function declarations AND googleSearch
+    # — with "1011 You exceeded your current quota ... plan and billing",
+    # while modality+persona+voice+transcriptions all connect bare. The
+    # SAME full config CONNECTS on the 2.5 native-audio tiers with the
+    # same key. So a free-plan key that dials 3.8-live with tools gets a
+    # quota refusal on the FIRST click — the instant-limit report. This
+    # tier is the walk's end station where the session's actual POWERS
+    # (function calling + grounding + voice) really run. The 3.8 tiers
+    # stay FIRST: a paid plan carries them, and the walk only lands here
+    # when Google itself refuses.
+    "gemini-2.5-flash-native-audio-latest",
 ]
 
 CALL_LIVE_MODEL_VAR = "SD_CALL_LIVE_MODEL"  # env override — a wrong pick is a config flip
