@@ -33,11 +33,16 @@ export function getGuestId(): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Sindhi-specific letters (ڪ ڏ ٿ ٽ ڄ ڙ ڱ ڻ) — Urdu shares the Arabic block
+ * Sindhi-specific letters (ڪ ڏ ٽ ٿ ڄ ڻ ڱ ڙ) — Urdu shares the Arabic block
  * but not these. ﷺ (U+FDFA) lives OUTSIDE the Arabic block, so an English
  * paper carrying the honorific still sniffs as English.
+ * THE ں FIX (user bug report, 2026-11-28: "the paper is forced to be
+ * written in sindhi"): the old class carried U+06BA NOON GHUNNA (ں) — an
+ * EVERYDAY URDU letter (میں، ہیں، لکھیں) — so every Urdu paper's preview
+ * chrome/labels sniffed "sindhi". U+06BA is NOT Sindhi-specific; the
+ * correct 8-letter twin already lived in SheetEditor.tsx:570.
  */
-const SINDHI_LETTERS = /[ڪڏٿٽڄڙڱڻں]/;
+const SINDHI_LETTERS = /[ڪڏٿٽڄڙڱڻ]/;
 const ARABIC_BLOCK = /[\u0600-\u06FF]/;
 
 /**
@@ -771,11 +776,29 @@ export interface ComposeToolEvent {
     | "questions_shuffled"
     | "paper_translated"
     | "recalled"
-    | "source_found";
+    | "source_found"
+    | "web_searched"
+    | "code_executed";
   /** source_found — the cache story: true = instant + free lookup. */
   cached?: boolean;
   /** source_found — the resolved source's link. */
   url?: string;
+  /** web_searched — the query that rode the wire (the bar's label). */
+  query?: string;
+  /** web_searched / code_executed — the honest pass|fail verdict. */
+  ok?: boolean;
+  /** web_searched — the REAL results the turn grounded on: the citations
+   *  bar renders every title + link (no more count-only chip). */
+  results?: Array<{ title?: string; url?: string }>;
+  /** code_executed — what ran ("blueprint marks verify (python)") and the
+   *  one-line outcome ("marks 60/60 · sections complete"). */
+  label?: string;
+  detail?: string;
+  /** code_executed — the sandbox's own log/problems JSON (excerpt). */
+  log?: string;
+  /** web_searched / code_executed — where the event was born
+   *  (tool | prefetch | predictor | bsek-research | sandbox). */
+  source_origin?: string;
   reason?: string;
   fields?: Record<string, string>;
   /** legacy events — the question COUNT; onboarding_shown — the fields. */

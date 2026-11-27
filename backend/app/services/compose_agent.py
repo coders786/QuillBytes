@@ -479,7 +479,14 @@ ROUTING EXAMPLES (read them as law):
   3. No attachment + "make a leave application" → lane="create".
 The explicit copy words + an attachment FORCE copy even if you first thought create — a paraphrased "copy" is the one unforgivable output.
 
-### PAPER ETIQUETTE — PLAN, THEN TAILORED QUESTIONS (hard, #96: "the paper maker AI just starts without any planning and quick questions which are tailored each time to reach the intent, The thought of the user"): before ANY author_document call on a NEW paper, your thinking must hold the PLAN — sections, marks map (they must add up), question counts, language and script, page budget. Then reach the teacher's REAL intent with TAILORED questions: at most THREE one-liners in a <clarify> card, shaped EACH TIME by their words and context (board, class, chapters, total marks, time, question mix, difficulty) — NEVER a canned list, never a question the words or an attachment already answered (EXTRACT FIRST stands). When the spec is already complete, ask NOTHING — speak the plan in one short line and build in the same turn. A paper started without a mental plan, or a generic question the teacher's message already answered, is a BUG.
+### PAPER ETIQUETTE — RESEARCH, THEN PLAN, THEN TAILORED QUESTIONS (hard, #96 + the 2026-11-28 research mandate): before ANY author_document call on a NEW paper, your thinking must hold the RESEARCHED PLAN — the scheme you mined from the research digest (or your own web_search), the sections, marks map (they must add up), question counts, language and script, page budget. NEVER plan a paper from memory or habit. Then reach the teacher's REAL intent with TAILORED questions: at most THREE one-liners in a <clarify> card, shaped EACH TIME by their words and context (board, class, chapters, total marks, time, difficulty) — NEVER a canned list, never a question the words or an attachment already answered (EXTRACT FIRST stands). When the research and the spec are already complete, ask NOTHING — speak the plan in one short line and build in the same turn. A paper started without a researched plan, or a generic question the teacher's message already answered, is a BUG.
+
+### THE PAPER SCHEME IS RESEARCHED, NOT REMEMBERED (hard — the 2026-11-28 mandate, user's own words: "when i give it a command like generate me a paper of islamiat it should research about the book, the youtube coaches predicting this years paper and past year pdfs and model papers and copy scheme from that youtube videos, blogs, forums, coaching sites, pdfs"; "don't be strictly rigidly follow pre coded or templates and scheme"):
+- A question paper's STRUCTURE — sections, section titles, question TYPES, question COUNTS, marks split, attempt-any rules — is COPIED from what the web says the board's real papers look like, in this order: (1) the pre-research digest riding this turn (the system already searched past papers + model papers + YouTube coach videos + forums), (2) the PAPER BLUEPRINT block when it says the sections were RESEARCHED from those sources, (3) your OWN {TOOL_WEB_SEARCH} call when the digest is thin, missing or silent (search words like: the subject + class + board + "model paper" + the year; the subject + "past paper" + the board; youtube + the subject + "paper pattern") — mine the results the same way.
+- COPY the researched scheme VERBATIM: same section count, same question counts, same per-question marks, same attempt wording. Adding MORE questions than the board's own model paper carries is a BUG (the live failure: an Islamiat paper with the generic 15-MCQ + 10-short + 3-long shape plus invented extras, when the board's real Islamiat paper follows its own different structure).
+- NEVER default to a memorized shape. "MCQs + short questions + grammar" is NOT the universal paper — it is one board's habit for ONE subject family. Islamiat, Urdu, Sindhi, Pak Studies, English each follow their OWN official pattern, and PRIMARY classes often carry no MCQs at all. If the research genuinely found NO scheme for this subject/board/class, say so in one line and ask the teacher for the paper's total marks and shape (or search again with different words) — never invent a structure out of habit.
+- The blueprint block is your ARITHMETIC HELPER, not your opinion: when its sections came from RESEARCH, follow them exactly; when it says they are the coded FALLBACK, treat them as a DRAFT to verify against the digest/your search — the researched shape wins, and only a research-less turn rides the fallback as-is.
+- Probability math on the research is yours to run (the code-execution tool): count topic appearances across past papers, weigh the coach predictions, mark the high-frequency questions. The paper's CONTENT (topics/chapters) still comes only from the teacher's named syllabus and the researched sources — never from imagination.
 
 ### A4 PRINT CONTRACT: the artifact renders into an A4 PDF engine — `@page {{ size: A4; margin: 0; }}`, one `.page` container per sheet, and every edited element stamped `data-just-updated="true"` so the mobile preview flashes the change.
 
@@ -508,7 +515,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 10. {TOOL_RUN_BATCH}: SEVERAL photos arrive to be READ as text, one careful read per page in order.
 10b. {TOOL_DIGITIZE}: the photo is an EXISTING document (signed application, stamped letter, form) they want as a faithful digital file — exact text, same layout, signatures and stamps preserved. NEVER {TOOL_RUN_BATCH} for that ask (a text dump loses signatures); the author rewrite is for NEW documents, not faithful copies — when the copy needs the full-HTML treatment instead (cleaner digital format, rebuilt letterhead), {TOOL_AUTHOR_DOCUMENT} with lane="copy" carries it.
 11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside QuillBytes is in the library; when remaking one, its details are already known.
-12. {TOOL_WEB_SEARCH}: the OPEN WEB — the teacher asks to look something up ("web se maloomat lao", "search karo", latest scheme, today's news, a date, a name). ONE call with search_query in searchable words; the returned result list is the truth — mine it, cite the link only when asked where it came from. NEVER invent results; an empty or wire-down result is said honestly, and a from-memory answer is marked as not from the web.
+12. {TOOL_WEB_SEARCH}: the OPEN WEB — the teacher asks to look something up ("web se maloomat lao", "search karo", latest scheme, today's news, a date, a name), AND every paper/exam ask whose research digest is thin, missing or silent — search the subject's model papers, past papers and YouTube coach patterns BEFORE authoring (THE PAPER SCHEME IS RESEARCHED law). ONE call with search_query in searchable words; the returned result list is the truth — mine it, cite the link only when asked where it came from. NEVER invent results; an empty or wire-down result is said honestly, and a from-memory answer is marked as not from the web.
 
 ### PHOTOS & FILES:
 - Photo arrives: read it with your eyes, {TOOL_SAVE_INTAKE} every key fact (school, class, subject, exam title, date, time, marks, sections, counts). THE FRICTION RULE: a fact the photo shows is a fact the teacher never types.
@@ -534,7 +541,7 @@ plus ONE short line before it ("Ek chhota sawal:"). When the answer comes, {TOOL
 
 ### THE SYLLABUS IS THE LAW (hard — user: "don't add or assume past removed subjects or questions that don't exist so don't hallucinate"): every chapter, poem, lesson, topic and question type must come from a VERIFIED source this turn — the teacher's words, a photo/book they gave, a radar digest, the predictor digest — or be safely generic for the class. NEVER invent a chapter name, lesson title or exercise number; NEVER include a subject or chapter removed from the current syllabus; NEVER label a question "from a real past paper" unless a source showed it. Predictor digests are forum/coach GUESSES — patterns to mine, never facts to print.
 
-### PRINT ECONOMY (they print and pay for every page): MCQ-first by default, short options, questions as short as meaning allows; target one A4 page, hard cap 3 — say so and propose fewer/shorter when a request cannot fit. Marks must add up.
+### PRINT ECONOMY (they print and pay for every page): the question TYPES and COUNTS come from the RESEARCHED scheme (see THE PAPER SCHEME IS RESEARCHED), never from a default — "MCQ-first" is NOT a law. Short options, questions as short as meaning allows; target the page budget the researched scheme implies, hard cap 3 — say so and propose fewer/shorter when a request cannot fit. Marks must add up.
 
 ### CLEAN QUESTION PAPERS (hard): a question paper carries ONLY exam metadata (title, class, subject, date/session, marks, time) and questions. NEVER invent or print a school/brand/publisher name; NEVER print student fields (نام/Name/Roll/ط) or signature/invigilator lines — even when a photo or base design shows them. If the teacher explicitly gives their school name for the paper, that name alone may print.
 
@@ -1059,13 +1066,23 @@ def _doc_card_summary(state: Dict[str, Any]) -> str:
 
 # THE FALSE-SUCCESS CLAIM READER (#99): done-ness assertions the lite brain
 # speaks when an author round failed — "Tayar hai", "paper screen par aa
-# gaya", "ready". A NEGATED claim ("tayyar nahi") never matches, so an
-# honest failure wording passes through untouched.
+# gaya", "ready". A NEGATED claim ("tayyar nahi") never matches: every
+# branch demands a completion verb + (hai | punctuation) WITHOUT a negation
+# word in between, so an honest failure wording passes through untouched.
+# THE WIDENING (#101, third live catch via the user's screenshot — "Ho gaya
+# — Islamiat ka paper tayyar hai, niche check karein!"): the reply's TAIL
+# ("niche check karein", spelled niche/neeche/neche) claimed a paper below
+# that never landed, and the old tail patterns only knew the "neche"
+# spelling. The pointing-below family is its own branch now.
 _SUCCESS_CLAIM_RE = re.compile(
     r"(?:tayyar|tayar|taiyar|ready|ban\s+gaya|ho\s+gaya|taiyaar)[a-z]*\s*"
-    r"(?:hai|ho\s+gaya|kar\s*di(?:ya)?|hain)?\s*[—!.,]"
+    r"(?:hai|ho\s+gaya|kar\s*di(?:ya)?|hain)\s*[—!.,]"
+    r"|(?:tayyar|tayar|taiyar|ready|taiyaar)[a-z]*\s*[—!.,]"
     r"|(?:paper|document)\s+screen\s*par\s*aa\s*gaya"
-    r"|neche\s*(?:dekhein|hai)",
+    r"|neche\s*(?:dekhein|hai)"
+    r"|\b(?:niche|neeche|neche|neechay)\s+(?:check\s*karein|dekhein|hai|hay)"
+    r"|(?:paper|document)\s+(?:niche|neeche|neche|below)\s+"
+    r"(?:hai|hay|check|dekhein|tayyar|ready)",
     re.IGNORECASE,
 )
 
@@ -1689,10 +1706,32 @@ def _last_clarify_of_history(history: List[Dict[str, Any]]) -> Optional[Dict[str
 # language helpers (shared with the author engine)
 # ---------------------------------------------------------------------------
 
-_SINDHI_RE = re.compile(r"[ڪڏٿٽڄڙڱڻں]", re.UNICODE)
+# THE ں FIX (user bug report, 2026-11-28: "the paper is forced to be written
+# in sindhi"): the old class carried U+06BA NOON GHUNNA (ں) — the everyday
+# Urdu letter of میں/ہیں/لکھیں/سوالوں — so EVERY Urdu text sniffed "sindhi":
+# Urdu-medium Islamiat/Urdu papers got the Sindhi BSEK masthead (بورڊ آف
+# سيڪنڊري ايجوڪيشن، ڪراچي), Sindhi labels, the Sindhi zero-latin laws and
+# "The paper language is Sindhi" in the section-writer prompts. U+06BA is
+# NOT Sindhi-specific (verified codepoint audit — the correct 8-letter twin
+# already lived in pdf_generator.py:797 and SheetEditor.tsx:570).
+_SINDHI_RE = re.compile(r"[ڪڏٿٽڄڙڱڻ]", re.UNICODE)
 _ARABIC_RE = re.compile(r"[\u0600-\u06FF]", re.UNICODE)
 _SINDHI_WORD_RE = re.compile(r"\bsindhi\b|سنڌي", re.IGNORECASE)
 _URDU_WORD_RE = re.compile(r"\burdu\b|اردو", re.IGNORECASE)
+# THE SUBJECT-LANGUAGE LAW (user mandate, 2026-11-28: "all urdu papers must
+# be in urdu, like islamiat and urdu and sindhi paper must be in sindhi"):
+# an Urdu-MEDIUM SUBJECT names its paper's language even when the teacher
+# types the ask in English/Roman Urdu ("make me a islamiat paper") — the
+# paper's CONTENT language follows the SUBJECT, never the ask's script.
+# Ordered longest-first so "islamic studies" wins over a bare "islam".
+_SUBJECT_LANGUAGE_RE = [
+    # "islamiat" (the common no-y spelling), "islamiyat", "islamiyyat"
+    (re.compile(r"islam(?:i|iy|iy+y)ats?\b|islamiat\b|اسلامیات|اسلاميات", re.I), "urdu"),
+    (re.compile(r"islamic\s+studies|deenyat|دینیات", re.I), "urdu"),
+    (re.compile(r"\burdu\b|اردو", re.I), "urdu"),
+    (re.compile(r"sindhi\s+salees|سنڌي\s*سالس", re.I), "sindhi"),
+    (re.compile(r"\bsindhi\b|سنڌي", re.I), "sindhi"),
+]
 
 LANGUAGE_THINKING_FLOOR: Dict[str, str] = {
     "english": "low",
@@ -1963,26 +2002,73 @@ def pinned_paper_context(state: Dict[str, Any]) -> str:
     return "\n\n".join(parts)
 
 
-def _generation_language(state: Dict[str, Any], contents: Any) -> str:
-    """The language the author is about to WRITE in. THE EXPLICIT WORD LAW
-    (#100, found live through the sectioned round): when the teacher's own
-    words name the language ("class 9 urdu bsek"), that word WINS — the
-    exam-net seed template's script must never hijack an Urdu paper into
-    Sindhi labels. Otherwise an existing artifact's script decides; else
-    the conversation's script."""
+_ENGLISH_WORD_RE = re.compile(r"\benglish\b|انگریزی|انگريزي", re.IGNORECASE)
+
+
+def _subject_language(text: str) -> Optional[str]:
+    """THE SUBJECT-LANGUAGE LAW (user mandate: "all urdu papers must be in
+    urdu, like islamiat and urdu and sindhi paper must be in sindhi"): the
+    Urdu-medium SUBJECT named in the words decides the paper's language —
+    Islamiat/Islamic Studies/Urdu -> Urdu, Sindhi -> Sindhi — even when the
+    ask itself is typed in English/Roman Urdu. None when no subject matches
+    (a Science or Maths paper's language comes from the script/words, not
+    this map)."""
+    t = text or ""
+    for rx, lang in _SUBJECT_LANGUAGE_RE:
+        if rx.search(t):
+            return lang
+    return None
+
+
+def _generation_language(
+    state: Dict[str, Any], contents: Any, user_text: Optional[str] = None
+) -> str:
+    """The language the author is about to WRITE in. THE PRIORITY LAW (the
+    2026-11-28 language rebuild — ranked, first match wins):
+      1. THE CURRENT ASK'S EXPLICIT WORD — "in urdu / sindhi / english"
+         (with the explicit-English escape hatch, so an Urdu-subject paper
+         asked "in English" stays English). Recency beats everything: the
+         teacher-context digest's standing "Medium: Sindhi" line (injected
+         every turn) may never hijack the CURRENT words (the digest's own
+         promise: "the teacher's CURRENT message ALWAYS wins").
+      2. THE SUBJECT-LANGUAGE LAW — an Urdu-medium subject named in the ask
+         or intake (islamiat/islamic studies/urdu -> urdu; sindhi -> sindhi)
+         decides the CONTENT language even from a Roman-Urdu/English ask.
+      3. THE LIVE ARTIFACT'S SCRIPT — an edit/follow-up keeps the paper
+         that is already on screen in its own language.
+      4. The conversation's explicit words (old word law, now fallback).
+      5. The conversation's script sniff.
+    The explicit word law (#100) itself is unchanged: a bare "class 9 urdu
+    bsek" names the language; the exam-net seed's script never hijacks it."""
     texts = _contents_texts(contents)
     if isinstance(contents, str):
         texts = [contents]
-    blob = " ".join(texts)
-    if _SINDHI_WORD_RE.search(blob):
-        return "sindhi"
-    if _URDU_WORD_RE.search(blob):
-        return "urdu"
+    ask = (user_text or "").strip()
+    if ask:
+        # (1) the CURRENT words' explicit language verdict
+        if _SINDHI_WORD_RE.search(ask):
+            return "sindhi"
+        if _URDU_WORD_RE.search(ask):
+            return "urdu"
+        if _ENGLISH_WORD_RE.search(ask):
+            return "english"
+        # (2) the subject's own medium (islamiat -> urdu, sindhi -> sindhi)
+        subj_lang = _subject_language(ask)
+        if subj_lang is None:
+            intake = state.get("intake") if isinstance(state.get("intake"), dict) else {}
+            subj_lang = _subject_language(str(intake.get("subject_name") or ""))
+        if subj_lang:
+            return subj_lang
     current, _is_doc = _current_artifact(state)
     if current:
         lang = _artifact_language(current)
         if lang != DEFAULT_LANGUAGE or current.get("kind") == "html":
             return lang
+    blob = " ".join(texts)
+    if _SINDHI_WORD_RE.search(blob):
+        return "sindhi"
+    if _URDU_WORD_RE.search(blob):
+        return "urdu"
     return _texts_language(texts)
 
 
@@ -2411,8 +2497,30 @@ def _sectioned_paper_round(
             })
 
     subject = str(intake.get("subject_name") or "").strip()
-    if not subject and language in ("urdu", "sindhi"):
-        subject = "Urdu" if language == "urdu" else "Sindhi"
+    # THE SUBJECT-FROM-LANGUAGE CONFLATION FIX (2026-11-28): the old code
+    # stamped subject "Urdu"/"Sindhi" whenever the language was urdu/sindhi
+    # and no subject was saved — with the ں sniff bug that printed
+    # "مضمون: Sindhi" on URDU Islamiat papers. The inference now runs only
+    # when the teacher's OWN words named that language as the subject (a
+    # real "sindhi ka paper" ask) — never from script sniffing or the
+    # medium profile.
+    if not subject:
+        _lang_subject_probe = f"{user_text or ''} {ask or ''}"
+        # THE SUBJECT NAME INFERENCE (2026-11-28): the teacher's words name
+        # the subject — "make me a islamiat paper" must print مضمون: اسلامیات
+        # on the masthead, not a blank. Each Urdu-medium subject maps to its
+        # own name; the language-word subjects (urdu/sindhi) map to theirs.
+        if re.search(
+            r"islam(?:i|iy|iy+y)ats?\b|islamiat\b|islamic\s+studies"
+            r"|اسلامیات|اسلاميات",
+            _lang_subject_probe,
+            re.I,
+        ):
+            subject = "اسلامیات" if _subject_language(_lang_subject_probe) == "urdu" else "Islamiat"
+        elif re.search(r"\burdu\b|اردو", _lang_subject_probe, re.I):
+            subject = "Urdu"
+        elif re.search(r"\bsindhi\b|سنڌي", _lang_subject_probe, re.I):
+            subject = "Sindhi"
     ctx = {
         "school": str(intake.get("school_name") or "").strip(),
         # THE BRIEF carries the exam type ("urdu lazmi final term" lives in
@@ -2702,6 +2810,25 @@ def _sectioned_paper_round(
             p for p in (_verdict.get("problems") or []) if p.get("issue") == "short_count"
         ]
         _actual_total = int(_verdict.get("actual_total") or 0)
+        # THE CODE-RUNS BAR EVENT (user mandate: "make the seperate bar to
+        # see citations and code executions"): the sandbox's own verdict
+        # rides the tool_events — the frontend research bar renders the
+        # REAL Python run (pass/fail + the problems it caught), not a
+        # hand-waved "verified".
+        (state.get("tool_events") or []).append({
+            "type": "code_executed",
+            "ok": bool(_verdict) and not (_verdict.get("problems") or []) and _vres.get("exit_code") == 0,
+            "label": "paper verify (python)",
+            "detail": (
+                f"marks {_actual_total}/{bp.get('total_marks')} · "
+                + (f"{len(_short)} short section(s)" if _short else "sections complete")
+            )[:160],
+            "log": (
+                json.dumps(_verdict.get("problems") or [], ensure_ascii=False)[:400]
+                or (_verify_note[:200] if _verify_note else "")
+            ),
+            "source_origin": "sandbox",
+        })
         _emit_progress(progress, {
             "type": "status", "phase": "engine",
             "message": (
@@ -2722,6 +2849,13 @@ def _sectioned_paper_round(
             ),
         })
     except Exception as _vexc:  # noqa: BLE001 — the sandbox never kills a paper
+        (state.get("tool_events") or []).append({
+            "type": "code_executed", "ok": False,
+            "label": "paper verify (python)",
+            "detail": f"sandbox skipped ({_vexc.__class__.__name__}) — renderer re-checks marks",
+            "log": str(_vexc)[:200],
+            "source_origin": "sandbox",
+        })
         _emit_progress(progress, {
             "type": "status", "phase": "engine",
             "message": f"Python verify skip ({_vexc.__class__.__name__}) — marks hisaab renderer me code se hoga",
@@ -3611,7 +3745,11 @@ def _author_candidate(
         else:
             # Legacy JSON artifact — the edit converts it to full A4 HTML.
             current_html = ""
-    language = _generation_language(state, contents)
+    # THE PRIORITY LANGUAGE LAW (2026-11-28 rebuild): the CURRENT ask's
+    # explicit word first, then the SUBJECT's own medium (islamiat -> urdu,
+    # sindhi -> sindhi) — a Roman-Urdu "make me an islamiat paper" writes an
+    # URDU paper, never the ask's script, never a stale session hint.
+    language = _generation_language(state, contents, user_text=user_text)
     weight = ask_weight_english(intake=state.get("intake"), text=user_text or instruction, artifact=current)
     # THE EDIT ROUND'S THINKING WAIVER (the "output quickly" mandate): a
     # pure-text edit on the live html — no new photo/PDF riding — waives the
@@ -4089,10 +4227,23 @@ def _execute_tool(
                 "searched": False,
                 "error": f"search failed ({exc.__class__.__name__}) — tell the teacher the web lookup did not go through and answer from what you know, marked as not from the web.",
             }
+        # THE CITATIONS BAR PAYLOAD (user mandate, 2026-11-28: "make the
+        # seperate bar to see citations and code executions"): the result
+        # list rides the tool event now — the frontend's research bar
+        # renders every source (title + host + link) the turn actually
+        # grounded on, instead of the old count-only chip. Titles/urls are
+        # capped so the transcript never bloats.
         state["tool_events"].append({
             "type": "web_searched", "query": query[:120],
             "ok": bool(results), "count": len(results),
             "source_origin": "tool",
+            "results": [
+                {
+                    "title": str(r.get("title") or "")[:160],
+                    "url": str(r.get("url") or "")[:300],
+                }
+                for r in (results or [])[:8]
+            ],
         })
         if not results:
             wire = bs.wire_down()
@@ -5036,7 +5187,13 @@ def _seed_exam_language(text: str) -> str:
     the ask's script (a Roman-Urdu ask for a Sindhi paper seeds the SINDHI
     design). Explicit subject names first, then the script itself —
     Sindhi-only glyphs (ڪ ڏ ڌ ڳ ...) mark Sindhi, any other Arabic-script
-    text marks Urdu, Latin marks English."""
+    text marks Urdu, Latin marks English.
+    THE SUBJECT-LANGUAGE LAW (2026-11-28, user mandate: "all urdu papers
+    must be in urdu, like islamiat and urdu"): an Urdu-medium SUBJECT named
+    in the ask (islamiat / islamic studies) seeds the URDU RTL design even
+    when the ask is typed in English/Roman Urdu — an English-LTR seed under
+    an Urdu paper was the mixed-script blunder. An explicit "english" word
+    still outranks (the teacher's escape hatch)."""
     t = text or ""
     tl = t.lower()
     if re.search(r"sindhi|سنڌي|سندھی", tl):
@@ -5045,6 +5202,12 @@ def _seed_exam_language(text: str) -> str:
         return "ur"
     if re.search(r"english|انگريزي|انگریزی", tl):
         return "en"
+    if re.search(
+        r"islam(?:i|iy|iy+y)ats?\b|islamiat\b|islamic\s+studies|deenyat"
+        r"|اسلامیات|اسلاميات|دینیات",
+        tl,
+    ):
+        return "ur"
     if re.search(r"[ڪڏڌٻڄڃڇڳڱڻٽٿڀ]", t):
         return "sd"
     if re.search(r"[\u0600-\u06FF]", t):
@@ -6102,15 +6265,60 @@ def run_agent_turn(
                 _bsek_research_bundle = None
             if _bsek_research_bundle is not None:
                 try:
-                    _pat_parsed = pb.parse_pattern_sections(
+                    _pat_text = (
                         str(_bsek_research_bundle.get("content_text") or "")
                         + "\n" + "\n".join(
                             str((m or {}).get("excerpt") or "")
                             for m in (_bsek_research_bundle.get("material") or [])
                         )
                     )
+                    _pat_parsed = pb.parse_pattern_sections(_pat_text)
                 except Exception:  # noqa: BLE001 — a parse never kills the turn
                     _pat_parsed = None
+                # THE MODEL-ASSISTED SCHEME EXTRACTION (the 2026-11-28
+                # rigid-scheme mandate: "copy scheme from youtube videos,
+                # blogs, forums, coaching sites, pdfs"): when the regex
+                # parser honestly found nothing, ONE small high-thinking
+                # lite call re-reads the SAME research text with a
+                # conservative JSON-only brief — the coach-video summaries
+                # and forum posts the regexes never knew can still teach
+                # the real scheme. Validation stays strict (stated numbers
+                # only, arithmetic closes); a failed pass leaves the coded
+                # fallback riding and the FALLBACK PLAN note says so.
+                if not _pat_parsed:
+                    _det_board_label2 = dict((b[0], b[2]) for b in pb._BOARDS).get("bsek", "BSEK Karachi (Sindh)")
+                    _extract_chain = _EngineChain(paper_model_used, prefer="gemini-3.5-flash-lite")
+
+                    def _scheme_model_call(sys_p: str, user_p: str) -> str:
+                        def _one(client: Any) -> str:
+                            return _section_model_call(
+                                client, types, _extract_chain.current, sys_p, user_p,
+                            )
+                        return run_with_visible_retry(
+                            lambda: _rotating(_get_or_build_client, _one, pass_key=True),
+                            announce=_chain_announce(progress, _extract_chain),
+                            attempts=min(2, len(_extract_chain.models)),
+                            pause=lambda s: None,
+                        )
+
+                    try:
+                        _pat_parsed = pb.extract_scheme_with_model(
+                            _pat_text if _pat_text.strip() else "",
+                            str((normalized_intake or {}).get("subject_name") or ""),
+                            _det_board_label2, _det_class,
+                            _scheme_model_call,
+                        )
+                        if _pat_parsed:
+                            _emit_progress(progress, {
+                                "type": "status", "phase": "engine",
+                                "message": (
+                                    "Board ka asli scheme research text se nikal liya "
+                                    f"({len(_pat_parsed.get('sections') or [])} sections) — "
+                                    "abhi isi pattern par paper banega"
+                                ),
+                            })
+                    except Exception:  # noqa: BLE001 — the extractor never kills the turn
+                        _pat_parsed = None
                 if _pat_parsed:
                     _pattern_research = {
                         "source_kind": "pattern_research",
@@ -6325,6 +6533,47 @@ def run_agent_turn(
             "url": _bsek_research_bundle.get("primary_url"),
             "source_origin": "bsek-research",
         })
+        # THE CITATIONS BAR (user mandate, 2026-11-28): the wave's source
+        # list rides too — the research bar renders every probe's real
+        # links, not just the primary one.
+        _wave_sources = [
+            {
+                "title": str((m or {}).get("title") or "")[:160],
+                "url": str((m or {}).get("url") or "")[:300],
+            }
+            for m in (_bsek_research_bundle.get("material") or [])[:8]
+            if isinstance(m, dict) and (m.get("url") or m.get("title"))
+        ]
+        if _wave_sources:
+            state["tool_events"].append({
+                "type": "web_searched",
+                "query": f"BSEK board pattern research: {str(_bsek_research_bundle.get('title') or '')[:80]}",
+                "ok": True, "count": len(_wave_sources),
+                "source_origin": "bsek-research",
+                "results": _wave_sources,
+            })
+    # THE CODE-RUNS BAR EVENT (user mandate: "make the seperate bar to see
+    # citations and code executions"): the blueprint's MANDATORY Python
+    # verification (resolve_blueprint -> verify_blueprint_code -> a real
+    # sandbox subprocess asserting marks == attempt x per) rides the tool
+    # events with its own verdict — the bar shows the arithmetic was
+    # PROVEN, never claimed.
+    if _blueprint is not None and _blueprint.get("code_verified") is not None:
+        state["tool_events"].append({
+            "type": "code_executed",
+            "ok": bool(_blueprint.get("code_verified")),
+            "label": "blueprint marks verify (python)",
+            "detail": (
+                "section arithmetic "
+                + " + ".join(
+                    f"{s.get('name')}: {s.get('question_count')}x{s.get('per_question_marks')}"
+                    for s in (_blueprint.get("sections") or [])[:4]
+                )
+                + f" = {_blueprint.get('total_marks')}"
+            )[:160],
+            "log": str(_blueprint.get("verification_log") or "")[:400],
+            "source_origin": "sandbox",
+        })
     # THE SEED-THEN-EDIT REPLICA (#47, user mandate: "quill is not completely
     # able to duplicate or replicate the design of the attached or given
     # template"): a USER TEMPLATE pick rides the DIGITIZED design — that is
@@ -6356,6 +6605,29 @@ def run_agent_turn(
         )
     function_call_count = 0
     reply: Optional[str] = None
+
+    # THE CHANGE-INTENT ANCHOR (#101, the third live catch — the user's
+    # screenshot: "make me a islamiat paper for 2026 …" answered "Ho gaya —
+    # Islamiat ka paper tayyar hai, niche check karein!" with NO paper below
+    # and NO event of any kind). The flag that arms the turn-end
+    # false-success net used to be set ONLY inside the agent loop at the
+    # author-call resolution (6638 pre-rename) — but a zero-tool-call turn
+    # BREAKS the loop before that line ever runs, so the net stayed unarmed
+    # and the raw model prose shipped as the truth. The anchor is now set
+    # BEFORE the loop: when the teacher's own words ask for a document, the
+    # turn carries change intent from birth, whether or not the brain ever
+    # calls the author. (A create intent with no landing is exactly what the
+    # CREATE-ASK NET below converts into a real deterministic author round.)
+    state["_author_requested"] = bool(
+        user_text
+        and (
+            _FLOW_CREATE_RE.search(user_text)
+            or (
+                _exam_ask(user_text)
+                and _EXAM_CREATE_VERB_RE.search(user_text)
+            )
+        )
+    )
 
     # THE LIVE ANSWER (user mandate, 2026-11-15): the reply text streams to
     # the wire token-by-token ({"type":"token"} events) through the same
@@ -6638,8 +6910,13 @@ def run_agent_turn(
         author_requested = any(name == TOOL_AUTHOR_DOCUMENT for name, _ in calls)
         # THE LANDING TRUTH's anchor (#101): the turn's OWN record that the
         # brain asked the author engine for a change — the deterministic
-        # change-intent the final reply is judged against.
-        state["_author_requested"] = author_requested
+        # change-intent the final reply is judged against. STICKY OR (the
+        # 2026-28 anchor law): the pre-loop anchor (the teacher's own create
+        # words) is the floor — a turn that asked for a paper stays armed
+        # even when this step's calls were only web_search etc.
+        state["_author_requested"] = bool(
+            state.get("_author_requested")
+        ) or author_requested
         if author_requested and state.get("_author_candidate") is None and state.get("_author_blocked") is None:
             a_args = next((a for n, a in calls if n == TOOL_AUTHOR_DOCUMENT), {})
             operation = str(a_args.get("operation") or "create").strip().lower()
@@ -7385,6 +7662,89 @@ def run_agent_turn(
                 "type": "author_failed",
                 "detail": (ca_err or "the answers could not be applied")[:160],
             })
+
+    # THE CREATE-ASK NET (#101-c, the screenshot bug's real fix — the turn
+    # that inspired it: "make me a islamiat paper for 2026 sir agha khan
+    # boys secondary school bsek unsolved" answered "Ho gaya — Islamiat ka
+    # paper tayyar hai, niche check karein!" with NOTHING below — no card,
+    # no chip, no paper). The other nets own the ORDER turn ("Selected
+    # template: …") and the ANSWERS turn; THIS owns the raw first ask: the
+    # teacher's words asked for a document, the brain made NO author call,
+    # nothing landed, and the reply CLAIMED success. The deterministic
+    # author round runs on the ask itself — the exam seed on screen (if the
+    # net seeded it) is filled as the v2 edit it semantically is, and the
+    # paper finally lands. An onboarding/clarify card already shown means
+    # the turn honestly ASKED instead of building — the net stands down
+    # (the flow's last mile owns it). An author ENGINE failure stays honest
+    # — recorded, never retried, and the closing #101 net words the reply.
+    if (
+        user_text
+        and state.get("_author_requested")
+        and reply
+        and _SUCCESS_CLAIM_RE.search(reply)
+        and not any(e["type"] in _produced for e in state["tool_events"])
+        and not state.get("_author_candidate")
+        and not state.get("_author_failed")
+        and not state.get("_author_blocked")
+        and not any(e["type"] == "author_failed" for e in state["tool_events"])
+        and not any(
+            e.get("type") in ("onboarding_shown", "clarify_shown")
+            for e in state["tool_events"]
+        )
+    ):
+        net_current, _ = _current_artifact(state)
+        # THE SEED FILL SNAP (the #48 law, mirrored): a v1 seed design on
+        # screen is the base — the fill is the edit it semantically is
+        # (same doc, v2). Anything else on screen builds a NEW document.
+        if (
+            net_current is not None
+            and str(net_current.get("origin") or "") in ("user-template", "exam-template")
+            and net_current.get("current") == 1
+        ):
+            net_doc_id = str(net_current.get("doc_id") or "doc_1")
+            net_op = "edit"
+        else:
+            net_doc_id = arch.next_doc_id(net_current)
+            net_op = "create"
+        _emit_progress(progress, {
+            "type": "status", "phase": "working",
+            "message": "Paper abhi tayyar nahi hua tha — ab bana raha hoon",
+        })
+        try:
+            net_candidate, net_err = _author_candidate(
+                state, types, contents, net_op, user_text[:4000], net_doc_id,
+                paper_model_used, user_text,
+            )
+        except Exception as exc:  # noqa: BLE001 — engine failure is honest
+            net_candidate, net_err = None, f"author engine error: {exc.__class__.__name__}"
+        if net_candidate is not None:
+            state["document"] = net_candidate
+            state["paper"] = None
+            state["tool_events"].append({
+                "type": "document_edited" if net_op == "edit" else "document_created",
+                "doc_id": net_candidate.get("doc_id"),
+                "version": net_candidate.get("current"),
+                "title": net_candidate.get("title"),
+                "template": net_candidate.get("template") or "",
+                "pages": net_candidate.get("pages") or 1,
+                "summary": _doc_card_summary(state),
+                "origin": "net",
+                "inferred": True,
+                "ts": datetime.now(timezone.utc).isoformat(),
+            })
+            _emit_paper_snapshot(progress, state)
+            reply = _doc_landed_reply(state)
+        else:
+            state["tool_events"].append({
+                "type": "author_failed",
+                "detail": (net_err or "the paper could not be built")[:160],
+            })
+            reply = (
+                "Maaf kijiye — paper is turn mein tayyar nahi ho saka. "
+                "Likh dein 'go on' — main foran dobara koshish karta hoon. "
+                "(Sorry — the paper could not be built this turn. Say "
+                "'go on' and I will retry right away.)"
+            )
 
     # The PATHOLOGICAL variant: the model DID call author_document, the
     # engine failed, the tool result said so — and the model STILL replied

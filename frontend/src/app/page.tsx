@@ -49,6 +49,7 @@ import TemplateQuestionModal, {
   type PrefilledValue,
 } from "@/components/chat/TemplateQuestionModal";
 import ToolEventChips from "@/components/chat/ToolEventChips";
+import ResearchBar from "@/components/chat/ResearchBar";
 import MessageArrivalFx from "@/components/chat/MessageArrivalFx";
 import { triggerGuidancePop } from "@/lib/guidance";
 import ClarifyCard, { type ClarifyQuestion } from "@/components/chat/ClarifyCard";
@@ -4249,6 +4250,11 @@ export default function ChatPage() {
                             onDownloadFile={handleDownloadFile}
                           />
                         )}
+                        {/* THE RESEARCH BAR (user mandate: "make the seperate
+                            bar to see citations and code executions"): the
+                            turn's web sources and Python runs — persistent
+                            with their message, expandable, monochrome. */}
+                        <ResearchBar meta={m.meta ?? {}} />
                       </div>
                     )}
 

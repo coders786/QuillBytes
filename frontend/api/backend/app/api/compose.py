@@ -74,7 +74,16 @@ GONE_DETAIL = (
 
 # Sindhi-specific letters (ڪ ڏ ٽ ٿ ڄ ڻ ڱ ڙ) — Urdu shares the Arabic block
 # but not these; Latin script means English.
-_SINDHI_CHARS = re.compile(r"[ڪڏٿٽڄڙڱڻں]", re.UNICODE)
+# THE ں FIX (user bug report, 2026-11-28: "the paper is forced to be written
+# in sindhi"): the old class carried U+06BA ARABIC LETTER NOON GHUNNA (ں) —
+# an EVERYDAY URDU letter (میں، ہیں، لکھیں، سوالوں) — so every Urdu-script
+# text sniffed "sindhi" and Urdu-medium papers (Islamiat, Urdu) were printed
+# with the Sindhi BSEK masthead, Sindhi labels and the Sindhi prompt laws.
+# Verified by codepoint: U+06AA ڪ, U+068F ڏ, U+067F ٿ, U+067D ٽ, U+0684 ڄ,
+# U+0699 ڙ, U+06B1 ڱ, U+06BB ڻ — NOON GHUNNA is NOT in the set (the correct
+# 8-letter twin already lived in SheetEditor.tsx:570 and
+# pdf_generator.py:797; this file was the outlier).
+_SINDHI_CHARS = re.compile(r"[ڪڏٿٽڄڙڱڻ]", re.UNICODE)
 _ARABIC_CHARS = re.compile(r"[\u0600-\u06FF]", re.UNICODE)
 
 

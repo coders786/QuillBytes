@@ -24,6 +24,17 @@ const nextConfig: NextConfig = {
   images: {
     unoptimized: true,
   },
+  // THE WORKSPACE-ROOT PIN (the 2026-11-28 local-dev fix): the monorepo
+  // root (/home/z/my-project) carries its own bun.lock + tailwind v4 for
+  // the scaffold app — Turbopack inferred THAT as the workspace root and
+  // resolved `tailwindcss` from the root node_modules, so every frontend
+  // compile died with "install @tailwindcss/postcss" (the v4 plugin
+  // message) while this project pins tailwind v3. BOTH knobs pin the
+  // roots to THIS directory: turbopack.root owns the module resolution,
+  // outputFileTracingRoot owns the output tracing — identical to how
+  // Vercel builds it (the deployment's root directory IS frontend/).
+  turbopack: { root: __dirname },
+  outputFileTracingRoot: __dirname,
   async rewrites() {
     if (RELATIVE) {
       return [

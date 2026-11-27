@@ -710,6 +710,171 @@ def _pattern_first_in(*groups: Optional[str]) -> Optional[str]:
     return None
 
 
+# ---------------------------------------------------------------------------
+# THE MODEL-ASSISTED SCHEME EXTRACTION (the 2026-11-28 rigid-scheme fix,
+# user mandate: "copy scheme from that youtube videos, blogs, forums,
+# coaching sites, pdfs"): the conservative regex parser (parse_pattern_
+# sections) drops every pattern the fetched text does not state cleanly —
+# honest, but it leaves real schemes on the table (YouTube coach summaries,
+# forum posts, RTL model-paper text whose headings the regexes never knew).
+# This pass hands the SAME research text to the small brain with a
+# JSON-only extraction brief and a CONSERVATIVE validator: a section
+# survives only when its count, per-question marks and attempt rules are
+# stated numbers the text itself carries (the prompt forbids inference);
+# arithmetic must close (attempt x per, sections sum). A failed extraction
+# returns None and the coded fallback rides — never an invented scheme.
+# ---------------------------------------------------------------------------
+
+_KIND_ALIASES = {
+    "mcq": "mcq",
+    "mcqs": "mcq",
+    "objective": "mcq",
+    "multiple choice": "mcq",
+    "short": "short",
+    "short answer": "short",
+    "short answers": "short",
+    "short question": "short",
+    "short questions": "short",
+    "grammar": "short",
+    "translation": "short",
+    "comprehension": "short",
+    "fill in the blanks": "short",
+    "fill blanks": "short",
+    "do as directed": "short",
+    "long": "long",
+    "long answer": "long",
+    "long answers": "long",
+    "long question": "long",
+    "long questions": "long",
+    "descriptive": "long",
+    "detailed answer": "long",
+    "essay": "long",
+    "detailed": "long",
+}
+
+_SCHEME_EXTRACT_SYSTEM = (
+    "You are a strict exam-paper scheme extractor. From the RESEARCH TEXT "
+    "(excerpts of board model papers, past papers, coach-video summaries, "
+    "forum posts) you extract the question paper's SECTION STRUCTURE as JSON. "
+    "COPY ONLY WHAT THE TEXT STATES: a section exists only if the text names "
+    "it; its question count, per-question marks and attempt rule only when "
+    "the text gives the numbers (Eastern digits ۰-۹ read as their values). "
+    "NEVER infer, average or invent numbers. If the text states no usable "
+    "scheme, reply exactly {\"sections\": []} — an empty extraction is a "
+    "correct answer. Reply with ONLY the JSON object, no prose, no fences."
+)
+
+
+def _normalize_scheme_kind(raw: str) -> Optional[str]:
+    k = str(raw or "").strip().lower()
+    if k in _KIND_ALIASES:
+        return _KIND_ALIASES[k]
+    for alias, kind in _KIND_ALIASES.items():
+        if alias and alias in k:
+            return kind
+    return None
+
+
+def extract_scheme_with_model(
+    research_text: str,
+    subject: str,
+    board_label: str,
+    class_num: Optional[int],
+    model_call: Any,
+) -> Optional[Dict[str, Any]]:
+    """One small model pass over the research text -> {"sections": [...],
+    "total": int} in the SAME shape parse_pattern_sections returns, or None
+    (no scheme stated / invalid JSON / failed validation). `model_call`
+    (system, user) -> reply text is the caller's client wiring — this
+    function stays model-free and testable."""
+    text = (research_text or "").strip()
+    if len(text) < 60 or model_call is None:
+        return None
+    user = (
+        f"SUBJECT: {str(subject or '').strip()[:80] or 'general'}\n"
+        f"BOARD: {str(board_label or '').strip()[:60] or 'general'}\n"
+        f"CLASS: {class_num if class_num else 'unspecified'}\n"
+        "RESEARCH TEXT (real excerpts only):\n"
+        "<<<\n" + text[:12000] + "\n>>>\n"
+        "Extract the paper's section structure as JSON:\n"
+        '{"sections": [{"name": "A", "kind": "mcq|short|long", '
+        '"kind_label": "the section\'s own title from the text", '
+        '"question_count": <int stated in text>, '
+        '"per_question_marks": <int stated>, '
+        '"attempt_count": <int stated; equals question_count when the text '
+        'says answer ALL>}]}\n'
+        "Rules: only stated numbers; omit a section whose numbers the text "
+        "does not state; keep the text's section order and letters."
+    )
+    try:
+        raw = str(model_call(_SCHEME_EXTRACT_SYSTEM, user) or "")
+    except Exception:  # noqa: BLE001 — the extractor never kills a turn
+        return None
+    raw = re.sub(r"^\s*```[a-zA-Z]*|```\s*$", "", raw.strip()).strip()
+    start = raw.find("{")
+    if start < 0:
+        return None
+    depth = 0
+    blob = ""
+    for i in range(start, len(raw)):
+        ch = raw[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                blob = raw[start:i + 1]
+                break
+    if not blob:
+        return None
+    try:
+        data = json.loads(blob)
+    except (ValueError, TypeError):
+        return None
+    sections: List[Dict[str, Any]] = []
+    for s in (data.get("sections") or [])[:8]:
+        if not isinstance(s, dict):
+            continue
+        kind = _normalize_scheme_kind(str(s.get("kind") or ""))
+        if kind is None:
+            kind = _normalize_scheme_kind(str(s.get("kind_label") or ""))
+        if kind is None:
+            continue
+        try:
+            count = int(s.get("question_count"))
+            per = int(s.get("per_question_marks"))
+        except (TypeError, ValueError):
+            continue  # a number the text did not state cleanly — drop
+        if not (1 <= count <= 100 and 1 <= per <= 25):
+            continue
+        attempt = count
+        try:
+            attempt = int(s.get("attempt_count") or count)
+        except (TypeError, ValueError):
+            pass
+        attempt = max(1, min(attempt, count))
+        name = str(s.get("name") or "").strip().upper()[:1]
+        if not name.isalpha():
+            name = chr(65 + len(sections))
+        sections.append({
+            "name": name,
+            "kind": kind,
+            # the section's OWN title from the source (official_title is
+            # what the renderer prints verbatim when present)
+            "kind_label": str(s.get("kind_label") or "").strip()[:80],
+            "question_count": count,
+            "per_question_marks": per,
+            "attempt_count": attempt,
+            "marks": attempt * per,
+        })
+    if len(sections) < 2:
+        return None
+    total = sum(s["marks"] for s in sections)
+    if not (10 <= total <= 200):
+        return None
+    return {"sections": sections, "total": total, "origin": "model-extract"}
+
+
 def parse_pattern_sections(text: str) -> Optional[Dict[str, Any]]:
     """THE CONSERVATIVE PARSER (#8-a research-first): section structure from
     fetched model/past-paper text. Parses SECTION "B" (40%) ... 'Answer any
@@ -838,7 +1003,7 @@ def parse_pattern_sections(text: str) -> Optional[Dict[str, Any]]:
             "marks": int(sec_marks),
             "share": share,
         })
-        if len(sections) >= 4:
+        if len(sections) >= 8:
             break
 
     # THE SHARE SECOND PASS: derive the total from any stated (share, marks)
@@ -912,11 +1077,16 @@ def _researched_section(section: Dict[str, Any]) -> Dict[str, Any]:
         "short": "Short questions",
         "long": "Long / detailed questions",
     }
+    # THE SOURCE'S OWN TITLE (the model-extracted sections carry the
+    # section's real label from the research text — "GRAMMAR", "Do as
+    # directed" — the renderer prints it verbatim instead of the generic
+    # kind title, so a researched scheme reads like its source).
+    own_title = str(section.get("kind_label") or "").strip()
     return {
         "name": str(section.get("name") or ""),
         "kind": kind,
         "title": titles.get(kind, "Questions"),
-        "official_title": "",
+        "official_title": own_title,
         "question_count": count,
         "per_question_marks": per,
         "marks": marks,
@@ -1784,14 +1954,42 @@ def blueprint_note(bp: Dict[str, Any]) -> str:
             f"CHECK: {' + '.join(str(m) for m in marks)} = {bp.get('total_marks')} ✓ "
             "(verified — do NOT re-derive or hand-calculate the marks anywhere)"
         )
-    lines.append(
-        "LAW: follow this shape EXACTLY — same sections, same order, same counts, "
-        "same marks. The teacher's named topics/chapters fill these sections (the "
-        "words choose the CONTENT; this blueprint fixed the ARITHMETIC). Only the "
-        "teacher's own explicit plan (their total, their section list) overrides "
-        "this. Do not spend thinking on marks math — it is already done and it is "
-        "already correct."
-    )
+    # THE LAW, SPLIT BY SCHEME ORIGIN (the 2026-11-28 rigid-scheme fix —
+    # the user's live finding: an Islamiat paper hallucinated the generic
+    # "MCQs + short + long" shape plus invented extra questions because the
+    # coded tier table rode as if it were the board's law). When the
+    # sections came from RESEARCH, the plan is the board's own reality —
+    # follow it exactly. When they are the CODED FALLBACK, the note says so
+    # LOUDLY: the fallback is a draft the author brain must verify against
+    # the research digest (or its own web_search) before writing — the
+    # researched shape wins, and a research-less turn still may not invent
+    # extra sections or counts beyond the fallback.
+    if str(bp.get("scheme_source") or "") == "research":
+        lines.append(
+            "LAW (RESEARCHED PLAN): these sections were parsed from the board's "
+            "real model/past-paper sources found on the live web — follow this "
+            "shape EXACTLY: same sections, same order, same counts, same marks, "
+            "same attempt rules. The teacher's named topics/chapters fill these "
+            "sections (the words choose the CONTENT; this plan fixed the "
+            "ARITHMETIC). Only the teacher's own explicit plan (their total, "
+            "their section list) overrides this. Do not spend thinking on marks "
+            "math — it is already done and it is already correct."
+        )
+    else:
+        lines.append(
+            "FALLBACK PLAN — NOT RESEARCHED (this shape is the code's generic "
+            "tier because the live research wave found no parsable scheme for "
+            "this board/subject). Treat it as a DRAFT, never the board's law: "
+            "before writing, verify the shape against the research digest on "
+            "this turn (or one web_search for the subject's model/past papers "
+            "and coach patterns) — the RESEARCHED shape wins over this "
+            "fallback wherever they differ, and the fallback may be replaced "
+            "outright (different section count, no MCQs, different split). "
+            "Only when research genuinely yields nothing may you follow this "
+            "fallback as-is — and then NEVER add sections or questions beyond "
+            "it. The teacher's named topics/chapters fill the sections; marks "
+            "arithmetic below is already verified by code."
+        )
     note = str(bp.get("research_note") or "").strip()
     if note:
         lines.append(

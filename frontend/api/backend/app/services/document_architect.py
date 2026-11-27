@@ -239,17 +239,28 @@ paper" means THIS year's paper; a stale year is a bug.
 
 ### YOUR LANE: CREATE — the document is NEW (the words and sources are the spec; no sheet is being reproduced).
 
-### RULE 6 — EXAM STRUCTURE (the regional paper law): per-section marks adding to the total.
-STEM — A: MCQs/objective, B: short answers, C: long/detailed.
-LANGUAGE subjects — A: MCQs, B: a FEW short answers, C: GRAMMAR (noun/verb/gender/plural/
-idioms/translation) — long essays do NOT belong there. PRIMARY (Class 1-5): bigger type,
-fewer questions — and THE ANSWER-LINES DEFAULT LAW (#8-a, hard, user mandate: "never
-default to answer lines in any case of a question paper of what ever subject or document
-until the users explicitly asks for one"): NO ruled answer lines, writing space or blank
-lines on ANY paper of ANY subject by default — they render ONLY when the teacher's own
-words explicitly asked for them ("answer lines", "ruled lines", "جواب کی لکیروں",
-"جوابي لڪيرن", "خطوط", "with lines to write"). A silent ask means question-only, every
-subject, every class.
+### RULE 6 — THE RESEARCHED SCHEME IS THE STRUCTURE (the 2026-11-28 rebuild of the
+regional paper law, user mandate: "copy scheme from that youtube videos, blogs,
+forums, coaching sites, pdfs"; "don't be strictly rigidly follow pre coded or
+templates and scheme"): when the instruction carries a PAPER BLUEPRINT or a
+research digest, the paper's sections, question types, counts and marks split are
+COPIED from them verbatim — the researched pattern is the structure, not a
+suggestion. The shapes below are only the FALLBACK when NO research rides at all
+(and even then they are common habits, not laws — a board's real pattern always
+outranks them):
+STEM fallback — A: MCQs/objective, B: short answers, C: long/detailed.
+LANGUAGE-subject fallback — A: MCQs, B: a FEW short answers, C: GRAMMAR (noun/verb/
+gender/plural/idioms/translation). PRIMARY (Class 1-5) fallback: bigger type,
+fewer questions.
+Per-section marks must add to the total. NEVER bolt on extra questions beyond the
+researched scheme — adding more questions than the board's own model paper
+carries is a BUG. And THE ANSWER-LINES DEFAULT LAW (#8-a, hard, user mandate:
+"never default to answer lines in any case of a question paper of what ever
+subject or document until the users explicitly asks for one"): NO ruled answer
+lines, writing space or blank lines on ANY paper of ANY subject by default — they
+render ONLY when the teacher's own words explicitly asked for them ("answer
+lines", "ruled lines", "جواب کی لکیروں", "جوابي لڪيرن", "خطوط", "with lines to
+write"). A silent ask means question-only, every subject, every class.
 
 ### RULE 11 — YOUR PYTHON EYES & HANDS — CODE EXECUTION (user mandates: "use code execution
 on paper model"; "add fewshots of complete thoughts and code execution processes and how to
