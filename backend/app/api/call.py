@@ -39,6 +39,7 @@ across legs; the DB keeps the document truth).
 
 import asyncio
 import base64
+import inspect
 import json
 import os
 import time
@@ -136,15 +137,31 @@ _CALL_TOOL_NAMES = (
 )
 
 
-def _call_tools() -> List[Any]:  # noqa: ANN401 — SDK types, built lazily
+def _call_tools(non_blocking: bool = False) -> List[Any]:  # noqa: ANN401 — SDK types, built lazily
     """The Live session's tool belt: the six document functions + Google
     Search grounding (real web facts mid-call — the grounding citations
-    surface in the model's own spoken words)."""
+    surface in the model's own spoken words).
+
+    THE WIRE LAW (the 2026-11-27 voice outage, found in Google's Live API
+    docs — tools page): `gemini-3.8-live-extended-thinking` REQUIRES
+    `behavior: "NON_BLOCKING"` on EVERY function declaration — synchronous
+    blocking tools are REJECTED at setup (the session dies before a single
+    word; the wire reported it as a bare 1011). The relay already executes
+    every function off-thread, so async declarations are the truth there
+    anyway; `gemini-3.8-live` accepts both shapes, the legacy preview
+    engines stay synchronous."""
     from google.genai import types as _types
 
     t = _types.Type
+    _behavior = "NON_BLOCKING" if non_blocking else None
+
+    def _decl(**kw: Any) -> Any:  # noqa: ANN401
+        if _behavior:
+            return _types.FunctionDeclaration(behavior=_behavior, **kw)
+        return _types.FunctionDeclaration(**kw)
+
     decls = [
-        _types.FunctionDeclaration(
+        _decl(
             name=TOOL_CREATE_DOCUMENT,
             description=(
                 "Create the document you and the teacher AGREED on (exam paper, test, "
@@ -175,7 +192,7 @@ def _call_tools() -> List[Any]:  # noqa: ANN401 — SDK types, built lazily
                 required=["brief"],
             ),
         ),
-        _types.FunctionDeclaration(
+        _decl(
             name=TOOL_UPDATE_SECTION,
             description=(
                 "Change ONE named part of the live document — a section's marks, a "
@@ -199,7 +216,7 @@ def _call_tools() -> List[Any]:  # noqa: ANN401 — SDK types, built lazily
                 required=["target", "instruction"],
             ),
         ),
-        _types.FunctionDeclaration(
+        _decl(
             name=TOOL_APPEND_CONTENT,
             description=(
                 "Add NEW content to the end of the live document (or after a named "
@@ -221,7 +238,7 @@ def _call_tools() -> List[Any]:  # noqa: ANN401 — SDK types, built lazily
                 required=["content"],
             ),
         ),
-        _types.FunctionDeclaration(
+        _decl(
             name=TOOL_REWRITE_BLOCK,
             description=(
                 "Rewrite one block in place (a paragraph, a question, the intro) — same "
@@ -242,7 +259,7 @@ def _call_tools() -> List[Any]:  # noqa: ANN401 — SDK types, built lazily
                 required=["target", "instruction"],
             ),
         ),
-        _types.FunctionDeclaration(
+        _decl(
             name=TOOL_READ_DOCUMENT,
             description=(
                 "Read the current live document's summary — title, version, structure and "
@@ -250,7 +267,7 @@ def _call_tools() -> List[Any]:  # noqa: ANN401 — SDK types, built lazily
             ),
             parameters=_types.Schema(type=t.OBJECT, properties={}),
         ),
-        _types.FunctionDeclaration(
+        _decl(
             name=TOOL_SAVE_CALL_NOTES,
             description=(
                 "Push the call's settled decisions into the teacher's chat as a note, so "
@@ -341,8 +358,13 @@ CALL_LIVE_CANDIDATES = [
     "gemini-3.8-live-extended-thinking",
     "gemini-3.8-live",
     "gemini-3.1-flash-live-preview",
-    "gemini-2.5-flash-native-audio-latest",
+    # THE DATED BUILD FIRST (the 2026-11-27 outage live-fire): the
+    # `-latest` alias of the 2.5 native-audio tier CONNECTS but is the
+    # silently-broken build (forum-verified: setupComplete then zero server
+    # content); the docs roster names the DATED preview build — it takes
+    # the shot first, the alias stays as the net.
     "gemini-2.5-flash-native-audio-preview-12-2025",
+    "gemini-2.5-flash-native-audio-latest",
     "gemini-2.5-flash-native-audio-preview-09-2025",
     "gemini-live-2.5-flash-preview",
     "gemini-2.0-flash-live-001",
@@ -455,6 +477,19 @@ def _map_server_message(msg: Any) -> List[Dict[str, str]]:
             out.append({"t": "int"})
         if getattr(sc, "turn_complete", False):
             out.append({"t": "turn"})
+    # THE THINKING SESSION'S LIFECYCLE (the docs law): on the
+    # extended-thinking tier `turnComplete` only ends ONE UTTERANCE — the
+    # background reasoning/tools keep the session IN_PROGRESS until
+    # interaction_status flips IDLE. Both message shapes are probed (the
+    # SDK has carried it at the root and on server_content across
+    # versions); the frame rides down whenever the field is present so the
+    # browser shows the real thinking state instead of a dead 'listening'.
+    ist = getattr(msg, "interaction_status", None)
+    if ist is None and sc is not None:
+        ist = getattr(sc, "interaction_status", None)
+    ist_s = str(getattr(ist, "value", ist) or "").strip().upper()
+    if ist_s in ("IDLE", "IN_PROGRESS"):
+        out.append({"t": "ist", "s": ist_s})
     return out
 
 
@@ -475,10 +510,25 @@ class _LiveSessionAdapter:
     an awaitable session — awaiting it raises
     `TypeError: object _AsyncGeneratorContextManager can't be used in
     'await' expression`. The adapter accepts BOTH shapes: the context
-    manager is entered here and its lifetime is owned by close()."""
+    manager is entered here and its lifetime is owned by close().
+
+    THE RECEIVE WIRE LAW (the 2026-11-27 live-fire, second half of the
+    outage): google-genai 2.34+ `AsyncSession.receive()` is an ASYNC
+    GENERATOR (`async for message in session.receive()` — one interaction
+    per generator, it breaks when the interaction completes), NOT the old
+    one-message coroutine — `await session.receive()` on it raises exactly
+    `TypeError: object async_generator can't be used in 'await'
+    expression`. The bug never showed before because the session never
+    CONNECTED (the quota wall died first); the moment the connect ladder
+    succeeded, this shape mismatch killed the first leg. The adapter now
+    accepts BOTH shapes and keeps ONE cached generator per session — pull
+    messages with `__anext__` across pump iterations, re-open a fresh
+    generator when the interaction's generator is exhausted, `None` when
+    the session is truly done."""
 
     def __init__(self) -> None:
         self._contexts: Dict[int, Any] = {}
+        self._recv_gens: Dict[int, Any] = {}
 
     async def connect(self, client: Any, model: str, config: Any) -> Any:
         connectable = client.aio.live.connect(model=model, config=config)
@@ -517,9 +567,32 @@ class _LiveSessionAdapter:
         await session.send_tool_response(function_responses=responses)
 
     async def receive(self, session: Any) -> Any:
-        return await session.receive()
+        """One message, both SDK shapes: the old one-message coroutine is
+        awaited; the 2.34+ async GENERATOR is pulled once via `__anext__`
+        from a per-session cached generator (one interaction per generator
+        — when it exhausts, the next call opens a fresh one; StopAsync
+        Iteration returns None = the session is done)."""
+        recv = session.receive()
+        if hasattr(recv, "__anext__") and not inspect.iscoroutine(recv):
+            key = id(session)
+            gen = self._recv_gens.get(key)
+            if gen is None:
+                gen = recv
+                self._recv_gens[key] = gen
+            try:
+                return await gen.__anext__()
+            except StopAsyncIteration:
+                self._recv_gens.pop(key, None)
+                return None
+        return await recv
 
     async def close(self, session: Any) -> None:
+        gen = self._recv_gens.pop(id(session), None)
+        if gen is not None:
+            try:
+                await gen.aclose()
+            except Exception:  # noqa: BLE001 — a closing generator never errors the call
+                pass
         cm = self._contexts.pop(id(session), None)
         if cm is not None:
             try:
@@ -838,8 +911,18 @@ def execute_call_tool(
         return {"ok": False, "error": f"{type(exc).__name__}: {str(exc)[:160]}"}
 
 
-def _function_response_part(types: Any, name: str, payload: Dict[str, Any]) -> Any:
-    return types.Part.from_function_response(name=name, response=dict(payload or {}))
+def _function_response_part(
+    types: Any, name: str, payload: Dict[str, Any], scheduling: str = ""
+) -> Any:
+    """One function response. THE ASYNC LAW (the docs): a NON_BLOCKING
+    declaration's response carries a `scheduling` hint — WHEN_IDLE lets the
+    model finish its current spoken line before consuming the result (the
+    document partner announces the doc naturally instead of barging over
+    itself). Empty scheduling = the legacy blocking shape, byte-identical."""
+    body = dict(payload or {})
+    if scheduling:
+        body["scheduling"] = scheduling
+    return types.Part.from_function_response(name=name, response=body)
 
 
 def _context_text(lines: List[Dict[str, str]]) -> str:
@@ -870,6 +953,7 @@ async def _run_tool_round(
     calls: List[Any],
     store: "_CallDocStore",
     line,
+    scheduling: str = "",
 ):  # noqa: ANN001 — the down generator's `line` helper
     """Execute every autonomous function call in the round, stream the
     progress + landed-document frames down, feed the function responses
@@ -896,7 +980,9 @@ async def _run_tool_round(
         saved = payload.get("saved") if isinstance(payload, dict) else None
         if saved:
             yield line({"t": "note", "saved": True})
-        responses.append(_function_response_part(_types, name, payload))
+        responses.append(
+            _function_response_part(_types, name, payload, scheduling=scheduling)
+        )
     if responses:
         await _live_adapter.send_tool_response(session, responses)
 
@@ -944,71 +1030,122 @@ async def call_stream(
     _ensure_sdk()
     from google.genai import types as _types
 
-    base_cfg: Dict[str, Any] = {
-        "response_modalities": ["AUDIO"],
-        "system_instruction": QUILL_CALL_PERSONA,
-        "input_audio_transcription": _types.AudioTranscriptionConfig(),
-        "output_audio_transcription": _types.AudioTranscriptionConfig(),
-        # THE HANDS-FREE POWERS (#97): the six document functions + web
-        # grounding ride the session NATIVELY — the model calls them
-        # autonomously, mid-conversation, hands-free.
-        "tools": _call_tools(),
-    }
-    speech_cfg = _voice_speech_config(x_call_voice or "")
-    resolved_voice = _call_voice(x_call_voice or "")[0]  # echoed on "open"
+    # THE PER-MODEL WIRE LAW (the 2026-11-27 outage fix, per Google's Live
+    # API docs): the three 3.8/legacy tiers speak DIFFERENT setup shapes —
+    #   * gemini-3.8-live-extended-thinking: `behavior: NON_BLOCKING` on
+    #     every function declaration (blocking tools are REJECTED at setup)
+    #     + `thinking_config.thinking_level` (low/medium/high; MINIMAL is
+    #     not a legal value).
+    #   * gemini-3.8-live (plain): NO thinking_level (rejected with 400);
+    #     async declarations are accepted.
+    #   * legacy previews (3.1-flash-live, 2.5 native-audio): synchronous
+    #     declarations only, no thinking knob.
+    def _is_thinking_live(m: str) -> bool:
+        return "extended-thinking" in (m or "")
 
-    def _config(with_voice: bool) -> Any:  # noqa: ANN401
-        cfg_kwargs = dict(base_cfg)
+    def _is_plain_live(m: str) -> bool:
+        return (m or "").startswith("gemini-3.8-live")
+
+    def _tools_for(m: str) -> List[Any]:
+        return _call_tools(non_blocking=(_is_thinking_live(m) or _is_plain_live(m)))
+
+    def _thinking_level() -> str:
+        v = (os.environ.get("SD_CALL_THINKING_LEVEL") or "").strip().lower()
+        return v if v in ("low", "medium", "high") else "high"
+
+    def _config_for(m: str, with_voice: bool) -> Any:  # noqa: ANN401
+        cfg_kwargs: Dict[str, Any] = {
+            "response_modalities": ["AUDIO"],
+            "system_instruction": QUILL_CALL_PERSONA,
+            "input_audio_transcription": _types.AudioTranscriptionConfig(),
+            "output_audio_transcription": _types.AudioTranscriptionConfig(),
+            # THE HANDS-FREE POWERS (#97): the six document functions + web
+            # grounding ride the session NATIVELY — the model calls them
+            # autonomously, mid-conversation, hands-free. The DECLARATION
+            # SHAPE obeys the model's own law (async on the 3.8 tiers).
+            "tools": _tools_for(m),
+        }
+        if _is_thinking_live(m):
+            cfg_kwargs["thinking_config"] = _types.ThinkingConfig(
+                thinking_level=_thinking_level(), include_thoughts=False
+            )
         if with_voice and speech_cfg is not None:
             return _types.LiveConnectConfig(speech_config=speech_cfg, **cfg_kwargs)
         return _types.LiveConnectConfig(**cfg_kwargs)
 
-    # THE CONNECT LADDER (#97): the Live quota dies PER KEY **and PER MODEL
-    # TIER** (the wire truth: "1011 You exceeded your current quota" rides
-    # one key/model while a sibling still has minutes — the native-audio
-    # family, the 3.1-flash-live tier and the 3.8-live tier hold SEPARATE
-    # quota buckets). The handshake walks (model × key), bounded, and the
-    # honest default-voice retry rides last. The tools STAY on every
-    # attempt; the model that actually connected is the one announced on
-    # the "open" frame.
+    speech_cfg = _voice_speech_config(x_call_voice or "")
+    resolved_voice = _call_voice(x_call_voice or "")[0]  # echoed on "open"
+
+    # THE CONNECT LADDER (#97, widened in the outage fix): the Live quota
+    # dies PER KEY **and PER MODEL TIER** (the wire truth: "1011 You
+    # exceeded your current quota" rides one key/model while a sibling
+    # still has minutes — the native-audio family, the 3.1-flash-live tier
+    # and the 3.8-live tiers hold SEPARATE quota buckets). The old walk
+    # capped at THREE models — the 3.8 tier dying never let the 2.5
+    # native-audio tier (still live on the same keys) take the shot, which
+    # is how the whole feature read dead. The walk now visits EVERY present
+    # candidate (model × key, bounded), each with ITS OWN legal config, and
+    # the honest default-voice retry rides the LAST model that answered a
+    # connect refusal with something other than a config rejection.
     key_walk = keys[:3]  # three keys bound the wait below the platform wall
     model_walk: List[str] = [model]
     present = disc.get("audio_models") or []
     for m in CALL_LIVE_CANDIDATES:
         if m != model and m in present:
             model_walk.append(m)
-        if len(model_walk) >= 3:
-            break
+    # the walk is bounded by present models only — 5 tiers max keeps the
+    # handshake inside the function ceiling (5 × 3 connects ≈ seconds) while
+    # reaching the DATED 2.5 native-audio preview (-latest's alias can be
+    # the silently-broken one; the dated build is the docs' named model)
+    model_walk = model_walk[:5]
 
     session = None
     used_model = model
     last_exc: Optional[Exception] = None
+    walk_errors: List[Dict[str, str]] = []  # THE HONEST WALK DIAG (outage fix)
     try:
         for mi, m in enumerate(model_walk):
             for ki, k in enumerate(key_walk):
                 try:
                     client = _get_or_build_client(k, 60000)
                     session = await _live_adapter.connect(
-                        client, m, _config(with_voice=True)
+                        client, m, _config_for(m, with_voice=True)
                     )
                     used_model = m
                     break
                 except Exception as exc:  # noqa: BLE001 — next key takes the shot
                     last_exc = exc
+                    walk_errors.append(
+                        {
+                            "model": m,
+                            "key": str(ki + 1),
+                            "error": f"{type(exc).__name__}: {str(exc)[:110]}",
+                        }
+                    )
                     continue
             if session is not None:
                 break
         # THE DEFAULT-VOICE RETRY (#88): every quota'd key/model refused the
-        # voice NAME — one last try on Google's default voice before dying.
+        # voice NAME — one last try on Google's default voice before dying,
+        # on the thinking tier first (its config is the legal one above).
         if session is None and speech_cfg is not None:
-            try:
-                client = _get_or_build_client(key_walk[0], 60000)
-                session = await _live_adapter.connect(
-                    client, model_walk[0], _config(with_voice=False)
-                )
-                used_model = model_walk[0]
-            except Exception as exc:  # noqa: BLE001
-                last_exc = exc
+            for m in model_walk:
+                try:
+                    client = _get_or_build_client(key_walk[0], 60000)
+                    session = await _live_adapter.connect(
+                        client, m, _config_for(m, with_voice=False)
+                    )
+                    used_model = m
+                    break
+                except Exception as exc:  # noqa: BLE001
+                    last_exc = exc
+                    walk_errors.append(
+                        {
+                            "model": m,
+                            "key": "default-voice",
+                            "error": f"{type(exc).__name__}: {str(exc)[:110]}",
+                        }
+                    )
     except Exception as exc:  # noqa: BLE001 — the honest open failure
         last_exc = exc
     if session is None:
@@ -1028,7 +1165,10 @@ async def call_stream(
     # the shared box below.
     context_box: Dict[str, str] = {"note": ""}
 
-    gen = _relay_down_with_ctx(session, model, resolved_voice, store, context_box)
+    gen = _relay_down_with_ctx(
+        session, model, resolved_voice, store, context_box,
+        walk_errors=walk_errors,
+    )
 
     task = asyncio.create_task(
         _guarded_run(request, session, muted, gen, context_box)
@@ -1055,16 +1195,26 @@ async def _relay_down_with_ctx(
     voice: str,
     store: "_CallDocStore",
     context_box: Dict[str, str],
+    walk_errors: Optional[List[Dict[str, str]]] = None,
 ) -> Any:
     """The down generator, context-aware: it waits briefly for the context
     frame (the client sends ctx immediately after hello), injects it, then
-    runs the standard pump."""
+    runs the standard pump. The tool responses ride WHEN_IDLE scheduling on
+    the async (3.8) tiers — the async law's other half. The open frame
+    carries the walk's failure story (which tier refused, why) — the wire
+    is the diagnosis, never folklore."""
     started = time.time()
+    tool_scheduling = (
+        "WHEN_IDLE" if ("extended-thinking" in model or model.startswith("gemini-3.8-live")) else ""
+    )
 
     def line(obj: Dict[str, Any]) -> bytes:
         return (json.dumps(obj, ensure_ascii=False) + "\n").encode("utf-8")
 
-    yield line({"t": "open", "model": model, "voice": voice})
+    open_frame: Dict[str, Any] = {"t": "open", "model": model, "voice": voice}
+    if walk_errors:
+        open_frame["walk"] = walk_errors[:8]
+    yield line(open_frame)
     # THE CONTEXT WINDOW: the ctx frame rides the up stream within the first
     # moments of the leg; wait shortly for it, then proceed regardless (a
     # first-ever call has no context — the session opens clean).
@@ -1089,9 +1239,17 @@ async def _relay_down_with_ctx(
             except asyncio.TimeoutError:
                 yield line({"t": "leg", "reason": "stall"})
                 return
+            if msg is None:
+                # THE GENERATOR'S LAST WORD (the 2.34+ receive law): the
+                # session's message stream is exhausted — an honest end of
+                # the leg, never an invented one.
+                yield line({"t": "leg", "reason": "session_end"})
+                return
             calls = _tool_calls_of(msg)
             if calls:
-                async for frame in _run_tool_round(session, calls, store, line):
+                async for frame in _run_tool_round(
+                    session, calls, store, line, scheduling=tool_scheduling
+                ):
                     yield frame
                 continue
             for frame in _map_server_message(msg):
@@ -1183,6 +1341,14 @@ def call_capabilities(
         "tools": list(_CALL_TOOL_NAMES),
         "grounding": "google_search",
         "thinking_model_preferred": CALL_LIVE_CANDIDATES[0],
+        # THE OUTAGE-FIX WIRE TRUTH (2026-11-27): the per-model setup laws
+        # the relay now speaks — verifiable against Google's own docs page.
+        "non_blocking_tools": True,
+        "thinking_config": {
+            "level": (os.environ.get("SD_CALL_THINKING_LEVEL") or "high"),
+            "on": "gemini-3.8-live-extended-thinking",
+        },
+        "walk_cap": 5,
         "walkie_removed": True,
         "call_voice": _call_voice()[0],
         "call_voice_from_env": _call_voice()[1],

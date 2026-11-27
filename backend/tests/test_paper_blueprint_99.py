@@ -596,8 +596,10 @@ def test_plain_paper_omits_the_code_exec_tool():
 
 
 def test_plain_ask_rides_no_code_exec_and_prediction_ask_keeps_it(monkeypatch):
-    """The routing: a plain paper ask (no sources, no prediction words)
-    drops the tool; an explicit prediction ask keeps it."""
+    """THE MANDATORY CODE EXEC (user mandate, 2026-11-27: "mandatory code
+    execution of python"): a plain paper ask now CARRIES the tool — python
+    rides every paper round (the old budget law is dead); an explicit
+    prediction ask keeps it (unchanged)."""
     rec = _patch_agent(
         monkeypatch,
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
@@ -605,7 +607,7 @@ def test_plain_ask_rides_no_code_exec_and_prediction_ask_keeps_it(monkeypatch):
     )
     ca.run_agent_turn(None, [], "make a paper for class 9 urdu bsek total 75 marks")
     plain_needs = [r.get("need_code_exec") for r in rec["author_requests"]]
-    assert plain_needs and plain_needs[0] is False
+    assert plain_needs and plain_needs[0] is True
 
     rec2 = _patch_agent(
         monkeypatch,

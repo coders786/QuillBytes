@@ -613,14 +613,15 @@ _BOOK_SOURCE_TURN_NOTE = (
 # youtube coaches, and predicted latest paper of this subject"): the
 # deterministic guess-paper research that rides a WEB-BASED exam turn.
 _PREDICTION_TURN_NOTE = (
-    "SYSTEM NOTE (Predictor loaded, #79): this web-based exam rides a "
-    "research pass the system ran — Pakistani education FORUMS + YouTube "
-    "COACH predictions + the subject's predicted latest paper for the "
-    "CURRENT year (cached API-side). Mine the digest for question patterns, "
-    "high-frequency topics and marks splits. Write from the TEACHER's "
-    "chapter list and verified sources only — a topic absent from both "
-    "stays out even if a forum guessed it. In your reply never print the "
-    "research steps.\n\n"
+    "SYSTEM NOTE (Predictor loaded, #79 + the 2026-11-27 grounding mandate): "
+    "this web-based exam rides a MANDATORY research pass the system ran — "
+    "YouTube videos of the subject's PAST PAPERS, the CURRENT year's MODEL "
+    "PAPERS, Pakistani education FORUMS + YouTube COACH predictions (cached "
+    "API-side). THE GROUNDING LAW: the paper's scheme, topics and question "
+    "shapes come FROM this digest and the teacher's named chapters — never "
+    "invented out of thin air; a topic absent from both stays out even if a "
+    "forum guessed it. Mine the digest for question patterns, high-frequency "
+    "topics and marks splits. In your reply never print the research steps.\n\n"
 )
 
 # THE EXPLICIT PREDICTION ASK (#94, user mandate: "add gemini latest lite
@@ -637,6 +638,27 @@ _PREDICTION_ASK_RE = re.compile(
     r"|\bimport?ant\s+questions?\s+(?:for|of)\b",
     re.IGNORECASE,
 )
+
+# THE UNSOLVED ASK (user mandate, 2026-11-27: "add unsolved paper question
+# only without answer line"): the teacher's words that flip the paper into
+# the QUESTION-ONLY shape — board-printed questions, NO ruled answer lines,
+# NO answer boxes, NO writing space (students answer on their own sheets).
+# Roman-Urdu and Urdu-script phrasings both count; "solved" never matches.
+_UNSOLVED_ASK_RE = re.compile(
+    r"\bunsolved\b|\bun[-\s]?solved\b|\bwithout\s+(?:any\s+)?answers?\b"
+    r"|\bno\s+(?:answer|ruled|writing)\s*lines?\b|\banswers?\s*lines?\s*(?:nahi|na|no)\b"
+    r"|\bquestions?\s+only\b|\bonly\s+questions?\b|\bquestion\s+paper\s+only\b"
+    r"|\bhal\s*shuda\s*nahi\b|\bgair\s*(?:hal\s*)?shuda\b|غير حل شدہ|بغیر جواب"
+    r"|\bjawab(?:at)?\s*ke\s*(?:bagair|bina|dair)\b|\bsirf\s+sawal\w*\b",
+    re.IGNORECASE,
+)
+
+
+def _is_unsolved_ask(*texts: Optional[str]) -> bool:
+    """True when ANY of the ride-along texts asks for the unsolved,
+    question-only shape (the accumulated brief rides — a follow-up
+    'make it unsolved' flips the lineage's renderer too)."""
+    return bool(_UNSOLVED_ASK_RE.search(" ".join(t or "" for t in texts)))
 
 # THE PROBABILITY EDITION (#94): on an EXPLICIT prediction ask the author
 # flips into the math mode — the "never print expected claims" constitution
@@ -1829,17 +1851,33 @@ def _section_model_call(
     attempt — and mode_ref flips to blocking so the stall guard judges the
     silence-free shape by the wall alone. Legacy 2.5 engines speak thinking
     budgets, current speak levels."""
-    is_legacy = model.startswith("gemini-2.5")
-    if is_legacy:
-        thinking = types.ThinkingConfig(thinking_budget=512, include_thoughts=False)
+    # THE THINKING SHAPE LAW: legacy 2.5 speaks budgets; the gemma family
+    # REJECTS thinking_level outright (the #85 wire law) and rides with NO
+    # thinking knob; the lite engine thinks HIGH (user mandate: "high
+    # thinking for lite model for paper creation mandatory"); every other
+    # current engine keeps the proven low band.
+    if model.startswith("gemini-2.5"):
+        thinking: types.ThinkingConfig = types.ThinkingConfig(
+            thinking_budget=512, include_thoughts=False
+        )
+    elif re.match(r"gemma", model or ""):
+        thinking = None  # the gemma wire law — the knob 400s the call
+    elif "flash-lite" in (model or ""):
+        # THE LITE HIGH-THINKING LAW: the chain PREFERS the lite engine for
+        # sections — when the wire is riding one, the section call thinks
+        # HIGH. A skimmed scheme was exactly the off-syllabus defect the
+        # #101 brief fix chased.
+        thinking = types.ThinkingConfig(thinking_level="high", include_thoughts=False)
     else:
         thinking = types.ThinkingConfig(thinking_level="low", include_thoughts=False)
-    config = types.GenerateContentConfig(
+    _section_cfg_kwargs: Dict[str, Any] = dict(
         temperature=0.0,
         max_output_tokens=6000,
         system_instruction=system,
-        thinking_config=thinking,
     )
+    if thinking is not None:
+        _section_cfg_kwargs["thinking_config"] = thinking
+    config = types.GenerateContentConfig(**_section_cfg_kwargs)
     contents = [types.Content(role="user", parts=[types.Part.from_text(text=user_text)])]
 
     def _blocking() -> str:
@@ -1893,11 +1931,24 @@ def _sectioned_paper_round(
     model: Optional[str],
     language: Optional[str],
     bp: Dict[str, Any],
+    unsolved: bool = False,
 ) -> Tuple[Optional[str], Optional[str]]:
     """Write the blueprint's paper section by section and render the design
     in code. Returns (html, None) when EVERY section landed, or
     (None, reason) so the caller falls through to the proven single-call
-    author (the safety net — never a half paper)."""
+    author (the safety net — never a half paper).
+
+    THE UNSOLVED MODE (user mandate: "unsolved paper question only without
+    answer line"): `unsolved=True` renders QUESTION ONLY — the ruled answer
+    lines never print, the board's own question-paper shape.
+
+    THE MANDATORY PYTHON (user mandate: "mandatory code execution of
+    python"): before the html renders, the sections' ACTUAL items ride a
+    real Python verification pass (sandbox_exec.run_model_code) — the marks
+    arithmetic, the exact question counts and the MCQ integrity (4 options,
+    no empty) are checked BY CODE, on the wire, every paper. A failing
+    section gets ONE code-reported corrective rewrite before the honest
+    shortfall prints."""
     language = (language or "english").strip().lower() or "english"
     progress = state.get("_progress")
     deadline = float(state.get("_turn_deadline") or 0.0)
@@ -1952,6 +2003,9 @@ def _sectioned_paper_round(
         ).strip(),
         "language": language,
         "prediction": pred_labels,
+        # THE UNSOLVED MODE: question only, never answer lines.
+        "answer_lines": not unsolved,
+        "unsolved": unsolved,
     }
 
     # THE VISIBLE PLAN (the "didn't thought of anything" mandate): the
@@ -2102,9 +2156,147 @@ def _sectioned_paper_round(
             return None, f"section {spec.get('name')} could not be written"
         sections_data.append(data)
 
+    # ------------------------------------------------------------------
+    # THE MANDATORY PYTHON VERIFICATION (user mandate: "mandatory code
+    # execution of python"): the paper's ACTUAL sections run through a REAL
+    # Python subprocess (sandbox_exec.run_model_code) BEFORE the design
+    # renders — marks arithmetic, exact question counts, MCQ integrity.
+    # Never a model claim: the code's own verdict rides the rail, and a
+    # short section earns ONE code-reported corrective rewrite while the
+    # turn budget allows.
+    # ------------------------------------------------------------------
+    def _verification_script() -> str:
+        import json as _json
+
+        payload = _json.dumps({
+            "sections": [
+                {
+                    "name": s.get("name"),
+                    "kind": s.get("kind"),
+                    "want": int(s.get("question_count") or 0),
+                    "per": int(s.get("per_question_marks") or 1),
+                    "marks": int(s.get("marks") or 0),
+                    "items": (sections_data[i] or {}).get("items") or [],
+                }
+                for i, s in enumerate(bp.get("sections") or [])
+            ],
+            "blueprint_total": int(bp.get("total_marks") or 0),
+        }, ensure_ascii=False)
+        return (
+            "import json\n"
+            "DATA = json.loads(r'''"
+            + payload.replace("'''", "''' + \"'''\" + '''")
+            + "''')\n"
+            "problems = []\n"
+            "total_actual = 0\n"
+            "for s in DATA['sections']:\n"
+            "    items = s['items']\n"
+            "    got = len(items)\n"
+            "    actual_marks = got * s['per']\n"
+            "    total_actual += actual_marks\n"
+            "    if got < s['want']:\n"
+            "        problems.append({'section': s['name'], 'issue': 'short_count', 'want': s['want'], 'got': got})\n"
+            "    if s['kind'] == 'mcq':\n"
+            "        bad = [i + 1 for i, it in enumerate(items) if len(it.get('options') or []) != 4]\n"
+            "        if bad:\n"
+            "            problems.append({'section': s['name'], 'issue': 'mcq_options', 'questions': bad[:8]})\n"
+            "    empty = [i + 1 for i, it in enumerate(items) if not str(it.get('q') or '').strip()]\n"
+            "    if empty:\n"
+            "        problems.append({'section': s['name'], 'issue': 'empty_question', 'questions': empty[:8]})\n"
+            "print(json.dumps({'problems': problems, 'actual_total': total_actual, 'blueprint_total': DATA['blueprint_total']}))\n"
+        )
+
+    _verify_note = ""
+    try:
+        from app.services.sandbox_exec import run_model_code
+
+        _vres = run_model_code(_verification_script())
+        _vout = str(_vres.get("stdout") or "").strip()
+        _verdict: Dict[str, Any] = {}
+        if _vout:
+            try:
+                _verdict = json.loads(_vout.splitlines()[-1])
+            except Exception:  # noqa: BLE001 — the code spoke unclearly; carry on
+                _verdict = {}
+        _problems = _verdict.get("problems") or []
+        if _vres.get("exit_code") != 0 and not _verdict:
+            _verify_note = f"python verify exit {_vres.get('exit_code')}: {str(_vres.get('stderr') or '')[:120]}"
+        # THE CORRECTIVE RE-DRIVE: a code-reported short section earns ONE
+        # rewrite when the deadline leaves room (the code said so — not a
+        # guess; the renderer still recomputes totals honestly regardless).
+        if _problems and _verdict:
+            for p in _problems:
+                if p.get("issue") != "short_count":
+                    continue
+                _si = next(
+                    (
+                        i
+                        for i, s in enumerate(bp.get("sections") or [])
+                        if str(s.get("name")) == str(p.get("section"))
+                    ),
+                    None,
+                )
+                if _si is None or (deadline and time.time() + 30.0 > deadline):
+                    continue
+                _emit_progress(progress, {
+                    "type": "status", "phase": "engine",
+                    "message": (
+                        f"Python verify ne pakra: Section {p.get('section')} mein "
+                        f"{p.get('got')}/{p.get('want')} sawal — dobara likhi ja rahi hai"
+                    ),
+                })
+                try:
+                    _again = _drive_section(bp["sections"][_si])
+                except Exception:  # noqa: BLE001 — the re-drive never kills the paper
+                    _again = None
+                if _again and len(_again.get("items") or []) > len(
+                    (sections_data[_si] or {}).get("items") or []
+                ):
+                    sections_data[_si] = _again
+            # re-run the verifier on the corrected sections — the verdict
+            # that RENDERS is the code's second word, never the first
+            try:
+                _vres2 = run_model_code(_verification_script())
+                _vout2 = str(_vres2.get("stdout") or "").strip()
+                if _vout2:
+                    _verdict = json.loads(_vout2.splitlines()[-1])
+            except Exception:  # noqa: BLE001 — verification is best-effort
+                pass
+        _short = [
+            p for p in (_verdict.get("problems") or []) if p.get("issue") == "short_count"
+        ]
+        _actual_total = int(_verdict.get("actual_total") or 0)
+        _emit_progress(progress, {
+            "type": "status", "phase": "engine",
+            "message": (
+                "Python code ne kaghaz verify kiya — "
+                + (
+                    f"total {_actual_total}/{bp.get('total_marks')} marks, "
+                    + (
+                        f"{len(_short)} section adhoora"
+                        if _short
+                        else "har section mukammal"
+                    )
+                )
+                + (
+                    f" ({_verify_note[:80]})"
+                    if _verify_note and not _verdict
+                    else ""
+                )
+            ),
+        })
+    except Exception as _vexc:  # noqa: BLE001 — the sandbox never kills a paper
+        _emit_progress(progress, {
+            "type": "status", "phase": "engine",
+            "message": f"Python verify skip ({_vexc.__class__.__name__}) — marks hisaab renderer me code se hoga",
+        })
+
     _emit_progress(progress, {
         "type": "status", "phase": "engine",
-        "message": "Kaghaz jama ho raha hai — design aur marks hisaab code se verify ho chuka",
+        "message": (
+            "Kaghaz jama ho raha hai — design aur marks hisaab code se verify ho chuka"
+            + (" (sirf sawal, bina answer lines)" if unsolved else "")
+        ),
     })
     html = pa.build_sectioned_paper_html(bp, sections_data, ctx)
     if not html or not arch.looks_like_html(html):
@@ -2945,6 +3137,19 @@ def _author_candidate(
         images=state.get("_images") or [],
         image_data_url=(state.get("_images") or [None])[0],
     )
+    # THE LITE HIGH-THINKING LAW (user mandate, 2026-11-27: "high thinking
+    # for lite model for paper creation mandatory"): when the author engine
+    # rides a flash-lite model on a paper round, the thinking floor is HIGH
+    # — the lite brain must REASON the scheme before writing, never skim it.
+    # The edit waiver stays untouched for non-paper turns. (The chain's
+    # CURRENT engine can hop later — the wire-level section call carries its
+    # own lite law; this covers the routed/forced pick.)
+    if (
+        floor_override != "high"
+        and "flash-lite" in str(model or "")
+        and _exam_ask(f"{user_text or ''} {instruction or ''}")
+    ):
+        floor_override = "high"
 
     # THE SECTIONED GATE (#100): a NEW blueprint paper with no photos/PDFs
     # and no teacher-DELIBERATE template pick writes its content in small
@@ -2958,7 +3163,9 @@ def _author_candidate(
     # single-call author.
     _bp_state = state.get("_blueprint")
     _base_id = str(state.get("_template_base_id") or "")
-    _teacher_picked = bool(base_html) and not _base_id.startswith("tpl_exam_solved_")
+    # THE EXAM-NET LINEAGE check covers BOTH canonical seeds now (the solved
+    # trio AND the unsolved question-only trio — tpl_exam_*)
+    _teacher_picked = bool(base_html) and not _base_id.startswith("tpl_exam_")
     # THE LINEAGE LAW (#101, the user's "the second paper is not coming"):
     # the exam-net lineage is identified by its TEMPLATE (tpl_exam_solved_*),
     # never by the mutable origin tag — the #99 safety net lands the seed
@@ -2973,7 +3180,7 @@ def _author_candidate(
         and current.get("kind") == "html"
         and (
             str(current.get("origin") or "") == "exam-template"
-            or str(current.get("template") or "").startswith("tpl_exam_solved_")
+            or str(current.get("template") or "").startswith("tpl_exam_")
         )
     )
     if (
@@ -2988,6 +3195,7 @@ def _author_candidate(
         _sec_html, _sec_err = _sectioned_paper_round(
             state, types, doc_id, user_text, instruction, model, language,
             bp=_bp_state,
+            unsolved=_is_unsolved_ask(user_text, instruction, str(state.get("_paper_brief") or "")),
         )
         if _sec_html:
             if _seed_current:
@@ -3031,14 +3239,17 @@ def _author_candidate(
             need_code_exec=_needs_exec,
         )
 
-    # THE CODE-EXEC BUDGET (#99, the ping oracle's teeth): python rides ONLY
-    # the turns that genuinely execute — a research/book digest (prediction
-    # chances), an explicit prediction ask, or the copy lane's zoom-first
-    # reading. Plain papers need nothing: the #99 blueprint already computed
-    # the marks arithmetic in code, so the model has nothing to run — and on
-    # a degraded Google hour the plain shape is the one that still answers.
+    # THE MANDATORY CODE EXEC (user mandate, 2026-11-27: "mandatory code
+    # execution of python"): python rides EVERY exam/paper author round now
+    # — the engine thinks with its python eyes (verify the marks map, shape
+    # the questions, sanity-check the scheme it was handed) instead of a
+    # plain text call. The old budget law kept the tool off plain papers for
+    # wire health; the mandate outranks it — and the #100 sectioned path
+    # (the primary wire) stays the small-call shape that survives storms,
+    # so the tool-carrying shape only rides the single-call safety net.
     _needs_exec = bool(
-        (state.get("book_sources") or [])
+        _exam_ask(f"{user_text or ''} {instruction or ''}")
+        or (state.get("book_sources") or [])
         or (state.get("_images") or [])
         or _PREDICTION_ASK_RE.search(f"{user_text or ''} {instruction or ''}")
     )
@@ -4255,11 +4466,18 @@ def _seed_exam_language(text: str) -> str:
 
 
 def _canonical_exam_seed(text: str) -> Tuple[str, str]:
-    """(base_html, base_id) of the canonical solved-paper design for this
-    ask, or ("", "") when the library has it not. Deterministic, zero
-    tokens — the exam net's supplier."""
+    """(base_html, base_id) of the canonical paper design for this ask, or
+    ("", "") when the library has it not. Deterministic, zero tokens — the
+    exam net's supplier. THE UNSOLVED LAW: an ask that names the unsolved,
+    question-only shape seeds the UNSOLVED design (no answer boxes, no
+    ruled lines) instead of the solved one."""
     try:
-        tid = f"tpl_exam_solved_{_seed_exam_language(text)}"
+        variant = _seed_exam_language(text)
+        tid = (
+            f"tpl_exam_unsolved_{variant}"
+            if _is_unsolved_ask(text)
+            else f"tpl_exam_solved_{variant}"
+        )
         html, canonical = templates_library.template_html(tid)
         return (html or "", canonical or tid)
     except Exception:  # noqa: BLE001 — the net never kills a turn
@@ -5181,26 +5399,43 @@ def run_agent_turn(
     # CONTENT follow-ups ("chapter 1 to 4, predicted mcqs") both ride it;
     # the pred:: cache makes every repeat instant and free.
     _prediction_bundle: Optional[Dict[str, Any]] = None
-    # THE RESEARCH ON EVERY PAPER TURN (#100, user mandate: "i clicked on
-    # regenerate and this happened … didn't execute web search skill didn't
-    # calculated. nothing did"): the old `not regenerate` flag here SKIPPED
-    # the web-research walk on exactly the turn the teacher presses when
-    # nothing landed — the regenerate rode ZERO research, ZERO prediction
-    # counts, and the rail stayed silent (the live screenshots). The flag
-    # is dead: the pred:: cache (memory -> DB) makes an already-researched
-    # ask ~0ms free, and the #99 wire_down law stores NOTHING on weather —
-    # so a retry is precisely the turn that MUST re-attempt the search.
+    # THE MANDATORY RESEARCH (user mandate, 2026-11-27: "add certain and
+    # mandatory web search ... usually search the web for youtube videos of
+    # the required subject book past papers and current year model papers.
+    # don't invent scheme out of air or don't invent contents out of thin
+    # air everything required is grounding from web"): the research walk no
+    # longer fires on THIS turn's words alone — it fires on the session's
+    # PAPER LINEAGE (the brief below), so a follow-up turn ("make it
+    # unsolved", "change the marks") re-rides the research too. The old
+    # flag skip is dead: the pred:: cache (memory -> DB) makes an
+    # already-researched ask ~0ms free, and the #99 wire_down law stores
+    # NOTHING on weather — a retry is precisely the turn that MUST
+    # re-attempt the search.
+    # THE PAPER BRIEF (#101, moved up): a follow-up paper turn carries the
+    # VARIANT, not the topics — the topics live in the session's ORIGINAL
+    # exam ask. Walk the history backwards for the latest teacher message
+    # that names an exam paper and join it under the current words. Computed
+    # HERE (before the research gate) so the mandatory research reads the
+    # full lineage, not just this turn's words.
+    _paper_brief = (user_text or "").strip()
+    if history:
+        for _m in reversed(history):
+            if not isinstance(_m, dict) or _m.get("role") != "teacher":
+                continue
+            _t = str(_m.get("text") or "").strip()
+            if _t and _exam_ask(_t) and _t != _paper_brief:
+                _paper_brief = f"{_t}\n{_paper_brief}".strip()
+                break
     if (
         db is not None
-        and user_text
+        and _paper_brief
         and not _book_bundle
-        and _exam_ask(user_text)
         and _settings.SOURCE_SEARCH_ENABLED
     ):
         try:
             _prediction_bundle = bs.resolve_book_source(
                 db,
-                _prediction_query(user_text, normalized_intake),
+                _prediction_query(_paper_brief, normalized_intake),
                 institution_id=institution_id,
                 progress=progress,
                 mode="prediction",
@@ -5218,7 +5453,9 @@ def run_agent_turn(
             # THE HONEST WIRE (#99): research ran and came back empty — say
             # WHY on the rail when it was the wire (quota/transport, the #94
             # prod finding), never a silent skip the teacher reads as
-            # "Quill ignored my research ask".
+            # "Quill ignored my research ask". The MANDATORY-RESEARCH law
+            # makes the honesty louder: the paper that lands without its
+            # research must SAY so, never pretend the web had nothing.
             if _settings.SOURCE_SEARCH_ENABLED and bs.wire_down():
                 _emit_progress(progress, {
                     "type": "status", "phase": "engine",
@@ -5237,10 +5474,12 @@ def run_agent_turn(
     # SAME SourceCache store as the book radar, so the FIRST teacher's plan —
     # enriched with whatever the research wire taught — is every later turn's
     # instant context. Zero network required: the offline board pattern
-    # carries the turn even when research is dark.
+    # carries the turn even when research is dark. THE LINEAGE LAW: a
+    # follow-up variant turn ("make it unsolved") builds on the SAME brief
+    # the research rode — the blueprint gate reads the lineage too.
     _blueprint: Optional[Dict[str, Any]] = None
     _blueprint_note_text = ""
-    if user_text and _exam_ask(user_text):
+    if _paper_brief and _exam_ask(_paper_brief):
         try:
             _blueprint = pb.resolve_blueprint(
                 db, user_text[:400], normalized_intake,
@@ -5296,21 +5535,8 @@ def run_agent_turn(
         user_parts = non_text + ([types.Part.from_text(text="\n\n".join(texts))] if texts else [])
         contents = [types.Content(role="user", parts=user_parts)]
 
-    # THE PAPER BRIEF (#101, the topic-drift fix): a follow-up paper turn
-    # ("make it unsolved", "change the marks") carries the VARIANT, not the
-    # topics — the topics live in the session's ORIGINAL exam ask. Walk the
-    # history backwards for the latest teacher message that names an exam
-    # paper and join it under the current words: the sectioned briefs ride
-    # both, so the regenerated questions stay on the teacher's syllabus.
-    _paper_brief = (user_text or "").strip()
-    if history:
-        for _m in reversed(history):
-            if not isinstance(_m, dict) or _m.get("role") != "teacher":
-                continue
-            _t = str(_m.get("text") or "").strip()
-            if _t and _exam_ask(_t) and _t != _paper_brief:
-                _paper_brief = f"{_t}\n{_paper_brief}".strip()
-                break
+    # THE PAPER BRIEF rides from ABOVE (moved before the mandatory research
+    # gate — #101's lineage logic, unchanged in behavior).
 
     state: Dict[str, Any] = {
         "intake": normalized_intake,

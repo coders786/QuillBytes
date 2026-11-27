@@ -771,23 +771,36 @@ def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str
     did). Every probe now leaves in ONE parallel wave; the wall can no
     longer be eaten four times over."""
     yr = int(year or prediction_year())
+    # THE GROUNDING WAVE (user mandate, 2026-11-27: "usually search the web
+    # for youtube videos of the required subject book past papers and
+    # current year model papers. don't invent scheme out of air or don't
+    # invent contents out of thin air everything required is grounding from
+    # web"): the probes now NAME the sources the mandate demands — YouTube
+    # videos of the subject's PAST PAPERS, the CURRENT year's MODEL PAPERS,
+    # plus the existing guess-paper circuit. All six leave in ONE parallel
+    # wave (the #94 law — the wall can never be eaten probe by probe).
     probe_qs = [
+        f"youtube {query} past papers board",
         f"youtube {query} {yr} guess paper important questions",
+        f"{query} {yr} model paper",
         f"{query} {yr} guess paper important questions",
         f"{query} {yr + 1} prediction paper expected questions",
         f"coaching {query} {yr + 1} guess paper important questions",
     ]
-    wave: List[List[Dict[str, Any]]] = [[], [], [], []]
-    with ThreadPoolExecutor(max_workers=4) as wave_pool:
-        futs = [wave_pool.submit(search_web, q, 10 if i < 2 else 6) for i, q in enumerate(probe_qs)]
+    wave: List[List[Dict[str, Any]]] = [[] for _ in probe_qs]
+    with ThreadPoolExecutor(max_workers=len(probe_qs)) as wave_pool:
+        futs = [wave_pool.submit(search_web, q, 10 if i < 4 else 6) for i, q in enumerate(probe_qs)]
         for i, f in enumerate(futs):
             try:
                 wave[i] = f.result(timeout=max(6, int(settings.SOURCE_SEARCH_TIMEOUT_S)) + 4)
             except Exception:  # noqa: BLE001 — a dead probe is an empty probe
                 wave[i] = []
-    yt_results, web_results, ny1_results, ny2_results = wave
+    yt_results = [*wave[0], *wave[1]]   # past-paper videos + coach guesses
+    web_results = [*wave[2], *wave[3]]  # model papers + guess pages
+    ny1_results, ny2_results = wave[4], wave[5]
 
-    # (a) YouTube coach predictions — the guess-paper circuit.
+    # (a) YouTube coach predictions + past-paper walkthroughs — the guess
+    # circuit AND the board's real past papers (the mandate names both).
     yt_items: List[Dict[str, Any]] = []
     seen: set = set()
     for r in yt_results:
@@ -795,13 +808,16 @@ def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str
         if not m or m.group(1) in seen:
             continue
         seen.add(m.group(1))
+        _is_past = "past paper" in (r.get("title") or "").lower() or "past paper" in (
+            r.get("snippet") or ""
+        ).lower()
         yt_items.append({
-            "kind": "coach_video",
+            "kind": "past_paper_video" if _is_past else "coach_video",
             "title": (r.get("title") or "YouTube coach prediction").strip()[:200],
             "url": f"https://www.youtube.com/watch?v={m.group(1)}",
             "excerpt": (r.get("snippet") or "")[:220],
         })
-        if len(yt_items) >= 4:
+        if len(yt_items) >= 6:
             break
 
     # (b) forum threads + guess-paper pages — fetched, kept as excerpts.

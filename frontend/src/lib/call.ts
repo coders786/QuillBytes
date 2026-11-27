@@ -83,6 +83,11 @@ export interface CallCallbacks {
   /** #97: a tool round started ("tool:create_document") — the pill shows
    *  the partner at work. */
   onToolStatus?: (tool: string) => void;
+  /** THE THINKING SESSION'S LIFECYCLE (the extended-thinking tier):
+   *  interaction_status IN_PROGRESS = Quill is reasoning/executing tools in
+   *  the background; IDLE = the whole turn is truly done. turnComplete
+   *  alone cannot say that on the thinking tier. */
+  onInteractionStatus?: (status: "IDLE" | "IN_PROGRESS") => void;
 }
 
 // ---------------------------------------------------------------------------
@@ -188,6 +193,9 @@ export class QuillCallEngine {
   private capTimer = 0;
   private upPush: ((frame: Record<string, unknown>) => void) | null = null;
   private legAbort: AbortController | null = null;
+  /** THE SILENT-LEG METER: consecutive legs that carried no server content. */
+  private silentLegs = 0;
+  private legHadContent = false;
   private pending: Float32Array[] = [];
   private playQueue: AudioBufferSourceNode[] = [];
   private playCursor = 0;
@@ -394,6 +402,12 @@ export class QuillCallEngine {
     let opened = false;
     let verdict: "continue" | "done" = "continue";
     const handleFrame = (f: any): void => {
+      // THE LEG'S CONTENT METER: any real server signal (captions, audio,
+      // thinking status, tool work) marks this leg non-silent — the meter
+      // drives the honest "model khamosh hai" message on repeated dead legs.
+      if (["a", "you", "quill", "ist", "doc", "status", "note", "int"].includes(f?.t)) {
+        this.legHadContent = true;
+      }
       switch (f?.t) {
         case "open":
           opened = true;
@@ -423,6 +437,21 @@ export class QuillCallEngine {
         case "turn":
           this.settleTurn();
           break;
+        case "ist": {
+          // THE THINKING SESSION'S LIFECYCLE: turnComplete ends one
+          // utterance; interaction_status says whether background work
+          // (reasoning, tools) still runs. The overlay keeps its thinking
+          // pill up while IN_PROGRESS and returns to listening only on IDLE.
+          const s = String(f.s || "").toUpperCase();
+          if (s === "IN_PROGRESS") {
+            this.settleTurn();
+            this.cb.onStatus("Quill soch raha hai…");
+          } else if (s === "IDLE") {
+            this.cb.onStatus("Quill sun raha hai — boliye!");
+          }
+          this.cb.onInteractionStatus?.(s === "IN_PROGRESS" ? "IN_PROGRESS" : "IDLE");
+          break;
+        }
         case "status": {
           const tool = String(f.msg || "").replace(/^tool:/, "");
           if (tool) {
@@ -450,9 +479,27 @@ export class QuillCallEngine {
         case "note":
           this.cb.onStatus("Call ki notes chat mein save ho gayi.");
           break;
-        case "leg":
+        case "leg": {
+          // THE HONEST SILENT-LEG COUNTER (the 2026-11-27 outage's UX law):
+          // a leg that ends with NO server content at all (no caption, no
+          // audio — Google-side silent tier or a dead quota'd session) must
+          // not redial forever in silence. Two consecutive silent legs and
+          // the caller HEARS the truth; a leg that carried anything resets
+          // the counter.
+          if (this.legHadContent) {
+            this.silentLegs = 0;
+          } else {
+            this.silentLegs += 1;
+            if (this.silentLegs === 2) {
+              this.cb.onStatus(
+                "Call connect ho gayi hai magar model khamosh hai — agar baar baar chup rahe to Settings mein apni paid Gemini key lagayein."
+              );
+            }
+          }
+          this.legHadContent = false;
           verdict = "continue";
           break;
+        }
         case "err": {
           verdict = "done";
           this.stopped = true;

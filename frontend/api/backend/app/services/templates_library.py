@@ -20,7 +20,7 @@ Sindhi/Urdu.
 """
 from typing import Any, Dict, List, Optional, Tuple
 
-CATALOG_VERSION = 3
+CATALOG_VERSION = 4  # the unsolved question-only trio joined the exam shelf
 
 # THE DOCUMENT CATEGORIES (STAGE 1 of the flow) — the canonical, ordered
 # list the category grid renders. Each category owns EXACTLY 4 templates
@@ -285,6 +285,134 @@ _register(
     "The same solved-paper design in English: LTR, Western digits, sections, ✓ options, gray answer boxes — English medium papers ka default.",
     "#3f3f46",
     _solved_paper_html("en"),
+)
+
+
+# ---------------------------------------------------------------------------
+# 0b — THE UNSOLVED QUESTION-ONLY PAPER (user mandate, 2026-11-27:
+#      "add unsolved paper question only without answer line templates")
+#
+#      THE BOARD-PRINTED QUESTION PAPER: the same exam head (school, exam
+#      line, class/paper/marks/time meta, the strong rule), centered section
+#      heads, questions with their option lists — and NOTHING ELSE. No ✓
+#      ticks, no gray answer boxes, no ruled answer lines, no writing
+#      space: the way an unsolved board paper is actually printed, where
+#      students answer on their own sheet. The sectioned paper engine
+#      (paper_author.answer_lines=False) renders the SAME shape for real
+#      content; these shelf templates are the teacher-pickable designs.
+#      Three variants: Sindhi / Urdu / English, mirroring the solved trio.
+# ---------------------------------------------------------------------------
+
+def _unsolved_paper_html(variant: str) -> str:
+    """The board-style UNSOLVED question-only A4 skeleton, one per
+    language. Real-shaped placeholders; the author engine fills them."""
+    if variant == "en":
+        return (
+            '<!DOCTYPE html>\n<html lang="en" dir="ltr"><head><meta charset="utf-8">'
+            '<title>Unsolved Examination Paper — Questions Only</title><style>' + _SOLVED_CSS_EN +
+            '</style></head><body>\n<div class="page">\n'
+            '  <div class="p-school">[School Name]</div>\n'
+            '  <div class="p-exam">[Half-Yearly Examination, Session 2026]</div>\n'
+            '  <div class="p-meta">Class: [Ten] &nbsp;&nbsp; Paper: [English] &nbsp;&nbsp; Total Marks: [75] &nbsp;&nbsp; Time: [3 Hours]</div>\n'
+            '  <div class="p-rule"></div>\n\n'
+            '  <div class="p-section">Section A: Multiple Choice Questions</div>\n'
+            '  <div class="p-qhead">Question 1: Choose the correct answer for each of the following. (15 Marks)</div>\n\n'
+            '  <div class="p-item">1. The Holy Prophet (PBUH) delivered the Farewell Sermon at ............ .</div>\n'
+            '  <div class="p-opt">(a) Makkah</div>\n'
+            '  <div class="p-opt">(b) Arafat</div>\n'
+            '  <div class="p-opt">(c) Madinah</div>\n'
+            '  <div class="p-opt">(d) Taif</div>\n\n'
+            '  <div class="p-item">2. A believer is honourable, but ............ is humble.</div>\n'
+            '  <div class="p-opt">(a) the sinner</div>\n'
+            '  <div class="p-opt">(b) the wealthy</div>\n\n'
+            '  <div class="p-section">Section B: Short Answer Questions</div>\n'
+            '  <div class="p-qhead">Question 2: Answer any five of the following. (10 Marks)</div>\n\n'
+            '  <div class="p-item">1. Where was Salman al-Farsi from?</div>\n'
+            '  <div class="p-item">2. Name the first mosque built in Islam.</div>\n\n'
+            '  <!-- THE UNSOLVED EXAM DESIGN: questions and options ONLY — never\n'
+            '       add answer boxes, ticks or ruled lines. Repeat <div class="page">\n'
+            '       for every extra sheet; fill the [brackets] with the real paper. -->\n'
+            '  <div class="p-footer">[School Name] | Page 1 of 1</div>\n'
+            '</div>\n</body></html>'
+        )
+    if variant == "ur":
+        return (
+            '<!DOCTYPE html>\n<html lang="ur" dir="rtl"><head><meta charset="utf-8">'
+            '<title>غیر حل شدہ پرچہ — صرف سوالات</title>' + _SOLVED_FONTS_RTL + '<style>' + _SOLVED_CSS_RTL +
+            '</style></head><body>\n<div class="page">\n'
+            '  <div class="p-bism">۷۸۶</div>\n'
+            '  <div class="p-school">[اسکول کا نام]</div>\n'
+            '  <div class="p-exam">ششماہی امتحان، سال [۲۰۲۶ء]</div>\n'
+            '  <div class="p-meta">جماعت: [دہم] &nbsp;&nbsp; پرچہ: [اردو] &nbsp;&nbsp; کل مارکس: [۷۵] &nbsp;&nbsp; وقت: [۳ گھنٹے]</div>\n'
+            '  <div class="p-rule"></div>\n\n'
+            '  <div class="p-section">حصہ الف: متعدد انتخابی سوالات</div>\n'
+            '  <div class="p-qhead">سوال ۱: نیچے دیے گئے سوالات میں سے ہر ایک کا صحیح جواب منتخب کریں۔ (۱۵ مارکس)</div>\n\n'
+            '  <div class="p-item">۱. آپ صلی اللہ علیہ وسلم نے عرفات کے میدان میں ............ پر سوار ہو کر خطبہ دیا۔</div>\n'
+            '  <div class="p-opt">(الف) اونٹ بیل</div>\n'
+            '  <div class="p-opt">(ب) اونٹنی</div>\n'
+            '  <div class="p-opt">(ج) گھوڑا</div>\n'
+            '  <div class="p-opt">(د) خچر</div>\n\n'
+            '  <div class="p-section">حصہ ب: مختصر جوابی سوالات</div>\n'
+            '  <div class="p-qhead">سوال ۲: نیچے دیے گئے میں سے کسی بھی پانچ سوالات کے جوابات لکھیں۔ (۱۰ مارکس)</div>\n\n'
+            '  <div class="p-item">۱. حضرت سلمان فارسی رضی اللہ عنہ کہاں کے رہنے والے تھے؟</div>\n'
+            '  <div class="p-item">۲. اسلام کی پہلی مسجد کا نام لکھیں۔</div>\n\n'
+            '  <!-- THE UNSOLVED EXAM DESIGN: sirf sawal aur options — kabhi bhi\n'
+            '       jawab ka box, tick ya ruled lines na jodein. Har extra sheet ke\n'
+            '       liye <div class="page"> dohrayein; [brackets] bharein. -->\n'
+            '  <div class="p-footer">[اسکول کا نام] | صفحہ 1 از 1</div>\n'
+            '</div>\n</body></html>'
+        )
+    return (
+        '<!DOCTYPE html>\n<html lang="sd" dir="rtl"><head><meta charset="utf-8">'
+        '<title>غير حل ٿيل پرچو — رڳو سوال</title>' + _SOLVED_FONTS_RTL + '<style>' + _SOLVED_CSS_RTL +
+        '</style></head><body>\n<div class="page">\n'
+        '  <div class="p-bism">۷۸۶</div>\n'
+        '  <div class="p-school">[اسڪول جو نالو]</div>\n'
+        '  <div class="p-exam">ششماہي امتحان، سال [۲۰۲۶ع]</div>\n'
+        '  <div class="p-meta">ڪلاس: [ڏهن] &nbsp;&nbsp; پرچو: [سنڌي] &nbsp;&nbsp; ڪل مارڪون: [۷۵] &nbsp;&nbsp; وقت: [۳ ڪلاڪ]</div>\n'
+        '  <div class="p-rule"></div>\n\n'
+        '  <div class="p-section">حصو الف: گھڻ چونڊائتا سوال</div>\n'
+        '  <div class="p-qhead">سوال ۱: هيٺ ڏنل سوالن مان هر هڪ جو صحيح جواب چونڊيو. (۱۵ مارڪون)</div>\n\n'
+        '  <div class="p-item">۱. پاڻ سڳورن ﷺ عرفات جي ميدان ۾ ............ تي چڙهي خطبو ڏنو.</div>\n'
+        '  <div class="p-opt">(الف) اونٽڻ</div>\n'
+        '  <div class="p-opt">(ب) ڏاچي</div>\n'
+        '  <div class="p-opt">(ج) گهوڙي</div>\n'
+        '  <div class="p-opt">(د) کچي</div>\n\n'
+        '  <div class="p-section">حصو ب: مختصر جواب جا سوال</div>\n'
+        '  <div class="p-qhead">سوال ۲: هيٺين مان ڪن به پنجن سوالن جا جواب لکو. (۱۰ مارڪون)</div>\n\n'
+        '  <div class="p-item">۱. حضرت سلمان فارسي رضه ڪٿي جو رهاڪو هو؟</div>\n'
+        '  <div class="p-item">۲. اسلام جي پهرين مسجد جو نالو لکو.</div>\n\n'
+        '  <!-- THE UNSOLVED EXAM DESIGN: رڳو سوال ۽ چوڻيون — جواب بڪس، ٽڪ\n'
+        '       يا لڪيرون ڪڏهن به نه وجهو. هر extra sheet لاءِ <div class="page">\n'
+        '       ڏهرايو؛ [brackets] ڀريو. -->\n'
+        '  <div class="p-footer">[اسڪول جو نالو] | صفحو 1 از 1</div>\n'
+        '</div>\n</body></html>'
+    )
+
+
+_register(
+    "tpl_exam_unsolved_sd",
+    "Unsolved Paper — Sindhi",
+    "exam",
+    "Board-style UNSOLVED paper: sirf sawal — questions aur options, na jawab box, na ruled lines. Students apni copy par likhte hain.",
+    "#3f3f46",
+    _unsolved_paper_html("sd"),
+)
+_register(
+    "tpl_exam_unsolved_ur",
+    "Unsolved Paper — Urdu",
+    "exam",
+    "Board-style unsolved paper Urdu mein: sirf sawalat aur options — na jawab box, na answer lines. Talaba apni copy par likhte hain.",
+    "#3f3f46",
+    _unsolved_paper_html("ur"),
+)
+_register(
+    "tpl_exam_unsolved_en",
+    "Unsolved Paper — English",
+    "exam",
+    "The board-style unsolved paper in English: questions and options only — no answer boxes, no ruled lines. Students answer on their own sheets.",
+    "#3f3f46",
+    _unsolved_paper_html("en"),
 )
 
 

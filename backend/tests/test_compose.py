@@ -2205,7 +2205,7 @@ def test_api_templates_endpoint(client):
     res = client.get("/api/compose/templates", headers={"x-institution-id": "inst-compose"})
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["version"] == 3
+    assert body["version"] == 4
     cats = body["categories"]
     assert len(cats) == 9
     cat_ids = {c["id"] for c in cats}
@@ -2214,7 +2214,7 @@ def test_api_templates_endpoint(client):
     for c in cats:
         assert c["label"]
     tpls = body["templates"]
-    assert len(tpls) == 40
+    assert len(tpls) == 43
     ids = {t["id"] for t in tpls}
     assert {
         "tpl_cover_classic", "tpl_exam_standard", "tpl_worksheet_friendly",

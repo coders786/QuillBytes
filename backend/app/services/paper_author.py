@@ -256,15 +256,23 @@ def section_system_prompt(language: Optional[str]) -> str:
         "letters itself.",
         "4. Marks: copy the per-question marks the user specifies — never invent "
         "or re-balance them.",
+        "5. THE GROUNDING LAW (user mandate: 'don't invent scheme out of air or "
+        "don't invent contents out of thin air everything required is grounding "
+        "from web'): when RESEARCHED PATTERN FACTS ride the prompt, the section's "
+        "topics, question shapes and depth come FROM those facts and the "
+        "teacher's named topics — never from generic imagination. When no "
+        "research rides, stay strictly inside the teacher's named topics and the "
+        "board's standard course; never name a chapter, year, book or paper the "
+        "prompt did not give you.",
     ]
     if rtl:
         lines.append(
-            f"5. LANGUAGE LAW: every question and option in {lang_name} script "
+            f"6. LANGUAGE LAW: every question and option in {lang_name} script "
             f"({lbl['no_english_note']}) — mathematical symbols and proper nouns "
             f"excepted. Use Eastern digits (۰۱۲۳۴۵۶۷۸۹) inside question text."
         )
     else:
-        lines.append(f"5. LANGUAGE LAW: every question and option in {lang_name}.")
+        lines.append(f"6. LANGUAGE LAW: every question and option in {lang_name}.")
     return "\n".join(lines)
 
 
@@ -327,8 +335,10 @@ def section_user_prompt(
         )
     if research_note:
         parts.append(
-            "RESEARCHED PATTERN FACTS (from the live web research — prefer "
-            "question shapes and topics these sources name):\n" + research_note[:800]
+            "RESEARCHED PATTERN FACTS (live web research — past papers, model "
+            "papers and coach videos for THIS subject; the GROUNDING LAW makes "
+            "these the section's source of truth: prefer the question shapes and "
+            "topics these sources name, never invent beyond them):\n" + research_note[:800]
         )
     if prediction_note:
         parts.append("PREDICTION CONTEXT:\n" + prediction_note[:600])
@@ -552,9 +562,14 @@ def _question_html(
     number: int,
     language: str,
     section: Dict[str, Any],
+    answer_lines: bool = True,
 ) -> str:
     """One question block: the number prefix, the text, MCQ options with
-    code-attached letters, ruled answer lines for written questions."""
+    code-attached letters, ruled answer lines for written questions.
+    THE UNSOLVED MODE (user mandate: "add unsolved paper question only
+    without answer line"): `answer_lines=False` prints the QUESTION ONLY —
+    the board-printed shape where students answer on their own sheet; no
+    ruled lines, no writing space, no answers."""
     rtl = is_rtl_language(language)
     lbl = labels_for(language)
     kind = str(section.get("kind") or "short")
@@ -567,7 +582,7 @@ def _question_html(
         for i, opt in enumerate(item.get("options") or []):
             L = letters[i] if i < len(letters) else f"({i + 1})"
             chunks.append(f'<p class="option-line">{_esc(L)} {_esc(str(opt))}</p>')
-    else:
+    elif answer_lines:
         per = int(section.get("per_question_marks") or 1)
         if kind == "long":
             lines = 10 if per >= 12 else 6
@@ -579,17 +594,23 @@ def _question_html(
     return '<div class="question">' + "".join(chunks) + "</div>"
 
 
-def _rows_cost(item: Dict[str, Any], section: Dict[str, Any]) -> int:
+def _rows_cost(
+    item: Dict[str, Any], section: Dict[str, Any], answer_lines: bool = True
+) -> int:
     """The deterministic pagination cost of one question block, in text
     rows (a row ≈ one 12pt/1.8 line across the page). Conservative: the
     estimator may waste a little page bottom, it never overflows a sheet.
     MCQs ride the 2-column block — their column-pair height is roughly half
-    the full-width count, so the option lines cost a fraction."""
+    the full-width count, so the option lines cost a fraction. The unsolved
+    (question-only) mode drops the ruled-line rows entirely — more
+    questions per sheet, the board's own economy."""
     kind = str(section.get("kind") or "short")
     qtext = str(item.get("q") or "")
     wrapped = max(1, (len(qtext) + 79) // 80)
     if kind == "mcq":
         return wrapped + max(1, len(item.get("options") or []) // 4)
+    if not answer_lines:
+        return wrapped + 1
     per = int(section.get("per_question_marks") or 1)
     ruled = (10 if per >= 12 else 6) if kind == "long" else 3
     return wrapped + ruled + 1
@@ -606,13 +627,18 @@ def build_sectioned_paper_html(
     """THE COMPLETE PAPER, IN CODE. `sections_data` = per-section
     {"instructions": str|None, "items": [...]} in blueprint order.
     `ctx` = {"school", "exam_title", "subject", "class_label", "language",
-    "prediction": [...] | None, "auto_seed": bool}. Renders the .page-contract
-    A4 html with honest recomputed totals."""
+    "prediction": [...] | None, "auto_seed": bool, "answer_lines": bool,
+    "unsolved": bool}. Renders the .page-contract A4 html with honest
+    recomputed totals. THE UNSOLVED MODE: ctx["answer_lines"] False (or
+    ctx["unsolved"] True) prints QUESTION ONLY — the board-ruled answer
+    lines and any writing space never render, the way an unsolved board
+    paper is actually printed."""
     language = str(ctx.get("language") or "urdu").strip().lower() or "english"
     lbl = labels_for(language)
     rtl = is_rtl_language(language)
     dir_attr = "rtl" if rtl else "ltr"
     lang_attr = {"urdu": "ur", "sindhi": "sd", "english": "en"}.get(language, "en")
+    answer_lines = bool(ctx.get("answer_lines", True)) and not bool(ctx.get("unsolved"))
 
     school = str(ctx.get("school") or "").strip() or lbl["school_fallback"]
     exam_title = str(ctx.get("exam_title") or "").strip() or exam_title_for("", {}, language)
@@ -719,8 +745,8 @@ def build_sectioned_paper_html(
             pages[-1].append(open_block)
         for item in items:
             number += 1
-            qhtml = _question_html(item, number, language, spec)
-            cost = _rows_cost(item, spec)
+            qhtml = _question_html(item, number, language, spec, answer_lines)
+            cost = _rows_cost(item, spec, answer_lines)
             if is_mcq:
                 # MCQs share the 2-col block; the block itself is atomic per
                 # question via CSS break rules, so cost accounting stays.
