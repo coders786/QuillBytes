@@ -86,6 +86,7 @@ from app.services import templates_library
 from app.services import book_source as bs
 from app.services import paper_blueprint as pb
 from app.services import paper_author as pa
+from app.services import paper_rules as pr
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
     emit_retry_event,
@@ -1838,6 +1839,130 @@ def _current_artifact(state: Dict[str, Any]) -> Tuple[Optional[Dict[str, Any]], 
     return None, False
 
 
+# ---------------------------------------------------------------------------
+# THE PINNED CONTEXT LAW — THE CONTEXT THAT NEVER FORGETS (#8-a, user
+# mandate verbatim: "sometimes later after 4-5 iterates the model forgets
+# about the paper and starts hallucination which is the code fault and
+# logical architecture handling. it should remember the context of the
+# chat.").
+#
+# THE BUG THIS FIXES: the chat loop's user content carried the document as
+# a 1800-char compact extract and the transcript as a fixed recent window
+# (MAX_HISTORY_TURNS=12) — after 4-5 iterations the session's ORIGINAL ask
+# fell out of that window and the paper's own structure was reduced to a
+# sentence, so every later model call hallucinated a paper that no longer
+# existed ("forgets about the paper and starts hallucination").
+#
+# THE LAW: every turn's model call that edits or regenerates a document
+# carries, ALWAYS, in this order:
+#   (a) the session's ORIGINAL ask — verbatim, capped (never trimmed out
+#       by the turn window; the FIRST teacher message IS the contract),
+#   (b) the CURRENT document — the full html when it fits the budget, else
+#       the structural SKELETON (headings + section list + marks lines +
+#       the first body chars) so the shape is never lost to a token cap,
+#   (c) the PAPER BLUEPRINT — board/class/subject/sections/marks (the
+#       code-verified arithmetic the paper was built on).
+# ...and THEN the recent turn window. History trims FIRST; pinned context
+# (a)/(b)/(c) trims NEVER. The helper is used at EVERY model call site that
+# edits/regenerates a document: the chat brain's contents (which ride into
+# the single-call author as conversation_contents), the sectioned round's
+# briefs, the safety-net author rounds, and the vision-QA fix turn.
+# ---------------------------------------------------------------------------
+
+_PIN_ASK_MAX_CHARS = 1500
+_PIN_HTML_MAX_CHARS = 12_000
+
+
+def _session_original_ask(
+    history: Optional[List[Dict[str, Any]]], fallback: str = ""
+) -> str:
+    """The session's FIRST teacher message — the original ask, verbatim,
+    capped. Read from the FULL history (never the recent-turn window), so
+    iteration 12 still remembers message 1. The fallback (this turn's own
+    words) only fires on a history-less first turn."""
+    for m in history or []:
+        if not isinstance(m, dict) or m.get("role") != "teacher":
+            continue
+        t = str(m.get("text") or "").strip()
+        if t:
+            return t[:_PIN_ASK_MAX_CHARS]
+    return (fallback or "").strip()[:_PIN_ASK_MAX_CHARS]
+
+
+def _doc_pin_block(state: Dict[str, Any]) -> str:
+    """Pin (b): the CURRENT document, whole when it fits the budget, else
+    its structural skeleton (headings + section list + marks lines + first
+    body chars) — the paper's SHAPE never rides as a trimmed fragment."""
+    current, _is_doc = _current_artifact(state)
+    if current is None:
+        return ""
+    if current.get("kind") == "html":
+        html = str(current.get("html") or "")
+        if 0 < len(html) <= _PIN_HTML_MAX_CHARS:
+            return (
+                f"CURRENT DOCUMENT (full html, doc {current.get('doc_id')} "
+                f"v{current.get('current')}):\n{html}"
+            )
+        return (
+            "CURRENT DOCUMENT (skeleton — the structure is the contract; "
+            "the full html rides the author's own edit call):\n"
+            + arch.skeleton_view(current)
+        )
+    # legacy JSON artifact — compact enough to ride whole
+    try:
+        blob = json.dumps(current, ensure_ascii=False)
+    except Exception:  # noqa: BLE001
+        blob = ""
+    return (
+        "CURRENT ARTIFACT (legacy format — an edit rewrites it as complete "
+        f"A4 HTML):\n{blob[:_PIN_HTML_MAX_CHARS]}"
+    ) if blob else ""
+
+
+def _blueprint_pin_block(state: Dict[str, Any]) -> str:
+    """Pin (c): the paper blueprint — the turn's freshly resolved note
+    first, else the blueprint STAMPED on the live artifact (the lineage's
+    own plan survives into later turns)."""
+    note = str(state.get("_blueprint_note") or "").strip()
+    if note:
+        return note
+    current, _is_doc = _current_artifact(state)
+    bp = current.get("blueprint") if isinstance(current, dict) else None
+    if isinstance(bp, dict) and (bp.get("sections") or []):
+        try:
+            return pb.blueprint_note(bp)
+        except Exception:  # noqa: BLE001 — a sick stamp never kills the pin
+            return ""
+    return ""
+
+
+def pinned_paper_context(state: Dict[str, Any]) -> str:
+    """THE PINNED BLOCK (the mandate's own shape): (a) the session's
+    original ask + (b) the current document + (c) the paper blueprint, in
+    one clearly-fenced block that rides EVERY document-editing model call
+    ahead of the recent-turn window. Empty when the session has none of
+    the three (a plain first-turn chat pins nothing)."""
+    ask = str(state.get("_original_ask") or "").strip()
+    doc = _doc_pin_block(state)
+    bp = _blueprint_pin_block(state)
+    if not (ask or doc or bp):
+        return ""
+    parts = ["=== PINNED CONTEXT — NEVER TRIMMED (the session's ground "
+             "truth; history may summarize, THIS may not vanish) ==="]
+    if ask:
+        parts.append(f"SESSION'S ORIGINAL ASK (verbatim, the first words that "
+                     f"started this paper/document — every iteration must stay "
+                     f"faithful to it):\n{ask[:_PIN_ASK_MAX_CHARS]}")
+    if doc:
+        parts.append(doc)
+    if bp:
+        parts.append("PAPER BLUEPRINT (the verified plan this paper was built "
+                     "on — keep its sections, counts and marks):")
+        parts.append(bp[:4000])
+    parts.append("=== END PINNED CONTEXT ===")
+    return "\n\n".join(parts)
+
+
 def _generation_language(state: Dict[str, Any], contents: Any) -> str:
     """The language the author is about to WRITE in. THE EXPLICIT WORD LAW
     (#100, found live through the sectioned round): when the teacher's own
@@ -2157,6 +2282,63 @@ def _section_model_call(
         return _blocking()
 
 
+def _latin_corrective_pass(
+    state: Dict[str, Any],
+    types: Any,
+    chain: "_EngineChain",
+    language: str,
+    records: List[Dict[str, Any]],
+    sections_spec: List[Dict[str, Any]],
+) -> List[Dict[str, Any]]:
+    """THE ONE CORRECTIVE MODEL PASS (#8-a, user mandate: "no fucking use of
+    any english thing in an urdu langauge paper like islamiat or anything"):
+    feeds EXACTLY the violating strings (the validator's records, verbatim)
+    to a small plain section-shaped call that rewrites them fully in
+    Urdu/Sindhi script — zero Latin letters — and returns the parsed
+    rewrites ([] on ANY failure: a dead wire never kills the paper, the
+    honest latin_check log ships instead). Wall-capped by the turn deadline;
+    attempts=2 (the pass is a courtesy rewrite, not a retry wheel)."""
+    deadline = float(state.get("_turn_deadline") or 0.0)
+    if deadline and time.time() + 25.0 > deadline:
+        return []
+    if not records:
+        return []
+    prompt = pa.latin_rewrite_prompt(language, records, sections_spec)
+    sys_p = pa.section_system_prompt(language)
+    last: List[float] = [time.time()]
+    mode = {"stream": True}
+
+    def _wall() -> float:
+        remaining = (deadline - time.time()) if deadline else _SECTION_WALL_S
+        return max(20.0, min(_SECTION_WALL_S, remaining))
+
+    def _attempt(client: Any, _key: Any = None) -> str:
+        return _run_with_stall_guard(
+            lambda: _section_model_call(
+                client, types, chain.current, sys_p, prompt,
+                on_progress=lambda: last.__setitem__(0, time.time()),
+                mode_ref=mode,
+            ),
+            _SECTION_STALL_S, _wall(), last, mode_ref=mode,
+        )
+
+    try:
+        raw = run_with_visible_retry(
+            lambda: _rotating(_get_or_build_client, _attempt, pass_key=True),
+            announce=None,
+            label="Zero-Latin rewrite",
+            attempts=2,
+            pause=(
+                (lambda s: None if (deadline and time.time() + 8.0 > deadline) else time.sleep(s))
+                if deadline
+                else time.sleep
+            ),
+        )
+    except Exception:  # noqa: BLE001 — the corrective pass never kills a paper
+        return []
+    return pa.parse_latin_rewrites(raw)
+
+
 def _sectioned_paper_round(
     state: Dict[str, Any],
     types: Any,
@@ -2194,8 +2376,14 @@ def _sectioned_paper_round(
     # the teacher's TOPICS) plus the current turn's variant words ("make it
     # unsolved") — never the bare follow-up alone. The live repro: a
     # "make it unsolved" brief alone produced an off-syllabus paper (civics
-    # questions in an Urdu-lazmi paper!).
+    # questions in an Urdu-lazmi paper!). THE PINNED CONTEXT LAW (#8-a):
+    # when the accumulated brief lost the original ask (a long session),
+    # the PINNED original ask restores it — the topics never drift.
     ask = str(state.get("_paper_brief") or "").strip() or (user_text or instruction or "")
+    if not _exam_ask(ask):
+        _pin_ask = str(state.get("_original_ask") or "").strip()
+        if _pin_ask and _exam_ask(_pin_ask):
+            ask = f"{_pin_ask}\n{ask}".strip()
 
     # THE PREDICTION-LITE SCORER (#100): an explicit prediction ask computes
     # its chance buckets IN CODE from the research digest's real text — the
@@ -2238,8 +2426,15 @@ def _sectioned_paper_round(
         ).strip(),
         "language": language,
         "prediction": pred_labels,
-        # THE UNSOLVED MODE: question only, never answer lines.
-        "answer_lines": not unsolved,
+        # THE ANSWER-LINES DEFAULT LAW (#8-a, user mandate: "never default
+        # to answer lines in any case of a question paper of what ever
+        # subject or document until the users explicitly asks for one"):
+        # the default is OFF for every subject and every document — ruled
+        # lines render ONLY when the teacher's OWN words asked for them
+        # (paper_rules.wants_answer_lines over the accumulated ask). The
+        # unsolved ask still outranks (an explicit "no answer lines" never
+        # renders lines).
+        "answer_lines": pr.wants_answer_lines(ask) and not unsolved,
         "unsolved": unsolved,
     }
 
@@ -2531,6 +2726,56 @@ def _sectioned_paper_round(
             "type": "status", "phase": "engine",
             "message": f"Python verify skip ({_vexc.__class__.__name__}) — marks hisaab renderer me code se hoga",
         })
+
+    # ------------------------------------------------------------------
+    # THE ZERO-LATIN VALIDATOR + THE ONE CORRECTIVE PASS (#8-a, user
+    # mandate: "no fucking use of any english thing in an urdu langauge
+    # paper like islamiat or anything"): the DETERMINISTIC scanner
+    # (paper_rules.latin_violations) reads every authored question text,
+    # option and instruction of an Urdu/Sindhi paper; any run of 2+ Latin
+    # letters outside the unit whitelist is a VIOLATION. Violations earn
+    # exactly ONE corrective model pass that feeds the violating strings
+    # verbatim ("rewrite these items fully in Urdu/Sindhi script, zero
+    # Latin letters"), then re-validates. The result rides the artifact
+    # metadata as `latin_check` ({"violations_before", "fixed",
+    # "remaining"}) — an Urdu paper never ships its English silently.
+    # ------------------------------------------------------------------
+    if language in ("urdu", "sindhi"):
+        _scan1 = pr.scan_sections_latin(sections_data)
+        if not _scan1["clean"]:
+            _emit_progress(progress, {
+                "type": "status", "phase": "engine",
+                "message": (
+                    f"Validator ne {len(_scan1['records'])} English word(s) pakre — "
+                    "sab Urdu/Sindhi script me dobara likhe ja rahe hain"
+                ),
+            })
+            _rewrites = _latin_corrective_pass(
+                state, types, chain, language,
+                _scan1["records"], bp.get("sections") or [],
+            )
+            if _rewrites:
+                try:
+                    pa.apply_latin_rewrites(sections_data, _rewrites)
+                except Exception:  # noqa: BLE001 — a bad apply never kills the paper
+                    pass
+            _scan2 = pr.scan_sections_latin(sections_data)
+            state["_latin_check"] = pr.latin_check_record(
+                _scan1["violations_before"], _scan2["clean"], _scan2["violations_before"]
+            )
+            _emit_progress(progress, {
+                "type": "status", "phase": "engine",
+                "message": (
+                    "Zero-English validator: "
+                    + (
+                        f"{_scan1['violations_before']} theek ho gaye — kaghaz ab poora Urdu/Sindhi hai"
+                        if _scan2["clean"]
+                        else f"{_scan2['violations_before']} word(s) bachi hain (log kaghaz ke metadata me hai)"
+                    )
+                ),
+            })
+        else:
+            state["_latin_check"] = pr.latin_check_record(0, True, 0)
 
     _emit_progress(progress, {
         "type": "status", "phase": "engine",
@@ -3454,6 +3699,19 @@ def _author_candidate(
                     origin="author",
                 )
             artifact["language"] = _artifact_language(artifact)
+            # THE BLUEPRINT STAMP (#8-a): the paper's OWN plan rides the
+            # artifact — every later turn's pinned context reads it, so the
+            # blueprint survives into turns where no new blueprint resolves.
+            if isinstance(_bp_state, dict):
+                try:
+                    artifact["blueprint"] = copy.deepcopy(_bp_state)
+                except Exception:  # noqa: BLE001 — a sick stamp never kills the paper
+                    pass
+            # THE ZERO-LATIN LOG (#8-a): the validator's record rides the
+            # artifact metadata — never silently ship an Urdu paper full
+            # of English.
+            if state.get("_latin_check") is not None:
+                artifact["latin_check"] = state.get("_latin_check")
             return artifact, None
         # (None, reason) — the single-call author below is the safety net;
         # the honest reason rides the logs for the ledger.
@@ -3619,6 +3877,92 @@ def _author_candidate(
             author_hb.set()
     if not html or not arch.looks_like_html(html):
         return None, "the author engine could not produce a valid document"
+    # THE ZERO-LATIN VALIDATOR — SINGLE-CALL AUTHOR PATH (#8-a): an
+    # Urdu/Sindhi paper authored whole still runs the deterministic
+    # validator over what would PRINT (never the CSS/attributes). The copy
+    # lane is EXEMPT from the corrective pass (its mandate is verbatim
+    # reproduction of the attached sheet — the sheet's own words are the
+    # law); the create/edit lanes earn ONE corrective author pass when the
+    # scan found Latin runs, feeding the pinned original ask so the rewrite
+    # stays the session's paper. Any failure ships the honest log only.
+    if language in ("urdu", "sindhi"):
+        # THE SCAN CAP (#8-a): 40k chars of visible text — a 5-6 page Urdu
+        # paper rides whole past the old 12k ceiling (a later page full of
+        # "MCQs" was invisible to the validator before the bump).
+        _vis = arch.visible_text(html, 40000)
+        _viol = pr.latin_violations(_vis)
+        # THE ORIGINAL COUNT IS PINNED FIRST (#8-a log honesty): a successful
+        # rewrite below rebinds `_viol` to the rescan — the metadata's
+        # `violations_before` must still report what the FIRST scan caught.
+        _viol_before = len(_viol)
+        if _viol and lane != arch.AUTHOR_LANE_COPY:
+            _deadline = float(state.get("_turn_deadline") or 0.0)
+            if not _deadline or time.time() + 40.0 < _deadline:
+                _emit_progress(state.get("_progress"), {
+                    "type": "status", "phase": "engine",
+                    "message": (
+                        f"Validator ne {len(_viol)} English word(s) pakre — poora kaghaz "
+                        "Urdu/Sindhi script me dobara likha ja raha hai"
+                    ),
+                })
+                _pin_ask = str(state.get("_original_ask") or "").strip()[:600]
+                _fix_instruction = (
+                    "ZERO-LATIN REWRITE (hard, #8-a): the paper is in "
+                    f"{language} script but these Latin-script words were found: "
+                    + ", ".join(_viol[:24])
+                    + ". Rewrite the COMPLETE paper with ZERO Latin-script words "
+                    "(no \"(MCQs)\", no \"SECTION\", no \"Marks\", no \"OR\"; use "
+                    "معروضی سوالات / حصہ / نمبر / یا — digits, math symbols, "
+                    "single-letter variables and units cm/kg/ml/°C are the only "
+                    "allowed Latin). Keep the layout, sections, question order, "
+                    "marks and content EXACTLY — this is a language rewrite."
+                    + (f"\n\nThe session's original ask (pinned): {_pin_ask}" if _pin_ask else "")
+                )
+                _fix_last: List[float] = [time.time()]
+                _fix_mode = {"stream": True}
+
+                def _fix_attempt(client: Any, _key: Any = None) -> Optional[str]:
+                    return _run_with_stall_guard(
+                        lambda: arch.author_document(
+                            client, types, [],
+                            instruction=_fix_instruction,
+                            base_html="",
+                            current_html=html,
+                            doc_id=doc_id,
+                            operation="edit",
+                            language=language,
+                            weight="heavy",
+                            model=author_chain.current,
+                            lane=arch.AUTHOR_LANE_CREATE,
+                        ),
+                        _AUTHOR_STALL_S,
+                        max(30.0, min(_AUTHOR_WALL_S, (_deadline - time.time()) if _deadline else _AUTHOR_WALL_S)),
+                        _fix_last,
+                        mode_ref=_fix_mode,
+                    )
+
+                try:
+                    _fixed = run_with_visible_retry(
+                        lambda: _rotating(
+                            _get_or_build_client,
+                            _fix_attempt,
+                            pass_key=True,
+                        ),
+                        announce=None,
+                        label="Zero-Latin rewrite",
+                        attempts=2,
+                        pause=time.sleep,
+                    )
+                except Exception:  # noqa: BLE001 — the rewrite never kills the paper
+                    _fixed = None
+                if _fixed and arch.looks_like_html(_fixed):
+                    _viol2 = pr.latin_violations(arch.visible_text(_fixed, 40000))
+                    if len(_viol2) < len(_viol):
+                        html = _fixed
+                        _viol = _viol2
+        state["_latin_check"] = pr.latin_check_record(
+            _viol_before, not _viol, len(_viol)
+        )
     if is_new:
         artifact = arch.new_document_artifact(
             doc_id, html,
@@ -3630,6 +3974,8 @@ def _author_candidate(
         artifact = copy.deepcopy(current)
         arch.append_version(artifact, html, note=instruction[:150] or "edited", origin="author")
     artifact["language"] = _artifact_language(artifact)
+    if state.get("_latin_check") is not None:
+        artifact["latin_check"] = state.get("_latin_check")
     return artifact, None
 
 
@@ -5539,6 +5885,12 @@ def run_agent_turn(
     # (user mandate: never re-ask what the teacher stated "in the earliest
     # msg"). The current turn's own words are merged on top at each use site.
     ctx_fields = _context_intake_fields(history, normalized_intake, user_text)
+    # THE PINNED CONTEXT LAW (#8-a, the context-that-never-forgets mandate):
+    # the session's ORIGINAL ask is read from the FULL history — never from
+    # the recent-turn window — so iteration 12 still remembers message 1.
+    # It pins (a) of every model call below; (b) the document and (c) the
+    # blueprint pin ride via pinned_paper_context at the end of the block.
+    _orig_ask = _session_original_ask(history, user_text)
 
     _genai, types = _ensure_sdk()
     tools = _build_tools(types)
@@ -5667,6 +6019,12 @@ def run_agent_turn(
             if _t and _exam_ask(_t) and _t != _paper_brief:
                 _paper_brief = f"{_t}\n{_paper_brief}".strip()
                 break
+    # THE PINNED BRIEF FALLBACK (#8-a): when the recent-history walk found
+    # no exam ask (the original one already scrolled past any window), the
+    # PINNED original ask feeds the brief — the section briefs keep the
+    # session's TOPICS no matter how long the chat grew.
+    if not _exam_ask(_paper_brief) and _orig_ask and _exam_ask(_orig_ask):
+        _paper_brief = f"{_orig_ask}\n{_paper_brief}".strip()
     if (
         db is not None
         and _paper_brief
@@ -5706,6 +6064,69 @@ def run_agent_turn(
                     ),
                 })
 
+    # THE RESEARCH-FIRST SECTIONS (#8-a, user mandate verbatim: "remove the
+    # section pre coded system instead let it explore the web search"): the
+    # board's ACTUAL pattern is researched BEFORE any blueprint is built —
+    # the coded tier table is the FALLBACK now, never the primary. For BSEK
+    # the mandatory #104 wave (moved UP, so its findings can shape the
+    # blueprint itself) runs first and its fetched text is parsed for
+    # section structure (no double fetch — the SAME bresearch:: cache); for
+    # every other board the generic pattern wave (search probes + the
+    # past-paper fetcher, its own bresearch::pattern:: key) rides. Parsed
+    # facts REPLACE the coded sections in resolve_blueprint; an honest empty
+    # (network dead, nothing parseable) falls back to the coded tiers.
+    _pattern_research: Optional[Dict[str, Any]] = None
+    _bsek_research_bundle: Optional[Dict[str, Any]] = None
+    if db is not None and _paper_brief and _exam_ask(_paper_brief) and _settings.SOURCE_SEARCH_ENABLED:
+        _det_board, _det_board_label = pb.detect_board(_paper_brief, normalized_intake)
+        _det_class = pb.detect_class(_paper_brief, normalized_intake)
+        _det_subject = " ".join(
+            [w for w in str((normalized_intake or {}).get("subject_name") or "").split() if w]
+            + [w for w in (_paper_brief or "").strip().split()[:6] if w]
+        ).strip()
+        if _det_board == "bsek":
+            # THE MANDATORY BSEK RESEARCH (#104), moved BEFORE the blueprint:
+            # the four-probe wave's fetched text is the pattern source AND
+            # the grounding source — one wave, one cache, two jobs.
+            try:
+                _bsek_research_bundle = _bsek_mandatory_research(
+                    db,
+                    {
+                        "board_key": "bsek",
+                        "class_num": _det_class,
+                    },
+                    normalized_intake, user_text,
+                    progress=progress, institution_id=institution_id,
+                )
+            except Exception:  # noqa: BLE001 — research never kills a paper turn
+                _bsek_research_bundle = None
+            if _bsek_research_bundle is not None:
+                try:
+                    _pat_parsed = pb.parse_pattern_sections(
+                        str(_bsek_research_bundle.get("content_text") or "")
+                        + "\n" + "\n".join(
+                            str((m or {}).get("excerpt") or "")
+                            for m in (_bsek_research_bundle.get("material") or [])
+                        )
+                    )
+                except Exception:  # noqa: BLE001 — a parse never kills the turn
+                    _pat_parsed = None
+                if _pat_parsed:
+                    _pattern_research = {
+                        "source_kind": "pattern_research",
+                        "status": "ready",
+                        "title": str(_bsek_research_bundle.get("title") or "BSEK research"),
+                        "pattern": _pat_parsed,
+                    }
+        else:
+            try:
+                _pattern_research = pb.research_board_pattern(
+                    db, _det_board, _det_board_label, _det_class, _det_subject,
+                    institution_id=institution_id, progress=progress,
+                )
+            except Exception:  # noqa: BLE001 — research never kills a paper turn
+                _pattern_research = None
+
     # THE PAPER BLUEPRINT + THE PAST-CONTEXT CACHE (#99, user mandate: "it's
     # not properly planning, doing calculations, didn't researched that how
     # the model paper looks etc etc so fix it. have a past context cache"):
@@ -5718,6 +6139,8 @@ def run_agent_turn(
     # carries the turn even when research is dark. THE LINEAGE LAW: a
     # follow-up variant turn ("make it unsolved") builds on the SAME brief
     # the research rode — the blueprint gate reads the lineage too.
+    # THE RESEARCH-FIRST ORDER (#8-a): `pattern_research` (parsed above) is
+    # applied to every fresh build BEFORE the coded tiers could matter.
     _blueprint: Optional[Dict[str, Any]] = None
     _blueprint_note_text = ""
     if _paper_brief and _exam_ask(_paper_brief):
@@ -5726,6 +6149,7 @@ def run_agent_turn(
                 db, user_text[:400], normalized_intake,
                 institution_id=institution_id,
                 research_bundle=_prediction_bundle,
+                pattern_research=_pattern_research,
             )
         except Exception:  # noqa: BLE001 — the blueprint never kills a turn
             _blueprint = None
@@ -5738,35 +6162,21 @@ def run_agent_turn(
                     "Board pattern tayyar hai — Section A/B/C ka plan aur marks "
                     "hisaab code se ho chuka"
                     + (
-                        " (web research bhi shamil hai)"
-                        if _prediction_bundle
-                        else " (memory se — repeat asks ab instant hain)"
+                        " (research-first: web ke asli pattern se)"
+                        if _pattern_research and _pattern_research.get("pattern")
+                        else (
+                            " (web research bhi shamil hai)"
+                            if _prediction_bundle
+                            else " (memory se — repeat asks ab instant hain)"
+                        )
                     )
                 ),
             })
 
-    # THE MANDATORY BSEK RESEARCH (#104, the user's exact words: "it should
-    # research the web pattern which is like the given attached pdf, just
-    # make it use web search and code execution tool"): a Board of Secondary
-    # Education Karachi paper NEVER writes from memory alone — the four
-    # probe wave (model papers, past papers, YouTube coaches) runs HERE,
-    # before any section exists, deterministic and wall-capped. The facts
-    # ride into every section prompt (the blueprint's research_note refreshes
-    # the plan; the bundle joins state["book_sources"] so bs.author_note's
-    # digest reaches the section briefs), and a dead wave says so honestly —
-    # a fabricated pattern is never written.
-    _bsek_research_bundle: Optional[Dict[str, Any]] = None
-    if _blueprint is not None and str(_blueprint.get("board_key") or "") == "bsek":
-        try:
-            _bsek_research_bundle = _bsek_mandatory_research(
-                db, _blueprint, normalized_intake, user_text,
-                progress=progress, institution_id=institution_id,
-            )
-        except Exception:  # noqa: BLE001 — research never kills a paper turn
-            _bsek_research_bundle = None
-        if _bsek_research_bundle is not None:
-            _bsek_facts = _bsek_research_facts(_bsek_research_bundle)
-            if _bsek_facts:
+    if _bsek_research_bundle is not None:
+        _bsek_facts = _bsek_research_facts(_bsek_research_bundle)
+        if _bsek_facts:
+            if _blueprint is not None:
                 # the blueprint's research note refreshes (and rides the
                 # state dict the sectioned round reads), the chat contents
                 # get the same facts — both brains ground on the wave.
@@ -5775,12 +6185,26 @@ def run_agent_turn(
                     + _bsek_facts
                 )
                 _blueprint_note_text = pb.blueprint_note(_blueprint)
-                contents = contents + "\n\n" + (
-                    "BSEK LIVE RESEARCH (the pre-research wave ran before any "
-                    "question is written — ground the question shapes and "
-                    "topics in these sources; never invent beyond them): "
-                    + _bsek_facts
-                )
+            contents = contents + "\n\n" + (
+                "BSEK LIVE RESEARCH (the pre-research wave ran before any "
+                "question is written — ground the question shapes and "
+                "topics in these sources; never invent beyond them): "
+                + _bsek_facts
+            )
+
+    # THE PINNED CONTEXT BLOCK (#8-a): appended AFTER the blueprint resolved
+    # so the pin carries (a) the original ask, (b) the current document and
+    # (c) the SAME blueprint this turn resolved — ahead of the recent-turn
+    # window, on the chat brain's contents (which ride the author calls too).
+    _pin_state = {
+        "_original_ask": _orig_ask,
+        "paper": paper,
+        "document": document,
+        "_blueprint_note": _blueprint_note_text,
+    }
+    _pin_block = pinned_paper_context(_pin_state)
+    if _pin_block and isinstance(contents, str):
+        contents = contents + "\n\n" + _pin_block
 
     image_processed = False
     image_urls: List[str] = []
@@ -5854,6 +6278,14 @@ def run_agent_turn(
         # follow-up turn's section briefs ride BOTH — the questions stay on
         # the teacher's syllabus instead of drifting off-paper.
         "_paper_brief": _paper_brief,
+        # THE PINNED CONTEXT LAW (#8-a): the session's ORIGINAL ask — every
+        # document-editing model call reads it via pinned_paper_context so
+        # the paper's origin never falls out of any turn window.
+        "_original_ask": _orig_ask,
+        # THE ZERO-LATIN VALIDATOR'S LOG SLOT (#8-a): the sectioned round
+        # records its latin_check here; the author candidate stamps it onto
+        # the landed artifact's metadata.
+        "_latin_check": None,
     }
     if _book_bundle is not None:
         state["book_sources"] = [_book_bundle]

@@ -224,6 +224,13 @@ paper" means THIS year's paper; a stale year is a bug.
     any sweep: renumber the survivors cleanly, recompute every printed marks line and the
     total, and keep page economy honest. Everything the words do NOT name stays EXACTLY
     as-is: same order, same sections, same style block, same header, same wording.
+13. ZERO-LATIN PAPERS (#8-a, hard — user mandate: "no fucking use of any english thing in
+    an urdu langauge paper like islamiat or anything"): an Urdu/Sindhi/Arabic paper carries
+    NO Latin-script words — not "(MCQs)", not "SECTION", not "Marks", not "OR", not "Note".
+    Write معروضی سوالات / معروضي سوال, حصہ / حصو, نمبر, یا, نوٹ instead. ONLY these may
+    stay Latin: mathematical digits/symbols, single-letter math variables riding
+    digits/symbols, and abbreviated units (cm, m, kg, ml, °C, %). A proper noun with an
+    Urdu/Sindhi form is written in that script.
 
 {_HONORIFIC_RULE}"""
 
@@ -235,8 +242,14 @@ paper" means THIS year's paper; a stale year is a bug.
 ### RULE 6 — EXAM STRUCTURE (the regional paper law): per-section marks adding to the total.
 STEM — A: MCQs/objective, B: short answers, C: long/detailed.
 LANGUAGE subjects — A: MCQs, B: a FEW short answers, C: GRAMMAR (noun/verb/gender/plural/
-idioms/translation) — long essays do NOT belong there. PRIMARY (Class 1-5): generous ruled
-answer lines under every question, bigger type, fewer questions.
+idioms/translation) — long essays do NOT belong there. PRIMARY (Class 1-5): bigger type,
+fewer questions — and THE ANSWER-LINES DEFAULT LAW (#8-a, hard, user mandate: "never
+default to answer lines in any case of a question paper of what ever subject or document
+until the users explicitly asks for one"): NO ruled answer lines, writing space or blank
+lines on ANY paper of ANY subject by default — they render ONLY when the teacher's own
+words explicitly asked for them ("answer lines", "ruled lines", "جواب کی لکیروں",
+"جوابي لڪيرن", "خطوط", "with lines to write"). A silent ask means question-only, every
+subject, every class.
 
 ### RULE 11 — YOUR PYTHON EYES & HANDS — CODE EXECUTION (user mandates: "use code execution
 on paper model"; "add fewshots of complete thoughts and code execution processes and how to
@@ -274,8 +287,9 @@ CORRECT thinking (condensed):
   - Chapter discipline: every question comes from chapters 2, 3 or 4 — one question per
     concept, no chapter named outside the three.
   - THEN the HTML: header block (title/class/subject/marks/time), Section A boxed MCQs,
-    Section B short answers with marks per question, Section C long questions with ruled
-    space; the marks line prints under each section heading.
+    Section B short answers with marks per question, Section C long questions (question
+    only — the teacher asked for no answer lines, so no ruled space prints); the marks
+    line prints under each section heading.
 WRONG (never): writing questions first and forcing the marks to fit afterwards; inventing
   a chapter 5; printing a school name nobody gave; 37 marks printed as 40.
 
@@ -807,6 +821,82 @@ def compact_view(artifact: Optional[Dict[str, Any]], chars: int = 1800) -> str:
     )
 
 
+# THE PINNED SKELETON BUDGETS (#8-a): a huge document cannot ride whole —
+# the skeleton keeps the model's memory of the paper STRUCTURED and bounded
+# instead of trimmed-away.
+_SKELETON_HEADINGS_MAX = 40
+_SKELETON_BODY_CHARS = 8000
+
+
+def skeleton_view(
+    artifact: Optional[Dict[str, Any]], body_chars: int = _SKELETON_BODY_CHARS
+) -> str:
+    """THE PINNED DOCUMENT SKELETON (#8-a, the context-that-never-forgets
+    law): when the current document's html is too big to ride whole on every
+    model call, THIS is what rides instead — never nothing. It carries the
+    paper's STRUCTURE (every heading and section title, the marks/instruction
+    lines) plus the first `body_chars` of visible body text, so a follow-up
+    turn keeps its memory of the paper's shape (headings + section list +
+    marks lines) even when the full html is out of budget. The full html
+    still rides edits (`current_html`) — the skeleton is the ALWAYS-carried
+    structural floor."""
+    if not artifact or artifact.get("kind") != "html":
+        return ""
+    html = artifact.get("html") or ""
+    title = str(artifact.get("title") or "Document")
+    heads: List[str] = []
+    for m in re.finditer(r"<(h[1-4])[^>]*>(.*?)</\1\s*>", html, flags=re.S | re.I):
+        txt = re.sub(r"<[^>]+>", " ", m.group(2))
+        txt = re.sub(r"\s+", " ", txt).strip()
+        if txt and txt not in heads:
+            heads.append(txt[:160])
+        if len(heads) >= _SKELETON_HEADINGS_MAX:
+            break
+    # the marks/instruction lines the section headings alone can miss
+    marks_lines: List[str] = []
+    text_all = re.sub(r"<style.*?</style>", " ", html, flags=re.S | re.I)
+    text_all = re.sub(r"<[^>]+>", "\n", text_all)
+    for line in text_all.splitlines():
+        t = re.sub(r"\s+", " ", line).strip()
+        if not t or t in heads:
+            continue
+        if re.search(
+            r"\d+\s*[x×]\s*\d+|marks?\b|نمبر|مارڪون|کل نمبر|ڪل نمبر|Marks|%"
+            r"|\(\s*(?:Page|صفحہ|صفحو)\s",
+            t,
+            re.IGNORECASE,
+        ):
+            if t[:120] not in marks_lines:
+                marks_lines.append(t[:120])
+        if len(marks_lines) >= 18:
+            break
+    body = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", text_all)).strip()
+    return (
+        f"DOCUMENT SKELETON — {title} "
+        f"({artifact.get('pages') or 1} A4 page(s), v{artifact.get('current')}):\n"
+        "HEADINGS/SECTIONS (in order):\n"
+        + "\n".join(f"  - {h}" for h in heads)
+        + "\nMARKS / INSTRUCTION LINES:\n"
+        + "\n".join(f"  - {mk}" for mk in marks_lines)
+        + f"\nBODY TEXT (first {body_chars} chars):\n{body[:body_chars]}"
+    )
+
+
+def visible_text(html: str, max_chars: int = 6000) -> str:
+    """The visible text of an html document (style stripped, tags dropped,
+    entities unescaped) — the ZERO-LATIN validator's view of an authored
+    single-call paper (#8-a): only what would PRINT is scanned, never the
+    CSS or the tag attributes. Entities are unescaped so `&quot;` can never
+    masquerade as a Latin word."""
+    import html as _html_mod
+
+    text = re.sub(r"<style.*?</style>", " ", html or "", flags=re.S | re.I)
+    text = re.sub(r"<script.*?</script>", " ", text, flags=re.S | re.I)
+    text = re.sub(r"<[^>]+>", " ", text)
+    text = _html_mod.unescape(text)
+    return re.sub(r"\s+", " ", text).strip()[:max_chars]
+
+
 # ---------------------------------------------------------------------------
 # The author call — one strong-model round, complete HTML out
 # ---------------------------------------------------------------------------
@@ -1260,6 +1350,8 @@ __all__ = [
     "next_doc_id",
     "sanitize_document_html",
     "select_version",
+    "skeleton_view",
     "strip_artifact_tags",
+    "visible_text",
     "vision_fix_instruction",
 ]

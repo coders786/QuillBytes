@@ -1198,11 +1198,29 @@ def vision_qa(
         raise HTTPException(status_code=409, detail="That document is not the live one anymore")
 
     html = doc.get("html") or ""
+    # THE PINNED CONTEXT LAW (#8-a, the context-that-never-forgets mandate):
+    # the QA-fix turn RE-MODELS the document — it must carry the session's
+    # ORIGINAL ask (the first teacher message, read from the FULL history,
+    # never the last 6 messages whose window forgets after 4-5 iterations),
+    # or the rewrite hallucinates a paper the teacher never asked for. The
+    # recent spec still rides beneath the pin.
+    _orig_ask = ""
+    for _m in (s.messages or []):
+        if isinstance(_m, dict) and _m.get("role") == "teacher":
+            _t = str(_m.get("text") or "").strip()
+            if _t:
+                _orig_ask = _t[:1500]
+                break
     spec = " ".join(
         str(m.get("text") or "")
         for m in (s.messages or [])[-6:]
         if m.get("role") == "teacher"
     )[:1200]
+    if _orig_ask:
+        spec = (
+            f"SESSION'S ORIGINAL ASK (pinned — the document must stay the paper "
+            f"the teacher first asked for): {_orig_ask}\nRECENT SPEC: {spec}"
+        )
 
     analysis: Dict[str, Any] = {"verdict": "unknown", "issues": [], "fix_brief": ""}
     try:
@@ -1226,6 +1244,14 @@ def vision_qa(
     # SELF-HEALING: one autonomous rewrite with the VLM's findings as the
     # instruction; the corrected document lands as a NEW versioned state.
     instruction = arch.vision_fix_instruction(analysis.get("issues") or [], analysis.get("fix_brief") or "")
+    # THE PINNED CONTEXT LAW (#8-a): the rewrite instruction carries the
+    # session's original ask — the QA fix changes LAYOUT, never the paper's
+    # identity (the language the teacher asked, the sections, the marks).
+    if _orig_ask:
+        instruction = (
+            instruction
+            + f"\n\nSESSION'S ORIGINAL ASK (pinned — keep the rewrite faithful to it): {_orig_ask}"
+        )
     base_html, _base_id = templates_library.template_html(str(doc.get("template") or ""))
     gen_language = doc.get("language") or s.language or "english"
     try:

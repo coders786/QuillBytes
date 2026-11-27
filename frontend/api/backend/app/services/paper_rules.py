@@ -13,7 +13,236 @@ notes and student identity never reach any export.
 """
 
 import re
-from typing import Dict, List, Tuple
+from typing import Any, Dict, List, Tuple
+
+# =========================================================================
+# THE ANSWER-LINES DEFAULT LAW (#8-a, user mandate verbatim: "never default
+# to answer lines in any case of a question paper of what ever subject or
+# document until the users explicitly asks for one."):
+# every question paper / document renders QUESTION ONLY by default — ruled
+# answer lines, writing space and blank lines render ONLY when the teacher's
+# OWN WORDS explicitly asked for them. The detector below is the ONE shared
+# law: every renderer path (the sectioned author's ctx, the single-call
+# author's constitution, the compose chat, the vision-QA fix) reads it, so
+# the default can never drift back to True on one path while another
+# flipped. DEFAULT = False when the ask is silent.
+# =========================================================================
+
+_ANSWER_LINES_ASK_RE = re.compile(
+    r"\banswer\s*lines?\b"
+    r"|\b ruled\s*lines?\b|\bruled?\s+(?:answer\s*)?lines?\b"
+    r"|\bwriting\s*lines?\b"
+    r"|\bblank\s*lines?\b"
+    r"|\bwith\s+lines\s+to\s+write\b"
+    r"|\blines?\s+to\s+write\b"
+    r"|\bwrite\s+on\s+lines\b"
+    r"|\banswer\s*space\b|\bwriting\s*space\b"
+    r"|\blined\s*(?:paper|sheet)?\b"
+    # Roman Urdu / Urdu / Sindhi: "answer lines chahiye", "jawab ki lakeeren",
+    # "جواب کی لکیروں", "جوابي لڪيرن", "خطوط" (lines — the mandate's own word)
+    r"|\banswers?\s*lines?\s*(?:chahiye|chaie|chahida|g?hinzan)?\b"
+    r"|\bjawab(?:at)?\s*ki\s*(?:lakeer|likhai|lines?)\w*\b"
+    r"|\blakeer\w*\s*(?:ke\s*sath|wala|wali|dal)\w*\b"
+    r"|جواب(?:ات)?\s*(?:کی|كي|جي)?\s*(?:لکیروں|لکیرو|لڪيرن|لڪيرون|لائن)"
+    r"|لکیروں|لڪيرون|لائنون"
+    r"|خطوط"
+    # the mandate's own Urdu keyword: "خطوط برای جواب" (lines for answers;
+    # برائے is the proper Urdu form — both spellings count)
+    r"|خطوط\s*(?:برای|برائے|براء)\s*جواب"
+    # bare "with lines" / "add lines" (the mandate lists "with lines") —
+    # guarded against the non-request reading "with lines 3 to 9" (a line
+    # NUMBER reference never asks for ruled space)
+    r"|\bwith\s+lines?\b(?!(?:\s*[0-9۰-۹]))"
+    r"|\badd\s+(?:answer\s+|ruled\s+|writing\s+|some\s+)?lines?\b"
+    # Sindhi "جوابي لڪيرن" / "لڪيرون ڏيون" shapes
+    r"|لڪير\w*\s*(?:ڏي|گوڻن|سٺو|سان)",
+    re.IGNORECASE,
+)
+
+
+def wants_answer_lines(*texts: Any) -> bool:
+    """True ONLY when the teacher's own words explicitly asked for ruled
+    answer lines / writing lines (#8-a mandate above). EVERY renderer path
+    reads this one helper; a silent ask means False — never a default-on
+    ruled sheet. Ride-along texts join the scan (the accumulated brief), so
+    "add answer lines" on a follow-up turn flips the paper's renderer too.
+    NOTE: the unsolved/question-only ask (`_UNSOLVED_ASK_RE` in
+    compose_agent) still outranks this — an explicit "no answer lines"
+    never renders lines."""
+    blob = " ".join(str(t or "") for t in texts)
+    return bool(_ANSWER_LINES_ASK_RE.search(blob))
+
+
+# =========================================================================
+# THE ZERO-LATIN LAW (#8-a, user mandate verbatim: "no fucking use of any
+# english thing in an urdu langauge paper like islamiat or anything"):
+# an Urdu/Sindhi (or Arabic) paper carries NO Latin-script words — not
+# "(MCQs)", not "(20%)", not "SECTION", not "Marks", not "OR". The only
+# allowed exceptions: mathematical digits/symbols, single-letter math
+# variables riding digits/symbols (x, y beside =, +, ۰-۹), and the
+# abbreviated units of the matric syllabus (cm, m, kg, ml, °C …).
+# This validator is DETERMINISTIC and runs on every generated Urdu/Sindhi
+# paper (question text, options, translations) — violations earn ONE
+# corrective model pass (the driver lives in compose_agent; the scanning
+# primitives live here so every path scans identically).
+# =========================================================================
+
+# any run of 2+ Latin letters — the violation candidate. Single letters are
+# exempt by the pattern itself (math variables: "x + 2", "5 kg" — the unit
+# whitelist below answers the two-letter ones).
+_LATIN_RUN_RE = re.compile(r"[A-Za-z]{2,}")
+
+# abbreviated units + the math/notation tokens a matric paper may keep.
+# Everything else is a VIOLATION (the mandate names none besides these).
+_LATIN_UNITS = {
+    "cm", "mm", "km", "kg", "mg", "ml", "ms",
+    "m", "g", "l", "s", "h",  # single-letter units (a 2+-run regex never
+    # yields these, kept for callers that scan 1+ runs)
+    "nc", "ac", "dc",  # electrical notation that rides digits (2V AC etc.)
+    "ph",
+}
+
+# THE CHEMISTRY EXEMPTION (#8-a refinement): a Latin run DIRECTLY ADJACENT
+# to a digit or math symbol is the mandate's own "adjacent to
+# digits/symbols" exception carried to 2-letter runs — CO2, H2SO4, x2, 3V,
+# 45° etc. are CONTENT (chemistry formulas, math expressions), never stray
+# English. A run surrounded by spaces/letters stays a violation.
+_ADJACENT_MATH_RE = re.compile(
+    r"(?<=[0-9۰-۹=+×÷%°^])[A-Za-z]{2,}|[A-Za-z]{2,}(?=[0-9۰-۹=+×÷%°^])"
+)
+
+# an explicit "no English on the paper" whitelist is NONE beyond the units —
+# proper nouns must be written in Urdu/Sindhi script (they have forms) or be
+# rewritten by the corrective pass.
+
+
+def latin_violations(text: str) -> List[str]:
+    """The Latin runs in one string that the ZERO-LATIN LAW forbids —
+    deduped, order-preserved. Whitelist: the abbreviated units above, and
+    any run adjacent to a digit/math symbol (chemistry formulas and math
+    expressions ride digits — CO2, x2, 3V are content, not English)."""
+    out: List[str] = []
+    seen: set = set()
+    for m in _LATIN_RUN_RE.finditer(str(text or "")):
+        tok = m.group(0).strip()
+        if tok.lower() in _LATIN_UNITS:
+            continue
+        # the adjacency exemption: does a math/digit-adjacent occurrence of
+        # THIS run exist anywhere in the text?
+        if _ADJACENT_MATH_RE.search(str(text or "")) and tok in set(
+            _ADJACENT_MATH_RE.findall(str(text or ""))
+        ):
+            continue
+        if tok not in seen:
+            seen.add(tok)
+            out.append(tok)
+    return out
+
+
+def scan_section_items_latin(items: List[Any]) -> List[Dict[str, Any]]:
+    """The ZERO-LATIN scan over one section's authored items ({q, options,
+    translation?}). Returns one record per violating item:
+    {"index", "field", "violations": [...], "text": <the exact offending
+    string>} — the mandate (feed the corrective pass exactly the violating
+    strings) needs the STRING ITSELF riding the record: the rewrite prompt
+    prints `<<<{record['text']}>>>` verbatim, so a text-less record would
+    order the model to rewrite `<<<None>>>` (the #8-a corrective pass was
+    blind until this field landed)."""
+    found: List[Dict[str, Any]] = []
+    for i, it in enumerate(items or []):
+        if not isinstance(it, dict):
+            continue
+        for field in ("q", "text", "question_text_verbatim", "translation", "translation_verbatim"):
+            v = it.get(field)
+            if isinstance(v, str) and v.strip():
+                viol = latin_violations(v)
+                if viol:
+                    found.append({
+                        "index": i, "field": field, "violations": viol,
+                        "text": v[:600],
+                    })
+        opts = it.get("options")
+        if isinstance(opts, list):
+            for j, o in enumerate(opts):
+                if isinstance(o, str) and o.strip():
+                    viol = latin_violations(o)
+                    if viol:
+                        found.append({
+                            "index": i, "field": f"options[{j}]", "violations": viol,
+                            "text": o[:600],
+                        })
+    return found
+
+
+def scan_sections_latin(sections_data: List[Any]) -> Dict[str, Any]:
+    """The ZERO-LATIN scan over a whole authored paper's sections
+    ([{"instructions","items"}]). Returns {"violations_before": N,
+    "records": [...], "clean": bool} — N counts violation FIELDS (one field
+    carrying 3 Latin runs counts once for the pass, but the runs list rides
+    the record)."""
+    records: List[Dict[str, Any]] = []
+    for si, sec in enumerate(sections_data or []):
+        if not isinstance(sec, dict):
+            continue
+        instr = sec.get("instructions")
+        if isinstance(instr, str) and instr.strip():
+            viol = latin_violations(instr)
+            if viol:
+                records.append({
+                    "section": si, "field": "instructions", "violations": viol,
+                    "text": instr[:600],
+                })
+        for rec in scan_section_items_latin(sec.get("items") or []):
+            rec = dict(rec)
+            rec["section"] = si
+            records.append(rec)
+    return {
+        "violations_before": len(records),
+        "records": records,
+        "clean": not records,
+    }
+
+
+def scan_paper_latin(paper: Dict[str, Any]) -> Dict[str, Any]:
+    """The ZERO-LATIN scan over a legacy JSON paper (the ExamPaperExtraction
+    dump the compose chat carries): question_text / options / translation of
+    every section's items. Same shape as scan_sections_latin."""
+    records: List[Dict[str, Any]] = []
+    for si, sec in enumerate((paper or {}).get("sections") or []):
+        if not isinstance(sec, dict):
+            continue
+        for key in ("section_title", "section_instructions"):
+            v = sec.get(key)
+            if isinstance(v, str) and v.strip():
+                viol = latin_violations(v)
+                if viol:
+                    records.append({
+                        "section": si, "field": key, "violations": viol,
+                        "text": v[:600],
+                    })
+        for rec in scan_section_items_latin(sec.get("items") or []):
+            rec = dict(rec)
+            rec["section"] = si
+            records.append(rec)
+    return {
+        "violations_before": len(records),
+        "records": records,
+        "clean": not records,
+    }
+
+
+def latin_check_record(
+    violations_before: int, fixed: bool, remaining: int
+) -> Dict[str, Any]:
+    """The honest validator log that rides the paper/section dict (the
+    mandate: never silently ship an Urdu paper full of English — the log
+    lands on the artifact metadata as `latin_check`)."""
+    return {
+        "violations_before": int(violations_before),
+        "fixed": bool(fixed),
+        "remaining": int(remaining),
+    }
+
 
 # --- lines that carry SOLUTIONS on solved papers — never exported ----------
 # "صحيح جواب: ..." (correct-answer box), "جواب: ..." (answer line),

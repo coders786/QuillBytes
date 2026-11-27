@@ -48,7 +48,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.config import settings
 from app.schemas.extraction import ExamPaperExtraction
-from app.services.paper_rules import sanitize_generated_paper
+from app.services.paper_rules import sanitize_generated_paper, scan_paper_latin, latin_check_record
 # THE LITE HIGH-THINKING LAW (#104): the Paper Companion's lite brain rides
 # the ONE centralized paper thinking helper — paper stages on a lite model
 # think HIGH (the mandate: "high thinking for lite model for paper creation
@@ -289,6 +289,22 @@ _IMAGE_TURN_NOTE = """The teacher sent a photo (attached). Read everything you c
 # reply parsing
 # ---------------------------------------------------------------------------
 
+# THE ZERO-LATIN VALIDATOR'S RTL GATE (#8-a): the validator only speaks on
+# Urdu/Sindhi (Arabic-script) papers — an English paper's Latin words are
+# the point, not a violation.
+_RTL_SCRIPT_RE = re.compile(r"[\u0600-\u06FF]")
+
+
+def _paper_is_rtl(paper: Dict[str, Any]) -> bool:
+    """True when the composed paper's own strings carry Arabic script —
+    the Urdu/Sindhi/Arabic medium the ZERO-LATIN LAW governs."""
+    try:
+        blob = json.dumps(paper or {}, ensure_ascii=False)
+    except Exception:  # noqa: BLE001 — a sick dump never kills the scan
+        return False
+    return bool(_RTL_SCRIPT_RE.search(blob))
+
+
 def _parse_paper_blob(blob: str) -> Optional[Dict[str, Any]]:
     """Salvage + validate the model's paper JSON. Returns a clean dict (the
     ExamPaperExtraction dump) or None. Truncated output is repaired with the
@@ -480,6 +496,85 @@ def _with_retry_note(contents: Any, note: str) -> Any:
     return contents + note
 
 
+# THE PINNED PAPER BUDGET (#8-a): the current paper rides EVERY turn whole
+# when it fits; past this cap it rides as a bounded skeleton instead — the
+# SHAPE (header, every section's title/instruction/count/marks) plus the
+# first body chars is never lost to a token ceiling (the mandate: the model
+# must "remember the context of the chat", and a truncated fragment of the
+# paper is exactly the memory failure it names).
+_PAPER_PIN_MAX_CHARS = 24_000
+_PAPER_PIN_BODY_CHARS = 8_000
+
+
+def _paper_pin_view(paper_json: Optional[str]) -> str:
+    """The pinned (b) view of the current paper: whole JSON under the
+    budget, else a deterministic skeleton — header summary + one line per
+    section (title, instruction, item count, marks sum) + the first
+    `_PAPER_PIN_BODY_CHARS` of question text (RTL-safe: plain slicing, no
+    bidi processing — the model reads raw script fine)."""
+    s = (paper_json or "").strip()
+    if not s or s.startswith("(no paper yet"):
+        return s or "(no paper yet — none exists)"
+    if len(s) <= _PAPER_PIN_MAX_CHARS:
+        return s
+    try:
+        data = json.loads(s)
+    except Exception:  # noqa: BLE001 — a sick JSON rides capped, not dead
+        return s[:_PAPER_PIN_MAX_CHARS]
+    if not isinstance(data, dict):
+        return s[:_PAPER_PIN_MAX_CHARS]
+    lines: List[str] = [
+        "PAPER SKELETON (the paper grew past the pin budget — the structure "
+        "below is the CONTRACT; keep every listed section and count):"
+    ]
+    header = data.get("header") or {}
+    if isinstance(header, dict):
+        hbits = [
+            f"{k}={header.get(k)}"
+            for k in (
+                "exam_title", "class_or_grade", "subject_name",
+                "date_or_session", "total_marks",
+            )
+            if header.get(k) is not None
+        ]
+        if hbits:
+            lines.append("HEADER: " + " · ".join(hbits))
+    body_parts: List[str] = []
+    for si, sec in enumerate(data.get("sections") or []):
+        if not isinstance(sec, dict):
+            continue
+        items = [it for it in (sec.get("items") or []) if isinstance(it, dict)]
+        marks_sum = 0
+        for it in items:
+            try:
+                marks_sum += float(it.get("assigned_marks") or 0)
+            except (TypeError, ValueError):
+                pass
+        lines.append(
+            f"SECTION {si + 1}: {str(sec.get('section_title') or '')[:120]} — "
+            f"{len(items)} questions"
+            + (f", {int(marks_sum)} marks" if marks_sum else "")
+            + (
+                f" | instructions: {str(sec.get('section_instructions') or '')[:200]}"
+                if sec.get("section_instructions")
+                else ""
+            )
+        )
+        for it in items:
+            q = str(it.get("question_text_verbatim") or "").strip()
+            if q:
+                body_parts.append(q)
+            tr = str(it.get("translation_verbatim") or "").strip()
+            if tr:
+                body_parts.append(tr)
+    lines.append("BODY TEXT (first chars of every question, in order):")
+    lines.append("\n".join(body_parts)[:_PAPER_PIN_BODY_CHARS])
+    skeleton = "\n".join(lines)
+    if len(skeleton) > _PAPER_PIN_MAX_CHARS:
+        skeleton = skeleton[:_PAPER_PIN_MAX_CHARS]
+    return skeleton
+
+
 # ---------------------------------------------------------------------------
 # engine turn — ONE dispatch, never retried (user mandate, 2026-11-14)
 # ---------------------------------------------------------------------------
@@ -579,8 +674,34 @@ def _build_user_content(
             f"\nINTAKE CHECKLIST (what the teacher has told you so far — never re-ask a "
             f"filled field):\n{json.dumps(intake, ensure_ascii=False)}\n"
         )
+    # THE PINNED CONTEXT LAW (#8-a, the context-that-never-forgets mandate:
+    # "sometimes later after 4-5 iterates the model forgets about the paper
+    # and starts hallucination ... it should remember the context of the
+    # chat"): the session's ORIGINAL ask — the FIRST teacher message, read
+    # from the FULL history, never the recent-turn window — rides EVERY
+    # turn ABOVE the transcript. Pin (b) rides too: the current paper whole
+    # when it fits the budget, else its bounded SKELETON (header + section
+    # list + counts/marks + the first body chars) — a 5-iteration paper that
+    # grew past the budget must never ride as a truncated fragment (pin
+    # (c) the blueprint is the paper itself here — the chat engine's JSON
+    # paper IS the plan, there is no separate blueprint object).
+    original_ask = ""
+    for m in history or []:
+        if not isinstance(m, dict) or m.get("role") != "teacher":
+            continue
+        t = str(m.get("text") or "").strip()
+        if t:
+            original_ask = t[:1500]
+            break
+    pinned_block = (
+        f"SESSION'S ORIGINAL ASK (pinned — never trimmed; every iteration "
+        f"must stay faithful to it):\n{original_ask}\n\n"
+        if original_ask
+        else ""
+    )
     return (
-        f"CURRENT PAPER (authoritative latest — edit from this state):\n{paper}\n"
+        f"{pinned_block}"
+        f"CURRENT PAPER (authoritative latest — edit from this state):\n{_paper_pin_view(paper)}\n"
         f"{intake_block}\n"
         f"RECENT CONVERSATION:\n{transcript}\n\n"
         f"TEACHER'S NEW MESSAGE:\n{user_text.strip()}"
@@ -734,6 +855,76 @@ def run_compose_turn(
     hygiene: List[str] = []
     if new_paper is not None:
         new_paper, hygiene = sanitize_generated_paper(new_paper)
+
+    # THE ZERO-LATIN VALIDATOR (#8-a, user mandate: "no fucking use of any
+    # english thing in an urdu langauge paper like islamiat or anything"):
+    # a composed Urdu/Sindhi paper is scanned question-by-question; any run
+    # of 2+ Latin letters outside the unit whitelist is a VIOLATION, and
+    # violations earn ONE corrective model pass (same client, a
+    # language-rewrite order feeding the exact violating strings) before
+    # the paper can land. The honest log rides the paper as `latin_check` —
+    # never silently ship an Urdu paper full of English.
+    if new_paper is not None and _paper_is_rtl(new_paper):
+        _scan = scan_paper_latin(new_paper)
+        # THE ORIGINAL COUNT IS PINNED FIRST (#8-a log honesty): the record's
+        # `violations_before` must report what the FIRST scan caught — a
+        # successful rewrite below replaces `_scan` with the rescan, and the
+        # pre-fix count would otherwise be lost (the metadata lied).
+        _viol_before = int(_scan["violations_before"])
+        if not _scan["clean"]:
+            _viol_bits: List[str] = []
+            for _rec in _scan["records"][:14]:
+                _viol_bits.extend(_rec.get("violations") or [])
+            _str_bits: List[str] = []
+            for _rec in _scan["records"][:10]:
+                _t = str(_rec.get("text") or "").strip()
+                if _t:
+                    _str_bits.append(f"- {_t[:220]}")
+            _latin_note = (
+                "\n\nSYSTEM NOTE — ZERO-LATIN LAW (hard): your paper is in Urdu/Sindhi "
+                "script but it still carries these Latin-script (English) words: "
+                + ", ".join(sorted(set(_viol_bits))[:24])
+                + ". Rewrite every affected question text, option and instruction FULLY "
+                "in Urdu/Sindhi script — ZERO Latin letters: no \"(MCQs)\", no \"SECTION\", "
+                "no \"Marks\", no \"OR\", no \"Note\" (write معروضی سوالات / حصہ / نمبر / "
+                "یا / نوٹ). ONLY digits/math symbols, single-letter variables beside "
+                "them and units (cm, kg, ml, °C) may stay Latin. The exact offending "
+                "strings, verbatim (rewrite each of these fully in Urdu/Sindhi script):\n"
+                + "\n".join(_str_bits)
+                + "\nResend the COMPLETE corrected paper in ONE "
+                f"{PAPER_START} ... {PAPER_END} block."
+            )
+            try:
+                _text_latin = _call_model(
+                    client, types, _with_retry_note(contents, _latin_note),
+                    system_instruction=system_prompt,
+                )
+                _reply_latin, _paper_latin, _changed_latin = _split_compose_reply(_text_latin)
+                if _paper_latin is not None:
+                    _rescan = scan_paper_latin(_paper_latin)
+                    if _rescan["violations_before"] < _viol_before:
+                        # the rewrite helped — it becomes the paper (the reply
+                        # text stays the original turn's words)
+                        new_paper = _paper_latin
+                        changed = True
+                        _remaining = int(_rescan["violations_before"])
+                        _fixed = bool(_rescan["clean"])
+                    else:
+                        _remaining = _viol_before
+                        _fixed = False
+                else:
+                    _remaining = _viol_before
+                    _fixed = False
+            except Exception:  # noqa: BLE001 — a dead rewrite never kills the turn
+                fix_note = fix_note or "latin-rewrite-failed"
+                _remaining = _viol_before
+                _fixed = False
+        else:
+            _remaining = _viol_before
+            _fixed = True
+        new_paper["latin_check"] = latin_check_record(
+            _viol_before, _fixed, _remaining
+        )
 
     return {
         "reply": reply,

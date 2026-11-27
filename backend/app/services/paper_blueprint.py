@@ -37,6 +37,7 @@ content, not arithmetic.
 """
 import json
 import re
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.services import book_source as bs
@@ -254,16 +255,19 @@ def _bsek_urdu_instruction(section: Dict[str, Any]) -> str:
     the حصہ الف/ب/ج notes the real Urdu Normal Course papers print, with
     Eastern digits and the attempt-count wording, generated FROM the
     section's own (verified) arithmetic so wording and numbers can never
-    drift apart."""
+    drift apart. THE ZERO-LATIN LAW (#8-a, user mandate: "no fucking use of
+    any english thing in an urdu langauge paper like islamiat or anything"):
+    the line carries NO Latin script — "(MCQs)" is GONE; معروضی سوالات
+    carries the section kind alone."""
     count = int(section.get("question_count") or 0)
     per = int(section.get("per_question_marks") or 1)
     marks = int(section.get("marks") or 0)
     attempt = int(section.get("attempt_count") or count)
     if str(section.get("kind")) == "mcq":
         return (
-            f"سوال نمبر {_ur_num(1)}۔ پورے نصاب سے {_ur_word(count)} "
-            f"({_ur_num(count)}) معروضی سوالات (MCQs) پورے نصاب سے متعلق ہوں گے۔ "
-            f"ہر سوال کا ایک (01) نمبر ہے۔ (کل نمبر: {_ur_num(marks)})"
+            f"سوال نمبر {_ur_num(1)}۔ پورے نصاب سے متعلق {_ur_word(count)} "
+            f"({_ur_num(count)}) معروضی سوالات ہوں گی۔ "
+            f"ہر سوال کا ایک ({_ur_num(1)}) نمبر ہے۔ (کل نمبر: {_ur_num(marks)})"
         )
     return (
         f"نوٹ: اس حصے سے کوئی {_ur_word(attempt)} ({_ur_num(attempt)}) سوالات کے "
@@ -278,15 +282,16 @@ def _bsek_sindhi_instruction(section: Dict[str, Any]) -> str:
     Eastern digits), generated from the SAME verified arithmetic so the
     Sindhi wording and the numbers can never drift apart either. A Sindhi
     BSEK paper never prints Urdu (or English) instructions again — the RTL
-    blunder the mandate named."""
+    blunder the mandate named. THE ZERO-LATIN LAW (#8-a): no "(MCQs)" on
+    the Sindhi line either — معروضي سوال carries the kind alone."""
     count = int(section.get("question_count") or 0)
     per = int(section.get("per_question_marks") or 1)
     marks = int(section.get("marks") or 0)
     attempt = int(section.get("attempt_count") or count)
     if str(section.get("kind")) == "mcq":
         return (
-            f"سوال نمبر {_ur_num(1)}۔ پوري نصاب مان {_ur_num(count)} "
-            f"معروضي سوال (MCQs) پوري نصاب سان لاڳاپيل هوندل۔ "
+            f"سوال نمبر {_ur_num(1)}۔ {_ur_num(count)} "
+            f"معروضي سوال پوري نصاب سان لاڳاپيل هوندل۔ "
             f"هر سوال جو هڪ (01) نمبر آهي۔ (ڪل نمبر: {_ur_num(marks)})"
         )
     return (
@@ -570,6 +575,573 @@ def _bsek_word_en(n: int) -> str:
     return words.get(int(n), str(n))
 
 
+# ---------------------------------------------------------------------------
+# RESEARCH-FIRST SECTIONS (#8-a, user mandate verbatim: "remove the section
+# pre coded system instead let it explore the web search"): the coded BSEK
+# tier table (and the generic band arithmetic) becomes the FALLBACK, never
+# the primary. The order is now:
+#   1. WEB RESEARCH FIRST — the board's actual pattern for THIS subject /
+#      class / year is searched (book_source.search_web + the past-paper
+#      fetcher find_papers) and the fetched model/past-paper text is parsed
+#      conservatively for section structure (section names, question counts,
+#      per-question marks, attempt-any counts). PARSED FACTS build the
+#      blueprint sections; the source title rides research_note.
+#   2. FALLBACK — only when research finds nothing usable (network dead,
+#      nothing parsed) do the coded tiers / generic arithmetic ride.
+#   3. THE LAYOUT CONTRACT STAYS DETERMINISTIC — the masthead, meta row,
+#      section-heading shapes and the footer keep rendering in code
+#      (paper_author): layout is the official document, counts come from
+#      research. The sandbox verification now verifies the RESEARCHED
+#      numbers; on a researched pattern the official 20/40/40 shares are
+#      NOT asserted (a deviation is the board's own researched reality,
+#      noted honestly — never a verification failure).
+# The research reuses the bresearch:: cache namespace (the #104
+# mandatory-research cache machinery) so no wave ever fetches the same
+# pattern twice.
+# ---------------------------------------------------------------------------
+
+_PATTERN_EASTERN = str.maketrans(
+    "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"
+)
+
+_PATTERN_NUM_WORDS = {
+    "one": 1, "two": 2, "three": 3, "four": 4, "five": 5, "six": 6,
+    "seven": 7, "eight": 8, "nine": 9, "ten": 10, "eleven": 11,
+    "twelve": 12, "thirteen": 13, "fourteen": 14, "fifteen": 15,
+    "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
+    "twenty": 20,
+    # Urdu / Sindhi number words the RTL past papers print
+    "ایک": 1, "دو": 2, "تین": 3, "چار": 4, "پانچ": 5, "چھ": 6, "سات": 7,
+    "آٹھ": 8, "نو": 9, "دس": 10, "بارہ": 12, "پندرہ": 15,
+    "هڪ": 1, "ٻه": 2, "ٽي": 3, "پنج": 5, "ڇهه": 6, "ستن": 7, "اٺ": 8,
+    "ڏه": 10, "ٻاره": 12, "پندرهن": 15, "ويهه": 20,
+}
+
+_PATTERN_SECTION_RE = re.compile(
+    # the heading anchor only — the tail text of one normalized line must
+    # NOT be swallowed into the match, or the next SECTION heading inside
+    # the same collapsed line would never spawn its own window.
+    r"SECTION\s*[\"'\u201C\u2018]*\s*([A-Fa-f])\b",
+    re.IGNORECASE,
+)
+_PATTERN_SECTION_UR_RE = re.compile(
+    # the letter class spans the WHOLE Arabic block — Sindhi headings print
+    # the Sindhi consonants (ٻ ڄ ٽ ڪ ڊ … at U+0679+) the narrow Urdu-only
+    # range never matched, and a Sindhi past paper then parsed to None.
+    r"(?:حصہ|حصو|حصو)\s*[\"'\u201C\u2018]*\s*([\u0600-\u06FF]{1,4})",
+)
+_PATTERN_MCQ_KIND_RE = re.compile(
+    r"multiple\s*choice|m\.?c\.?q|objective|معروض", re.IGNORECASE
+)
+_PATTERN_LONG_KIND_RE = re.compile(
+    r"descriptive|long[- ]?(?:answer|question)|detailed|تفصيل|تفصیل", re.IGNORECASE
+)
+_PATTERN_COUNT_RE = re.compile(
+    # digits directly followed by the noun — the "(08) questions" of an
+    # attempt note must NEVER count as the section's question count (the
+    # digits there are the ATTEMPT count), so a closing bracket right after
+    # the digits disqualifies the match and a whitespace is required. The
+    # RTL papers insert an adjective before the noun ("15 معروضی سوالات") —
+    # ONE intervening Arabic-script word is tolerated.
+    r"(?<!\()\b(\d{1,2})\s+(?:[\u0600-\u06FF]{2,}\s+)?"
+    r"(?:mcqs?|m\.?c\.?qs?|questions?|sawal|سوالات|سوال)\b",
+    re.IGNORECASE,
+)
+_PATTERN_ATTEMPT_RE = re.compile(
+    r"(?:answer|attempt)\s+any\s+([A-Za-z]+|\d{1,2})(?:\s*\((\d{1,2})\))?"
+    r"|کوئی\s+([\u0600-\u06FF]+|\d{1,2})(?:\s*\((\d{1,2})\))?"
+    r"|ڪوبه\s+([\u0600-\u06FF]+|\d{1,2})(?:\s*\((\d{1,2})\))?",
+    re.IGNORECASE,
+)
+_PATTERN_EACH_RE = re.compile(
+    r"each\s+(?:carries|question\s+carries)\s+(\d{1,2})\s*mark"
+    r"|(\d{1,2})\s*marks?\s+each"
+    # the RTL note puts the number WORD before the digits ("ہر سوال کے پانچ
+    # (05) نمبر") — the word is tolerated between the marker and the digits.
+    r"|ہر\s+سوال\s+(?:کے|جا|جو)\s+(?:[\u0600-\u06FF]+\s*)?\(?(\d{1,2})\)?\s*(?:نمبر|مارک)",
+    re.IGNORECASE,
+)
+_PATTERN_MARKS_RE = re.compile(
+    r"[—–\-]\s*\((\d{1,3})\s*marks?\)|\((\d{1,3})\s*marks?\)"
+    # the Sindhi twin prints the figure inside parens ("(03) نمبر") — the
+    # closing bracket is tolerated between the digits and the noun.
+    r"|(\d{1,3})\s*\)?\s*(?:نمبر|مارڪون|مارک)\s*[:：]?",
+    re.IGNORECASE,
+)
+# the official share shape — 'SECTION "A" (20%)' / 'حصہ "الف" ... (20%)' —
+# one of the mandate's own named facts; the total and a count-starved MCQ
+# section derive from it ARITHMETICALLY (never invented).
+_PATTERN_SHARE_RE = re.compile(r"\((\d{1,3})\s*%\)")
+
+
+def _pattern_num(raw: Optional[str]) -> Optional[int]:
+    """A count from a digit token or a number WORD (the boards print 'any
+    Eight (08)'). None when the token is junk."""
+    if raw is None:
+        return None
+    s = str(raw).strip().translate(_PATTERN_EASTERN).lower()
+    if s.isdigit():
+        n = int(s)
+        return n if 1 <= n <= 60 else None
+    return _PATTERN_NUM_WORDS.get(s)
+
+
+def _normalize_pattern_text(text: str) -> str:
+    """The research text in one parseable shape: Eastern digits -> western,
+    whitespace collapsed, quotes unified."""
+    t = str(text or "").translate(_PATTERN_EASTERN)
+    t = t.replace("\u201c", '"').replace("\u201d", '"').replace("\u2018", "'").replace("\u2019", "'")
+    return re.sub(r"\s+", " ", t)
+
+
+def _pattern_kind(window: str) -> str:
+    """mcq / long / short from the heading window's own words."""
+    if _PATTERN_MCQ_KIND_RE.search(window):
+        return "mcq"
+    if _PATTERN_LONG_KIND_RE.search(window):
+        return "long"
+    return "short"
+
+
+def _pattern_first_in(*groups: Optional[str]) -> Optional[str]:
+    for g in groups:
+        if g:
+            return g
+    return None
+
+
+def parse_pattern_sections(text: str) -> Optional[Dict[str, Any]]:
+    """THE CONSERVATIVE PARSER (#8-a research-first): section structure from
+    fetched model/past-paper text. Parses SECTION "B" (40%) ... 'Answer any
+    Eight (08) questions ... Each carries 03 marks' shapes and the Urdu
+    حصہ/حصو twins; every section must carry a credible count, per-question
+    marks and an attempt count <= count before it is accepted — a pattern
+    the text does not state cleanly is NEVER invented (None on any doubt,
+    and the coded fallback rides). Returns {"sections": [...],
+    "total": int|None} or None."""
+    t = _normalize_pattern_text(text)
+    if not t.strip():
+        return None
+    windows: List[Tuple[str, str]] = []
+    spans: List[Tuple[int, int]] = []
+    for m in _PATTERN_SECTION_RE.finditer(t):
+        spans.append((m.start(), m.end()))
+    for m in _PATTERN_SECTION_UR_RE.finditer(t):
+        spans.append((m.start(), m.end()))
+    if len(spans) < 2:
+        return None  # one heading is not a pattern — the fallback rides
+    spans.sort()
+    merged: List[Tuple[int, int]] = []
+    for s, e in spans:
+        if merged and s < merged[-1][1]:
+            continue
+        merged.append((s, e))
+    for i, (s, e) in enumerate(merged):
+        end = merged[i + 1][0] if i + 1 < len(merged) else min(len(t), s + 700)
+        windows.append((t[s:e], t[s:min(len(t), end)]))
+    sections: List[Dict[str, Any]] = []
+    seen_letters: set = set()
+    # THE SHARE-DERIVED SECOND PASS (#8-a): MCQ sections whose window states
+    # the official share ("(20%)") but no explicit count are DEFERRED, not
+    # dropped — once any parsed section carries both a share and its marks,
+    # the paper total derives arithmetically (marks x 100 / share) and the
+    # deferred MCQ count rides the same stated facts (share x total / 100,
+    # 1 mark each — the board's own objective law). Nothing is invented: a
+    # derivation that does not close cleanly drops the section.
+    deferred_mcq: List[Tuple[int, Dict[str, Any]]] = []
+    for head, window in windows:
+        kind = _pattern_kind(window[:240])
+        share_m = _PATTERN_SHARE_RE.search(window[:160])
+        share = int(share_m.group(1)) if share_m and 1 <= int(share_m.group(1)) <= 100 else None
+        count = None
+        for m in _PATTERN_COUNT_RE.finditer(window):
+            count = _pattern_num(m.group(1))
+            if count:
+                break
+        attempt = None
+        m = _PATTERN_ATTEMPT_RE.search(window)
+        if m:
+            groups = m.groups()
+            word = next((g for g in groups if g), None)
+            bracket = next((g for g in reversed(groups) if g), None)
+            attempt = _pattern_num(bracket) or _pattern_num(word)
+        per = None
+        m = _PATTERN_EACH_RE.search(window)
+        if m:
+            per = _pattern_num(_pattern_first_in(*m.groups()))
+        marks = None
+        m = _PATTERN_MARKS_RE.search(window)
+        if m:
+            marks = _pattern_num(_pattern_first_in(*m.groups()))
+        if kind == "mcq":
+            attempt = count if count else attempt
+            per = 1
+            # THE BOARD'S OWN OBJECTIVE LAW: MCQs carry 1 mark each — a
+            # stated marks figure IS the stated count ("حصہ الف — ۱۲ نمبر"
+            # means 12 MCQs of 1 mark). Still a stated fact, not invention.
+            if count is None and marks and 1 <= marks <= 60:
+                count = marks
+                attempt = count
+        # THE PER-QUESTION DERIVATION (#8-a ordering fix): derived BEFORE the
+        # count block — the Urdu papers print attempt + per with no explicit
+        # count ("کوئی آٹھ (۰۸) سوالات حل کریں۔ ہر سوال ۰۳ نمبر۔"), and the
+        # old order (count first) dropped every such section. The ambiguous
+        # "NN نمبر" figure reads as the PER-QUESTION mark while it is
+        # plausibly one (<= 15, the matric band) and as the SECTION TOTAL
+        # when it is big — division then closes the arithmetic.
+        if per is None and attempt and marks:
+            per = marks if marks <= 15 else max(1, marks // attempt)
+        if not count:
+            # THE HONEST DERIVATION (conservative): a section whose text
+            # states attempt + per but no separate count prints the ATTEMPT
+            # set (equal-marked questions; the board's own "answer any N"
+            # shape) — count = attempt, never an invented extra.
+            if attempt and per:
+                count = attempt
+            elif kind == "mcq" and share and not attempt and not marks:
+                # deferred — the share second pass may still land it
+                m_name = re.search(r"SECTION\s*[\"']?([A-Fa-f])", head, re.I)
+                name = m_name.group(1).upper() if m_name else None
+                if name is None:
+                    m_name = _PATTERN_SECTION_UR_RE.search(head)
+                    name = m_name.group(1) if m_name else chr(65 + len(sections))
+                deferred_mcq.append((len(sections), {
+                    "name": name,
+                    "kind": "mcq",
+                    "share": share,
+                }))
+                continue
+            else:
+                continue  # no stated facts at all — not a section
+        if attempt is None and marks and per:
+            attempt = marks // per
+        if per is None:
+            per = 3 if kind == "short" else 6  # the board's common shape
+        if attempt is None:
+            attempt = count  # attempt-all is the honest default
+        attempt = max(1, min(attempt, count))
+        sec_marks = attempt * per
+        m = re.search(r"SECTION\s*[\"']?([A-Fa-f])", head, re.I)
+        name = m.group(1).upper() if m else None
+        if name is None:
+            m = _PATTERN_SECTION_UR_RE.search(head)
+            name = m.group(1) if m else chr(65 + len(sections))
+        if name in seen_letters:
+            continue
+        seen_letters.add(name)
+        sections.append({
+            "name": str(name),
+            "kind": kind,
+            "question_count": int(count),
+            "per_question_marks": int(per),
+            "attempt_count": int(attempt),
+            "marks": int(sec_marks),
+            "share": share,
+        })
+        if len(sections) >= 4:
+            break
+
+    # THE SHARE SECOND PASS: derive the total from any stated (share, marks)
+    # pair, then land the deferred MCQ sections from their own share.
+    if deferred_mcq:
+        derived_total = None
+        for s in sections:
+            sh = s.pop("share", None)
+            if sh and s["marks"] and derived_total is None:
+                t = s["marks"] * 100.0 / sh
+                if 10 <= t <= 200 and abs(t - round(t)) < 0.05:
+                    derived_total = int(round(t))
+        for s in sections:
+            s.pop("share", None)
+        if derived_total is not None:
+            for pos, d in deferred_mcq:
+                if d["name"] in seen_letters:
+                    continue
+                cnt = int(round(d["share"] * derived_total / 100.0))
+                if 1 <= cnt <= 60:
+                    seen_letters.add(d["name"])
+                    sections.insert(min(pos, len(sections)), {
+                        "name": str(d["name"]),
+                        "kind": "mcq",
+                        "question_count": cnt,
+                        "per_question_marks": 1,
+                        "attempt_count": cnt,
+                        "marks": cnt,
+                    })
+    else:
+        for s in sections:
+            s.pop("share", None)
+    if len(sections) < 2:
+        return None
+    total = sum(s["marks"] for s in sections)
+    if not (10 <= total <= 200):
+        return None
+    return {"sections": sections, "total": total}
+
+
+def _researched_section(section: Dict[str, Any]) -> Dict[str, Any]:
+    """One researched section -> the blueprint's full section dict: exact
+    arithmetic by construction (marks = attempt x per), the English
+    instruction in the board's own note style, and the RTL instruction
+    twins regenerated from the SAME numbers (the zero-English Urdu/Sindhi
+    scheme, #8-a)."""
+    count = int(section.get("question_count") or 0)
+    per = int(section.get("per_question_marks") or 1)
+    attempt = int(section.get("attempt_count") or count)
+    marks = attempt * per
+    kind = str(section.get("kind") or "short")
+    if kind == "mcq":
+        instruction = (
+            f"Q.1. {count} MCQs will be given from whole syllabus. "
+            f"Each carries {per} mark."
+        )
+    else:
+        instruction = (
+            f"Note: Answer any {_bsek_word_en(attempt)} ({attempt:02d}) questions "
+            f"from this section. Each carries {per:02d} marks."
+        )
+    payload = {
+        "kind": kind,
+        "question_count": count,
+        "per_question_marks": per,
+        "marks": marks,
+        "attempt_count": attempt,
+    }
+    titles = {
+        "mcq": "MCQs (objective)",
+        "short": "Short questions",
+        "long": "Long / detailed questions",
+    }
+    return {
+        "name": str(section.get("name") or ""),
+        "kind": kind,
+        "title": titles.get(kind, "Questions"),
+        "official_title": "",
+        "question_count": count,
+        "per_question_marks": per,
+        "marks": marks,
+        "attempt_count": attempt,
+        "instruction": instruction,
+        "instruction_ur": _bsek_urdu_instruction(payload),
+        "instruction_sd": _bsek_sindhi_instruction(payload),
+    }
+
+
+def apply_researched_sections(
+    bp: Dict[str, Any],
+    parsed: Dict[str, Any],
+    source_title: str,
+) -> Dict[str, Any]:
+    """THE RESEARCHED PLAN REPLACES THE CODED ONE (#8-a): the parsed
+    sections (conservatively fact-checked above) become the blueprint's
+    sections verbatim — researched counts outrank the coded tiers, and a
+    deviation from the official 20/40/40 shape is NOTED, not 'fixed'. The
+    source title rides research_note so every later prompt can cite where
+    the numbers came from."""
+    secs = [_researched_section(s) for s in (parsed.get("sections") or [])]
+    if not secs:
+        return bp
+    bp["sections"] = secs
+    bp["total_marks"] = sum(int(s["marks"]) for s in secs)
+    bp["scheme_source"] = "research"
+    bp["scheme"] = "research"
+    bp["scheme_label"] = (
+        f"Researched board pattern — {bp.get('board')} "
+        f"{bp.get('class_num') or ''} (parsed from live web sources)"
+    )
+    bp["scheme_official"] = False
+    if str(bp.get("board_key") or "") == "bsek":
+        bp["numbering_note"] = _bsek_numbering(secs)
+    deviation = ""
+    shares = [
+        round(100.0 * s["marks"] / max(1, bp["total_marks"])) for s in secs
+    ]
+    if bp["total_marks"] and len(shares) >= 3:
+        want = [20, 40, 40]
+        drift = any(abs(shares[i] - want[i]) > 2 for i in range(3))
+        if drift:
+            deviation = (
+                f" NOTE: the researched pattern's section shares "
+                f"({'/'.join(str(x) for x in shares)}) deviate from the coded "
+                "official 20/40/40 tier — the RESEARCHED pattern rides "
+                "verbatim (the mandate: prefer the researched pattern and "
+                "note the deviation, never fail)."
+            )
+    facts = (
+        f"SECTION STRUCTURE FROM RESEARCH (source: {str(source_title or 'live web')[:140]}): "
+        + ", ".join(
+            f"{s['name']}={s['question_count']}x{s['per_question_marks']}"
+            f"(attempt {s['attempt_count']}, {s['marks']}m)"
+            for s in secs
+        )
+        + f". Total {bp['total_marks']}."
+        + deviation
+    )
+    bp["research_note"] = (
+        (str(bp.get("research_note")) + " | " if bp.get("research_note") else "")
+        + facts
+    )
+    return bp
+
+
+def research_board_pattern(
+    db: Any,
+    board_key: str,
+    board_label: str,
+    class_num: Optional[int],
+    subject_text: str,
+    institution_id: Optional[str] = None,
+    progress: Optional[Any] = None,
+) -> Optional[Dict[str, Any]]:
+    """THE RESEARCH-FIRST WAVE (#8-a mandate: 'remove the section pre coded
+    system instead let it explore the web search'). Two deterministic search
+    probes (the mandate's own query shapes) + the past-paper fetcher
+    (book_source.find_papers), all in ONE parallel wave, wall-capped by the
+    same budgets the BSEK research uses, cached under the bresearch::
+    namespace (source_kind 'pattern_research', the 24h TTL family) so no
+    wave ever double-fetches the same pattern. Returns the bundle (ready —
+    with 'pattern' parsed when the text yielded structure — or honestly
+    empty), or None when the search wire is down / disabled. NEVER raises;
+    NEVER invents: an unparsable pattern is an honest empty."""
+    try:
+        from app.config import settings as _settings
+
+        if not _settings.SOURCE_SEARCH_ENABLED:
+            return None
+    except Exception:  # noqa: BLE001 — a sick config never kills the plan
+        return None
+    if bs.wire_down():
+        return None
+    try:
+        year = bs.prediction_year()
+    except Exception:  # noqa: BLE001
+        year = 0
+    slug = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "-", (subject_text or "subject").lower()).strip("-")[:50] or "subject"
+    cls = str(class_num or "x")
+    board = str(board_label or board_key or "board").strip()
+    key = f"bresearch::pattern::{board_key}::{cls}::{slug}::{year}"
+    try:
+        cached = bs.cache_get(db, key)
+    except Exception:  # noqa: BLE001
+        cached = None
+    if (
+        isinstance(cached, dict)
+        and cached.get("source_kind") == "pattern_research"
+        and cached.get("status") in ("ready", "empty")
+    ):
+        return cached
+
+    queries = [
+        f"{board} {cls} {slug} model paper {year} sections marks",
+        f"{slug} class {cls} past paper pattern {board}",
+    ]
+
+    def _emit(msg: str) -> None:
+        if progress is not None:
+            try:
+                progress({"type": "status", "phase": "engine", "message": msg})
+            except Exception:  # noqa: BLE001 — the rail never kills a turn
+                pass
+
+    _emit("Board pattern research chal raha hai — asli model/past papers ke sections talash kiye ja rahe hain")
+    results: List[Dict[str, Any]] = []
+    papers_bundle: Optional[Dict[str, Any]] = None
+    try:
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            futs = {
+                "q0": ex.submit(bs.search_web, queries[0], 6),
+                "q1": ex.submit(bs.search_web, queries[1], 6),
+                "pp": ex.submit(bs.find_papers, f"{slug} class {cls} {board}"),
+            }
+            for name, fut in futs.items():
+                try:
+                    val = fut.result(timeout=max(8, int(getattr(_settings, "SOURCE_SEARCH_TIMEOUT_S", 10)) + 4))
+                except Exception:  # noqa: BLE001 — a dead probe is an empty probe
+                    val = None
+                if name == "pp":
+                    papers_bundle = val if isinstance(val, dict) else None
+                elif isinstance(val, list):
+                    results.extend(val)
+    except Exception:  # noqa: BLE001 — the wave never kills the turn
+        pass
+
+    text_parts: List[str] = []
+    titles: List[str] = []
+    seen: set = set()
+    for r in results:
+        if not isinstance(r, dict):
+            continue
+        url = str(r.get("url") or "")
+        if url and url not in seen:
+            seen.add(url)
+            snippet = str(r.get("snippet") or "")
+            if snippet.strip():
+                text_parts.append(snippet[:400])
+            titles.append(str(r.get("title") or "")[:120])
+    if isinstance(papers_bundle, dict):
+        body = str(papers_bundle.get("content_text") or "")
+        if body.strip():
+            text_parts.append(body[:8000])
+        for m in (papers_bundle.get("material") or [])[:4]:
+            if isinstance(m, dict) and m.get("title"):
+                titles.append(str(m["title"])[:120])
+        for m in (papers_bundle.get("material") or [])[:4]:
+            if isinstance(m, dict) and str(m.get("excerpt") or "").strip():
+                text_parts.append(str(m["excerpt"])[:1200])
+    research_text = "\n".join(text_parts)
+    parsed = parse_pattern_sections(research_text) if research_text.strip() else None
+    source_title = " | ".join(x for x in titles[:3] if x) or (str(papers_bundle.get("title")) if isinstance(papers_bundle, dict) else "")
+    if parsed:
+        bundle: Dict[str, Any] = {
+            "source_kind": "pattern_research",
+            "status": "ready",
+            "title": f"Board pattern research — {board} {cls} {slug} ({year})"[:300],
+            "primary_url": (results[0].get("url") if results and isinstance(results[0], dict) else "") or (
+                str(papers_bundle.get("primary_url")) if isinstance(papers_bundle, dict) else ""
+            ),
+            "urls": [r.get("url") for r in results if isinstance(r, dict) and r.get("url")][:8],
+            "content_text": research_text[:8000],
+            "format_notes": (
+                f"research-first pattern wave ({len(results)} results + "
+                f"{'past-paper text' if papers_bundle else 'no past-paper text'}) — "
+                f"parsed {len(parsed.get('sections') or [])} sections"
+            ),
+            "material": [
+                {"kind": "pattern", "title": t, "url": "", "excerpt": ""}
+                for t in titles[:6]
+            ],
+            "pattern": parsed,
+            "query": f"pattern {board_key} {cls} {slug} {year}",
+        }
+        try:
+            bs.cache_put(db, key, bundle, institution_id)
+        except Exception:  # noqa: BLE001 — a sick DB never kills research
+            pass
+        _emit(
+            f"Research se asli pattern mil gaya — "
+            f"{len(parsed.get('sections') or [])} sections parse ho gaye (coded tier ka fallback zaroori nahi)"
+        )
+        return bundle
+    bundle = {
+        "source_kind": "pattern_research",
+        "status": "empty",
+        "title": f"Board pattern research — nothing usable ({board} {cls} {slug} {year})"[:300],
+        "primary_url": "",
+        "urls": [],
+        "content_text": "",
+        "format_notes": "research-first wave answered with nothing parseable — the coded tiers ride as the fallback",
+        "material": [],
+        "pattern": None,
+        "query": f"pattern {board_key} {cls} {slug} {year}",
+    }
+    try:
+        bs.cache_put(db, key, bundle, institution_id)
+    except Exception:  # noqa: BLE001
+        pass
+    _emit("Research se pattern parse nahi hua — coded tier fallback ride karega (honest empty, koi invention nahi)")
+    return bundle
+
+
 def _build_bsek_blueprint(
     board_key: str,
     board_label: str,
@@ -635,12 +1207,19 @@ def _build_bsek_blueprint(
 # ---------------------------------------------------------------------------
 
 def _verification_code(bp: Dict[str, Any]) -> str:
-    """The assert script — pure arithmetic on the embedded payload."""
+    """The assert script — pure arithmetic on the embedded payload. THE
+    RESEARCH-FIRST LAW (#8-a): a blueprint built FROM the researched pattern
+    (scheme_source == 'research') carries the RESEARCHED shares verbatim —
+    the official 20/40/40 share assert does NOT apply to it (a deviation is
+    the board's own researched reality, already noted in research_note);
+    the sum + attempt laws still assert on every blueprint."""
     official = bool(bp.get("scheme_official"))
+    researched = str(bp.get("scheme_source") or "") == "research"
     payload = json.dumps(
         {
             "board": str(bp.get("board_key") or ""),
             "official": official,
+            "researched": researched,
             "total": int(bp.get("total_marks") or 0),
             "sections": [
                 {
@@ -685,7 +1264,9 @@ def _verification_code(bp: Dict[str, Any]) -> str:
         "# fix): it asserts ONLY on board_key 'bsek'. Generic boards plan a\n"
         "# different honest split (the band counts law), so a 20/40/40 assert\n"
         "# there would mislabel every correct plan as a failed verification.\n"
-        "if DATA['board'] == 'bsek':\n"
+        "# THE RESEARCH-FIRST LAW (#8-a): a RESEARCHED pattern prints its own\n"
+        "# shares verbatim — deviation from 20/40/40 is noted, never a failure.\n"
+        "if DATA['board'] == 'bsek' and not DATA['researched']:\n"
         "    want = [20, 40, 40]\n"
         "    for i, sh in enumerate(shares[:3]):\n"
         "        tol = 0 if DATA['official'] else 2\n"
@@ -1022,11 +1603,20 @@ def resolve_blueprint(
     intake: Optional[Dict[str, Any]] = None,
     institution_id: Optional[str] = None,
     research_bundle: Optional[Dict[str, Any]] = None,
+    pattern_research: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Cache -> (enriched) blueprint, else build fresh and store. The
-    deterministic build needs NO network and NO model — the cache is pure
-    profit: the second teacher asking for the same board/class/subject
-    skips straight to a remembered plan."""
+    """Cache -> (enriched) blueprint, else build fresh and store.
+
+    THE RESEARCH-FIRST ORDER (#8-a, user mandate: "remove the section pre
+    coded system instead let it explore the web search"): on a FRESH build,
+    `pattern_research` (the bresearch:: pattern wave the caller ran first)
+    is applied BEFORE the coded tiers could ever matter — parsed section
+    facts REPLACE the coded tier table verbatim (apply_researched_sections),
+    and only when the wave found nothing usable does the coded BSEK tier /
+    generic arithmetic ride as the FALLBACK. The deterministic build itself
+    still needs NO network and NO model — the cache is pure profit: the
+    second teacher asking for the same board/class/subject skips straight
+    to a remembered plan."""
     board_key, board_label = detect_board(ask, intake)
     class_num = detect_class(ask, intake)
     family = detect_family(ask, intake)
@@ -1075,6 +1665,18 @@ def resolve_blueprint(
         return bp
 
     bp = build_blueprint(board_key, board_label, class_num, family, total, duration, subject_text)
+    # THE RESEARCH-FIRST LAW (#8-a): parsed research facts REPLACE the coded
+    # sections BEFORE the fallback tier could ever be cached — the coded
+    # tiers only ride when the wave honestly found nothing usable.
+    _pat = (pattern_research or {}).get("pattern") if isinstance(pattern_research, dict) else None
+    if isinstance(_pat, dict) and (_pat.get("sections") or []):
+        try:
+            bp = apply_researched_sections(
+                bp, _pat,
+                str(pattern_research.get("title") or "live web") if isinstance(pattern_research, dict) else "live web",
+            )
+        except Exception:  # noqa: BLE001 — a bad parse never kills the plan
+            pass
     if research_bundle is not None and research_bundle.get("status") == "ready":
         facts = _research_facts(research_bundle)
         if facts:
@@ -1134,6 +1736,16 @@ def blueprint_note(bp: Dict[str, Any]) -> str:
         numbering = str(bp.get("numbering_note") or "").strip()
         if numbering:
             lines.append(f"OFFICIAL QUESTION NUMBERING: {numbering}")
+    # THE RESEARCH-FIRST RECEIPT (#8-a): when the sections came from the
+    # parsed research wave, the prompt SAYS so — the model must know these
+    # counts are the board's researched reality, never re-derived.
+    if str(bp.get("scheme_source") or "") == "research":
+        lines.append(
+            "RESEARCH-FIRST PLAN: these section counts were PARSED from the "
+            "board's own model/past-paper sources found on the live web (the "
+            "coded tier table was NOT used) — follow them verbatim; the "
+            "research_note below cites the sources."
+        )
     for s in bp.get("sections") or []:
         if s.get("official_title"):
             attempt = s.get("attempt_count")

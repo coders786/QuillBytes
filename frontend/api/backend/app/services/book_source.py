@@ -936,9 +936,11 @@ def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str
 def _ttl_for(kind: str, status: str) -> timedelta:
     if status == "empty":
         return timedelta(hours=settings.SOURCE_TTL_EMPTY_HOURS)
-    if kind == "bsek_research":
-        # THE #104 SHORT TTL: the BSEK pre-research wave must keep the
-        # "current year" honest — a day, never the multi-day paper TTLs.
+    if kind in ("bsek_research", "pattern_research"):
+        # THE #104 SHORT TTL + THE RESEARCH-FIRST TWIN (#8-a): both research
+        # waves keep the "current year" honest — the pattern wave parses the
+        # board's CURRENT-year model papers, so a multi-day TTL would serve
+        # last year's section scheme. A day, never the paper TTLs.
         return timedelta(hours=24)
     if kind == "pdf":
         return timedelta(days=settings.SOURCE_TTL_PDF_DAYS)
