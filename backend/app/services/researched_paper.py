@@ -37,7 +37,7 @@ KINDS = {
 MAX_SOURCES = 30
 MAX_BYTES = 25_000_000
 MAX_TEXT = 5000
-MIN_OFFICIAL_SOURCES = 10
+TARGET_OFFICIAL_SOURCES = 10
 
 
 class ResearchIncomplete(Exception):
@@ -116,6 +116,7 @@ def _read_official(url: str, board_key: str) -> Optional[Dict[str, Any]]:
 def research(brief: Dict[str, Any], search: Optional[Callable] = None,
              read: Optional[Callable] = None) -> Dict[str, Any]:
     """Fresh grounded search + bounded retrieval; no cached blueprint is used."""
+    default_search = search is None
     search = search or book_source._search_via_gemini
     read = read or _read_official
     board, grade, subject, year = (brief.get(k) for k in ("board_key", "grade", "subject", "exam_year"))
@@ -128,34 +129,35 @@ def research(brief: Dict[str, Any], search: Optional[Callable] = None,
     def search_one(pair):
         kind, suffix = pair
         query = f"{base} {suffix}"
+        error = None
         try:
-            # Gemini Google Search is mandatory; a separate discovery search
-            # may expose publisher URLs where grounding returns redirect links.
-            grounded = search(query, 10) or []
-            try:
-                direct = book_source._search_via_ddg(query, 10) if search is book_source._search_via_gemini else []
-            except Exception:
-                direct = []
-            return kind, grounded, direct
+            grounded = (search(query, 10, grounded_only=True) if default_search else search(query, 10)) or []
+        except Exception as exc:
+            grounded, error = [], str(exc) if isinstance(exc, RuntimeError) else exc.__class__.__name__
+        try:
+            direct = book_source._search_via_ddg(query, 10) if default_search else []
         except Exception:
-            return kind, [], []
+            direct = []
+        return kind, grounded, direct, error
 
-    with ThreadPoolExecutor(max_workers=len(KINDS)) as pool:
-        # Preserve the teacher's per-request API-key context in every worker.
+    # Bound concurrency to avoid a five-request grounding quota burst.
+    with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [pool.submit(contextvars.copy_context().run, search_one, pair)
                    for pair in KINDS.items()]
         results = [future.result() for future in futures]
+    if not any(grounded for _, grounded, _, _ in results):
+        errors = [error for _, _, _, error in results if error]
+        detail = errors[0] if errors else "Google Search returned no grounding metadata"
+        raise ResearchIncomplete(f"Mandatory web research failed: {detail}. Check the API key, model access and project grounding quota, then retry.")
     leads: List[Dict[str, str]] = []
     seen = set()
-    for kind, grounded, direct in results:
+    for kind, grounded, direct, _ in results:
         for item in [*grounded, *direct]:
             url = str(item.get("url") or "") if isinstance(item, dict) else ""
-            if not url or url in seen:
+            if not url or (kind, url) in seen:
                 continue
-            seen.add(url)
+            seen.add((kind, url))
             leads.append({"kind": kind, "url": url, "title": str(item.get("title") or "")[:200]})
-    if not any(kind == "predictions" and grounded for kind, grounded, _ in results):
-        raise ResearchIncomplete("Current-year prediction/coaching search produced no grounded leads. Please retry when search is available.")
     preliminary = []
     for kind in KINDS:
         preliminary.extend([x for x in leads if x["kind"] == kind][:10])
@@ -163,9 +165,9 @@ def research(brief: Dict[str, Any], search: Optional[Callable] = None,
         resolved = list(pool.map(lambda item: _resolve_candidate(item["url"], board), preliminary))
     candidates, candidate_urls, kind_counts = [], set(), {}
     for item, url in zip(preliminary, resolved):
-        if not url or url in candidate_urls or kind_counts.get(item["kind"], 0) >= 6:
+        if not url or (item["kind"], url) in candidate_urls or kind_counts.get(item["kind"], 0) >= 6:
             continue
-        candidate_urls.add(url)
+        candidate_urls.add((item["kind"], url))
         kind_counts[item["kind"]] = kind_counts.get(item["kind"], 0) + 1
         candidates.append({**item, "url": url})
     candidates = candidates[:MAX_SOURCES]
@@ -177,15 +179,15 @@ def research(brief: Dict[str, Any], search: Optional[Callable] = None,
         if content and content.get("pages"):
             normalized = " ".join(_clean(p.get("text", "")) for p in content["pages"])
             digest = hashlib.sha256(normalized.encode("utf-8")).hexdigest()
-            if digest in content_hashes:
+            if (lead["kind"], digest) in content_hashes:
                 continue
-            content_hashes.add(digest)
+            content_hashes.add((lead["kind"], digest))
             sources.append({**lead, **content, "id": f"S{len(sources) + 1}"})
     present = {s["kind"] for s in sources}
     missing = [name for name in ("scheme", "model", "textbook", "past") if name not in present]
-    if missing or len(sources) < MIN_OFFICIAL_SOURCES:
+    if missing:
         raise ResearchIncomplete(
-            f"Research incomplete: read {len(sources)} distinct official sources (need {MIN_OFFICIAL_SOURCES}); "
+            f"Research incomplete: read {len(sources)} official source/category entries; "
             f"missing readable categories: {', '.join(missing) if missing else 'none'}. "
             "Search results alone are not verified; please retry later. Uploaded-source verification is not yet supported."
         )
@@ -193,12 +195,13 @@ def research(brief: Dict[str, Any], search: Optional[Callable] = None,
     for kind in ("scheme", "model", "textbook", "past"):
         selected.append(next(src for src in sources if src["kind"] == kind))
     for source in sources:
-        if source not in selected and len(selected) < MIN_OFFICIAL_SOURCES:
+        if source not in selected and len(selected) < TARGET_OFFICIAL_SOURCES:
             selected.append(source)
     for index, source in enumerate(selected, 1):
         source["id"] = f"S{index}"
     return {"brief": brief, "sources": selected, "leads": leads,
-            "searched_at": datetime.now(timezone.utc).isoformat()}
+            "searched_at": datetime.now(timezone.utc).isoformat(),
+            "prediction_status": "leads_found_unverified" if any(k == "predictions" and (g or d) for k, g, d, _ in results) else "no_leads"}
 
 
 def _clean(s: str) -> str:
