@@ -86,7 +86,7 @@ interface Props {
 const inputCls =
   "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition";
 
-type Tab = "profile" | "memory" | "voice" | "backup" | "key";
+type Tab = "profile" | "memory" | "voice" | "backup" | "key" | "about";
 
 export default function SettingsModal({
   open,
@@ -928,6 +928,55 @@ export default function SettingsModal({
     }
   };
 
+  const aboutPane = (
+    <section aria-label="About" role="tabpanel">
+      <div className="rounded-2xl border border-emerald-200 bg-emerald-50/60 px-4 py-4 text-center">
+        <div className="w-12 h-12 mx-auto rounded-2xl bg-emerald-600 text-white flex items-center justify-center">
+          <School className="w-6 h-6" strokeWidth={1.8} />
+        </div>
+        <h3 className="mt-2.5 text-[15px] font-bold text-zinc-900">QuillBytes</h3>
+        <p className="text-[11.5px] text-emerald-800 font-semibold mt-0.5">
+          About This Project
+        </p>
+      </div>
+
+      <div className="mt-3 space-y-2.5 text-[12.5px] leading-relaxed text-zinc-600">
+        <p>
+          I built <span className="font-semibold text-zinc-900">QuillBytes</span> as a high
+          school web application project to help{" "}
+          <span className="font-semibold text-zinc-900">teachers and typists get their work
+          done fast</span> — papers, documents and question banks in minutes, not hours.
+        </p>
+        <p>
+          Made by <span className="font-semibold text-zinc-900">Syed Shah Bajid</span>,
+          student of <span className="font-semibold text-zinc-900">Sir Agha Khan School</span>,
+          for the <span className="font-semibold text-zinc-900">2026 Gulberg Town Science
+          Fair</span>.
+        </p>
+      </div>
+
+      <div className="mt-4 rounded-xl border border-zinc-200 bg-zinc-50 px-3.5 py-3">
+        <p className="text-[11px] font-bold uppercase tracking-wide text-zinc-400">
+          Attribution
+        </p>
+        <p className="mt-1.5 text-[12px] leading-relaxed text-zinc-600">
+          Designed and coded by{" "}
+          <span className="font-semibold text-zinc-800">Syed Shah Bajid</span>.
+          External resources used:{" "}
+          <span className="text-zinc-500">
+            Next.js, Tailwind CSS, shadcn/ui, jsPDF, html2canvas, fflate, Lucide icons
+            and Google Gemini AI
+          </span>
+          .
+        </p>
+      </div>
+
+      <p className="mt-4 text-[10.5px] text-zinc-400 text-center">
+        QuillBytes · 2026 Gulberg Town Science Fair project
+      </p>
+    </section>
+  );
+
   const memoryPane = (
     <section className="p-4 space-y-3" aria-label="Quill ki yaad">
       <div>
@@ -1055,6 +1104,7 @@ export default function SettingsModal({
     { id: "voice", label: "Awaaz", icon: Volume2, hint: () => voiceHint },
     { id: "backup", label: "Backup", icon: Download, hint: () => backupHint },
     { id: "key", label: "AI Key", icon: KeyRound, hint: () => keyHint },
+    { id: "about", label: "About", icon: School, hint: () => "Banane wala aur project" },
   ];
 
   const PANE: Record<Tab, React.ReactNode> = {
@@ -1063,6 +1113,7 @@ export default function SettingsModal({
     voice: voicePane,
     backup: backupPane,
     key: keyPane,
+    about: aboutPane,
   };
 
   const PANE_LABEL: Record<Tab, string> = {
@@ -1071,6 +1122,7 @@ export default function SettingsModal({
     voice: "Awaaz",
     backup: "Backup",
     key: "AI Key",
+    about: "About",
   };
 
   return (

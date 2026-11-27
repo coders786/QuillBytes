@@ -4,6 +4,25 @@ The user mandate for the paper layer: "use a good css and html adopted from
 the attached Class-10 Sindhi sample paper style for ALL kinds of question
 papers — write only the questions, never the answers."
 
+THE BSEK LAYER (#104, user mandate: "investigate the whole p1 pdf deeply and
+implement this scheme and layout because it's official ... it's doing
+blunder for RTL text scheme"): a Board of Secondary Education Karachi paper
+(board_key="bsek", or sniffed from the sheet's own header words) renders the
+BOARD'S OWN masthead — the RTL Urdu-medium shape for Urdu papers:
+
+    بورڈ آف سیکنڈری ایجوکیشن، کراچی              ← board line, top center
+    نیو ماڈل پیپر  (underlined bold)              ← paper line
+    سیکنڈری اسکول سرٹیفکیٹ امتحان ۲۰۲۳ء (سالانہ)   ← exam line
+    اردو نارمل کورس (لازمی)                        ← subject line
+    جماعت: نہم "سائنس" گروپ                       ← class line
+    وقت: ۳ گھنٹے (RIGHT)  کل نمبر: ۷۵ (LEFT)      ← the MIRRORED meta row
+      (the flex row inside dir=rtl mirrors naturally — وقت sits right,
+       کل نمبر sits left, exactly the way the real Urdu papers print)
+
+and keeps the board's "( Page X of Y )" footer in English on every paper,
+the way the real S.S.C. papers print it. The generic Sindhi template is
+untouched — the BSEK scheme is gated on board_key == "bsek" (or the sniff).
+
 This module is the HTML twin of services/pdf_generator.py. Both share
 paper_rules.py guards, so the exported artifacts are pixel-siblings:
 
@@ -29,6 +48,8 @@ archived, emailed, edited in any editor, or printed straight to A4 from the
 browser (@page A4 + repeating print footer).
 """
 
+import re
+from datetime import date
 from html import escape
 from typing import List, Optional
 
@@ -44,6 +65,22 @@ from app.services.paper_rules import (
 from app.services.pdf_generator import (
     _GAP_SCALE, _TEXT_SCALE, GAP, _LABELS, _number_prefix,
 )
+
+# THE BSEK SNIFF (#104): an OCR'd sheet whose own words name the Karachi
+# board rides the official scheme without any caller change. #7-a: the
+# Sindhi-script board line (بورڊ آف سيڪنڊري ايجوڪيشن، ڪراچي) sniffs too —
+# the board's own Sindhi print must never fall back to the generic template.
+_BSEK_SNIFF_RE = re.compile(
+    r"\b(bsek|karachi\s*board|sindh\s*board|board\s*of\s*secondary"
+    r"\s*education\s*karachi)\b"
+    r"|بورڈ\s*آف\s*سیکنڈری\s*ایجوکیشن"
+    r"|بورڊ\s*آف\s*سيڪنڊري\s*ايجوڪيشن",
+    re.I,
+)
+_BSEK_CLASS_UR = {"9": "نہم", "10": "دہم", "ix": "نہم", "x": "دہم"}
+# THE SINDHI TWIN (#7-a): Sindhi class words for the Sindhi-medium masthead.
+_BSEK_CLASS_SD = {"9": "نائون", "10": "ڏهون", "ix": "نائون", "x": "ڏهون"}
+_BSEK_YEAR_RE = re.compile(r"\b(19|20)\d{2}\b")
 
 _FONT_STACK = (
     "'Amiri', 'Noto Naskh Arabic', 'Scheherazade New', 'Lateef', "
@@ -108,6 +145,12 @@ body {
 }
 .exam-table th { font-weight: 700; }
 .table-title { text-align: center; font-weight: 700; font-size: 11.5pt; margin: 8pt 0 2pt; }
+.bsek-board { font-weight: 700; font-size: 14pt; line-height: 1.55; }
+.bsek-paper-line { font-weight: 700; font-size: 12.5pt; line-height: 1.55; text-decoration: underline; }
+.bsek-exam-line { font-weight: 700; font-size: 12pt; line-height: 1.55; }
+.bsek-subject-line { font-weight: 700; font-size: 12.5pt; line-height: 1.55; text-decoration: underline; }
+.bsek-class-line { font-weight: 700; font-size: 11.5pt; line-height: 1.55; }
+.bsek-meta { display: flex; justify-content: space-between; font-weight: 700; font-size: 11.5pt; color: #111111; margin: 3pt 0 0; }
 .paper-footer {
   margin-top: 16pt; padding-top: 5pt; border-top: 0.6pt solid #9aa0a6;
   text-align: center; color: var(--soft); font-size: 8.5pt;
@@ -144,6 +187,117 @@ def _clean_block_lines(raw: str) -> List[str]:
         for ln in strip_check_marks(raw or "").splitlines()
         if ln.strip() and not is_answer_line(ln.strip())
     ]
+
+
+def _sniff_bsek(extractions: List[ExamPaperExtraction], institution_title: Optional[str]) -> bool:
+    """The sheet's own words name the Karachi board — the official scheme
+    gate for the OCR pipeline (no schema change, no caller change)."""
+    texts: List[str] = [institution_title or ""]
+    for ex in extractions or []:
+        h = ex.header
+        if h is None:
+            continue
+        texts += [
+            str(h.institution_name_normalized or ""),
+            str(h.institution_name_verbatim or ""),
+            str(h.exam_title or ""),
+        ]
+    return any(_BSEK_SNIFF_RE.search(t or "") for t in texts)
+
+
+def _bsek_header_html(extractions: List[ExamPaperExtraction], institution_title: Optional[str],
+                      lang: str, is_rtl: bool) -> str:
+    """THE OFFICIAL BSEK MASTHEAD (#104) for the OCR pipeline — the board's
+    own three header blocks, the mirrored meta row (وقت RIGHT / کل نمبر LEFT
+    on RTL papers, Time LEFT / Marks RIGHT on the English ones — the flex
+    row's dir does the mirroring) and Eastern digits on the RTL ones.
+    THE SINDHI TWIN (#7-a): a Sindhi BSEK paper rides the SAME official
+    structure in Sindhi script (بورڊ آف سيڪنڊري ايجوڪيشن، ڪراچي / نئون ماڊل
+    پرچو / سيڪنڊري اسڪول سرٽيفڪيٽ امتحان …ع (سالانو) / ڪل نمبر), Sindhi
+    class words, never the English masthead on an RTL page — the RTL blunder
+    the mandate named."""
+    hdr = extractions[0].header if extractions else None
+    urdu = lang == "urdu"
+    sindhi = lang == "sindhi"
+    school = (institution_title
+              or (hdr.institution_name_normalized if hdr else None)
+              or (hdr.institution_name_verbatim if hdr else None)
+              or "")
+    school = str(school).strip()
+    year_m = _BSEK_YEAR_RE.search(
+        f"{(hdr.exam_title if hdr else '') or ''} {(hdr.date_or_session if hdr else '') or ''}"
+    )
+    year = year_m.group(0) if year_m else str(date.today().year)
+    subject = str((hdr.subject_name if hdr else "") or "").strip()
+    klass_raw = str((hdr.class_or_grade if hdr else "") or "").strip()
+    total = (hdr.total_marks if hdr else None)
+    parts: List[str] = ['<div class="paper-head">']
+    if urdu:
+        klass = _BSEK_CLASS_UR.get(klass_raw.lower(), klass_raw or "نہم")
+        lines = [
+            "بورڈ آف سیکنڈری ایجوکیشن، کراچی",
+            "نیو ماڈل پیپر",
+            f"سیکنڈری اسکول سرٹیفکیٹ امتحان {eastern_digits(year)}ء (سالانہ)",
+        ]
+        if school:
+            lines.append(school)
+        if subject:
+            lines.append(subject)
+        lines.append(f'جماعت: {klass} "سائنس" گروپ')
+        time_txt = "وقت: ۳ گھنٹے"
+        marks_txt = (
+            f"کل نمبر: {eastern_digits(int(total))}"
+            if total is not None else "کل نمبر: ۷۵"
+        )
+    elif sindhi:
+        klass = _BSEK_CLASS_SD.get(klass_raw.lower(), klass_raw or "نائون")
+        lines = [
+            "بورڊ آف سيڪنڊري ايجوڪيشن، ڪراچي",
+            "نئون ماڊل پرچو",
+            f"سيڪنڊري اسڪول سرٽيفڪيٽ امتحان {eastern_digits(year)}ع (سالانو)",
+        ]
+        if school:
+            lines.append(school)
+        if subject:
+            lines.append(subject)
+        lines.append(f'جماعت: {klass} "سائنس" گروپ')
+        time_txt = "وقت: ۳ ڪلاڪ"
+        marks_txt = (
+            f"ڪل نمبر: {eastern_digits(int(total))}"
+            if total is not None else "ڪل نمبر: ۷۵"
+        )
+    else:
+        klass = klass_raw or "IX"
+        lines = [
+            "BOARD OF SECONDARY EDUCATION KARACHI",
+            "NEW MODEL QUESTION PAPER",
+            f"S.S.C. (ANNUAL) EXAMINATIONS {year}",
+        ]
+        if school:
+            lines.append(school)
+        if subject:
+            subj_up = subject.upper()
+            lines.append(subj_up if "PAPER" in subj_up else f"{subj_up} PAPER-I")
+        lines.append(f"CLASS {klass} (SCIENCE GROUP)")
+        time_txt = "Time: 3 Hours"
+        marks_txt = f"(Marks: {int(total)})" if total is not None else "(Marks: 75)"
+    css_for = ["bsek-board", "bsek-paper-line", "bsek-exam-line"]
+    for i, line in enumerate(lines):
+        css = css_for[i] if i < len(css_for) else (
+            "bsek-subject-line" if i == len(lines) - 2 else "bsek-class-line"
+        )
+        parts.append(f'<div class="{css}">{_e(line)}</div>')
+    # THE MIRRORED META ROW: same DOM order [time, total] everywhere — the
+    # RTL documents mirror the flex row so وقت lands RIGHT and کل نمبر LEFT
+    # exactly like the real board print (Time left / Marks right on English).
+    parts.append(
+        '<div class="bsek-meta">'
+        f"<span>{_e(time_txt)}</span><span>{_e(marks_txt)}</span>"
+        "</div>"
+    )
+    parts.append('<div class="thick-rule" role="presentation"></div>')
+    parts.append("</div>")
+    return "".join(parts)
 
 
 def _header_html(extractions: List[ExamPaperExtraction], institution_title: Optional[str],
@@ -252,6 +406,7 @@ def build_paper_html(
     institution_title: Optional[str] = None,
     language: str = "sindhi",
     layout: Optional[dict] = None,
+    board_key: Optional[str] = None,
 ) -> str:
     """Renders the complete standalone HTML question paper (questions only).
 
@@ -260,11 +415,21 @@ def build_paper_html(
     type, and columns (two / auto / one) puts MCQ-heavy sections in real CSS
     multicol — the browser fills the inline-start (right for RTL) column
     first, with every question atomic, so the HTML preview matches the
-    reworked PDF column engine."""
+    reworked PDF column engine.
+
+    THE BSEK GATE (#104): `board_key="bsek"` (or the sheet's own header
+    words naming the Karachi board) swaps the generic masthead for the
+    BOARD'S OWN official lines — the RTL Urdu-medium masthead on Urdu
+    papers (وقت right, کل نمبر left) and the English board masthead on the
+    rest, with the "( Page X of Y )" footer the real S.S.C. papers print.
+    The generic Sindhi template is untouched without the gate."""
     lang = language if language in _LABELS else "sindhi"
     lbl = _LABELS[lang]
     is_rtl = lang in ("sindhi", "urdu")
     html_lang = {"sindhi": "sd", "urdu": "ur", "english": "en"}[lang]
+    bsek = str(board_key or "").strip().lower() == "bsek" or _sniff_bsek(
+        extractions, institution_title
+    )
     lay = normalize_layout(layout)
     size_f = _TEXT_SCALE[lay["text_size"]]
     gap_f = _GAP_SCALE[lay["line_spacing"]]
@@ -275,7 +440,11 @@ def build_paper_html(
               or lbl["fallback_school"])
     school = str(school).strip() or lbl["fallback_school"]
 
-    body: List[str] = [_header_html(extractions, institution_title, lang, is_rtl)]
+    body: List[str] = [
+        _bsek_header_html(extractions, institution_title, lang, is_rtl)
+        if bsek
+        else _header_html(extractions, institution_title, lang, is_rtl)
+    ]
 
     for extraction in extractions:
         for sec in extraction.sections:
@@ -321,13 +490,22 @@ def build_paper_html(
             if th:
                 body.append(th)
 
-    footer_txt = (
-        f"{school} | {lbl['page']} {lbl['of']}" if is_rtl else f"{school} | {lbl['page']}"
-    )
+    if bsek:
+        # THE OFFICIAL BSEK FOOTER (#104): the board's own "( Page X of Y )"
+        # marker, kept in English on every paper (the real Urdu papers
+        # print it in English too) — the browser fills the real numbers at
+        # print time; the fixed .print-footer repeats it on every A4 sheet.
+        footer_txt = "( Page X of Y )"
+        print_footer_txt = "( Page X of Y )"
+    else:
+        footer_txt = (
+            f"{school} | {lbl['page']} {lbl['of']}" if is_rtl else f"{school} | {lbl['page']}"
+        )
+        print_footer_txt = school
     # Web footer carries no page numbers (browser paginates on print, where the
     # fixed .print-footer repeats on every A4 sheet instead).
     body.append(f'<footer class="paper-footer screen-only">{_e(footer_txt)}</footer>')
-    body.append(f'<div class="print-footer">{_e(school)}</div>')
+    body.append(f'<div class="print-footer">{_e(print_footer_txt)}</div>')
 
     css = _PAPER_CSS % {
         "font_stack": _FONT_STACK,

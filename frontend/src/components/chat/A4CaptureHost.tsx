@@ -13,7 +13,11 @@ import {
 // can't handle a page. The host module itself is dynamically imported by
 // the page, so the whole capture stack stays out of the first paint.
 import { buildPreviewDoc } from "@/components/chat/A4Preview";
-import { captureSheetsWithBrowserEngine } from "@/lib/a4Raster";
+import {
+  captureSheetsWithBrowserEngine,
+  normalizeCanvasToA4,
+} from "@/lib/a4Raster";
+import { PRINT_SCALE } from "@/lib/a4Sheet";
 import type { DocumentArtifact } from "@/lib/api";
 
 /**
@@ -63,7 +67,7 @@ const A4CaptureHost = forwardRef(function A4CaptureHost(
     setTimeout(() => setReady(true), 450);
   }, []);
 
-  const capturePages = useCallback(async (scale = 1.2): Promise<string[]> => {
+  const capturePages = useCallback(async (scale = PRINT_SCALE): Promise<string[]> => {
     // THE READY LAW (#51): a version that JUST landed is still mounting in
     // the iframe — capturing immediately used to screenshot the PREVIOUS
     // html (the teacher shared a PDF of the old version while the preview
@@ -84,12 +88,17 @@ const A4CaptureHost = forwardRef(function A4CaptureHost(
     // (SVG foreignObject — real glyph shaping, real bidi). html2canvas's
     // re-implemented text layout (which floats Sindhi/Urdu words and
     // misplaces headers) is the FALLBACK, never the primary.
+    // THE MIME CONTRACT (30-page proof): multi-page documents ride JPEG
+    // q0.95 — 300-dpi pages stay ~0.6-1.2MB each instead of multi-MB PNGs
+    // (a 30-sheet stack must remain a shareable file, not a memory bomb);
+    // single-page documents earn lossless PNG — weight is free there.
+    const multi = targets.length > 1;
     const engineShots = await captureSheetsWithBrowserEngine(
       idoc,
       targets,
       scale,
-      scale >= 2 ? "image/png" : "image/jpeg",
-      scale >= 2 ? undefined : 0.86
+      multi ? "image/jpeg" : "image/png",
+      multi ? 0.95 : undefined
     );
     if (engineShots && engineShots.length === targets.length) return engineShots;
     const { default: html2canvas } = await import("html2canvas");
@@ -103,10 +112,16 @@ const A4CaptureHost = forwardRef(function A4CaptureHost(
         windowWidth: el.scrollWidth || 794,
         windowHeight: el.scrollHeight || 1123,
       });
+      // THE A4 LAW APPLIES TO THE FALLBACK TOO: redraw the natural-size
+      // canvas onto the exact A4 raster (width-fit, top-left, clip) so the
+      // binder never letterboxes a fallback shot.
       shots.push(
-        scale >= 2
-          ? canvas.toDataURL("image/png")
-          : canvas.toDataURL("image/jpeg", 0.82)
+        await normalizeCanvasToA4(
+          canvas,
+          scale,
+          multi ? "image/jpeg" : "image/png",
+          multi ? 0.95 : undefined
+        )
       );
     }
     return shots;

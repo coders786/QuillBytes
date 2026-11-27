@@ -231,6 +231,13 @@ def smart_route_chat_model(
     del history  # the model is one steady brain; only the work decides
     has_sources = bool(files or images or image_data_url)
     heavy_ask = bool(_OCR_ASK_RE.search(user_text or ""))
+    # THE PAPER PLANNING BAND (#104, user mandate: "high thinking for lite
+    # model for paper creation mandatory"): a PAPER ask on the lite chat
+    # brain thinks HIGH — this brain plans the paper (board, official
+    # scheme, sections, clarify cards) before anything is written; a
+    # skimmed plan is exactly the off-scheme defect the mandate chased.
+    if not (has_sources or heavy_ask) and _exam_ask(user_text or ""):
+        return (COMPOSER_MODEL, "high")
     return (
         COMPOSER_MODEL,
         COMPOSER_THINKING if not (has_sources or heavy_ask) else "medium",
@@ -765,6 +772,245 @@ def _prediction_query(user_text: str, intake: Optional[Dict[str, Any]]) -> str:
         filler = re.sub(r"\b(make|me|an?|the|paper|exam|for|ki|ka|ke|banao|banado|chahiye|solved|question)\b", " ", (user_text or ""), flags=re.I)
         bits = [re.sub(r"\s+", " ", filler).strip() or (user_text or "")[:120]]
     return " ".join(bits)[:200]
+
+
+# ---------------------------------------------------------------------------
+# THE MANDATORY BSEK RESEARCH (#104, the user's exact words: "it should
+# research the web pattern which is like the given attached pdf, just make
+# it use web search and code execution tool ... usually search the web for
+# youtube videos of the required subject book past papers and current year
+# model papers" + "not researching ... skim the webs ... not preferred").
+# For every Board of Secondary Education Karachi paper a DETERMINISTIC
+# pre-research wave runs BEFORE any section is written — never optional,
+# never skipped, never left to the model's own judgement:
+#
+#   1. "{board} {class} {subject} model paper {year}"            (search_web)
+#   2. "{subject} class {class} past papers BSEK Karachi"        (search_web)
+#   3. "youtube {subject} class {class} book past papers model papers {year}"
+#      (search_web)
+#   4. find_youtube("{subject} class {class} book past papers model papers {year}")
+#
+# The results land as ONE 'bsek_research' bundle, cached per
+# (board, class, subject, year) with a SHORT 24h TTL (the "current year"
+# stays fresh), the whole wave capped at ~12s with ~5s per probe, and the
+# facts ride into EVERY section prompt: the blueprint's research_note (the
+# sectioned round reads it) AND state["book_sources"] (bs.author_note's
+# digest). A dead wave prints the honest "research unavailable" marker —
+# a fabricated pattern is never written.
+# ---------------------------------------------------------------------------
+
+_BSEK_RESEARCH_TTL_HOURS = 24
+_BSEK_RESEARCH_WALL_S = 12.0
+_BSEK_RESEARCH_PROBE_S = 5.0
+
+
+def _bsek_subject_slug(blueprint: Dict[str, Any], intake: Optional[Dict[str, Any]], user_text: str) -> str:
+    """The research subject words: the intake's subject first, the teacher's
+    own opening words as filler, a safe slug for the cache key."""
+    sub = str((intake or {}).get("subject_name") or "").strip()
+    if not sub:
+        words = [w for w in re.split(r"\s+", (user_text or "")) if w][:6]
+        sub = " ".join(words)
+    slug = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "-", (sub or "subject").lower()).strip("-")
+    return (slug or "subject")[:60]
+
+
+def _bsek_research_facts(bundle: Any) -> str:
+    """The wave's sources as the compact facts line the prompts ride —
+    titles only in the note (the URLs stay in the bundle's material)."""
+    if not isinstance(bundle, dict) or bundle.get("status") != "ready":
+        return ""
+    bits: List[str] = []
+    for m in (bundle.get("material") or [])[:6]:
+        if isinstance(m, dict):
+            t = str(m.get("title") or "").strip()
+            if t:
+                bits.append(t[:110])
+    return " | ".join(bits)
+
+
+def _bsek_mandatory_research(
+    db: Any,
+    blueprint: Dict[str, Any],
+    intake: Optional[Dict[str, Any]],
+    user_text: str,
+    progress: Optional[Any] = None,
+    institution_id: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """THE BSEK PRE-RESEARCH WAVE (#104). Deterministic: the SAME four
+    probes for every BSEK paper, cached per (board, class, subject, year),
+    wall-capped, failure-honest. Returns the bundle (ready or honestly
+    empty) — never raises, never invents."""
+    try:
+        year = bs.prediction_year()
+    except Exception:  # noqa: BLE001 — a sick clock never kills research
+        year = datetime.now(timezone.utc).year
+    cls = str(
+        blueprint.get("class_num")
+        or (intake or {}).get("class_or_grade")
+        or "9"
+    )
+    subject = _bsek_subject_slug(blueprint, intake, user_text)
+    board = str((intake or {}).get("board") or "BSEK Karachi").strip() or "BSEK Karachi"
+    key = f"bresearch::bsek::{cls}::{subject}::{year}"
+
+    # THE CACHE FIRST (the book radar's own law): a hit answers at ~0ms and
+    # ~0 cost — the web is touched ONCE per (board, class, subject, year)
+    # per day, and the 24h TTL keeps "current year" honest.
+    try:
+        cached = bs.cache_get(db, key)
+    except Exception:  # noqa: BLE001
+        cached = None
+    if (
+        isinstance(cached, dict)
+        and cached.get("source_kind") == "bsek_research"
+        and cached.get("status") in ("ready", "empty")
+    ):
+        return cached
+
+    queries = [
+        f"{board} {cls} {subject} model paper {year}",
+        f"{subject} class {cls} past papers BSEK Karachi",
+        f"youtube {subject} class {cls} book past papers model papers {year}",
+    ]
+    yt_query = f"{subject} class {cls} book past papers model papers {year}"
+
+    def _emit(msg: str) -> None:
+        if progress is not None:
+            try:
+                progress({"type": "status", "phase": "engine", "message": msg})
+            except Exception:  # noqa: BLE001 — the rail never kills a turn
+                pass
+
+    _emit(
+        f"BSEK research chal raha hai — {year} model papers, past papers aur "
+        "YouTube coaches dekhe ja rahe hain (official scheme ke saath)"
+    )
+    started = time.time()
+    results: List[Dict[str, str]] = []
+    yt_bundle: Any = None
+    # THE ONE-WAVE LAW (the #94 finding): the four probes leave AT ONCE;
+    # each wait is capped by the probe budget, the wave by the wall — the
+    # paper never starves for research, and never drowns in it either.
+    with ThreadPoolExecutor(max_workers=4) as ex:
+        futs = {
+            "q0": ex.submit(bs.search_web, queries[0], 6),
+            "q1": ex.submit(bs.search_web, queries[1], 6),
+            "q2": ex.submit(bs.search_web, queries[2], 6),
+            "yt": ex.submit(bs.find_youtube, yt_query),
+        }
+        for name, fut in futs.items():
+            elapsed = time.time() - started
+            budget = min(_BSEK_RESEARCH_PROBE_S, max(0.5, _BSEK_RESEARCH_WALL_S - elapsed))
+            try:
+                val = fut.result(timeout=budget)
+            except Exception:  # noqa: BLE001 — a probe's death is weather
+                val = None
+            if name == "yt":
+                yt_bundle = val
+            elif isinstance(val, list):
+                results.extend(val)
+
+    seen: set = set()
+    material: List[Dict[str, Any]] = []
+    for r in results:
+        url = str((r or {}).get("url") or "")
+        if not url or url in seen:
+            continue
+        seen.add(url)
+        material.append({
+            "kind": "bsek_pattern",
+            "title": str((r or {}).get("title") or "")[:200],
+            "url": url,
+            "excerpt": str((r or {}).get("snippet") or "")[:240],
+        })
+        if len(material) >= 10:
+            break
+    if isinstance(yt_bundle, dict):
+        for m in (yt_bundle.get("material") or [])[:6]:
+            if not isinstance(m, dict):
+                continue
+            url = str(m.get("url") or "")
+            if not url or url in seen:
+                continue
+            seen.add(url)
+            material.append({
+                "kind": "youtube",
+                "title": str(m.get("title") or "")[:200],
+                "url": url,
+                "excerpt": str(m.get("excerpt") or "")[:240],
+            })
+    elapsed_ms = int((time.time() - started) * 1000)
+    if material:
+        bundle: Dict[str, Any] = {
+            "source_kind": "bsek_research",
+            "status": "ready",
+            "title": (
+                f"BSEK {cls} {subject} — model papers, past papers & YouTube "
+                f"coaches ({year})"
+            )[:300],
+            "primary_url": material[0]["url"],
+            "urls": [m["url"] for m in material[:8]],
+            "content_text": "",
+            "format_notes": (
+                f"official-scheme pre-research wave ({len(material)} sources, "
+                f"{elapsed_ms}ms): model papers + past papers + YouTube "
+                "lesson/paper videos"
+            ),
+            "material": material,
+            "query": f"bsek {cls} {subject} {year}",
+        }
+        try:
+            bs.cache_put(db, key, bundle, institution_id)
+        except Exception:  # noqa: BLE001 — a sick DB never kills research
+            pass
+        _emit(
+            f"BSEK research mukammal — {len(material)} sources mile "
+            f"({elapsed_ms}ms); pattern ab har section ko ground karega"
+        )
+        return bundle
+
+    # THE HONEST MARKER: the wave answered and found nothing, or the wire
+    # is down — say WHY, never fabricate. THE WEATHER LAW: a wire-down
+    # failure is never negative-cached (the #66 law) so the next turn
+    # retries; a genuine empty state rides the 24h TTL like the book radar.
+    if bs.wire_down():
+        _emit(
+            "BSEK research ki wire is waqt masroof hai — official scheme code "
+            "se enforce ho rahi hai (research dobara try hogi agli turn par)"
+        )
+        return {
+            "source_kind": "bsek_research",
+            "status": "empty",
+            "title": "BSEK research unavailable (web wire down)",
+            "primary_url": "",
+            "urls": [],
+            "content_text": "",
+            "format_notes": "research unavailable — the search wire answered 429/offline",
+            "material": [],
+        }
+    bundle = {
+        "source_kind": "bsek_research",
+        "status": "empty",
+        "title": f"BSEK {cls} {subject} — no pattern sources found ({year})",
+        "primary_url": "",
+        "urls": [],
+        "content_text": "",
+        "format_notes": (
+            f"research wave answered with nothing ({elapsed_ms}ms) — the "
+            "official scheme still rides by code"
+        ),
+        "material": [],
+    }
+    try:
+        bs.cache_put(db, key, bundle, institution_id)
+    except Exception:  # noqa: BLE001
+        pass
+    _emit(
+        "BSEK research khali lagi — official scheme phir bhi code se enforce "
+        "hai (honest khali, koi banana-void pattern nahi)"
+    )
+    return bundle
 
 
 # THE PROMPT NEVER SPEAKS (#79, user mandate: "don't show the prompt here
@@ -1851,25 +2097,14 @@ def _section_model_call(
     attempt — and mode_ref flips to blocking so the stall guard judges the
     silence-free shape by the wall alone. Legacy 2.5 engines speak thinking
     budgets, current speak levels."""
-    # THE THINKING SHAPE LAW: legacy 2.5 speaks budgets; the gemma family
-    # REJECTS thinking_level outright (the #85 wire law) and rides with NO
-    # thinking knob; the lite engine thinks HIGH (user mandate: "high
-    # thinking for lite model for paper creation mandatory"); every other
-    # current engine keeps the proven low band.
-    if model.startswith("gemini-2.5"):
-        thinking: types.ThinkingConfig = types.ThinkingConfig(
-            thinking_budget=512, include_thoughts=False
-        )
-    elif re.match(r"gemma", model or ""):
-        thinking = None  # the gemma wire law — the knob 400s the call
-    elif "flash-lite" in (model or ""):
-        # THE LITE HIGH-THINKING LAW: the chain PREFERS the lite engine for
-        # sections — when the wire is riding one, the section call thinks
-        # HIGH. A skimmed scheme was exactly the off-syllabus defect the
-        # #101 brief fix chased.
-        thinking = types.ThinkingConfig(thinking_level="high", include_thoughts=False)
-    else:
-        thinking = types.ThinkingConfig(thinking_level="low", include_thoughts=False)
+    # THE THINKING SHAPE LAW (#104, centralized): every paper call routes
+    # through paper_author.paper_thinking_config — the lite engine thinks
+    # HIGH on paper stages (user mandate: "high thinking for lite model for
+    # paper creation mandatory" — a skimmed scheme was exactly the
+    # off-syllabus defect the #101 brief fix chased), legacy 2.5 speaks
+    # budgets, the gemma family rides with NO thinking knob (the #85 wire
+    # law), every other current engine keeps the proven low band.
+    thinking = pa.paper_thinking_config(model, types)
     _section_cfg_kwargs: Dict[str, Any] = dict(
         temperature=0.0,
         max_output_tokens=6000,
@@ -2176,6 +2411,9 @@ def _sectioned_paper_round(
                     "want": int(s.get("question_count") or 0),
                     "per": int(s.get("per_question_marks") or 1),
                     "marks": int(s.get("marks") or 0),
+                    # THE BSEK ATTEMPT LAW: an attempt-any section's marks
+                    # are what students ATTEMPT — min(got, attempt) x per.
+                    "attempt": int(s.get("attempt_count") or 0),
                     "items": (sections_data[i] or {}).get("items") or [],
                 }
                 for i, s in enumerate(bp.get("sections") or [])
@@ -2192,10 +2430,13 @@ def _sectioned_paper_round(
             "for s in DATA['sections']:\n"
             "    items = s['items']\n"
             "    got = len(items)\n"
-            "    actual_marks = got * s['per']\n"
+            "    eff = min(got, s['attempt']) if s.get('attempt') else got\n"
+            "    actual_marks = eff * s['per']\n"
             "    total_actual += actual_marks\n"
             "    if got < s['want']:\n"
             "        problems.append({'section': s['name'], 'issue': 'short_count', 'want': s['want'], 'got': got})\n"
+            "    elif s.get('attempt') and actual_marks != s['marks']:\n"
+            "        problems.append({'section': s['name'], 'issue': 'marks_mismatch', 'want': s['marks'], 'got': actual_marks})\n"
             "    if s['kind'] == 'mcq':\n"
             "        bad = [i + 1 for i, it in enumerate(items) if len(it.get('options') or []) != 4]\n"
             "        if bad:\n"
@@ -5504,6 +5745,43 @@ def run_agent_turn(
                 ),
             })
 
+    # THE MANDATORY BSEK RESEARCH (#104, the user's exact words: "it should
+    # research the web pattern which is like the given attached pdf, just
+    # make it use web search and code execution tool"): a Board of Secondary
+    # Education Karachi paper NEVER writes from memory alone — the four
+    # probe wave (model papers, past papers, YouTube coaches) runs HERE,
+    # before any section exists, deterministic and wall-capped. The facts
+    # ride into every section prompt (the blueprint's research_note refreshes
+    # the plan; the bundle joins state["book_sources"] so bs.author_note's
+    # digest reaches the section briefs), and a dead wave says so honestly —
+    # a fabricated pattern is never written.
+    _bsek_research_bundle: Optional[Dict[str, Any]] = None
+    if _blueprint is not None and str(_blueprint.get("board_key") or "") == "bsek":
+        try:
+            _bsek_research_bundle = _bsek_mandatory_research(
+                db, _blueprint, normalized_intake, user_text,
+                progress=progress, institution_id=institution_id,
+            )
+        except Exception:  # noqa: BLE001 — research never kills a paper turn
+            _bsek_research_bundle = None
+        if _bsek_research_bundle is not None:
+            _bsek_facts = _bsek_research_facts(_bsek_research_bundle)
+            if _bsek_facts:
+                # the blueprint's research note refreshes (and rides the
+                # state dict the sectioned round reads), the chat contents
+                # get the same facts — both brains ground on the wave.
+                _blueprint["research_note"] = (
+                    (_blueprint.get("research_note") + " | " if _blueprint.get("research_note") else "")
+                    + _bsek_facts
+                )
+                _blueprint_note_text = pb.blueprint_note(_blueprint)
+                contents = contents + "\n\n" + (
+                    "BSEK LIVE RESEARCH (the pre-research wave ran before any "
+                    "question is written — ground the question shapes and "
+                    "topics in these sources; never invent beyond them): "
+                    + _bsek_facts
+                )
+
     image_processed = False
     image_urls: List[str] = []
     if image_data_url:
@@ -5599,6 +5877,21 @@ def run_agent_turn(
             "cached": _prediction_bundle.get("cache_state") in ("hit_memory", "hit_db"),
             "url": _prediction_bundle.get("primary_url"),
             "source_origin": "predictor",
+        })
+    if _bsek_research_bundle is not None and _bsek_research_bundle.get("status") == "ready":
+        # THE BSEK RESEARCH CHIP (#104): the mandatory pre-research wave's
+        # bundle joins state["book_sources"] — bs.author_note() digests it
+        # into EVERY section prompt's research_note (the plumbing the
+        # sectioned round already reads), and the tool event shows the
+        # teacher the research was real.
+        state["book_sources"].append(_bsek_research_bundle)
+        state["tool_events"].append({
+            "type": "source_found", "found": True,
+            "kind": "bsek_research",
+            "title": str(_bsek_research_bundle.get("title") or "")[:120],
+            "cached": _bsek_research_bundle.get("cache_state") in ("hit_memory", "hit_db"),
+            "url": _bsek_research_bundle.get("primary_url"),
+            "source_origin": "bsek-research",
         })
     # THE SEED-THEN-EDIT REPLICA (#47, user mandate: "quill is not completely
     # able to duplicate or replicate the design of the attached or given

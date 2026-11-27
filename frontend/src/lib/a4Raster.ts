@@ -1,27 +1,49 @@
 "use client";
 
 /**
- * THE A4 RASTER ENGINE (#48) — the browser draws, we catch the pixels.
+ * THE A4 RASTER ENGINE (rebuilt 2026-11-27) — the browser draws, we catch
+ * the pixels, and EVERY sheet comes off the engine at EXACT A4 geometry.
  *
- * User mandate (2026-11-18): "the preview is showing completely fine and
- * when the preview is downloaded as a pdf or as an image it broke instantly,
- * words floating, misaligned, wrong headers." The old capture ran
- * html2canvas, which RE-IMPLEMENTS text layout inside a canvas: Arabic-
- * script shaping (Sindhi/Urdu ligatures, nuqta joins) is drawn glyph-fragment
- * by glyph-fragment, bidi runs get flattened, RTL word order floats —
- * everything the user described. The PREVIEW never breaks because the
- * preview is the browser's own engine.
+ * WHY THE REBUILD (user mandate: "rebuild the pipeline of pdf making … fix
+ * a very highest resolution correct pdf making pipeline … make it 30 page
+ * proof"): the old capture rasterized each sheet at its NATURAL height
+ * (el.offsetHeight). A short page (a 600px-tall last sheet) or a tall page
+ * (1400px) drifted off the A4 aspect and the PDF binder CONTAINED it —
+ * scaled-to-fit, centred — so that one page printed smaller than its
+ * siblings. THE SHRINK WAS THE LETTERBOX. The letterbox existed because
+ * the capture box was soft.
  *
- * The rebuild prints through THAT engine: each A4 sheet is serialized
- * (stylesheets + the sheet node) into an SVG <foreignObject>, handed back to
- * the browser to render as an image, and rasterized onto a canvas. The
- * glyphs are shaped by the SAME engine the preview uses — the downloaded
- * PDF/image is pixel-for-pixel what the teacher sees, including RTL,
- * ligatures, tables, headers and footers.
+ * THE HARD BOX: every sheet is serialized inside a fixed 794 x 1123 CSS px
+ * white stage (overflow hidden) — the engine can only ever produce true-A4
+ * rasters. Content longer than the stage clips at the A4 boundary (what a
+ * printer does); a short sheet leaves honest white paper (what a sheet is).
+ * The PDF binder then full-bleeds EVERY page at 210 x 297 mm — uniform
+ * size by construction, page 1 and page 30 alike.
  *
- * Fallbacks stay honest: external http(s) images and any raster failure
- * return null and the caller falls back to html2canvas for that run.
+ * THE RESOLUTION LAW (researched, cited):
+ *  - A4 at 96 dpi (CSS px) = 794 x 1123; at the 300-dpi print standard =
+ *    2480 x 3508 [pxto.io/a4-to-pixels, printtiler.app/guides/a4-size,
+ *    pixelsconverters.com/a4-size-in-pixels]. PRINT_SCALE = 300/96 = 3.125
+ *    converts 1:1 between them.
+ *  - The engine renders through an SVG <foreignObject> handed back to the
+ *    BROWSER: data:-URL SVG does not taint the canvas (blob:/http URLs do)
+ *    [chromestatus.com/feature/5196074156032000, whatwg/html#10641], and
+ *    the glyph shaping — Urdu/Sindhi ligatures, bidi, nuqta joins — is the
+ *    browser's own layout pass, the exact one the preview used
+ *    [dev.to/tinchox5 — html2canvas "re-implements the browser's rendering
+ *    engine in JavaScript", which is what floated RTL words before].
+ *
+ * Fallbacks stay honest: external http(s) images or any raster failure
+ * return null and the caller falls back to html2canvas for that run (its
+ * canvases are normalized to A4 by the same law before binding).
  */
+
+import {
+  A4_CSS_H,
+  A4_CSS_W,
+  a4RasterPx,
+  normalizeShotToA4,
+} from "@/lib/a4Sheet";
 
 // ---------------------------------------------------------------------------
 // Module-level caches — the font CSS never changes inside one page session.
@@ -144,14 +166,15 @@ function _hasExternalImages(el: HTMLElement): boolean {
 }
 
 /** Serialize one A4 sheet + the document css into a standalone SVG the
- *  browser's own engine renders. Direction/lang ride the wrapper so RTL
- *  pages keep their bidi context. */
+ *  browser's own engine renders. THE HARD BOX: the sheet mounts inside a
+ *  fixed 794 x 1123 white stage — overflow hidden clips a too-tall sheet at
+ *  the A4 boundary, a too-short sheet sits on white paper — so the engine's
+ *  output aspect can never drift off A4, and no binder ever letterboxes
+ *  again. Direction/lang ride the wrapper so RTL pages keep their bidi. */
 function _sheetToSvg(
   idoc: Document,
   el: HTMLElement,
-  css: string,
-  cssW: number,
-  cssH: number
+  css: string
 ): string {
   const clone = el.cloneNode(true) as HTMLElement;
   clone.querySelectorAll("[data-just-updated]").forEach((n) => {
@@ -165,10 +188,11 @@ function _sheetToSvg(
   const dirAttr = dir ? ` dir="${dir}"` : "";
   const langAttr = lang ? ` lang="${lang}"` : "";
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${cssW}" height="${cssH}">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${A4_CSS_W}" height="${A4_CSS_H}">` +
     `<foreignObject width="100%" height="100%">` +
     `<div xmlns="http://www.w3.org/1999/xhtml"${dirAttr}${langAttr} ` +
-    `style="margin:0;padding:0;">` +
+    `style="margin:0;padding:0;width:${A4_CSS_W}px;height:${A4_CSS_H}px;` +
+    `overflow:hidden;background:#ffffff;">` +
     `<style>${_xmlEscape(css)}</style>` +
     pageXml +
     `</div></foreignObject></svg>`
@@ -177,8 +201,6 @@ function _sheetToSvg(
 
 async function _svgToDataUrl(
   svg: string,
-  cssW: number,
-  cssH: number,
   scale: number,
   mime: string,
   quality?: number
@@ -187,14 +209,17 @@ async function _svgToDataUrl(
   // cross-origin isolation gives blob: URLs an opaque origin — a canvas
   // that drew a blob-URL SVG (even same-origin content) TAINTS and every
   // toDataURL/getImageData throws. The data: URL stays same-origin under
-  // the same policy — the raster reads back clean.
+  // the same policy — the raster reads back clean [whatwg/html#10641].
   const url = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
   const img = new Image();
   img.src = url;
   await img.decode();
+  // The canvas is EXACTLY A4 x scale (2480 x 3508 at the print scale) —
+  // the hard box makes this the only shape the engine can emit.
   const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(cssW * scale));
-  canvas.height = Math.max(1, Math.round(cssH * scale));
+  const { w: outW, h: outH } = a4RasterPx(scale);
+  canvas.width = outW;
+  canvas.height = outH;
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("no 2d context");
   ctx.fillStyle = "#ffffff";
@@ -208,9 +233,31 @@ async function _svgToDataUrl(
     : canvas.toDataURL(mime);
 }
 
+/** The fallback path's canvases obey the same law: html2canvas returns a
+ *  natural-size canvas; redraw it onto the exact A4 raster (width-fit,
+ *  top-left, clip) so its shots behave like engine shots downstream. */
+async function _normalizeCanvasToA4(
+  source: HTMLCanvasElement,
+  scale: number,
+  mime: "image/png" | "image/jpeg",
+  quality?: number
+): Promise<string> {
+  const { w: outW, h: outH } = a4RasterPx(scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = outW;
+  canvas.height = outH;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("no 2d context for normalize");
+  ctx.fillStyle = "#ffffff";
+  ctx.fillRect(0, 0, outW, outH);
+  ctx.drawImage(source, 0, 0, outW, Math.round(source.height * (outW / Math.max(1, source.width))));
+  return quality ? canvas.toDataURL(mime, quality) : canvas.toDataURL(mime);
+}
+
 /**
- * Rasterize every sheet of the iframe document with the BROWSER ENGINE.
- * Returns the page shots in order, or null when this run must fall back to
+ * Rasterize every sheet of the iframe document with the BROWSER ENGINE at
+ * EXACT A4 geometry. Returns the page shots in order — every one precisely
+ * A4_CSS_W*scale x A4_CSS_H*scale — or null when this run must fall back to
  * html2canvas (external images present, or an unexpected raster failure).
  */
 export async function captureSheetsWithBrowserEngine(
@@ -228,13 +275,13 @@ export async function captureSheetsWithBrowserEngine(
     const css = await _collectDocCss(idoc);
     const shots: string[] = [];
     for (const el of targets) {
-      const cssW = el.offsetWidth || 794;
-      const cssH = Math.max(el.offsetHeight || 1123, 1);
-      const svg = _sheetToSvg(idoc, el, css, cssW, cssH);
-      shots.push(await _svgToDataUrl(svg, cssW, cssH, scale, mime, quality));
+      const svg = _sheetToSvg(idoc, el, css);
+      shots.push(await _svgToDataUrl(svg, scale, mime, quality));
     }
     return shots;
   } catch {
     return null;
   }
 }
+
+export { _normalizeCanvasToA4 as normalizeCanvasToA4, normalizeShotToA4 };

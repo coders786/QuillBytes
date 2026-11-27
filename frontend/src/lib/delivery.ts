@@ -10,6 +10,8 @@
  */
 import { fetchComposePdf, fetchComposeFile } from "@/lib/api";
 import { safeFileName } from "@/lib/imageDownscale";
+import { buildPagesZip } from "@/lib/exportZip";
+import { buildDocxBlob, docxFileName } from "@/lib/docxBuild";
 
 async function pdfBlob(sessionId: string): Promise<Blob> {
   return fetchComposePdf(sessionId);
@@ -63,33 +65,46 @@ export async function shareFile(
   return "downloaded";
 }
 
-/** "Save as Picture (To Gallery)" — the pages become high-resolution JPGs
- *  and the SYSTEM SHARE SHEET opens: on a phone, choosing Photos/Gallery
- *  saves straight to the camera roll (no file manager involved). Desktop
- *  fallback: a normal image download. */
+/** "Save as Picture (To Gallery)" — ONE page rides the system share sheet
+ *  as a high-resolution JPG; MULTIPLE pages go out as ONE .zip (user
+ *  mandate: "zip the images if more than one page") — mobile share sheets
+ *  cap per-file counts, so the multi-page zip is both the contract and the
+ *  reliable path. Desktop fallback: a normal download of the zip/jpg. */
 export async function saveImageToGallery(
   shots: string[],
   title: string
 ): Promise<"shared" | "downloaded" | "cancelled"> {
   if (!shots.length) throw new Error("no rendered pages to save");
   const base = safeFileName(title) || "document";
-  const files = shots.map((dataUrl, i) =>
-    dataUrlToFile(
-      dataUrl,
-      shots.length === 1 ? `${base}.jpg` : `${base}-page-${i + 1}.jpg`,
-      "image/jpeg"
-    )
-  );
-  if (typeof navigator.canShare === "function" && navigator.canShare({ files })) {
+  // THE ONE-PAGE PATH: the jpg itself, exactly as before.
+  if (shots.length === 1) {
+    const file = dataUrlToFile(shots[0], `${base}.jpg`, "image/jpeg");
+    if (typeof navigator.canShare === "function" && navigator.canShare({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file], title: `${base} — picture` });
+        return "shared";
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return "cancelled";
+      }
+    }
+    triggerDownload(file, file.name);
+    return "downloaded";
+  }
+  // THE MULTI-PAGE LAW: one zip, every page at full capture resolution.
+  const { blob, fileName } = buildPagesZip(shots, base);
+  const zipFile = new File([blob], fileName, { type: "application/zip" });
+  if (typeof navigator.canShare === "function" && navigator.canShare({ files: [zipFile] })) {
     try {
-      await navigator.share({ files, title: `${base} — picture` });
+      await navigator.share({
+        files: [zipFile],
+        title: `${base} — ${shots.length} pages (zip)`,
+      });
       return "shared";
     } catch (err) {
       if (err instanceof DOMException && err.name === "AbortError") return "cancelled";
-      // fall through to the download fallback
     }
   }
-  for (const f of files) triggerDownload(f, f.name);
+  triggerDownload(zipFile, zipFile.name);
   return "downloaded";
 }
 
@@ -161,7 +176,7 @@ export async function downloadComposeFile(fileId: string, filename?: string): Pr
 // verbatim in the preview's failure strip — never a silent catch again.
 // ---------------------------------------------------------------------------
 
-export type ExportKind = "pdf" | "share" | "print" | "image";
+export type ExportKind = "pdf" | "share" | "print" | "image" | "docx";
 
 export type ExportOutcome = "shared" | "downloaded" | "cancelled" | "printed";
 
@@ -182,9 +197,28 @@ export async function exportArtifact(opts: {
   capture?: CaptureLike | null;
 }): Promise<ExportOutcome> {
   const { kind, title, sessionId, htmlArtifact, capture } = opts;
+  // --- THE DOCX PIPELINE (html artifacts) --------------------------------
+  // A .docx needs the document HTML — no sheets, no capture. The artifact
+  // html routes straight into the OOXML builder (lib/docxBuild.ts) and the
+  // real Word file rides the same share/download doors as the PDF.
+  if (kind === "docx" && htmlArtifact) {
+    const html = String(
+      (htmlArtifact as { html?: unknown }).html || ""
+    );
+    if (!html.trim()) {
+      throw new Error("Document khali hai — Word file nahi bani.");
+    }
+    const blob = buildDocxBlob(html, title);
+    const file = new File([blob], docxFileName(title), {
+      type: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    });
+    return shareFile(file, title, {
+      fallbackText: `Here's my document: ${title}`,
+    });
+  }
   // --- THE CAPTURE PIPELINE (html artifacts) -----------------------------
   if (htmlArtifact && capture) {
-    const shots = await capture.capturePages(2).catch(() => [] as string[]);
+    const shots = await capture.capturePages(3.125).catch(() => [] as string[]);
     if (shots.length) {
       const { buildA4PdfBlob } = await import("@/lib/instantPdf");
       if (kind === "image") {

@@ -936,6 +936,10 @@ def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str
 def _ttl_for(kind: str, status: str) -> timedelta:
     if status == "empty":
         return timedelta(hours=settings.SOURCE_TTL_EMPTY_HOURS)
+    if kind == "bsek_research":
+        # THE #104 SHORT TTL: the BSEK pre-research wave must keep the
+        # "current year" honest — a day, never the multi-day paper TTLs.
+        return timedelta(hours=24)
     if kind == "pdf":
         return timedelta(days=settings.SOURCE_TTL_PDF_DAYS)
     if kind == "youtube":
@@ -1266,16 +1270,29 @@ def author_note(bundles: Any) -> str:
         bundles = [bundles]
     parts: List[str] = []
     has_prediction = False
-    for b in list(bundles)[-2:]:
+    has_bsek_research = False
+    for b in list(bundles)[-3:]:
         if isinstance(b, dict) and b.get("source_kind") not in (None, "none"):
             if b.get("source_kind") == "prediction":
                 has_prediction = True
+            if b.get("source_kind") == "bsek_research":
+                has_bsek_research = True
             d = digest_for_prompt(b, 1200)
             if d:
                 parts.append(d)
     if not parts:
         return ""
-    if has_prediction:
+    if has_bsek_research:
+        lead = (
+            "BSEK PRE-RESEARCH WAVE (#104, ran BEFORE any question was "
+            "written — official-scheme grounding): these are the live model-"
+            "paper, past-paper and YouTube-coach sources for THIS board, "
+            "class and subject, gathered by the deterministic research wave. "
+            "Ground the question shapes, topics and phrasing IN these "
+            "sources; never invent a pattern beyond them; never print a "
+            "link unless the teacher asks.\n"
+        )
+    elif has_prediction:
         lead = (
             "PREDICTED-PAPER INTELLIGENCE (web: education forums + YouTube "
             "coaches, cached — forum/coach GUESSES for the current year): "

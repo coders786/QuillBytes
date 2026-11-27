@@ -12,7 +12,8 @@ import {
 import { Check, Eye, Loader2, PencilLine, PenLine, Printer, ZoomIn, ZoomOut } from "@/components/icons";
 // S3 (#89): html2canvas is lazy — loaded only if the browser-engine raster
 // can't handle a page. It no longer rides the first paint.
-import { captureSheetsWithBrowserEngine } from "@/lib/a4Raster";
+import { captureSheetsWithBrowserEngine, normalizeCanvasToA4 } from "@/lib/a4Raster";
+import { PRINT_SCALE } from "@/lib/a4Sheet";
 import type { DocumentArtifact } from "@/lib/api";
 
 /**
@@ -286,7 +287,7 @@ export default function A4Preview({
   // shaping, bidi, tables and headers survive byte-for-byte — html2canvas
   // (which re-implements text layout and floats RTL words) only stands in as
   // the fallback for pages it can handle (external images).
-  const capturePages = useCallback(async (scale = 1.2): Promise<string[]> => {
+  const capturePages = useCallback(async (scale = PRINT_SCALE): Promise<string[]> => {
     const frame = frameRef.current;
     const idoc = frame?.contentDocument;
     if (!idoc) return [];
@@ -295,12 +296,15 @@ export default function A4Preview({
     // truncated a 5+ page paper — page 5 onward just never reached the PDF
     // or the gallery, while the chip promised "A4 · 7p". Every page goes.
     const targets = sheets.length ? sheets : [idoc.body];
+    // THE MIME CONTRACT (same as the capture host): multi-page rides JPEG
+    // q0.95 at 300 dpi; single page earns lossless PNG.
+    const multi = targets.length > 1;
     const engineShots = await captureSheetsWithBrowserEngine(
       idoc,
       targets,
       scale,
-      scale >= 2 ? "image/png" : "image/jpeg",
-      scale >= 2 ? undefined : 0.86
+      multi ? "image/jpeg" : "image/png",
+      multi ? 0.95 : undefined
     );
     if (engineShots && engineShots.length === targets.length) return engineShots;
     const { default: html2canvas } = await import("html2canvas");
@@ -314,10 +318,14 @@ export default function A4Preview({
         windowWidth: el.scrollWidth || 794,
         windowHeight: el.scrollHeight || 1123,
       });
+      // THE A4 LAW APPLIES TO THE FALLBACK TOO — width-fit, top-left, clip.
       shots.push(
-        scale >= 2
-          ? canvas.toDataURL("image/png")
-          : canvas.toDataURL("image/jpeg", 0.82)
+        await normalizeCanvasToA4(
+          canvas,
+          scale,
+          multi ? "image/jpeg" : "image/png",
+          multi ? 0.95 : undefined
+        )
       );
     }
     return shots;

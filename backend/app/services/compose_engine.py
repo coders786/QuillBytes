@@ -49,6 +49,11 @@ from typing import Any, Dict, List, Optional, Tuple
 from app.config import settings
 from app.schemas.extraction import ExamPaperExtraction
 from app.services.paper_rules import sanitize_generated_paper
+# THE LITE HIGH-THINKING LAW (#104): the Paper Companion's lite brain rides
+# the ONE centralized paper thinking helper — paper stages on a lite model
+# think HIGH (the mandate: "high thinking for lite model for paper creation
+# mandatory"), never the skim band.
+from app.services.paper_author import paper_thinking_config
 from app.services.gemini_provider import (
     _ensure_sdk,
     _get_or_build_client,
@@ -586,22 +591,21 @@ def _call_model(client: Any, types: Any, contents: Any, system_instruction: str 
     """One model call. `contents` is passed through as given — a plain
     string for text turns, or the multimodal [Part.from_bytes(...), text]
     list for image turns (the caller owns the shape; nothing is rebuilt
-    here)."""
-    is_legacy = COMPOSER_MODEL.startswith("gemini-2.5")
-    thinking = (
-        types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
-        if is_legacy
-        else types.ThinkingConfig(thinking_level=COMPOSER_THINKING, include_thoughts=False)
-    )
-    config = types.GenerateContentConfig(
+    here). THE LITE HIGH-THINKING LAW (#104): this engine's lite brain
+    writes and refines PAPERS — its thinking rides the centralized paper
+    helper (HIGH on the lite engine), not the skim band."""
+    thinking = paper_thinking_config(COMPOSER_MODEL, types)
+    config_kwargs: Dict[str, Any] = dict(
         # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
         # the composer writes exam-paper content — precision beats variety.
         temperature=0.3,
         max_output_tokens=MAX_OUTPUT_TOKENS,
-        thinking_config=thinking,
         system_instruction=system_instruction,
         # NOTE: no tools — code execution is DISABLED for the composer.
     )
+    if thinking is not None:
+        config_kwargs["thinking_config"] = thinking
+    config = types.GenerateContentConfig(**config_kwargs)
     response = client.models.generate_content(
         model=COMPOSER_MODEL,
         contents=contents,

@@ -1,8 +1,12 @@
-"""THE PAPER BLUEPRINT + THE PAST-CONTEXT CACHE (#99).
+"""THE PAPER BLUEPRINT + THE PAST-CONTEXT CACHE (#99, #104 BSEK scheme).
 
 User mandate (verbatim): "it's not properly planning, doing calculations,
 didn't researched that how the model paper looks etc etc so fix it. have a
 past context cache."
+
+#104 mandate (verbatim): "investigate the whole p1 pdf deeply and implement
+this scheme and layout because it's official ... mandatory code execution
+of python."
 
 Three connected laws:
 
@@ -31,8 +35,9 @@ Three connected laws:
 Every number printed in the note is computed here — the model's job is
 content, not arithmetic.
 """
+import json
 import re
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from app.services import book_source as bs
 
@@ -169,6 +174,644 @@ def detect_duration_min(ask: str) -> Optional[int]:
 
 
 # ---------------------------------------------------------------------------
+# THE OFFICIAL BSEK SCHEME TABLE (#104) — reverse-engineered from the Board
+# of Secondary Education Karachi's official "NEW MODEL QUESTION PAPERS FOR
+# S.S.C (ANNUAL) EXAMINATIONS 2023" document (30 pages, Class IX Science
+# Group). THE USER MANDATE: "teach the paper AI this scheme because it's
+# official." These numbers are GROUND TRUTH — a BSEK matric paper never
+# re-derives its shape, it PICKS the official tier by subject family and
+# total marks:
+#
+#   A) Science theory (Physics / Chemistry / Biology / Computer Studies),
+#      TOTAL 60:  A = 12 MCQs x 1 (20%), B = 12 short x 3, attempt 8 (40%),
+#      C = 6 long x 6, attempt 4 (40%).
+#   B) Maths / Islamiat / humanities / languages, TOTAL 75: A = 15 MCQs x 1,
+#      B = 10 short x 5, attempt 6 (40%), C = 3 long x 10, attempt 3 (40%).
+#   C) English (Compulsory) Paper-I, TOTAL 100: A = 20 MCQs x 1 (20%),
+#      B = 40 marks (short 5x2 + do-as-directed 20 + 5 + translation 5),
+#      C = 40 marks (5 + essay 10 + letter/application 10 + comprehension 15).
+#
+# Every section dict carries `attempt_count` (the "attempt any N" of the
+# official note), `official_title` (the exact board heading), `instruction`
+# (the exact English instruction wording) and `instruction_ur` (the RTL
+# Urdu instruction with Eastern digits, for Urdu-medium papers). The
+# generic `title` field stays the family title the #96/#99 laws own, so the
+# older pins and renderers never break.
+# ---------------------------------------------------------------------------
+
+_BSEK_SCIENCE_SUBJECT_RE = re.compile(
+    r"\b(physic|chemi|biolog|computer|science)"
+    r"|فزڪس|ڪيميا|جيوت|طبیعیات|کیمیا|حیاتیات|کمپیوٹر|سائنس",
+    re.I,
+)
+_BSEK_ENGLISH_SUBJECT_RE = re.compile(r"\benglish\b|انگریزی", re.I)
+
+_UR_EASTERN = str.maketrans("0123456789", "۰۱۲۳۴۵۶۷۸۹")
+_UR_WORDS = {
+    1: "ایک", 2: "دو", 3: "تین", 4: "چار", 5: "پانچ", 6: "چھ", 7: "سات",
+    8: "آٹھ", 9: "نو", 10: "دس", 11: "گیارہ", 12: "بارہ", 13: "تیرہ",
+    14: "چودہ", 15: "پندرہ", 16: "سولہ", 17: "سترہ", 18: "اٹھارہ",
+    19: "انیس", 20: "بیس",
+}
+# THE SINDHI-MEDIUM TWIN (#7-a): the official RTL scheme rides Urdu-medium
+# papers AND their Sindhi-medium siblings — the board prints the same
+# structure in Sindhi script (ڪ/ه letterforms, Sindhi number words), so the
+# instruction lines are generated per language, never Urdu-on-Sindhi.
+_SD_WORDS = {
+    1: "هڪ", 2: "ٻه", 3: "ٽي", 4: "چار", 5: "پنج", 6: "ڇهه", 7: "ستن",
+    8: "اٺ", 9: "نو", 10: "ڏه", 11: "يارهه", 12: "ٻاره", 13: "تيرهن",
+    14: "چوڏهن", 15: "پندرهن", 16: "سولهن", 17: "سترهن", 18: "ارڙهن",
+    19: "اڻونهن", 20: "ويهه",
+}
+
+
+def _ur_num(n: Any) -> str:
+    """Eastern digits (۰-۹) — every number an Urdu-medium BSEK paper prints."""
+    try:
+        return str(int(n)).translate(_UR_EASTERN)
+    except (TypeError, ValueError):
+        return str(n)
+
+
+def _ur_word(n: Any) -> str:
+    """The Urdu number WORD the official notes use ("کوئی آٹھ سوالات")."""
+    try:
+        return _UR_WORDS.get(int(n), _ur_num(n))
+    except (TypeError, ValueError):
+        return str(n)
+
+
+def _sd_word(n: Any) -> str:
+    """The Sindhi number WORD the Sindhi-medium notes use ("ڪوبه اٺ سوالن")."""
+    try:
+        return _SD_WORDS.get(int(n), _ur_num(n))
+    except (TypeError, ValueError):
+        return str(n)
+
+
+def _bsek_urdu_instruction(section: Dict[str, Any]) -> str:
+    """The official Urdu-medium instruction line for one BSEK section —
+    the حصہ الف/ب/ج notes the real Urdu Normal Course papers print, with
+    Eastern digits and the attempt-count wording, generated FROM the
+    section's own (verified) arithmetic so wording and numbers can never
+    drift apart."""
+    count = int(section.get("question_count") or 0)
+    per = int(section.get("per_question_marks") or 1)
+    marks = int(section.get("marks") or 0)
+    attempt = int(section.get("attempt_count") or count)
+    if str(section.get("kind")) == "mcq":
+        return (
+            f"سوال نمبر {_ur_num(1)}۔ پورے نصاب سے {_ur_word(count)} "
+            f"({_ur_num(count)}) معروضی سوالات (MCQs) پورے نصاب سے متعلق ہوں گے۔ "
+            f"ہر سوال کا ایک (01) نمبر ہے۔ (کل نمبر: {_ur_num(marks)})"
+        )
+    return (
+        f"نوٹ: اس حصے سے کوئی {_ur_word(attempt)} ({_ur_num(attempt)}) سوالات کے "
+        f"جوابات دیئے جائیں گے۔ ہر سوال کے {_ur_word(per)} ({_ur_num(per)}) نمبر ہیں۔ "
+        f"(کل نمبر: {_ur_num(marks)})"
+    )
+
+
+def _bsek_sindhi_instruction(section: Dict[str, Any]) -> str:
+    """THE SINDHI-MEDIUM TWIN of the official instruction line (#7-a) — the
+    same RTL scheme in Sindhi script (ڪ/ه letterforms, Sindhi number words,
+    Eastern digits), generated from the SAME verified arithmetic so the
+    Sindhi wording and the numbers can never drift apart either. A Sindhi
+    BSEK paper never prints Urdu (or English) instructions again — the RTL
+    blunder the mandate named."""
+    count = int(section.get("question_count") or 0)
+    per = int(section.get("per_question_marks") or 1)
+    marks = int(section.get("marks") or 0)
+    attempt = int(section.get("attempt_count") or count)
+    if str(section.get("kind")) == "mcq":
+        return (
+            f"سوال نمبر {_ur_num(1)}۔ پوري نصاب مان {_ur_num(count)} "
+            f"معروضي سوال (MCQs) پوري نصاب سان لاڳاپيل هوندل۔ "
+            f"هر سوال جو هڪ (01) نمبر آهي۔ (ڪل نمبر: {_ur_num(marks)})"
+        )
+    return (
+        f"نوٽ: هن حصي مان ڪوبه {_sd_word(attempt)} ({_ur_num(attempt)}) سوالن جا "
+        f"جواب ڏيڻا هوندل۔ هر سوال جا {_sd_word(per)} ({_ur_num(per)}) نمبر آهن۔ "
+        f"(ڪل نمبر: {_ur_num(marks)})"
+    )
+
+
+def _bsek_section(
+    name: str,
+    kind: str,
+    title: str,
+    official_title: str,
+    count: int,
+    per: int,
+    attempt: int,
+    instruction: str,
+) -> Dict[str, Any]:
+    """One official BSEK section dict — marks exact by construction. THE
+    ATTEMPT LAW: the section's printed total is what students ATTEMPT —
+    marks == attempt_count x per_question_marks (the board prints ALL the
+    questions; the note says how many to answer: "Answer any Eight (08)")."""
+    return {
+        "name": name,
+        "kind": kind,
+        "title": title,
+        "official_title": official_title,
+        "question_count": count,
+        "per_question_marks": per,
+        "marks": attempt * per,
+        "attempt_count": attempt,
+        "instruction": instruction,
+        "instruction_ur": _bsek_urdu_instruction(
+            {"kind": kind, "question_count": count,
+             "per_question_marks": per, "marks": attempt * per,
+             "attempt_count": attempt}
+        ),
+        "instruction_sd": _bsek_sindhi_instruction(
+            {"kind": kind, "question_count": count,
+             "per_question_marks": per, "marks": attempt * per,
+             "attempt_count": attempt}
+        ),
+    }
+
+
+def _bsek_numbering(sections: List[Dict[str, Any]]) -> str:
+    """THE OFFICIAL QUESTION-NUMBERING NOTE (#7-a mandate: put the "Q.1 for
+    MCQs, 2..13 short, 14..19 long" run in the blueprint's notes). THE
+    OFFICIAL RUN: the MCQ section rides the SINGLE Q.1 (all its objective
+    items are sub-parts printed inside it), the short questions continue
+    Q.2..Q.13 and the long ones Q.14..Q.19 on the 60-mark tier — computed
+    from the sections' own counts, never hardcoded. Stamped onto every
+    section dict as `numbering`, returned as one line for research_note /
+    blueprint_note. The renderer prints the numbers; the model never
+    invents a numbering of its own."""
+    bits: List[str] = []
+    kind_word = {"mcq": "MCQs", "short": "short", "long": "long"}
+    qnum = 1
+    for s in sections:
+        n = int(s.get("question_count") or 0)
+        if n < 1:
+            continue
+        kind = str(s.get("kind") or "")
+        if kind == "mcq":
+            # THE BOARD'S OWN PRINT: every MCQ lives under Q.1 — the section
+            # note says so verbatim ("Q.1. 12 MCQs will be given…"), the
+            # items are sub-numbered inside; Q.1 does NOT multiply.
+            s["numbering"] = f"Q.{qnum}"
+            bits.append(f"Q.{qnum} (all {n} {kind_word.get(kind, 'objective')} ride it, sub-numbered inside)")
+            continue
+        start, end = qnum + 1, qnum + n
+        rng = f"Q.{start}" if start == end else f"Q.{start}-Q.{end}"
+        s["numbering"] = rng
+        bits.append(f"{rng} ({kind_word.get(kind, 'questions')})")
+        qnum = end
+    return (
+        "Question numbers run "
+        + ", ".join(bits)
+        + " — the official BSEK numbering; the renderer prints the numbers, "
+        "question text never carries a prefix."
+    )
+
+
+def _bsek_scheme_sections(tier: str, family: str) -> List[Dict[str, Any]]:
+    """The three official sections of one tier, freshly built (never a
+    shared mutable dict). `family` feeds the generic titles."""
+    if tier == "science60":
+        generic_b, generic_c = "Short questions", "Long / detailed questions"
+        return [
+            _bsek_section(
+                "A", "mcq", "MCQs (objective)",
+                'SECTION "A" (20%) MULTIPLE CHOICE QUESTIONS (MCQs) — (12 Marks)',
+                12, 1, 12,
+                "Q.1. 12 MCQs will be given from whole syllabus. Each carries 1 Mark.",
+            ),
+            _bsek_section(
+                "B", "short", generic_b,
+                'SECTION "B" (40%) SHORT ANSWERS QUESTIONS — (24 marks)',
+                12, 3, 8,
+                "Note: Answer any Eight (08) questions from this section. "
+                "Each carries 03 marks.",
+            ),
+            _bsek_section(
+                "C", "long", generic_c,
+                'SECTION "C" (40%) DESCRIPTIVE ANSWER QUESTIONS — (24 Marks)',
+                6, 6, 4,
+                "Note: Answer any Four (04) questions from this section. "
+                "Each carries 06 marks.",
+            ),
+        ]
+    if tier == "english100":
+        return [
+            _bsek_section(
+                "A", "mcq", "MCQs (objective)",
+                "SECTION 'A' (COMPULSORY) (20%) MULTIPLE CHOICE QUESTIONS "
+                "(M.C.Qs) — (20 Marks)",
+                20, 1, 20,
+                "Q.1. 20 MCQs from PROSE and POEM. Each question carries "
+                "01 mark.",
+            ),
+            _bsek_section(
+                "B", "short", "Short questions",
+                'SECTION "B" (40%) SHORT ANSWER-QUESTIONS — (40 Marks)',
+                8, 5, 8,
+                "Q.2 Answer any 5 of the following questions in two to three "
+                "sentences each (10 Marks); Q.3 Do as directed (20 Marks); "
+                "Q.4 (5 Marks); Q.5 Translate the paragraph into Urdu/Sindhi "
+                "(5 Marks). Official split of the 40 marks: 10 + 20 + 5 + 5.",
+            ),
+            _bsek_section(
+                "C", "long", "Long / detailed questions",
+                'SECTION "C" (40%) DESCRIPTIVE ANSWER-QUESTIONS — (40 Marks)',
+                4, 10, 4,
+                "Official split of the 40 marks: fill-in blanks (5 Marks); "
+                "essay 120-150 words (10 Marks); application/letter (10 Marks); "
+                "passage comprehension (15 Marks).",
+            ),
+        ]
+    # general75 — Mathematics, Islamiat, humanities, languages (75 marks)
+    generic_c = "Grammar & language" if family == "language" else "Long / detailed questions"
+    return [
+        _bsek_section(
+            "A", "mcq", "MCQs (objective)",
+            'SECTION "A" (20%) MULTIPLE CHOICE QUESTIONS (M.C.Qs) — (15 Marks)',
+            15, 1, 15,
+            "Q.1. FIFTEEN (15) MCQs will be given from the whole book. "
+            "Each question carries 1 mark.",
+        ),
+        _bsek_section(
+            "B", "short", "Short questions",
+            'SECTION "B" (40%) SHORT ANSWER QUESTIONS — (30 Marks)',
+            10, 5, 6,
+            "NOTE: Attempt any (06) questions from given 10 questions of this "
+            "section. All questions carry equal marks.",
+        ),
+        _bsek_section(
+            "C", "long", generic_c,
+            'SECTION "C" (40%) DESCRIPTIVE ANSWER QUESTION — (30 Marks)',
+            3, 10, 3,
+            "Note: Attempt any three (03) questions from this section. "
+            "All questions carry equal marks.",
+        ),
+    ]
+
+
+def _bsek_tier(total: int, family: str, subject_text: str) -> str:
+    """The official tier pick: the subject's own family decides which
+    official paper this is (science theory = 60, English Paper-I = 100,
+    everything else matric = 75); an explicit total that names another
+    official tier outranks the family's default."""
+    subject = f"{subject_text or ''} {family}"
+    if total == 60:
+        return "science60"
+    if total == 100:
+        return "english100" if _BSEK_ENGLISH_SUBJECT_RE.search(subject) else "general75"
+    if total == 75:
+        return "general75"
+    # no official tier named by the total — the family's own default
+    if _BSEK_ENGLISH_SUBJECT_RE.search(subject):
+        return "english100"
+    if family == "stem" and _BSEK_SCIENCE_SUBJECT_RE.search(subject):
+        return "science60"
+    return "general75"
+
+
+def _bsek_default_total(family: str, subject_text: str) -> int:
+    """The official Paper-I total when the teacher named no marks: science
+    theory rides 60, English (Compulsory) rides 100, everything else 75 —
+    the board's own tier totals, never a guessed round number."""
+    subject = f"{subject_text or ''} {family}"
+    if _BSEK_ENGLISH_SUBJECT_RE.search(subject):
+        return 100
+    if family == "stem" and _BSEK_SCIENCE_SUBJECT_RE.search(subject):
+        return 60
+    return 75
+
+
+def _exact_split(marks: int, want_count: int, want_per: int) -> Tuple[int, int]:
+    """(count, per) with count*per == marks EXACTLY, nearest to the wanted
+    shape. Deterministic micro-search — the scaled tiers must still sum.
+    For attempt-any sections `want_count` is the official ATTEMPT count
+    (the marks carrier), the printed question count rides separately."""
+    if marks <= 0:
+        return 1, 1
+    best: Optional[Tuple[int, int, int]] = None  # (score, count, per)
+    for per in range(1, marks + 1):
+        count = marks // per
+        if count >= 1 and count * per == marks:
+            score = abs(count - want_count) + abs(per - want_per)
+            if best is None or score < best[0]:
+                best = (score, count, per)
+            if best[0] == 0:
+                break
+        if best is not None and best[0] <= 2 and per > want_per + 4:
+            break
+    if best is None:
+        return 1, max(1, marks)
+    return best[1], best[2]
+
+
+def _scaled_bsek_sections(
+    tier: str, family: str, total: int,
+) -> Tuple[List[Dict[str, Any]], str]:
+    """A non-official total (e.g. 50): the official 20/40/40 SHAPE survives,
+    the per-question marks are recomputed so the sum stays exact — and the
+    deviation is DOCUMENTED in the returned note (honesty over flattery:
+    this paper is not an official tier and never claims to be)."""
+    base = {s["name"]: s for s in _bsek_scheme_sections(tier, family)}
+    a_count = max(5, round(total * 0.2))
+    a = _bsek_section(
+        "A", "mcq", base["A"]["title"], base["A"]["official_title"],
+        a_count, 1, a_count,
+        f"Q.1. {a_count} MCQs will be given from whole syllabus. "
+        "Each carries 1 Mark.",
+    )
+    rest = total - a["marks"]
+    b_marks = max(1, round(rest * 0.5))
+    c_marks = rest - b_marks
+    # the ATTEMPT LAW: (attempt, per) carries the section's marks — solved
+    # exactly near the official (attempt, per); the printed question count
+    # stays the official one (>= attempt).
+    b_attempt, b_per = _exact_split(
+        b_marks, base["B"]["attempt_count"], base["B"]["per_question_marks"]
+    )
+    c_attempt, c_per = _exact_split(
+        max(1, c_marks), base["C"]["attempt_count"], base["C"]["per_question_marks"]
+    )
+    b_count = max(b_attempt, base["B"]["question_count"])
+    c_count = max(c_attempt, base["C"]["question_count"])
+    b = _bsek_section(
+        "B", "short", base["B"]["title"], base["B"]["official_title"],
+        b_count, b_per, b_attempt,
+        f"Note: Answer any {_bsek_word_en(b_attempt)} ({b_attempt:02d}) questions "
+        f"from this section. Each carries {b_per:02d} marks.",
+    )
+    c = _bsek_section(
+        "C", "long", base["C"]["title"], base["C"]["official_title"],
+        c_count, c_per, c_attempt,
+        f"Note: Answer any {_bsek_word_en(c_attempt)} ({c_attempt:02d}) questions "
+        f"from this section. Each carries {c_per:02d} marks.",
+    )
+    note = (
+        f"Scaled pattern: the teacher asked {total} marks — NOT an official "
+        "BSEK tier (official Paper-I totals are 60 / 75 / 100). The official "
+        "20/40/40 section shape and question style are kept; per-question "
+        "marks were recomputed so the sum is exact."
+    )
+    return [a, b, c], note
+
+
+def _bsek_word_en(n: int) -> str:
+    """The board's word-number style ("any Eight (08) questions")."""
+    words = {
+        1: "One", 2: "Two", 3: "Three", 4: "Four", 5: "Five", 6: "Six",
+        7: "Seven", 8: "Eight", 9: "Nine", 10: "Ten", 11: "Eleven",
+        12: "Twelve", 13: "Thirteen", 14: "Fourteen", 15: "Fifteen",
+        16: "Sixteen", 17: "Seventeen", 18: "Eighteen", 19: "Nineteen",
+        20: "Twenty",
+    }
+    return words.get(int(n), str(n))
+
+
+def _build_bsek_blueprint(
+    board_key: str,
+    board_label: str,
+    class_num: Optional[int],
+    family: str,
+    total: int,
+    duration_min: Optional[int],
+    subject_text: str,
+) -> Dict[str, Any]:
+    """THE BSEK BRANCH (#104): pick the official tier and ASSEMBLE it — the
+    sections are the board's own numbers (12/24/24, 15/30/30, 20/40/40),
+    never a re-derivation. A non-official total scales honestly and says
+    so. The band is matric (9/10) — the S.S.C. scheme's own home."""
+    tier = _bsek_tier(total, family, subject_text)
+    official_totals = {"science60": 60, "general75": 75, "english100": 100}
+    scale_note = ""
+    if total != official_totals.get(tier):
+        # the family's tier and the asked total disagree — ride the asked
+        # total through the honest proportional scale (still 20/40/40)
+        sections, scale_note = _scaled_bsek_sections(tier, family, total)
+        official = False
+    else:
+        sections = _bsek_scheme_sections(tier, family)
+        official = True
+    labels = {
+        "science60": "BSEK Science theory (Physics / Chemistry / Biology / Computer Studies) Paper-I",
+        "general75": "BSEK Matric 75-mark subject (Maths / Islamiat / humanities / languages) Paper-I",
+        "english100": "BSEK English (Compulsory) Paper-I",
+    }
+    total_marks = sum(s["marks"] for s in sections)
+    # THE OFFICIAL NUMBERING NOTE (#7-a mandate): the Q.1 / 2..13 / 14..19
+    # run computed from the sections themselves, stamped onto each section
+    # dict (`numbering`) and carried on the blueprint — it rides research_note
+    # at build time AND survives cache enrichment via `numbering_note`.
+    numbering = _bsek_numbering(sections)
+    research_note = " | ".join(x for x in (scale_note, numbering) if x)
+    return {
+        "board_key": board_key,
+        "board": board_label,
+        "class_num": class_num,
+        "class_band": "matric",
+        "family": family,
+        "total_marks": total_marks,
+        "asked_total": total,
+        "duration_min": duration_min or 180,  # the official papers: Time 3 Hours
+        "scheme": tier,
+        "scheme_label": labels.get(tier, tier),
+        "scheme_official": official,
+        "sections": sections,
+        "numbering_note": numbering,
+        "research_note": research_note,
+    }
+
+
+# ---------------------------------------------------------------------------
+# THE BLUEPRINT'S CODE EXECUTION (#104, user mandate: "mandatory code
+# execution of python"): the blueprint's arithmetic rides a REAL Python
+# subprocess (sandbox_exec.run_model_code) that ASSERTS the marks math —
+# section sums, attempt-count arithmetic, the exact total and the 20/40/40
+# shares — before the plan is cached or spoken. Never a model claim: the
+# code's own verdict. A failing check triggers ONE deterministic in-code
+# fix (recompute counts so sums are exact) and a re-run.
+# ---------------------------------------------------------------------------
+
+def _verification_code(bp: Dict[str, Any]) -> str:
+    """The assert script — pure arithmetic on the embedded payload."""
+    official = bool(bp.get("scheme_official"))
+    payload = json.dumps(
+        {
+            "board": str(bp.get("board_key") or ""),
+            "official": official,
+            "total": int(bp.get("total_marks") or 0),
+            "sections": [
+                {
+                    "name": s.get("name"),
+                    "count": int(s.get("question_count") or 0),
+                    "per": int(s.get("per_question_marks") or 0),
+                    "marks": int(s.get("marks") or 0),
+                    # attempt-all is the default for boards without the
+                    # "attempt any N" law (the generic path)
+                    "attempt": int(s.get("attempt_count") or s.get("question_count") or 0),
+                }
+                for s in (bp.get("sections") or [])
+            ],
+        },
+        ensure_ascii=False,
+    )
+    return (
+        "import json\n"
+        "DATA = json.loads(r'''"
+        + payload.replace("'''", "''' + \"'''\" + '''")
+        + "''')\n"
+        "problems = []\n"
+        "sum_marks = 0\n"
+        "for s in DATA['sections']:\n"
+        "    if s['count'] < 1 or s['per'] < 1:\n"
+        "        problems.append({'section': s['name'], 'issue': 'nonpositive'})\n"
+        "        continue\n"
+        "    # THE ATTEMPT LAW: the section's printed marks are what students\n"
+        "    # ATTEMPT — marks == attempt x per (attempt-all boards: attempt == count).\n"
+        "    if s['attempt'] < 1 or s['attempt'] > s['count']:\n"
+        "        problems.append({'section': s['name'], 'issue': 'attempt_range',\n"
+        "                         'attempt': s['attempt'], 'count': s['count']})\n"
+        "        continue\n"
+        "    if s['marks'] != s['attempt'] * s['per']:\n"
+        "        problems.append({'section': s['name'], 'issue': 'attempted_marks_mismatch',\n"
+        "                         'marks': s['marks'], 'expected': s['attempt'] * s['per']})\n"
+        "    sum_marks += s['marks']\n"
+        "if sum_marks != DATA['total']:\n"
+        "    problems.append({'issue': 'total_mismatch', 'sum': sum_marks, 'total': DATA['total']})\n"
+        "shares = [round(100.0 * s['marks'] / DATA['total']) for s in DATA['sections']] if DATA['total'] else []\n"
+        "# THE 20/40/40 SHARE LAW is the BSEK OFFICIAL SCHEME's own shape (#7-a\n"
+        "# fix): it asserts ONLY on board_key 'bsek'. Generic boards plan a\n"
+        "# different honest split (the band counts law), so a 20/40/40 assert\n"
+        "# there would mislabel every correct plan as a failed verification.\n"
+        "if DATA['board'] == 'bsek':\n"
+        "    want = [20, 40, 40]\n"
+        "    for i, sh in enumerate(shares[:3]):\n"
+        "        tol = 0 if DATA['official'] else 2\n"
+        "        if abs(sh - want[i]) > tol:\n"
+        "            problems.append({'issue': 'share_drift', 'section_index': i,\n"
+        "                             'share': sh, 'want': want[i], 'tolerance': tol})\n"
+        "print(json.dumps({'ok': not problems, 'sum': sum_marks, 'shares': shares,\n"
+        "                  'problems': problems}))\n"
+    )
+
+
+def _fix_blueprint_arithmetic(bp: Dict[str, Any]) -> None:
+    """THE DETERMINISTIC FIX: recompute the sections so the sums are exact —
+    A stays 1 mark per MCQ (attempt == count); B keeps its official per-
+    question mark and attempt count; C absorbs the remainder via
+    _exact_split (attempt == count there, so the sum is guaranteed). No
+    model anywhere."""
+    secs = bp.get("sections") or []
+    if len(secs) < 3:
+        return
+    a, b, c = secs[0], secs[1], secs[2]
+    wanted = int(bp.get("asked_total") or bp.get("total_marks") or 0)
+    a["per_question_marks"] = 1
+    a["question_count"] = max(1, int(a.get("question_count") or 1))
+    a["attempt_count"] = a["question_count"]
+    a["marks"] = a["question_count"]
+    b["per_question_marks"] = max(1, int(b.get("per_question_marks") or 1))
+    b["question_count"] = max(1, int(b.get("question_count") or 1))
+    b["attempt_count"] = max(
+        1, min(int(b.get("attempt_count") or b["question_count"]), b["question_count"])
+    )
+    b["marks"] = b["attempt_count"] * b["per_question_marks"]
+    remaining = wanted - int(a["marks"]) - int(b["marks"])
+    if remaining <= 0:
+        # B over-carries: walk its attempt count down (never below 1)
+        while remaining <= 0 and int(b["attempt_count"]) > 1:
+            b["attempt_count"] = int(b["attempt_count"]) - 1
+            b["marks"] = b["attempt_count"] * b["per_question_marks"]
+            remaining = wanted - int(a["marks"]) - int(b["marks"])
+    if remaining <= 0:
+        # still over: drop B's per-question mark to 1 and retry once
+        b["per_question_marks"] = 1
+        b["attempt_count"] = max(1, wanted - int(a["marks"]) - 1)
+        b["question_count"] = max(b["question_count"], b["attempt_count"])
+        b["marks"] = b["attempt_count"]
+        remaining = wanted - int(a["marks"]) - int(b["marks"])
+    if remaining > 0:
+        c_attempt, c_per = _exact_split(
+            remaining,
+            int(c.get("attempt_count") or c.get("question_count") or 1),
+            int(c.get("per_question_marks") or 1),
+        )
+        c["attempt_count"] = c_attempt
+        c["question_count"] = max(c_attempt, int(c.get("question_count") or c_attempt))
+        c["per_question_marks"] = c_per
+        c["marks"] = c_attempt * c_per
+        if c.get("official_title"):
+            c["instruction"] = (
+                f"Note: Answer any {_bsek_word_en(c_attempt)} ({c_attempt:02d}) "
+                f"questions from this section. Each carries {c_per:02d} marks."
+            )
+            c["instruction_ur"] = _bsek_urdu_instruction(c)
+            c["instruction_sd"] = _bsek_sindhi_instruction(c)
+    bp["total_marks"] = sum(int(s["marks"]) for s in secs)
+    # the numbering run rides the recomputed counts too (the note the
+    # prompts print must match the sections the code fixed — #7-a)
+    if str(bp.get("board_key") or "") == "bsek":
+        bp["numbering_note"] = _bsek_numbering(secs)
+        note = str(bp.get("research_note") or "")
+        # replace any stale numbering sentence, keep the scale note
+        note = " | ".join(
+            piece for piece in note.split(" | ")
+            if piece and not piece.startswith("Question numbers run")
+        )
+        bp["research_note"] = " | ".join(
+            x for x in (note, bp["numbering_note"]) if x
+        )
+
+
+def verify_blueprint_code(bp: Dict[str, Any]) -> Tuple[bool, str]:
+    """Run the assert script through sandbox_exec.run_model_code. Returns
+    (ok, short_log); on failure the deterministic fix runs ONCE and the
+    check re-runs. The verdict rides the blueprint as `code_verified` +
+    `verification_log` (the mandate's receipts)."""
+    log = ""
+    try:
+        from app.services.sandbox_exec import run_model_code
+
+        def _run() -> Tuple[bool, str]:
+            res = run_model_code(_verification_code(bp))
+            out = str(res.get("stdout") or "").strip()
+            verdict: Dict[str, Any] = {}
+            if out:
+                try:
+                    verdict = json.loads(out.splitlines()[-1])
+                except (ValueError, IndexError):
+                    verdict = {}
+            ok = bool(verdict.get("ok")) and res.get("exit_code") == 0
+            if not verdict:
+                return False, (
+                    f"sandbox exit {res.get('exit_code')}: "
+                    f"{str(res.get('stderr') or '')[:120]}"
+                )
+            shares = verdict.get("shares") or []
+            short = (
+                f"sections sum {verdict.get('sum')}/{bp.get('total_marks')} "
+                f"shares 20/40/40={shares}" + (
+                    f" problems={verdict.get('problems')}" if not ok else ""
+                )
+            )
+            return ok, short[:400]
+
+        ok, log = _run()
+        if not ok:
+            _fix_blueprint_arithmetic(bp)
+            ok, log = _run()
+            log = "fixed+re-run — " + log
+    except Exception as exc:  # noqa: BLE001 — the sandbox never kills a plan
+        ok = False
+        log = f"verification unavailable ({exc.__class__.__name__}: {str(exc)[:90]})"
+    bp["code_verified"] = bool(ok)
+    bp["verification_log"] = log[:400]
+    return bool(ok), log
+
+
+# ---------------------------------------------------------------------------
 # the deterministic shape — sections, counts, marks (exact, always)
 # ---------------------------------------------------------------------------
 
@@ -252,13 +895,20 @@ def build_blueprint(
     family: str,
     total: int,
     duration_min: Optional[int] = None,
+    subject_text: str = "",
 ) -> Dict[str, Any]:
-    """THE ARITHMETIC IS DONE HERE. Section A rides ~20% of the total at 1
-    mark per MCQ; the remainder splits B/C by the family's shares with the
-    per-question marks solved EXACTLY (no remainder exists to fold — the
-    sections always sum to the printed total, by construction; no model
-    math anywhere)."""
+    """THE ARITHMETIC IS DONE HERE. THE BSEK BRANCH (#104): a Board of
+    Secondary Education Karachi matric paper PICKS its official tier from
+    the scheme table above (60 science / 75 general / 100 English) — the
+    board's own section titles, counts, per-question marks and "attempt
+    any N" counts, exact by construction. Every other board keeps the
+    proven generic 20/40/40 path, untouched."""
     band = class_band(class_num)
+    if board_key == "bsek" and band == "matric":
+        return _build_bsek_blueprint(
+            board_key, board_label, class_num, family, total,
+            duration_min, subject_text,
+        )
     a_count = max(5, round(total * 0.2))
     a_marks = a_count  # 1 mark per MCQ
     b_count, c_count = _counts_for(band, family)
@@ -342,8 +992,15 @@ def _assemble(
 # THE PAST-CONTEXT CACHE — one blueprint per (board, class, family)
 # ---------------------------------------------------------------------------
 
-def blueprint_cache_key(board_key: str, class_num: Optional[int], family: str) -> str:
-    return f"blueprint::{board_key}::{class_num if class_num else 'x'}::{family}"
+def blueprint_cache_key(
+    board_key: str, class_num: Optional[int], family: str, tier: str = ""
+) -> str:
+    """The past-context row's key. For BSEK the OFFICIAL TIER rides the key
+    too (#104): Urdu Normal Course (general75) and English Compulsory
+    (english100) are both family 'language' — their official shapes differ,
+    so one teacher's cached tier must never answer for another's."""
+    base = f"blueprint::{board_key}::{class_num if class_num else 'x'}::{family}"
+    return f"{base}::{tier}" if tier else base
 
 
 def _research_facts(bundle: Dict[str, Any]) -> str:
@@ -373,9 +1030,27 @@ def resolve_blueprint(
     board_key, board_label = detect_board(ask, intake)
     class_num = detect_class(ask, intake)
     family = detect_family(ask, intake)
-    total = detect_total(ask, intake) or _DEFAULT_TOTAL.get(class_band(class_num), 50)
+    subject_text = " ".join(
+        [w for w in str((intake or {}).get("subject_name") or "").split() if w]
+        + [w for w in (ask or "").strip().split() if w]
+    )
+    # THE OFFICIAL DEFAULT (#104): a BSEK matric ask with no named total
+    # rides its subject family's OWN official Paper-I total (science 60,
+    # English 100, the rest 75) — never the generic band default.
+    if board_key == "bsek" and class_band(class_num) == "matric":
+        total = detect_total(ask, intake) or _bsek_default_total(family, subject_text)
+    else:
+        total = detect_total(ask, intake) or _DEFAULT_TOTAL.get(class_band(class_num), 50)
     duration = detect_duration_min(ask)
-    key = blueprint_cache_key(board_key, class_num, family)
+    # THE TIER-AWARE KEY (#104): a BSEK matric plan is cached PER OFFICIAL
+    # TIER — science-60 / general-75 / english-100 are different official
+    # papers even inside one family.
+    tier_hint = (
+        _bsek_tier(total, family, subject_text)
+        if board_key == "bsek" and class_band(class_num) == "matric"
+        else ""
+    )
+    key = blueprint_cache_key(board_key, class_num, family, tier_hint)
 
     cached = None
     try:
@@ -399,9 +1074,21 @@ def resolve_blueprint(
                     pass
         return bp
 
-    bp = build_blueprint(board_key, board_label, class_num, family, total, duration)
+    bp = build_blueprint(board_key, board_label, class_num, family, total, duration, subject_text)
     if research_bundle is not None and research_bundle.get("status") == "ready":
-        bp["research_note"] = _research_facts(research_bundle)
+        facts = _research_facts(research_bundle)
+        if facts:
+            bp["research_note"] = (
+                (bp.get("research_note") + " | " if bp.get("research_note") else "") + facts
+            )
+    # THE MANDATORY CODE EXEC (#104): the fresh plan's arithmetic is
+    # PROVEN by a real Python subprocess before it is cached or spoken —
+    # the verdict keys ride the blueprint (and the cache) verbatim.
+    try:
+        verify_blueprint_code(bp)
+    except Exception:  # noqa: BLE001 — verify_blueprint_code never raises, belt and braces
+        bp.setdefault("code_verified", False)
+        bp.setdefault("verification_log", "verification unavailable")
     try:
         bs.cache_put(db, key, _wrap(key, ask, bp), institution_id)
     except Exception:  # noqa: BLE001
@@ -436,10 +1123,48 @@ def blueprint_note(bp: Dict[str, Any]) -> str:
         f"Board: {bp.get('board')} · {cls} · Subject family: {bp.get('family')} · "
         f"Total: {bp.get('total_marks')} marks · Time: {bp.get('duration_min')} min.",
     ]
-    for s in bp.get("sections") or []:
+    if bp.get("board_key") == "bsek" and bp.get("scheme"):
         lines.append(
-            f"Section {s['name']} — {s['title']}: {s['question_count']} questions "
-            f"x {s['per_question_marks']} mark(s) = {s['marks']} marks"
+            f"OFFICIAL BSEK SCHEME ({bp.get('scheme')}{'' if bp.get('scheme_official') else ' — scaled to the asked total; NOT an official tier'}): "
+            f"{bp.get('scheme_label')}."
+        )
+        # THE OFFICIAL NUMBERING NOTE (#7-a mandate): the Q.1 / 2..13 /
+        # 14..19 run rides every prompt — the numbering is CODE-OWNED, the
+        # model never invents one (the renderer prints the real numbers).
+        numbering = str(bp.get("numbering_note") or "").strip()
+        if numbering:
+            lines.append(f"OFFICIAL QUESTION NUMBERING: {numbering}")
+    for s in bp.get("sections") or []:
+        if s.get("official_title"):
+            attempt = s.get("attempt_count")
+            attempt_bit = (
+                f" (attempt any {attempt})"
+                if attempt and int(attempt) < int(s["question_count"])
+                else ""
+            )
+            lines.append(
+                f"Section {s['name']} — {s['official_title']}: "
+                f"{s['question_count']} questions{attempt_bit} "
+                f"x {s['per_question_marks']} mark(s) = {s['marks']} marks"
+            )
+            if s.get("instruction"):
+                lines.append(f"  OFFICIAL INSTRUCTION (phrase it EXACTLY like this): {s['instruction']}")
+            if s.get("instruction_ur"):
+                lines.append(f"  OFFICIAL URDU INSTRUCTION (RTL, Eastern digits): {s['instruction_ur']}")
+            if s.get("instruction_sd"):
+                lines.append(f"  OFFICIAL SINDHI INSTRUCTION (RTL, Eastern digits): {s['instruction_sd']}")
+        else:
+            lines.append(
+                f"Section {s['name']} — {s['title']}: {s['question_count']} questions "
+                f"x {s['per_question_marks']} mark(s) = {s['marks']} marks"
+            )
+    if bp.get("code_verified") is not None:
+        lines.append(
+            "CODE VERIFICATION: the arithmetic above was executed and asserted by a real "
+            "Python sandbox run (mandatory code execution) — outcome: "
+            f"{'PASS' if bp.get('code_verified') else 'SEE LOG'}"
+            + (f" ({bp.get('verification_log')})" if bp.get("verification_log") else "")
+            + "."
         )
     marks = [s["marks"] for s in bp.get("sections") or []]
     if marks:

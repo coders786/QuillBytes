@@ -60,7 +60,12 @@ def test_blueprint_sections_sum_exactly(board_key, class_num, family, total):
     for s in bp["sections"]:
         assert s["question_count"] >= 1
         assert s["per_question_marks"] >= 1
-        assert s["question_count"] * s["per_question_marks"] == s["marks"]
+        # THE #104 ATTEMPT LAW: a BSEK section's printed marks are what
+        # students ATTEMPT — marks == attempt x per (attempt-all boards:
+        # attempt == count). The board still prints ALL the questions.
+        attempt = int(s.get("attempt_count") or s["question_count"])
+        assert 1 <= attempt <= s["question_count"]
+        assert attempt * s["per_question_marks"] == s["marks"]
 
 
 def test_blueprint_is_deterministic():

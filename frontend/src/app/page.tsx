@@ -824,6 +824,10 @@ export default function ChatPage() {
   } | null>(null);
   // THE INSTANT PDF EXPORT — busy while the sheets capture + bind.
   const [pdfBusy, setPdfBusy] = useState(false);
+  // THE WORD EXPORT (#docx, user mandate: "add .docx support for export") —
+  // busy flag for the Word button (the OOXML build is client-side and fast,
+  // but the honest spinner keeps double-taps from stacking downloads).
+  const [docxBusy, setDocxBusy] = useState(false);
   // THE ONE DOC VIEWER (#65, user mandate: "every doc should open from
   // middle"): ONE state drives the CENTERED document viewer on EVERY
   // device — collapsed by DEFAULT everywhere, and it NEVER opens itself
@@ -2331,8 +2335,8 @@ export default function ChatPage() {
     try {
       // #51: an EMPTY shot list is a real fallback trigger — the old
       // `[] || preview` short-circuit made the preview fallback dead code.
-      let shots = (await captureRef.current?.capturePages(2)) || [];
-      if (!shots.length) shots = (await previewRef.current?.capturePages(2)) || [];
+      let shots = (await captureRef.current?.capturePages()) || [];
+      if (!shots.length) shots = (await previewRef.current?.capturePages()) || [];
       await downloadA4PdfFromShots(shots, title);
       flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
     } catch {
@@ -2356,8 +2360,8 @@ export default function ChatPage() {
     const title = target.title || session?.title || "document";
     setShareBusy(true);
     try {
-      let shots = (await captureRef.current?.capturePages(2)) || [];
-      if (!shots.length) shots = (await previewRef.current?.capturePages(2)) || [];
+      let shots = (await captureRef.current?.capturePages()) || [];
+      if (!shots.length) shots = (await previewRef.current?.capturePages()) || [];
       const blob = await buildA4PdfBlob(shots, title);
       const file = new File([blob], a4FileName(title), { type: "application/pdf" });
       const how = await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
@@ -2379,15 +2383,16 @@ export default function ChatPage() {
   /** "SAVE AS PICTURE (TO GALLERY)" (user mandate: teachers know the
    *  Gallery, not the file manager): the A4 pages become high-resolution
    *  JPGs and the system share sheet opens — on a phone, Photos/Gallery
-   *  saves them straight to the camera roll. */
+   *  saves them straight to the camera roll. MORE THAN ONE PAGE -> ONE ZIP
+   *  (user mandate: "zip the images if more than one page"). */
   const instantSavePicture = useCallback(async (art?: DocumentArtifact) => {
     const target = art || htmlArtifactRef.current;
     if (!target) return;
     const title = target.title || session?.title || "document";
     setSavePicBusy(true);
     try {
-      let shots = (await captureRef.current?.capturePages(2)) || [];
-      if (!shots.length) shots = (await previewRef.current?.capturePages(2)) || [];
+      let shots = (await captureRef.current?.capturePages()) || [];
+      if (!shots.length) shots = (await previewRef.current?.capturePages()) || [];
       const how = await saveImageToGallery(shots, title);
       if (how === "downloaded") {
         setToast("Photo save ho gayi — gallery check karein.");
@@ -2402,6 +2407,26 @@ export default function ChatPage() {
     }
   }, [session?.title]);
 
+  /** THE WORD EXPORT (user mandate: "add .docx support for export"): the
+   *  artifact html becomes a REAL WordprocessingML file client-side
+   *  (lib/docxBuild.ts — fflate-zipped OOXML, RTL/bidi flags on every
+   *  Urdu/Sindhi paragraph) and rides the same share/download doors. */
+  const instantDocx = useCallback(async (art?: DocumentArtifact) => {
+    const target = art || htmlArtifactRef.current;
+    if (!target) return;
+    const title = target.title || session?.title || "document";
+    setDocxBusy(true);
+    try {
+      const { downloadDocx } = await import("@/lib/docxBuild");
+      await downloadDocx(target.html || "", title);
+      flashDeliveryPill("Word file ban gayi! Downloads mein hai.", 5000);
+    } catch {
+      setError("Word file nahi bani — dobara koshish karein.");
+    } finally {
+      setDocxBusy(false);
+    }
+  }, [session?.title]);
+
   // ---- The SAVED DOCUMENTS viewer handlers (re-share an old doc) ----------
 
   const savedShare = useCallback(async () => {
@@ -2409,8 +2434,8 @@ export default function ChatPage() {
     const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
     setSavedBusy(true);
     try {
-      let shots = (await savedCaptureRef.current?.capturePages(2)) || [];
-      if (!shots.length) shots = (await savedPreviewRef.current?.capturePages(2)) || [];
+      let shots = (await savedCaptureRef.current?.capturePages()) || [];
+      if (!shots.length) shots = (await savedPreviewRef.current?.capturePages()) || [];
       const blob = await buildA4PdfBlob(shots, title);
       const file = new File([blob], a4FileName(title), { type: "application/pdf" });
       const how = await shareFile(file, title, { fallbackText: `Here's my document: ${title}` });
@@ -2431,8 +2456,8 @@ export default function ChatPage() {
     const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
     setSavedBusy(true);
     try {
-      let shots = (await savedCaptureRef.current?.capturePages(2)) || [];
-      if (!shots.length) shots = (await savedPreviewRef.current?.capturePages(2)) || [];
+      let shots = (await savedCaptureRef.current?.capturePages()) || [];
+      if (!shots.length) shots = (await savedPreviewRef.current?.capturePages()) || [];
       const how = await saveImageToGallery(shots, title);
       if (how === "downloaded") {
         setToast("Photo save ho gayi — gallery check karein.");
@@ -2447,13 +2472,28 @@ export default function ChatPage() {
     }
   }, [savedViewer]);
 
+  const savedDocx = useCallback(async () => {
+    if (!savedViewer) return;
+    const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
+    setSavedBusy(true);
+    try {
+      const { downloadDocx } = await import("@/lib/docxBuild");
+      await downloadDocx(savedViewer.artifact.html || "", title);
+      flashDeliveryPill("Word file ban gayi! Downloads mein hai.", 5000);
+    } catch {
+      setError("Word file nahi bani — dobara koshish karein.");
+    } finally {
+      setSavedBusy(false);
+    }
+  }, [savedViewer]);
+
   const savedDownload = useCallback(async () => {
     if (!savedViewer) return;
     const title = savedViewer.artifact.title || savedViewer.chatTitle || "document";
     setSavedBusy(true);
     try {
-      let shots = (await savedCaptureRef.current?.capturePages(2)) || [];
-      if (!shots.length) shots = (await savedPreviewRef.current?.capturePages(2)) || [];
+      let shots = (await savedCaptureRef.current?.capturePages()) || [];
+      if (!shots.length) shots = (await savedPreviewRef.current?.capturePages()) || [];
       await downloadA4PdfFromShots(shots, title);
       flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000);
     } catch {
@@ -5042,12 +5082,28 @@ export default function ChatPage() {
                     )}
                     <span className="truncate">PDF</span>
                   </button>
+                  {/* THE WORD EXPORT (#docx, user mandate) — a real .docx in
+                      one tap: the same share doors, Word opens it clean,
+                      RTL papers keep their bidi flags. */}
+                  <button
+                    onClick={() => void instantDocx()}
+                    disabled={docxBusy || sending}
+                    className="flex-1 min-w-0 h-10 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                    title="Word (.docx) file save karein — MS Word mein khulegi"
+                  >
+                    {docxBusy ? (
+                      <Loader2 className="w-4 h-4 animate-spin shrink-0" />
+                    ) : (
+                      <FileText className="w-4 h-4 shrink-0" />
+                    )}
+                    <span className="truncate">Word</span>
+                  </button>
                 </div>
                 {/* THE HONEST DOWNLOAD STRIP (#59, user mandate: "so the user
                     can tell when something is downloading") — the file build
                     is announced in one calm line right under the trio, gone
                     when the delivery pill takes over. */}
-                {(shareBusy || savePicBusy || pdfBusy) && (
+                {(shareBusy || savePicBusy || pdfBusy || docxBusy) && (
                   <div
                     role="status"
                     aria-live="polite"
@@ -5059,6 +5115,8 @@ export default function ChatPage() {
                         ? "PDF ban rahi hai — WhatsApp ka share sheet khulega…"
                         : savePicBusy
                         ? "Photo ban rahi hai — save hone par gallery khulegi…"
+                        : docxBusy
+                        ? "Word file ban rahi hai…"
                         : "PDF file ban rahi hai — thori dair lag sakti hai…"}
                     </span>
                   </div>
@@ -5432,6 +5490,19 @@ export default function ChatPage() {
                   <ImageDown className="w-4 h-4" />
                 )}
                 <span className="hidden sm:inline">Picture</span>
+              </button>
+              <button
+                onClick={() => void savedDocx()}
+                disabled={savedBusy}
+                className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                title="Word (.docx) file save karein"
+              >
+                {savedBusy ? (
+                  <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin" />
+                ) : (
+                  <FileText className="w-4 h-4" />
+                )}
+                <span className="hidden sm:inline">Word</span>
               </button>
               <button
                 onClick={() => void savedDownload()}
