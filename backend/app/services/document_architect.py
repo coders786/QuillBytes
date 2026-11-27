@@ -998,6 +998,39 @@ def author_document(
     blocks.append(
         f"INSTRUCTION (operation: {operation}, doc id: {doc_id}):\n{instruction}"
     )
+    # THE CONTENT-LANGUAGE BLOCK (the 2026-11-28 Urdu-language rebuild — the
+    # user mandate: "all urdu papers must be in urdu, like islamiat and
+    # urdu and sindhi paper must be in sindhi"): the single-call author's
+    # prompt NEVER named the target language before — the model inferred the
+    # script from the ask's words and an English-typed Islamiat ask shipped
+    # an ENGLISH Islamiat paper (caught live on production: the sectioned
+    # wire honours _generation_language, this lane ignored it for content).
+    # When the resolved language is RTL, the paper's every word — heading,
+    # masthead labels, questions, options, instructions — is WRITTEN in
+    # that language and script. English stays default (no block).
+    _lang_norm = (language or "").strip().lower()
+    if _lang_norm in ("urdu", "sindhi"):
+        _lang_name = "Urdu" if _lang_norm == "urdu" else "Sindhi"
+        _replacements = (
+            "معروضی سوالات/حصہ/نمبر/یا/نوٹ" if _lang_norm == "urdu"
+            else "معروضي سوال/حصو/نمبر/يا/نوٽ"
+        )
+        blocks.append(
+            f"THE PAPER LANGUAGE — {_lang_name.upper()} (hard, content law): "
+            f"this document is a {_lang_name}-medium paper — EVERY word of it "
+            f"is written in {_lang_name} script: the title, the board/school "
+            f"lines, the subject and class labels, every section heading, every "
+            f"question, every option, every instruction and every marks line. "
+            f"dir=\"rtl\" and lang=\"{'ur' if _lang_norm == 'urdu' else 'sd'}\" on "
+            f"the content, Eastern digits (۰۱۲۳۴۵۶۷۸۹) everywhere numbers print, "
+            f"and ZERO Latin-script words — never \"(MCQs)\", never \"SECTION\", "
+            f"never \"Marks\"/\"Marks: 50\", never \"OR\"/\"Note\" — write "
+            f"{_replacements} instead. The ONLY Latin that survives: math "
+            f"symbols/digits, single-letter variables beside them, and units "
+            f"(cm, kg, ml, %). A question paper asked in English words about an "
+            f"{_lang_name}-medium subject is still a {_lang_name} paper — the "
+            f"ASK's script never decides the PAPER's script."
+        )
     contents_out = list(conversation_contents or []) + [
         types.Content(role="user", parts=[types.Part.from_text(text="\n\n".join(blocks))])
     ]
