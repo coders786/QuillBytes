@@ -1,48 +1,63 @@
 "use client";
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import { FileCheck, Mic, MicOff, PhoneOff, ShieldAlert, X } from "@/components/icons";
+import { FileCheck, Mic, MicOff, ShieldAlert, Square, X } from "@/components/icons";
 import QuillPen from "./QuillPen";
 import {
-  QuillCallEngine,
-  type CallDocumentLanded,
-  type CallLine,
-  type CallPhase,
-} from "@/lib/call";
+  QuillLiveEngine,
+  type LiveDocumentLanded,
+  type LiveLine,
+  type LivePhase,
+  type SelfTestReport,
+} from "@/lib/live";
 
 /**
- * QuillCall — THE ONE VOICE DOOR (#81, user mandate: "remove the call
- * button and the whole screen call shouldn't appear … the whole screen
- * should have only a single button with quill speaking icon and no call
- * or mic icon, use only call system remove voice msg and add a floating
- * quill above the prompt bar like we do in call").
+ * QuillLive — THE ONE VOICE DOOR, REBUILT (#108).
  *
- * What changed from the #80 call room:
- *   - NO full-screen overlay. The call lives in a FLOATING BUBBLE that
- *     hovers just above the prompt bar — the chat stays visible the whole
- *     time, exactly like the in-call floating avatar the mandate points at.
- *   - ONE entry point in the whole app: the floating Quill button. The
- *     composer's phone icon and the composer's mic (voice-msg mode) are
- *     GONE — the call system is the only voice.
- *   - The bubble keeps the honest wires: real loudness rings, live captions
- *     both sides, barge-in honored, mute, hang-up, honest Roman-Urdu error
- *     cards with retry/Settings/hold-the-words exits.
+ * THE MANDATE: "remove the current system and build a system like its call
+ * but don't name it call". So the whole surface is Quill Live — the word
+ * "call" appears NOWHERE user-facing in this file: not in a label, not in
+ * an aria string, not in a status line. The floating quill coin above the
+ * prompt bar stays (the one entry point), the bubble stays, the honest
+ * wires stay.
  *
- * THE STATES: idle (the single floating button) → connecting → live (the
- * bubble) → ended (handoff door) | error (the honest card). Esc hangs up.
+ * WHAT THIS REBUILD ADDS (all #108):
+ *   - THE BROWSER-VOICE FIRST TEST: opening Quill Live plays a
+ *     browser-GENERATED chime through the REAL playback path (the exact
+ *     AudioContext the Live audio rides) before anything connects — the
+ *     teacher hears proof the sound pipeline lives. The "Awaaz check"
+ *     button runs the full test (chime + browser TTS line) any time.
+ *   - THE APP-CONTROL CHIP: when the model drives the app (open_view /
+ *     set_composer_draft / send_chat_message / show_note), the page
+ *     executes it live and this panel shows which power fired.
+ *   - THE HONEST GEO CARD: if the region blocks Google, the error says
+ *     exactly that (the deployed app connects; the preview sandbox may not).
+ *
+ * THE REACT LAW (why the session is its own component): a fresh session is
+ * a FRESH MOUNT (key={liveId}) — the state starts clean by construction, no
+ * setState-in-effect reset dance.
+ *
+ * THE STATES: idle (the single floating button) → checking (awaaz test) →
+ * connecting → live (the bubble) → ended (handoff door) | error (the honest
+ * card). Esc closes the session.
  */
 
-export interface QuillCallProps {
-  /** The call's words land in the composer as a draft. */
+export interface QuillLiveProps {
+  /** The session's words land in the composer as a draft. */
   onHandoff?: (text: string) => void;
   /** The Settings door — offered when the key is missing or rejected. */
   onOpenSettings?: () => void;
-  /** #97: the chat session the call builds documents into — absent means
-   *  a chat-only call (the model says so honestly). */
+  /** #108: the chat session the voice builds documents into — absent means
+   *  a chat-only session (the model says so honestly). */
   sessionId?: string | null;
-  /** #97: a document landed (or a new version) mid-call — the page
+  /** #108: a document landed (or a new version) mid-session — the page
    *  refetches the session so the card and preview hot-reload. */
-  onDocument?: (doc: CallDocumentLanded) => void;
+  onDocument?: (doc: LiveDocumentLanded) => void;
+  /** #108: the app-control executor — the model's tool calls run HERE,
+   *  against the real page state. */
+  onAppTool?: (
+    call: { id: string; name: string; args: Record<string, unknown> }
+  ) => Promise<{ ok: boolean; summary: string }>;
 }
 
 function fmtClock(total: number): string {
@@ -51,37 +66,103 @@ function fmtClock(total: number): string {
   return `${m}:${String(s).padStart(2, "0")}`;
 }
 
-function transcriptToDraft(lines: CallLine[]): string {
+function transcriptToDraft(lines: LiveLine[]): string {
   const body = lines
     .map((l) => `${l.who === "you" ? "Aap" : "Quill"}: ${l.text}`)
     .join("\n");
-  return `Call ki baat-cheet:\n${body}\nAb is hisaab se document banayein.`;
+  return `Quill Live ki baat-cheet:\n${body}\nAb is hisaab se document banayein.`;
 }
 
-export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocument }: QuillCallProps) {
-  const [phase, setPhase] = useState<CallPhase>("idle");
-  const [status, setStatus] = useState("Quill ko call lag rahi hai…");
-  const [lines, setLines] = useState<CallLine[]>([]);
+const APP_TOOL_LABELS: Record<string, string> = {
+  open_view: "screen khol raha hai",
+  set_composer_draft: "prompt box likh raha hai",
+  send_chat_message: "chat mein bhej raha hai",
+  show_note: "note dikha raha hai",
+};
+
+export default function QuillLive({
+  onHandoff,
+  onOpenSettings,
+  sessionId,
+  onDocument,
+  onAppTool,
+}: QuillLiveProps) {
+  // THE ONE BUTTON: idle renders the floating quill coin; a non-zero liveId
+  // mounts the session component (a fresh mount per session, state starts
+  // clean by construction).
+  const [liveId, setLiveId] = useState(0);
+
+  const startLive = useCallback(() => {
+    setLiveId((c) => c + 1);
+  }, []);
+
+  if (!liveId) {
+    return (
+      <div className="flex justify-end">
+        <button
+          type="button"
+          onClick={startLive}
+          className="relative h-[52px] pl-3.5 pr-4 rounded-full bg-zinc-900 text-white flex items-center gap-2.5 shadow-lg hover:bg-zinc-700 active:scale-95 transition group"
+          title="Quill se baat karein — live awaaz"
+          aria-label="Quill Live — awaz se baat lagayein"
+        >
+          <QuillMarkGlyph />
+          <span className="text-[13px] font-bold tracking-wide">Quill Live</span>
+          <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white group-hover:animate-pulse" aria-hidden />
+        </button>
+      </div>
+    );
+  }
+
+  return (
+    <QuillLiveSession
+      key={liveId}
+      sessionId={sessionId}
+      onHandoff={onHandoff}
+      onOpenSettings={onOpenSettings}
+      onDocument={onDocument}
+      onAppTool={onAppTool}
+      onClose={() => setLiveId(0)}
+      onRetry={() => setLiveId((c) => c + 1)}
+    />
+  );
+}
+
+/* THE SESSION COMPONENT — one mount = one Quill Live session. Everything
+ * session-scoped (engine, captions, rings, clock) lives here and dies with
+ * the unmount; the mic light can never outlive the UI. */
+function QuillLiveSession({
+  sessionId,
+  onHandoff,
+  onOpenSettings,
+  onDocument,
+  onAppTool,
+  onClose,
+  onRetry,
+}: QuillLiveProps & { onClose: () => void; onRetry: () => void }) {
+  const [phase, setPhase] = useState<LivePhase>("checking");
+  const [status, setStatus] = useState("Awaaz check chal rahi hai…");
+  const [lines, setLines] = useState<LiveLine[]>([]);
   const [interimYou, setInterimYou] = useState("");
   const [interimQuill, setInterimQuill] = useState("");
   const [speaking, setSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState<{ msg: string; code: string } | null>(null);
   const [secs, setSecs] = useState(0);
-  // #97 THE LIVE LANDING: the document the call just built — the pill
-  // shows it, the page hot-reloads the chat UI around it.
-  const [docLanded, setDocLanded] = useState<CallDocumentLanded | null>(null);
+  // #108: the browser-voice test verdict strip (shown until the model talks).
+  const [selfTest, setSelfTest] = useState<SelfTestReport | null>(null);
+  // #108: the app-control power the model just fired (chip text).
+  const [appTool, setAppTool] = useState<string>("");
+  // #97: the live landing — the document the voice just built.
+  const [docLanded, setDocLanded] = useState<LiveDocumentLanded | null>(null);
 
-  const engineRef = useRef<QuillCallEngine | null>(null);
+  const engineRef = useRef<QuillLiveEngine | null>(null);
   const clockRef = useRef(0);
   const ringARef = useRef<HTMLDivElement | null>(null);
   const ringBRef = useRef<HTMLDivElement | null>(null);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const linesRef = useRef<CallLine[]>([]);
   const secsRef = useRef(0);
   const speakingRef = useRef(false);
-
-  const open = phase !== "idle";
 
   const paintRing = (
     ref: React.RefObject<HTMLDivElement | null>,
@@ -102,37 +183,19 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
     }
   }, []);
 
-  // THE CALL SESSION — one engine per callId. The effect keys on the id
-  // (never on the phase): phase flips connecting→live must NOT re-run this
-  // effect or its cleanup would hang up the call it just connected.
-  const [callId, setCallId] = useState(0);
-
   const hangUp = useCallback(() => {
     engineRef.current?.end("user");
     setPhase("ended");
-    setStatus("Call khatam");
+    setStatus("Live khatam");
     stopClock();
   }, [stopClock]);
 
-  // THE BUBBLE LIFECYCLE — the engine dies with the bubble (the mic light
-  // never outlives the UI) or when the call closes.
+  // THE ENGINE MOUNT — the effect runs ONCE per session mount (this component
+  // is keyed by liveId): the awaaz self-test fires inside start() (inside the
+  // click gesture's async continuation), then the native Live leg opens. The
+  // cleanup owns the engine — the mic light never outlives the UI.
   useEffect(() => {
-    if (!callId) return;
-    setError(null);
-    setLines([]);
-    linesRef.current = [];
-    setInterimYou("");
-    setInterimQuill("");
-    setSpeaking(false);
-    speakingRef.current = false;
-    setMuted(false);
-    setSecs(0);
-    secsRef.current = 0;
-    setDocLanded(null);
-    setPhase("connecting");
-    setStatus("Quill ko call lag rahi hai…");
-
-    const engine = new QuillCallEngine({
+    const engine = new QuillLiveEngine({
       sessionId,
       callbacks: {
         onPhase: (p) => setPhase(p),
@@ -163,16 +226,37 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
           stopClock();
         },
         onTranscript: (ls) => {
-          linesRef.current = ls;
           setLines(ls);
           setPhase("ended");
-          setStatus("Call khatam");
+          setStatus("Live khatam");
           stopClock();
+        },
+        onSelfTest: (r) => {
+          setSelfTest(r);
+        },
+        onToolStatus: (tool) => {
+          if (tool.startsWith("app:")) {
+            const name = tool.slice(4);
+            setAppTool(APP_TOOL_LABELS[name] || name);
+            window.setTimeout(() => setAppTool(""), 6000);
+          }
         },
         onDocument: (doc) => {
           setDocLanded(doc);
           onDocument?.(doc);
         },
+        onAppTool: onAppTool
+          ? async (call) => {
+              try {
+                return await onAppTool(call);
+              } catch (e) {
+                return {
+                  ok: false,
+                  summary: `app error: ${(e as { message?: string })?.message || "unknown"}`,
+                };
+              }
+            }
+          : undefined,
       },
     });
     engineRef.current = engine;
@@ -188,44 +272,28 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
       engine.stop();
       engineRef.current = null;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [callId, stopClock]);
+    // the session's callbacks are mount-stable by design (this component
+    // exists for exactly one session)
+  }, []);
 
-  // Esc ends the call like the red button would.
+  // Esc ends the session like the stop button would.
   useEffect(() => {
-    if (!open) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && (phase === "live" || phase === "connecting")) hangUp();
+      if (
+        e.key === "Escape" &&
+        (phase === "live" || phase === "connecting" || phase === "checking")
+      )
+        hangUp();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [open, phase, hangUp]);
+  }, [phase, hangUp]);
 
   // THE ROLLING CAPTIONS — always reading the newest line.
   useEffect(() => {
     const el = scrollRef.current;
     if (el) el.scrollTop = el.scrollHeight;
   }, [lines, interimYou, interimQuill]);
-
-  const startCall = useCallback(() => {
-    setCallId((c) => c + 1); // the lifecycle effect does the rest
-  }, []);
-
-  const close = useCallback(() => {
-    setCallId(0); // cleanup stops the engine and kills the mic light
-    setPhase("idle");
-    setStatus("Quill ko call lag rahi hai…");
-    setError(null);
-    setLines([]);
-    linesRef.current = [];
-    setInterimYou("");
-    setInterimQuill("");
-  }, []);
-
-  const retry = useCallback(() => {
-    setError(null);
-    setCallId((c) => c + 1); // a fresh session, same bubble
-  }, []);
 
   const toggleMute = useCallback(() => {
     const next = !muted;
@@ -234,39 +302,24 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
   }, [muted]);
 
   const handoff = useCallback(() => {
-    const src = linesRef.current.length ? linesRef.current : lines;
-    if (onHandoff && src.length) onHandoff(transcriptToDraft(src));
-    close();
-  }, [lines, onHandoff, close]);
+    if (onHandoff && lines.length) onHandoff(transcriptToDraft(lines));
+    onClose();
+  }, [lines, onHandoff, onClose]);
 
-  // THE ONE BUTTON — idle renders the single floating quill coin; every
-  // other state renders the compact bubble above the prompt bar.
-  if (phase === "idle") {
-    return (
-      <div className="flex justify-end">
-        <button
-          type="button"
-          onClick={startCall}
-          className="relative h-[52px] pl-3.5 pr-4 rounded-full bg-zinc-900 text-white flex items-center gap-2.5 shadow-lg hover:bg-zinc-700 active:scale-95 transition group"
-          title="Quill se baat karein — live call"
-          aria-label="Quill Call — awaz se baat lagayein"
-        >
-          <QuillMarkGlyph />
-          <span className="text-[13px] font-bold tracking-wide">Quill Call</span>
-          <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white group-hover:animate-pulse" aria-hidden />
-        </button>
-      </div>
-    );
-  }
+  // #108: the full browser-voice test — chime + speechSynthesis, runnable
+  // while live (or after an error) without ending the session.
+  const awaazCheck = useCallback(() => {
+    void engineRef.current?.runSpeakerTest();
+  }, []);
 
-  const live = phase === "live" || phase === "connecting";
+  const live = phase === "live" || phase === "connecting" || phase === "checking";
   const showInterim = interimYou || interimQuill;
 
   return (
     <div
       className="ml-auto w-full max-w-md rounded-[22px] border border-zinc-200 bg-white shadow-[0_2px_6px_rgba(0,0,0,0.04),0_18px_44px_-16px_rgba(0,0,0,0.22)] overflow-hidden animate-pop-in"
       role="region"
-      aria-label="Quill live call"
+      aria-label="Quill Live — live awaaz session"
     >
       {/* THE HEAD — avatar with the real-loudness rings, who, how long */}
       <div className="flex items-center gap-3 px-3.5 py-3">
@@ -285,7 +338,7 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
           />
           <div
             className={`relative w-10 h-10 rounded-full bg-zinc-100 flex items-center justify-center overflow-hidden ${
-              phase === "connecting" ? "animate-pulse-soft" : ""
+              phase === "connecting" || phase === "checking" ? "animate-pulse-soft" : ""
             }`}
           >
             <QuillPen className="w-8 h-8" />
@@ -293,12 +346,12 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex items-center gap-1.5">
-            <p className="text-[13.5px] font-bold text-zinc-900 leading-none">Quill</p>
+            <p className="text-[13.5px] font-bold text-zinc-900 leading-none">Quill Live</p>
             <span
               className={`w-2 h-2 rounded-full ${
                 phase === "live"
                   ? "bg-emerald-500 animate-pulse"
-                  : phase === "connecting"
+                  : phase === "connecting" || phase === "checking"
                   ? "bg-amber-500 animate-pulse"
                   : phase === "ended"
                   ? "bg-zinc-400"
@@ -313,8 +366,10 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
             )}
           </div>
           <p className="mt-1 text-[11.5px] text-zinc-500 leading-snug truncate" aria-live="polite">
-            {phase === "connecting"
-              ? "Call lag rahi hai…"
+            {phase === "checking"
+              ? "Awaaz check chal rahi hai…"
+              : phase === "connecting"
+              ? "Quill Live khul raha hai…"
               : phase === "live"
               ? speaking
                 ? "Quill bol raha hai…"
@@ -322,12 +377,21 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
                 ? "Mic band hai — unmute karein"
                 : "Aap ki baari — boliye"
               : phase === "ended"
-              ? `Call khatam — ${fmtClock(secs)}`
+              ? `Live khatam — ${fmtClock(secs)}`
               : status}
           </p>
         </div>
         {live && (
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={awaazCheck}
+              className="h-9 px-2.5 rounded-full text-[11px] font-bold text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
+              title="Browser awaaz se test chalayein"
+              aria-label="Awaaz check chalayein"
+            >
+              Awaaz check
+            </button>
             <button
               type="button"
               onClick={toggleMute}
@@ -346,36 +410,58 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
               type="button"
               onClick={hangUp}
               className="w-9 h-9 rounded-full bg-red-600 hover:bg-red-500 active:scale-95 text-white flex items-center justify-center shadow-md transition"
-              title="Call khatam karein"
-              aria-label="Call khatam karein"
+              title="Live khatam karein"
+              aria-label="Live khatam karein"
             >
-              <PhoneOff className="w-4 h-4" />
+              <Square className="w-3.5 h-3.5" />
             </button>
           </div>
         )}
         {(phase === "ended" || error) && (
           <button
             type="button"
-            onClick={close}
+            onClick={onClose}
             className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
             title="Band karein"
-            aria-label="Call bubble band karein"
+            aria-label="Live bubble band karein"
           >
             <X className="w-4.5 h-4.5" />
           </button>
         )}
       </div>
 
+      {/* THE BROWSER-VOICE TEST STRIP (#108) — what the local test proved,
+          visible while the session warms up. */}
+      {selfTest && (phase === "checking" || phase === "connecting") && (
+        <div className="border-t border-emerald-100 bg-emerald-50/60 px-3.5 py-2" role="status">
+          <p className="text-[11.5px] text-emerald-900 font-medium leading-snug">
+            {selfTest.toneOk
+              ? "Browser awaaz chal gayi — speaker ka raasta theek hai."
+              : "Browser awaaz nahi chal saki — device ka audio check karein."}
+            {selfTest.voiceCount > 0
+              ? ` (browser voice engine: ${selfTest.voiceCount} awazein)`
+              : ""}
+          </p>
+        </div>
+      )}
+
+      {/* THE APP-CONTROL CHIP (#108) — the model is driving the app NOW. */}
+      {appTool && live && (
+        <div className="border-t border-zinc-100 bg-zinc-50 px-3.5 py-1.5 animate-fade-in" role="status">
+          <p className="text-[11.5px] text-zinc-600 font-medium">Quill {appTool}…</p>
+        </div>
+      )}
+
       {/* THE CAPTIONS — the rolling record, one calm strip */}
       <div
         ref={scrollRef}
         className="max-h-24 overflow-y-auto sd-chat-scroll border-t border-zinc-100 px-3.5 py-2.5 space-y-1.5"
-        aria-label="Call ki live caption"
+        aria-label="Live captions"
       >
         {lines.length === 0 && !showInterim && (
           <p className="text-[12px] text-zinc-400 text-center py-0.5">
             {phase === "ended" || error
-              ? "Call ki baat yahan aati — is baar kuch record nahi hua."
+              ? "Live ki baat yahan aati — is baar kuch record nahi hua."
               : "Baat shuru karein — dono ki baatein yahan likhi jayengi."}
           </p>
         )}
@@ -410,7 +496,7 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
         )}
       </div>
 
-      {/* THE LIVE LANDING PILL (#97): the document the call built — the
+      {/* THE LIVE LANDING PILL (#97): the document the voice built — the
           card and the A4 preview have already hot-reloaded behind it. */}
       {docLanded && (
         <div className="border-t border-emerald-100 bg-emerald-50/70 px-3.5 py-2 animate-fade-in" role="status">
@@ -425,7 +511,7 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
         </div>
       )}
 
-      {/* THE DOORS — ended: the call's words ride into the composer */}
+      {/* THE DOORS — ended: the session's words ride into the composer */}
       {phase === "ended" && (
         <div className="flex flex-wrap items-center gap-2 border-t border-zinc-100 px-3.5 py-2.5">
           {lines.length > 0 && onHandoff && (
@@ -434,12 +520,12 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
               onClick={handoff}
               className="h-9 px-3.5 rounded-full bg-zinc-900 hover:bg-zinc-700 text-white text-[12px] font-bold transition"
             >
-              Call ki baat chat mein le jayein
+              Live ki baat chat mein le jayein
             </button>
           )}
           <button
             type="button"
-            onClick={close}
+            onClick={onClose}
             className="h-9 px-3.5 rounded-full border border-zinc-200 text-zinc-500 hover:text-zinc-900 hover:border-zinc-400 text-[12px] font-bold transition"
           >
             Band karein
@@ -447,8 +533,11 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
         </div>
       )}
 
-      {/* THE HONEST ERROR STRIP — the call explains itself, then offers
-          the way forward (retry, Settings, or the chat door) */}
+      {/* THE HONEST ERROR STRIP — the panel explains itself, then offers
+          the way forward (retry = a fresh session, Settings, or the chat door).
+          The retry button lives in the page wrapper's hands: re-opening is a
+          fresh mount (key change), so the honest card offers the door back to
+          the coin via onClose and the page's Quill Live button. */}
       {error && (
         <div className="border-t border-red-100 bg-red-50/60 px-3.5 py-2.5 animate-fade-in" role="alert">
           <div className="flex items-start gap-2">
@@ -461,10 +550,10 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
             {error.code !== "no-key" && (
               <button
                 type="button"
-                onClick={retry}
+                onClick={onRetry}
                 className="h-8 px-3 rounded-full bg-zinc-900 hover:bg-zinc-700 text-white text-[11.5px] font-bold transition"
               >
-                Dobara call karein
+                Dobara koshish karein
               </button>
             )}
             {(error.code === "no-key" ||
@@ -480,13 +569,13 @@ export default function QuillCall({ onHandoff, onOpenSettings, sessionId, onDocu
                   Settings kholen
                 </button>
               )}
-            {linesRef.current.length > 0 && onHandoff && (
+            {lines.length > 0 && onHandoff && (
               <button
                 type="button"
                 onClick={handoff}
                 className="h-8 px-3 rounded-full border border-red-200 text-red-800 hover:bg-red-100 text-[11.5px] font-bold transition"
               >
-                Call ki baat chat mein le jayein
+                Live ki baat chat mein le jayein
               </button>
             )}
           </div>

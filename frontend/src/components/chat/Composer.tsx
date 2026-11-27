@@ -33,7 +33,7 @@ import { Camera, ImagePlus, Send } from "@/components/icons";
  * use only call system remove voice msg"): the composer carries NO voice
  * controls at all — the phone coin and the dictation mic are gone. The
  * only voice in the app is the floating Quill call bubble that hovers
- * above this bar (QuillCall, rendered by the page).
+ * above this bar (QuillLive, rendered by the page).
  */
 
 export default function Composer({

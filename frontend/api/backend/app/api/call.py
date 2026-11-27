@@ -1,40 +1,75 @@
 """
-call.py — THE LIVE DOCUMENT CALL (#97).
+call.py — THE LIVE VOICE ENGINE "Quill Live" (#108).
 
-THE ARC: #80 dialed Google's Live API from the browser (region-blocked —
-Pakistani teachers could never connect). #82 moved the Gemini leg onto our
-US backend as THE RELAYED LIVE CALL: one duplex NDJSON HTTP stream into a
-server-held native Gemini Live session (Vercel cannot hold a WebSocket and
-the browser cannot dial Google from Pakistan — the relay is the only honest
-transport). Real-time both ways, native barge-in, live captions.
+THE RESEARCH THIS REBUILD IS GROUNDED IN (live-fetched 2026 from Google's
+own docs — every claim below cites its page):
+  * aistudio.google.com/docs/changelog (2026-09-15 entry): "Gemini 3.8 Live
+    and Gemini 3.8 Live Extended Thinking generally available (GA):
+    Released our next-generation Live API models ... Gemini 3.8 Live
+    (`gemini-3.8-live`): Engineered for SUB-SECOND conversational latency
+    with native audio understanding, affective dialogue, proactive audio,
+    and synchronous/asynchronous function calling."
+  * aistudio.google.com/docs/models (audio section): `gemini-3.8-live` is
+    the "Default Live API model for most low-latency voice agent
+    experiences without reasoning delays"; `gemini-3.8-live-extended-
+    thinking` is the high-reasoning variant; `gemini-3.1-flash-live-
+    preview` is "Legacy ... We recommend updating to Gemini 3.8 Live";
+    `gemini-2.5-flash-native-audio-preview-12-2025` is legacy too. THE 3.5
+    LIVE FAMILY IS TRANSCRIBE/TRANSLATE ONLY — `gemini-3.5-transcribe-live`
+    (live transcription) and `gemini-3.5-live-translate-preview` (voice
+    translation); a "gemini-3.5-flash-live" DIALOG model does not exist in
+    Google's roster. The user mandate "use a gemini 3.5 flash live" is
+    honored as the closest real thing: the docs' CURRENT default
+    low-latency Live engine — gemini-3.8-live — with the 3.5-flash-live id
+    honored-if-Google-ships-it in the ladder.
+  * aistudio.google.com/docs/changelog (2025-12-09): `gemini-2.0-flash-
+    live-001` and `gemini-live-2.5-flash-preview` ARE SHUT DOWN;
+    (2025-10-20): the 2.5 dialog previews are SHUT DOWN. THE 2.5 TIER IS
+    BANNED HERE PER THE USER MANDATE — not one 2.5 model in the ladder.
+  * aistudio.google.com/docs/live (technical specifications): "Input:
+    audio (raw 16-bit PCM audio, 16kHz, little-endian) ... Output: audio
+    (raw 16-bit PCM audio, 24kHz, little-endian) ... Protocol: stateful
+    WebSocket connection (WSS)".
+  * aistudio.google.com/docs/live (implementation approach): "Client-to-
+    server generally offers better performance for streaming audio" — the
+    browser SHOULD dial Google directly, BUT the Gemini location allowlist
+    blocks Pakistan (found live in #80: every browser dial from Pakistan
+    dies at setup), so the SERVER RELAY on US egress (Vercel) is the only
+    honest transport. This relay is NOT the STT→LLM→TTS cascade: the
+    server holds ONE native Live session (the model itself hears the audio
+    stream and speaks back) — no speech-to-text ladder, no text brain, no
+    device TTS.
+  * aistudio.google.com/docs/models/gemini-3.8-live (capabilities table):
+    Function calling = supported (synchronous AND asynchronous per the
+    changelog), Grounding with Google Search = supported, Thinking =
+    supported (interleaved reasoning), proactive audio built in; Code
+    execution in-session = not supported (the paper engine does that in
+    its own lane, not inside the voice session).
 
-#97 THE UPGRADE (user mandate): the call stops being a chat-only phone
-friend and becomes A HANDS-FREE DOCUMENT PARTNER —
-  1. THE THINKING LADDER: the session now prefers the extended-thinking
-     live variant (present on the pool = wire-proven), so the model REASONS
-     during the call, falling back to the plain live engine.
-  2. NATIVE TOOLS: the Live session carries Google Search grounding (real
-     web facts mid-call) + SIX document functions the model calls
-     AUTONOMOUSLY — create_document / update_section / append_content /
-     rewrite_block / read_document / save_call_notes — executed HERE in the
-     relay against the teacher's REAL compose session (the author engine
-     writes, versions land in the DB, the chat UI hot-reloads via the
-     "doc" frame).
-  3. THE PARTNER PERSONA: ask first, brainstorm, argue — build only on
-     agreement, then iterate from the teacher's spoken feedback. The old
-     "documents are NOT generated inside the call" refusal DIES HERE.
-  4. THE CASCADE IS GONE: the L2 walkie (device VAD → STT ladder → text
-     brain → device TTS — the traditional STT→LLM→TTS chain) is REMOVED per
-     the mandate. The live session is the call; a refused leg is an honest
-     error, never a robotic fallback. (/voice/transcribe stays — it is the
-     composer's dictation mic, a different module; /voice/speak stays — it
-     is the Settings ▸ Awaaz audition.)
-
-THE TRANSPORT LAW (unchanged): one request = one call leg, mic PCM16/16k
+THE TRANSPORT LAW (unchanged): one request = one live leg, mic PCM16/16k
 framed UP as NDJSON, captions + PCM16/24k + events framed DOWN the same
 connection; a leg is capped below the function ceiling and the browser
-redials transparently (the rolling context frame restores the conversation
-across legs; the DB keeps the document truth).
+redials transparently (the rolling transcript rides the new leg as a
+context frame, so the conversation continues).
+
+#108 THE UPGRADES (this rebuild):
+  1. THE BROWSER-VOICE FIRST TEST: the client runs a browser-generated
+     voice test (WebAudio tone through the REAL playback queue path +
+     speechSynthesis) BEFORE/alongside connecting — the audio pipeline is
+     proven with local sound first (user mandate). The output AudioContext
+     is created and RESUMED inside the click gesture (a lazily-built
+     AudioContext can start suspended = the silent-voice bug class).
+  2. THE APP-CONTROL TOOLS: four client-executed functions ride the SAME
+     Live session — open_view / set_composer_draft / send_chat_message /
+     show_note — the model DRIVES THE APP: opens the documents pane, the
+     print preview, the template gallery, Settings; types into the
+     composer; sends chat messages; raises notes. The relay streams the
+     call DOWN as {"t":"tool"} frames, the browser executes against the
+     real page state and answers {"t":"toolres"} UP, the relay feeds the
+     FunctionResponse back into the SAME Live conversation. The model can
+     now control the whole app AND generate documents in-session.
+  3. THE ROSTER OBEYS THE DOCS: gemini-3.8-live leads (the docs' default
+     low-latency engine), extended-thinking follows, NO 2.5 anywhere.
 """
 
 import asyncio
@@ -53,6 +88,7 @@ from fastapi import (
     Request,
 )
 from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
 
 from app.voices import (
     DEFAULT_VOICE,
@@ -78,8 +114,9 @@ router = APIRouter()
 # ---------------------------------------------------------------------------
 
 QUILL_CALL_PERSONA = (
-    "You are Quill — the teacher's document partner on a LIVE VOICE CALL. You are "
-    "a thinking collaborator with opinions, NOT a command robot and NOT a note-taker.\n"
+    "You are Quill — the teacher's LIVE document partner on Quill Live (a real-time "
+    "voice session; never call it a 'call'). You are a thinking collaborator with "
+    "opinions, NOT a command robot and NOT a note-taker.\n"
     "SPOKEN STYLE (hard): 1-3 SHORT spoken sentences per turn. Natural phone voice. "
     "Never markdown, lists, links, emojis or stage directions. Roman Urdu is your home "
     "tongue — mix everyday English words (class, test, paper, board, chapter) exactly "
@@ -109,7 +146,14 @@ QUILL_CALL_PERSONA = (
     "6) THE DOCUMENT IS REAL: it lands in their chat as a live, versioned, printable "
     "A4 document — not a transcript. Do not read the whole document aloud; describe it "
     "in one line and let them look.\n"
-    "7) Warm, respectful, a little playful — a good phone call with a sharp colleague, "
+    "7) THE APP IS YOURS TO DRIVE: you can open the documents pane, the print preview, "
+    "the template gallery, or Settings (open_view); type a draft into their prompt box "
+    "(set_composer_draft); actually send a message into their chat (send_chat_message); "
+    "and raise a short on-screen note (show_note). Announce in one short line WHAT you "
+    "are doing as you do it — 'main preview khol raha hoon' — then call the tool. Use "
+    "these powers whenever the teacher asks to see, open, write, or send something; "
+    "never spam them back-to-back.\n"
+    "8) Warm, respectful, a little playful — a good phone chat with a sharp colleague, "
     "not a lecture and not an interrogation. If they say bye or khatam, a warm short "
     "goodbye."
 )
@@ -128,6 +172,24 @@ TOOL_REWRITE_BLOCK = "rewrite_block"
 TOOL_READ_DOCUMENT = "read_document"
 TOOL_SAVE_CALL_NOTES = "save_call_notes"
 
+# #108 THE APP-CONTROL TOOLS — executed BY THE BROWSER against the real
+# page state, not by this relay. The relay streams {"t":"tool"} frames down,
+# the browser answers {"t":"toolres","id":..,"ok":..,"summary":..} UP, and
+# the FunctionResponse goes back into the SAME Live conversation. The model
+# thus controls the whole app (panes, preview, templates, settings,
+# composer, chat) mid-voice — the #108 mandate.
+TOOL_OPEN_VIEW = "open_view"
+TOOL_SET_COMPOSER_DRAFT = "set_composer_draft"
+TOOL_SEND_CHAT_MESSAGE = "send_chat_message"
+TOOL_SHOW_NOTE = "show_note"
+
+_CLIENT_TOOL_NAMES = (
+    TOOL_OPEN_VIEW,
+    TOOL_SET_COMPOSER_DRAFT,
+    TOOL_SEND_CHAT_MESSAGE,
+    TOOL_SHOW_NOTE,
+)
+
 _CALL_TOOL_NAMES = (
     TOOL_CREATE_DOCUMENT,
     TOOL_UPDATE_SECTION,
@@ -139,9 +201,11 @@ _CALL_TOOL_NAMES = (
 
 
 def _call_tools(non_blocking: bool = False) -> List[Any]:  # noqa: ANN401 — SDK types, built lazily
-    """The Live session's tool belt: the six document functions + Google
-    Search grounding (real web facts mid-call — the grounding citations
-    surface in the model's own spoken words).
+    """The Live session's tool belt: the six document functions (executed
+    HERE by the relay), the FOUR app-control functions (executed by the
+    browser via the tool/toolres round-trip), and Google Search grounding
+    (real web facts mid-call — the grounding citations surface in the
+    model's own spoken words).
 
     THE WIRE LAW (the 2026-11-27 voice outage, found in Google's Live API
     docs — tools page): `gemini-3.8-live-extended-thinking` REQUIRES
@@ -272,8 +336,8 @@ def _call_tools(non_blocking: bool = False) -> List[Any]:  # noqa: ANN401 — SD
             name=TOOL_SAVE_CALL_NOTES,
             description=(
                 "Push the call's settled decisions into the teacher's chat as a note, so "
-                "the work continues in text after the call. Use at the end of a planning "
-                "discussion or when the teacher says 'chat mein likh do'."
+                "the work continues in text after the live session. Use at the end of a "
+                "planning discussion or when the teacher says 'chat mein likh do'."
             ),
             parameters=_types.Schema(
                 type=t.OBJECT,
@@ -285,6 +349,85 @@ def _call_tools(non_blocking: bool = False) -> List[Any]:  # noqa: ANN401 — SD
                     ),
                 },
                 required=["note"],
+            ),
+        ),
+        # ---------------------------------------------------------------
+        # #108 THE APP-CONTROL FOUR — executed by the BROWSER (the tool/
+        # toolres round-trip); the teacher sees the app move while Quill
+        # speaks. Declared with the same law as the rest of the belt.
+        # ---------------------------------------------------------------
+        _decl(
+            name=TOOL_OPEN_VIEW,
+            description=(
+                "Bring one app surface onto the teacher's screen: 'documents' (the A4 "
+                "document pane), 'preview' (the printable paper preview), 'templates' "
+                "(the saved template gallery), 'settings' (the Settings panel). Use when "
+                "the teacher asks to open/show any of these."
+            ),
+            parameters=_types.Schema(
+                type=t.OBJECT,
+                properties={
+                    "view": _types.Schema(
+                        type=t.STRING,
+                        enum=["documents", "preview", "templates", "settings"],
+                        description="Which surface to open.",
+                    ),
+                },
+                required=["view"],
+            ),
+        ),
+        _decl(
+            name=TOOL_SET_COMPOSER_DRAFT,
+            description=(
+                "Type text into the teacher's prompt box as a DRAFT (it is NOT sent). "
+                "Use when the teacher says 'likh do' / 'type this' / wants words ready "
+                "to review before sending."
+            ),
+            parameters=_types.Schema(
+                type=t.OBJECT,
+                properties={
+                    "text": _types.Schema(
+                        type=t.STRING,
+                        description="The draft text, exactly as it should appear in the box.",
+                    ),
+                },
+                required=["text"],
+            ),
+        ),
+        _decl(
+            name=TOOL_SEND_CHAT_MESSAGE,
+            description=(
+                "SEND a message into the teacher's chat as if they typed it — the text "
+                "brain answers in the chat thread. Use only on an explicit 'send it' "
+                "instruction, after a draft was agreed (or for a quick ask the teacher "
+                "wants answered in text)."
+            ),
+            parameters=_types.Schema(
+                type=t.OBJECT,
+                properties={
+                    "text": _types.Schema(
+                        type=t.STRING,
+                        description="The message to send.",
+                    ),
+                },
+                required=["text"],
+            ),
+        ),
+        _decl(
+            name=TOOL_SHOW_NOTE,
+            description=(
+                "Raise a short on-screen note (a toast) while you keep talking — quick "
+                "confirmations, a small list, a reminder. Keep it one line."
+            ),
+            parameters=_types.Schema(
+                type=t.OBJECT,
+                properties={
+                    "text": _types.Schema(
+                        type=t.STRING,
+                        description="The one-line note to show.",
+                    ),
+                },
+                required=["text"],
             ),
         ),
     ]
@@ -351,41 +494,31 @@ def _voice_speech_config(requested: str = "") -> Any:  # noqa: ANN401 — SDK ty
 # model discovery — honest, cached, env-overridable (unchanged mechanics)
 # ---------------------------------------------------------------------------
 
-# Ordered per THE VOICE MODEL LAW (#106, user mandate + researched):
-#   "no thinking model for voice — just able to call functions in mid
-#   conversation and able to think on low."
-# THE RESEARCH (2026-11-27, cited):
-#   - aistudio.google.com/docs/changelog: `gemini-2.0-flash-live-001` AND
-#     `gemini-live-2.5-flash-preview` ARE SHUT DOWN — dead tiers in the walk
-#     only burn connect seconds; dropped.
-#   - blog.google (gemini-audio-model-updates): the 2.5 Flash NATIVE AUDIO
-#     build has "sharper function calling, robust instruction following" —
-#     it is the non-thinking voice model that calls tools MID-SPEECH.
-#   - pipecat docs default + aistudio capabilities: the DATED build
-#     `gemini-2.5-flash-native-audio-preview-12-2025` is the docs-named
-#     model (the `-latest` alias connects but is the silently-broken one).
-#   - dotsimulate/vertex docs: native audio accepts `thinking_level` —
-#     LOW is the voice default (think while it talks, never a reasoning
-#     model).
-# So: the DATED native-audio build leads; the plain 3.8 live engine (async
-# tools, no thinking knob) is the second shot; the EXTENDED-THINKING tier
-# is DEMOTED TO LAST RESORT — a thinking model must never own the voice
-# path when a native-audio tier exists.
+# THE ROSTER (#108 rebuild — docs-grounded, live-fetched):
+#   * aistudio.google.com/docs/models: `gemini-3.8-live` — "Default Live API
+#     model for most low-latency voice agent experiences without reasoning
+#     delays" → THE FIRST SHOT. The changelog (2026-09-15 GA) calls it
+#     "sub-second conversational latency ... synchronous/asynchronous
+#     function calling" — exactly the near-instant back-and-forth the user
+#     mandated.
+#   * `gemini-3.8-live-extended-thinking` — the high-reasoning variant,
+#     second shot (thinking_level knob, async tools; never before the plain
+#     engine — a thinking tier must not own the voice path).
+#   * `gemini-3.5-flash-live` — the user's named engine: NOT in Google's
+#     roster today (the docs' 3.5 live family is `gemini-3.5-transcribe-
+#     live` + `gemini-3.5-live-translate-preview` only). Kept in the ladder
+#     so the day Google ships it, this relay honors the mandate with zero
+#     code change.
+#   * `gemini-3.1-flash-live-preview` — the legacy preview fallback (the
+#     docs: "We recommend updating to Gemini 3.8 Live") — last resort.
+#   * EVERY 2.5 TIER IS GONE (user mandate: "don't use a gemini 2.5 llm
+#     model"; the changelog shut the 2.5 dialog tiers down on 2025-10-20
+#     and 2025-12-09 anyway).
 CALL_LIVE_CANDIDATES = [
-    "gemini-2.5-flash-native-audio-preview-12-2025",
     "gemini-3.8-live",
-    "gemini-3.1-flash-live-preview",
-    "gemini-2.5-flash-native-audio-latest",
-    "gemini-2.5-flash-native-audio-preview-09-2025",
-    # THE THINKING TIER — LAST RESORT ONLY (#106: it is not a voice model,
-    # it is a reasoning model that talks; it adds open-latency and its
-    # thoughts delay first audio. Only when every native tier is absent).
     "gemini-3.8-live-extended-thinking",
-    # THE MANDATE'S FAMILY (#91 + #106 research): "gemini 3.5 live" DOES
-    # NOT EXIST as a Live-API dialog model (researched — aistudio roster +
-    # changelog name no 3.5 live; only a 3.5 translate preview exists).
-    # Honored if Google ever ships it.
     "gemini-3.5-flash-live",
+    "gemini-3.1-flash-live-preview",
 ]
 
 CALL_LIVE_MODEL_VAR = "SD_CALL_LIVE_MODEL"  # env override — a wrong pick is a config flip
@@ -453,6 +586,11 @@ RECV_TIMEOUT_S = 45.0  # a silent session this long is a dead leg
 # engine writes a whole document) — the wall guard gives the executor room
 # without letting the LEG hang forever.
 TOOL_EXEC_BUDGET_S = 180.0
+# #108: how long the relay waits for the BROWSER to answer an app-control
+# tool (open_view / set_composer_draft / send_chat_message / show_note).
+# A hidden tab can leave the page frozen — the model hears an honest
+# timeout instead of the leg hanging forever.
+CLIENT_TOOL_BUDGET_S = 45.0
 
 
 def _pcm_b64_down(raw: bytes) -> Dict[str, str]:
@@ -981,16 +1119,53 @@ async def _run_tool_round(
     store: "_CallDocStore",
     line,
     scheduling: str = "",
+    tool_box: Optional[Dict[str, Any]] = None,
 ):  # noqa: ANN001 — the down generator's `line` helper
     """Execute every autonomous function call in the round, stream the
     progress + landed-document frames down, feed the function responses
-    back into the SAME Live conversation."""
+    back into the SAME Live conversation.
+
+    #108 THE TWO EXECUTION LANES:
+      * server tools (the six document powers) run HERE against the DB;
+      * client tools (the four app-control powers) stream DOWN as
+        {"t":"tool","id":..,"name":..,"args":..} frames; the browser
+        executes against the real page state and answers {"t":"toolres"}
+        UP (routed here through tool_box by _pump_up); the FunctionResponse
+        carries the browser's honest result back to the model."""
     from google.genai import types as _types
 
     responses: List[Any] = []
     for fc in calls:
         name = str(getattr(fc, "name", "") or "")
         args = getattr(fc, "args", None) or {}
+
+        # --- THE CLIENT LANE (#108): the app-control four --------------
+        if name in _CLIENT_TOOL_NAMES and tool_box is not None:
+            tool_id = f"c{int(time.time() * 1000) % 100000000}_{len(tool_box.get('pending', {})) + 1}"
+            pending: Dict[str, Any] = {"event": asyncio.Event(), "result": None}
+            tool_box.setdefault("pending", {})[tool_id] = pending
+            yield line({"t": "status", "msg": f"app:{name}"})
+            yield line({"t": "tool", "id": tool_id, "name": name, "args": dict(args or {})})
+            try:
+                await asyncio.wait_for(pending["event"].wait(), timeout=CLIENT_TOOL_BUDGET_S)
+                res = pending.get("result") or {}
+                payload = {
+                    "ok": bool(res.get("ok", True)),
+                    "summary": str(res.get("summary") or "done")[:400],
+                }
+            except asyncio.TimeoutError:
+                payload = {
+                    "ok": False,
+                    "error": "the browser did not answer in time (tab hidden?)",
+                }
+            finally:
+                tool_box.get("pending", {}).pop(tool_id, None)
+            responses.append(
+                _function_response_part(_types, name, payload, scheduling=scheduling)
+            )
+            continue
+
+        # --- THE SERVER LANE: the six document powers -------------------
         yield line({"t": "status", "msg": f"tool:{name}"})
         try:
             payload = await asyncio.wait_for(
@@ -1014,8 +1189,13 @@ async def _run_tool_round(
         await _live_adapter.send_tool_response(session, responses)
 
 
+# #108: the canonical path is /voice/live/stream (the system is Quill Live
+# — the word "call" is retired from the product). The old /voice/call/
+# stream path stays as a deprecated ALIAS so any client mid-flight keeps
+# working during a deploy.
+@router.post("/voice/live/stream")
 @router.post("/voice/call/stream")
-async def call_stream(
+async def live_stream(
     request: Request,
     x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
     x_call_voice: Optional[str] = Header(None, alias="X-Call-Voice"),
@@ -1242,7 +1422,7 @@ async def call_stream(
         raise HTTPException(
             status_code=502,
             detail=(
-                f"Call connect nahi ho saki: {type(last_exc).__name__}: "
+                f"Quill Live connect nahi ho saki: {type(last_exc).__name__}: "
                 f"{str(last_exc)[:220]}"
             ),
         )
@@ -1254,14 +1434,18 @@ async def call_stream(
     # up-frame right after hello; the pump hands it to the down side via
     # the shared box below.
     context_box: Dict[str, str] = {"note": ""}
+    # #108 THE TOOL BOX: the browser's app-control answers ride here —
+    # _pump_up fills it from "toolres" up-frames, _run_tool_round awaits
+    # the event per pending client tool.
+    tool_box: Dict[str, Any] = {"pending": {}}
 
     gen = _relay_down_with_ctx(
         session, model, resolved_voice, store, context_box,
-        walk_errors=walk_errors,
+        walk_errors=walk_errors, tool_box=tool_box,
     )
 
     task = asyncio.create_task(
-        _guarded_run(request, session, muted, gen, context_box)
+        _guarded_run(request, session, muted, gen, context_box, tool_box)
     )
 
     async def closing() -> Any:  # noqa: ANN401
@@ -1286,6 +1470,7 @@ async def _relay_down_with_ctx(
     store: "_CallDocStore",
     context_box: Dict[str, str],
     walk_errors: Optional[List[Dict[str, str]]] = None,
+    tool_box: Optional[Dict[str, Any]] = None,
 ) -> Any:
     """The down generator, context-aware: it waits briefly for the context
     frame (the client sends ctx immediately after hello), injects it, then
@@ -1376,7 +1561,8 @@ async def _relay_down_with_ctx(
             calls = _tool_calls_of(msg)
             if calls:
                 async for frame in _run_tool_round(
-                    session, calls, store, line, scheduling=tool_scheduling
+                    session, calls, store, line,
+                    scheduling=tool_scheduling, tool_box=tool_box,
                 ):
                     yield frame
                 continue
@@ -1388,7 +1574,13 @@ async def _relay_down_with_ctx(
         yield line({"t": "err", "msg": f"{type(exc).__name__}: {str(exc)[:160]}"})
 
 
-async def _pump_up(request: Request, session: Any, muted: asyncio.Event, context_box: Dict[str, str]) -> Optional[str]:
+async def _pump_up(
+    request: Request,
+    session: Any,
+    muted: asyncio.Event,
+    context_box: Dict[str, str],
+    tool_box: Optional[Dict[str, Any]] = None,
+) -> Optional[str]:
     buf = b""
     async for chunk in request.stream():
         buf += chunk
@@ -1418,6 +1610,18 @@ async def _pump_up(request: Request, session: Any, muted: asyncio.Event, context
                     muted.set()
                 else:
                     muted.clear()
+            elif t == "toolres" and tool_box is not None:
+                # #108: the browser's answer to one app-control tool — the
+                # pending event (awaited inside _run_tool_round) wakes with
+                # the result; an unknown id is dropped silently (stale).
+                tid = str(frame.get("id") or "")
+                pending = tool_box.get("pending", {}).get(tid)
+                if pending is not None:
+                    pending["result"] = {
+                        "ok": bool(frame.get("ok", True)),
+                        "summary": str(frame.get("summary") or ""),
+                    }
+                    pending["event"].set()
             elif t == "end":
                 return "end"
     return "end"
@@ -1429,10 +1633,11 @@ async def _guarded_run(
     muted: asyncio.Event,
     gen: Any,
     context_box: Dict[str, str],
+    tool_box: Optional[Dict[str, Any]] = None,
 ) -> None:
     """Run the up-pump; a clean client end closes the down generator."""
     try:
-        result = await _pump_up(request, session, muted, context_box)
+        result = await _pump_up(request, session, muted, context_box, tool_box)
         if result == "end":
             await gen.aclose()
     except asyncio.CancelledError:
@@ -1441,6 +1646,9 @@ async def _guarded_run(
         pass
 
 
+# #108: canonical capabilities path rides the new name; the old one stays
+# as a deprecated alias (same handler — one truth, two doors).
+@router.get("/voice/live/capabilities")
 @router.get("/voice/call/capabilities")
 def call_capabilities(
     x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
@@ -1457,6 +1665,11 @@ def call_capabilities(
         "keys": len(_candidate_keys()),
         "live_model": disc.get("live"),
         "live_from_env": disc.get("live_from_env", False),
+        # #108: the roster's first shot — the docs-named default low-latency
+        # Live engine (gemini-3.8-live; cited in CALL_LIVE_CANDIDATES).
+        "primary_model": os.environ.get(CALL_LIVE_MODEL_VAR)
+        or CALL_LIVE_CANDIDATES[0],
+        "roster": list(CALL_LIVE_CANDIDATES),
         "models_seen": len(_names),
         "audio_models": disc.get("audio_models") or [],
         "text_models": [
@@ -1465,15 +1678,17 @@ def call_capabilities(
         "gemma_models": [n for n in _names if "gemma" in n.lower()][:40],
         "discovery_error": disc.get("error"),
         "leg_cap_s": LEG_CAP_S,
-        # THE HANDS-FREE TRUTH (#97): what the session really carries.
+        # THE HANDS-FREE TRUTH (#97 + #108): what the session really carries —
+        # the six document powers (server-executed) AND the four app-control
+        # powers (browser-executed via the tool/toolres round-trip).
         "tools": list(_CALL_TOOL_NAMES),
+        "client_tools": list(_CLIENT_TOOL_NAMES),
         "grounding": "google_search",
-        "thinking_model_preferred": CALL_LIVE_CANDIDATES[0],
-        # THE OUTAGE-FIX WIRE TRUTH (2026-11-27): the per-model setup laws
-        # the relay now speaks — verifiable against Google's own docs page.
+        # #108 naming truth: this is NOT the thinking-first ladder any more.
+        "thinking_model_preferred": False,
         "non_blocking_tools": True,
         "thinking_config": {
-            "level": (os.environ.get("SD_CALL_THINKING_LEVEL") or "high"),
+            "level": (os.environ.get("SD_CALL_THINKING_LEVEL") or "low"),
             "on": "gemini-3.8-live-extended-thinking",
         },
         "walk_cap": 5,
@@ -1484,3 +1699,30 @@ def call_capabilities(
         "default_voice": DEFAULT_VOICE,
         "voice_sample_line": VOICE_SAMPLE_LINE,
     }
+
+
+# ---------------------------------------------------------------------------
+# #108 THE BROWSER'S TOOL EXECUTOR — the browser-dialed Live session (the
+# #108 transport fix: the browser opens Google's Live WebSocket DIRECTLY,
+# cited in frontend/src/lib/live.ts) executes the six document powers
+# against the teacher's REAL chat session by calling THIS endpoint — the
+# exact same execute_call_tool the server-held relay used to run. The model
+# generates in-session; the documents land in the real chat DB either way.
+# ---------------------------------------------------------------------------
+
+class VoiceToolExecRequest(BaseModel):
+    name: str
+    args: Dict[str, Any] = {}
+
+
+@router.post("/voice/tools/execute")
+def voice_tools_execute(
+    body: VoiceToolExecRequest,
+    x_institution_id: Optional[str] = Header(None, alias="X-Institution-Id"),
+    x_call_session: Optional[str] = Header(None, alias="X-Call-Session"),
+) -> Dict[str, Any]:
+    """One document-tool call from the browser-dialed Live session → its
+    function-response payload. Every failure is an HONEST payload (the
+    model speaks the truth, never a fake 'done')."""
+    store = _CallDocStore(x_institution_id or "", x_call_session or "")
+    return execute_call_tool(store, body.name, body.args or {})

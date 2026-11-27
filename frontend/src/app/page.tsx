@@ -34,7 +34,7 @@ import VoiceSpeakButton from "@/components/chat/VoiceSpeakButton";
 import HelpSheet from "@/components/chat/HelpSheet";
 import SettingsModal from "@/components/chat/SettingsModal";
 import ModelPickerSheet from "@/components/chat/ModelPickerSheet";
-import QuillCall from "@/components/chat/QuillCall";
+import QuillLive from "@/components/chat/QuillLive";
 import SavedDocsPanel, {
   collectSavedDocs,
   type SavedDocRow,
@@ -3790,6 +3790,65 @@ export default function ChatPage() {
     />
   );
 
+  /* #108 THE APP-CONTROL EXECUTOR — Quill Live's function calls run HERE,
+     against the real page state: the model can open the documents pane,
+     the print preview, the template gallery, Settings; type into the
+     composer; send a chat message; raise a note. Every branch returns an
+     HONEST summary (the model speaks it back). The callbacks close over
+     the live state setters, so the closure is rebuilt each render — fine,
+     the engine's onAppTool indirection resolves it per call. */
+  const executeAppTool = useCallback(
+    async (call: {
+      id: string;
+      name: string;
+      args: Record<string, unknown>;
+    }): Promise<{ ok: boolean; summary: string }> => {
+      const args = call.args || {};
+      if (call.name === "open_view") {
+        const view = String(args.view || "");
+        if (view === "documents") {
+          setDocPaneOpen(true);
+          return { ok: true, summary: "documents pane khul gaya" };
+        }
+        if (view === "preview") {
+          setPaperOpen(true);
+          return { ok: true, summary: "paper preview khul gaya" };
+        }
+        if (view === "templates") {
+          setSavedDoorOpen(true);
+          return { ok: true, summary: "template gallery khul gayi" };
+        }
+        if (view === "settings") {
+          setSettingsOpen(true);
+          return { ok: true, summary: "Settings khul gaye" };
+        }
+        return { ok: false, summary: `unknown view '${view}'` };
+      }
+      if (call.name === "set_composer_draft") {
+        const text = String(args.text ?? "");
+        if (!text.trim()) return { ok: false, summary: "the draft text was empty" };
+        setInput(text);
+        return { ok: true, summary: "draft prompt box mein likh diya" };
+      }
+      if (call.name === "send_chat_message") {
+        const text = String(args.text ?? "");
+        if (!text.trim()) return { ok: false, summary: "the message was empty" };
+        setInput(text);
+        void send(text);
+        return { ok: true, summary: "chat mein bhej diya — jawab chat mein aayega" };
+      }
+      if (call.name === "show_note") {
+        const text = String(args.text ?? "");
+        if (!text.trim()) return { ok: false, summary: "the note was empty" };
+        setToast(text.slice(0, 300));
+        window.setTimeout(() => setToast(null), 5200);
+        return { ok: true, summary: "note screen par dikha diya" };
+      }
+      return { ok: false, summary: `unknown app tool '${call.name}'` };
+    },
+    [send]
+  );
+
   /* THE VIEWER, NOT AN ADJUSTER (user mandate): the old pinned edit bar
      ("Tell AI what to change…" + the share trio) is GONE from the pane —
      the right side is a document viewer and sender only; changes are
@@ -4899,15 +4958,16 @@ export default function ChatPage() {
                 the sidebar's quick actions now, where it can never overlap
                 a document card or a chat bubble. */}
 
-            {/* THE ONE VOICE DOOR (#81): the single floating Quill button —
-                it hovers just ABOVE the prompt bar (the in-call floating
-                avatar position) and OPENS IN PLACE as the live call bubble.
-                No full-screen call, no mic icon, no phone icon anywhere. */}
+            {/* THE ONE VOICE DOOR (#81, rebuilt #108): the single floating
+                Quill button — it hovers just ABOVE the prompt bar and OPENS
+                IN PLACE as the Quill Live bubble. No "call" word anywhere
+                (the #108 mandate), the browser-voice awaaz test runs first,
+                and the model can drive the app via onAppTool. */}
             <OfflinePill />
-            <QuillCall
+            <QuillLive
               sessionId={session?.id ?? null}
               onDocument={() => {
-                // #97 THE LIVE LANDING: the call built/edited a document —
+                // #97 THE LIVE LANDING: the voice built/edited a document —
                 // refetch the session so the card, the doc pane and the
                 // saved-library copy all hot-reload while Quill keeps
                 // talking (the pill in the bubble confirms it).
@@ -4926,6 +4986,7 @@ export default function ChatPage() {
                 setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n\n${text}` : text));
               }}
               onOpenSettings={() => setSettingsOpen(true)}
+              onAppTool={executeAppTool}
             />
 
             <Composer
@@ -5400,7 +5461,7 @@ export default function ChatPage() {
       />
 
       {/* THE ONE VOICE DOOR (#81) — the call lives in the floating bubble
-          above the composer (see QuillCall above); the old full-screen
+          above the composer (see QuillLive above); the old full-screen
           call room is GONE by mandate. */}
 
       {/* THE FIRST MEETING, FIRST TIME = THE FULL-SCREEN TAKEOVER (#74): the

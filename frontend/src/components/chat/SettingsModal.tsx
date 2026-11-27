@@ -572,7 +572,7 @@ export default function SettingsModal({
       </div>
       <p className="text-[11px] text-zinc-400 leading-snug mt-1.5">
         Neeche ki koi bhi awaaz chunein — har awaaz Urdu aur English doni parhti hai. Jo awaaz
-        yahan chuni, wahi phone call mein bhi bolegi.
+        yahan chuni, wahi Quill Live mein bhi bolegi.
       </p>
 
       <div className="mt-2 space-y-1.5" role="radiogroup" aria-label="Gemini awaaz ke options">

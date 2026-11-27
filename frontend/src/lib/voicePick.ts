@@ -27,7 +27,7 @@
  *   both mouths read a reply in the same order.
  *
  * ONE module, THREE consumers (anti-silo): lib/voice.ts speak() (auto-speak
- * + reply speaker fallback), lib/call.ts speakDevice() (the walkie turn
+ * + reply speaker fallback), and the voice pickers (the live voice rides
  * fallback), SettingsModal (the device-fallback demo when Gemini audio is
  * unavailable). The primary mouth lives in backend/app/api/tts.py +
  * app/voices.py; the relay's voice is the teacher's OWN pick (X-Call-Voice).
