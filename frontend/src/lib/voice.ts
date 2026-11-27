@@ -27,8 +27,6 @@
  *   sticky-broken (the #64 dead-mic lesson).
  */
 
-/* eslint-disable @typescript-eslint/no-explicit-any */
-
 // THE GEMINI MOUTH (#91): speak() rides geminiVoice (one chosen Gemini
 // prebuilt voice per reply, real audio from /api/tts) with THIS module's
 // English-only device scorer as the honest fallback; the auto-speak

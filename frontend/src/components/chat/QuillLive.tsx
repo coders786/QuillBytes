@@ -557,6 +557,10 @@ function QuillLiveSession({
               </button>
             )}
             {(error.code === "no-key" ||
+              // THE QUOTA-0 DOOR (the instant-limit fix): "your key's plan
+              // lacks this tier" is a key problem — the Settings door is
+              // the way forward, exactly like a refused key.
+              error.code === "quota-0" ||
               error.code.includes("401") ||
               error.code.includes("403") ||
               error.code.includes("api_key")) &&

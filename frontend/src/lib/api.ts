@@ -170,9 +170,15 @@ export function saveProfile(profile: TeacherProfile): boolean {
   }
 }
 
-/** Loose AIza… check — matches Google's stable key shape, for the UI hint. */
+/** Loose key-shape check for the UI hint — THE TWO REAL SHAPES (measured
+ *  2026-11-27): the classic `AIza…` AND the new AI Studio long-lived keys
+ *  that ship as `AQ.…` (a real AQ. key completed models.list() with 65
+ *  models from US egress — scolding it in Settings was wrong). */
+const GEMINI_KEY_SHAPES = [/^AIza[0-9A-Za-z_-]{20,}$/, /^AQ\.[A-Za-z0-9._-]{20,}$/];
+
 export function geminiKeyLooksValid(key: string): boolean {
-  return /^AIza[0-9A-Za-z_-]{20,}$/.test(key.trim());
+  const k = key.trim();
+  return GEMINI_KEY_SHAPES.some((re) => re.test(k));
 }
 
 function byokHeaders(): Record<string, string> {

@@ -74,6 +74,7 @@ context frame, so the conversation continues).
 
 import asyncio
 import base64
+import hashlib
 import re as _re
 import inspect
 import json
@@ -523,7 +524,19 @@ CALL_LIVE_CANDIDATES = [
 
 CALL_LIVE_MODEL_VAR = "SD_CALL_LIVE_MODEL"  # env override — a wrong pick is a config flip
 _DISCOVERY_TTL_S = 600.0
-_discovery: Dict[str, Any] = {"at": 0.0, "data": None}
+# THE PER-KEY DISCOVERY CACHE (multi-tenant honesty, 2026-11-27): the old
+# single-slot cache let teacher A's roster answer teacher B's question — a
+# BYOK scan riding a pool scan's 10-minute corpse. One slot PER key
+# fingerprint now; the raw key value is never stored (only its sha256).
+_discovery: Dict[str, Dict[str, Any]] = {}
+
+
+def _key_fingerprint(keys: List[str]) -> str:
+    """The cache slot id — a hash of the first candidate key (BYOK first,
+    pool next). The raw key is never stored, logged or echoed."""
+    if not keys:
+        return "none"
+    return hashlib.sha256(keys[0].encode("utf-8")).hexdigest()[:16]
 
 
 def _pick(candidates: List[str], names: List[str]) -> Optional[str]:
@@ -534,12 +547,15 @@ def _pick(candidates: List[str], names: List[str]) -> Optional[str]:
 
 
 def _discover_models(force: bool = False) -> Dict[str, Any]:
-    """THE HONEST CAPABILITY SCAN: which call models does the key pool
-    actually see, from THIS egress? Cached; a scan failure is reported,
-    never hidden."""
+    """THE HONEST CAPABILITY SCAN: which call models does THIS key actually
+    see, from THIS egress? Cached PER KEY (a BYOK teacher's roster is
+    theirs alone); a scan failure is reported, never hidden."""
+    keys = _candidate_keys()[:2]  # one healthy key answers for all
+    fp = _key_fingerprint(keys)
     now = time.time()
-    if not force and _discovery["data"] and now - _discovery["at"] < _DISCOVERY_TTL_S:
-        return _discovery["data"]
+    slot = _discovery.get(fp)
+    if not force and slot and slot.get("data") and now - slot["at"] < _DISCOVERY_TTL_S:
+        return slot["data"]
 
     _ensure_sdk()
     data: Dict[str, Any] = {
@@ -549,7 +565,7 @@ def _discover_models(force: bool = False) -> Dict[str, Any]:
         "error": None,
     }
     last_exc: Optional[Exception] = None
-    for key in _candidate_keys()[:2]:  # one healthy key answers for all
+    for key in keys:
         try:
             client = _get_or_build_client(key, 30000)
             names = []
@@ -569,8 +585,7 @@ def _discover_models(force: bool = False) -> Dict[str, Any]:
             last_exc = exc
     if last_exc is not None:
         data["error"] = f"{type(last_exc).__name__}: {str(last_exc)[:160]}"
-    _discovery["at"] = now
-    _discovery["data"] = data
+    _discovery[fp] = {"at": now, "data": data}
     return data
 
 
@@ -1396,9 +1411,17 @@ async def live_stream(
         # THE DEFAULT-VOICE RETRY (#88): every quota'd key/model refused the
         # voice NAME — one last try on Google's default voice before dying,
         # on the first walkable tier (its config is the legal one above).
+        # THE PHANTOM LAW (the instant-limit diagnosis, 2026-11-27): a
+        # candidate the key's OWN roster does not carry is never dialed —
+        # the old retry walked straight into `gemini-3.5-flash-live` (not in
+        # Google's roster), its "not found" became the final error, and the
+        # REAL first refusal was masked forever.
         if session is None:
+            present = set(disc.get("audio_models") or [])
             retry_models = [model] + [
-                m for m in CALL_LIVE_CANDIDATES if m != model
+                m
+                for m in CALL_LIVE_CANDIDATES
+                if m != model and (not present or m in present)
             ][:2]
             for m in retry_models:
                 try:
@@ -1419,11 +1442,20 @@ async def live_stream(
     except Exception as exc:  # noqa: BLE001 — the honest open failure
         last_exc = exc
     if session is None:
+        # THE HONEST WALK REPORT (the instant-limit diagnosis, 2026-11-27):
+        # the old 502 surfaced only the LAST exception — usually the ladder
+        # tail's refusal, masking the REAL first refusal (the direct shot's
+        # error never reached the teacher). Every refusal now rides the
+        # detail, first attempt first — the wire is the diagnosis, never
+        # folklore.
+        walk_lines = "; ".join(
+            f"[{e.get('model')}/k{e.get('key')}] {e.get('error')}"
+            for e in (walk_errors or [])[:8]
+        ) or "no attempt recorded"
         raise HTTPException(
             status_code=502,
             detail=(
-                f"Quill Live connect nahi ho saki: {type(last_exc).__name__}: "
-                f"{str(last_exc)[:220]}"
+                f"Quill Live connect nahi ho saki. Walk: {walk_lines}"
             ),
         )
     model = used_model
@@ -1698,6 +1730,145 @@ def call_capabilities(
         "voices": voice_roster(),
         "default_voice": DEFAULT_VOICE,
         "voice_sample_line": VOICE_SAMPLE_LINE,
+    }
+
+
+# ---------------------------------------------------------------------------
+# THE WIRE DIAGNOSIS (the "instant limit" report, 2026-11-27): the teacher
+# clicked Quill Live ONCE and got the quota card. Why? The answer lives in
+# Google's EXACT refusal per model, and the relay's 502 buried it (the walk
+# tail's error masked the direct shot's). THIS endpoint dials every Live
+# candidate — bare first (pure entitlement: no tools, no voice), then the
+# full app config — and returns each refusal VERBATIM. `models.list()`
+# visibility is NOT call entitlement: a key can SEE a model it may not USE
+# (the classic "quota ... limit: 0" 429 on the first-ever connect). This
+# probe makes that difference measurable from the wire, never folklore.
+# ---------------------------------------------------------------------------
+
+
+@router.get("/voice/live/probe")
+async def live_probe(
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+) -> Dict[str, Any]:
+    """One honest dial per Live candidate with the caller's OWN key:
+    {model: {bare: ok/error, full: ok/error}} — Google's exact words."""
+    own_key = _sanitize_user_key(x_gemini_key)
+    if not own_key:
+        raise HTTPException(
+            status_code=400,
+            detail="Apni Gemini key dien (X-Gemini-Key header) — the probe diagnoses YOUR key.",
+        )
+    BYOK_KEY_VAR.set(own_key)
+    _ensure_sdk()
+    from google.genai import types as _types
+
+    disc = _discover_models()
+    names = disc.get("audio_models") or []
+
+    def _bare_cfg() -> Any:  # noqa: ANN401
+        # THE ENTITLEMENT SHOT: the minimal legal audio setup — no tools,
+        # no voice, no persona. Whatever refuses HERE is about the key
+        # itself (quota 0 / tier / engine mismatch), never our payload.
+        return _types.LiveConnectConfig(response_modalities=["AUDIO"])
+
+    def _full_cfg(m: str) -> Any:  # noqa: ANN401
+        # The app's real session shape (tools + voice + persona) — the
+        # second opinion: a tier that connects bare but refuses full has a
+        # PAYLOAD law, not an entitlement law.
+        return _types.LiveConnectConfig(
+            response_modalities=["AUDIO"],
+            system_instruction=QUILL_CALL_PERSONA,
+            tools=_call_tools(non_blocking=("gemini-3.8-live" in m)),
+            speech_config=_voice_speech_config(""),
+        )
+
+    client = _get_or_build_client(own_key, 30000)
+    # Candidates first (the ladder's order), then up to four roster-only
+    # live/native-audio tiers the key visibly carries — the phantom stays
+    # in the list ON PURPOSE (labeled in_roster=False) so the teacher's
+    # named engine gets an honest verdict from the wire.
+    probe_models: List[str] = list(CALL_LIVE_CANDIDATES)
+    for n in names:
+        if n not in probe_models and ("live" in n or "native-audio" in n):
+            probe_models.append(n)
+        if len(probe_models) >= 8:
+            break
+
+    attempts: List[Dict[str, Any]] = []
+    connectable: List[str] = []
+    PROBE_TIMEOUT_S = 9.0
+    for m in probe_models[:8]:
+        entry: Dict[str, Any] = {
+            "model": m,
+            "in_roster": m in names,
+            "bare": {"ok": False, "error": "skipped"},
+            "full": {"ok": False, "error": "skipped"},
+        }
+        session = None
+        try:
+            session = await asyncio.wait_for(
+                _live_adapter.connect(client, m, _bare_cfg()),
+                timeout=PROBE_TIMEOUT_S,
+            )
+            entry["bare"] = {"ok": True, "error": None}
+            connectable.append(m)
+        except Exception as exc:  # noqa: BLE001 — the refusal IS the data
+            entry["bare"] = {
+                "ok": False,
+                "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+            }
+        finally:
+            if session is not None:
+                try:
+                    await _live_adapter.close(session)
+                except Exception:  # noqa: BLE001
+                    pass
+                session = None
+        if entry["bare"]["ok"]:
+            try:
+                session = await asyncio.wait_for(
+                    _live_adapter.connect(client, m, _full_cfg(m)),
+                    timeout=PROBE_TIMEOUT_S,
+                )
+                entry["full"] = {"ok": True, "error": None}
+            except Exception as exc:  # noqa: BLE001
+                entry["full"] = {
+                    "ok": False,
+                    "error": f"{type(exc).__name__}: {str(exc)[:300]}",
+                }
+            finally:
+                if session is not None:
+                    try:
+                        await _live_adapter.close(session)
+                    except Exception:  # noqa: BLE001
+                        pass
+        attempts.append(entry)
+
+    return {
+        "ok": True,
+        "key_prefix": own_key[:6],
+        "models_seen": len(disc.get("names") or []),
+        "discovery_error": disc.get("error"),
+        "roster_audio": names[:40],
+        "attempts": attempts,
+        "connectable": connectable,
+        "verdict": (
+            {
+                "entitled": True,
+                "note": "At least one Live tier CONNECTED with this key. "
+                "If the app still fails, the refusal is in a payload law "
+                "(compare bare vs full) — not the key.",
+            }
+            if connectable
+            else {
+                "entitled": False,
+                "note": "Google refused EVERY Live tier for this key. "
+                "RESOURCE_EXHAUSTED/429 'limit: 0' = the tier is not "
+                "available to this key's plan (billing/plan issue, not "
+                "usage); not-found = the engine does not exist for this "
+                "endpoint. Each exact refusal is in attempts[].",
+            }
+        ),
     }
 
 
