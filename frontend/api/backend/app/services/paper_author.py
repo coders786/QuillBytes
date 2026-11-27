@@ -63,7 +63,11 @@ _LABELS: Dict[str, Dict[str, str]] = {
         "marks": "نمبر",
         "section": "حصہ",
         "section_letters": ["الف", "ب", "ج", "د", "ہ", "و"],
-        "sec_title_mcq": "معروضی سوالات (MCQs)",
+        # THE ZERO-LATIN LAW (#8-a, user mandate: "no fucking use of any
+        # english thing in an urdu langauge paper like islamiat or anything"):
+        # the chrome itself carries NO Latin script — "(MCQs)" is GONE, the
+        # Urdu word carries the section alone (معروضی سوالات).
+        "sec_title_mcq": "معروضی سوالات",
         "sec_title_short": "مختصر جوابات کے سوالات",
         "sec_title_long": "تفصیلی جوابات کے سوالات",
         "sec_title_grammar": "گرامر اور زبان",
@@ -90,7 +94,9 @@ _LABELS: Dict[str, Dict[str, str]] = {
         "marks": "نمبر",
         "section": "حصو",
         "section_letters": ["پهريون", "ٻيو", "ٽيون", "چوٿون", "پنجون", "ڇهون"],
-        "sec_title_mcq": "معروضي سوال (MCQs)",
+        # THE ZERO-LATIN LAW (#8-a): the Sindhi twin too — no "(MCQs)" on a
+        # Sindhi paper (معروضي سوال alone).
+        "sec_title_mcq": "معروضي سوال",
         "sec_title_short": "ننڍن جوابن جا سوال",
         "sec_title_long": "تفصيلي جوابن جا سوال",
         "sec_title_grammar": "گرامر ۽ ٻولي",
@@ -269,6 +275,14 @@ def bsek_section_heading(
     marks = int(section.get("marks") or 0)
     pct = _BSEK_SECTION_PCT[idx] if idx < len(_BSEK_SECTION_PCT) else ""
     if rtl:
+        # THE ZERO-LATIN LAW (#8-a, the mandate's own forbidden shape): the
+        # Latin "(20%)" NEVER prints on an Urdu/Sindhi paper — the share
+        # re-renders in Eastern digits with the ARABIC percent sign ٪
+        # (۲۰٪), so the heading carries no Latin glyph at all.
+        try:
+            pct_rtl = bsek_eastern(int(pct.rstrip("%"))) + "٪"
+        except (TypeError, ValueError):
+            pct_rtl = pct.translate(_BSEK_IS_RTL)
         letter = _BSEK_LETTERS_UR.get(name, bsek_eastern(idx + 1))
         if sindhi:
             # THE SINDHI-MEDIUM TWIN (#7-a): the generic Sindhi labels the
@@ -286,15 +300,18 @@ def bsek_section_heading(
         else:
             sec_word = "حصہ"
             marks_word = "کل نمبر"
+            # THE ZERO-LATIN LAW (#8-a): the board-heading twin keeps NO
+            # "(MCQs)" tail and NO Latin percent shape beyond the digits —
+            # the Urdu words carry the section alone.
             kind_title = {
-                "mcq": "معروضی سوالات (MCQs)",
+                "mcq": "معروضی سوالات",
                 "short": "مختصر جواب کے سوالات",
                 "long": "تفصیلی جواب کے سوالات",
             }.get(kind, "سوالات")
             compulsory = " (لازمی)" if attempt and attempt >= int(section.get("question_count") or 0) else ""
         return (
             f'{sec_word} "{letter}"{compulsory} — {kind_title} '
-            f"({pct}) ({marks_word}: {bsek_eastern(marks)})"
+            f"({pct_rtl}) ({marks_word}: {bsek_eastern(marks)})"
         )
     official = str(section.get("official_title") or "").strip()
     if official:
@@ -406,22 +423,41 @@ def bsek_scheme_block(
         # THE RTL SCHEME LAW — the documented Urdu-medium scheme rides Urdu
         # papers verbatim; Sindhi papers ride the SAME law in their own
         # words (#7-a: the حصو twin, Sindhi letterforms, Eastern digits).
+        # THE ZERO-LATIN LAW (#8-a, the user's verbatim mandate: "no fucking
+        # use of any english thing in an urdu langauge paper"): the law is
+        # now ABSOLUTE — not "no stray English words" but NO Latin-script
+        # words anywhere: no "(MCQs)", no "SECTION", no "Marks", no "OR";
+        # the Urdu/Sindhi words (معروضی سوالات/معروضي سوال, حصہ/حصو,
+        # نمبر, یا) carry them. Only math digits/symbols and single-letter
+        # variables beside digits stay.
         if sindhi:
             lines.append(
                 "RTL SCHEME LAW: the whole paper reads RIGHT-TO-LEFT — Eastern "
                 "numerals (۰۱۲۳۴۵۶۷۸۹) everywhere inside question text, question "
                 "numbers printed by the renderer as سوال نمبر ۱۔ سوال نمبر ۲۔, "
                 'section labels exactly حصو "الف" / حصو "ب" / حصو "ج" in Sindhi '
-                "script (ڪ/ه letterforms). No stray English words (math symbols "
-                "and proper nouns excepted)."
+                "script (ڪ/ه letterforms). "
+                "ZERO-LATIN LAW (hard): the paper carries NO Latin-script word "
+                "at all — never \"(MCQs)\", never \"SECTION\", never \"Marks\", "
+                "never \"OR\"; write معروضي سوال, حصو, نمبر, يا instead. The only "
+                "allowed exceptions: digits/math symbols, single-letter math "
+                "variables beside digits/symbols, and abbreviated units (cm, kg, "
+                "ml, °C). A proper noun with a Sindhi form is written in Sindhi "
+                "script."
             )
         else:
             lines.append(
                 "RTL SCHEME LAW: the whole paper reads RIGHT-TO-LEFT — Urdu "
                 "numerals (۰۱۲۳۴۵۶۷۸۹) everywhere inside question text, question "
                 "numbers as سوال نمبر ۱۔ سوال نمبر ۲۔, section labels exactly "
-                'حصہ "الف" / حصہ "ب" / حصہ "ج". No stray English words (math '
-                "symbols and proper nouns excepted)."
+                'حصہ "الف" / حصہ "ب" / حصہ "ج". '
+                "ZERO-LATIN LAW (hard): the paper carries NO Latin-script word "
+                "at all — never \"(MCQs)\", never \"SECTION\", never \"Marks\", "
+                "never \"OR\"; write معروضی سوالات, حصہ, نمبر, یا instead. The only "
+                "allowed exceptions: digits/math symbols, single-letter math "
+                "variables beside digits/symbols, and abbreviated units (cm, kg, "
+                "ml, °C). A proper noun with an Urdu form is written in Urdu "
+                "script."
             )
     return "\n".join(lines)
 
@@ -581,10 +617,26 @@ def section_system_prompt(language: Optional[str]) -> str:
         "generic curriculum.",
     ]
     if rtl:
+        # THE ZERO-LATIN LAW (#8-a, the user's verbatim mandate: "no fucking
+        # use of any english thing in an urdu langauge paper like islamiat or
+        # anything"): ABSOLUTE — an Urdu/Sindhi paper carries NO Latin-script
+        # words. The old "mathematical symbols and proper nouns excepted"
+        # loophole is gone: "(MCQs)", "SECTION", "Marks", "OR", "Note" are
+        # FORBIDDEN — معروضی سوالات/معروضي سوال, حصہ/حصو, نمبر, یا carry them.
+        # Only math digits/symbols, single-letter variables beside them, and
+        # abbreviated units (cm, kg, ml, °C) survive; a proper noun with an
+        # Urdu/Sindhi form is written in that script.
         lines.append(
-            f"8. LANGUAGE LAW: every question and option in {lang_name} script "
-            f"({lbl['no_english_note']}) — mathematical symbols and proper nouns "
-            f"excepted. Use Eastern digits (۰۱۲۳۴۵۶۷۸۹) inside question text."
+            f"8. LANGUAGE LAW — ZERO-LATIN (hard): every question, option and "
+            f"instruction is written FULLY in {lang_name} script "
+            f"({lbl['no_english_note']}). The paper carries NO Latin-script word "
+            f"at all: never \"(MCQs)\", never \"SECTION\", never \"Marks\", never "
+            f"\"OR\", never \"Note\" — write معروضی/معروضي سوال, حصہ/حصو, نمبر, یا, "
+            f"نوٹ instead. ONLY these survive: mathematical digits/symbols "
+            f"(۰-۹, =, +, ×), single-letter math variables riding digits/symbols, "
+            f"and abbreviated units (cm, m, kg, ml, °C, %). A proper noun that "
+            f"has an {lang_name} form is written in {lang_name} script. Use Eastern "
+            f"digits (۰۱۲۳۴۵۶۷۸۹) inside question text."
         )
     else:
         lines.append(f"8. LANGUAGE LAW: every question and option in {lang_name}.")
@@ -612,8 +664,17 @@ def section_user_prompt(
         count=count,
         lang_uc=lang.capitalize(),
         lang_law=(
-            "an Urdu paper carries no English words" if lang == "urdu"
-            else f"a {lang} paper stays in {lang}"
+            # THE ZERO-LATIN LAW (#8-a): the JSON shape's own language line is
+            # absolute for BOTH RTL mediums — no Latin-script word survives.
+            "an Urdu paper carries NO Latin-script word at all (zero English — "
+            "use معروضی سوالات/حصہ/نمبر/یا; digits and math symbols only)"
+            if lang == "urdu"
+            else (
+                "a Sindhi paper carries NO Latin-script word at all (zero English — "
+                "use معروضي سوال/حصو/نمبر/يا; digits and math symbols only)"
+                if lang == "sindhi"
+                else f"a {lang} paper stays in {lang}"
+            )
         ),
     )
     kind_law = {
@@ -682,7 +743,27 @@ def section_user_prompt(
         parts.append("PREDICTION CONTEXT:\n" + prediction_note[:600])
     parts.append(shape)
     if rtl:
-        parts.append(lbl["no_english_note"] + ".")
+        # THE ZERO-LATIN LAW (#8-a) — the closing line on every RTL section
+        # brief: absolute, enumerated, with the Urdu/Sindhi replacements the
+        # model keeps reaching for spelled out.
+        if lang == "sindhi":
+            parts.append(
+                "ZERO-LATIN LAW (hard): NO Latin-script word anywhere in your JSON "
+                "— no \"(MCQs)\" (write معروضي سوال), no \"SECTION\"/\"Marks\"/\"OR\"/"
+                "\"Note\" (حصو / نمبر / يا / نوٽ), no English terms. Only digits, "
+                "math symbols, single-letter variables beside them and units "
+                "(cm, kg, ml, °C) survive. Eastern digits ۰-۹ inside text. "
+                + lbl["no_english_note"] + "."
+            )
+        else:
+            parts.append(
+                "ZERO-LATIN LAW (hard): NO Latin-script word anywhere in your JSON "
+                "— no \"(MCQs)\" (write معروضی سوالات), no \"SECTION\"/\"Marks\"/\"OR\"/"
+                "\"Note\" (حصہ / نمبر / یا / نوٹ), no English terms. Only digits, "
+                "math symbols, single-letter variables beside them and units "
+                "(cm, kg, ml, °C) survive. Eastern digits ۰-۹ inside text. "
+                + lbl["no_english_note"] + "."
+            )
     return "\n\n".join(parts)
 
 
@@ -872,6 +953,26 @@ def _bsek_header_html(
     lang = (language or "").strip().lower()
     rtl = lang in ("urdu", "sindhi", "arabic")
     class_css = ["bsek-board", "bsek-paper-line", "bsek-exam-line"]
+    # THE INLINE CONTRACT (#106, the p1.pdf fidelity mandate: "the AI
+    # hallucinates the layout and scheme"): the stylesheet rules do NOT
+    # survive the vision-QA / architect rewrites — prod v2s rendered the
+    # masthead at body defaults. Every contract line now carries its style
+    # INLINE (the p1.pdf shapes verbatim): board 14pt bold, paper/exam/
+    # subject lines bold with the official underline, class line bold —
+    # a rewrite that keeps the markup keeps the layout.
+    line_styles = {
+        "bsek-board": "font-weight:700;font-size:14pt;line-height:1.55;",
+        "bsek-paper-line": (
+            "font-weight:700;font-size:12.5pt;line-height:1.55;"
+            "text-decoration:underline;"
+        ),
+        "bsek-exam-line": "font-weight:700;font-size:12pt;line-height:1.55;",
+        "bsek-subject-line": (
+            "font-weight:700;font-size:12.5pt;line-height:1.55;"
+            "text-decoration:underline;"
+        ),
+        "bsek-class-line": "font-weight:700;font-size:11.5pt;line-height:1.55;",
+    }
     bits: List[str] = ['<div class="paper-head">']
     if rtl:
         bits.append(f'<div class="bismillah">{_esc(lbl_bismillah())}</div>')
@@ -879,7 +980,9 @@ def _bsek_header_html(
         css = class_css[i] if i < len(class_css) else (
             "bsek-subject-line" if i == len(lines) - 2 else "bsek-class-line"
         )
-        bits.append(f'<div class="{css}">{_esc(line)}</div>')
+        bits.append(
+            f'<div class="{css}" style="{line_styles[css]}">{_esc(line)}</div>'
+        )
     # THE META ROW — same DOM order everywhere: [time, total]. The html
     # dir=rtl mirrors the flex row, so وقت sits RIGHT and کل نمبر LEFT on
     # Urdu papers exactly like the board's print (and Time left / Marks
@@ -982,20 +1085,26 @@ def _question_html(
     number: int,
     language: str,
     section: Dict[str, Any],
-    answer_lines: bool = True,
+    answer_lines: bool = False,
     bsek: bool = False,
     mcq_sub: bool = False,
 ) -> str:
     """One question block: the number prefix, the text, MCQ options with
     code-attached letters, ruled answer lines for written questions.
-    THE UNSOLVED MODE (user mandate: "add unsolved paper question only
-    without answer line"): `answer_lines=False` prints the QUESTION ONLY —
-    the board-printed shape where students answer on their own sheet; no
-    ruled lines, no writing space, no answers. THE BSEK MODE (#104): the
-    official question numbering — سوال نمبر ۱۔ on the RTL Urdu papers (the
-    number sits on the RIGHT, where the RTL reading starts), Q.{n}. on the
-    English ones. THE OFFICIAL MCQ RUN (#7-a): all the MCQs ride the single
-    Q.1 — `mcq_sub=True` prints each item SUB-numbered ((۱)…(۱۲) on RTL,
+    THE ANSWER-LINES DEFAULT LAW (#8-a, user mandate: "never default to
+    answer lines in any case of a question paper of what ever subject or
+    document until the users explicitly asks for one"): the default is now
+    False for EVERY subject and every document — ruled lines render ONLY
+    when the caller's ctx explicitly carried
+    wants_answer_lines(ask)=True (paper_rules). THE UNSOLVED MODE (user
+    mandate: "add unsolved paper question only without answer line"):
+    `answer_lines=False` prints the QUESTION ONLY — the board-printed shape
+    where students answer on their own sheet; no ruled lines, no writing
+    space, no answers. THE BSEK MODE (#104): the official question
+    numbering — سوال نمبر ۱۔ on the RTL Urdu papers (the number sits on the
+    RIGHT, where the RTL reading starts), Q.{n}. on the English ones. THE
+    OFFICIAL MCQ RUN (#7-a): all the MCQs ride the single Q.1 —
+    `mcq_sub=True` prints each item SUB-numbered ((۱)…(۱۲) on RTL,
     (1)…(12) on English) exactly the way the board's own papers list the
     objective items inside Q.1."""
     rtl = is_rtl_language(language)
@@ -1030,14 +1139,16 @@ def _question_html(
 
 
 def _rows_cost(
-    item: Dict[str, Any], section: Dict[str, Any], answer_lines: bool = True
+    item: Dict[str, Any], section: Dict[str, Any], answer_lines: bool = False
 ) -> int:
     """The deterministic pagination cost of one question block, in text
     rows (a row ≈ one 12pt/1.8 line across the page). Conservative: the
     estimator may waste a little page bottom, it never overflows a sheet.
     MCQs ride the 2-column block — their column-pair height is roughly half
-    the full-width count, so the option lines cost a fraction. The unsolved
-    (question-only) mode drops the ruled-line rows entirely — more
+    the full-width count, so the option lines cost a fraction. THE
+    ANSWER-LINES DEFAULT LAW (#8-a): the default is False — a paper without
+    explicitly-requested ruled lines costs the question text alone. The
+    unsolved (question-only) mode drops the ruled-line rows entirely — more
     questions per sheet, the board's own economy."""
     kind = str(section.get("kind") or "short")
     qtext = str(item.get("q") or "")
@@ -1064,7 +1175,13 @@ def build_sectioned_paper_html(
     `ctx` = {"school", "exam_title", "subject", "class_label", "language",
     "prediction": [...] | None, "auto_seed": bool, "answer_lines": bool,
     "unsolved": bool}. Renders the .page-contract A4 html with honest
-    recomputed totals. THE UNSOLVED MODE: ctx["answer_lines"] False (or
+    recomputed totals. THE ANSWER-LINES DEFAULT LAW (#8-a, user mandate:
+    "never default to answer lines in any case of a question paper of what
+    ever subject or document until the users explicitly asks for one"):
+    ctx["answer_lines"] DEFAULTS False for EVERY subject and document —
+    ruled lines render ONLY when the caller ran
+    paper_rules.wants_answer_lines(ask) and the teacher's own words asked
+    for them. THE UNSOLVED MODE: ctx["answer_lines"] False (or
     ctx["unsolved"] True) prints QUESTION ONLY — the board-ruled answer
     lines and any writing space never render, the way an unsolved board
     paper is actually printed."""
@@ -1073,7 +1190,11 @@ def build_sectioned_paper_html(
     rtl = is_rtl_language(language)
     dir_attr = "rtl" if rtl else "ltr"
     lang_attr = {"urdu": "ur", "sindhi": "sd", "english": "en"}.get(language, "en")
-    answer_lines = bool(ctx.get("answer_lines", True)) and not bool(ctx.get("unsolved"))
+    # THE ANSWER-LINES DEFAULT LAW (#8-a): DEFAULT OFF — every paper of
+    # every subject renders questions only unless the teacher's words
+    # explicitly asked for lines (the caller decides via paper_rules
+    # .wants_answer_lines; this renderer just honors the flag).
+    answer_lines = bool(ctx.get("answer_lines", False)) and not bool(ctx.get("unsolved"))
     # THE BSEK GATE (#104): the official Board of Secondary Education
     # Karachi scheme owns the masthead, the section headings, the official
     # instruction lines and the ( Page X of Y ) footer — all rendered in
@@ -1176,6 +1297,19 @@ def build_sectioned_paper_html(
     number = 0        # the generic papers' flat 1..N run
     bsek_qnum = 1     # the BSEK run: Q.1 belongs to the MCQ section
     sub_i = 0         # the MCQ sub-numbering inside Q.1 (resets per section)
+    # THE INLINE CONTRACT (#106): section headings/instructions carry their
+    # layout inline — centered bold title, centered bold instruction — so
+    # vision-QA / architect rewrites cannot re-flow them (the stylesheet
+    # does not survive; the inline contract does). p1.pdf: centered bold
+    # section heads above centered instruction lines.
+    _sec_title_style = (
+        "text-align:center;font-weight:700;font-size:13pt;"
+        "margin:10pt 0 2pt;"
+    )
+    _sec_instr_style = (
+        "text-align:center;font-weight:700;font-size:11pt;"
+        "color:#333;margin:0 0 6pt;"
+    )
     for meta in sec_meta:
         spec = meta["spec"]
         items = meta["items"]
@@ -1184,7 +1318,7 @@ def build_sectioned_paper_html(
         sub_i = 0
         if bsek:
             title_html = (
-                f'<h2 class="section-title">'
+                f'<h2 class="section-title" style="{_sec_title_style}">'
                 + _esc(bsek_section_heading(spec, language, meta["idx"], actual_count=len(items)))
                 + "</h2>"
             )
@@ -1194,13 +1328,13 @@ def build_sectioned_paper_html(
             instr = bsek_section_instruction(spec, language, actual_count=len(items))
         else:
             title_html = (
-                f'<h2 class="section-title">'
+                f'<h2 class="section-title" style="{_sec_title_style}">'
                 + _esc(_sec_title(spec, language, meta["idx"], actual_count=len(items)))
                 + "</h2>"
             )
             instr = str((sec_meta and (sections_data[meta["idx"]] or {}).get("instructions")) or "").strip()
         instr_html = (
-            f'<p class="section-instruction">{_esc(instr[:200])}</p>' if instr else ""
+            f'<p class="section-instruction" style="{_sec_instr_style}">{_esc(instr[:200])}</p>' if instr else ""
         )
         head_cost2 = 3
         if page_cost and page_cost + head_cost2 + 2 > _ROWS_PER_PAGE:
@@ -1252,16 +1386,34 @@ def build_sectioned_paper_html(
             pages[-1].append(close_block)
 
     if bsek:
-        # THE OFFICIAL FOOTER (#104): "( Page X of Y )" bottom-right on
-        # EVERY page — kept in English exactly the way the real board
-        # papers print it, on the Urdu ones too.
+        # THE OFFICIAL FOOTER (#104): bottom-right on EVERY page — the
+        # p1.pdf layout contract's own shape (parenthesised, absolute,
+        # bottom 4mm / right 12mm). THE ZERO-LATIN LAW (#8-a, mandate: "no
+        # fucking use of any english thing in an urdu langauge paper"): the
+        # WORDS follow the paper's language — Urdu papers print
+        # ( صفحہ X از Y ), Sindhi papers ( صفحو X از Y ), Eastern digits
+        # throughout; English papers keep the board's own
+        # "( Page X of Y )" verbatim. The layout shape never changes.
         n_pages = len(pages)
         page_divs: List[str] = []
+        if language == "sindhi":
+            foot_word_l, foot_word_r = "صفحو", "از"
+        elif rtl:
+            foot_word_l, foot_word_r = "صفحہ", "از"
+        else:
+            foot_word_l, foot_word_r = "Page", "of"
         for pi, blocks in enumerate(pages):
+            if rtl:
+                foot_txt = (
+                    f"( {foot_word_l} {bsek_eastern(pi + 1)} {foot_word_r} "
+                    f"{bsek_eastern(n_pages)} )"
+                )
+            else:
+                foot_txt = f"( {foot_word_l} {pi + 1} {foot_word_r} {n_pages} )"
             foot_block = (
             '<div class="page-foot-bsek" '
             'style="position:absolute;bottom:4mm;right:12mm;font-size:9pt;color:#333;">'
-            f"( Page {pi + 1} of {n_pages} )</div>"
+            f"{_esc(foot_txt)}</div>"
         )
             page_divs.append('<div class="page">' + "".join(blocks) + foot_block + "</div>")
         body_pages = "".join(page_divs)
@@ -1297,3 +1449,180 @@ def prediction_section_note(labels: Optional[List[Dict[str, Any]]]) -> str:
     for p in labels[:6]:
         bits.append(f"{p.get('topic')} -> {p.get('bucket')} ({p.get('hits')} pattern hits)")
     return "topic chances from the researched pattern text: " + "; ".join(bits)
+
+
+# ---------------------------------------------------------------------------
+# THE ZERO-LATIN CORRECTIVE PASS (#8-a, user mandate: "no fucking use of any
+# english thing in an urdu langauge paper like islamiat or anything"): the
+# DETERMINISTIC validator (paper_rules.latin_violations) catches the Latin
+# runs a generated Urdu/Sindhi paper still carries; these pure helpers build
+# the ONE corrective model prompt that feeds EXACTLY the violating strings,
+# parse the rewrite reply and apply it. The pass DRIVER lives in
+# compose_agent (the wire machinery stays in its one owner); this module
+# never touches the wire.
+# ---------------------------------------------------------------------------
+
+def latin_rewrite_prompt(
+    language: str,
+    records: List[Dict[str, Any]],
+    sections_spec: Optional[List[Dict[str, Any]]] = None,
+) -> str:
+    """The corrective pass's user prompt: the exact violating strings (the
+    mandate: 'rewrite these items fully in Urdu/Sindhi script, zero Latin
+    letters') with their section/index coordinates, the language law, and
+    the JSON shape the driver parses. `sections_spec` carries the blueprint
+    sections (name/kind) so the model knows which section each rewrite
+    belongs to."""
+    lang = (language or "urdu").strip().lower() or "urdu"
+    lang_name = "Sindhi" if lang == "sindhi" else "Urdu"
+    sindhi = lang == "sindhi"
+    sec_word = "حصو" if sindhi else "حصہ"
+    marks_word = "نمبر"
+    or_word = "يا" if sindhi else "یا"
+    mcq_word = "معروضي سوال" if sindhi else "معروضی سوالات"
+    note_word = "نوٽ" if sindhi else "نوٹ"
+    lines = [
+        f"REWRITE TASK — ZERO-LATIN LAW: the paper is in {lang_name} script, but the "
+        f"items below still carry Latin-script (English) words. Rewrite EVERY listed "
+        f"string FULLY in {lang_name} script — ZERO Latin letters anywhere. "
+        f"NO \"(MCQs)\" (write {mcq_word}), no \"SECTION\" ({sec_word}), no \"Marks\" "
+        f"({marks_word}), no \"OR\" ({or_word}), no \"Note\" ({note_word}), no English "
+        f"term of any kind. Allowed ONLY: digits (Eastern ۰-۹ inside the text), math "
+        f"symbols, single-letter math variables beside digits/symbols, and abbreviated "
+        f"units (cm, m, kg, ml, °C, %). A proper noun with a {lang_name} form is "
+        f"written in {lang_name} script. Keep every question's meaning, topic and "
+        f"difficulty EXACTLY — this is a language rewrite, not a content change.",
+    ]
+    spec_by_idx = {}
+    for i, s in enumerate(sections_spec or []):
+        if isinstance(s, dict):
+            spec_by_idx[i] = s
+    for rec in records:
+        si = rec.get("section")
+        spec = spec_by_idx.get(si) if isinstance(si, int) else None
+        head = f"[section {si}]"
+        if spec:
+            head = f"[section {si} — {spec.get('name')} / {spec.get('kind')}]"
+        lines.append(
+            f"{head} field {rec.get('field')} item {rec.get('index')}: "
+            f"VIOLATIONS {rec.get('violations')} — rewrite this exact string:\n"
+            f"<<<{rec.get('text')}>>>"
+        )
+    lines.append(
+        "Reply with ONLY a JSON object (no fences, no prose):\n"
+        '{"rewrites": [{"section": <section int>, "index": <item int>, '
+        '"field": "<the field name>", "text": "<the FULL rewritten string '
+        'in ' + lang_name + ' script>"}]}\n'
+        "One entry per listed string, same coordinates, complete rewritten text."
+    )
+    return "\n\n".join(lines)
+
+
+def parse_latin_rewrites(raw: str) -> List[Dict[str, Any]]:
+    """The corrective reply -> [{"section","index","field","text"}]. Tolerates
+    fences/prose; every entry without usable coordinates or empty text is
+    dropped — a partial rewrite is applied, a garbage one is ignored."""
+    if not raw:
+        return []
+    text = re.sub(r"^\s*```[a-zA-Z]*|```\s*$", "", raw.strip()).strip()
+    start = text.find("{")
+    if start < 0:
+        return []
+    depth = 0
+    candidate = None
+    for i in range(start, len(text)):
+        ch = text[i]
+        if ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                candidate = text[start:i + 1]
+                break
+    if candidate is None:
+        candidate = text[start:]
+    try:
+        data = json.loads(candidate)
+    except (ValueError, TypeError):
+        return []
+    if not isinstance(data, dict):
+        return []
+    items = data.get("rewrites")
+    if not isinstance(items, list):
+        return []
+    out: List[Dict[str, Any]] = []
+    for it in items:
+        if not isinstance(it, dict):
+            continue
+        txt = it.get("text")
+        if not isinstance(txt, str) or not txt.strip():
+            continue
+        try:
+            si = int(it.get("section"))
+            idx = int(it.get("index"))
+        except (TypeError, ValueError):
+            continue
+        field = str(it.get("field") or "q")
+        out.append({"section": si, "index": idx, "field": field, "text": txt.strip()})
+    return out
+
+
+def apply_latin_rewrites(
+    sections_data: List[Dict[str, Any]],
+    rewrites: List[Dict[str, Any]],
+) -> int:
+    """Apply the parsed rewrites in place onto the sections' items. Returns
+    the number of fields actually replaced. Only the exact scanned fields
+    (q/text/question_text_verbatim/translation/translation_verbatim/options[j])
+    are touched; coordinates that do not exist are skipped silently (the
+    re-validation after this pass is the honest judge)."""
+    applied = 0
+
+    def _target(items: List[Any], idx: int) -> Optional[Dict[str, Any]]:
+        try:
+            it = items[idx]
+        except (IndexError, TypeError):
+            return None
+        return it if isinstance(it, dict) else None
+
+    for rw in rewrites or []:
+        try:
+            si = int(rw.get("section"))
+        except (TypeError, ValueError):
+            continue
+        if si < 0 or si >= len(sections_data or []):
+            continue
+        sec = sections_data[si]
+        if not isinstance(sec, dict):
+            continue
+        field = str(rw.get("field") or "q")
+        idx = rw.get("index")
+        text = str(rw.get("text") or "").strip()
+        if not text:
+            continue
+        if field == "instructions":
+            sec["instructions"] = text
+            applied += 1
+            continue
+        if field.startswith("options["):
+            try:
+                j = int(field[len("options["):-1])
+            except ValueError:
+                continue
+            opts = sec.get("items")
+            item = _target(opts if isinstance(opts, list) else [], int(idx) if idx is not None else -1)
+            if item is None:
+                continue
+            cur = item.get("options")
+            if isinstance(cur, list) and 0 <= j < len(cur):
+                cur[j] = text
+                applied += 1
+            continue
+        items = sec.get("items")
+        item = _target(items if isinstance(items, list) else [], int(idx) if idx is not None else -1)
+        if item is None:
+            continue
+        if field in ("q", "text", "question_text_verbatim", "translation", "translation_verbatim"):
+            item[field] = text
+            applied += 1
+    return applied

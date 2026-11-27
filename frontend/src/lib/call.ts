@@ -196,6 +196,11 @@ export class QuillCallEngine {
   /** THE SILENT-LEG METER: consecutive legs that carried no server content. */
   private silentLegs = 0;
   private legHadContent = false;
+  /** THE RESUMPTION HANDLE (#106): the Live API's session-resumption token
+   *  (aistudio /docs/live-api/session-management#session-resumption) — the
+   *  server hands it down in `session_resumption_update` messages and the
+   *  client returns it on the next leg so the RETRY REMEMBERS. */
+  private resumeHandle: string | null = null;
   private pending: Float32Array[] = [];
   private playQueue: AudioBufferSourceNode[] = [];
   private playCursor = 0;
@@ -322,6 +327,12 @@ export class QuillCallEngine {
       }
     })();
     if (inst) headers["X-Institution-Id"] = inst;
+    // THE CONTEXT-AWARE RETRY (#106, researched: Live API Session
+    // Resumption — aistudio /docs/live-api/session-management): the last
+    // resumption handle the server handed back rides EVERY redial — the
+    // new leg RESTORES the conversation server-side instead of starting
+    // an amnesiac session that forgot the paper and the teacher's asks.
+    if (this.resumeHandle) headers["X-Call-Resume"] = this.resumeHandle;
 
     // THE UP WIRE — a hello frame enqueues IMMEDIATELY: a duplex request
     // whose body never emits a byte never dispatches (found live in #82).
@@ -413,6 +424,14 @@ export class QuillCallEngine {
           opened = true;
           this.cb.onPhase("live");
           this.cb.onStatus("Quill sun raha hai — boliye!");
+          break;
+        case "resume":
+          // THE RETRY THAT REMEMBERS (#106): keep the freshest handle —
+          // the next leg (or the teacher's manual "Dobara call karein")
+          // sends it back and the conversation continues where it left.
+          if (f.handle && typeof f.handle === "string") {
+            this.resumeHandle = f.handle;
+          }
           break;
         case "you":
           if (f.text && String(f.text).trim()) {
@@ -724,6 +743,10 @@ export class QuillCallEngine {
 
   stop(): void {
     this.stopped = true;
+    // A FRESH CALL STARTS CLEAN (#106): the resumption handle belongs to
+    // the ENDED conversation — a new call must never try to resume it
+    // (only redials WITHIN one call carry the handle forward).
+    this.resumeHandle = null;
     try {
       this.upPush?.({ t: "end" });
     } catch {

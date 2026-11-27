@@ -39,6 +39,7 @@ across legs; the DB keeps the document truth).
 
 import asyncio
 import base64
+import re as _re
 import inspect
 import json
 import os
@@ -350,26 +351,40 @@ def _voice_speech_config(requested: str = "") -> Any:  # noqa: ANN401 — SDK ty
 # model discovery — honest, cached, env-overridable (unchanged mechanics)
 # ---------------------------------------------------------------------------
 
-# Ordered: the THINKING live variant first (#97: reasoning ON during the
-# call — present on the production pool, wire-proven 2026-11-26), then the
-# plain 3.8 live engine, then the known live/native shapes. The first
-# candidate present on the key's model list wins.
+# Ordered per THE VOICE MODEL LAW (#106, user mandate + researched):
+#   "no thinking model for voice — just able to call functions in mid
+#   conversation and able to think on low."
+# THE RESEARCH (2026-11-27, cited):
+#   - aistudio.google.com/docs/changelog: `gemini-2.0-flash-live-001` AND
+#     `gemini-live-2.5-flash-preview` ARE SHUT DOWN — dead tiers in the walk
+#     only burn connect seconds; dropped.
+#   - blog.google (gemini-audio-model-updates): the 2.5 Flash NATIVE AUDIO
+#     build has "sharper function calling, robust instruction following" —
+#     it is the non-thinking voice model that calls tools MID-SPEECH.
+#   - pipecat docs default + aistudio capabilities: the DATED build
+#     `gemini-2.5-flash-native-audio-preview-12-2025` is the docs-named
+#     model (the `-latest` alias connects but is the silently-broken one).
+#   - dotsimulate/vertex docs: native audio accepts `thinking_level` —
+#     LOW is the voice default (think while it talks, never a reasoning
+#     model).
+# So: the DATED native-audio build leads; the plain 3.8 live engine (async
+# tools, no thinking knob) is the second shot; the EXTENDED-THINKING tier
+# is DEMOTED TO LAST RESORT — a thinking model must never own the voice
+# path when a native-audio tier exists.
 CALL_LIVE_CANDIDATES = [
-    "gemini-3.8-live-extended-thinking",
+    "gemini-2.5-flash-native-audio-preview-12-2025",
     "gemini-3.8-live",
     "gemini-3.1-flash-live-preview",
-    # THE DATED BUILD FIRST (the 2026-11-27 outage live-fire): the
-    # `-latest` alias of the 2.5 native-audio tier CONNECTS but is the
-    # silently-broken build (forum-verified: setupComplete then zero server
-    # content); the docs roster names the DATED preview build — it takes
-    # the shot first, the alias stays as the net.
-    "gemini-2.5-flash-native-audio-preview-12-2025",
     "gemini-2.5-flash-native-audio-latest",
     "gemini-2.5-flash-native-audio-preview-09-2025",
-    "gemini-live-2.5-flash-preview",
-    "gemini-2.0-flash-live-001",
-    # THE MANDATE'S FAMILY (#91): absent on the pool today (only a translate
-    # preview exists at 3.5) — honored if it ever appears.
+    # THE THINKING TIER — LAST RESORT ONLY (#106: it is not a voice model,
+    # it is a reasoning model that talks; it adds open-latency and its
+    # thoughts delay first audio. Only when every native tier is absent).
+    "gemini-3.8-live-extended-thinking",
+    # THE MANDATE'S FAMILY (#91 + #106 research): "gemini 3.5 live" DOES
+    # NOT EXIST as a Live-API dialog model (researched — aistudio roster +
+    # changelog name no 3.5 live; only a 3.5 translate preview exists).
+    # Honored if Google ever ships it.
     "gemini-3.5-flash-live",
 ]
 
@@ -477,6 +492,18 @@ def _map_server_message(msg: Any) -> List[Dict[str, str]]:
             out.append({"t": "int"})
         if getattr(sc, "turn_complete", False):
             out.append({"t": "turn"})
+    # THE RESUMPTION HANDLE (#106, session-management#session-resumption):
+    # the server periodically hands back a handle that can RESTORE this
+    # conversation on a reconnect. Capture it and ride it down — call.ts
+    # stores the latest and sends it back on every redial (X-Call-Resume),
+    # so a retry CONTINUES the talk instead of starting a amnesiac one.
+    sru = getattr(msg, "session_resumption_update", None)
+    if sru is not None:
+        handle = getattr(sru, "resumption_handle", None) or getattr(
+            sru, "new_handle", None
+        )
+        if handle:
+            out.append({"t": "resume", "handle": str(handle)[:512]})
     # THE THINKING SESSION'S LIFECYCLE (the docs law): on the
     # extended-thinking tier `turnComplete` only ends ONE UTTERANCE — the
     # background reasoning/tools keep the session IN_PROGRESS until
@@ -994,6 +1021,11 @@ async def call_stream(
     x_call_voice: Optional[str] = Header(None, alias="X-Call-Voice"),
     x_institution_id: Optional[str] = Header(None, alias="X-Institution-Id"),
     x_call_session: Optional[str] = Header(None, alias="X-Call-Session"),
+    # THE CONTEXT-AWARE RETRY (#106): the LAST resumption handle the client
+    # saw — a redial carrying it RESTORES the Live conversation server-side
+    # (researched: aistudio /docs/live-api/session-management). Empty on a
+    # first-ever call.
+    x_call_resume: Optional[str] = Header(None, alias="X-Call-Resume"),
 ):
     """THE LIVE DOCUMENT CALL (#97): one duplex NDJSON request = one leg.
 
@@ -1015,17 +1047,19 @@ async def call_stream(
     if not keys:
         raise HTTPException(status_code=503, detail="No Gemini key configured.")
 
-    disc = _discover_models()
-    model = disc.get("live")
-    if not model:
-        raise HTTPException(
-            status_code=502,
-            detail=(
-                "Call ka live model is key par nahi mila"
-                + (f" ({disc.get('error')})" if disc.get("error") else "")
-                + " — thori dair baad dobara koshish karein."
-            ),
-        )
+    # THE FAST-START LAW (#106, user report: "it takes 10 secs just to
+    # start"): the OLD path ran a full models.list() scan BEFORE any
+    # connect — seconds of pure latency on every cold call. The primary
+    # model (the docs-named dated native-audio build) is now connected to
+    # DIRECTLY, first; discovery only runs when the direct connect fails
+    # (it then informs the ladder walk). The thinking knob also defaults
+    # to LOW for the voice tiers (below).
+    primary_model = (
+        os.environ.get(CALL_LIVE_MODEL_VAR)
+        or CALL_LIVE_CANDIDATES[0]
+    )
+    disc: Dict[str, Any] = {}
+    model: Optional[str] = primary_model
 
     _ensure_sdk()
     from google.genai import types as _types
@@ -1050,8 +1084,11 @@ async def call_stream(
         return _call_tools(non_blocking=(_is_thinking_live(m) or _is_plain_live(m)))
 
     def _thinking_level() -> str:
+        # THE VOICE THINKING LAW (#106, user mandate: "able to think on
+        # low"): LOW is the voice default — the call thinks while it
+        # talks, it is not a reasoning session. Env override stays.
         v = (os.environ.get("SD_CALL_THINKING_LEVEL") or "").strip().lower()
-        return v if v in ("low", "medium", "high") else "high"
+        return v if v in ("low", "medium", "high") else "low"
 
     def _config_for(m: str, with_voice: bool) -> Any:  # noqa: ANN401
         cfg_kwargs: Dict[str, Any] = {
@@ -1065,75 +1102,128 @@ async def call_stream(
             # SHAPE obeys the model's own law (async on the 3.8 tiers).
             "tools": _tools_for(m),
         }
+        # THE CONTEXT-AWARE RETRY (#106, researched: aistudio
+        # /docs/live-api/session-management#session-resumption): the Live
+        # API can hand back a RESUMPTION HANDLE per session; reconnecting
+        # with the handle restores the conversation server-side — the
+        # retry no longer forgets what was said. The handle rides the
+        # X-Call-Resume header (call.ts stores the last one it saw).
+        resume_handle = _resume_handle
+        if resume_handle:
+            try:
+                cfg_kwargs["session_resumption"] = _types.SessionResumptionConfig(
+                    handle=resume_handle
+                )
+            except Exception:  # noqa: BLE001 — older SDK without the type
+                pass
+        else:
+            try:
+                # Request the updates so a LATER redial can resume (the
+                # handle arrives as session_resumption_update messages).
+                cfg_kwargs["session_resumption"] = _types.SessionResumptionConfig()
+            except Exception:  # noqa: BLE001
+                pass
         if _is_thinking_live(m):
             cfg_kwargs["thinking_config"] = _types.ThinkingConfig(
                 thinking_level=_thinking_level(), include_thoughts=False
             )
+        elif "native-audio" in (m or ""):
+            # THE VOICE THINKING LAW (#106): the native-audio voice tiers
+            # think on LOW — never a reasoning session, tools stay instant.
+            try:
+                cfg_kwargs["thinking_config"] = _types.ThinkingConfig(
+                    thinking_level="low", include_thoughts=False
+                )
+            except Exception:  # noqa: BLE001 — SDK without the knob on this tier
+                cfg_kwargs.pop("thinking_config", None)
         if with_voice and speech_cfg is not None:
             return _types.LiveConnectConfig(speech_config=speech_cfg, **cfg_kwargs)
         return _types.LiveConnectConfig(**cfg_kwargs)
 
     speech_cfg = _voice_speech_config(x_call_voice or "")
     resolved_voice = _call_voice(x_call_voice or "")[0]  # echoed on "open"
+    # THE CONTEXT-AWARE RETRY (#106): the redial's resumption handle —
+    # the Live conversation RESTORES server-side when it rides along.
+    _resume_handle = (x_call_resume or "").strip()[:512] or None
 
-    # THE CONNECT LADDER (#97, widened in the outage fix): the Live quota
-    # dies PER KEY **and PER MODEL TIER** (the wire truth: "1011 You
-    # exceeded your current quota" rides one key/model while a sibling
-    # still has minutes — the native-audio family, the 3.1-flash-live tier
-    # and the 3.8-live tiers hold SEPARATE quota buckets). The old walk
-    # capped at THREE models — the 3.8 tier dying never let the 2.5
-    # native-audio tier (still live on the same keys) take the shot, which
-    # is how the whole feature read dead. The walk now visits EVERY present
-    # candidate (model × key, bounded), each with ITS OWN legal config, and
-    # the honest default-voice retry rides the LAST model that answered a
-    # connect refusal with something other than a config rejection.
+    async def _connect_one(m: str, k: str, with_voice: bool, timeout_s: float) -> Any:
+        """One bounded connect attempt — a dead/refusing tier can never
+        hold the open hostage (the 10-second cold start is dead too: every
+        wait is EXPLICIT and short)."""
+        client = _get_or_build_client(k, 60000)
+        return await asyncio.wait_for(
+            _live_adapter.connect(client, m, _config_for(m, with_voice=with_voice)),
+            timeout=timeout_s,
+        )
+
+    # THE CONNECT LADDER v2 (#106): FAST START first, discovery second.
+    # (The Live quota dies PER KEY **and PER MODEL TIER** — the walk stays,
+    # but the happy path never waits for a models.list() scan any more.)
     key_walk = keys[:3]  # three keys bound the wait below the platform wall
-    model_walk: List[str] = [model]
-    present = disc.get("audio_models") or []
-    for m in CALL_LIVE_CANDIDATES:
-        if m != model and m in present:
-            model_walk.append(m)
-    # the walk is bounded by present models only — 5 tiers max keeps the
-    # handshake inside the function ceiling (5 × 3 connects ≈ seconds) while
-    # reaching the DATED 2.5 native-audio preview (-latest's alias can be
-    # the silently-broken one; the dated build is the docs' named model)
-    model_walk = model_walk[:5]
-
+    DIRECT_TIMEOUT_S = 12.0  # a refusing/dead tier is dropped in seconds
+    WALK_TIMEOUT_S = 10.0
     session = None
     used_model = model
     last_exc: Optional[Exception] = None
     walk_errors: List[Dict[str, str]] = []  # THE HONEST WALK DIAG (outage fix)
     try:
-        for mi, m in enumerate(model_walk):
-            for ki, k in enumerate(key_walk):
-                try:
-                    client = _get_or_build_client(k, 60000)
-                    session = await _live_adapter.connect(
-                        client, m, _config_for(m, with_voice=True)
-                    )
-                    used_model = m
-                    break
-                except Exception as exc:  # noqa: BLE001 — next key takes the shot
-                    last_exc = exc
-                    walk_errors.append(
-                        {
-                            "model": m,
-                            "key": str(ki + 1),
-                            "error": f"{type(exc).__name__}: {str(exc)[:110]}",
-                        }
-                    )
-                    continue
-            if session is not None:
+        # 1) THE DIRECT SHOT — the docs-named primary model on the first
+        #    key, zero discovery latency. This is the whole fast start.
+        for ki, k in enumerate(key_walk):
+            try:
+                session = await _connect_one(model, k, True, DIRECT_TIMEOUT_S)
+                used_model = model
                 break
+            except Exception as exc:  # noqa: BLE001 — next key, then discovery
+                last_exc = exc
+                walk_errors.append(
+                    {
+                        "model": model,
+                        "key": str(ki + 1),
+                        "error": f"{type(exc).__name__}: {str(exc)[:110]}",
+                    }
+                )
+        # 2) THE DISCOVERY WALK (only when the direct shot failed): which
+        #    models does this key pool ACTUALLY see, then visit every
+        #    present candidate (model × key, bounded) — each with its own
+        #    legal config.
+        if session is None:
+            disc = _discover_models()
+            present = disc.get("audio_models") or []
+            model_walk: List[str] = []
+            for m in CALL_LIVE_CANDIDATES:
+                if m in present:
+                    model_walk.append(m)
+            model_walk = model_walk[:5]
+            for m in model_walk:
+                for ki, k in enumerate(key_walk):
+                    try:
+                        session = await _connect_one(m, k, True, WALK_TIMEOUT_S)
+                        used_model = m
+                        break
+                    except Exception as exc:  # noqa: BLE001 — next key takes the shot
+                        last_exc = exc
+                        walk_errors.append(
+                            {
+                                "model": m,
+                                "key": str(ki + 1),
+                                "error": f"{type(exc).__name__}: {str(exc)[:110]}",
+                            }
+                        )
+                        continue
+                if session is not None:
+                    break
         # THE DEFAULT-VOICE RETRY (#88): every quota'd key/model refused the
         # voice NAME — one last try on Google's default voice before dying,
-        # on the thinking tier first (its config is the legal one above).
-        if session is None and speech_cfg is not None:
-            for m in model_walk:
+        # on the first walkable tier (its config is the legal one above).
+        if session is None:
+            retry_models = [model] + [
+                m for m in CALL_LIVE_CANDIDATES if m != model
+            ][:2]
+            for m in retry_models:
                 try:
-                    client = _get_or_build_client(key_walk[0], 60000)
-                    session = await _live_adapter.connect(
-                        client, m, _config_for(m, with_voice=False)
+                    session = await _connect_one(
+                        m, key_walk[0], False, WALK_TIMEOUT_S
                     )
                     used_model = m
                     break
@@ -1221,10 +1311,48 @@ async def _relay_down_with_ctx(
     deadline = time.time() + 1.2
     while not context_box["note"] and time.time() < deadline:
         await asyncio.sleep(0.05)
+    # THE DOCUMENT PIN (#106, the "forgets the paper after 4-5 iterates"
+    # mandate): the client's ctx note carries only the SPEECH transcript —
+    # the document state lives server-side. EVERY leg open re-reads the
+    # teacher's CURRENT artifact from the store and pins its skeleton into
+    # the context, so a redialed leg (and every retry) knows exactly what
+    # paper is on screen — the model can no longer drift into hallucinated
+    # structures after iterations, because the truth rides every leg.
+    doc_note = ""
+    try:
+        art = store.load_artifact()
+        if isinstance(art, dict):
+            title = str(art.get("title") or "").strip()
+            html = str(art.get("html") or "")
+            ver = art.get("current")
+            # The bounded skeleton: headings + section marks + the first
+            # body chars — structure truth without token bloat.
+            heads = _re.findall(
+                r"<(h[1-3])[^>]*>(.*?)</\1>", html, _re.I | _re.S
+            )[:14]
+            head_lines = [
+                f"- {_re.sub(r'<[^>]+>', '', h).strip()[:120]}" for _, h in heads
+            ]
+            body_txt = _re.sub(r"<[^>]+>", " ", html)
+            body_txt = _re.sub(r"\s+", " ", body_txt).strip()
+            doc_bits = [f"TITLE: {title or '(untitled)'}", f"VERSION: v{ver}"]
+            if head_lines:
+                doc_bits.append("STRUCTURE:\n" + "\n".join(head_lines))
+            doc_bits.append(
+                "BODY (first part, verbatim):\n" + body_txt[:3600]
+            )
+            doc_note = (
+                "=== CURRENT DOCUMENT ON SCREEN (pinned truth — edit from "
+                "this state; never invent a different structure) ===\n"
+                + "\n".join(doc_bits)
+            )
+    except Exception:  # noqa: BLE001 — the doc pin is best-effort
+        doc_note = ""
     note = context_box.get("note") or ""
-    if note:
+    full_ctx = "\n\n".join(x for x in (note, doc_note) if x)
+    if full_ctx:
         try:
-            await _live_adapter.send_context(session, note)
+            await _live_adapter.send_context(session, full_ctx)
         except Exception:  # noqa: BLE001 — context is best-effort
             pass
     try:
