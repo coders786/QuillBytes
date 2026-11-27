@@ -899,8 +899,26 @@ def _bsek_header_html(
     else:
         time_txt = f"Time: {hours} Hours"
         marks_txt = f"(Marks: {total})"
+    # THE INLINE-STYLE LAW (#105, found live on prod): the artifact's
+    # <style> rules do not survive the vision-QA / architect rewrites — v2
+    # rendered .bsek-meta as a plain block (both spans clustered at the RTL
+    # inline-start) because the stylesheet rule was dropped. The mirrored
+    # meta row is CONTRACT, not style — it rides inline styles so the
+    # spread survives every rewrite: وقت far RIGHT, کل نمبر far LEFT on the
+    # RTL papers (the board's own print), Time left / Marks right on LTR.
+    if rtl:
+        meta_style = (
+            "display:flex;justify-content:space-between;gap:1em;"
+            "font-weight:700;font-size:11.5pt;color:#111;margin:3pt 0 0;"
+        )
+    else:
+        meta_style = (
+            "display:flex;justify-content:space-between;gap:1em;"
+            "font-weight:700;font-size:11.5pt;color:#111;margin:3pt 0 0;"
+            "direction:ltr;"
+        )
     bits.append(
-        '<div class="bsek-meta">'
+        f'<div class="bsek-meta" style="{meta_style}">'
         f"<span>{_esc(time_txt)}</span><span>{_esc(marks_txt)}</span>"
         "</div>"
     )
@@ -1240,7 +1258,11 @@ def build_sectioned_paper_html(
         n_pages = len(pages)
         page_divs: List[str] = []
         for pi, blocks in enumerate(pages):
-            foot_block = f'<div class="page-foot-bsek">( Page {pi + 1} of {n_pages} )</div>'
+            foot_block = (
+            '<div class="page-foot-bsek" '
+            'style="position:absolute;bottom:4mm;right:12mm;font-size:9pt;color:#333;">'
+            f"( Page {pi + 1} of {n_pages} )</div>"
+        )
             page_divs.append('<div class="page">' + "".join(blocks) + foot_block + "</div>")
         body_pages = "".join(page_divs)
     else:
