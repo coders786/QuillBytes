@@ -85,7 +85,6 @@ from app.services import digitizer as dig
 from app.services import templates_library
 from app.services import book_source as bs
 from app.services import paper_blueprint as pb
-from app.services import researched_paper as rp
 from app.services import paper_author as pa
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
@@ -1832,9 +1831,9 @@ def _section_model_call(
     budgets, current speak levels."""
     is_legacy = model.startswith("gemini-2.5")
     if is_legacy:
-        thinking = types.ThinkingConfig(thinking_budget=2048, include_thoughts=False)
+        thinking = types.ThinkingConfig(thinking_budget=512, include_thoughts=False)
     else:
-        thinking = types.ThinkingConfig(thinking_level="medium", include_thoughts=False)
+        thinking = types.ThinkingConfig(thinking_level="low", include_thoughts=False)
     config = types.GenerateContentConfig(
         temperature=0.0,
         max_output_tokens=6000,
@@ -1924,12 +1923,18 @@ def _sectioned_paper_round(
         ),
         None,
     )
-    # Frequency of words in a search digest is not a probability of a question
-    # appearing. Do not print or send misleading chance labels to the author.
     pred_labels = None
-    exact_book = bool(state.get("_strict_research") and re.search(
-        r"\b(?:verbatim|word[ -]for[ -]word|exact(?:ly)?|copy|paste)\b|جوں کا توں|بالکل", ask, re.I)
-        and re.search(r"\b(?:book|textbook|exercise)\b|کتاب|ڪتاب", ask, re.I))
+    if pred_bundle is not None and _PREDICTION_ASK_RE.search(
+        f"{user_text or ''} {instruction or ''}"
+    ):
+        digest_text = bs.digest_for_prompt(pred_bundle, 3000)
+        topics_text = str(intake.get("topics") or "") or ask
+        pred_labels = pa.prediction_labels(topics_text, digest_text)
+        if pred_labels:
+            _emit_progress(progress, {
+                "type": "status", "phase": "engine",
+                "message": "Prediction chances code se nikal liye — web research ke pattern counts se",
+            })
 
     subject = str(intake.get("subject_name") or "").strip()
     if not subject and language in ("urdu", "sindhi"):
@@ -1947,8 +1952,6 @@ def _sectioned_paper_round(
         ).strip(),
         "language": language,
         "prediction": pred_labels,
-        "question_only": bool(state.get("_strict_research")),
-        "answer_space": bool(re.search(r"answer\s*(?:space|lines)|ruled\s*lines", ask, re.I)),
     }
 
     # THE VISIBLE PLAN (the "didn't thought of anything" mandate): the
@@ -1973,22 +1976,15 @@ def _sectioned_paper_round(
     # (the dispatch default) never reaches lite at index 4, which is exactly
     # how today's sections died: three capacity-dead engines, the one
     # healthy engine never tried.
+    chain = _EngineChain(model, prefer="gemini-3.5-flash-lite")
     sections_data: List[Dict[str, Any]] = []
 
     def _drive_section(spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        chain = _EngineChain(model, prefer="gemini-3.5-flash-lite")
         sys_p = pa.section_system_prompt(language)
         user_p = pa.section_user_prompt(
             bp, spec, ask, language,
             research_note, pa.prediction_section_note(pred_labels),
         )
-        if state.get("_research_context"):
-            user_p += "\n\n" + state["_research_context"]
-        if exact_book:
-            user_p += ("\n\nThe teacher requested verbatim textbook questions. Each item must "
-                       "include source_id and integer source_page from a textbook excerpt. "
-                       "The question text must appear exactly on that cited page; do not invent "
-                       "or paraphrase it. Respect copyright and any applicable limits.")
         last: List[float] = [time.time()]
         mode = {"stream": True}
         corrected = {"once": False}
@@ -2003,8 +1999,6 @@ def _sectioned_paper_round(
 
         def _parse_to_items(raw: str) -> List[Dict[str, Any]]:
             data = pa.parse_section_json(raw)
-            if state.get("_strict_research") and data and len(data.get("items") or []) != spec_count:
-                return []
             return pa.normalize_section_items(data, spec, language)
 
         def _attempt(client: Any, _key: Any = None) -> Optional[Dict[str, Any]]:
@@ -2040,32 +2034,28 @@ def _sectioned_paper_round(
                 })
                 raise
             items = _parse_to_items(raw)
-            error = pa.validate_section_items(items, spec)
-            if not error and exact_book:
-                error = rp.validate_textbook_questions(items, state["_research_bundle"])
-            if error and not corrected["once"]:
+            if items and len(items) < spec_count and not corrected["once"]:
+                # THE EXACT-COUNT CORRECTIVE RIDE: one explicit resend ask —
+                # a short section is printed honestly (the renderer recomputes
+                # the totals), but one correction first is cheap.
                 corrected["once"] = True
                 retry_user = user_p + (
-                    "\n\nYour previous reply failed validation: " + error
-                    + ". Return the entire corrected section in the required JSON shape."
+                    f"\n\nSYSTEM NOTE: your reply carried {len(items)} item(s); this section "
+                    f"needs EXACTLY {spec_count}. Resend the COMPLETE JSON object with "
+                    f"exactly {spec_count} items."
                 )
-                raw = _run_with_stall_guard(
+                raw2 = _run_with_stall_guard(
                     lambda: _section_model_call(
                         client, types, chain.current, sys_p, retry_user,
                         on_progress=_touch, mode_ref=mode,
                     ),
                     _SECTION_STALL_S, _wall(), last, mode_ref=mode,
                 )
-                items = _parse_to_items(raw)
-                error = pa.validate_section_items(items, spec)
-                if not error and exact_book:
-                    error = rp.validate_textbook_questions(items, state["_research_bundle"])
-            if error:
-                # A malformed response may use the existing full-author fallback;
-                # a parseable but incomplete section must never be accepted.
-                if pa.parse_section_json(raw) is None:
-                    return None
-                return {"validation_error": error}
+                items2 = _parse_to_items(raw2)
+                if len(items2) > len(items):
+                    items = items2
+            if not items:
+                return None
             data = pa.parse_section_json(raw)
             instr = str((data or {}).get("instructions") or "")
             return {"instructions": instr, "items": items}
@@ -2081,58 +2071,41 @@ def _sectioned_paper_round(
             ),
         )
 
-    specs = bp.get("sections") or []
-    def _run_section(spec: Dict[str, Any]):
-        hb = _start_turn_heartbeat(progress, f"Section {spec.get('name')} likhi ja rahi hai")
+    for spec in bp.get("sections") or []:
+        hb = _start_turn_heartbeat(
+            progress,
+            f"Section {spec.get('name')} likhi ja rahi hai"
+            f" ({spec.get('question_count')} sawal · {spec.get('marks')} marks)",
+        )
         try:
-            return _drive_section(spec)
+            data = _drive_section(spec)
+        except Exception as exc:  # noqa: BLE001 — a dead section falls to the safety net
+            # THE HONEST WIRE DIAG (#100): the exhaustion story rides the rail
+            # verbatim — class + message — so a degraded hour is READABLE
+            # (which shape died, on which engine), never a silent fall-through
+            # the ledger has to guess about.
+            _emit_progress(progress, {
+                "type": "status", "phase": "engine",
+                "message": (
+                    f"Section {spec.get('name')} ka wire masla — "
+                    f"{exc.__class__.__name__}: {str(exc)[:120]}"
+                ),
+            })
+            return None, (
+                f"section {spec.get('name')} wire failure: "
+                f"{exc.__class__.__name__}: {str(exc)[:140]}"
+            )
         finally:
             if hb is not None:
                 hb.set()
-
-    if state.get("_strict_research"):
-        # Each worker gets its own context so a teacher's BYOK key is not lost.
-        with ThreadPoolExecutor(max_workers=min(3, max(1, len(specs)))) as pool:
-            futures = [pool.submit(contextvars.copy_context().run, _run_section, spec) for spec in specs]
-            try:
-                results = [future.result() for future in futures]
-            except Exception as exc:
-                return None, f"section wire failure: {exc.__class__.__name__}: {str(exc)[:140]}"
-    else:
-        results = []
-        for spec in specs:
-            try:
-                results.append(_run_section(spec))
-            except Exception as exc:
-                return None, f"section {spec.get('name')} wire failure: {exc.__class__.__name__}: {str(exc)[:140]}"
-    for spec, data in zip(specs, results):
         if data is None:
             return None, f"section {spec.get('name')} could not be written"
-        if data.get("validation_error"):
-            return None, f"validation failure in section {spec.get('name')}: {data['validation_error']}"
         sections_data.append(data)
 
-    if state.get("_strict_research"):
-        state["_question_provenance"] = [
-            {"section": spec.get("name"), "question": item.get("q"),
-             "source_id": item.get("source_id"), "page": item.get("source_page")}
-            for spec, data in zip(specs, sections_data)
-            for item in data.get("items", []) if item.get("source_id")
-        ]
     _emit_progress(progress, {
         "type": "status", "phase": "engine",
         "message": "Kaghaz jama ho raha hai — design aur marks hisaab code se verify ho chuka",
     })
-    if state.get("_strict_research"):
-        try:
-            _emit_progress(progress, {"type": "status", "phase": "engine",
-                                      "message": "Checking the complete paper against the source material."})
-            _rotating(_get_or_build_client, lambda client: rp.review_with_gemini(
-                bp, sections_data, state["_research_bundle"], client, types, model or PAPER_MODEL))
-        except rp.ResearchIncomplete as exc:
-            return None, f"validation failure: {exc}"
-        except Exception as exc:
-            return None, f"validation failure: paper review could not confirm the draft ({exc.__class__.__name__})"
     html = pa.build_sectioned_paper_html(bp, sections_data, ctx)
     if not html or not arch.looks_like_html(html):
         return None, "the sectioned renderer produced nothing"
@@ -2872,56 +2845,6 @@ def _author_candidate(
     digital-perfect reproduction of the attached sheet)."""
     current, _is_doc = _current_artifact(state)
     is_new = current is None or str(current.get("doc_id") or "") != doc_id
-    # A new exam must pass a fresh search, readable source, cited blueprint,
-    # and code execution gate. Copies and ordinary document edits stay general.
-    paper_ask = str(state.get("_paper_brief") or user_text or instruction or "")
-    template_seed = bool(current and current.get("origin") in ("user-template", "exam-template")
-                         and current.get("current") == 1)
-    strict_paper = bool(_settings.PAPER_RESEARCH_REQUIRED and lane == arch.AUTHOR_LANE_CREATE
-                        and (is_new or template_seed or state.get("_regenerate")) and _exam_ask(paper_ask))
-    if strict_paper:
-        if state.get("_research_error"):
-            return None, state["_research_error"]
-        try:
-            intake = state.get("intake") or {}
-            board_key, board_label = pb.detect_board(paper_ask, intake)
-            grade = pb.detect_class(paper_ask, intake)
-            match = _SUBJECT_RE.search(paper_ask)
-            subject = str(intake.get("subject_name") or (match.group(0) if match else "")).strip()
-            year_match = re.search(r"\b(20\d{2})\b", paper_ask)
-            year = int(year_match.group(1)) if year_match else datetime.now(timezone.utc).year
-            brief = {"board_key": board_key, "board_label": board_label, "grade": grade,
-                     "subject": subject, "exam_year": year, "ask": paper_ask[:4000]}
-            _emit_progress(state.get("_progress"), {"type": "status", "phase": "engine",
-                "message": "Researching the official scheme, textbook, model and past papers, and coaching predictions."})
-            if not _settings.SOURCE_SEARCH_ENABLED:
-                raise rp.ResearchIncomplete("Web research is disabled. Enable it before creating a paper.")
-            bundle = rp.research(brief)
-            bundle["prediction"] = _rotating(_get_or_build_client,
-                lambda client: rp.prediction_with_gemini(bundle, client, types, model or PAPER_MODEL))
-            plan = _rotating(_get_or_build_client,
-                lambda client: rp.plan_with_gemini(bundle, client, types,
-                    model or PAPER_MODEL, pb.detect_total(paper_ask, intake)))
-            state["_blueprint"] = plan
-            state["_blueprint_note"] = pb.blueprint_note(plan)
-            state["_research_context"] = rp.source_context(bundle)
-            state["_research_bundle"] = bundle
-            state["_strict_research"] = True
-            _emit_progress(state.get("_progress"), {"type": "status", "phase": "engine",
-                "message": "Using the standard question-paper layout for this research-first paper."})
-            for source in bundle["sources"]:
-                state["tool_events"].append({"type": "source_found", "found": True,
-                    "kind": source["kind"], "title": source.get("title") or source["url"],
-                    "url": source["url"], "source_origin": "research"})
-            _emit_progress(state.get("_progress"), {"type": "status", "phase": "engine",
-                "message": f"Read {len(bundle['sources'])} official sources; source citations and code-executed marks checked."})
-        except rp.ResearchIncomplete as exc:
-            state["_research_error"] = str(exc)
-            return None, state["_research_error"]
-        except Exception as exc:
-            log.warning("Research-first paper gate failed: %s", exc.__class__.__name__)
-            state["_research_error"] = "Research or code execution could not be completed. Please retry."
-            return None, state["_research_error"]
     # THE FORMAT-AWARE AUTHOR (#66): a verified book source riding the turn
     # makes the author write FROM the book's real chapters/exercises — the
     # source digest rides the instruction itself, so the strong engine is
@@ -2970,8 +2893,7 @@ def _author_candidate(
         None,
     )
     if (
-        not _settings.PAPER_RESEARCH_REQUIRED
-        and _pred_bundle is not None
+        _pred_bundle is not None
         and _PREDICTION_ASK_RE.search(f"{user_text or ''} {instruction or ''}")
     ):
         _ny = _next_year_note(_pred_bundle)
@@ -3057,18 +2979,18 @@ def _author_candidate(
     if (
         isinstance(_bp_state, dict)
         and (_bp_state.get("sections") or [])
-        and (is_new or _seed_current or (strict_paper and state.get("_regenerate")))
+        and (is_new or _seed_current)
         and lane == arch.AUTHOR_LANE_CREATE
-        and (strict_paper or not state.get("_images"))
-        and (strict_paper or not (state.get("files") or []))
-        and (not _teacher_picked or strict_paper)
+        and not state.get("_images")
+        and not (state.get("files") or [])
+        and not _teacher_picked
     ):
         _sec_html, _sec_err = _sectioned_paper_round(
             state, types, doc_id, user_text, instruction, model, language,
             bp=_bp_state,
         )
         if _sec_html:
-            if _seed_current or (strict_paper and current is not None and not is_new):
+            if _seed_current:
                 artifact = copy.deepcopy(current)
                 arch.append_version(
                     artifact, _sec_html,
@@ -3078,27 +3000,14 @@ def _author_candidate(
             else:
                 artifact = arch.new_document_artifact(
                     doc_id, _sec_html,
-                    template="research_standard" if strict_paper else _base_id,
+                    template=_base_id,
                     note=instruction[:150] or "created",
                     origin="author",
                 )
             artifact["language"] = _artifact_language(artifact)
-            if strict_paper:
-                artifact["research"] = {
-                    "searched_at": state["_research_bundle"]["searched_at"],
-                    "sources": [{"id": src["id"], "title": src.get("title"),
-                                 "kind": src["kind"], "url": src["url"]}
-                                for src in state["_research_bundle"]["sources"]],
-                    "evidence": state["_blueprint"].get("evidence", []),
-                    "prediction": state["_research_bundle"].get("prediction"),
-                    "question_sources": state.get("_question_provenance", []),
-                    "note": "Source quotations were matched to retrieved pages; relevance and currency still require review.",
-                }
             return artifact, None
         # (None, reason) — the single-call author below is the safety net;
         # the honest reason rides the logs for the ledger.
-        if strict_paper or str(_sec_err or "").startswith("validation failure"):
-            return None, _sec_err
         log.warning("sectioned paper round fell through: %s", str(_sec_err)[:160])
 
     def _call(client: Any) -> Optional[str]:
@@ -3320,7 +3229,7 @@ def _execute_tool(
         if candidate is None:
             return False, {
                 "authored": False,
-                "error": state.get("_research_error") or (
+                "error": (
                     "The document engine hiccupped — tell the teacher plainly "
                     "you could not finish right now and ask them to say 'go "
                     "on' to try again."
@@ -5207,7 +5116,6 @@ def run_agent_turn(
     # the photo's own format is the design (#47).
     if (
         not template_base_html
-        and not _settings.PAPER_RESEARCH_REQUIRED
         and not regenerate
         and not image_data_url
         and not (images or [])
@@ -5247,7 +5155,6 @@ def run_agent_turn(
         db is not None
         and user_text
         and _BOOK_ASK_RE.search(user_text)
-        and not (_settings.PAPER_RESEARCH_REQUIRED and _exam_ask(user_text))
         and _settings.SOURCE_SEARCH_ENABLED
     ):
         try:
@@ -5288,7 +5195,6 @@ def run_agent_turn(
         and user_text
         and not _book_bundle
         and _exam_ask(user_text)
-        and not _settings.PAPER_RESEARCH_REQUIRED
         and _settings.SOURCE_SEARCH_ENABLED
     ):
         try:
@@ -5334,7 +5240,7 @@ def run_agent_turn(
     # carries the turn even when research is dark.
     _blueprint: Optional[Dict[str, Any]] = None
     _blueprint_note_text = ""
-    if user_text and _exam_ask(user_text) and not _settings.PAPER_RESEARCH_REQUIRED:
+    if user_text and _exam_ask(user_text):
         try:
             _blueprint = pb.resolve_blueprint(
                 db, user_text[:400], normalized_intake,
@@ -5420,7 +5326,6 @@ def run_agent_turn(
         "_progress": progress,
         "_images": image_urls,
         "_mode": mode,
-        "_regenerate": regenerate,
         "_image_processed": image_processed,
         "tool_events": [],
         "_author_candidate": None,
@@ -5479,7 +5384,6 @@ def run_agent_turn(
     # honest lineage (v1 the design, v2 their content).
     if (
         template_base_html
-        and not (_settings.PAPER_RESEARCH_REQUIRED and _exam_ask(_paper_brief))
         and (
             str(template_base_id or "").startswith("user:")
             or str(template_base_id or "").startswith("tpl_exam_solved_")
@@ -6214,15 +6118,6 @@ def run_agent_turn(
                 "question_sets": payload["question_sets"],
             })
         direct = arch.extract_artifacts(reply)
-        previous_document = state.get("session_document") or {}
-        direct_new = bool(direct and (not previous_document or
-                          str(direct[-1][0] or "") not in (str(previous_document.get("doc_id") or ""),)))
-        if (direct and _settings.PAPER_RESEARCH_REQUIRED and _exam_ask(_paper_brief)
-                and (direct_new or regenerate or state.get("_research_error"))
-                and not (_PHOTO_COPY_RE.search(_paper_brief)
-                         and (state.get("_images") or state.get("files")))):
-            direct = []
-            state["_research_error"] = "A paper must be researched and validated before creation. Please retry."
         if direct:
             doc_id, html = direct[-1]
             current, _is_doc = _current_artifact(state)
@@ -6638,9 +6533,6 @@ def run_agent_turn(
             "busy and it could not finish this turn. Say 'go on' and I "
             "will retry right away.)"
         )
-
-    if state.get("_research_error"):
-        reply = "Paper not created: " + str(state["_research_error"])
 
     return {
         "reply": (reply or "").strip(),

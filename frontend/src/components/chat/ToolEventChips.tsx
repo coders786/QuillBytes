@@ -203,9 +203,7 @@ export default function ToolEventChips({
                   ? "Past papers"
                   : "";
           chip = ev.found
-            ? ev.source_origin === "research"
-              ? `Research source${ev.kind ? ` — ${ev.kind}` : ""}${ev.title ? `: ${String(ev.title).slice(0, 34)}` : ""}`
-              : `✓ Book source${kindUr ? ` — ${kindUr}` : ""}${ev.cached ? " (cache)" : ""}${ev.title ? `: ${String(ev.title).slice(0, 34)}` : ""}`
+            ? `✓ Book source${kindUr ? ` — ${kindUr}` : ""}${ev.cached ? " (cache)" : ""}${ev.title ? `: ${String(ev.title).slice(0, 34)}` : ""}`
             : ev.kind
               ? `Book ${kindUr ? kindUr.toLowerCase() : "source"} nahi mila`
               : "Book web pe nahi mili";

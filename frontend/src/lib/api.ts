@@ -874,7 +874,7 @@ export interface ComposeToolEvent {
     origin?: string;
     /** source_found (#66) — the deterministic prefetch vs the model's own
      *  tool call (the chip tells the same honest story either way). */
-    source_origin?: "tool" | "prefetch" | "research";
+    source_origin?: "tool" | "prefetch";
     /** pdf_ready — the html artifact prints from the EXACT A4 preview. */
     client_print?: boolean;
     /** Forward-compatible: the engine may attach other fields. */
@@ -1012,14 +1012,6 @@ export interface DocumentArtifact {
   versions: DocumentVersion[];
   current: number;
   pages?: number;
-  research?: {
-    searched_at: string;
-    sources: Array<{ id: string; title?: string; kind: string; url: string }>;
-    evidence?: Array<{ source_id: string; page?: number | null; quote: string }>;
-    question_sources?: Array<{ section?: string; question?: string; source_id?: string; page?: number }>;
-    prediction?: { summary?: string; urls?: string[]; status?: string };
-    note?: string;
-  };
 }
 
 export type LiveDocument = SchoolDocument | DocumentArtifact;
