@@ -28,7 +28,6 @@ without token bloat).
 """
 import io
 import logging
-import random
 import re
 import threading
 import time
@@ -239,7 +238,7 @@ def cache_put(
     _db_store(db, key, bundle, institution_id)
 
 
-def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "", *, grounded_only: bool = False) -> List[Dict[str, str]]:
+def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> List[Dict[str, str]]:
     """Google Search grounding on the SAME cheap lite brain. Returns
     [{title, url, snippet}] parsed from the grounding chunks; failures are
     swallowed (the DDG fallback answers next). `prompt_hint` lets a caller
@@ -249,9 +248,7 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "", *, g
     try:
         genai, types = _ensure_sdk()
         keys = _candidate_keys()
-        if not any(keys):
-            if grounded_only:
-                raise RuntimeError("Gemini API key is not configured")
+        if not keys:
             _LAST_SEARCH_ERROR["gemini"] = "no API key on the pool"
             return []
         # THE FULL-POOL WALK (#94, the prod 429 finding): grounding carries
@@ -263,9 +260,8 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "", *, g
         last_exc: Optional[BaseException] = None
         for key in keys:
             try:
-                client = _get_or_build_client(key, (settings.GROUNDING_SEARCH_TIMEOUT_S if grounded_only else settings.SOURCE_SEARCH_TIMEOUT_S) * 1000)
-                def generate():
-                    return client.models.generate_content(
+                client = _get_or_build_client(key, settings.SOURCE_SEARCH_TIMEOUT_S * 1000)
+                resp = client.models.generate_content(
                     model=_SEARCH_MODEL,
                     contents=(
                         f"Search the web and list real, working result links "
@@ -278,16 +274,6 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "", *, g
                         temperature=0.0,
                     ),
                 )
-                for attempt in range(2 if grounded_only else 1):
-                    try:
-                        resp = generate()
-                        break
-                    except Exception as exc:
-                        code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
-                        transient = code in (408, 429, 500, 502, 503, 504) or "timeout" in exc.__class__.__name__.lower()
-                        if not transient or attempt:
-                            raise
-                        time.sleep(0.5 + random.random() * 0.5)
                 out: List[Dict[str, str]] = []
                 seen: set = set()
                 cands = list(getattr(resp, "candidates", None) or [])
@@ -307,8 +293,6 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "", *, g
                         break
                 if out:
                     return out
-                if grounded_only:
-                    continue  # model-written URLs are not grounding metadata
                 # grounding gave no chunks — the reply text may still carry links
                 text = str(getattr(resp, "text", "") or "")
                 for m in re.finditer(r"https?://[^\s\)\]\"']+", text):
@@ -324,19 +308,11 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "", *, g
                     f"{exc.__class__.__name__}: {str(exc)[:220]}"
                 )
                 continue
-        if last_exc is not None and grounded_only:
-            code = getattr(last_exc, "code", None) or getattr(last_exc, "status_code", None)
-            category = "quota/rate limit" if code == 429 else "authorization" if code in (401, 403) else "timeout" if "timeout" in last_exc.__class__.__name__.lower() else "provider error"
-            raise RuntimeError(f"Gemini grounding {category} ({last_exc.__class__.__name__})")
         if last_exc is not None:
             log.warning("gemini source search failed: %s", last_exc.__class__.__name__)
         else:
             _LAST_SEARCH_ERROR["gemini"] = "grounding answered with no chunks"
     except Exception as exc:  # noqa: BLE001 — the outer guard keeps the record too
-        if grounded_only:
-            if isinstance(exc, RuntimeError):
-                raise
-            raise RuntimeError(f"Gemini grounding provider error ({exc.__class__.__name__})") from exc
         _LAST_SEARCH_ERROR["gemini"] = f"{exc.__class__.__name__}: {str(exc)[:220]}"
     return []
 

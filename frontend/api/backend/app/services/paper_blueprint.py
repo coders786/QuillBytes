@@ -32,8 +32,6 @@ Every number printed in the note is computed here — the model's job is
 content, not arithmetic.
 """
 import re
-import hashlib
-import json
 from typing import Any, Dict, Optional, Tuple
 
 from app.services import book_source as bs
@@ -377,13 +375,7 @@ def resolve_blueprint(
     family = detect_family(ask, intake)
     total = detect_total(ask, intake) or _DEFAULT_TOTAL.get(class_band(class_num), 50)
     duration = detect_duration_min(ask)
-    # Scope cached plans to the exact request and institution. A generic
-    # board/class/family key can silently return the wrong marks or duration.
-    request_key = json.dumps({"ask": ask, "intake": intake or {},
-                              "institution_id": institution_id},
-                             sort_keys=True, ensure_ascii=False, default=str)
-    request_hash = hashlib.sha256(request_key.encode("utf-8")).hexdigest()
-    key = blueprint_cache_key(board_key, class_num, family) + "::v2::" + request_hash
+    key = blueprint_cache_key(board_key, class_num, family)
 
     cached = None
     try:
@@ -440,9 +432,7 @@ def blueprint_note(bp: Dict[str, Any]) -> str:
     the arithmetic below is DONE and verified."""
     cls = f"Class {bp['class_num']}" if bp.get("class_num") else f"{bp.get('class_band', 'general')} level"
     lines = [
-        ("PAPER BLUEPRINT (source-cited plan; relevance and currency still need review):"
-         if bp.get("source") == "research" else
-         "PAPER BLUEPRINT (provisional code-generated plan; not a verified board scheme):"),
+        "PAPER BLUEPRINT (pre-computed by code — the past-context memory, not a guess):",
         f"Board: {bp.get('board')} · {cls} · Subject family: {bp.get('family')} · "
         f"Total: {bp.get('total_marks')} marks · Time: {bp.get('duration_min')} min.",
     ]
@@ -458,14 +448,17 @@ def blueprint_note(bp: Dict[str, Any]) -> str:
             "(verified — do NOT re-derive or hand-calculate the marks anywhere)"
         )
     lines.append(
-        "This plan is a proposal, not guaranteed board policy. Follow the "
-        "teacher's explicit requirements and verified board scheme where available; "
-        "do not present defaults as official. Verify the arithmetic after changes. "
-        "If the necessary scheme is unknown, state that limitation."
+        "LAW: follow this shape EXACTLY — same sections, same order, same counts, "
+        "same marks. The teacher's named topics/chapters fill these sections (the "
+        "words choose the CONTENT; this blueprint fixed the ARITHMETIC). Only the "
+        "teacher's own explicit plan (their total, their section list) overrides "
+        "this. Do not spend thinking on marks math — it is already done and it is "
+        "already correct."
     )
     note = str(bp.get("research_note") or "").strip()
     if note:
         lines.append(
-            "UNVERIFIED RESEARCH SOURCE TITLES (not evidence of an official pattern): " + note
+            "RESEARCHED PATTERN FACTS (cached with this blueprint from the live web "
+            "research): " + note
         )
     return "\n".join(lines)

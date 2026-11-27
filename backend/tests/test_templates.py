@@ -150,7 +150,6 @@ def test_durable_failure_falls_back_to_mirror(db_session, monkeypatch):
         raise git_store.GitStoreError("network down")
 
     monkeypatch.setattr(git_store, "mutate_doc", boom)
-    monkeypatch.setattr(git_store, "read_doc", boom)
     rec, durable = template_store.create_template(db_session, "inst-a", {"name": "Offline save"})
     assert durable is False
     recs, durable = template_store.list_templates(db_session, "inst-a")

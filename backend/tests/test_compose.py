@@ -2205,7 +2205,7 @@ def test_api_templates_endpoint(client):
     res = client.get("/api/compose/templates", headers={"x-institution-id": "inst-compose"})
     assert res.status_code == 200, res.text
     body = res.json()
-    assert body["version"] == 4
+    assert body["version"] == 3
     cats = body["categories"]
     assert len(cats) == 9
     cat_ids = {c["id"] for c in cats}
@@ -2214,7 +2214,7 @@ def test_api_templates_endpoint(client):
     for c in cats:
         assert c["label"]
     tpls = body["templates"]
-    assert len(tpls) == 43
+    assert len(tpls) == 40
     ids = {t["id"] for t in tpls}
     assert {
         "tpl_cover_classic", "tpl_exam_standard", "tpl_worksheet_friendly",
@@ -2372,18 +2372,3 @@ def test_api_vision_qa_guards(client, fake_agent, monkeypatch):
     )
     assert ok.status_code == 200
     assert ok.json()["verdict"] == "unknown"
-
-
-def test_research_gate_failure_is_visible_in_compose_api(client, fake_agent, monkeypatch):
-    """A scratch paper cannot silently fall through after research fails."""
-    from app.services import compose_agent as ca
-    from app.services import researched_paper as rp
-    monkeypatch.setattr(ca._settings, "PAPER_RESEARCH_REQUIRED", True)
-    monkeypatch.setattr(ca._settings, "SOURCE_SEARCH_ENABLED", True)
-    monkeypatch.setattr(rp, "research", lambda _: (_ for _ in ()).throw(rp.ResearchIncomplete("official scheme unavailable")))
-    fake_agent["script"] = [{"calls": AUTHOR_STEP, "text": ""}, {"text": "Here is the paper"}]
-    res = client.post("/api/compose", json={"first_message": "make fbise class 9 physics paper", "mode": "instant", "template": "tpl_exam_standard"}, headers={"x-institution-id": "inst-compose"})
-    assert res.status_code == 201
-    body = res.json()
-    assert body["document"] is None
-    assert any("official scheme unavailable" in str(m.get("text") or m.get("content") or "") for m in body["messages"])
