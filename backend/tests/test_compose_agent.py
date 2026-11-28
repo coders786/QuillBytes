@@ -253,19 +253,20 @@ def test_model_select_registry_pins_the_teacher_facing_choices():
 # ---------------------------------------------------------------------------
 
 def test_chat_brain_thinks_a_little_on_plain_talk_medium_on_work():
-    """THE TWO-LANE LAW + THE PAPER PLANNING BAND (#104): the chat loop stays
-    Flash-Lite on every turn, but the thinking is FREE and sized to the ask —
-    plain talk and greetings ride LOW (the reply starts fast, the 1-minute
-    wait dies); real work (photos, PDFs, an explicit solve/OCR ask) rides
-    MEDIUM (routing accuracy — a misfired digitize/batch call costs the
-    teacher a whole minute); and a PAPER ask on the text-only lane rides
-    HIGH (the #104 user mandate: "high thinking for lite model for paper
-    creation mandatory" — this brain PLANS the paper before anything is
-    written). The thinking is never tied to function-calling either way."""
+    """THE THINKING DEPTH LAW (2026-12 rebuild, user mandate: "it should
+    think more than just 2 or 4 blocks ... it didn't thought well") + THE
+    PAPER PLANNING BAND (#104): the chat loop stays Flash-Lite on every
+    turn, but the thinking has a REAL floor now — plain talk and real work
+    ride MEDIUM (the 2-4 skim blocks the teacher screenshotted were the old
+    LOW default's whole reasoning window), and a PAPER ask on the text-only
+    lane rides HIGH (the #104 user mandate: "high thinking for lite model
+    for paper creation mandatory" — this brain PLANS the paper before
+    anything is written). The thinking is never tied to function-calling
+    either way."""
     assert (ca.COMPOSER_MODEL, ca.COMPOSER_THINKING) == (
-        "gemini-3.5-flash-lite", "low"
+        "gemini-3.5-flash-lite", "medium"
     )
-    # THE LOW LANE — plain talk, plain asks, no sources on the turn:
+    # THE MEDIUM FLOOR LANE — plain talk, plain asks, no sources on the turn:
     for kwargs in (
         {},  # salam / greeting
         {"user_text": "sirf mcqs rakho aur baki sab delete kardo"},  # a text-only edit ask
@@ -274,7 +275,7 @@ def test_chat_brain_thinks_a_little_on_plain_talk_medium_on_work():
         text = kwargs.pop("user_text", "")
         hist = kwargs.pop("history", [])
         assert ca.smart_route_chat_model(text, hist, **kwargs) == (
-            ca.COMPOSER_MODEL, "low"
+            ca.COMPOSER_MODEL, "medium"
         )
     # THE HIGH LANE (#104) — a paper ask on the text-only lane plans HIGH:
     assert ca.smart_route_chat_model(

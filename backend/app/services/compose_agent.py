@@ -86,6 +86,7 @@ from app.services import templates_library
 from app.services import book_source as bs
 from app.services import paper_blueprint as pb
 from app.services import paper_author as pa
+from app.services import paper_engine_v2
 from app.services import paper_rules as pr
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
@@ -218,19 +219,20 @@ def smart_route_chat_model(
 ) -> Tuple[str, str]:
     """The chat brain — (chat_model, thinking_level) for one turn.
 
-    THE TWO-LANE LAW (user mandate, 2026-11-24: "is my general quill not that
-    much intelligent to understand urdu and think about it a little?? don't
-    restrain or restrict it's thinking to using functions. make it output
-    quickly because i have to wait 1min"): the chat brain stays Flash-Lite on
-    every turn, but its thinking is FREE and sized to the ask —
-      plain talk          -> LOW  (a little reasoning, the reply starts fast)
+    THE THINKING DEPTH LAW (2026-12 rebuild, user mandate: "it should think
+    more than just 2 or 4 blocks ... it didn't thought well"): the chat
+    brain stays Flash-Lite on every turn, but its thinking now has a REAL
+    floor —
+      plain talk           -> MEDIUM (the 2-4 skim blocks the teacher
+                                screenshotted were the old LOW default's
+                                whole window; medium reasons the ask,
+                                the language and the lane visibly)
       real work on the turn -> MEDIUM (photos/PDFs to route, an explicit
-                                solve/OCR ask — a misfired digitize/batch
-                                call costs the teacher a whole minute)
-    The thinking is never tied to function-calling: the brain reasons about
-    the words FIRST (their language, the document on screen, the intent) and
-    only then acts. The old always-medium law made even "salam" wait; the
-    heavy document reading belongs to the PAPER engine either way.
+                                solve/OCR ask)
+    and a PAPER ask rides HIGH (#104: this brain PLANS the paper before
+    anything is written). The thinking is never tied to function-calling:
+    the brain reasons about the words FIRST (their language, the document
+    on screen, the intent) and only then acts.
 
     The signature and the (model, thinking) tuple stay — callers and tests
     are untouched."""
@@ -246,7 +248,7 @@ def smart_route_chat_model(
         return (COMPOSER_MODEL, "high")
     return (
         COMPOSER_MODEL,
-        COMPOSER_THINKING if not (has_sources or heavy_ask) else "medium",
+        "medium" if (has_sources or heavy_ask) else (COMPOSER_THINKING or "medium"),
     )
 
 
@@ -4025,10 +4027,72 @@ def _author_candidate(
         # single-call author (the sheet must be READ with eyes).
         and not _teacher_picked
     ):
+        _unsolved_flag = _is_unsolved_ask(user_text, instruction, str(state.get("_paper_brief") or ""))
+        # ------------------------------------------------------------------
+        # THE V2 ENGINE (2026-12 REBUILD, user mandate: "rebuild the system
+        # completely from scratch ... still not used the pasted txt or read
+        # the .txt"): the paper build runs the CLEAN five-stage pipeline —
+        # full attachment read -> attachment-first format spec (one
+        # HIGH-thinking call whose thoughts STREAM to the chat strip) ->
+        # per-section writes grounded on the spec's verbatim source slices ->
+        # real Python verification -> the code renderer + CITATIONS. The old
+        # sectioned round below stays as the safety net only.
+        # ------------------------------------------------------------------
+        try:
+            _v2 = paper_engine_v2.run(
+                state, types,
+                brief=str(state.get("_paper_brief") or "").strip()
+                or f"{user_text or ''} {instruction or ''}".strip(),
+                language=language,
+                model=model,
+                unsolved=_unsolved_flag,
+                advisory_bp=_bp_state,
+                helpers={
+                    "client_for": _get_or_build_client,
+                    "rotate": lambda fn: _rotating(_get_or_build_client, fn, pass_key=True),
+                    "retry": run_with_visible_retry,
+                    "guard": _run_with_stall_guard,
+                },
+            )
+        except Exception as _v2_exc:  # noqa: BLE001 — v2's own death falls to the net
+            log.warning("paper v2 raised: %s", str(_v2_exc)[:160])
+            _v2 = {"html": None, "reason": f"v2 exception: {_v2_exc.__class__.__name__}"}
+        if _v2.get("html"):
+            # THE CITATIONS CARRY (user mandate: "make it cite what it
+            # researched"): what the turn actually grounded on rides the
+            # state — the reply assembly appends the visible source footer.
+            state["_v2_citations"] = _v2.get("citations") or []
+            state["_v2_spec_origin"] = _v2.get("spec_origin")
+            if _seed_current:
+                artifact = copy.deepcopy(current)
+                arch.append_version(
+                    artifact, _v2["html"],
+                    note=instruction[:150] or "the paper content",
+                    origin="author",
+                )
+            else:
+                artifact = arch.new_document_artifact(
+                    doc_id, _v2["html"],
+                    template=_base_id,
+                    note=instruction[:150] or "created",
+                    origin="author",
+                )
+            artifact["language"] = _artifact_language(artifact)
+            if isinstance(_v2.get("spec"), dict):
+                try:
+                    artifact["blueprint"] = copy.deepcopy(_v2["spec"])
+                except Exception:  # noqa: BLE001 — a sick stamp never kills the paper
+                    pass
+            if state.get("_latin_check") is not None:
+                artifact["latin_check"] = state.get("_latin_check")
+            return artifact, None
+        # THE HONEST FALL-THROUGH: v2's reason rides the logs and the
+        # sectioned round below is the safety net — never a half paper.
+        log.warning("paper v2 fell through: %s", str(_v2.get("reason"))[:160])
         _sec_html, _sec_err = _sectioned_paper_round(
             state, types, doc_id, user_text, instruction, model, language,
             bp=_bp_state,
-            unsolved=_is_unsolved_ask(user_text, instruction, str(state.get("_paper_brief") or "")),
+            unsolved=_unsolved_flag,
         )
         if _sec_html:
             if _seed_current:
@@ -8129,6 +8193,25 @@ def run_agent_turn(
         state["tool_events"],
         (_doc_now or {}).get("title") if isinstance(_doc_now, dict) else None,
     )
+
+    # THE CITATION FOOTER (2026-12 rebuild, user mandate: "make it cite what
+    # it researched"): when this turn's paper grounded on real research, the
+    # reply ITSELF carries the source list — every title links its real URL.
+    # The ResearchBar keeps the full interactive list; this footer is the
+    # honest, always-visible cite in the words the teacher reads.
+    _v2_cites = state.get("_v2_citations") or []
+    if reply and _v2_cites:
+        try:
+            footer_lines = ["", "Sources (is dafa ki research ke asli sources):"]
+            for _ci, _c in enumerate(_v2_cites[:8], 1):
+                _t = str(_c.get("title") or "source")[:90].strip() or "source"
+                _u = str(_c.get("url") or "").strip()
+                footer_lines.append(
+                    f"{_ci}. [{_t}]({_u})" if _u else f"{_ci}. {_t}"
+                )
+            reply = reply.rstrip() + "\n" + "\n".join(footer_lines)
+        except Exception:  # noqa: BLE001 — a footer never kills the reply
+            pass
 
     # THE FALSE-SUCCESS NET — THE LANDING TRUTH LAW (#101, caught LIVE on
     # production twice, the second time through the user's own screenshot:

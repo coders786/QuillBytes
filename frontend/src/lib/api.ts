@@ -784,7 +784,11 @@ export interface ComposeToolEvent {
     | "recalled"
     | "source_found"
     | "web_searched"
-    | "code_executed";
+    | "code_executed"
+    /** v2 engine (2026-12 rebuild): the honest research/attachment rows. */
+    | "research_ran"
+    | "attachment_read"
+    | "attachment_format";
   /** source_found — the cache story: true = instant + free lookup. */
   cached?: boolean;
   /** source_found — the resolved source's link. */

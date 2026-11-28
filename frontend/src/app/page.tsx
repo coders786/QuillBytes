@@ -427,6 +427,50 @@ function displayAssistantText(t: string): string {
 }
 
 /**
+ * AssistantText — THE CLICKABLE CITATIONS (2026-12 rebuild, user mandate:
+ * "make it cite what it researched"): the backend's source footer carries
+ * [title](url) pairs; plain pre-wrap text would print them dead. This
+ * splits the reply on the markdown-link pattern and renders every pair as
+ * a real anchor (zinc, quiet underline, opens a new tab); everything else
+ * stays plain pre-wrap text. Pure split at render — no accumulation risk.
+ */
+function AssistantText({ text }: { text: string }) {
+  const parts = useMemo(() => {
+    const out: Array<{ kind: "text" | "link"; value: string; url?: string }> = [];
+    const re = /\[([^\]\n]{1,160})\]\((https?:\/\/[^\s)\]]+)\)/g;
+    let last = 0;
+    let mm: RegExpExecArray | null;
+    while ((mm = re.exec(text)) !== null) {
+      if (mm.index > last)
+        out.push({ kind: "text", value: text.slice(last, mm.index) });
+      out.push({ kind: "link", value: mm[1], url: mm[2] });
+      last = mm.index + mm[0].length;
+    }
+    if (last < text.length) out.push({ kind: "text", value: text.slice(last) });
+    return out;
+  }, [text]);
+  return (
+    <>
+      {parts.map((p, i) =>
+        p.kind === "text" ? (
+          <span key={i}>{p.value}</span>
+        ) : (
+          <a
+            key={`l${i}`}
+            href={p.url}
+            target="_blank"
+            rel="noopener noreferrer"
+            className="text-zinc-700 underline underline-offset-2 decoration-zinc-300 hover:decoration-zinc-600 break-all"
+          >
+            {p.value}
+          </a>
+        )
+      )}
+    </>
+  );
+}
+
+/**
  * docCardSummary — THE CARD'S OWN WORDS (#79, user mandate: "don't show the
  * prompt here it's unprofessional"): the landing event's summary the backend
  * used to stamp was the raw author instruction, and the card printed it
@@ -4107,7 +4151,11 @@ export default function ChatPage() {
                             : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3 py-2 text-[14px] sm:text-[15px] leading-relaxed whitespace-pre-wrap shadow-sm"
                         }
                       >
-                        {m.role === "assistant" ? displayAssistantText(m.text) : m.text}
+                        {m.role === "assistant" ? (
+                          <AssistantText text={displayAssistantText(m.text)} />
+                        ) : (
+                          m.text
+                        )}
                       </div>
                     )}
 
