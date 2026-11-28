@@ -946,30 +946,75 @@ def _bsek_mandatory_research(
                 results.extend(val)
 
     seen: set = set()
-    material: List[Dict[str, Any]] = []
+    link_material: List[Dict[str, Any]] = []
     for r in results:
         url = str((r or {}).get("url") or "")
         if not url or url in seen:
             continue
         seen.add(url)
+        link_material.append(url)
+        if len(link_material) >= 18:
+            break
+
+    # THE READ-THE-SOURCE LAW (2026-12, the user's verdict that the "10
+    # sources" were link titles the paper never learned from): the wave now
+    # FETCHES the top hits' pages — HTML and PDF model/past papers alike —
+    # and their REAL text fills the excerpts AND content_text. The pattern
+    # parser and the scheme extractor can only parse page text; link titles
+    # were feeding both an empty sheet (content_text was "" by construction)
+    # and the paper fell back to the coded tiers every time. THE TEN-READ
+    # FLOOR (user mandate: "both searching 10 sources is the minimum cap to
+    # hit if possible"): up to 12 pages are fetched so at least 10 sources
+    # get actually READ when the web answers; each fetch rides its own
+    # timeout inside the wall.
+    pages_read = 0
+    chars_read = 0
+    material: List[Dict[str, Any]] = []
+    fetched_texts: List[str] = []
+    read_order = link_material[:12]
+    if read_order:
+        with ThreadPoolExecutor(max_workers=_BSEK_RESEARCH_WORKERS) as rex:
+            r_futs = {
+                u: rex.submit(bs.fetch_page_text, u) for u in read_order
+            }
+            for u, rf in r_futs.items():
+                elapsed = time.time() - started
+                budget = min(_BSEK_RESEARCH_PROBE_S, max(0.5, _BSEK_RESEARCH_WALL_S - elapsed))
+                try:
+                    page_text = rf.result(timeout=budget)
+                except Exception:  # noqa: BLE001 — a dead page is weather
+                    page_text = None
+                if not page_text:
+                    continue
+                pages_read += 1
+                chars_read += len(page_text)
+                fetched_texts.append(page_text)
+    fetched_by_url = dict(zip(read_order, fetched_texts))
+    for r in results:
+        url = str((r or {}).get("url") or "")
+        if not url or url not in fetched_by_url:
+            continue
+        page_text = fetched_by_url[url]
+        if url in {m["url"] for m in material}:
+            continue
         material.append({
             "kind": "bsek_pattern",
             "title": str((r or {}).get("title") or "")[:200],
             "url": url,
-            # THE REAL-CONTEXT LAW: the search result's snippet rides at the
-            # 1500-char research cap (the old 240-char keyhole fed the
-            # sections SEO meta-descriptions instead of scheme content).
-            "excerpt": str((r or {}).get("snippet") or "")[:1500],
+            # THE REAL-CONTEXT LAW: the page's OWN text rides at the 1500-char
+            # research cap (the search snippet was a meta-description; the
+            # old 240-char keyhole fed the sections SEO chrome instead of
+            # scheme content — and the empty snippet fed it NOTHING).
+            "excerpt": page_text[:1500],
         })
-        # the 18 headroom keeps the >=10 floor honest AFTER youtube's slice
-        if len(material) >= 18:
+        if len(material) >= 14:
             break
     if isinstance(yt_bundle, dict):
         for m in (yt_bundle.get("material") or [])[:8]:
             if not isinstance(m, dict):
                 continue
             url = str(m.get("url") or "")
-            if not url or url in seen:
+            if not url or url in {x["url"] for x in material}:
                 continue
             seen.add(url)
             material.append({
@@ -989,13 +1034,25 @@ def _bsek_mandatory_research(
             )[:300],
             "primary_url": material[0]["url"],
             "urls": [m["url"] for m in material[:8]],
-            "content_text": "",
+            # THE EVIDENCE SHEET IS THE PAGE TEXT (2026-12): the joined,
+            # fetched page text — what parse_pattern_sections and the scheme
+            # extractor parse. An empty sheet here means NOTHING was readable;
+            # the bundle still lands (links ride) but the honest pages_read
+            # count tells the rail the truth.
+            "content_text": "\n\n---\n\n".join(fetched_texts)[:24000],
             "format_notes": (
                 f"official-scheme pre-research wave ({len(material)} sources, "
+                f"{pages_read} pages read, {chars_read} chars of real text, "
                 f"{elapsed_ms}ms): model papers + past papers + YouTube "
                 "lesson/paper videos"
             ),
             "material": material,
+            # THE HONEST TELEMETRY FIELDS — the rail renders these verbatim
+            # (user mandate: "if it really did it than show it, if not than
+            # don't"): the REAL queries that left, the REAL page-read count.
+            "queries": queries,
+            "pages_read": pages_read,
+            "chars_read": chars_read,
             "query": f"bsek {cls} {subject} {year}",
         }
         try:
@@ -1003,10 +1060,21 @@ def _bsek_mandatory_research(
         except Exception:  # noqa: BLE001 — a sick DB never kills research
             pass
         _emit(
-            f"BSEK research mukammal — {len(material)} sources mile "
-            f"({elapsed_ms}ms); pattern ab har section ko ground karega"
+            f"BSEK research mukammal — {len(material)} sources, {pages_read} "
+            f"pages parhe ({chars_read} chars, {elapsed_ms}ms); pattern ab "
+            "har section ko ground karega"
         )
         return bundle
+
+    # THE HONEST ZERO-READ (the wire answered, links landed, NOTHING was
+    # readable): the paper still lands via the coded fallback, but the rail
+    # carries the real numbers — never a "10 sources" story over zero text.
+    if link_material and pages_read == 0:
+        _emit(
+            "BSEK research: sources mile par koi page parha nahi ja saka "
+            "(sites ne block kiya ya links dead) — coded pattern istemal ho "
+            "raha hai"
+        )
 
     # THE HONEST MARKER: the wave answered and found nothing, or the wire
     # is down — say WHY, never fabricate. THE WEATHER LAW: a wire-down
@@ -1026,6 +1094,9 @@ def _bsek_mandatory_research(
             "content_text": "",
             "format_notes": "research unavailable — the search wire answered 429/offline",
             "material": [],
+            "queries": queries,
+            "pages_read": 0,
+            "chars_read": 0,
         }
     bundle = {
         "source_kind": "bsek_research",
@@ -1039,6 +1110,9 @@ def _bsek_mandatory_research(
             "official scheme still rides by code"
         ),
         "material": [],
+        "queries": queries,
+        "pages_read": 0,
+        "chars_read": 0,
     }
     try:
         bs.cache_put(db, key, bundle, institution_id)
@@ -2518,6 +2592,43 @@ def _sectioned_paper_round(
     deadline = float(state.get("_turn_deadline") or 0.0)
     intake = state.get("intake") or {}
     research_note = bs.author_note(state.get("book_sources"))
+    # THE ATTACHMENT SOURCE LAW (2026-12, user mandate: "i gave it the txt
+    # and it's not fucking analyzing it"): attached documents (typed
+    # .txt/.docx AND pdfs) are SOURCE MATERIAL the section briefs read —
+    # the teacher's own scheme/notes/past papers ground every section. The
+    # old gate EXCLUDED any file-riding turn from this whole round (the
+    # paper fell to the generic single-call author and the attachment
+    # never reached a question). The note rides WITH the research facts,
+    # clearly labelled, at a bounded cap so one huge doc cannot starve the
+    # section's output budget.
+    attach_doc_text = doc_text.describe_docs(
+        [d for d in (state.get("doc_files") or []) if isinstance(d, dict)]
+    )
+    attach_pdf_text = _attached_pdf_digests(state.get("files") or [])
+    attach_note = ""
+    if attach_doc_text or attach_pdf_text:
+        parts_a: List[str] = []
+        if attach_doc_text:
+            parts_a.append(attach_doc_text)
+        if attach_pdf_text:
+            parts_a.append(attach_pdf_text)
+        attach_note = (
+            "ATTACHED SOURCE MATERIAL (the teacher gave these files this "
+            "session — their REAL text is the paper's first source of "
+            "truth: topics, question shapes, quoted ayat/hadiths/passages "
+            "come FROM these words verbatim; never quote from memory "
+            "anything these files or the researched facts could supply):\n"
+            + "\n\n".join(parts_a)
+        )[:7000]
+        (state.get("tool_events") or []).append({
+            "type": "attachment_read",
+            "ok": True,
+            "label": "attachment text extracted",
+            "docs": len(state.get("doc_files") or []),
+            "pdfs": len(state.get("files") or []),
+            "chars": len(attach_note),
+            "source_origin": "attachment",
+        })
     # THE PAPER BRIEF (#101, the topic-drift fix): the section briefs ride
     # the session's ACCUMULATED ask — the original exam ask (which carries
     # the teacher's TOPICS) plus the current turn's variant words ("make it
@@ -2644,6 +2755,11 @@ def _sectioned_paper_round(
             research_note, pa.prediction_section_note(pred_labels),
             prior_sections=list(sections_data),
         )
+        if attach_note:
+            # THE ATTACHMENT RIDES EVERY SECTION BRIEF (2026-12): the
+            # teacher's own words/files outrank the web digest when they
+            # conflict — the brief carries both, attachment first.
+            user_p = attach_note + "\n\n" + user_p
         last: List[float] = [time.time()]
         mode = {"stream": True}
         corrected = {"once": False}
@@ -3887,7 +4003,12 @@ def _author_candidate(
         and (is_new or _seed_current)
         and lane == arch.AUTHOR_LANE_CREATE
         and not state.get("_images")
-        and not (state.get("files") or [])
+        # THE ATTACHMENT LAW FIX (2026-12, user mandate: "it's also not
+        # reading attachments"): attached FILES (typed .txt/.docx and pdfs)
+        # no longer EXCLUDE the paper from the sectioned code renderer —
+        # they ride INTO it as source material (the ATTACHMENT SOURCE LAW
+        # inside _sectioned_paper_round). Only photos keep the vision
+        # single-call author (the sheet must be READ with eyes).
         and not _teacher_picked
     ):
         _sec_html, _sec_err = _sectioned_paper_round(
@@ -6532,6 +6653,13 @@ def run_agent_turn(
         "_institution_id": institution_id,
         "_turn_deadline": turn_deadline,
         "files": files or [],
+        # THE DOC DOOR'S STATE RIDE (2026-12, the "attachments not read"
+        # verdict): the typed .txt/.docx documents ride the state dict too —
+        # the sectioned paper round reads their FULL extracted text as
+        # source material for every section brief, instead of the old
+        # behavior where an attachment EXCLUDED the paper from the good
+        # pipeline entirely.
+        "doc_files": doc_files or [],
         "_save_file": save_file,
         "_progress": progress,
         "_images": image_urls,
@@ -6607,6 +6735,24 @@ def run_agent_turn(
             "url": _bsek_research_bundle.get("primary_url"),
             "source_origin": "bsek-research",
         })
+        # THE HONEST RESEARCH-RAN EVENT (2026-12, user mandate: "if it really
+        # did it than show it, if not than don't show it"): the REAL numbers
+        # the wave produced — the queries that left, the sources found, the
+        # pages actually READ and their character count. Zero embellishment:
+        # when zero pages were readable, the event says exactly that.
+        state["tool_events"].append({
+            "type": "research_ran",
+            "ok": bool(_bsek_research_bundle.get("pages_read")),
+            "label": "board pattern research (web)",
+            "queries": [
+                str(q)[:120] for q in (_bsek_research_bundle.get("queries") or [])[:6]
+            ],
+            "sources_found": len(_bsek_research_bundle.get("material") or []),
+            "pages_read": int(_bsek_research_bundle.get("pages_read") or 0),
+            "chars_read": int(_bsek_research_bundle.get("chars_read") or 0),
+            "cached": _bsek_research_bundle.get("cache_state") in ("hit_memory", "hit_db"),
+            "source_origin": "bsek-research",
+        })
         # THE CITATIONS BAR (user mandate, 2026-11-28): the wave's source
         # list rides too — the research bar renders every probe's real
         # links, not just the primary one.
@@ -6626,6 +6772,24 @@ def run_agent_turn(
                 "source_origin": "bsek-research",
                 "results": _wave_sources,
             })
+    elif _bsek_research_bundle is not None:
+        # THE HONEST NEGATIVE (user mandate, 2026-12: a turn whose research
+        # did NOT answer must SAY so — never a silent skip the teacher reads
+        # as "Quill ignored my research ask"): the wave ran and returned
+        # honestly empty (wire down, or the web answered with nothing).
+        state["tool_events"].append({
+            "type": "research_ran",
+            "ok": False,
+            "label": "board pattern research (web)",
+            "queries": [
+                str(q)[:120] for q in (_bsek_research_bundle.get("queries") or [])[:6]
+            ],
+            "sources_found": 0,
+            "pages_read": 0,
+            "chars_read": 0,
+            "why": str(_bsek_research_bundle.get("format_notes") or "")[:140],
+            "source_origin": "bsek-research",
+        })
     # THE CODE-RUNS BAR EVENT (user mandate: "make the seperate bar to see
     # citations and code executions"): the blueprint's MANDATORY Python
     # verification (resolve_blueprint -> verify_blueprint_code -> a real

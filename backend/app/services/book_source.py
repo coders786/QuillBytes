@@ -135,6 +135,49 @@ def _strip_html(raw: str, max_chars: int = 3800) -> str:
     return txt[:max_chars]
 
 
+# THE READ-THE-SOURCE LAW (2026-12, the user's verdict: "the shit isn't it
+# making it do research like this and not able to see these pdfs online and
+# other prediction papers"): the search waves used to stop at the result
+# LIST — titles and empty snippets — and every downstream "grounding" fed
+# on link titles alone. A pattern can only be parsed from the PAGE'S TEXT.
+# This is the one public page reader every research wave shares: an HTML
+# page fetched, stripped, and capped (the same _strip_html the past-paper
+# fetcher already trusts). The 2026-12 audit's snippet law rides: a search
+# snippet is a META-DESCRIPTION (an SEO summary of the site, never the
+# scheme) — the page's own main text is the evidence.
+RESEARCH_PAGE_CHARS = 3600
+
+
+def fetch_page_text(url: str, max_chars: int = RESEARCH_PAGE_CHARS) -> Optional[str]:
+    """One research URL -> its readable page text (or None: dead link,
+    non-HTML/PDF body, or a page too thin to matter). PDFs are parsed with
+    pypdf the same way find_pdf trusts — a model paper that lives as a PDF
+    is READ, not just linked. Every failure returns None (the radar never
+    raises into a turn)."""
+    if not url or not str(url).startswith(("http://", "https://")):
+        return None
+    resp = _fetch(url, max_bytes=8_000_000)
+    if resp is None:
+        return None
+    ctype = str(resp.headers.get("content-type", "")).lower()
+    body = resp.content or b""
+    if ctype.startswith("application/pdf") or body[:5] == b"%PDF-":
+        try:
+            parsed = _parse_pdf(body)
+        except Exception:  # noqa: BLE001 — a sick pdf is just a miss
+            return None
+        text = str(parsed.get("text") or "")
+        return text[:max_chars] if len(text) >= 200 else None
+    if "html" not in ctype and "text" not in ctype and "xml" not in ctype:
+        return None
+    try:
+        raw_text = resp.text if isinstance(resp.text, str) else body.decode("utf-8", "replace")
+    except Exception:  # noqa: BLE001
+        return None
+    excerpt = _strip_html(raw_text, max_chars)
+    return excerpt if len(excerpt) >= 200 else None
+
+
 # ---------------------------------------------------------------------------
 # search backends: Gemini grounding (the real Google index) -> the no-key
 # ladder. (#103) The prod finding: the grounding pool can sit fully 429'd

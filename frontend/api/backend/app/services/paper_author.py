@@ -614,6 +614,10 @@ _JSON_SHAPE = (
     '"marks": <n>}},   <- MCQ items carry exactly 4 options\n'
     '  {{"q": "<question text>", "marks": <n>}}                <- short/long items '
     'carry NO options\n'
+    '  {{"q": "<group task text>", "sub_items": ["<part i>", "<part ii>", '
+    '"<part iii>", "<part iv>"], "marks": <n>}}   <- a GROUPED question whose '
+    'parts the official pattern prints sub-numbered (i-iv): use it ONLY when '
+    'the researched/attached pattern shows that shape\n'
     ']}}\n'
     'Write exactly {count} items. The paper language is {lang_uc}: question text '
     'AND options in that language and its own digits — {lang_law}'
@@ -621,9 +625,14 @@ _JSON_SHAPE = (
 
 
 def section_system_prompt(language: Optional[str]) -> str:
-    """The section writer's constitution — a FRACTION of the author's (the
-    design, structure, header, marks grid, pagination are all code-owned
-    now; the model writes questions, nothing else)."""
+    """The section writer's constitution — RESEARCH-FIRST (the 2026-12
+    rewrite the mandate ordered: "i don't want you to write another
+    enforcing for islamiat rule in system prompt i want you to rewrite to
+    research it"). The writer is not handed a pile of subject rules to
+    obey; it is handed EVIDENCE and told to match it: the researched board
+    pattern, the attached source documents, the teacher's named topics.
+    The design, structure, header, marks grid, pagination are all
+    code-owned; the model writes questions, nothing else."""
     lbl = labels_for(language)
     rtl = is_rtl_language(language)
     lang_name = (language or "english").capitalize()
@@ -632,57 +641,68 @@ def section_system_prompt(language: Optional[str]) -> str:
         f"section of one question paper and reply ONLY with the JSON object the "
         f"user asks for — no HTML, no CSS, no layout, no headers (the app renders "
         f"the design itself).",
-        "CONTENT LAWS:",
-        "1. Write the exact number of questions asked, each genuinely from the "
-        "teacher's named topics/lessons (never off-syllabus filler).",
-        "2. Board-realistic phrasing: the way BISE/board papers actually word "
-        "questions (short verbs, marks-weighted depth).",
-        "3. MCQ items: exactly 4 options, one unambiguously correct, plausible "
+        # THE EVIDENCE-FIRST LAW — the whole constitution in three moves:
+        "HOW YOU WRITE (the only method):",
+        "1. READ THE EVIDENCE FIRST. The brief carries RESEARCHED PATTERN "
+        "FACTS (real board model/past papers the system fetched and read), "
+        "ATTACHED SOURCE MATERIAL (documents the teacher gave — schemes, "
+        "notes, past papers, textbooks) and the teacher's named topics. Your "
+        "questions are cut from that cloth: same question TYPES the evidence "
+        "shows (translate-a-verse tasks, define-in-one-line, state-any-three, "
+        "numericals with the evidence's notation), same section depth, same "
+        "topic spread. When the evidence shows the board prints GROUPED "
+        "questions (one task, sub-numbered parts i-iv), your items use "
+        "sub_items to carry that exact shape.",
+        "2. COPY VERBATIM WHAT THE EVIDENCE QUOTES. A Quranic verse, a "
+        "hadith, a poem line, a law clause, a formula — every quoted text "
+        "inside a question must be copied EXACTLY from the attached material "
+        "or the researched facts, in its original script and diacritics "
+        "(Arabic with full tashkeel where the evidence carries it). NEVER "
+        "quote from memory: a garbled or invented verse is the one "
+        "unforgivable output. When no provided source can verify the quote, "
+        "write the topic question WITHOUT the verse text instead.",
+        "3. STAY INSIDE THE NAMED COURSE. Topics come from the teacher's "
+        "words, the attachments and the researched sources — never from "
+        "generic imagination; never name a chapter, year, book or paper the "
+        "brief did not give you.",
+        "4. Write the number of questions the brief asks (the plan is the "
+        "print baseline; the renderer recomputes the printed totals from "
+        "your actual items).",
+        "5. Board-realistic phrasing: the way BISE/board papers word "
+        "questions (short verbs, marks-weighted depth) — mirror the "
+        "evidence's wording, not a paraphrase habit.",
+        "6. MCQ items: exactly 4 options, one unambiguously correct, plausible "
         "distractors, NO option labels ((الف)/(a) etc.) — the app attaches the "
         "letters itself.",
-        "4. Marks: copy the per-question marks the user specifies — never invent "
+        "7. Marks: copy the per-question marks the user specifies — never invent "
         "or re-balance them.",
-        "5. THE GROUNDING LAW (user mandate: 'don't invent scheme out of air or "
-        "don't invent contents out of thin air everything required is grounding "
-        "from web'): when RESEARCHED PATTERN FACTS ride the prompt, the section's "
-        "topics, question shapes and depth come FROM those facts and the "
-        "teacher's named topics — never from generic imagination. When no "
-        "research rides, stay strictly inside the teacher's named topics and the "
-        "board's standard course; never name a chapter, year, book or paper the "
-        "prompt did not give you.",
-        "6. THE UNSOLVED LAW (user mandate: 'add unsolved paper question only'): "
-        "write QUESTIONS ONLY — never an answer, never a model answer, never an "
-        "answer hint, never a 'correct option' marker, never ruled answer lines "
-        "(the renderer owns any layout).",
-        "7. THE TEXTBOOK LAW (#104): every question must be answerable from the "
-        "official Sindh Textbook Board book of the named subject and class — the "
-        "terminology, the depth and the notation follow that book, not a "
-        "generic curriculum.",
+        "8. THE UNSOLVED LAW: write QUESTIONS ONLY — never an answer, never a "
+        "model answer, never an answer hint, never a 'correct option' marker, "
+        "never ruled answer lines (the renderer owns any layout).",
     ]
     if rtl:
         # THE ZERO-LATIN LAW (#8-a, the user's verbatim mandate: "no fucking
         # use of any english thing in an urdu langauge paper like islamiat or
-        # anything"): ABSOLUTE — an Urdu/Sindhi paper carries NO Latin-script
-        # words. The old "mathematical symbols and proper nouns excepted"
-        # loophole is gone: "(MCQs)", "SECTION", "Marks", "OR", "Note" are
-        # FORBIDDEN — معروضی سوالات/معروضي سوال, حصہ/حصو, نمبر, یا carry them.
-        # Only math digits/symbols, single-letter variables beside them, and
-        # abbreviated units (cm, kg, ml, °C) survive; a proper noun with an
-        # Urdu/Sindhi form is written in that script.
+        # anything"): the ONE home of this law (it used to ride four prompt
+        # layers fighting each other) — an Urdu/Sindhi paper carries NO
+        # Latin-script words. Quoted sacred text rides the evidence's own
+        # script (Arabic ayat stay Arabic with their diacritics).
         lines.append(
-            f"8. LANGUAGE LAW — ZERO-LATIN (hard): every question, option and "
+            f"9. LANGUAGE LAW — ZERO-LATIN (hard): every question, option and "
             f"instruction is written FULLY in {lang_name} script "
             f"({lbl['no_english_note']}). The paper carries NO Latin-script word "
             f"at all: never \"(MCQs)\", never \"SECTION\", never \"Marks\", never "
             f"\"OR\", never \"Note\" — write معروضی/معروضي سوال, حصہ/حصو, نمبر, یا, "
             f"نوٹ instead. ONLY these survive: mathematical digits/symbols "
             f"(۰-۹, =, +, ×), single-letter math variables riding digits/symbols, "
-            f"and abbreviated units (cm, m, kg, ml, °C, %). A proper noun that "
-            f"has an {lang_name} form is written in {lang_name} script. Use Eastern "
+            f"and abbreviated units (cm, m, kg, ml, °C, %). Quoted religious "
+            f"text (Quranic verses, hadiths) rides its ORIGINAL Arabic script "
+            f"with the evidence's own diacritics. A proper noun that has an "
+            f"{lang_name} form is written in {lang_name} script. Use Eastern "
             f"digits (۰۱۲۳۴۵۶۷۸۹) inside question text."
         )
     else:
-        lines.append(f"8. LANGUAGE LAW: every question and option in {lang_name}.")
+        lines.append(f"9. LANGUAGE LAW: every question and option in {lang_name}.")
     return "\n".join(lines)
 
 
@@ -734,12 +754,16 @@ def section_user_prompt(
         "short": (
             "These are SHORT questions: 2-4 sentence answers expected; one "
             "focused task per question; cover the teacher's topics across the "
-            "section."
+            "section. When the researched/attached evidence shows the board "
+            "prints GROUPED tasks here (one task, sub-numbered parts), carry "
+            "that exact shape with sub_items."
         ),
         "long": (
             "These are DETAILED questions: deeper multi-part tasks (explain, "
             "compare, summarize the named lesson/ghazal/chapter); fewer words "
-            "per question is fine, the depth expectation is high."
+            "per question is fine, the depth expectation is high. When the "
+            "evidence shows grouped parts (i/ii/iii), carry that shape with "
+            "sub_items."
         ),
     }.get(kind, "These are short questions.")
     parts = [
@@ -834,44 +858,23 @@ def section_user_prompt(
         )
     if research_note:
         # THE FULL-DIGEST LAW (2026-11-28 rigid-scheme fix — the old 800-char
-        # cap amputated the research) + THE TEN-SOURCE RIDE (2026-12: the
-        # wave now lands 10-18 sources; the digest rides WHOLE at 8000 chars
-        # so the section actually reads the whole evidence sheet — scheme
-        # facts, YouTube coach patterns and topic frequencies included.
-        # Input is cheap, hallucination is not — and the section call's
-        # output ceiling is the 65,536 wire max now, not the old 6000).
+        # cap amputated the research) + THE TEN-READ RIDE (2026-12: the wave
+        # now READS the fetched pages; the digest rides WHOLE at 8000 chars
+        # so the section actually reads the evidence sheet — scheme facts,
+        # the board's own question shapes, quoted ayat with their tashkeel
+        # included. Input is cheap, hallucination is not — and the section
+        # call's output ceiling is the 65,536 wire max).
         parts.append(
-            "RESEARCHED PATTERN FACTS (live web research — past papers, model "
-            "papers, YouTube coach videos, forums for THIS subject; the "
-            "GROUNDING LAW makes these the section's source of truth: the "
-            "section's topics, question shapes and depth come FROM these "
-            "facts, never invent beyond them):\n" + research_note[:8000]
+            "RESEARCHED PATTERN FACTS (live web research — the system fetched "
+            "and READ real board model papers, past papers and coach pages for "
+            "THIS subject; this text is the section's primary evidence: the "
+            "question shapes, wording and depth MIRROR it, and any "
+            "verse/hadith/quote inside your questions is copied verbatim from "
+            "it when it carries one):\n" + research_note[:8000]
         )
     if prediction_note:
         parts.append("PREDICTION CONTEXT (forum/coach guesses — mine the patterns, print no claim):\n" + prediction_note[:2000])
     parts.append(shape)
-    if rtl:
-        # THE ZERO-LATIN LAW (#8-a) — the closing line on every RTL section
-        # brief: absolute, enumerated, with the Urdu/Sindhi replacements the
-        # model keeps reaching for spelled out.
-        if lang == "sindhi":
-            parts.append(
-                "ZERO-LATIN LAW (hard): NO Latin-script word anywhere in your JSON "
-                "— no \"(MCQs)\" (write معروضي سوال), no \"SECTION\"/\"Marks\"/\"OR\"/"
-                "\"Note\" (حصو / نمبر / يا / نوٽ), no English terms. Only digits, "
-                "math symbols, single-letter variables beside them and units "
-                "(cm, kg, ml, °C) survive. Eastern digits ۰-۹ inside text. "
-                + lbl["no_english_note"] + "."
-            )
-        else:
-            parts.append(
-                "ZERO-LATIN LAW (hard): NO Latin-script word anywhere in your JSON "
-                "— no \"(MCQs)\" (write معروضی سوالات), no \"SECTION\"/\"Marks\"/\"OR\"/"
-                "\"Note\" (حصہ / نمبر / یا / نوٹ), no English terms. Only digits, "
-                "math symbols, single-letter variables beside them and units "
-                "(cm, kg, ml, °C) survive. Eastern digits ۰-۹ inside text. "
-                + lbl["no_english_note"] + "."
-            )
     return "\n\n".join(parts)
 
 
@@ -957,6 +960,19 @@ def normalize_section_items(
                 if clean:
                     opts.append(clean)
             item["options"] = opts
+        else:
+            # THE GROUPED-QUESTION SHAPE (2026-12, the official BSEK pattern:
+            # "translate any TWO of the following four verses" prints the
+            # task once with sub-numbered parts i-iv): a short/long item may
+            # carry sub_items — the VERBATIM part texts the evidence quoted
+            # (ayat with tashkeel, hadith text, poem lines). Capped at 8
+            # parts, each at 400 chars; empty parts dropped.
+            subs: List[str] = []
+            for s in (raw_item.get("sub_items") or [])[:8]:
+                if isinstance(s, str) and s.strip():
+                    subs.append(s.strip()[:400])
+            if subs:
+                item["sub_items"] = subs
         out.append(item)
     return out
 
@@ -1045,6 +1061,7 @@ body { background: #e4e4e7; font-family: 'Amiri','Noto Naskh Arabic','Lateef','J
 .question { margin: 0 0 7pt; break-inside: avoid; page-break-inside: avoid; }
 .q-line { margin: 0; font-size: 12pt; line-height: 1.8; }
 .option-line { margin: 0 0 1pt; padding-inline-start: 1.4em; font-size: 11.5pt; line-height: 1.65; }
+.sub-item-line { margin: 0 0 1pt; padding-inline-start: 1.8em; font-size: 11.5pt; line-height: 1.7; }
 .cols-2 { columns: 2; column-gap: 16pt; }
 .cols-2 .question { break-inside: avoid; page-break-inside: avoid; margin: 0 0 5pt; }
 .rule-lines { margin-top: 2pt; }
@@ -1249,15 +1266,28 @@ def _question_html(
         for i, opt in enumerate(item.get("options") or []):
             L = letters[i] if i < len(letters) else f"({i + 1})"
             chunks.append(f'<p class="option-line">{_esc(L)} {_esc(str(opt))}</p>')
-    elif answer_lines:
-        per = int(section.get("per_question_marks") or 1)
-        if kind == "long":
-            lines = 10 if per >= 12 else 6
-        else:
-            lines = 3
-        if lines:
-            spans = "".join("<span></span>" for _ in range(lines))
-            chunks.append(f'<div class="rule-lines">{spans}</div>')
+    else:
+        # THE GROUPED-QUESTION SHAPE (2026-12): the item's sub_items print
+        # sub-numbered (i. ii. iii. — the official pattern's own run),
+        # indented, one per line. The roman run stays western here BY
+        # DESIGN: the board's own papers print the i. ii. iii. run in
+        # Latin numerals on every medium (the p1.pdf evidence: i. ii. iii.
+        # iv. inside the Urdu paper).
+        _ROMAN = ["i", "ii", "iii", "iv", "v", "vi", "vii", "viii"]
+        for i, sub in enumerate(item.get("sub_items") or []):
+            r = _ROMAN[i] if i < len(_ROMAN) else str(i + 1)
+            chunks.append(
+                f'<p class="sub-item-line">{_esc(r + ".")} {_esc(str(sub))}</p>'
+            )
+        if answer_lines:
+            per = int(section.get("per_question_marks") or 1)
+            if kind == "long":
+                lines = 10 if per >= 12 else 6
+            else:
+                lines = 3
+            if lines:
+                spans = "".join("<span></span>" for _ in range(lines))
+                chunks.append(f'<div class="rule-lines">{spans}</div>')
     return '<div class="question">' + "".join(chunks) + "</div>"
 
 
@@ -1278,11 +1308,14 @@ def _rows_cost(
     wrapped = max(1, (len(qtext) + 79) // 80)
     if kind == "mcq":
         return wrapped + max(1, len(item.get("options") or []) // 4)
+    sub_rows = sum(
+        max(1, (len(str(s)) + 79) // 80) for s in (item.get("sub_items") or [])
+    )
     if not answer_lines:
-        return wrapped + 1
+        return wrapped + sub_rows + 1
     per = int(section.get("per_question_marks") or 1)
     ruled = (10 if per >= 12 else 6) if kind == "long" else 3
-    return wrapped + ruled + 1
+    return wrapped + ruled + sub_rows + 1
 
 
 _ROWS_PER_PAGE = 44  # ≈ a 12pt/1.8 A4 content sheet after the header band

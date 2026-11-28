@@ -28,9 +28,28 @@ import type { ComposeMessageMeta } from "@/lib/api";
 
 type Citation = { title: string; url?: string; via?: string };
 
+type ResearchRun = {
+  ok: boolean;
+  label: string;
+  queries: string[];
+  sources_found: number;
+  pages_read: number;
+  chars_read: number;
+  why?: string;
+  cached?: boolean;
+};
+
+type AttachmentRead = {
+  ok: boolean;
+  label: string;
+  docs: number;
+  pdfs: number;
+  chars: number;
+};
+
 export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
   const events = Array.isArray(meta.tool_events) ? meta.tool_events : [];
-  const [open, setOpen] = useState<"none" | "sources" | "code">("none");
+  const [open, setOpen] = useState<"none" | "sources" | "code" | "research" | "docs">("none");
 
   const citations = useMemo<Citation[]>(() => {
     const seen = new Set<string>();
@@ -72,12 +91,101 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
     [events]
   );
 
-  if (citations.length === 0 && runs.length === 0) return null;
+  // THE HONEST RESEARCH ROW (2026-12, user mandate: "it's not showing in the
+  // execution list that it did research and calc or not ... if it really did
+  // it than show it if not than don't show it"): every research_ran event
+  // renders with its REAL numbers — the queries that left, the sources
+  // found, the pages actually READ. A failed run renders too (amber), with
+  // the honest reason — the bar never pretends research happened.
+  const research = useMemo<ResearchRun[]>(
+    () =>
+      events
+        .filter((e) => e.type === "research_ran")
+        .map((e) => ({
+          ok: e.ok !== false,
+          label: String(e.label || "web research"),
+          queries: Array.isArray(e.queries) ? e.queries.map((q: unknown) => String(q)) : [],
+          sources_found: Number(e.sources_found || 0),
+          pages_read: Number(e.pages_read || 0),
+          chars_read: Number(e.chars_read || 0),
+          why: e.why ? String(e.why) : undefined,
+          cached: e.cached === true,
+        })),
+    [events]
+  );
+
+  // THE ATTACHMENT ROW (2026-12, "i gave it the txt and it's not analyzing
+  // it"): when the turn actually extracted an attached document's text, the
+  // bar says so with the real character count — and when no such event
+  // rides, the bar stays silent (no fake "read the attachment" story).
+  const docsRead = useMemo<AttachmentRead[]>(
+    () =>
+      events
+        .filter((e) => e.type === "attachment_read")
+        .map((e) => ({
+          ok: e.ok !== false,
+          label: String(e.label || "attachment text extracted"),
+          docs: Number(e.docs || 0),
+          pdfs: Number(e.pdfs || 0),
+          chars: Number(e.chars || 0),
+        })),
+    [events]
+  );
+
+  if (
+    citations.length === 0 &&
+    runs.length === 0 &&
+    research.length === 0 &&
+    docsRead.length === 0
+  )
+    return null;
   const runsOk = runs.every((r) => r.ok);
 
   return (
     <div className="mt-1.5">
       <div className="flex flex-wrap items-center gap-1.5" aria-label="Research aur code runs">
+        {research.length > 0 && (
+          <button
+            onClick={() => setOpen(open === "research" ? "none" : "research")}
+            aria-expanded={open === "research"}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+              open === "research"
+                ? "bg-zinc-900 text-white border-zinc-900"
+                : "bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-50"
+            }`}
+            title="Is turn ka web research — asli queries, sources aur parhe gaye pages"
+          >
+            <Search className="w-3.5 h-3.5 shrink-0" />
+            Research ·{" "}
+            {research.every((r) => r.ok)
+              ? `${research.reduce((a, r) => a + r.pages_read, 0)} pages read`
+              : "no answer"}
+            <span className={research.every((r) => r.ok) ? "text-emerald-600" : "text-amber-600"}>
+              {research.every((r) => r.ok) ? "✓" : "!"}
+            </span>
+            <ChevronDown
+              className={`w-3 h-3 shrink-0 transition-transform ${open === "research" ? "rotate-180" : ""}`}
+            />
+          </button>
+        )}
+        {docsRead.length > 0 && (
+          <button
+            onClick={() => setOpen(open === "docs" ? "none" : "docs")}
+            aria-expanded={open === "docs"}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+              open === "docs"
+                ? "bg-zinc-900 text-white border-zinc-900"
+                : "bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-50"
+            }`}
+            title="Attached documents ka text extract hua — asli chars"
+          >
+            <Terminal className="w-3.5 h-3.5 shrink-0" />
+            Attachments read · {docsRead.reduce((a, d) => a + d.chars, 0).toLocaleString()} chars
+            <ChevronDown
+              className={`w-3 h-3 shrink-0 transition-transform ${open === "docs" ? "rotate-180" : ""}`}
+            />
+          </button>
+        )}
         {citations.length > 0 && (
           <button
             onClick={() => setOpen(open === "sources" ? "none" : "sources")}
@@ -118,6 +226,73 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           </button>
         )}
       </div>
+
+      {open === "research" && (
+        <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200">
+          {research.map((r, ri) => (
+            <div key={ri} className="px-3 py-2">
+              <div className="flex items-start gap-2">
+                <Search
+                  className={`w-3.5 h-3.5 mt-0.5 shrink-0 ${
+                    r.ok ? "text-emerald-600" : "text-amber-600"
+                  }`}
+                />
+                <span className="min-w-0">
+                  <span className="block text-[12px] font-semibold text-zinc-700">
+                    {r.label}
+                    <span
+                      className={`ml-1.5 font-bold ${
+                        r.ok ? "text-emerald-600" : "text-amber-600"
+                      }`}
+                    >
+                      {r.ok ? "DONE" : "NO ANSWER"}
+                    </span>
+                    {r.cached && (
+                      <span className="ml-1.5 text-[10px] font-medium text-zinc-400">(cache)</span>
+                    )}
+                  </span>
+                  <span className="block text-[11px] text-zinc-500">
+                    {r.sources_found} sources found · {r.pages_read} pages actually read ·{" "}
+                    {r.chars_read.toLocaleString()} chars of real text
+                  </span>
+                  {r.queries.length > 0 && (
+                    <span className="block mt-1 text-[10px] font-mono text-zinc-400 leading-snug">
+                      {r.queries.map((q, qi) => (
+                        <span key={qi} className="block truncate">
+                          q{qi + 1}: {q}
+                        </span>
+                      ))}
+                    </span>
+                  )}
+                  {r.why && (
+                    <span className="block mt-1 text-[10px] text-amber-700">{r.why}</span>
+                  )}
+                </span>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {open === "docs" && (
+        <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200">
+          {docsRead.map((d, di) => (
+            <div key={di} className="flex items-start gap-2 px-3 py-2">
+              <Terminal className="w-3.5 h-3.5 mt-0.5 shrink-0 text-emerald-600" />
+              <span className="min-w-0">
+                <span className="block text-[12px] font-semibold text-zinc-700">
+                  {d.label}
+                  <span className="ml-1.5 font-bold text-emerald-600">READ</span>
+                </span>
+                <span className="block text-[11px] text-zinc-500">
+                  {d.docs} document(s) + {d.pdfs} pdf(s) · {d.chars.toLocaleString()} chars
+                  extracted — this text rode the paper's section briefs
+                </span>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {open === "sources" && (
         <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200">
