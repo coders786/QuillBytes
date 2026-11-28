@@ -48,7 +48,7 @@ class Settings(BaseSettings):
 
     # Budget & Limits
     MAX_PAGES_PER_BATCH: int = Field(default=50, description="Maximum images allowed per batch")
-    MAX_OUTPUT_TOKENS: int = Field(default=8192, description="Output token cap per page")
+    MAX_OUTPUT_TOKENS: int = Field(default=65536, description="Output token cap per call (the Flash-family wire maximum — user mandate 2026-12: raise the cap to max)")
     MONTHLY_BUDGET_USD: float = Field(default=50.0, description="Monthly spending limit alert threshold")
 
     # Storage & DB

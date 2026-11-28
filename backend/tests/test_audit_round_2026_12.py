@@ -264,3 +264,115 @@ def test_bsek_header_prints_the_actual_total():
     html = pa._bsek_header_html(bp, ctx, "urdu", actual_total=70)
     assert "کل نمبر: ۷۰" in html
     assert "کل نمبر: ۷۵" not in html
+
+
+# ---------------------------------------------------------------------------
+# THE 2026-12 ROUND 2 — the user's max-capacity mandate ("increase the cap
+# of tokens to max and enable high thinking and web searching limit, both
+# searching 10 sources is the minimum cap to hit if possible and the
+# probability math is also necessary, teach it also what search for")
+# ---------------------------------------------------------------------------
+
+def test_every_paper_call_rides_the_wire_maximum_ceiling():
+    """THE MAX-CEILING LAW: 65,536 is the Flash family's output maximum —
+    the old 24_000/32_000 ceilings truncated high-thinking papers (thoughts
+    count INSIDE the budget). Every paper-touching module rides the max."""
+    assert ca.MAX_OUTPUT_TOKENS == 65_536
+    import app.services.compose_engine as ce
+    assert ce.MAX_OUTPUT_TOKENS == 65_536
+    # the section wire ceiling is the max, not a middle band
+    captured = {}
+
+    def _gen_stream(**kw):
+        captured["config"] = kw.get("config")
+        return iter([])
+
+    client = SimpleNamespace(models=SimpleNamespace(generate_content_stream=_gen_stream))
+    ca._section_model_call(client, _FakeTypes, "gemini-3.5-flash", "sys", "u")
+    assert captured["config"].max_output_tokens == 65_536
+    # settings-level cap rides the max too (the doc pipeline floors read it)
+    from app.config import settings as _settings
+    assert _settings.MAX_OUTPUT_TOKENS >= 65_536
+
+
+def test_composer_call_carries_code_execution_for_probability_math():
+    """THE COMPOSER PYTHON LAW: the chat composer's refine/intake turns tally
+    marks and compute probability with REAL Python — the old 'no tools'
+    comment is dead."""
+    captured = {}
+
+    class _Models:
+        @staticmethod
+        def generate_content(**kw):
+            captured["config"] = kw.get("config")
+            return SimpleNamespace(text="ok")
+
+    client = SimpleNamespace(models=_Models())
+    ce = __import__("app.services.compose_engine", fromlist=["compose_engine"])
+    ce._call_model(client, _FakeTypes, "hello")
+    tools = captured["config"].tools
+    assert tools is not None and len(tools) == 1
+    assert getattr(tools[0], "code_execution", None) is not None or (
+        isinstance(tools[0], dict) and "code_execution" in tools[0]
+    )
+
+
+def test_search_waves_ask_twelve_results_and_carry_the_search_lesson():
+    """THE TEN-SOURCE FLOOR + THE SEARCH LESSON: every wave asks 12 results
+    per probe (dedup lands >=10), the BSEK wave runs SIX probes covering
+    model papers, past papers, the section pattern, the marking scheme, the
+    textbook chapters and YouTube — and the system prompt TEACHES the query
+    shapes (user mandate: 'teach it also what search for')."""
+    import inspect
+    src = inspect.getsource(bs.search_web)
+    assert "max_results: int = 12" in src
+    agent_src = inspect.getsource(ca)
+    # the BSEK wave probes ask 12
+    assert "ex.submit(bs.search_web, q, 12)" in agent_src
+    # the wave's query list carries the six lesson shapes
+    for lesson in (
+        "model paper {year}",
+        "past papers BSEK Karachi last 5 years",
+        "paper pattern sections marks distribution",
+        "marking scheme {year}",
+        "sindh textbook board {subject} class {cls} book chapters",
+        "youtube {subject} class {cls} book past papers model papers {year}",
+    ):
+        assert lesson in agent_src, lesson
+    # the system prompt teaches the probes + the ten-source floor
+    assert "THE SEARCH LESSON" in ca.AGENT_SYSTEM_PROMPT
+    assert "fewer than 10 sources" in ca.AGENT_SYSTEM_PROMPT
+    # the agent's own web_search tool asks 12 and lists 12 in the citations bar
+    assert "bs.search_web(query, 12)" in agent_src
+    # the excerpts ride real context, not the 240-char keyhole
+    blueprint_src = inspect.getsource(pb)
+    assert "search_web, queries[0], 12" in blueprint_src
+
+
+def test_section_brief_teaches_the_mandatory_math_law():
+    """THE MANDATORY MATH LAW: every section brief instructs the writer to
+    RUN its computed numbers through the code-execution tool — tally marks,
+    verify attempt-any arithmetic, compute probability/percentage answers —
+    never guess a number it could have computed."""
+    import app.services.paper_blueprint as pb2
+    bp = pb2.build_blueprint("bsek", "BSEK Karachi (Sindh)", 9, "language", 75)
+    up = pa.section_user_prompt(
+        bp, bp["sections"][0], "class 9 urdu paper", "urdu", "", ""
+    )
+    assert "MANDATORY MATH LAW" in up
+    assert "code-execution" in up
+    assert "Never guess a number" in up
+
+
+def test_research_digests_ride_the_whole_evidence_sheet():
+    """THE TEN-SOURCE RIDE: with 10-18 sources landed, the digests list up
+    to 14 items with real windows — the old [:6]/[:200] pair re-keyholed the
+    wave AFTER it widened."""
+    import inspect
+    src = inspect.getsource(bs)
+    assert '(bundle.get("material") or [])[:14]' in src
+    assert "exc[:600]" in src
+    assert "(lead + \"\\n\\n\".join(parts))[:8000]" in src
+    # the section brief rides the sheet whole
+    pa_src = inspect.getsource(pa)
+    assert "research_note[:8000]" in pa_src

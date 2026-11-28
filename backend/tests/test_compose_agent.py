@@ -253,12 +253,15 @@ def test_model_select_registry_pins_the_teacher_facing_choices():
 # ---------------------------------------------------------------------------
 
 def test_chat_brain_thinks_a_little_on_plain_talk_medium_on_work():
-    """THE TWO-LANE LAW: the chat loop stays Flash-Lite on every turn, but
-    the thinking is FREE and sized to the ask — plain talk and greetings ride
-    LOW (the reply starts fast, the 1-minute wait dies); real work (photos,
-    PDFs, an explicit solve/OCR ask) rides MEDIUM (routing accuracy — a
-    misfired digitize/batch call costs the teacher a whole minute). The
-    thinking is never tied to function-calling either way."""
+    """THE TWO-LANE LAW + THE PAPER PLANNING BAND (#104): the chat loop stays
+    Flash-Lite on every turn, but the thinking is FREE and sized to the ask —
+    plain talk and greetings ride LOW (the reply starts fast, the 1-minute
+    wait dies); real work (photos, PDFs, an explicit solve/OCR ask) rides
+    MEDIUM (routing accuracy — a misfired digitize/batch call costs the
+    teacher a whole minute); and a PAPER ask on the text-only lane rides
+    HIGH (the #104 user mandate: "high thinking for lite model for paper
+    creation mandatory" — this brain PLANS the paper before anything is
+    written). The thinking is never tied to function-calling either way."""
     assert (ca.COMPOSER_MODEL, ca.COMPOSER_THINKING) == (
         "gemini-3.5-flash-lite", "low"
     )
@@ -266,7 +269,6 @@ def test_chat_brain_thinks_a_little_on_plain_talk_medium_on_work():
     for kwargs in (
         {},  # salam / greeting
         {"user_text": "sirf mcqs rakho aur baki sab delete kardo"},  # a text-only edit ask
-        {"user_text": "class 8 ka science test banao"},
         {"history": [{"text": "kya haal hai"}], "user_text": "theek hoon, ek letter likh do"},
     ):
         text = kwargs.pop("user_text", "")
@@ -274,6 +276,10 @@ def test_chat_brain_thinks_a_little_on_plain_talk_medium_on_work():
         assert ca.smart_route_chat_model(text, hist, **kwargs) == (
             ca.COMPOSER_MODEL, "low"
         )
+    # THE HIGH LANE (#104) — a paper ask on the text-only lane plans HIGH:
+    assert ca.smart_route_chat_model(
+        "class 8 ka science test banao", []
+    ) == (ca.COMPOSER_MODEL, "high")
     # THE MEDIUM LANE — real work rides the turn (or the words demand it):
     for kwargs in (
         {"images": ["data:image/jpeg;base64,AAA"], "user_text": "mujhy sindhi ka paper banado jo dia hai mene"},
@@ -1167,8 +1173,12 @@ def test_agent_image_turn_normalizes_and_notes_the_photo(monkeypatch):
 
 
 def test_contents_carry_the_compact_document_view(monkeypatch):
-    """The chat loop sees the CURRENT DOCUMENT as a compact view — never the
-    full HTML (the author engine owns the code)."""
+    """The chat loop sees the CURRENT DOCUMENT via the pinned-context law
+    (#8-a, "the context that never forgets"): WHOLE when it fits the 12k
+    pin budget (the writer's own context — the full html rides the author
+    calls that share these contents), the structural SKELETON when it
+    outgrows the budget (a 5-page paper never rides as a trimmed
+    fragment)."""
     rec = _patch_agent(monkeypatch, [{"text": "ok"}])
     doc = arch.new_document_artifact("doc_1", GOOD_HTML)
     ca.run_agent_turn(None, [], "aur thora saaf kar do", document=doc)
@@ -1179,8 +1189,25 @@ def test_contents_carry_the_compact_document_view(monkeypatch):
             if t:
                 texts.append(t)
     blob = "\n".join(texts)
+    # the small doc rides WHOLE inside the pin fence (the #8-a law):
+    assert "PINNED CONTEXT" in blob
     assert "CURRENT DOCUMENT" in blob
-    assert "<style" not in blob and "<!DOCTYPE" not in blob
+    assert "<style" in blob and "<!DOCTYPE" in blob  # fits -> the full html
+    # the OVERSIZED doc rides the skeleton — never a trimmed html fragment:
+    rec2 = _patch_agent(monkeypatch, [{"text": "ok"}])
+    big = arch.new_document_artifact(
+        "doc_2", "<!DOCTYPE html><html><body><h1>Paper</h1>"
+        + ("<p>padding pad</p>" * 900) + "</body></html>"
+    )
+    assert len(big.get("html") or "") > 12_000
+    ca.run_agent_turn(None, [], "aur thora saaf kar do", document=big)
+    blob2 = "\n".join(
+        getattr(p, "text", "") or ""
+        for c in rec2["agent_contents"][0] or []
+        for p in getattr(c, "parts", None) or []
+    )
+    assert "CURRENT DOCUMENT (skeleton" in blob2
+    assert "<!DOCTYPE" not in blob2 and "<style" not in blob2
 
 
 # ---------------------------------------------------------------------------
@@ -2332,6 +2359,11 @@ def test_exam_safety_net_injects_the_canonical_base(monkeypatch):
                      language=None, weight="light", model=None,
                      thinking_floor_override=None, lane="create",
                      has_images=False, on_progress=None, need_code_exec=True, **kwargs):
+        # THE ZERO-LATIN REWRITE note: a Sindhi paper's FIRST (create) call
+        # carries the canonical seed; a later language-rewrite call rides
+        # operation="edit" with the produced html in current_html and an
+        # empty base BY DESIGN — only the create call is under test here.
+        captured.setdefault("create_base_html", base_html)
         captured["base_html"] = base_html
         captured["operation"] = operation
         return GOOD_HTML
@@ -2343,7 +2375,9 @@ def test_exam_safety_net_injects_the_canonical_base(monkeypatch):
         "doc_1", None, "10th class ka sindhi paper banao",
     )
     assert err is None and artifact is not None
-    assert captured["base_html"] == seed_html
+    # the CREATE call rode the canonical seed (the rewrite's empty base is
+    # the edit shape, never the create shape)
+    assert captured["create_base_html"] == seed_html
     assert state["_template_base_id"] == seed_id
 
 

@@ -100,7 +100,12 @@ from app.services.dispatch import (
 log = logging.getLogger("sonardocs.compose_agent")
 
 AGENT_MAX_STEPS = 6  # generate calls per teacher turn (loop + retries)
-MAX_OUTPUT_TOKENS = 24_000
+# THE MAX-CEILING LAW (user mandate, 2026-12: "increase the cap of tokens to
+# max"): Gemini's Flash family tops out at 65,536 output tokens per call —
+# the old 24_000 ceiling silently truncated high-thinking papers (thoughts
+# count INSIDE this budget) and starved long research-grounded sections.
+# Every paper call now rides the FULL wire ceiling.
+MAX_OUTPUT_TOKENS = 65_536
 
 # Intake checklist — the canonical facts the author engine structures.
 # NOT a cage (user mandate: "make the gemini not skill-constrained for
@@ -482,7 +487,7 @@ The explicit copy words + an attachment FORCE copy even if you first thought cre
 ### PAPER ETIQUETTE — RESEARCH, THEN PLAN, THEN TAILORED QUESTIONS (hard, #96 + the 2026-11-28 research mandate): before ANY author_document call on a NEW paper, your thinking must hold the RESEARCHED PLAN — the scheme you mined from the research digest (or your own web_search), the sections, marks map (they must add up), question counts, language and script, page budget. NEVER plan a paper from memory or habit. Then reach the teacher's REAL intent with TAILORED questions: at most THREE one-liners in a <clarify> card, shaped EACH TIME by their words and context (board, class, chapters, total marks, time, difficulty) — NEVER a canned list, never a question the words or an attachment already answered (EXTRACT FIRST stands). When the research and the spec are already complete, ask NOTHING — speak the plan in one short line and build in the same turn. A paper started without a researched plan, or a generic question the teacher's message already answered, is a BUG.
 
 ### THE PAPER SCHEME IS RESEARCHED, NOT REMEMBERED (hard — the 2026-11-28 mandate, user's own words: "when i give it a command like generate me a paper of islamiat it should research about the book, the youtube coaches predicting this years paper and past year pdfs and model papers and copy scheme from that youtube videos, blogs, forums, coaching sites, pdfs"; "don't be strictly rigidly follow pre coded or templates and scheme"):
-- A question paper's STRUCTURE — sections, section titles, question TYPES, question COUNTS, marks split, attempt-any rules — is COPIED from what the web says the board's real papers look like, in this order: (1) the pre-research digest riding this turn (the system already searched past papers + model papers + YouTube coach videos + forums), (2) the PAPER BLUEPRINT block when it says the sections were RESEARCHED from those sources, (3) your OWN {TOOL_WEB_SEARCH} call when the digest is thin, missing or silent (search words like: the subject + class + board + "model paper" + the year; the subject + "past paper" + the board; youtube + the subject + "paper pattern") — mine the results the same way.
+- A question paper's STRUCTURE — sections, section titles, question TYPES, question COUNTS, marks split, attempt-any rules — is COPIED from what the web says the board's real papers look like, in this order: (1) the pre-research digest riding this turn (the system already ran SIX probes: model papers, last-5-years past papers, section/marks patterns, the official marking scheme, the Sindh Textbook Board book chapters, and YouTube coaches — at least TEN sources ride the digest), (2) the PAPER BLUEPRINT block when it says the sections were RESEARCHED from those sources, (3) your OWN {TOOL_WEB_SEARCH} call when the digest is thin, missing or silent — THE SEARCH LESSON (user mandate 2026-12: "teach it also what search for"): run the probes the system runs, each in its own search words — (a) "[board] [class] [subject] model paper [year]", (b) "[subject] class [class] past papers [board] last 5 years", (c) "[subject] class [class] paper pattern sections marks distribution [board]", (d) "[board] class [class] [subject] marking scheme [year]", (e) "sindh textbook board [subject] class [class] book chapters", (f) "youtube [subject] class [class] paper pattern model paper" — where [board]/[class]/[subject]/[year] are the TEACHER'S real values — and MINE the results the same way. A digest that carries fewer than 10 sources on a board ask deserves one more search, not a from-memory paper.
 - COPY the researched scheme VERBATIM: same section count, same question counts, same per-question marks, same attempt wording. Adding MORE questions than the board's own model paper carries is a BUG (the live failure: an Islamiat paper with the generic 15-MCQ + 10-short + 3-long shape plus invented extras, when the board's real Islamiat paper follows its own different structure).
 - NEVER default to a memorized shape. "MCQs + short questions + grammar" is NOT the universal paper — it is one board's habit for ONE subject family. Islamiat, Urdu, Sindhi, Pak Studies, English each follow their OWN official pattern, and PRIMARY classes often carry no MCQs at all. If the research genuinely found NO scheme for this subject/board/class, say so in one line and ask the teacher for the paper's total marks and shape (or search again with different words) — never invent a structure out of habit.
 - The blueprint block is your ARITHMETIC HELPER, not your opinion: when its sections came from RESEARCH, follow them exactly; when it says they are the coded FALLBACK, treat them as a DRAFT to verify against the digest/your search — the researched shape wins, and only a research-less turn rides the fallback as-is.
@@ -808,8 +813,16 @@ def _prediction_query(user_text: str, intake: Optional[Dict[str, Any]]) -> str:
 # ---------------------------------------------------------------------------
 
 _BSEK_RESEARCH_TTL_HOURS = 24
-_BSEK_RESEARCH_WALL_S = 12.0
-_BSEK_RESEARCH_PROBE_S = 5.0
+# THE TEN-SOURCE WALLS (user mandate, 2026-12: "searching 10 sources is the
+# minimum cap to hit if possible"): the wave now runs SIX search probes +
+# the YouTube finder + the past-paper fetcher in ONE parallel burst — six
+# 12-result probes deduped across hosts is what lands a double-digit source
+# sheet. The old 12s wall choked before the deep probes even answered; 24s
+# still sits far inside the 282s turn deadline.
+_BSEK_RESEARCH_WALL_S = 24.0
+_BSEK_RESEARCH_PROBE_S = 10.0
+# probes above the worker count just queue — six searches + yt + papers
+_BSEK_RESEARCH_WORKERS = 8
 
 
 def _bsek_subject_slug(blueprint: Dict[str, Any], intake: Optional[Dict[str, Any]], user_text: str) -> str:
@@ -825,11 +838,13 @@ def _bsek_subject_slug(blueprint: Dict[str, Any], intake: Optional[Dict[str, Any
 
 def _bsek_research_facts(bundle: Any) -> str:
     """The wave's sources as the compact facts line the prompts ride —
-    titles only in the note (the URLs stay in the bundle's material)."""
+    titles only in the note (the URLs stay in the bundle's material).
+    THE TEN-SOURCE LAW (2026-12): up to 14 titles ride (the old [:6] hid
+    half the wave's evidence sheet from the round-read prompts)."""
     if not isinstance(bundle, dict) or bundle.get("status") != "ready":
         return ""
     bits: List[str] = []
-    for m in (bundle.get("material") or [])[:6]:
+    for m in (bundle.get("material") or [])[:14]:
         if isinstance(m, dict):
             t = str(m.get("title") or "").strip()
             if t:
@@ -876,9 +891,20 @@ def _bsek_mandatory_research(
     ):
         return cached
 
+    # THE SEARCH LESSON (user mandate, 2026-12: "teach it also what search
+    # for"): the wave no longer trusts one query shape. SIX deterministic
+    # probes cover the whole evidence surface a real paper needs — the
+    # board's current model paper, the multi-year past papers, the SECTION
+    # pattern (sections/marks/attempt-any), the official MARKING SCHEME,
+    # the Sindh Textbook Board's own book (chapter names ground the topics),
+    # and the YouTube coach layer. Every probe asks for 12 results; the
+    # dedup below lands the >=10-source floor.
     queries = [
         f"{board} {cls} {subject} model paper {year}",
-        f"{subject} class {cls} past papers BSEK Karachi",
+        f"{subject} class {cls} past papers BSEK Karachi last 5 years",
+        f"{subject} class {cls} paper pattern sections marks distribution {board}",
+        f"{board} class {cls} {subject} marking scheme {year}",
+        f"sindh textbook board {subject} class {cls} book chapters",
         f"youtube {subject} class {cls} book past papers model papers {year}",
     ]
     yt_query = f"{subject} class {cls} book past papers model papers {year}"
@@ -891,22 +917,22 @@ def _bsek_mandatory_research(
                 pass
 
     _emit(
-        f"BSEK research chal raha hai — {year} model papers, past papers aur "
-        "YouTube coaches dekhe ja rahe hain (official scheme ke saath)"
+        f"BSEK research chal raha hai — {year} model papers, past papers, "
+        "marking scheme aur YouTube coaches dekhe ja rahe hain (10+ sources "
+        "ka target, official scheme ke saath)"
     )
     started = time.time()
     results: List[Dict[str, str]] = []
     yt_bundle: Any = None
-    # THE ONE-WAVE LAW (the #94 finding): the four probes leave AT ONCE;
-    # each wait is capped by the probe budget, the wave by the wall — the
-    # paper never starves for research, and never drowns in it either.
-    with ThreadPoolExecutor(max_workers=4) as ex:
+    # THE ONE-WAVE LAW (the #94 finding): the probes leave AT ONCE; each
+    # wait is capped by the probe budget, the wave by the wall — the paper
+    # never starves for research, and never drowns in it either.
+    with ThreadPoolExecutor(max_workers=_BSEK_RESEARCH_WORKERS) as ex:
         futs = {
-            "q0": ex.submit(bs.search_web, queries[0], 6),
-            "q1": ex.submit(bs.search_web, queries[1], 6),
-            "q2": ex.submit(bs.search_web, queries[2], 6),
-            "yt": ex.submit(bs.find_youtube, yt_query),
+            f"q{i}": ex.submit(bs.search_web, q, 12)
+            for i, q in enumerate(queries)
         }
+        futs["yt"] = ex.submit(bs.find_youtube, yt_query)
         for name, fut in futs.items():
             elapsed = time.time() - started
             budget = min(_BSEK_RESEARCH_PROBE_S, max(0.5, _BSEK_RESEARCH_WALL_S - elapsed))
@@ -930,12 +956,16 @@ def _bsek_mandatory_research(
             "kind": "bsek_pattern",
             "title": str((r or {}).get("title") or "")[:200],
             "url": url,
-            "excerpt": str((r or {}).get("snippet") or "")[:240],
+            # THE REAL-CONTEXT LAW: the search result's snippet rides at the
+            # 1500-char research cap (the old 240-char keyhole fed the
+            # sections SEO meta-descriptions instead of scheme content).
+            "excerpt": str((r or {}).get("snippet") or "")[:1500],
         })
-        if len(material) >= 10:
+        # the 18 headroom keeps the >=10 floor honest AFTER youtube's slice
+        if len(material) >= 18:
             break
     if isinstance(yt_bundle, dict):
-        for m in (yt_bundle.get("material") or [])[:6]:
+        for m in (yt_bundle.get("material") or [])[:8]:
             if not isinstance(m, dict):
                 continue
             url = str(m.get("url") or "")
@@ -946,7 +976,7 @@ def _bsek_mandatory_research(
                 "kind": "youtube",
                 "title": str(m.get("title") or "")[:200],
                 "url": url,
-                "excerpt": str(m.get("excerpt") or "")[:240],
+                "excerpt": str(m.get("excerpt") or "")[:900],
             })
     elapsed_ms = int((time.time() - started) * 1000)
     if material:
@@ -2340,13 +2370,15 @@ def _section_model_call(
         section_tools = [{"code_execution": {}}]
     _section_cfg_kwargs: Dict[str, Any] = dict(
         temperature=0.7,
-        # THE OUTPUT CEILING LAW (2026-12 audit Trap 3): thinking tokens are
-        # counted INSIDE max_output_tokens on the Gemini API — a high-band
-        # thinking call with the old 6000 ceiling truncated the paper to a
-        # skim (or to nothing past the thoughts), which then failed the
-        # parser and silently fell back to the rigid path. 32k keeps head
-        # room for thoughts + code + the full section JSON.
-        max_output_tokens=32000,
+        # THE OUTPUT CEILING LAW (2026-12 audit Trap 3 + the max mandate):
+        # thinking tokens are counted INSIDE max_output_tokens on the Gemini
+        # API — a high-band thinking call with the old 6000 ceiling truncated
+        # the paper to a skim (or to nothing past the thoughts), which then
+        # failed the parser and silently fell back to the rigid path. 65,536
+        # is the Flash family's wire maximum — thoughts + code + the full
+        # section JSON never fight for room again (user mandate: "increase
+        # the cap of tokens to max").
+        max_output_tokens=65_536,
         system_instruction=system,
         tools=section_tools,
     )
@@ -4258,7 +4290,7 @@ def _execute_tool(
                 "error": "search_query is required — pass the look-up in searchable words.",
             }
         try:
-            results = bs.search_web(query, 8)
+            results = bs.search_web(query, 12)
         except Exception as exc:  # noqa: BLE001 — a dead search never kills a turn
             results = []
             state["tool_events"].append({
@@ -4284,7 +4316,7 @@ def _execute_tool(
                     "title": str(r.get("title") or "")[:160],
                     "url": str(r.get("url") or "")[:300],
                 }
-                for r in (results or [])[:8]
+                for r in (results or [])[:12]
             ],
         })
         if not results:

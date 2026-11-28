@@ -703,7 +703,15 @@ def test_api_interview_turn_stores_intake_and_paper(client, fake_agent):
     assert body2["mode"] == "interview"  # sticky for the session
     ctx = _content_text(fake_agent["agent_contents"][-1])
     assert '"class_or_grade": "5"' in ctx  # stored checklist reached the writer
-    assert fake_agent["author_requests"][-1]["base_html"] != ""  # the pick rode along
+    # THE PICK RODE THE CREATE CALL: the template's html rides the author
+    # request that CREATES the paper. A later zero-latin rewrite rides
+    # operation="edit" with an empty base BY DESIGN (it edits the produced
+    # html) — the old [-1] assertion shadowed the create call behind it.
+    create_reqs = [
+        r for r in fake_agent["author_requests"]
+        if r.get("operation") == "create"
+    ]
+    assert create_reqs and create_reqs[-1]["base_html"] != ""  # the pick rode along
 
 
 def test_engine_never_retries_on_transient_errors(monkeypatch):
