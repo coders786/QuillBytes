@@ -514,12 +514,16 @@ def _search_via_mojeek(query: str, max_results: int) -> List[Dict[str, str]]:
     return out
 
 
-def search_web(query: str, max_results: int = 8) -> List[Dict[str, str]]:
+def search_web(query: str, max_results: int = 12) -> List[Dict[str, str]]:
     """The unified search (#103 ladder): Gemini grounding first (the real
     index, Pakistan-relevant), then FOUR independent no-key witnesses —
     ddg html, ddg lite, bing html, mojeek — each capped at 8s so the whole
     ladder stays far inside the 282s turn wall. Every backend fail-soft;
-    the last error of each stays readable via last_search_error()."""
+    the last error of each stays readable via last_search_error().
+    THE TEN-SOURCE FLOOR (user mandate, 2026-12: "searching 10 sources is
+    the minimum cap to hit if possible"): the default ask is now 12 — every
+    paper research wave lands at least TEN usable sources or prints the
+    honest shortfall; the old 8-result skim floor is dead."""
     for backend in (
         _search_via_gemini,
         _search_via_ddg,
@@ -600,7 +604,7 @@ def _parse_pdf(data: bytes) -> Dict[str, Any]:
 
 def find_pdf(query: str) -> Optional[Dict[str, Any]]:
     """The FIRST choice: the book's own PDF, downloaded and parsed."""
-    results = search_web(f"{query} textbook pdf", 8)
+    results = search_web(f"{query} textbook pdf", 12)
     pdf_results = [r for r in results if _looks_like_pdf_url(r["url"])]
     if not pdf_results:
         pdf_results = results  # some hosts serve PDFs without the extension
@@ -681,14 +685,17 @@ def find_youtube(query: str) -> Optional[Dict[str, Any]]:
 
 def find_papers(query: str) -> Optional[Dict[str, Any]]:
     """Fallback 2 — the '5 year for that book' branch: past papers for the
-    subject/class, fetched and kept as excerpts."""
-    results = search_web(f"{query} past papers 5 years solved", 8)
+    subject/class, fetched and kept as excerpts. THE TEN-SOURCE LAW
+    (2026-12): 12 results searched, 5 pages fetched (the old 8-search /
+    3-fetch / 2-keep triple cap starved the past-paper layer exactly where
+    the pattern parser needed volume)."""
+    results = search_web(f"{query} past papers 5 years solved", 12)
     candidates = [
         r for r in results
         if not _YT_RE.search(r["url"]) and not _looks_like_pdf_url(r["url"])
     ]
     items: List[Dict[str, Any]] = []
-    for r in candidates[:3]:
+    for r in candidates[:5]:
         resp = _fetch(r["url"], max_bytes=2_500_000)
         if resp is None:
             continue
@@ -704,7 +711,7 @@ def find_papers(query: str) -> Optional[Dict[str, Any]]:
             "url": r["url"],
             "excerpt": excerpt,
         })
-        if len(items) >= 2:
+        if len(items) >= 4:
             break
     if not items:
         # even link-only results beat nothing — the teacher can open them
@@ -1246,7 +1253,7 @@ def digest_for_prompt(bundle: Dict[str, Any], max_chars: int = 1600) -> str:
     if text:
         lines.append("BOOK TEXT (real pages):")
         lines.append(text[: max(400, max_chars // 2)])
-    for m in (bundle.get("material") or [])[:6]:
+    for m in (bundle.get("material") or [])[:14]:
         if not isinstance(m, dict):
             continue
         piece = f"- [{m.get('kind') or kind}] {str(m.get('title') or '')[:110]}"
@@ -1254,7 +1261,11 @@ def digest_for_prompt(bundle: Dict[str, Any], max_chars: int = 1600) -> str:
             piece += f" — {m['url']}"
         exc = str(m.get("excerpt") or "").strip()
         if exc:
-            piece += f" :: {exc[:200]}"
+            # THE TEN-SOURCE LAW (user mandate, 2026-12): the research wave
+            # now lands 10-18 sources with 1500-char excerpts — the digest
+            # lists up to 14 of them with a real 600-char window each (the
+            # old [:6]/[:200] pair re-keyholed the wave AFTER it widened).
+            piece += f" :: {exc[:600]}"
         lines.append(piece)
     digest = "\n".join(lines)
     return digest[:max_chars]
@@ -1279,7 +1290,7 @@ def author_note(bundles: Any) -> str:
                 has_prediction = True
             if b.get("source_kind") == "bsek_research":
                 has_bsek_research = True
-            d = digest_for_prompt(b, 1200)
+            d = digest_for_prompt(b, 4200)
             if d:
                 parts.append(d)
     if not parts:
@@ -1312,7 +1323,7 @@ def author_note(bundles: Any) -> str:
             "patterns and terminology — never invent a different book's "
             "structure. If the ask maps to the source's material, follow it.\n"
         )
-    return (lead + "\n\n".join(parts))[:2600]
+    return (lead + "\n\n".join(parts))[:8000]
 
 
 def cache_stats(db: Any) -> Dict[str, Any]:

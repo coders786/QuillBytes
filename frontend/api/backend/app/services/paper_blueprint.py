@@ -1231,9 +1231,14 @@ def research_board_pattern(
     ):
         return cached
 
+    # THE SEARCH LESSON (user mandate, 2026-12: "teach it also what search
+    # for" + "10 sources minimum"): three probes now — the model-paper
+    # shape, the multi-year past-paper pattern, and the official marking
+    # scheme — each asking 12 results (the dedup below lands the >=10 floor).
     queries = [
         f"{board} {cls} {slug} model paper {year} sections marks",
-        f"{slug} class {cls} past paper pattern {board}",
+        f"{slug} class {cls} past paper pattern {board} last 5 years",
+        f"{board} class {cls} {slug} paper marking scheme sections",
     ]
 
     def _emit(msg: str) -> None:
@@ -1247,10 +1252,11 @@ def research_board_pattern(
     results: List[Dict[str, Any]] = []
     papers_bundle: Optional[Dict[str, Any]] = None
     try:
-        with ThreadPoolExecutor(max_workers=3) as ex:
+        with ThreadPoolExecutor(max_workers=4) as ex:
             futs = {
-                "q0": ex.submit(bs.search_web, queries[0], 6),
-                "q1": ex.submit(bs.search_web, queries[1], 6),
+                "q0": ex.submit(bs.search_web, queries[0], 12),
+                "q1": ex.submit(bs.search_web, queries[1], 12),
+                "q2": ex.submit(bs.search_web, queries[2], 12),
                 "pp": ex.submit(bs.find_papers, f"{slug} class {cls} {board}"),
             }
             for name, fut in futs.items():

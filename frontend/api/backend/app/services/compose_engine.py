@@ -79,7 +79,10 @@ COMPOSER_THINKING = "low"
 # and 504'd the function cap; 3.5-flash is the engine the deadline holds.
 PAPER_MODEL = "gemini-3.5-flash"
 CALL_TIMEOUT_MS = 150_000
-MAX_OUTPUT_TOKENS = 24_000
+# THE MAX-CEILING LAW (user mandate, 2026-12: "increase the cap of tokens to
+# max"): the Flash family's wire maximum — thoughts count INSIDE this budget
+# on the Gemini API, so the old 24_000 truncated high-thinking papers.
+MAX_OUTPUT_TOKENS = 65_536
 MAX_HISTORY_TURNS = 12  # transcript turns sent back to the model
 MAX_STORED_MESSAGES = 60  # hard cap in the DB session
 
@@ -721,13 +724,23 @@ def _call_model(client: Any, types: Any, contents: Any, system_instruction: str 
     writes and refines PAPERS — its thinking rides the centralized paper
     helper (HIGH on the lite engine), not the skim band."""
     thinking = paper_thinking_config(COMPOSER_MODEL, types)
+    # THE COMPOSER PYTHON LAW (user mandate, 2026-12: "the probability math
+    # is also necessary"): code execution rides the CHAT composer too — the
+    # refine/intake turns tally marks, verify attempt-any arithmetic and
+    # compute probability/percentage questions with REAL Python instead of
+    # guessing numbers into the JSON (the audit's Knob-2 fix now covers every
+    # paper-touching call, not just the section wire).
+    try:
+        composer_tools = [types.Tool(code_execution=types.ToolCodeExecution())]
+    except Exception:  # noqa: BLE001 — an exotic types module still gets the dict
+        composer_tools = [{"code_execution": {}}]
     config_kwargs: Dict[str, Any] = dict(
         # TEMPERATURE 0.3 (honest drop, user mandate 2026-11-17 — was 0.55):
         # the composer writes exam-paper content — precision beats variety.
         temperature=0.3,
         max_output_tokens=MAX_OUTPUT_TOKENS,
         system_instruction=system_instruction,
-        # NOTE: no tools — code execution is DISABLED for the composer.
+        tools=composer_tools,
     )
     if thinking is not None:
         config_kwargs["thinking_config"] = thinking
