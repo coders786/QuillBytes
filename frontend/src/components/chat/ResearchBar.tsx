@@ -47,6 +47,17 @@ type AttachmentRead = {
   chars: number;
 };
 
+// THE FORMAT-PARSE ROW (2026-12, "maybe the memory also has something to do
+// with the format"): when the turn actually parsed the teacher's attached
+// model paper into the blueprint, the bar says so with the REAL parts and
+// the REAL total — no parse, no chip (the honesty law).
+type AttachmentFormat = {
+  ok: boolean;
+  label: string;
+  sections: number;
+  total: number;
+};
+
 export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
   const events = Array.isArray(meta.tool_events) ? meta.tool_events : [];
   const [open, setOpen] = useState<"none" | "sources" | "code" | "research" | "docs">("none");
@@ -132,11 +143,25 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
     [events]
   );
 
+  const fmtParsed = useMemo<AttachmentFormat[]>(
+    () =>
+      events
+        .filter((e) => e.type === "attachment_format")
+        .map((e) => ({
+          ok: e.ok !== false,
+          label: String(e.label || "attachment format parsed"),
+          sections: Number(e.sections || 0),
+          total: Number(e.total || 0),
+        })),
+    [events]
+  );
+
   if (
     citations.length === 0 &&
     runs.length === 0 &&
     research.length === 0 &&
-    docsRead.length === 0
+    docsRead.length === 0 &&
+    fmtParsed.length === 0
   )
     return null;
   const runsOk = runs.every((r) => r.ok);
@@ -181,6 +206,25 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           >
             <Terminal className="w-3.5 h-3.5 shrink-0" />
             Attachments read · {docsRead.reduce((a, d) => a + d.chars, 0).toLocaleString()} chars
+            <ChevronDown
+              className={`w-3 h-3 shrink-0 transition-transform ${open === "docs" ? "rotate-180" : ""}`}
+            />
+          </button>
+        )}
+        {fmtParsed.length > 0 && (
+          <button
+            onClick={() => setOpen(open === "docs" ? "none" : "docs")}
+            aria-expanded={open === "docs"}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+              open === "docs"
+                ? "bg-zinc-900 text-white border-zinc-900"
+                : "bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-50"
+            }`}
+            title="Attach kiye gaye model paper ka format parse hua — asli hisse aur marks"
+          >
+            <Terminal className="w-3.5 h-3.5 shrink-0" />
+            Format parsed · {fmtParsed.reduce((a, f) => a + f.sections, 0)} parts ·{" "}
+            {fmtParsed.reduce((a, f) => a + f.total, 0)} marks
             <ChevronDown
               className={`w-3 h-3 shrink-0 transition-transform ${open === "docs" ? "rotate-180" : ""}`}
             />
@@ -276,6 +320,22 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
 
       {open === "docs" && (
         <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200">
+          {fmtParsed.map((f, fi) => (
+            <div key={`f${fi}`} className="flex items-start gap-2 px-3 py-2">
+              <Terminal className="w-3.5 h-3.5 mt-0.5 shrink-0 text-emerald-600" />
+              <span className="min-w-0">
+                <span className="block text-[12px] font-semibold text-zinc-700">
+                  {f.label}
+                  <span className="ml-1.5 font-bold text-emerald-600">PARSED</span>
+                </span>
+                <span className="block text-[11px] text-zinc-500">
+                  {f.sections} parts · {f.total} marks — the paper follows the
+                  attached file's own shape (its parts, counts, marks and
+                  attempt rules ride the plan)
+                </span>
+              </span>
+            </div>
+          ))}
           {docsRead.map((d, di) => (
             <div key={di} className="flex items-start gap-2 px-3 py-2">
               <Terminal className="w-3.5 h-3.5 mt-0.5 shrink-0 text-emerald-600" />

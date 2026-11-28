@@ -35,6 +35,7 @@ Three connected laws:
 Every number printed in the note is computed here — the model's job is
 content, not arithmetic.
 """
+import copy
 import json
 import re
 from concurrent.futures import ThreadPoolExecutor
@@ -641,10 +642,10 @@ _PATTERN_NUM_WORDS = {
     "sixteen": 16, "seventeen": 17, "eighteen": 18, "nineteen": 19,
     "twenty": 20,
     # Urdu / Sindhi number words the RTL past papers print
-    "ایک": 1, "دو": 2, "تین": 3, "چار": 4, "پانچ": 5, "چھ": 6, "سات": 7,
-    "آٹھ": 8, "نو": 9, "دس": 10, "بارہ": 12, "پندرہ": 15,
-    "هڪ": 1, "ٻه": 2, "ٽي": 3, "پنج": 5, "ڇهه": 6, "ستن": 7, "اٺ": 8,
-    "ڏه": 10, "ٻاره": 12, "پندرهن": 15, "ويهه": 20,
+    "ایک": 1, "دو": 2, "تین": 3, "چار": 4, "پانچ": 5, "چھ": 6, "چھے": 6,
+    "سات": 7, "آٹھ": 8, "نو": 9, "دس": 10, "بارہ": 12, "پندرہ": 15,
+    "هڪ": 1, "ٻه": 2, "ٽي": 3, "پنج": 5, "ڇهه": 6, "ڇهہ": 6, "ستن": 7,
+    "اٺ": 8, "ڏه": 10, "ٻاره": 12, "پندرهن": 15, "ويهه": 20,
 }
 
 _PATTERN_SECTION_RE = re.compile(
@@ -1074,7 +1075,201 @@ def parse_pattern_sections(text: str) -> Optional[Dict[str, Any]]:
     return {"sections": sections, "total": total}
 
 
-def _researched_section(section: Dict[str, Any]) -> Dict[str, Any]:
+# ---------------------------------------------------------------------------
+# THE ATTACHMENT PATTERN PARSER (2026-12, user mandate: "maybe the memory
+# also has something to do with the format. find out" + "see the generated
+# thing and what i attached to it"): when the teacher ATTACHES a model
+# paper — a .txt/.docx/PDF carrying the REAL question-group shape ("سوال
+# نمبر ۲ ... کسی دو (۲) ... (۰۶)") — that file is the format's highest
+# authority, outranking the past-context cache, the web pattern research
+# and the coded tiers. parse_pattern_sections anchors on SECTION/حصہ
+# headings and their count/attempt/each wording; real attached papers
+# speak the QUESTION-GROUP dialect instead (per-question marks in a
+# trailing "(NN)", the attempt word کسی/کوئی with its bracket, MCQ part
+# "نمبر: ۱۵", total "کل نمبر: ۷۵") — this parser reads THAT dialect with
+# the same conservative law: stated numbers only, arithmetic must close,
+# a file that is not a paper parses to None and nothing changes.
+# ---------------------------------------------------------------------------
+
+_ATTACH_ITEM_RE = re.compile(
+    r"\(\s*(?:i{1,3}|iv|v|vi{1,3}|ix|x|\d{1,2})\s*\)"
+)
+_ATTACH_ITEM_LINE_RE = re.compile(
+    # the sub-item markers a real paper prints — at LINE STARTS. The
+    # inline digit brackets inside question text ("کسی دو (2) پر مختصر
+    # نوٹ") are choices/stems, not items; a whole-text match inflated a
+    # 4-item group to 5 and broke the arithmetic.
+    r"(?m)^\(\s*(?:i{1,3}|iv|v|vi{1,3}|ix|x|\d{1,2})\s*\)"
+)
+_ATTACH_QGROUP_RE = re.compile(
+    # "سوال نمبر ۲:" / "Question 3:" / "Q.4)" — the group anchor
+    r"(?:سوال\s*(?:نمبر)?|question\s*(?:number|no\.?)?|q\.?)\s*\.?\s*(\d{1,2})\s*[:.)\-]",
+    re.IGNORECASE,
+)
+_ATTACH_ATTEMPT_RE = re.compile(
+    # کسی دو (۲) / کوئی آٹھ (۰۸) / ڪوبه ٻه (۲) / answer any Two (2)
+    r"(?:کسی|کوئی|ڪوبه)\s+([\u0600-\u06FF]{1,8})\s*(?:\(\s*(\d{1,2})\s*\))?"
+    r"|(?:answer|attempt|do|solve)\s+any\s+([A-Za-z]+|\d{1,2})(?:\s*\(\s*(\d{1,2})\s*\))?",
+    re.IGNORECASE,
+)
+_ATTACH_MCQ_RE = re.compile(
+    r"کثیر\s*الانتخابی|multiple\s*choice|objective|m\.?c\.?qs?\b",
+    re.IGNORECASE,
+)
+_ATTACH_TOTAL_RE = re.compile(
+    r"(?:کل|total)(?:\s*نمبر|\s*marks)?\s*[:：]\s*(\d{1,3})"
+    r"|(\d{1,3})\s*(?:نمبر|marks)\s*[:：]?\s*(?:کل|total)",
+    re.IGNORECASE,
+)
+_ATTACH_NUM_AFTER_LABEL_RE = re.compile(
+    r"(?:نمبر|marks)\s*[:：]\s*(\d{1,3})"
+    r"|(\d{1,3})\s*(?:نمبر|marks)\b",
+    re.IGNORECASE,
+)
+
+
+def _attach_first_num(*groups: Optional[str]) -> Optional[int]:
+    for g in groups:
+        if g:
+            n = _pattern_num(g)
+            if n:
+                return n
+    return None
+
+
+def parse_attachment_pattern(text: str) -> Optional[Dict[str, Any]]:
+    """The teacher's attached model paper -> {"sections": [...], "total": n,
+    "origin": "attachment"} or None. Conservative by construction: every
+    number must be STATED in the file (a count that does not close drops
+    the group), at least two groups must parse, and — when the file states
+    a total — the parsed groups must sum to it exactly. The group's own
+    verbatim instruction line rides each section (the file's words are the
+    authority; the renderer prints them, not a regenerated twin)."""
+    raw = str(text or "").translate(_PATTERN_EASTERN)
+    if not raw.strip():
+        return None
+    lines = [ln.strip() for ln in raw.splitlines() if ln.strip()]
+    body = re.sub(r"[ \t]+", " ", "\n".join(lines))
+    if len(body) < 120:
+        return None
+    sections: List[Dict[str, Any]] = []
+
+    # ---- the MCQ part (usually first): کثیر الانتخابی ... نمبر: 15 ----
+    mcq_m = _ATTACH_MCQ_RE.search(body)
+    first_group = _ATTACH_QGROUP_RE.search(body)
+    if mcq_m and (not first_group or mcq_m.start() < first_group.start()):
+        window = body[mcq_m.start(): first_group.start() if first_group else mcq_m.start() + 600]
+        n_label = _ATTACH_NUM_AFTER_LABEL_RE.search(window[:400])
+        mcq_n = _attach_first_num(*(n_label.groups() if n_label else ()))
+        if mcq_n and 3 <= mcq_n <= 60:
+            # the board's own objective law: MCQs are 1 mark each — the
+            # stated "نمبر: 15" IS both the count and the section total.
+            sections.append({
+                "name": "A",
+                "kind": "mcq",
+                "question_count": mcq_n,
+                "per_question_marks": 1,
+                "attempt_count": mcq_n,
+                "marks": mcq_n,
+                "kind_label": "MCQs",
+                "instruction": body[mcq_m.start():].splitlines()[0].strip()[:200],
+                "_verbatim": True,
+            })
+
+    # ---- the question groups: سوال نمبر N ... (NN) ----
+    spans = [(m.start(), m.end(), int(m.group(1))) for m in _ATTACH_QGROUP_RE.finditer(body)]
+    # drop anchors that are just "(سوال نمبر ۱)" references inside MCQ stems —
+    # keep every real heading; overlapping spans are merged below.
+    seen_starts: set = set()
+    cleaned: List[Tuple[int, int, int]] = []
+    for s, e, n in spans:
+        if s in seen_starts:
+            continue
+        seen_starts.add(s)
+        cleaned.append((s, e, n))
+    for i, (s, e, qnum) in enumerate(cleaned):
+        end = cleaned[i + 1][0] if i + 1 < len(cleaned) else min(len(body), s + 2200)
+        window = body[s:end]
+        win_off = e - s  # the anchor's end INSIDE this window
+        # THE HEADING IS ONE LINE: the marks bracket, the attempt phrase and
+        # the attempt bracket all ride the heading line — the numbered
+        # sub-items start on their OWN lines. Cutting at the first newline
+        # (never at an item marker: a "کسی دو (2)" attempt bracket and an
+        # "(06)" marks bracket are digit brackets the item pattern would
+        # swallow) keeps all three in the head and the body items out.
+        nl = window.find("\n", win_off)
+        head_end = nl if (nl != -1 and nl - win_off <= 400) else min(len(window), win_off + 400)
+        head = window[:head_end]
+        body_start = (nl + 1) if nl != -1 else head_end
+        # the stated group marks: the LAST credible bracket on the heading
+        # line (the trailing "(06)") — an attempt bracket attached to the
+        # کسی/any phrase is NOT the marks.
+        attempt, attempt_bracket = None, None
+        att_m = _ATTACH_ATTEMPT_RE.search(head)
+        if att_m:
+            attempt = _attach_first_num(*(g for g in att_m.groups() if g))
+            if att_m.lastindex and att_m.group(att_m.lastindex) and str(att_m.group(att_m.lastindex)).strip().isdigit():
+                attempt_bracket = int(str(att_m.group(att_m.lastindex)).strip())
+        marks = None
+        for br in re.finditer(r"\(\s*(\d{1,3})\s*\)", head):
+            val = int(br.group(1))
+            if 1 <= val <= 30 and val != attempt_bracket:
+                marks = val  # keep scanning — the LAST credible bracket wins
+        if marks is None:
+            lm = _ATTACH_NUM_AFTER_LABEL_RE.search(head)
+            marks = _attach_first_num(*(lm.groups() if lm else ()))
+        # the stated item count: numbered sub-items in the GROUP BODY —
+        # everything AFTER the heading line, line-start anchored first
+        # (the paper's own list), the inline scan only as a fallback so a
+        # single-line paste still counts; the heading's own attempt and
+        # marks brackets never inflate the count.
+        body_txt = window[body_start:]
+        count = len(set(_ATTACH_ITEM_LINE_RE.findall(body_txt))) or len(set(_ATTACH_ITEM_RE.findall(body_txt)))
+        if not (marks and marks >= 2):
+            continue  # no stated marks — not a parseable group
+        if attempt is None:
+            attempt = count if count else 1  # attempt-all is the honest default
+        attempt = max(1, min(attempt, count if count else attempt))
+        if not count or count < attempt:
+            # a count the file never numbered cleanly: the attempt set rides
+            # (equal-marked attempt-any shape), never an invented extra
+            count = attempt
+        if marks % attempt:
+            continue  # the arithmetic must close — no rounding, no invention
+        per = marks // attempt
+        if per < 1 or per > 15:
+            continue
+        kind = "mcq" if per == 1 and count >= 3 else ("long" if per >= 5 else "short")
+        name = chr(65 + len(sections)) if len(sections) < 8 else f"S{len(sections) + 1}"
+        sections.append({
+            "name": name,
+            "kind": kind,
+            "question_count": int(count),
+            "per_question_marks": int(per),
+            "attempt_count": int(attempt),
+            "marks": int(marks),
+            "kind_label": f"Q{qnum}",
+            "instruction": head.strip()[:220],
+            "_verbatim": True,
+        })
+
+    if len(sections) < 2:
+        return None
+    total = sum(int(s["marks"]) for s in sections)
+    if not (10 <= total <= 200):
+        return None
+    # THE STATED-TOTAL LAW: when the file prints "کل نمبر: 75" / "Total
+    # marks: 75", the parsed groups MUST sum to it — a mismatch means the
+    # parse misread the file, and a wrong shape must never ride.
+    tot_m = _ATTACH_TOTAL_RE.search(body[:3000])
+    if tot_m:
+        stated = _attach_first_num(*(g for g in tot_m.groups() if g))
+        if stated and stated != total:
+            return None
+    return {"sections": sections, "total": total, "origin": "attachment"}
+
+
+def _researched_section(section: Dict[str, Any], from_attachment: bool = False) -> Dict[str, Any]:
     """One researched section -> the blueprint's full section dict: exact
     arithmetic by construction (marks = attempt x per), the English
     instruction in the board's own note style, and the RTL instruction
@@ -1112,7 +1307,7 @@ def _researched_section(section: Dict[str, Any]) -> Dict[str, Any]:
     # directed" — the renderer prints it verbatim instead of the generic
     # kind title, so a researched scheme reads like its source).
     own_title = str(section.get("kind_label") or "").strip()
-    return {
+    out = {
         "name": str(section.get("name") or ""),
         "kind": kind,
         "title": titles.get(kind, "Questions"),
@@ -1125,32 +1320,80 @@ def _researched_section(section: Dict[str, Any]) -> Dict[str, Any]:
         "instruction_ur": _bsek_urdu_instruction(payload),
         "instruction_sd": _bsek_sindhi_instruction(payload),
     }
+    # THE VERBATIM LAW (2026-12, the attachment-format round): an ATTACHED
+    # paper's own instruction line is the authority — the file's exact
+    # wording rides every surface the regenerated twins would (RTL papers
+    # print instruction_ur; the English path prints instruction). The
+    # regenerated twins stay as the arithmetic-safe fallback for whichever
+    # script the verbatim line is not.
+    verbatim = str(section.get("instruction") or "").strip()
+    if from_attachment and verbatim:
+        out["instruction"] = verbatim
+        if re.search(r"[\u0600-\u06FF]", verbatim):
+            out["instruction_ur"] = verbatim
+        else:
+            out["instruction_sd"] = verbatim
+    return out
 
 
 def apply_researched_sections(
     bp: Dict[str, Any],
     parsed: Dict[str, Any],
     source_title: str,
+    from_attachment: bool = False,
 ) -> Dict[str, Any]:
     """THE RESEARCHED PLAN REPLACES THE CODED ONE (#8-a): the parsed
     sections (conservatively fact-checked above) become the blueprint's
     sections verbatim — researched counts outrank the coded tiers, and a
     deviation from the official 20/40/40 shape is NOTED, not 'fixed'. The
     source title rides research_note so every later prompt can cite where
-    the numbers came from."""
-    secs = [_researched_section(s) for s in (parsed.get("sections") or [])]
+    the numbers came from. from_attachment (2026-12): the parsed shape
+    came from the TEACHER'S OWN ATTACHED model paper — the highest format
+    authority there is; the scheme stamp says so and the note cites the
+    file instead of a web source."""
+    secs = [_researched_section(s, from_attachment=from_attachment) for s in (parsed.get("sections") or [])]
     if not secs:
         return bp
+    # THE FILE'S OWN NUMBERING (2026-12, attachment law): the teacher's file
+    # numbers its GROUPS continuously ("سوال نمبر 1..7") — every group is
+    # ONE question number with sub-parts inside, never the per-item run the
+    # official tier table uses. The stamp says so, and the renderer prints
+    # the file's own numbers.
+    if from_attachment:
+        _num_bits: List[str] = []
+        for s, src in zip(secs, (parsed.get("sections") or [])):
+            lbl = str(src.get("kind_label") or "").strip()
+            m = re.match(r"[Qq]\.?\s*(\d{1,2})", lbl)
+            if str(s.get("kind")) == "mcq" and not m:
+                # the objective part always opens the file's own run
+                s["numbering"] = "Q.1"
+                _num_bits.append("Q.1 (MCQs)")
+                continue
+            s["numbering"] = f"Q.{m.group(1)}" if m else s.get("numbering", "")
+            _num_bits.append(f"Q.{m.group(1)}" if m else lbl)
+        bp["numbering_note"] = (
+            "Question numbers follow THE TEACHER'S FILE: "
+            + ", ".join(_num_bits)
+            + " — each is one group with its own sub-parts (i), (ii)… printed inside; "
+            "print each group's number exactly as the file does."
+        )
     bp["sections"] = secs
     bp["total_marks"] = sum(int(s["marks"]) for s in secs)
-    bp["scheme_source"] = "research"
-    bp["scheme"] = "research"
+    bp["scheme_source"] = "attachment" if from_attachment else "research"
+    bp["scheme"] = bp["scheme_source"]
     bp["scheme_label"] = (
-        f"Researched board pattern — {bp.get('board')} "
-        f"{bp.get('class_num') or ''} (parsed from live web sources)"
+        (
+            f"The teacher's own attached paper — {bp.get('board')} "
+            f"{bp.get('class_num') or ''} (parsed from the file they gave)"
+        )
+        if from_attachment
+        else (
+            f"Researched board pattern — {bp.get('board')} "
+            f"{bp.get('class_num') or ''} (parsed from live web sources)"
+        )
     )
     bp["scheme_official"] = False
-    if str(bp.get("board_key") or "") == "bsek":
+    if str(bp.get("board_key") or "") == "bsek" and not from_attachment:
         bp["numbering_note"] = _bsek_numbering(secs)
     deviation = ""
     shares = [
@@ -1168,7 +1411,11 @@ def apply_researched_sections(
                 "note the deviation, never fail)."
             )
     facts = (
-        f"SECTION STRUCTURE FROM RESEARCH (source: {str(source_title or 'live web')[:140]}): "
+        (
+            f"SECTION STRUCTURE FROM THE TEACHER'S ATTACHED PAPER (source: {str(source_title or 'their file')[:140]}): "
+            if from_attachment
+            else f"SECTION STRUCTURE FROM RESEARCH (source: {str(source_title or 'live web')[:140]}): "
+        )
         + ", ".join(
             f"{s['name']}={s['question_count']}x{s['per_question_marks']}"
             f"(attempt {s['attempt_count']}, {s['marks']}m)"
@@ -1426,7 +1673,11 @@ def _verification_code(bp: Dict[str, Any]) -> str:
     the board's own researched reality, already noted in research_note);
     the sum + attempt laws still assert on every blueprint."""
     official = bool(bp.get("scheme_official"))
-    researched = str(bp.get("scheme_source") or "") == "research"
+    # THE VERBATIM-SHARE LAW (2026-12): BOTH researched patterns AND the
+    # teacher's own attached paper ride THEIR OWN share split — the official
+    # 20/40/40 assert applies only to the coded tiers (an attachment split
+    # like 15/6/18/7/7/16 IS the assignment, never a drift to fix).
+    researched = str(bp.get("scheme_source") or "") in ("research", "attachment")
     payload = json.dumps(
         {
             "board": str(bp.get("board_key") or ""),
@@ -1495,7 +1746,12 @@ def _fix_blueprint_arithmetic(bp: Dict[str, Any]) -> None:
     A stays 1 mark per MCQ (attempt == count); B keeps its official per-
     question mark and attempt count; C absorbs the remainder via
     _exact_split (attempt == count there, so the sum is guaranteed). No
-    model anywhere."""
+    model anywhere. THE VERBATIM-SHARE GUARD (2026-12): a RESEARCHED or
+    ATTACHMENT-sourced plan is NEVER 'fixed' — its split is the source's own
+    reality (the board's or the teacher's file); reshaping it to 20/40/40
+    was exactly the rigid-scheme blunder this whole round exists to kill."""
+    if str(bp.get("scheme_source") or "") in ("research", "attachment"):
+        return
     secs = bp.get("sections") or []
     if len(secs) < 3:
         return
@@ -1816,8 +2072,22 @@ def resolve_blueprint(
     institution_id: Optional[str] = None,
     research_bundle: Optional[Dict[str, Any]] = None,
     pattern_research: Optional[Dict[str, Any]] = None,
+    attachment_pattern: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """Cache -> (enriched) blueprint, else build fresh and store.
+
+    THE FORMAT AUTHORITY LADDER (2026-12, user mandate: "maybe the memory
+    also has something to do with the format. find out" — found: THREE
+    memory layers were out-voting the teacher's own evidence):
+      1. THE ATTACHED PAPER — the teacher's own model paper parsed this
+         turn. It outranks EVERYTHING, including the past-context cache
+         (a cached plan whose sections did not come from an attachment
+         yields to it for THIS turn — never re-cached, because one
+         teacher's file is not the board's law for every other teacher).
+      2. The researched web pattern (pattern_research) — replaces the
+         coded tiers on fresh builds AND refreshes a coded cache hit.
+      3. The cached blueprint — the past-context profit.
+      4. The coded tier table — the honest offline fallback.
 
     THE RESEARCH-FIRST ORDER (#8-a, user mandate: "remove the section pre
     coded system instead let it explore the web search"): on a FRESH build,
@@ -1860,7 +2130,10 @@ def resolve_blueprint(
     except Exception:  # noqa: BLE001 — the cache never kills a turn
         cached = None
     if cached and isinstance(cached.get("blueprint"), dict):
-        bp = dict(cached["blueprint"])
+        # THE ISOLATED READ (2026-12): a DEEP copy leaves the cache — every
+        # downstream mutation (research enrichment, the attachment apply)
+        # touches our copy, never the warm memory layer's own dict.
+        bp = copy.deepcopy(cached["blueprint"])
         bp["source"] = "cache"
         bp["hits"] = cached.get("hits")
         # THE CACHE-POISON FIX (2026-12 audit — the "still rigid pre-coded
@@ -1886,7 +2159,7 @@ def resolve_blueprint(
                 bp["source"] = "cache+research"
                 try:
                     verify_blueprint_code(bp)
-                    bs.cache_put(db, key, _wrap(key, ask, bp), institution_id)
+                    bs.cache_put(db, key, _wrap(key, ask, copy.deepcopy(bp)), institution_id)
                 except Exception:  # noqa: BLE001 — a sick re-cache never kills the turn
                     pass
             except Exception:  # noqa: BLE001 — a bad parse never kills the plan
@@ -1899,9 +2172,16 @@ def resolve_blueprint(
                 bp["research_note"] = facts
                 bp["source"] = "cache+research"
                 try:
-                    bs.cache_put(db, key, _wrap(key, ask, bp), institution_id)
+                    bs.cache_put(db, key, _wrap(key, ask, copy.deepcopy(bp)), institution_id)
                 except Exception:  # noqa: BLE001
                     pass
+        # THE ATTACHMENT YIELDS THE CACHE (2026-12): applied LAST and never
+        # re-cached — the teacher's own file governs THIS turn's shape even
+        # when the past-context cache answered, while the shared store keeps
+        # the board-level plan for everyone else.
+        bp = _apply_attachment_pattern(bp, attachment_pattern)
+        if bp.get("source") == "cache":
+            bp["source"] = "cache+attachment" if str(bp.get("scheme_source") or "") == "attachment" else "cache"
         return bp
 
     bp = build_blueprint(board_key, board_label, class_num, family, total, duration, subject_text)
@@ -1932,11 +2212,48 @@ def resolve_blueprint(
         bp.setdefault("code_verified", False)
         bp.setdefault("verification_log", "verification unavailable")
     try:
-        bs.cache_put(db, key, _wrap(key, ask, bp), institution_id)
+        # THE ISOLATED STORE (2026-12): the cache holds a COPY, never a live
+        # reference — the attachment apply below mutates bp, and a shared
+        # dict let one teacher's file shape poison every later turn in a
+        # warm instance (the exact "memory rigs the format" report).
+        bs.cache_put(db, key, _wrap(key, ask, copy.deepcopy(bp)), institution_id)
     except Exception:  # noqa: BLE001
         pass
     bp["source"] = "fresh"
+    # THE ATTACHMENT YIELDS THE FRESH BUILD (2026-12): applied after the
+    # cache_put so the SHARED store keeps the board-level plan — this
+    # turn's paper still follows the teacher's own file.
+    bp = _apply_attachment_pattern(bp, attachment_pattern)
+    if str(bp.get("scheme_source") or "") == "attachment":
+        bp["source"] = "fresh+attachment"
+        try:
+            verify_blueprint_code(bp)
+        except Exception:  # noqa: BLE001 — the verify never kills the turn
+            pass
     return bp
+
+
+def _apply_attachment_pattern(
+    bp: Dict[str, Any], attachment_pattern: Optional[Dict[str, Any]]
+) -> Dict[str, Any]:
+    """The teacher's own attached paper replaces the resolved plan's shape
+    (any source — cache, research, coded tiers). Conservative: a None/empty
+    pattern or a failed apply leaves the plan untouched. NEVER re-caches —
+    one teacher's file is not the board's law for every other teacher."""
+    _att = attachment_pattern if isinstance(attachment_pattern, dict) else None
+    if not _att or not (_att.get("sections") or []):
+        return bp
+    if str(bp.get("scheme_source") or "") == "attachment":
+        return bp  # already the attachment's shape
+    try:
+        return apply_researched_sections(
+            bp,
+            _att,
+            str(_att.get("title") or "the teacher's attached model paper"),
+            from_attachment=True,
+        )
+    except Exception:  # noqa: BLE001 — a failed apply never kills the turn
+        return bp
 
 
 def _wrap(key: str, ask: str, bp: Dict[str, Any]) -> Dict[str, Any]:
@@ -1960,12 +2277,18 @@ def blueprint_note(bp: Dict[str, Any]) -> str:
     scratch, the author engine stops deriving marks in its thinking —
     the arithmetic below is DONE and verified."""
     cls = f"Class {bp['class_num']}" if bp.get("class_num") else f"{bp.get('class_band', 'general')} level"
+    from_attachment = str(bp.get("scheme_source") or "") == "attachment"
     lines = [
-        "PAPER BLUEPRINT (pre-computed by code — the past-context memory, not a guess):",
+        (
+            "PAPER BLUEPRINT (parsed from the teacher's own attached paper "
+            "— the format spec, not a guess):"
+            if from_attachment
+            else "PAPER BLUEPRINT (pre-computed by code — the past-context memory, not a guess):"
+        ),
         f"Board: {bp.get('board')} · {cls} · Subject family: {bp.get('family')} · "
         f"Total: {bp.get('total_marks')} marks · Time: {bp.get('duration_min')} min.",
     ]
-    if bp.get("board_key") == "bsek" and bp.get("scheme"):
+    if bp.get("board_key") == "bsek" and bp.get("scheme") and not from_attachment:
         lines.append(
             f"OFFICIAL BSEK SCHEME ({bp.get('scheme')}{'' if bp.get('scheme_official') else ' — scaled to the asked total; NOT an official tier'}): "
             f"{bp.get('scheme_label')}."
@@ -1976,6 +2299,12 @@ def blueprint_note(bp: Dict[str, Any]) -> str:
         numbering = str(bp.get("numbering_note") or "").strip()
         if numbering:
             lines.append(f"OFFICIAL QUESTION NUMBERING: {numbering}")
+    elif from_attachment:
+        # THE FILE'S OWN NUMBERING rides its own line — the bsek branch
+        # above is deliberately skipped for attachment shapes.
+        numbering = str(bp.get("numbering_note") or "").strip()
+        if numbering:
+            lines.append(f"QUESTION NUMBERING (the file's own run): {numbering}")
     # THE RESEARCH-FIRST RECEIPT (#8-a): when the sections came from the
     # parsed research wave, the prompt SAYS so — the model must know these
     # counts are the board's researched reality, never re-derived.
@@ -2034,7 +2363,20 @@ def blueprint_note(bp: Dict[str, Any]) -> str:
     # the research digest (or its own web_search) before writing — the
     # researched shape wins, and a research-less turn still may not invent
     # extra sections or counts beyond the fallback.
-    if str(bp.get("scheme_source") or "") == "research":
+    if str(bp.get("scheme_source") or "") == "attachment":
+        lines.append(
+            "THE TEACHER'S OWN ATTACHED PAPER: these sections were parsed "
+            "from the model/sample paper the teacher gave this session — "
+            "the file IS the format spec. Follow this shape EXACTLY: same "
+            "parts, same order, same question counts, same marks, same "
+            "attempt rules, and the verbatim instructions printed per "
+            "section. No cached plan, no web pattern, no habit outranks it; "
+            "the teacher's named topics/chapters fill these sections with "
+            "content (their quoted ayat/hadiths/passages come from their "
+            "words and attachments verbatim). Do not spend thinking on the "
+            "marks math — it is already done and verified."
+        )
+    elif str(bp.get("scheme_source") or "") == "research":
         lines.append(
             "LAW (RESEARCHED PLAN): these sections were parsed from the board's "
             "real model/past-paper sources found on the live web — follow this "

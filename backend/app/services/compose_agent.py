@@ -711,12 +711,15 @@ _PREDICTION_MATH_NOTE = (
 # extracted text joins the author instruction the way a verified book source
 # does, so "make my paper from this past paper" works from the ATTACHMENT.
 _SOURCE_PDF_NOTE = (
-    "THE TEACHER'S ATTACHED SOURCE PDFs (#94 — the paperclip now FEEDS the "
-    "writing brain): read the extracted text below as SOURCE material and "
-    "build the document FROM its real content — structure, question wording, "
-    "exercises, numbering — exactly the way a named book source is honored. "
-    "Where the teacher's ask maps onto this source, follow it; reuse its real "
-    "question wording rather than inventing parallel text."
+    "THE TEACHER'S ATTACHED SOURCE FILES (#94 — the paperclip now FEEDS the "
+    "writing brain; .txt/.docx documents and PDF digests both ride here): "
+    "read the extracted text below as SOURCE material and build the document "
+    "FROM its real content — structure, question wording, exercises, "
+    "numbering — exactly the way a named book source is honored. Where the "
+    "teacher's ask maps onto this source, follow it; when the source IS a "
+    "model/sample paper, its section shape and marks split are the spec the "
+    "blueprint was parsed from — reuse its real wording rather than "
+    "inventing parallel text."
 )
 
 
@@ -2100,7 +2103,10 @@ def pinned_paper_context(state: Dict[str, Any]) -> str:
         parts.append(doc)
     if bp:
         parts.append("PAPER BLUEPRINT (the verified plan this paper was built "
-                     "on — keep its sections, counts and marks):")
+                     "on — its arithmetic is proven; keep it UNLESS this turn's "
+                     "teacher words or attached files define a different shape: "
+                     "the current turn's own evidence always wins, and a rebuild "
+                     "from an attached model paper replaces this plan outright):")
         parts.append(bp[:4000])
     parts.append("=== END PINNED CONTEXT ===")
     return "\n\n".join(parts)
@@ -3868,18 +3874,26 @@ def _author_candidate(
     # spec, not just a merge/watermark target). A scanned sheet digests
     # nothing honestly — the photos path stays the reader there.
     _pdf_digest = _attached_pdf_digests(state.get("files") or [])
-    if _pdf_digest:
+    # THE DOC SAFETY NET (2026-12, the attachment-law twin): the single-call
+    # author used to see ONLY PDF digests — a .txt/.docx model paper rode
+    # the chat contents but never THIS instruction, so the safety net wrote
+    # papers that ignored the attached file's shape. The doc digest joins
+    # the instruction the same way the PDFs do.
+    _doc_digest = doc_text.describe_docs(
+        [d for d in (state.get("doc_files") or []) if isinstance(d, dict)]
+    )
+    if _pdf_digest or _doc_digest:
         instruction = (
             instruction
             + "\n\n"
             + _SOURCE_PDF_NOTE
             + "\n"
-            + _pdf_digest
+            + "\n\n".join(t for t in (_pdf_digest, _doc_digest) if t)
         )
         _emit_progress(state.get("_progress"), {
             "type": "status",
             "phase": "engine",
-            "message": "Aap ki PDF source parh li gayi — Quill isi ke content se document banayega",
+            "message": "Aap ki file source parh li gayi — Quill isi ke content se document banayega",
         })
     # THE PROBABILITY EDITION (#94): an EXPLICIT guess/prediction ask flips
     # the author into the math mode — the research digest that already rides
@@ -6530,6 +6544,46 @@ def run_agent_turn(
             except Exception:  # noqa: BLE001 — research never kills a paper turn
                 _pattern_research = None
 
+    # THE ATTACHMENT PATTERN (2026-12, user mandate: "maybe the memory also
+    # has something to do with the format. find out" — found: the past-
+    # context cache, the teacher-context digest AND the pinned blueprint all
+    # out-voted the teacher's own attached model paper). When the turn
+    # carries an attached file whose text IS a model/sample paper, its
+    # question-group shape is parsed HERE — conservative, stated numbers
+    # only, arithmetic must close — and rides resolve_blueprint as the
+    # format's highest authority. The honest event fires ONLY on a real
+    # parse; a file that is not a paper says nothing (no fake chips).
+    _attach_pattern: Optional[Dict[str, Any]] = None
+    _attach_probe = "\n".join(
+        t
+        for t in (
+            "\n".join(
+                str((d or {}).get("text") or "")
+                for d in (doc_files or [])
+                if isinstance(d, dict)
+            )[:40000],
+            (pdf_tools.describe_files(files or []) or "")[:6000],
+        )
+        if t and t.strip()
+    )
+    if _attach_probe.strip() and _paper_brief and _exam_ask(_paper_brief):
+        try:
+            _attach_pattern = pb.parse_attachment_pattern(_attach_probe)
+        except Exception:  # noqa: BLE001 — a sick parse never kills the turn
+            _attach_pattern = None
+        if _attach_pattern:
+            _att_secs = _attach_pattern.get("sections") or []
+            _emit_progress(progress, {
+                "type": "status", "phase": "engine",
+                "message": (
+                    "Aap ke attach kiye paper ka format parh liya — "
+                    f"{len(_att_secs)} hisse, "
+                    f"{_attach_pattern.get('total')} marks — isi shape par banega"
+                ),
+            })
+            # (the honest tool event rides AFTER the state dict exists —
+            # see the post-state append below)
+
     # THE PAPER BLUEPRINT + THE PAST-CONTEXT CACHE (#99, user mandate: "it's
     # not properly planning, doing calculations, didn't researched that how
     # the model paper looks etc etc so fix it. have a past context cache"):
@@ -6544,15 +6598,31 @@ def run_agent_turn(
     # the research rode — the blueprint gate reads the lineage too.
     # THE RESEARCH-FIRST ORDER (#8-a): `pattern_research` (parsed above) is
     # applied to every fresh build BEFORE the coded tiers could matter.
+    # THE RESOLVE-ASK WIDENING (2026-12): the resolver used to see ONLY the
+    # current turn's typed words (user_text[:400]) — an attached model paper
+    # and the accumulated brief were invisible to board/class/family/total
+    # detection. Now the ask rides the accumulated brief and a bounded slice
+    # of the attachment text, so "اسلامیات لازمی … کل نمبر: ۷۵" inside the
+    # file resolves the plan the words alone never could.
     _blueprint: Optional[Dict[str, Any]] = None
     _blueprint_note_text = ""
     if _paper_brief and _exam_ask(_paper_brief):
         try:
+            _resolve_ask = "\n".join(
+                t
+                for t in (
+                    (user_text or "")[:400],
+                    (_paper_brief or "")[:400],
+                    (_attach_probe or "")[:1200],
+                )
+                if t and t.strip()
+            )
             _blueprint = pb.resolve_blueprint(
-                db, user_text[:400], normalized_intake,
+                db, _resolve_ask, normalized_intake,
                 institution_id=institution_id,
                 research_bundle=_prediction_bundle,
                 pattern_research=_pattern_research,
+                attachment_pattern=_attach_pattern,
             )
         except Exception:  # noqa: BLE001 — the blueprint never kills a turn
             _blueprint = None
@@ -6697,6 +6767,18 @@ def run_agent_turn(
         # the landed artifact's metadata.
         "_latin_check": None,
     }
+    # THE HONEST ATTACHMENT-FORMAT EVENT (2026-12, the execution-list law):
+    # fires ONLY when the teacher's file actually parsed as a paper — the
+    # bar shows the real parts and the real total; no parse, no chip.
+    if _attach_pattern is not None:
+        state["tool_events"].append({
+            "type": "attachment_format",
+            "ok": True,
+            "label": "attachment format parsed",
+            "sections": len(_attach_pattern.get("sections") or []),
+            "total": int(_attach_pattern.get("total") or 0),
+            "source_origin": "attachment",
+        })
     if _book_bundle is not None:
         state["book_sources"] = [_book_bundle]
         state["tool_events"].append({

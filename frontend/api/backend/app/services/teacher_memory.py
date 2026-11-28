@@ -393,9 +393,15 @@ def digest_for_prompt(profile: Optional[Dict[str, Any]], max_chars: int = 700) -
     if dks:
         lines.append("Documents they make: " + ", ".join(dks[:6]))
     if prof.get("medium"):
-        lines.append(f"Medium of instruction: {_display_label(MEDIUM_LABEL, prof['medium'])} — write the paper in it")
+        # (2026-12, the format-fight fix): STANDING DEFAULT, never an order —
+        # the old imperative tail ("— write the paper in it") fought the
+        # teacher's CURRENT words and attached files every turn (an Urdu
+        # Islamiat model paper attached while the wizard once said Sindhi
+        # produced a tug-of-war the model could only lose). The digest
+        # describes; the turn's own evidence decides.
+        lines.append(f"Medium of instruction: {_display_label(MEDIUM_LABEL, prof['medium'])} (standing default — this turn's words or attached files decide the actual language)")
     if prof.get("board"):
-        lines.append(f"Board: {_display_label(BOARD_LABEL, prof['board'])} — follow its paper pattern")
+        lines.append(f"Board: {_display_label(BOARD_LABEL, prof['board'])} (standing default — the current ask or an attached model paper decides the pattern)")
     d = prof.get("exam_defaults") or {}
     bits = [_clean_str(d.get(k), 40) for k in ("exam_type", "total_marks", "question_style") if _clean_str(d.get(k))]
     if bits:
@@ -414,7 +420,7 @@ def digest_for_prompt(profile: Optional[Dict[str, Any]], max_chars: int = 700) -
             lines.append(f"Last paper: {label}")
     if not lines:
         return ""
-    body = "TEACHER CONTEXT (standing defaults, auto memory, rides every new chat — apply them silently to vague asks like 'make another test like last time'; the teacher's CURRENT message ALWAYS wins over every line below — an explicit Board/Class/Subject/Year in this turn overrides this memory):\n" + "\n".join(f"- {ln}" for ln in lines)
+    body = "TEACHER CONTEXT (standing defaults, auto memory, rides every new chat — apply them silently to vague asks like 'make another test like last time'; the teacher's CURRENT message ALWAYS wins over every line below — an explicit Board/Class/Subject/Year in this turn overrides this memory, and an ATTACHED FILE outranks every line too: its content and its format are this turn's own evidence):\n" + "\n".join(f"- {ln}" for ln in lines)
     return body[:max_chars]
 
 
