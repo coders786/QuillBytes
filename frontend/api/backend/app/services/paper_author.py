@@ -759,6 +759,21 @@ def section_user_prompt(
         f"{blueprint.get('class_num') or 'general'} class"
         + (f", paper language {language}" if language else "")
         + f", total paper {blueprint.get('total_marks')} marks.",
+        # THE MANDATORY MATH LAW (user mandate, 2026-12: "the probability math
+        # is also necessary" — the audit's Knob-2 finding, now taught IN the
+        # brief): the section call carries a real Python code-execution tool.
+        # Every computed number — the marks tally, the attempt-any arithmetic,
+        # percentages, probability/statistics questions' own expected answers,
+        # topic-frequency counts from the research — is RUN, not guessed. A
+        # hallucinated 87% or a marks sum that does not close is a fabrication
+        # the sandbox would have caught.
+        "THE MANDATORY MATH LAW: a code-execution (Python) tool rides this "
+        "call — USE IT for every computed number before you print it: tally "
+        "your section's marks (count x per-mark must equal the plan), verify "
+        "any attempt-any arithmetic, and when a question itself asks for "
+        "probability/percentage/statistics, compute its correct answer with "
+        "real code (and keep the printed answer exact). Never guess a number "
+        "you could have computed.",
     ]
     # THE SECTION-AWARENESS LAW (2026-12 audit Trap 1 — Section Blindness):
     # the sections already written ride this brief so a later section never
@@ -819,17 +834,18 @@ def section_user_prompt(
         )
     if research_note:
         # THE FULL-DIGEST LAW (2026-11-28 rigid-scheme fix — the old 800-char
-        # cap amputated the research: scheme facts, YouTube coach patterns and
-        # topic frequencies got truncated exactly where the section briefs
-        # needed them, so the writer fell back to the generic shape). The
-        # research rides WHOLE (3500 chars — the section call's budget is
-        # 6000 output tokens; input is cheap, hallucination is not).
+        # cap amputated the research) + THE TEN-SOURCE RIDE (2026-12: the
+        # wave now lands 10-18 sources; the digest rides WHOLE at 8000 chars
+        # so the section actually reads the whole evidence sheet — scheme
+        # facts, YouTube coach patterns and topic frequencies included.
+        # Input is cheap, hallucination is not — and the section call's
+        # output ceiling is the 65,536 wire max now, not the old 6000).
         parts.append(
             "RESEARCHED PATTERN FACTS (live web research — past papers, model "
             "papers, YouTube coach videos, forums for THIS subject; the "
             "GROUNDING LAW makes these the section's source of truth: the "
             "section's topics, question shapes and depth come FROM these "
-            "facts, never invent beyond them):\n" + research_note[:3500]
+            "facts, never invent beyond them):\n" + research_note[:8000]
         )
     if prediction_note:
         parts.append("PREDICTION CONTEXT (forum/coach guesses — mine the patterns, print no claim):\n" + prediction_note[:2000])
