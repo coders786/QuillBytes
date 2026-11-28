@@ -2043,7 +2043,13 @@ def _generation_language(
     texts = _contents_texts(contents)
     if isinstance(contents, str):
         texts = [contents]
-    ask = (user_text or "").strip()
+    # THE STRING-ASK LAW (2026-12 fix — the live forced-Sindhi bug): the
+    # ask can arrive AS the string contents (single-turn callers pass the
+    # raw ask with no separate user_text). The explicit-word law below
+    # must read it — the old code only honored `user_text`, so a bare
+    # "class 9 urdu bsek" ask fell through to the seed's script and the
+    # paper came out Sindhi against the teacher's own words.
+    ask = (user_text or (contents if isinstance(contents, str) else "") or "").strip()
     if ask:
         # (1) the CURRENT words' explicit language verdict
         if _SINDHI_WORD_RE.search(ask):
@@ -2284,9 +2290,12 @@ def _chain_announce(progress: Any, chain: "_EngineChain") -> Callable[[Optional[
 # slow section hops engines without killing the paper; the design can never
 # drift from the standardized layout; the printed totals are recomputed
 # from the ACTUAL items.
-_SECTION_STALL_S = 55.0   # a silent section wire (small calls answer fast)
-_SECTION_WALL_S = 95.0    # per-attempt ceiling — three sections still fit
-                          # the turn deadline with room for the landing
+_SECTION_STALL_S = 90.0   # a silent section wire (HIGH thinking + code exec
+                          # now stream thought/tool parts, but code runs can
+                          # pause the visible text for tens of seconds)
+_SECTION_WALL_S = 180.0   # per-attempt ceiling — high thinking + python
+                          # tallying legitimately ride longer than the old
+                          # 95s skim budget; the turn deadline still bounds
 
 
 def _section_model_call(
@@ -2298,28 +2307,48 @@ def _section_model_call(
     on_progress: Optional[Any] = None,
     mode_ref: Optional[Dict[str, bool]] = None,
 ) -> str:
-    """THE SECTION WIRE (#100): one small PLAIN streamed call — no tools,
-    no media, a few thousand output tokens (the healthy shape class). A
-    retryable HTTP CODE re-raises for the engine-chain hop (capacity weather
-    is per-engine — the ping oracle). A transport-level death (no code — the
-    streamed CONNECTION reset; today's degraded wire reset streams in ~3s
-    while the same engines' blocking calls answered) and a non-retryable
-    streamed-shape rejection fall back to the proven blocking call for THIS
-    attempt — and mode_ref flips to blocking so the stall guard judges the
-    silence-free shape by the wall alone. Legacy 2.5 engines speak thinking
-    budgets, current speak levels."""
-    # THE THINKING SHAPE LAW (#104, centralized): every paper call routes
-    # through paper_author.paper_thinking_config — the lite engine thinks
-    # HIGH on paper stages (user mandate: "high thinking for lite model for
-    # paper creation mandatory" — a skimmed scheme was exactly the
-    # off-syllabus defect the #101 brief fix chased), legacy 2.5 speaks
+    """THE SECTION WIRE (#100): one small streamed call — the audit's real
+    tools now ride it (code_execution, so the model can TALLY its marks and
+    verify its scheme instead of guessing), a 32k output ceiling (the Trap-3
+    collision: Gemini counts THINKING tokens inside max_output_tokens — the
+    old 6000 ceiling sat BELOW the 8k+ thinking band and truncated the paper
+    into parser-fallback skim), and temperature 0.7 so question styles vary
+    instead of the old mad-libs determinism. A retryable HTTP CODE re-raises
+    for the engine-chain hop (capacity weather is per-engine — the ping
+    oracle). A transport-level death (no code — the streamed CONNECTION
+    reset) and a non-retryable streamed-shape rejection fall back to the
+    proven blocking call for THIS attempt — and mode_ref flips to blocking
+    so the stall guard judges the silence-free shape by the wall alone.
+    Legacy 2.5 engines speak thinking budgets, current speak levels."""
+    # THE THINKING SHAPE LAW (2026-12 audit fix, centralized): every paper
+    # call routes through paper_author.paper_thinking_config — HIGH thinking
+    # on EVERY engine now (the old gate tailored non-lite engines down to
+    # low/512-budget thinking), thought summaries STREAM so the stall guard
+    # stays fed during the silent thinking window, legacy 2.5 speaks
     # budgets, the gemma family rides with NO thinking knob (the #85 wire
-    # law), every other current engine keeps the proven low band.
+    # law).
     thinking = pa.paper_thinking_config(model, types)
+    # THE SECTION TOOL LAW (2026-12 audit fix #2: 'Give the Authoring Loop
+    # Real Tools'): the code_execution tool rides every section call — the
+    # writer runs real Python to tally marks, verify its attempt-any
+    # arithmetic and check its syllabus coverage instead of hallucinating
+    # the scheme. dict shape is the SDK-stable fallback; the class shape is
+    # preferred (both the google-genai SDK and the test fakes carry it).
+    try:
+        section_tools = [types.Tool(code_execution=types.ToolCodeExecution())]
+    except Exception:  # noqa: BLE001 — an exotic types module still gets the dict
+        section_tools = [{"code_execution": {}}]
     _section_cfg_kwargs: Dict[str, Any] = dict(
-        temperature=0.0,
-        max_output_tokens=6000,
+        temperature=0.7,
+        # THE OUTPUT CEILING LAW (2026-12 audit Trap 3): thinking tokens are
+        # counted INSIDE max_output_tokens on the Gemini API — a high-band
+        # thinking call with the old 6000 ceiling truncated the paper to a
+        # skim (or to nothing past the thoughts), which then failed the
+        # parser and silently fell back to the rigid path. 32k keeps head
+        # room for thoughts + code + the full section JSON.
+        max_output_tokens=32000,
         system_instruction=system,
+        tools=section_tools,
     )
     if thinking is not None:
         _section_cfg_kwargs["thinking_config"] = thinking
@@ -2573,9 +2602,15 @@ def _sectioned_paper_round(
 
     def _drive_section(spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
         sys_p = pa.section_system_prompt(language)
+        # THE SECTION-AWARENESS WIRE (2026-12 audit Trap 1 fix): the sections
+        # ALREADY WRITTEN ride this section's brief — the loop is sequential,
+        # so by the time section C is briefed, A and B's actual questions sit
+        # in the prompt and the writer picks fresh syllabus ground instead of
+        # re-testing the same concepts.
         user_p = pa.section_user_prompt(
             bp, spec, ask, language,
             research_note, pa.prediction_section_note(pred_labels),
+            prior_sections=list(sections_data),
         )
         last: List[float] = [time.time()]
         mode = {"stream": True}
@@ -2591,7 +2626,14 @@ def _sectioned_paper_round(
 
         def _parse_to_items(raw: str) -> List[Dict[str, Any]]:
             data = pa.parse_section_json(raw)
-            return pa.normalize_section_items(data, spec, language)
+            # THE OVERRUN LAW (2026-12 audit Trap 2 fix): a researched scheme
+            # may legitimately carry more printed questions than the coded
+            # plan — the model's extras are kept (60 ceiling) instead of the
+            # old silent amputation back to the coded count.
+            return pa.normalize_section_items(
+                data, spec, language,
+                allow_overrun=str(bp.get("scheme_source") or "") == "research",
+            )
 
         def _attempt(client: Any, _key: Any = None) -> Optional[Dict[str, Any]]:
             # (_key rides the _rotating(pass_key=True) contract — the section

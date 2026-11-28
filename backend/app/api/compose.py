@@ -428,26 +428,38 @@ def create_compose_session(
             s.language = _sniff_language(first)
         prior = list(s.messages or [])[:-1]  # history BEFORE this teacher turn
         try:
-            result = run_agent_turn(
-                s.paper_json,
-                prior,
-                first,
-                mode=mode,
-                intake=s.intake_json,
-                db=db,
-                institution_id=institution_id,
-                document=s.document_json,
-                files=turn_files,
-                doc_files=doc_files,
-                save_file=_save_file_factory(db, s, institution_id),
-                images=turn_images,
-                chat_model=dto.model,
-                paper_model=dto.paper_model,
-                memory_index=dto.memory_index,
-                template_base_html=_template_for(dto)[0],
-                template_base_id=_template_for(dto)[1],
-                teacher_context=_turn_teacher_context(db, institution_id),
-            )
+            # THE HONEST VALUEERROR LAW (2026-12, found live): a text-only
+            # turn whose research/engine wire raised ValueError rode the
+            # PHOTO wording ("That photo couldn't be read") — for a turn
+            # with no photo. The inner try re-shapes a text-only ValueError
+            # into engine weather (RuntimeError) so the generic handler's
+            # FIX-1/FIX-2 laws apply; only a turn that CARRIES images keeps
+            # the friendly photo card.
+            try:
+                result = run_agent_turn(
+                    s.paper_json,
+                    prior,
+                    first,
+                    mode=mode,
+                    intake=s.intake_json,
+                    db=db,
+                    institution_id=institution_id,
+                    document=s.document_json,
+                    files=turn_files,
+                    doc_files=doc_files,
+                    save_file=_save_file_factory(db, s, institution_id),
+                    images=turn_images,
+                    chat_model=dto.model,
+                    paper_model=dto.paper_model,
+                    memory_index=dto.memory_index,
+                    template_base_html=_template_for(dto)[0],
+                    template_base_id=_template_for(dto)[1],
+                    teacher_context=_turn_teacher_context(db, institution_id),
+                )
+            except ValueError as _vexc:
+                if turn_images:
+                    raise
+                raise RuntimeError(f"engine data error: {_vexc}") from _vexc
         except ValueError:
             # Engine-side data-URL validation failure — friendly 422. A fresh
             # session is deleted (FIX-1: no orphan); a RESTORED session
@@ -994,12 +1006,17 @@ def send_compose_message(
             teacher_context=_turn_teacher_context(db, institution_id),
         )
     except ValueError:
-        # Engine-side data-URL validation failure — friendly 422; the turn is
-        # not persisted (nothing was committed, the staged message is lost).
-        raise HTTPException(
-            status_code=422,
-            detail="That photo couldn't be read — try sending it again.",
-        )
+        # THE HONEST VALUEERROR LAW (2026-12): the photo card only fits a
+        # turn that CARRIES images — a text-only turn's ValueError is engine
+        # weather and rides the honest apology path, never a photo
+        # accusation for a turn with no photo.
+        if turn_images:
+            raise HTTPException(
+                status_code=422,
+                detail="That photo couldn't be read — try sending it again.",
+            )
+        _apology_turn(db, s, text)
+        return _to_out(s)
     except Exception:
         # FIX-2: an engine hiccup must never lose the teacher's message —
         # store an honest apology, keep the stored paper untouched, and
@@ -1108,10 +1125,29 @@ def send_compose_message_stream(
                     template_base_id=_template_for(dto)[1],
                     teacher_context=_turn_teacher_context(db, institution_id),
                 )
-            except ValueError:
+            except ValueError as _vexc:
+                # THE HONEST VALUEERROR LAW (2026-12 audit round, found live:
+                # a text-only paper turn whose research wire died rode the
+                # PHOTO wording — the teacher read "That photo couldn't be
+                # read" for a turn that never carried a photo). The photo
+                # card only fits a turn that CARRIES images; every other
+                # ValueError is engine/search weather — the honest generic
+                # card rides instead.
+                if turn_images:
+                    events.put({
+                        "type": "error", "status_code": 422,
+                        "detail": "That photo couldn't be read — try sending it again.",
+                    })
+                    return
+                _apology_turn(db, s, text)
+                tag = f"[{_vexc.__class__.__name__}]"
                 events.put({
-                    "type": "error", "status_code": 422,
-                    "detail": "That photo couldn't be read — try sending it again.",
+                    "type": "error", "status_code": 503,
+                    "detail": (
+                        "I hit a snag on my side — please send that again in a moment. "
+                        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.) "
+                        + tag
+                    ),
                 })
                 return
             except Exception as exc:  # noqa: BLE001 — FIX-2 apology + honest error event

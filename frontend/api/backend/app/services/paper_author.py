@@ -272,7 +272,23 @@ def bsek_section_heading(
     name = str(section.get("name") or "")
     kind = str(section.get("kind") or "short")
     attempt = int(section.get("attempt_count") or 0)
-    marks = int(section.get("marks") or 0)
+    # THE HONEST ARITHMETIC LAW (2026-12 regression fix): `actual_count`
+    # was accepted for months and NEVER READ — the heading printed the
+    # blueprint's spec marks even when the section came back short, and
+    # the paper lied about its own arithmetic. Now the printed marks follow
+    # the BSEK ATTEMPT LAW off the ACTUAL items: min(actual, attempt) x per
+    # (a short section prints its honest smaller number; an over-delivered
+    # one still caps at the attempt — students answer any N).
+    _per = int(section.get("per_question_marks") or 1)
+    if actual_count is not None:
+        try:
+            _got = int(actual_count)
+        except (TypeError, ValueError):
+            _got = int(section.get("question_count") or 0)
+        eff = min(_got, attempt) if attempt else _got
+        marks = max(0, eff) * _per
+    else:
+        marks = int(section.get("marks") or 0)
     pct = _BSEK_SECTION_PCT[idx] if idx < len(_BSEK_SECTION_PCT) else ""
     if rtl:
         # THE ZERO-LATIN LAW (#8-a, the mandate's own forbidden shape): the
@@ -365,24 +381,35 @@ def bsek_scheme_block(
     section: Optional[Dict[str, Any]] = None,
     language: Optional[str] = None,
 ) -> str:
-    """THE OFFICIAL SCHEME BLOCK (#104) — the text injected into the paper
-    prompts so the author engine PHRASES the sections exactly like the
-    board's official papers (the mandate: "teach the paper AI this scheme
-    because it's official"). Whole-scheme when `section` is None, one
-    section's exact official wording when it is given."""
+    """THE SCHEME BLOCK (#104) — the text injected into the paper prompts so
+    the author engine PHRASES the sections like the source of truth the
+    blueprint actually rode: the board's official papers for coded tiers,
+    or the LIVE RESEARCHED pattern (the 2026-12 audit: never stamp official
+    GROUND-TRUTH authority onto facts the wire researched). Whole-scheme
+    when `section` is None, one section's exact wording when given."""
     lang = (language or "").strip().lower()
     rtl = lang in ("urdu", "sindhi", "arabic")
     sindhi = lang == "sindhi"
     lines: List[str] = []
     scheme_label = str(blueprint.get("scheme_label") or "").strip()
     official = bool(blueprint.get("scheme_official"))
-    head = (
-        "THE OFFICIAL BSEK SCHEME (Board of Secondary Education Karachi — "
-        "reverse-engineered from the board's official NEW MODEL QUESTION "
-        "PAPERS for S.S.C. (ANNUAL) EXAMINATIONS document; treat it as "
-        "GROUND TRUTH, not a suggestion):"
-    )
-    if scheme_label:
+    researched = str(blueprint.get("scheme_source") or "") == "research"
+    if researched:
+        head = (
+            "THE RESEARCHED BOARD SCHEME (parsed from LIVE past/model papers "
+            "the research wire fetched for THIS board, class and subject — "
+            "the sections, counts, attempt rules and wording below are what "
+            "the actual board papers carry; follow the researched wording, "
+            "never a generic paraphrase):"
+        )
+    else:
+        head = (
+            "THE OFFICIAL BSEK SCHEME (Board of Secondary Education Karachi — "
+            "reverse-engineered from the board's official NEW MODEL QUESTION "
+            "PAPERS for S.S.C. (ANNUAL) EXAMINATIONS document; treat it as "
+            "GROUND TRUTH, not a suggestion):"
+        )
+    if scheme_label and not researched:
         head += f"\nTier: {scheme_label}"
         if not official:
             head += (
@@ -390,12 +417,15 @@ def bsek_scheme_block(
                 "shape is kept; this is NOT an official tier, say nothing "
                 "about scaling in the paper itself)"
             )
+    elif scheme_label:
+        head += f"\nSource: {scheme_label}"
     lines.append(head)
-    lines.append(
-        "Overall pattern: MCQs 20% · SHORT ANSWER QUESTIONS 40% · DESCRIPTIVE "
-        "ANSWER QUESTIONS 40%. Time: 3 hours. Print ALL the questions the "
-        "spec lists; the section note tells students how many to ATTEMPT."
-    )
+    if not researched:
+        lines.append(
+            "Overall pattern: MCQs 20% · SHORT ANSWER QUESTIONS 40% · DESCRIPTIVE "
+            "ANSWER QUESTIONS 40%. Time: 3 hours. Print ALL the questions the "
+            "spec lists; the section note tells students how many to ATTEMPT."
+        )
     for idx, s in enumerate(blueprint.get("sections") or []):
         if section is not None and str(s.get("name")) != str(section.get("name")):
             continue
@@ -463,36 +493,49 @@ def bsek_scheme_block(
 
 
 # ---------------------------------------------------------------------------
-# THE LITE HIGH-THINKING LAW (#104, user mandate: "high thinking for lite
-# model for paper creation mandatory"): the paper-writing wire routes
-# through ONE helper so every paper stage — section writing, planning —
-# thinks HIGH on the lite engines instead of skimming the scheme. Legacy
-# 2.5 engines speak thinking_budget (8192), current engines speak the
-# "high" level; gemma rejects the knob outright (the #85 wire law).
+# THE UNIVERSAL HIGH-THINKING LAW (2026-12 audit fix — user verdict: "the
+# shit web search is not able to think on full high because it's tailored to
+# shit low and medium thinking"): the OLD gate handed HIGH only to lite
+# variants and drove every other current engine to `default_level="low"`
+# (legacy 2.5 non-lite got a 512 budget!) — the paper brain was literally
+# configured to skim. Paper authoring is the app's hardest reasoning job:
+# EVERY paper call thinks HIGH now, on every supported engine. Two wire
+# realities shape the config:
+#   - include_thoughts=True on level-speaking engines: thought summaries
+#     STREAM during thinking, and the section wire's stall guard judges
+#     progress by streamed chunks — with thoughts suppressed a high-thinking
+#     call is SILENT for its entire thinking window and the 55s+ guard
+#     killed it mid-thought (the hidden reason "high" never survived).
+#     Text collectors already skip thought parts, so summaries never print.
+#   - legacy 2.5 engines speak budgets (they reject thinking_level); the
+#     old 512 non-lite budget is raised to the 24576 high band.
+#   - gemma still rejects the knob outright (the #85 wire law).
 # ---------------------------------------------------------------------------
 
 def paper_thinking_config(
     model_name: str,
     types: Any,
-    default_level: str = "low",
+    default_level: str = "high",
 ) -> Optional[Any]:
-    """The ThinkingConfig for a PAPER call on `model_name` — HIGH thinking
-    whenever the engine is a lite variant, the stage's default band
-    otherwise. `types` is the google-genai module passed IN (this module
-    stays SDK-free); None means 'omit the thinking knob' (gemma)."""
+    """The ThinkingConfig for a PAPER call on `model_name` — HIGH thinking on
+    every engine that speaks the knob (the audit mandate: paper creation is
+    never tailored down to low/medium again). `types` is the google-genai
+    module passed IN (this module stays SDK-free); None means 'omit the
+    thinking knob' (gemma)."""
     name = (model_name or "").strip().lower()
     if name.startswith("gemma"):
         return None  # the #85 wire law: the knob 400s the gemma call
-    if "lite" in name:
-        if name.startswith("gemini-2.5"):
-            return types.ThinkingConfig(thinking_budget=8192, include_thoughts=False)
-        return types.ThinkingConfig(thinking_level="high", include_thoughts=False)
     if name.startswith("gemini-2.5"):
+        # legacy budget shape — the 512 "low band" was the old non-lite
+        # default and 8192 the lite-only exception; paper work rides the
+        # full high band on BOTH now (thinking tokens live inside
+        # max_output_tokens, so callers must keep that ceiling generous).
         return types.ThinkingConfig(
-            thinking_budget=512, include_thoughts=False
+            thinking_budget=24576, include_thoughts=False
         )
-    level = default_level if default_level in ("low", "medium", "high") else "low"
-    return types.ThinkingConfig(thinking_level=level, include_thoughts=False)
+    return types.ThinkingConfig(
+        thinking_level="high", include_thoughts=True
+    )
 
 
 def eastern(num: Any, rtl: bool) -> str:
@@ -650,10 +693,15 @@ def section_user_prompt(
     language: Optional[str],
     research_note: str = "",
     prediction_note: str = "",
+    prior_sections: Optional[List[Dict[str, Any]]] = None,
 ) -> str:
-    """One section's writing brief: the exact count × marks, the kind law,
-    the teacher's own words (topics live there), and the honest research
-    context when the wire answered."""
+    """One section's writing brief: the plan's count × marks (ADVISORY per
+    the 2026-12 audit — syllabus alignment and the researched pattern
+    outrank the raw count; the renderer recomputes the printed totals from
+    the actual items), the kind law, the teacher's own words (topics live
+    there), the honest research context when the wire answered, and the
+    sections ALREADY WRITTEN (the audit's Section-Blindness trap: without
+    them each section re-tests the same concepts the last one covered)."""
     lbl = labels_for(language)
     rtl = is_rtl_language(language)
     lang = (language or "english").strip().lower() or "english"
@@ -696,13 +744,40 @@ def section_user_prompt(
     }.get(kind, "These are short questions.")
     parts = [
         f"Write {kind.upper()} section \"{section.get('name')}\" of a school paper.",
-        f"SECTION SPEC: exactly {count} questions x {per} mark(s) each "
-        f"= {section.get('marks')} marks. {kind_law}",
+        # THE ADVISORY-PLAN LAW (2026-12 audit fix — the old 'SECTION SPEC:
+        # exactly N questions x M marks' mad-libs mandate is gone): the
+        # blueprint is the baseline distribution the paper will PRINT, but
+        # syllabus alignment, the teacher's named topics and the researched
+        # pattern outrank the raw number; the honest renderer recomputes
+        # the printed totals from whatever the section actually carries.
+        # Marks arithmetic still closes (per-question marks stay what the
+        # plan says — the marks grid is code-owned).
+        f"SECTION PLAN (baseline — hit this shape; the printed totals "
+        f"recompute from your actual items): {count} questions x {per} "
+        f"mark(s) each = {section.get('marks')} marks. {kind_law}",
         f"PAPER CONTEXT: board {blueprint.get('board')}, "
         f"{blueprint.get('class_num') or 'general'} class"
         + (f", paper language {language}" if language else "")
         + f", total paper {blueprint.get('total_marks')} marks.",
     ]
+    # THE SECTION-AWARENESS LAW (2026-12 audit Trap 1 — Section Blindness):
+    # the sections already written ride this brief so a later section never
+    # re-tests the concepts, verses or definitions an earlier one covered.
+    prior = prior_sections or []
+    if prior:
+        seen_bits: List[str] = []
+        for ps in prior[:6]:
+            for it in (ps.get("items") or [])[:24]:
+                q = str(it.get("q") or "").strip()
+                if q:
+                    seen_bits.append(q[:140])
+        if seen_bits:
+            parts.append(
+                "ALREADY WRITTEN IN THIS PAPER (do NOT repeat these concepts, "
+                "facts, verses or definitions — every question below must test "
+                "something NEW from the syllabus, in a different area of the "
+                "course than these):\n- " + "\n- ".join(seen_bits[:30])
+            )
     # THE OFFICIAL SCHEME BLOCK (#104, the user mandate: "teach the paper AI
     # this scheme because it's official"): a Board of Secondary Education
     # Karachi paper carries the BOARD'S OWN section titles, instruction
@@ -710,12 +785,22 @@ def section_user_prompt(
     # must phrase its instruction line EXACTLY like the official pattern,
     # never a paraphrase.
     if is_bsek_board(blueprint.get("board_key")):
-        parts.append(
-            bsek_scheme_block(blueprint, section, language)
-            + "\nINSTRUCTION-LINE LAW: the `instructions` field of your JSON MUST "
-            "be (a faithful translation of) the OFFICIAL INSTRUCTION above — the "
-            "board's exact wording, never your own paraphrase."
-        )
+        _scheme_block = bsek_scheme_block(blueprint, section, language)
+        # THE RESEARCHED-HONESTY LAW (2026-12 audit fix): the hard
+        # 'OFFICIAL INSTRUCTION — never your own paraphrase' mandate rides
+        # ONLY the coded official tiers. When the scheme came from live
+        # research, the instruction line mirrors the RESEARCHED source's
+        # wording (which the block already carries) — never stamp an
+        # officiality the research did not prove.
+        if str(blueprint.get("scheme_source") or "") == "research":
+            parts.append(_scheme_block)
+        else:
+            parts.append(
+                _scheme_block
+                + "\nINSTRUCTION-LINE LAW: the `instructions` field of your JSON MUST "
+                "be (a faithful translation of) the OFFICIAL INSTRUCTION above — the "
+                "board's exact wording, never your own paraphrase."
+            )
         if lang in ("urdu", "sindhi"):
             # THE RTL NUMBERING LAW (the official scheme's سوال نمبر run,
             # #7-a: it governs BOTH RTL mediums — the renderer prints the
@@ -818,11 +903,19 @@ def normalize_section_items(
     data: Optional[Dict[str, Any]],
     section: Dict[str, Any],
     language: Optional[str],
+    allow_overrun: bool = False,
 ) -> List[Dict[str, Any]]:
     """The parsed items -> clean question dicts bounded by the blueprint:
-    at most question_count items, MCQ options capped at 4 and stripped of
-    any model-attached letter prefixes, marks FORCED to the blueprint's
-    per-question marks (the model's opinion on marks is never printed)."""
+    MCQ options capped at 4 and stripped of any model-attached letter
+    prefixes, marks FORCED to the blueprint's per-question marks (the
+    model's opinion on marks is never printed). THE OVERRUN LAW (2026-12
+    audit Trap 2 fix): the old hard `[:spec_count]` amputation was a silent
+    validator that strangled the researched pattern — a researched scheme
+    may legitimately carry MORE printed questions than the coded plan did,
+    so `allow_overrun` (rider: blueprint.scheme_source == 'research') keeps
+    the model's extra items up to a sane 60-item ceiling; the honest
+    renderer recomputes the printed totals either way. Coded plans keep the
+    deterministic bound."""
     spec_count = int(section.get("question_count") or 0)
     per = section.get("per_question_marks")
     kind = str(section.get("kind") or "short")
@@ -831,7 +924,8 @@ def normalize_section_items(
         return []
     letter_re = re.compile(r"^\s*[\(\[]?\s*(?:الف|ب|ج|د|ھ|ه|[a-dA-D])\s*[\)\].:\-]\s*")
     out: List[Dict[str, Any]] = []
-    for raw_item in data["items"][:max(0, spec_count)]:
+    ceiling = 60 if allow_overrun else max(0, spec_count)
+    for raw_item in data["items"][:ceiling]:
         if not isinstance(raw_item, dict):
             continue
         q = str(raw_item.get("q") or raw_item.get("question") or "").strip()
@@ -949,13 +1043,19 @@ def _bsek_header_html(
     blueprint: Dict[str, Any],
     ctx: Dict[str, Any],
     language: str,
+    actual_total: Optional[int] = None,
 ) -> str:
     """THE OFFICIAL BSEK MASTHEAD (#104) — the board's own three header
     blocks in code: the board line, the underlined NEW MODEL QUESTION PAPER
     line, the S.S.C. (ANNUAL) EXAMINATIONS line, the subject PAPER-I line,
     the class line and the mirrored meta row (Time LEFT + Marks RIGHT on
     LTR papers; وقت RIGHT + کل نمبر LEFT on the RTL ones — the flex row
-    inside dir=rtl mirrors naturally, the way the real Urdu papers print)."""
+    inside dir=rtl mirrors naturally, the way the real Urdu papers print).
+    THE HONEST ARITHMETIC LAW: `actual_total` (the code-recomputed sum of
+    the ACTUAL sections — the BSEK attempt law applied) prints when given;
+    the old code printed `blueprint['total_marks']` unconditionally, so a
+    paper with a short section LIED about its own total (the 2026-12
+    regression the shortfall pins caught)."""
     lines = bsek_header_lines(blueprint, ctx, language)
     lang = (language or "").strip().lower()
     rtl = lang in ("urdu", "sindhi", "arabic")
@@ -994,7 +1094,7 @@ def _bsek_header_html(
     # dir=rtl mirrors the flex row, so وقت sits RIGHT and کل نمبر LEFT on
     # Urdu papers exactly like the board's print (and Time left / Marks
     # right on the English ones).
-    total = int(blueprint.get("total_marks") or 0)
+    total = int(actual_total if actual_total is not None else (blueprint.get("total_marks") or 0))
     mins = int(blueprint.get("duration_min") or 180)
     hours = max(1, round(mins / 60))
     if rtl:
@@ -1240,7 +1340,7 @@ def build_sectioned_paper_html(
     total = sum(m["marks"] for m in sec_meta)
 
     if bsek:
-        header_html = _bsek_header_html(blueprint, ctx, language)
+        header_html = _bsek_header_html(blueprint, ctx, language, actual_total=total)
     else:
         header_bits = [
             f'<div class="paper-head">',

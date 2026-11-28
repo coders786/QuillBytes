@@ -63,6 +63,31 @@ _LANGUAGE_RE = re.compile(
     r"grammar|adab|nazm|ghazal)\b|اردو|انگریزی|سنڌي|عربي|پنجابي|گرامر",
     re.I,
 )
+
+# THE NEGATION GUARD (2026-12 audit round — found live in the test suite
+# and it is a REAL product bug, not a test artifact): a teacher's language
+# CONSTRAINT ("don't use English words", "no English", "انگریزی نہیں")
+# names a language in negation — the old family/tier detectors matched the
+# bare word and stamped an ENGLISH-100 tier (20 MCQs, essay sections) onto
+# an Urdu/Sindhi paper. Every subject-mention scan strips the negated
+# phrases FIRST.
+_NEGATED_SUBJECT_RE = re.compile(
+    r"\b(?:no|not|without|never|avoid|don['’]?t|do\s*not|doesn['’]?t|isn['’]?t|"
+    r"bin|baghair|bgair)\s*(?:to\s*)?(?:use|using|of|any|write|writing)?\s*"
+    r"(?:urdu|english|sindhi|arabic|punjabi|pashto|balochi|hindko)\b"
+    r"(?:\s*(?:words?|letters?|script|alphabets?|terms?))?"
+    r"|\b(?:urdu|english|sindhi|arabic)\s*(?:words?\s*)?(?:nahi|nahin|nai|نہیں)"
+    r"|انگریزی\s*(?:نہیں|نہ)|اردو\s*نہیں|سنڌي\s*(?:نه|نہ)",
+    re.I,
+)
+
+
+def strip_negated_subject_mentions(text: str) -> str:
+    """The ask with the teacher's own negated language constraints removed
+    ('don't use English words' -> ''), so a CONSTRAINT never reads as a
+    subject mention. The remaining positive mentions ('urdu') decide the
+    family and the official tier."""
+    return _NEGATED_SUBJECT_RE.sub(" ", text or "")
 _STEM_RE = re.compile(
     r"\b(math|maths|mathematics|science|physics|chemistry|biology|computer|"
     r"accounting|economics|statistics|geography|history|islamiat|pak\s*studies)\b"
@@ -145,7 +170,9 @@ def class_band(class_num: Optional[int]) -> str:
 
 def detect_family(ask: str, intake: Optional[Dict[str, Any]] = None) -> str:
     it_sub = str((intake or {}).get("subject_name") or "")
-    blob = f"{it_sub} {ask or ''}"
+    # THE NEGATION GUARD: 'don't use English words' names a CONSTRAINT, not
+    # a subject — strip it before any family match.
+    blob = f"{it_sub} {strip_negated_subject_mentions(ask or '')}"
     if _LANGUAGE_RE.search(blob):
         return "language"
     if _STEM_RE.search(blob):
@@ -462,8 +489,10 @@ def _bsek_tier(total: int, family: str, subject_text: str) -> str:
     """The official tier pick: the subject's own family decides which
     official paper this is (science theory = 60, English Paper-I = 100,
     everything else matric = 75); an explicit total that names another
-    official tier outranks the family's default."""
-    subject = f"{subject_text or ''} {family}"
+    official tier outranks the family's default. THE NEGATION GUARD:
+    'don't use English words' is a CONSTRAINT — stripped before the
+    English-subject match could ever stamp the 100 tier."""
+    subject = f"{strip_negated_subject_mentions(subject_text or '')} {family}"
     if total == 60:
         return "science60"
     if total == 100:
@@ -481,8 +510,9 @@ def _bsek_tier(total: int, family: str, subject_text: str) -> str:
 def _bsek_default_total(family: str, subject_text: str) -> int:
     """The official Paper-I total when the teacher named no marks: science
     theory rides 60, English (Compulsory) rides 100, everything else 75 —
-    the board's own tier totals, never a guessed round number."""
-    subject = f"{subject_text or ''} {family}"
+    the board's own tier totals, never a guessed round number. THE
+    NEGATION GUARD: 'no English words' is a CONSTRAINT, not a subject."""
+    subject = f"{strip_negated_subject_mentions(subject_text or '')} {family}"
     if _BSEK_ENGLISH_SUBJECT_RE.search(subject):
         return 100
     if family == "stem" and _BSEK_SCIENCE_SUBJECT_RE.search(subject):
@@ -1246,7 +1276,13 @@ def research_board_pattern(
             seen.add(url)
             snippet = str(r.get("snippet") or "")
             if snippet.strip():
-                text_parts.append(snippet[:400])
+                # THE REAL-CONTEXT LAW (2026-12 audit fix #4 — the keyhole
+                # snippet): the old [:400] slice fed the pattern parser SEO
+                # meta-descriptions instead of curriculum content. 1500
+                # chars keeps a full section listing whenever the source
+                # prints one (the parser is conservative anyway — stated
+                # numbers only, so long text costs nothing but coverage).
+                text_parts.append(snippet[:1500])
             titles.append(str(r.get("title") or "")[:120])
     if isinstance(papers_bundle, dict):
         body = str(papers_bundle.get("content_text") or "")
@@ -1257,7 +1293,7 @@ def research_board_pattern(
                 titles.append(str(m["title"])[:120])
         for m in (papers_bundle.get("material") or [])[:4]:
             if isinstance(m, dict) and str(m.get("excerpt") or "").strip():
-                text_parts.append(str(m["excerpt"])[:1200])
+                text_parts.append(str(m["excerpt"])[:2000])
     research_text = "\n".join(text_parts)
     parsed = parse_pattern_sections(research_text) if research_text.strip() else None
     source_title = " | ".join(x for x in titles[:3] if x) or (str(papers_bundle.get("title")) if isinstance(papers_bundle, dict) else "")
@@ -1821,6 +1857,34 @@ def resolve_blueprint(
         bp = dict(cached["blueprint"])
         bp["source"] = "cache"
         bp["hits"] = cached.get("hits")
+        # THE CACHE-POISON FIX (2026-12 audit — the "still rigid pre-coded
+        # scheme" root cause): the OLD cached path IGNORED pattern_research
+        # entirely — a blueprint cached during a dark research hour (coded
+        # tier sections, research never ran) rode the rigid scheme FOREVER
+        # after, no matter how good the next hour's research was. Now a
+        # cached blueprint whose sections came from the CODED tiers (not
+        # research) is REPLACED by a fresh researched pattern when one rides,
+        # re-verified and re-cached — the researched counts outrank the coded
+        # memory exactly as they do on a fresh build.
+        _pat_cached = (pattern_research or {}).get("pattern") if isinstance(pattern_research, dict) else None
+        if (
+            isinstance(_pat_cached, dict)
+            and (_pat_cached.get("sections") or [])
+            and str(bp.get("scheme_source") or "") != "research"
+        ):
+            try:
+                bp = apply_researched_sections(
+                    bp, _pat_cached,
+                    str(pattern_research.get("title") or "live web") if isinstance(pattern_research, dict) else "live web",
+                )
+                bp["source"] = "cache+research"
+                try:
+                    verify_blueprint_code(bp)
+                    bs.cache_put(db, key, _wrap(key, ask, bp), institution_id)
+                except Exception:  # noqa: BLE001 — a sick re-cache never kills the turn
+                    pass
+            except Exception:  # noqa: BLE001 — a bad parse never kills the plan
+                pass
         # THE ENRICHMENT: fresh research facts refresh the memory — the
         # blueprint accumulates what the wire taught it, once per success.
         if research_bundle is not None and research_bundle.get("status") == "ready":

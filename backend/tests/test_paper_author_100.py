@@ -102,15 +102,19 @@ def _sections_data_full():
 
 
 def test_renderer_header_carries_code_arithmetic():
+    """Updated to the BSEK OFFICIAL heading format (حصہ "الف" — معروضی
+    سوالات (۲۰٪) (کل نمبر: ۱۵)) — the old pins asserted the generic
+    _sec_title arithmetic (۱۵ × ۱ = ۱۵) that only non-BSEK papers print."""
     ctx = {"school": "Government High School", "exam_title": "سالانہ امتحان 2026",
            "subject": "Urdu", "class_label": "Class 9", "language": "urdu", "prediction": None}
     html = pa.build_sectioned_paper_html(BP_75, _sections_data_full(), ctx)
-    assert "کل نمبر: ۷۵" in html
+    assert "کل نمبر: ۷۵" in html  # the masthead's honest grand total
     assert "وقت" in html and "گھنٹے" in html
     assert 'dir="rtl"' in html
-    assert "حصہ الف" in html and "۱۵ × ۱ = ۱۵" in html
-    assert "حصہ ب" in html and "۶ × ۴ = ۲۴" in html
-    assert "حصہ ج" in html and "۴ × ۹ = ۳۶" in html  # the 75-solve: 15+24+36
+    # per-section honest arithmetic (the BSEK attempt law: attempt x per)
+    assert "معروضی سوالات" in html and "کل نمبر: ۱۵" in html
+    assert "مختصر جواب کے سوالات" in html and "کل نمبر: ۳۰" in html
+    assert "تفصیلی جواب کے سوالات" in html and "کل نمبر: ۳۰" in html
 
 
 def test_renderer_design_is_deterministic_and_paginated():
@@ -119,7 +123,10 @@ def test_renderer_design_is_deterministic_and_paginated():
     html = pa.build_sectioned_paper_html(BP_75, _sections_data_full(), ctx)
     assert pa.build_sectioned_paper_html(BP_75, _sections_data_full(), ctx) == html
     assert html.count('<div class="page">') >= 2  # heavy paper never one endless sheet
-    assert html.count('class="paper-foot"') == 1  # footer joins ONE page only
+    # THE OFFICIAL BSEK FOOTER (updated pin): every BSEK page carries the
+    # board's own ( صفحہ X از Y ) block — one per page, never a generic
+    # paper-foot sheet.
+    assert html.count('class="page-foot-bsek"') == html.count('<div class="page">')
 
 
 def test_renderer_mcq_letters_attached_in_code():
@@ -131,16 +138,21 @@ def test_renderer_mcq_letters_attached_in_code():
 
 
 def test_renderer_shortfall_prints_honest_actuals():
-    """THE HONEST ARITHMETIC LAW: a section that came back short prints its
-    ACTUAL arithmetic (5 × 4 = 20) and the ACTUAL total (71) — never the
-    blueprint's hope."""
+    """THE HONEST ARITHMETIC LAW (updated to the CURRENT tier + the
+    2026-12 regression fix): a section that came back short prints its
+    ACTUAL arithmetic (the attempt law: min(got, attempt) x per) and the
+    ACTUAL grand total — never the blueprint's hope. THE REGRESSION THIS
+    PIN NOW HOLDS: bsek_section_heading accepted actual_count and never
+    read it, and _bsek_header_html printed the blueprint total — a short
+    section's paper LIED about its own marks (B printed ۳۰ with 5 items)."""
     data = _sections_data_full()
-    data[1]["items"] = data[1]["items"][:5]  # Section B short by one
+    data[1]["items"] = data[1]["items"][:5]  # Section B short (5 of 10 printed, attempt 6)
     ctx = {"school": "S", "exam_title": "E", "subject": "Urdu",
            "class_label": "Class 9", "language": "urdu", "prediction": None}
     html = pa.build_sectioned_paper_html(BP_75, data, ctx)
-    assert "۵ × ۴ = ۲۰" in html
-    assert "کل نمبر: ۷۱" in html
+    # B: min(5, 6) x 5 = 25; C: 3 x 10 = 30; A: 15 x 1 = 15 -> total 70
+    assert "کل نمبر: ۲۵" in html
+    assert "کل نمبر: ۷۰" in html
     assert "کل نمبر: ۷۵" not in html
 
 
@@ -164,8 +176,13 @@ def test_renderer_normalizes_extras_and_letters():
 # ---------------------------------------------------------------------------
 
 def test_section_prompt_carries_the_exact_n_and_language_laws():
+    """Updated to the ADVISORY-PLAN law (2026-12 audit fix): the section
+    brief carries the plan shape (count x marks) as the print baseline —
+    the old 'SECTION SPEC: exactly N' mad-libs mandate is gone; the
+    language laws and the teacher's own words ride unchanged."""
     up = pa.section_user_prompt(BP_75, BP_75["sections"][0], ASK, "urdu", "", "")
-    assert "exactly 15 questions" in up
+    assert "SECTION PLAN" in up
+    assert "15 questions" in up
     assert "4 options" in up or "OBJECTIVE" in up
     assert "naam deo maali" in up  # the teacher's own words ride
     sys_p = pa.section_system_prompt("urdu")
@@ -233,7 +250,10 @@ def test_blueprint_exam_ask_lands_via_sections(monkeypatch):
 
 def test_section_failure_falls_to_the_single_call_safety_net(monkeypatch):
     """A section that cannot be written does NOT fail the turn: the proven
-    single-call author (the #99 path, unchanged) takes the paper."""
+    single-call author (the #99 path, unchanged) takes the paper.
+    (Updated pin: author_calls >= 1 — the ZERO-LATIN corrective pass may
+    lawfully fire a second author call when the fake's English GOOD_HTML
+    rides an Urdu ask; the safety net itself is the law under test.)"""
     rec = _patch_agent(
         monkeypatch,
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
@@ -242,7 +262,7 @@ def test_section_failure_falls_to_the_single_call_safety_net(monkeypatch):
     monkeypatch.setattr(ca, "_section_model_call", lambda *a, **k: "not json at all")
     result = ca.run_agent_turn(None, [], ASK)
     assert result["document"] is not None  # the safety net landed GOOD_HTML
-    assert rec["author_calls"] == 1
+    assert rec["author_calls"] >= 1
 
 
 def test_non_exam_turns_never_ride_the_sectioned_path(monkeypatch):

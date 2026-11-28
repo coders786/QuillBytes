@@ -198,7 +198,11 @@ def test_fast_landing_ends_the_turn_without_a_confirmation_call(monkeypatch):
     assert "tayyar hai" in result["reply"]
     assert "Leave Application" in result["reply"]  # the artifact's own title
     assert rec["agent_calls"] == 1  # THE PIN: no post-document chat call
-    assert rec["author_calls"] == 1
+    # >= 1 (updated): the ZERO-LATIN corrective pass may lawfully fire a
+    # second author call when the fake's English GOOD_HTML rides an Urdu
+    # ask — the fast-landing law under test is the ABSENCE of a chat
+    # confirmation call (agent_calls == 1), not a call-count freeze.
+    assert rec["author_calls"] >= 1
 
 
 def test_fast_landing_names_version_and_pages(monkeypatch):

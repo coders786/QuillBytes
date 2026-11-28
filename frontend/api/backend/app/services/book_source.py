@@ -473,7 +473,7 @@ def _search_via_bing(query: str, max_results: int) -> List[Dict[str, str]]:
             {
                 "title": _strip_html(title, 140),
                 "url": url,
-                "snippet": _strip_html(snippet_m.group(1), 240) if snippet_m else "",
+                "snippet": _strip_html(snippet_m.group(1), 1200) if snippet_m else "",
             }
         )
         if len(out) >= max_results:
@@ -660,7 +660,7 @@ def find_youtube(query: str) -> Optional[Dict[str, Any]]:
             "title": (r.get("title") or "YouTube lesson").strip()[:200],
             "url": f"https://www.youtube.com/watch?v={vid}",
             "channel": "",
-            "excerpt": (r.get("snippet") or "")[:220],
+            "excerpt": (r.get("snippet") or "")[:900],
         })
         if len(items) >= 6:
             break
@@ -815,7 +815,7 @@ def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str
             "kind": "past_paper_video" if _is_past else "coach_video",
             "title": (r.get("title") or "YouTube coach prediction").strip()[:200],
             "url": f"https://www.youtube.com/watch?v={m.group(1)}",
-            "excerpt": (r.get("snippet") or "")[:220],
+            "excerpt": (r.get("snippet") or "")[:900],
         })
         if len(yt_items) >= 6:
             break
@@ -867,7 +867,7 @@ def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str
             "kind": "next_year",
             "title": (r.get("title") or u)[:200],
             "url": u,
-            "excerpt": (r.get("snippet") or "")[:220],
+            "excerpt": (r.get("snippet") or "")[:900],
         })
         if len(ny_items) >= 4:
             break
