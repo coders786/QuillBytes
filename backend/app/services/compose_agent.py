@@ -5420,7 +5420,13 @@ _EXAM_SEED_RE = re.compile(
     r"\b(papers?|exams?|examination|quiz|assessment|midterm|mid-term|"
     r"half[-\s]?yearly|annual|finals?|past[-\s]?paper|question[-\s]?paper|"
     r"solved[-\s]?paper|test)\b"
-    r"|پرچو|پرڪو|امتحان|ٽيسٽ|ٹیسٹ|حل\s*(شده|شدہ|شدھ|ڪيل|کیا|ٿيل)",
+    # پرچہ — the URDU word for a question paper and the word the teacher's
+    # own attached specimen prints ("پرچہ اِسلامیات لازمی"). The seed only
+    # knew پرچو/پرڪو, so an Urdu-script ask ("اسلامیات لازمی کا پرچہ
+    # بنائیں") read as NO exam at all: the blueprint, the research gate,
+    # the attachment parse and the v2 engine all stayed dark — the exact
+    # "didn't read and didn't research" verdict. پرچہ/پرچه/پرچے now seed.
+    r"|پرچ[ہهے]|پرچو|پرڪو|امتحان|ٽيسٽ|ٹیسٹ|حل\s*(شده|شدہ|شدھ|ڪيل|کیا|ٿيل)",
     re.IGNORECASE,
 )
 
@@ -6647,6 +6653,19 @@ def run_agent_turn(
             })
             # (the honest tool event rides AFTER the state dict exists —
             # see the post-state append below)
+        else:
+            # THE HONEST UNPARSE (the "didn't read" silence kill): a read
+            # file whose shape the parser could not close STILL says so —
+            # the teacher learns their file WAS read (its text rides the
+            # writer regardless) instead of staring at a silent turn.
+            _emit_progress(progress, {
+                "type": "status", "phase": "engine",
+                "message": (
+                    "Aap ki file poori parh li gayi — is ka paper pattern "
+                    "code se parse nahi hua, lekin file ka asal text likhai "
+                    "(sections) me poora istemal hoga"
+                ),
+            })
 
     # THE PAPER BLUEPRINT + THE PAST-CONTEXT CACHE (#99, user mandate: "it's
     # not properly planning, doing calculations, didn't researched that how
@@ -6677,7 +6696,14 @@ def run_agent_turn(
                 for t in (
                     (user_text or "")[:400],
                     (_paper_brief or "")[:400],
-                    (_attach_probe or "")[:1200],
+                    # THE WHOLE-FILE LAW (2026-12): the resolver's slice was
+                    # 1200 chars — the REAL specimen's question groups start
+                    # past it, so the attachment authority (the ladder's
+                    # top) never engaged and the generic coded tier built
+                    # the wrong shape. The resolver is PURE CODE (regex
+                    # detect + arithmetic) — no model, no token cost — so
+                    # it can afford the whole 40k probe.
+                    (_attach_probe or "")[:40000],
                 )
                 if t and t.strip()
             )

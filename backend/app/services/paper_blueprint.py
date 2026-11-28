@@ -708,12 +708,20 @@ _PATTERN_SHARE_RE = re.compile(r"\((\d{1,3})\s*%\)")
 def _pattern_num(raw: Optional[str]) -> Optional[int]:
     """A count from a digit token or a number WORD (the boards print 'any
     Eight (08)'). None when the token is junk."""
+    return _pattern_num_bounded(raw, 60)
+
+
+def _pattern_num_bounded(raw: Optional[str], max_n: int) -> Optional[int]:
+    """_pattern_num with an explicit ceiling: QUESTION counts ride 1..60,
+    but a paper's STATED TOTAL is a different quantity (75, 100, 125) —
+    the stated-total law died silently on the count cap (75 > 60 -> None
+    -> the mismatch check never fired and a misread shape rode on)."""
     if raw is None:
         return None
     s = str(raw).strip().translate(_PATTERN_EASTERN).lower()
     if s.isdigit():
         n = int(s)
-        return n if 1 <= n <= 60 else None
+        return n if 1 <= n <= max_n else None
     return _PATTERN_NUM_WORDS.get(s)
 
 
@@ -1101,10 +1109,24 @@ _ATTACH_ITEM_LINE_RE = re.compile(
     # 4-item group to 5 and broke the arithmetic.
     r"(?m)^\(\s*(?:i{1,3}|iv|v|vi{1,3}|ix|x|\d{1,2})\s*\)"
 )
+_ATTACH_ITEM_ROMAN_INLINE_RE = re.compile(
+    # THE SPECIMEN DIALECT (2026-12): the real files print the WHOLE item
+    # run on ONE line — "(i) ... (ii) ... (vi)" — so the line-start count
+    # sees only the first item and the group died on per>15 (18 marks ÷
+    # count-1). ROMAN brackets inline are safe to count (digits stay out:
+    # (2)/(06) are attempt/marks brackets, never items).
+    r"\(\s*(?:i{1,3}|iv|v|vi{1,3}|ix|x)\s*\)"
+)
 _ATTACH_QGROUP_RE = re.compile(
-    # "سوال نمبر ۲:" / "Question 3:" / "Q.4)" — the group anchor
-    r"(?:سوال\s*(?:نمبر)?|question\s*(?:number|no\.?)?|q\.?)\s*\.?\s*(\d{1,2})\s*[:.)\-]",
-    re.IGNORECASE,
+    # "سوال نمبر ۲:" / "Question 3:" / "Q.4)" — the group anchor.
+    # THE LINE-END LAW (2026-12, the real BSEK specimen dialect): the real
+    # files print the anchor BARE — "سوال نمبر 2" alone on its line, the
+    # next line starts the items. A terminator punct was REQUIRED before,
+    # so every bare anchor missed and the whole file parsed to None (the
+    # "didn't read the attachment" verdict). The terminator is now a
+    # LOOKAHEAD: line end, whitespace, colon, paren or dash all close it.
+    r"(?:سوال\s*(?:نمبر)?|question\s*(?:number|no\.?)?|q\.?)\s*\.?\s*(\d{1,2})(?=$|[\s:.)\-])",
+    re.IGNORECASE | re.MULTILINE,
 )
 _ATTACH_ATTEMPT_RE = re.compile(
     # کسی دو (۲) / کوئی آٹھ (۰۸) / ڪوبه ٻه (۲) / answer any Two (2)
@@ -1113,7 +1135,9 @@ _ATTACH_ATTEMPT_RE = re.compile(
     re.IGNORECASE,
 )
 _ATTACH_MCQ_RE = re.compile(
-    r"کثیر\s*الانتخابی|multiple\s*choice|objective|m\.?c\.?qs?\b",
+    # معروضی سوالات — the REAL BSEK specimen's own MCQ label (the
+    # "کثیر الانتخابی"-only pattern missed the teacher's actual file).
+    r"کثیر\s*الانتخابی|معروضی|معروضى|multiple\s*choice|objective|m\.?c\.?qs?\b",
     re.IGNORECASE,
 )
 _ATTACH_TOTAL_RE = re.compile(
@@ -1224,7 +1248,12 @@ def parse_attachment_pattern(text: str) -> Optional[Dict[str, Any]]:
         # single-line paste still counts; the heading's own attempt and
         # marks brackets never inflate the count.
         body_txt = window[body_start:]
-        count = len(set(_ATTACH_ITEM_LINE_RE.findall(body_txt))) or len(set(_ATTACH_ITEM_RE.findall(body_txt)))
+        count = len(set(_ATTACH_ITEM_LINE_RE.findall(body_txt)))
+        if count < 2:
+            # the single-line item run (the real specimen's own shape): the
+            # ROMAN brackets inline count as items; the heading's own
+            # attempt/marks digit brackets never do.
+            count = max(count, len(set(_ATTACH_ITEM_ROMAN_INLINE_RE.findall(body_txt))))
         if not (marks and marks >= 2):
             continue  # no stated marks — not a parseable group
         if attempt is None:
@@ -1263,7 +1292,9 @@ def parse_attachment_pattern(text: str) -> Optional[Dict[str, Any]]:
     # parse misread the file, and a wrong shape must never ride.
     tot_m = _ATTACH_TOTAL_RE.search(body[:3000])
     if tot_m:
-        stated = _attach_first_num(*(g for g in tot_m.groups() if g))
+        # THE WIDE CAP: a stated total is 75/100/125 — the question-count
+        # cap (60) read it as junk and the mismatch check never fired.
+        stated = _pattern_num_bounded(tot_m.group(1) or tot_m.group(2), 200)
         if stated and stated != total:
             return None
     return {"sections": sections, "total": total, "origin": "attachment"}
