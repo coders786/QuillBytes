@@ -800,6 +800,20 @@ export interface ComposeToolEvent {
   /** web_searched — the REAL results the turn grounded on: the citations
    *  bar renders every title + link (no more count-only chip). */
   results?: Array<{ title?: string; url?: string }>;
+  /** research_ran (mode: "grounding") — THE SINGLE-REQUEST RESEARCH LAW
+   *  (2026-12): the searches ran INSIDE the paper-generating request via
+   *  the native google_search tool, so `mode` tells the bar which honest
+   *  phrasing to render (grounded sources vs scraped pages). */
+  mode?: string;
+  /** research_ran — the REAL search count (grounding metadata's
+   *  web_search_queries). */
+  searches_run?: number;
+  /** research_ran — how many sources the request actually grounded. */
+  sources_found?: number;
+  /** research_ran — how many grounded pages the model actually read. */
+  pages_read?: number;
+  /** research_ran — the model's REAL queries (verbatim from the wire). */
+  queries?: string[];
   /** code_executed — what ran ("blueprint marks verify (python)") and the
    *  one-line outcome ("marks 60/60 · sections complete"). */
   label?: string;

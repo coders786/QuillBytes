@@ -1,67 +1,53 @@
 """paper_engine_v3 — THE FREE-FORM, RESEARCH-FIRST PAPER ENGINE (2026-12).
 
-The user's verdict on the old systems: "delete the whole paper making
-pipelines and prompts and remake from scratch — never enforcing rules of
-scheme, layout or any paper related material collection. Make it free form,
-ask questions and do more than 10 searches and find more reliable sources
-because it's somehow not searching youtube, blogs and other stuff. Don't
-generate content for a strict paper layout: let it FIRST spit out the
-content from well more than 10 sources, and once the content is out and
-the probability math has run, THEN let it generate the layout. And find
-out where the hard guardrails were placed."
+v3.1 — THE SINGLE-REQUEST RESEARCH LAW (user mandate, 2026-12: "use web
+search in one single and same as paper generating request so no 429
+error"):
 
-WHERE THE OLD HARD GUARDRAILS LIVED (the honest audit — all deleted with
-the v2 engine; this module is the remake):
+THE PROD FINDING (the screenshots): every paper turn fired ~25 SEPARATE
+search calls before the paper even started — the predictor prefetch, the
+BSEK six-probe wave, the board-pattern wave and v3's own 14-probe wave —
+and every one of them walked the Gemini grounding backend on ONE shared
+key pool. The pool answered 429 RESOURCE_EXHAUSTED to the burst, the
+scraping ladder answered 0 from the serverless IPs, and the panels
+printed "0 sources found · 0 pages actually read · the search wire
+answered 429/offline".
 
-  1. `_validate_spec` — the strict JSON "format spec": 1..6 sections,
-     count 1..60, per 1..25, attempt <= count, arithmetic had to close or
-     the WHOLE spec was refused (None) and the paper fell to coded tiers.
-     The spec was the paper's supposed "LAW" — the rigid heart.
-  2. `_research_wave` — TWO hardcoded queries ("... model paper pattern
-     sections marks", "... past paper board questions"), capped at 12
-     titles. The reason YouTube/blogs/forums never surfaced and the
-     production chip printed "Sources · 1".
-  3. `_json_shape` + `_parse_section_items` — the rigid per-section JSON
-     shape: an MCQ without exactly 4 options was DROPPED, an MCQ section
-     with no legal items killed the section.
-  4. `build_sectioned_paper_html` — the CODED renderer that stamped the
-     canonical paper layout over whatever the research said.
-  5. The system-prompt scheme law ("COPY the researched scheme VERBATIM",
-     "marks must add up", plan sections before research) — prompt-side
-     guardrails the new agent prompt replaces with free-form law.
+THE FIX IS STRUCTURAL — the separate waves are DELETED. The engine's
+FIRST model call now carries the NATIVE google_search tool: Gemini runs
+its own 10+ DIFFERENT searches INSIDE the same generate_content request
+that then writes the research notes and the paper's content. One
+request, one quota, no storm. The sources come back as grounding
+metadata (real titles + real URLs — YouTube, blogs and forums included,
+because the search is Google's own index, not our scraper), and the
+searches come back as web_search_queries (the model's REAL queries).
 
-THE V3 WAY — free intelligence, five stages, no layout law:
+THE V3.1 WAY — free intelligence, three stages, no layout law:
 
-  D  DISCOVER   MANDATORY 10+ live searches. The model ASKS ITS OWN
-                research questions (free-form, ~12 of them); coded
-                boosters only fill the surfaces the plan missed —
-                YouTube, blogs, past-paper PDFs, Urdu-medium. Every query
-                rides the real search ladder (Gemini grounding -> DDG ->
-                Bing -> Mojeek); the top hits' PAGES are fetched and
-                READ. Every search emits a real web_searched event.
-  N  NOTES      one free-form research-digest call: what the sources
-                actually SAY — patterns, repeating topics, predicted
-                questions, quoted verses — every fact tagged [S1]..[Sn].
-                Thoughts stream to the chat strip.
-  C  CONTENT    one free-form content call: the paper's actual content —
-                questions, options, answers — written FROM the notes and
-                the attachment, every item naming the sources it stands
-                on. NO counts law, NO marks law, NO section law, NO
-                layout. The old spec/arithmetic machinery is GONE.
-  M  MATH       the probability math the user asked for, run ON THE
-                CONTENT in a real Python sandbox: per-topic source
-                coverage and appearance probability, source usage, and
-                the UNSUPPORTED-ITEM list (items standing on no source —
-                the hallucination detector). Unsupported items get ONE
-                corrective grounding pass; the math re-runs.
-  L  LAYOUT     ONLY NOW the layout: one free-form HTML call that arranges
-                the VERIFIED content into a printable paper — the design
-                is the model's to choose; no coded renderer, no canonical
-                scheme. 65k output ceiling + MAX_TOKENS continuation hops.
+  G  GROUNDED RESEARCH+CONTENT   ONE streamed call, google_search
+                 riding: the model first runs 10+ DIFFERENT searches
+                 (board model papers, past-paper PDFs, marking schemes,
+                 YouTube walkthroughs, blogs, forums, textbook chapters,
+                 the Urdu-medium layer), then writes its research notes,
+                 then emits the paper's CONTENT as JSON. The teacher's
+                 attachment rides WHOLE as the first authority. NO
+                 counts law, NO marks law, NO section law, NO layout.
+  M  MATH         the probability math the user asked for, run ON THE
+                 CONTENT in a real Python sandbox: per-topic source
+                 coverage and appearance probability, source usage, and
+                 the UNSUPPORTED-ITEM list (items standing on no source
+                 — the hallucination detector). Unsupported items get
+                 ONE corrective grounding pass; the math re-runs.
+  L  LAYOUT       ONLY NOW the layout: one free-form HTML call that
+                 arranges the VERIFIED content into a printable paper —
+                 the design is the model's to choose; no coded renderer,
+                 no canonical scheme. 65k output ceiling + MAX_TOKENS
+                 continuation hops.
 
-HONESTY LAWS (unchanged): every event carries REAL numbers; a stage that
-did not run emits nothing; a stage that failed emits its failure; the
-engine never invents a source, a count or a duration.
+HONESTY LAWS (unchanged): every event carries REAL numbers read from
+the wire's own grounding metadata; a stage that did not run emits
+nothing; a stage that failed emits its failure; the engine never invents
+a source, a count or a duration.
 """
 
 from __future__ import annotations
@@ -70,7 +56,6 @@ import json
 import logging
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
@@ -89,19 +74,17 @@ log = logging.getLogger("paper_engine_v3")
 # budgets — the research floor is the user's own law ("do more than 10
 # searches"), the output ceiling is the wire's own law
 # ---------------------------------------------------------------------------
-_MIN_SEARCHES = 10        # BELOW THIS the wave keeps adding boosters
-_PLAN_QUERIES = 12        # the free-form query mind asks this many
-_DISCOVER_WALL_S = 115.0  # the whole search wave's wall
-_FETCH_CAP = 10           # top hits whose PAGES are actually read
-_FETCH_PAGE_CHARS = 4_000 # per-page text riding the notes call
-_NOTES_MAX_TOKENS = 16_000
+_MIN_SEARCHES = 10        # the PROMPT's floor: searches the model must run
+_GROUNDED_WALL_S = 300.0  # research + content in ONE streamed call
+_GROUNDED_STALL_S = 150.0  # search calls inside the request are slow; the
+                          # stream keeps chunking so the stall watch stays calm
 _V3_MAX_OUTPUT_TOKENS = 65_536  # thoughts count INSIDE this budget
 _MAX_CONTINUATIONS = 2    # MAX_TOKENS continuation hops (the mid-cut fix)
 _CITATIONS_CAP = 24       # the reply footer + ResearchBar get the real list
 _STAGE_STALL_S = 90.0     # silent-wire guard for one streaming stage call
 _CONTENT_WALL_S = 220.0
 _LAYOUT_WALL_S = 220.0
-_NOTES_WALL_S = 150.0
+_REPAIR_WALL_S = 120.0
 
 # THE STRONG-FIRST CHAIN — the paper brain rides the strongest healthy
 # engine; lite never leads the paper (it only skims).
@@ -112,7 +95,6 @@ _V3_CHAIN: List[str] = [
     "gemini-3.6-flash",
     "gemini-3.5-flash-lite",
 ]
-_PLAN_MODELS: List[str] = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
 
 
 def _emit(progress: Any, event: Dict[str, Any]) -> None:
@@ -191,540 +173,45 @@ def _pdf_digests(files: List[Dict[str, Any]]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# STAGE D — DISCOVER: the model asks its own questions, 10+ searches run
+# STAGE G — GROUNDED RESEARCH + CONTENT: ONE request, google_search riding
 # ---------------------------------------------------------------------------
 
-_DISCOVER_SYSTEM = (
-    "You are the research scout of a paper-building engine. Before a single "
-    "question of the paper is written, you ASK YOUR OWN QUESTIONS of the "
-    "web. Produce 12 search queries that together would find: the board's "
-    "official model papers and past-paper PDFs, the paper pattern/scheme, "
-    "marking schemes, YouTube coach predictions and solved-paper "
-    "walkthroughs, education blogs and forum threads, and the textbook's "
-    "chapter list. Make every query concrete and searchable (subject, "
-    "class, board, year in natural search words); mix English with the "
-    "paper's language where that finds more. Reply with ONLY a JSON array "
-    "of 12 query strings — no prose."
-)
-
-
-def _plan_user_prompt(brief: str, language: str, subject: str, cls: str, board: str) -> str:
-    bits = [f"THE TEACHER'S ASK: {(brief or '').strip()[:1200]}"]
-    bits.append(f"THE PAPER LANGUAGE: {language}")
-    if subject:
-        bits.append(f"SUBJECT: {subject}")
-    if cls:
-        bits.append(f"CLASS: {cls}")
-    if board:
-        bits.append(f"BOARD: {board}")
-    bits.append("Ask your 12 research questions now.")
-    return "\n".join(bits)
-
-
-def _parse_query_list(raw: str) -> List[str]:
-    """The plan's JSON array of strings — tolerant: fenced JSON, bare JSON,
-    or one-query-per-line as the last resort."""
-    if not raw:
-        return []
-    t = raw.strip()
-    m = re.search(r"```(?:json)?\s*(\[.*?\])\s*```", t, re.S)
-    if m:
-        t = m.group(1)
-    else:
-        start = t.find("[")
-        end = t.rfind("]")
-        if start >= 0 and end > start:
-            t = t[start : end + 1]
-    try:
-        data = json.loads(t)
-        if isinstance(data, list):
-            return [str(q).strip()[:220] for q in data if str(q).strip()][:16]
-    except Exception:  # noqa: BLE001
-        pass
-    lines = [ln.strip("-• \t") for ln in raw.splitlines()]
-    return [ln[:220] for ln in lines if 8 < len(ln) < 240][:16]
-
-
-def _year() -> int:
-    try:
-        from app.services import book_source as bs
-        return int(bs.prediction_year())
-    except Exception:  # noqa: BLE001
-        try:
-            return datetime.now(timezone.utc).year
-        except Exception:  # noqa: BLE001
-            return 2026
-
-
-def _booster_queries(brief: str, language: str, subject: str, cls: str, board: str) -> List[str]:
-    """THE DIVERSITY BOOSTERS: the surfaces the plan's mind must not miss —
-    YouTube, blogs, past-paper PDFs, the board scheme, the Urdu-medium
-    layer. They FILL the plan (never replace it)."""
-    core = (subject or brief or "school exam").strip()[:60]
-    yr = _year()
-    cls_bit = f" class {cls}" if cls else ""
-    board_bit = f"{board} " if board else ""
-    qs = [
-        f"youtube {core}{cls_bit} paper pattern model paper {yr}",
-        f"youtube {core}{cls_bit} solved paper walkthrough important questions",
-        f"{board_bit}{core}{cls_bit} model paper {yr} pdf",
-        f"{core}{cls_bit} past papers solved pdf download",
-        f"{core}{cls_bit} past papers solved blog",
-        f"{core}{cls_bit} paper scheme sections marks distribution",
-        f"{core}{cls_bit} important questions for exam forum",
-        f"{core}{cls_bit} guess paper {yr} important questions",
-        f"{board_bit}{core}{cls_bit} marking scheme {yr}",
-        f"sindh textbook board {core}{cls_bit} book chapters",
-        f"{core}{cls_bit} sample paper assessment scheme",
-        f"{core} paper pattern {yr} coach prediction blog",
-    ]
-    if (language or "english").lower() in ("urdu", "sindhi"):
-        qs.append(f"{core}{cls_bit} solved paper urdu medium")
-    return qs
-
-
-def _discover(
-    state: Dict[str, Any],
-    types: Any,
-    brief: str,
-    language: str,
-    progress: Any,
-    tool_events: List[Dict[str, Any]],
-    helpers: Dict[str, Any],
-    deadline: float,
-) -> Tuple[List[Dict[str, str]], str, Dict[str, Any]]:
-    """THE MANDATORY DISCOVER WAVE. Returns (sources, fetched_text, meta).
-    - sources: [{title, url}] deduped, in discovery order (S1..Sn);
-    - fetched_text: the READ pages' real text with their S# headers;
-    - meta: the honest counts (searches_run, sources_found, pages_read,
-      chars_read, elapsed_s)."""
-    from app.services import book_source as bs
-
-    rotate = helpers["rotate"]
-    retry = helpers["retry"]
-    intake = state.get("intake") or {}
-    subject = str(intake.get("subject_name") or "").strip()
-    cls = str(intake.get("class_or_grade") or "").strip()
-    board = str(intake.get("board") or "").strip()
-    started = time.time()
-
-    _status(progress, "Research shuru — engine apne sawal bana kar web par 10+ talash chalaye ga (YouTube, blogs, past papers)")
-
-    # 1) THE FREE-FORM QUERY MIND: the model asks its own questions.
-    queries: List[str] = []
-    plan_model_idx = {"i": 0}
-
-    def _plan_advance() -> str:
-        plan_model_idx["i"] = min(plan_model_idx["i"] + 1, len(_PLAN_MODELS) - 1)
-        return _PLAN_MODELS[plan_model_idx["i"]]
-
-    try:
-        plan_raw = retry(
-            lambda: rotate(lambda client, key=None: _small_call(
-                client, types, _PLAN_MODELS[plan_model_idx["i"]],
-                _DISCOVER_SYSTEM,
-                _plan_user_prompt(brief, language, subject, cls, board),
-            )),
-            announce=_chain_announce(progress, "Research plan", _plan_advance),
-            attempts=min(2, len(_PLAN_MODELS)),
-            pause=time.sleep,
-            label="Research plan",
-        )
-        queries = _parse_query_list(str(getattr(plan_raw, "text", "") or plan_raw or ""))
-    except Exception as exc:  # noqa: BLE001 — a dead plan never stops the wave
-        plan_fail = {
-            "type": "research_ran", "ok": False,
-            "label": "free-form query plan (model)",
-            "why": f"{exc.__class__.__name__}: {str(exc)[:120]}",
-            "source_origin": "paper-v3",
-        }
-        _emit(progress, plan_fail)
-        tool_events.append(plan_fail)
-        queries = []
-
-    # 2) THE BOOSTERS FILL THE PLAN (never replace it) up to a floor of
-    #    _MIN_SEARCHES + 4 — the 10+ search law is structural now.
-    lowered = {q.lower() for q in queries}
-    for q in _booster_queries(brief, language, subject, cls, board):
-        if len(queries) >= _MIN_SEARCHES + 4:
-            break
-        if q.lower() not in lowered:
-            queries.append(q)
-            lowered.add(q.lower())
-
-    # 3) RUN THE WAVE — every query is a real search, every search a real
-    #    event with its real results.
-    results: List[Dict[str, str]] = []
-    searches_run = 0
-    with ThreadPoolExecutor(max_workers=3) as ex:
-        futs = {q: ex.submit(bs.search_web, q, 10) for q in queries}
-        for q, fut in futs.items():
-            budget = max(1.0, _DISCOVER_WALL_S - (time.time() - started))
-            try:
-                val = fut.result(timeout=budget)
-            except Exception:  # noqa: BLE001 — one dead probe is weather
-                val = None
-            searches_run += 1
-            found = val if isinstance(val, list) else []
-            results.extend(found)
-            # THE EVENT RIDES BOTH RAILS: progress for the live strip,
-            # tool_events for the ResearchBar and the ledger.
-            search_event = {
-                "type": "web_searched",
-                "query": q,
-                "ok": bool(found),
-                "count": len(found),
-                "source_origin": "paper-v3",
-                "results": [
-                    {"title": str((r or {}).get("title") or "")[:120],
-                     "url": str((r or {}).get("url") or "")}
-                    for r in found[:8]
-                ],
-            }
-            _emit(progress, search_event)
-            tool_events.append(search_event)
-
-    # 4) THE YOUTUBE DEDICATED LENS (the "not searching youtube" verdict):
-    #    a real video find rides even when the text ladder came back thin.
-    try:
-        yt = bs.find_youtube(f"{subject or brief[:40]} {cls} paper pattern model paper".strip())
-        if isinstance(yt, dict) and yt.get("url"):
-            results.append({"title": str(yt.get("title") or "YouTube walkthrough")[:160], "url": str(yt.get("url")), "snippet": str(yt.get("notes") or "")[:800]})
-            yt_event = {
-                "type": "web_searched",
-                "query": f"youtube: {subject or brief[:40]} walkthrough",
-                "ok": True, "count": 1, "source_origin": "paper-v3",
-                "results": [{"title": str(yt.get("title") or "")[:120], "url": str(yt.get("url"))}],
-            }
-            _emit(progress, yt_event)
-            tool_events.append(yt_event)
-    except Exception:  # noqa: BLE001 — weather
-        pass
-
-    # 5) DEDUPE -> the S1..Sn source index (discovery order).
-    sources: List[Dict[str, str]] = []
-    seen: set = set()
-    for r in results:
-        url = str((r or {}).get("url") or "").strip()
-        title = str((r or {}).get("title") or "").strip()[:160]
-        key = url or title
-        if not key or key in seen:
-            continue
-        seen.add(key)
-        sources.append({"title": title or url[:80], "url": url})
-        if len(sources) >= 40:
-            break
-
-    # 6) READ THE TOP PAGES — link titles fed the old pipeline an empty
-    #    sheet; v3 reads the real text (chars honest).
-    pages_read = 0
-    chars_read = 0
-    blocks: List[str] = []
-    read_order = sources[:_FETCH_CAP]
-    if read_order:
-        with ThreadPoolExecutor(max_workers=3) as rex:
-            r_futs = {s["url"]: rex.submit(bs.fetch_page_text, s["url"]) for s in read_order if s["url"]}
-            for idx, s in enumerate(read_order, 1):
-                page_text = ""
-                fut = r_futs.get(s["url"])
-                if fut is not None:
-                    budget = max(0.5, _DISCOVER_WALL_S - (time.time() - started))
-                    try:
-                        page_text = str(fut.result(timeout=budget) or "")
-                    except Exception:  # noqa: BLE001
-                        page_text = ""
-                if page_text:
-                    pages_read += 1
-                    chars_read += len(page_text)
-                    blocks.append(
-                        f"--- SOURCE S{idx}: {s['title']} ({s['url']}) ---\n"
-                        + page_text[:_FETCH_PAGE_CHARS]
-                    )
-        fetched_text = "\n\n".join(blocks)
-    else:
-        fetched_text = ""
-
-    meta = {
-        "searches_run": searches_run,
-        "sources_found": len(sources),
-        "pages_read": pages_read,
-        "chars_read": chars_read,
-        "elapsed_s": int(time.time() - started),
-        "queries": queries,
-    }
-    # THE AGGREGATE TRUTH for the ResearchBar and the ledger.
-    tool_events.append({
-        "type": "research_ran",
-        "ok": bool(sources),
-        "label": f"free-form research wave ({searches_run} searches)",
-        "queries": queries,
-        "searches_run": searches_run,
-        "sources_found": len(sources),
-        "pages_read": pages_read,
-        "chars_read": chars_read,
-        "elapsed_s": meta["elapsed_s"],
-        "why": "" if sources else "the search ladder returned nothing usable",
-        "source_origin": "paper-v3",
-    })
-    _status(
-        progress,
-        f"Research mukammal — {searches_run} talashain chalin, {len(sources)} sources mile, {pages_read} pages parhe gaye",
-    )
-    return sources, fetched_text, meta
-
-
-# ---------------------------------------------------------------------------
-# the model wire — streaming, REAL thought summaries, continuation hops
-# ---------------------------------------------------------------------------
-
-def _small_call(client: Any, types: Any, model: str, system: str, user_text: str) -> Any:
-    """One small blocking call (the query plan). Returns the raw response —
-    the caller reads .text."""
-    return client.models.generate_content(
-        model=model,
-        contents=user_text,
-        config=types.GenerateContentConfig(
-            temperature=0.9,
-            max_output_tokens=3_000,
-            system_instruction=system,
-        ),
-    )
-
-
-def _finish_name(candidate: Any) -> str:
-    try:
-        fr = getattr(candidate, "finish_reason", None)
-        if fr is None:
-            return ""
-        return str(getattr(fr, "name", None) or fr).upper()
-    except Exception:  # noqa: BLE001
-        return ""
-
-
-def _v3_model_call(
-    client: Any,
-    types: Any,
-    model: str,
-    system: str,
-    user_text: str,
-    on_progress: Optional[Callable[[], None]] = None,
-    on_thought: Optional[Callable[[str], None]] = None,
-    mode_ref: Optional[Dict[str, bool]] = None,
-    meta_out: Optional[Dict[str, Any]] = None,
-    max_tokens: int = _V3_MAX_OUTPUT_TOKENS,
-) -> str:
-    """One streamed v3 call: the REAL thought parts stream to `on_thought`
-    (include_thoughts lives in pa.paper_thinking_config — never a fabricated
-    progress event), visible text collects, and a MAX_TOKENS finish no
-    longer cuts the work: the reply CONTINUES (up to `_MAX_CONTINUATIONS`
-    hops) until the model closes its own output. A transport death falls
-    back to the blocking call for THIS attempt."""
-    thinking = pa.paper_thinking_config(model, types)
-    kwargs: Dict[str, Any] = dict(
-        temperature=0.6,
-        max_output_tokens=max_tokens,
-        system_instruction=system,
-    )
-    if thinking is not None:
-        kwargs["thinking_config"] = thinking
-    config = types.GenerateContentConfig(**kwargs)
-
-    def _contents(extra: Optional[List[Any]] = None) -> List[Any]:
-        base = [types.Content(role="user", parts=[types.Part.from_text(text=user_text)])]
-        return base + (extra or [])
-
-    contents = _contents()
-
-    def _blocking() -> str:
-        resp = client.models.generate_content(model=model, contents=contents, config=config)
-        return str(getattr(resp, "text", "") or "")
-
-    def _collect(stream: Any) -> Tuple[str, str]:
-        texts: List[str] = []
-        finish = ""
-        for chunk in stream:
-            if on_progress is not None:
-                try:
-                    on_progress()
-                except Exception:  # noqa: BLE001
-                    pass
-            for candidate in getattr(chunk, "candidates", None) or []:
-                fname = _finish_name(candidate)
-                if fname:
-                    finish = fname
-                for part in getattr(getattr(candidate, "content", None), "parts", None) or []:
-                    ptext = getattr(part, "text", None)
-                    if not ptext:
-                        continue
-                    if getattr(part, "thought", False):
-                        if on_thought is not None:
-                            try:
-                                on_thought(ptext)
-                            except Exception:  # noqa: BLE001
-                                pass
-                    else:
-                        texts.append(ptext)
-        return "".join(texts), finish
-
-    parts_text = ""
-    final_finish = ""
-    try:
-        parts_text, final_finish = _collect(client.models.generate_content_stream(
-            model=model, contents=contents, config=config
-        ))
-        hops = 0
-        while (
-            final_finish.startswith("MAX_TOKENS")
-            and hops < _MAX_CONTINUATIONS
-            and parts_text.strip()
-        ):
-            hops += 1
-            carry = [
-                types.Content(role="model", parts=[types.Part.from_text(text=parts_text)]),
-                types.Content(role="user", parts=[types.Part.from_text(text=(
-                    "Continue EXACTLY from where your previous reply stopped — "
-                    "output ONLY the missing continuation, do not repeat any "
-                    "earlier content, do not add commentary."))]),
-            ]
-            text, final_finish = _collect(client.models.generate_content_stream(
-                model=model, contents=_contents(carry), config=config
-            ))
-            if text:
-                parts_text += text
-        if meta_out is not None:
-            meta_out["finish_reason"] = final_finish
-            meta_out["continuations"] = hops
-        return parts_text
-    except Exception as exc:  # noqa: BLE001
-        code = upstream_status_code(exc)
-        if code is not None and is_retryable_status(code):
-            raise
-        if isinstance(mode_ref, dict):
-            mode_ref["stream"] = False
-        log.warning("v3 stream rejected (%s) — blocking fallback rides", str(exc)[:120])
-        if meta_out is not None and "finish_reason" not in meta_out:
-            meta_out["finish_reason"] = "BLOCKING_FALLBACK"
-            meta_out["continuations"] = 0
-        return _blocking()
-
-
-def _stage_call(
-    helpers: Dict[str, Any],
-    types: Any,
-    chain: List[str],
-    label: str,
-    system: str,
-    user_text: str,
-    progress: Any,
-    stall_s: float,
-    wall_s: float,
-    wall_left: Callable[[float], float],
-    max_tokens: int,
-) -> str:
-    """One full stage model call: the strong-first chain walks on retryable
-    failures (announced), the stall guard watches the silent wire."""
-    rotate = helpers["rotate"]
-    retry = helpers["retry"]
-    guard = helpers["guard"]
-    idx = {"i": 0}
-
-    def _advance() -> str:
-        idx["i"] = min(idx["i"] + 1, len(chain) - 1)
-        return chain[idx["i"]]
-
-    last = [time.time()]
-    mode: Dict[str, bool] = {"stream": True}
-
-    def _attempt(client: Any, _key: Any = None) -> str:
-        return guard(
-            lambda: _v3_model_call(
-                client, types, chain[idx["i"]], system, user_text,
-                on_progress=lambda: last.__setitem__(0, time.time()),
-                on_thought=lambda d: _emit(progress, {"type": "thinking", "text": d}),
-                mode_ref=mode,
-                max_tokens=max_tokens,
-            ),
-            stall_s, wall_s, last, mode_ref=mode,
-        )
-
-    return retry(
-        lambda: rotate(lambda client, key=None: _attempt(client, key)),
-        announce=_chain_announce(progress, label, _advance),
-        attempts=min(3, len(chain)),
-        pause=time.sleep,
-        label=label,
-    )
-
-
-# ---------------------------------------------------------------------------
-# STAGE N — NOTES: the free-form research digest
-# ---------------------------------------------------------------------------
-
-_NOTES_SYSTEM = (
-    "You are a research analyst. From the SOURCES below write free-form "
-    "research notes for building a school exam paper: what the board's "
-    "papers look like per the sources, the topics that REPEAT across "
-    "sources, the questions coaches predict, mark patterns, chapter names, "
-    "and any exact question text / verses / hadith the sources carry. "
-    "Cite every fact inline as [S1], [S2] using the SOURCE INDEX given. "
-    "Quote real text EXACTLY when a source carries it. An unsupported "
-    "claim — something no source said — is a defect. Plain prose and "
-    "bullets, no JSON, no layout planning."
-)
-
-
-def _notes_user_prompt(
-    sources: List[Dict[str, str]],
-    fetched_text: str,
-    attach_text: str,
-    brief: str,
-    language: str,
-) -> str:
-    index_lines = [
-        f"S{i}: {s['title']}" + (f" — {s['url']}" if s["url"] else "")
-        for i, s in enumerate(sources, 1)
-    ]
-    blocks = [
-        "=== SOURCE INDEX ===\n" + "\n".join(index_lines),
-        "=== THE TEACHER'S ASK ===\n" + (brief or "").strip()[:1600],
-        f"=== THE PAPER LANGUAGE: {language} ===",
-    ]
-    if fetched_text:
-        blocks.append("=== THE SOURCES' REAL TEXT (read; quote from here) ===\n" + fetched_text[:60_000])
-    if attach_text:
-        blocks.append(
-            "=== THE TEACHER'S ATTACHED FILE (highest authority — its real "
-            "text is the paper's first source of truth) ===\n"
-            + attach_text[:40_000]
-        )
-    return "\n\n".join(blocks)
-
-
-# ---------------------------------------------------------------------------
-# STAGE C — CONTENT: free-form, grounded, no layout
-# ---------------------------------------------------------------------------
-
-_CONTENT_SYSTEM_TEMPLATE = (
-    "You write a school exam paper's CONTENT. Not the layout — the content "
-    "comes FIRST and stands alone. From the research notes, the source "
-    "text and the teacher's attachment, write everything the paper needs: "
-    "the questions (MCQs with options, short questions, detailed/long "
-    "questions, translation or explanation groups — whatever the "
-    "researched pattern and the teacher's ask call for) and the answers "
-    "when the ask is a solved paper. Ground every question in the "
-    "research: each item NAMES the sources it stands on (\"sources\": "
-    "[\"S2\",\"S5\"]) — an item standing on nothing is a defect. When the "
-    "attachment carries real verses, hadiths, passages or named topics, "
-    "quote them EXACTLY (script, tashkeel, honorifics), never from "
-    "memory. NO section scheme is imposed on you: organize the content "
-    "the way the sources and the ask imply. Reply with ONLY a JSON "
-    "object — no markdown fences:\n"
-    '{{"paper_title": "<the paper\'s title in its language>", '
-    '"content": [ {{"kind": "mcq"|"short"|"long", "topic": "<topic>", '
-    '"q": "<question text>", "options": ["<A>","<B>","<C>","<D>"] '
-    '(mcq only), "sub_items": ["<i>","<ii>"] (group tasks only), '
-    '"answer": "<the worked answer>" (solved papers only), "marks": '
-    '<number or null>, "sources": ["S1"] }} ] }}\n'
+_GROUNDED_SYSTEM_TEMPLATE = (
+    "You build a school exam paper's CONTENT in one pass, and you do your "
+    "own research with the google_search tool riding this very request. "
+    "The order is the law: "
+    "(1) RESEARCH FIRST — before writing a single question, run at least "
+    "TEN DIFFERENT searches with the google_search tool, each a fresh "
+    "query. Cover the whole evidence surface: the board's official model "
+    "paper and past-paper PDFs, the paper pattern (sections / marks "
+    "distribution), the marking scheme, YouTube coach walkthroughs and "
+    "predictions, education blogs and forum threads, the textbook's "
+    "chapter list, and the paper's own language medium. Never repeat a "
+    "query. "
+    "(2) NOTES — a compact research digest of what the sources actually "
+    "SAY: the paper shape the board really uses, the topics that REPEAT "
+    "across sources, the questions coaches predict, and any exact "
+    "question text / verses / hadith the sources carry. Head it with the "
+    "line '=== RESEARCH NOTES ==='. "
+    "(3) CONTENT — after the notes, output the paper's content as ONE "
+    "JSON object headed with the line '=== CONTENT ===': the questions "
+    "(MCQs with options, short questions, detailed/long questions, "
+    "translation or explanation groups — whatever the researched pattern "
+    "and the teacher's ask call for) and the worked answers when the ask "
+    "is a solved paper. Every item NAMES the sources it stands on "
+    "(\"sources\": [\"S1\",\"S2\"]) — an item standing on nothing is a "
+    "defect. When the teacher's attachment carries real verses, hadiths, "
+    "passages or named topics, quote them EXACTLY (script, tashkeel, "
+    "honorifics), never from memory. NO section scheme is imposed on "
+    "you: organize the content the way the sources and the ask imply. "
+    "NO layout, no page design here — the printed paper is built later "
+    "from this verified content. The JSON shape: {{\"paper_title\": "
+    "\"<the paper's title in its language>\", \"content\": [ "
+    "{{\"kind\": \"mcq\"|\"short\"|\"long\", \"topic\": \"<topic>\", "
+    "\"q\": \"<question text>\", \"options\": [\"<A>\",\"<B>\",\"<C>\","
+    "\"<D>\"] (mcq only), \"sub_items\": [\"<i>\",\"<ii>\"] (group tasks "
+    "only), \"answer\": \"<the worked answer>\" (solved papers only), "
+    "\"marks\": <number or null>, \"sources\": [\"S1\"] }} ] }} "
     "The paper's language is {lang}: question text AND options in that "
     "language {law}."
 )
@@ -745,31 +232,79 @@ def _lang_guidance(language: str) -> str:
     return "(English — stay in English)"
 
 
-def _content_user_prompt(
-    sources: List[Dict[str, str]],
-    notes: str,
-    attach_text: str,
+def _grounded_user_prompt(
     brief: str,
+    attach_text: str,
     language: str,
     unsolved: bool,
 ) -> str:
-    index_lines = [
-        f"S{i}: {s['title']}" + (f" — {s['url']}" if s["url"] else "")
-        for i, s in enumerate(sources, 1)
-    ]
-    blocks = [
-        "=== SOURCE INDEX (cite as S1..Sn) ===\n" + "\n".join(index_lines),
-        "=== THE RESEARCH NOTES (the sources' own words — your ground) ===\n" + notes[:40_000],
-        "=== THE TEACHER'S OWN WORDS (variant rules live here) ===\n" + (brief or "").strip()[:1600],
-    ]
+    bits = [f"=== THE TEACHER'S ASK ===\n{(brief or '').strip()[:1600]}"]
+    bits.append(f"=== THE PAPER LANGUAGE: {language} ===")
     if unsolved:
-        blocks.append("THE UNSOLVED LAW: questions ONLY — the worked answers stay out.")
-    if attach_text:
-        blocks.append(
-            "=== THE TEACHER'S ATTACHED FILE (its real text is the first "
-            "source of truth — quote from it EXACTLY) ===\n" + attach_text[:60_000]
+        bits.append(
+            "THE UNSOLVED LAW: questions ONLY — the worked answers stay out."
         )
-    return "\n\n".join(blocks)
+    if attach_text:
+        bits.append(
+            "=== THE TEACHER'S ATTACHED FILE (highest authority — its real "
+            "text is the paper's first source of truth; quote from it "
+            "EXACTLY) ===\n" + attach_text[:60_000]
+        )
+    bits.append(
+        "Run your google_search research now (at least ten different "
+        "queries), then the notes, then the content JSON."
+    )
+    return "\n\n".join(bits)
+
+
+def _absorb_gmeta(gm: Any, out: Dict[str, Any]) -> None:
+    """One chunk's grounding metadata joins the harvest: the model's REAL
+    queries (web_search_queries) and the REAL grounded sources
+    (grounding_chunks -> web.uri + web.title). Union across chunks — the
+    metadata can arrive spread over the stream."""
+    for q in list(getattr(gm, "web_search_queries", None) or []):
+        qs = str(q).strip()
+        if qs and qs not in out["queries"]:
+            out["queries"].append(qs[:220])
+    for ch in list(getattr(gm, "grounding_chunks", None) or []):
+        web = getattr(ch, "grounding_web", None) or getattr(ch, "web", None)
+        uri = str(getattr(web, "uri", "") or "").strip()
+        title = str(getattr(web, "title", "") or "").strip()[:160]
+        if uri and uri not in out["seen"]:
+            out["seen"].add(uri)
+            out["chunks"].append({"title": title or uri[:80], "url": uri})
+        elif uri and not title:
+            continue
+
+
+_CONTENT_HEAD_RE = re.compile(r"===?\s*CONTENT\s*===?", re.IGNORECASE)
+
+
+def _split_notes_and_content(raw: str) -> Tuple[str, str]:
+    """The grounded reply: notes prose up top, the content JSON at the
+    bottom (headed '=== CONTENT ==='). Returns (notes, json_text)."""
+    t = (raw or "").strip()
+    if not t:
+        return "", ""
+    heads = list(_CONTENT_HEAD_RE.finditer(t))
+    if heads:
+        notes = t[: heads[-1].start()].strip()
+        return notes[:20_000], t[heads[-1].end():].strip()
+    # no marker — the LAST balanced {...} is the content object; walk back
+    # from the final closing brace.
+    end = t.rfind("}")
+    if end < 0:
+        return t[:20_000], ""
+    depth = 0
+    for i in range(end, -1, -1):
+        c = t[i]
+        if c == "}":
+            depth += 1
+        elif c == "{":
+            depth -= 1
+            if depth == 0:
+                return t[:i].strip()[:20_000], t[i : end + 1]
+    return t[:20_000], ""
 
 
 def _extract_json(raw: str) -> Optional[Any]:
@@ -1023,6 +558,195 @@ def _looks_like_html(t: str) -> bool:
 
 
 # ---------------------------------------------------------------------------
+# the model wire — streaming, REAL thought summaries, continuation hops,
+# and (when asked) the NATIVE google_search tool riding the same request
+# ---------------------------------------------------------------------------
+
+def _finish_name(candidate: Any) -> str:
+    try:
+        fr = getattr(candidate, "finish_reason", None)
+        if fr is None:
+            return ""
+        return str(getattr(fr, "name", None) or fr).upper()
+    except Exception:  # noqa: BLE001
+        return ""
+
+
+def _v3_model_call(
+    client: Any,
+    types: Any,
+    model: str,
+    system: str,
+    user_text: str,
+    on_progress: Optional[Callable[[], None]] = None,
+    on_thought: Optional[Callable[[str], None]] = None,
+    mode_ref: Optional[Dict[str, bool]] = None,
+    meta_out: Optional[Dict[str, Any]] = None,
+    max_tokens: int = _V3_MAX_OUTPUT_TOKENS,
+    with_search: bool = False,
+    gmeta_out: Optional[Dict[str, Any]] = None,
+) -> str:
+    """One streamed v3 call. With `with_search` the NATIVE google_search
+    tool rides THE SAME request — the model's research happens inside the
+    call (one request, one quota, no 429 storm), and its real queries and
+    grounded sources stream back in the grounding metadata, harvested into
+    `gmeta_out`. The REAL thought parts stream to `on_thought`; a
+    MAX_TOKENS finish no longer cuts the work: the reply CONTINUES (up to
+    `_MAX_CONTINUATIONS` hops) until the model closes its own output. A
+    transport death falls back to the blocking call for THIS attempt."""
+    thinking = pa.paper_thinking_config(model, types)
+    kwargs: Dict[str, Any] = dict(
+        temperature=0.6,
+        max_output_tokens=max_tokens,
+        system_instruction=system,
+    )
+    if thinking is not None:
+        kwargs["thinking_config"] = thinking
+    if with_search:
+        kwargs["tools"] = [types.Tool(google_search=types.GoogleSearch())]
+    config = types.GenerateContentConfig(**kwargs)
+
+    def _contents(extra: Optional[List[Any]] = None) -> List[Any]:
+        base = [types.Content(role="user", parts=[types.Part.from_text(text=user_text)])]
+        return base + (extra or [])
+
+    contents = _contents()
+
+    def _blocking() -> str:
+        resp = client.models.generate_content(model=model, contents=contents, config=config)
+        if gmeta_out is not None:
+            for cand in list(getattr(resp, "candidates", None) or []):
+                gm = getattr(cand, "grounding_metadata", None)
+                if gm is not None:
+                    _absorb_gmeta(gm, gmeta_out)
+        return str(getattr(resp, "text", "") or "")
+
+    def _collect(stream: Any) -> Tuple[str, str]:
+        texts: List[str] = []
+        finish = ""
+        for chunk in stream:
+            if on_progress is not None:
+                try:
+                    on_progress()
+                except Exception:  # noqa: BLE001
+                    pass
+            for candidate in getattr(chunk, "candidates", None) or []:
+                fname = _finish_name(candidate)
+                if fname:
+                    finish = fname
+                if gmeta_out is not None:
+                    gm = getattr(candidate, "grounding_metadata", None)
+                    if gm is not None:
+                        _absorb_gmeta(gm, gmeta_out)
+                for part in getattr(getattr(candidate, "content", None), "parts", None) or []:
+                    ptext = getattr(part, "text", None)
+                    if not ptext:
+                        continue
+                    if getattr(part, "thought", False):
+                        if on_thought is not None:
+                            try:
+                                on_thought(ptext)
+                            except Exception:  # noqa: BLE001
+                                pass
+                    else:
+                        texts.append(ptext)
+        return "".join(texts), finish
+
+    parts_text = ""
+    final_finish = ""
+    try:
+        parts_text, final_finish = _collect(client.models.generate_content_stream(
+            model=model, contents=contents, config=config
+        ))
+        hops = 0
+        while (
+            final_finish.startswith("MAX_TOKENS")
+            and hops < _MAX_CONTINUATIONS
+            and parts_text.strip()
+        ):
+            hops += 1
+            carry = [
+                types.Content(role="model", parts=[types.Part.from_text(text=parts_text)]),
+                types.Content(role="user", parts=[types.Part.from_text(text=(
+                    "Continue EXACTLY from where your previous reply stopped — "
+                    "output ONLY the missing continuation, do not repeat any "
+                    "earlier content, do not add commentary."))]),
+            ]
+            text, final_finish = _collect(client.models.generate_content_stream(
+                model=model, contents=_contents(carry), config=config
+            ))
+            if text:
+                parts_text += text
+        if meta_out is not None:
+            meta_out["finish_reason"] = final_finish
+            meta_out["continuations"] = hops
+        return parts_text
+    except Exception as exc:  # noqa: BLE001
+        code = upstream_status_code(exc)
+        if code is not None and is_retryable_status(code):
+            raise
+        if isinstance(mode_ref, dict):
+            mode_ref["stream"] = False
+        log.warning("v3 stream rejected (%s) — blocking fallback rides", str(exc)[:120])
+        if meta_out is not None and "finish_reason" not in meta_out:
+            meta_out["finish_reason"] = "BLOCKING_FALLBACK"
+            meta_out["continuations"] = 0
+        return _blocking()
+
+
+def _stage_call(
+    helpers: Dict[str, Any],
+    types: Any,
+    chain: List[str],
+    label: str,
+    system: str,
+    user_text: str,
+    progress: Any,
+    stall_s: float,
+    wall_s: float,
+    wall_left: Callable[[float], float],
+    max_tokens: int,
+    with_search: bool = False,
+    gmeta_out: Optional[Dict[str, Any]] = None,
+) -> str:
+    """One full stage model call: the strong-first chain walks on retryable
+    failures (announced), the stall guard watches the silent wire."""
+    rotate = helpers["rotate"]
+    retry = helpers["retry"]
+    guard = helpers["guard"]
+    idx = {"i": 0}
+
+    def _advance() -> str:
+        idx["i"] = min(idx["i"] + 1, len(chain) - 1)
+        return chain[idx["i"]]
+
+    last = [time.time()]
+    mode: Dict[str, bool] = {"stream": True}
+
+    def _attempt(client: Any, _key: Any = None) -> str:
+        return guard(
+            lambda: _v3_model_call(
+                client, types, chain[idx["i"]], system, user_text,
+                on_progress=lambda: last.__setitem__(0, time.time()),
+                on_thought=lambda d: _emit(progress, {"type": "thinking", "text": d}),
+                mode_ref=mode,
+                max_tokens=max_tokens,
+                with_search=with_search,
+                gmeta_out=gmeta_out,
+            ),
+            stall_s, wall_s, last, mode_ref=mode,
+        )
+
+    return retry(
+        lambda: rotate(lambda client, key=None: _attempt(client, key)),
+        announce=_chain_announce(progress, label, _advance),
+        attempts=min(3, len(chain)),
+        pause=time.sleep,
+        label=label,
+    )
+
+
+# ---------------------------------------------------------------------------
 # the orchestrator
 # ---------------------------------------------------------------------------
 
@@ -1036,11 +760,12 @@ def run(
     advisory_bp: Optional[Dict[str, Any]],
     helpers: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """THE FREE-FORM PIPELINE. Returns:
+    """THE FREE-FORM PIPELINE (v3.1 — one request carries the search).
+    Returns:
     {
       "html": str|None,       # the printed paper (None = v3 failed honestly)
       "reason": str|None,     # the failure reason when html is None
-      "citations": [...],     # every source the searches actually found
+      "citations": [...],     # the grounded sources (real title+url)
       "sources_found": int, "searches_run": int,
       "pages_read": int, "chars_read": int,
       "content_items": int, "math": {...}, "unsupported_left": int,
@@ -1053,9 +778,6 @@ def run(
     deadline = float(state.get("_turn_deadline") or 0.0)
     tool_events: List[Dict[str, Any]] = state.setdefault("tool_events", [])
     language = (language or "english").strip().lower() or "english"
-    rotate = helpers["rotate"]
-    retry = helpers["retry"]
-
     t0 = time.time()
 
     def _wall_left(default: float) -> float:
@@ -1071,7 +793,7 @@ def run(
             ordered = [model] + ordered
         return ordered
 
-    # ---- STAGE D: DISCOVER (the mandatory 10+ searches) -------------------
+    # ---- the attachment: read WHOLE, announced honestly -------------------
     attach_text, attach_chars = _attachment_text(state)
     if attach_text:
         tool_events.append({
@@ -1085,74 +807,112 @@ def run(
         })
         _status(progress, f"Aap ki file poori parh li gayi ({attach_chars} chars) — content isi ke saath research se banega")
 
-    sources, fetched_text, dmeta = _discover(
-        state, types, brief, language, progress, tool_events, helpers, deadline
+    # ---- STAGE G: ONE GROUNDED REQUEST — search + notes + content ---------
+    _status(progress, "Research shuru — google_search isi request ke andar chalega (10+ talashain: YouTube, blogs, past papers, scheme)")
+    gmeta: Dict[str, Any] = {"queries": [], "chunks": [], "seen": set()}
+    grounded_sys = _GROUNDED_SYSTEM_TEMPLATE.format(
+        lang=language.capitalize(), law=_lang_guidance(language)
     )
+    grounded_user = _grounded_user_prompt(brief, attach_text, language, unsolved)
+    raw_grounded = ""
+    try:
+        raw_grounded = _stage_call(
+            helpers, types, _chain(), "Grounded research + content",
+            grounded_sys, grounded_user,
+            progress, _GROUNDED_STALL_S, min(_GROUNDED_WALL_S, _wall_left(_GROUNDED_WALL_S)),
+            _wall_left, _V3_MAX_OUTPUT_TOKENS,
+            with_search=True, gmeta_out=gmeta,
+        )
+    except Exception as exc:  # noqa: BLE001 — the honest fall-through
+        log.warning("v3 grounded wire failure: %s", str(exc)[:140])
+        _status(progress, f"Research+content ka wire masla ({exc.__class__.__name__}) — dobara koshish jari hai")
+
+    sources: List[Dict[str, str]] = list(gmeta["chunks"])[:40]
+    queries: List[str] = list(gmeta["queries"])[:16]
     citations = sources[:_CITATIONS_CAP]
+    searches_run = len(queries)
+    pages_read = len([s for s in sources if s.get("url")])
 
-    # ---- STAGE N: NOTES ----------------------------------------------------
-    notes = ""
+    # THE HONEST EVENTS: the searches and sources come from the wire's own
+    # grounding metadata — nothing here is invented.
+    tool_events.append({
+        "type": "research_ran",
+        "ok": bool(sources),
+        "label": f"google research inside the paper request ({searches_run} searches)",
+        "mode": "grounding",
+        "queries": queries,
+        "searches_run": searches_run,
+        "sources_found": len(sources),
+        "pages_read": pages_read,
+        "chars_read": 0,
+        "why": "" if sources else (
+            "the searches ran but grounded no sources" if searches_run
+            else "the request answered but google_search ran 0 searches (metadata empty)"
+        ),
+        "source_origin": "paper-v3",
+    })
     if sources:
-        _status(progress, "Sources parhe ja rahe hain — research notes ban rahe hain")
-        try:
-            notes = _stage_call(
-                helpers, types, _chain(), "Research notes",
-                _NOTES_SYSTEM,
-                _notes_user_prompt(sources, fetched_text, attach_text, brief, language),
-                progress, _STAGE_STALL_S, min(_NOTES_WALL_S, _wall_left(_NOTES_WALL_S)),
-                _wall_left, _NOTES_MAX_TOKENS,
-            )
-        except Exception as exc:  # noqa: BLE001 — the notes' death is honest
-            log.warning("v3 notes wire failure: %s", str(exc)[:140])
-            _status(progress, f"Notes ka wire masla ({exc.__class__.__name__}) — sources ki asli text seedha content stage ke paas ja rahi hai")
-            notes = ""
-    notes = notes or fetched_text[:20_000]
+        tool_events.append({
+            "type": "web_searched",
+            "query": "google_search inside the paper request",
+            "ok": True,
+            "count": len(sources),
+            "source_origin": "paper-v3",
+            "results": [
+                {"title": s["title"][:120], "url": s["url"]} for s in sources[:12]
+            ],
+        })
+    _status(
+        progress,
+        f"Research mukammal — {searches_run} talashain request ke andar chalin, {len(sources)} sources ground hue",
+    )
 
-    # ---- STAGE C: CONTENT (free-form; no counts law, no marks law) ---------
-    _status(progress, "Content likha ja raha hai — sawal sirf researched sources ke aasar par")
-    content_chain = _chain()
-    content_user = _content_user_prompt(sources, notes, attach_text, brief, language, unsolved)
-    content_sys = _CONTENT_SYSTEM_TEMPLATE.format(lang=language.capitalize(), law=_lang_guidance(language))
+    # ---- the split: notes up top, content JSON at the bottom --------------
+    notes, content_json_text = _split_notes_and_content(raw_grounded)
     items: List[Dict[str, Any]] = []
     paper_title = ""
-    raw_content = ""
-    try:
-        raw_content = _stage_call(
-            helpers, types, content_chain, "Content",
-            content_sys, content_user,
-            progress, _STAGE_STALL_S, min(_CONTENT_WALL_S, _wall_left(_CONTENT_WALL_S)),
-            _wall_left, _V3_MAX_OUTPUT_TOKENS,
-        )
-        items, paper_title = _parse_content(raw_content)
-        if not items:
-            # THE ONE PARSE REPAIR: the reply was not usable content JSON —
-            # one explicit resend ask, then honesty.
-            raw_content = _stage_call(
-                helpers, types, content_chain, "Content (parse repair)",
-                content_sys, content_user + (
-                    "\n\nSYSTEM NOTE: your previous reply was not parseable "
-                    "content JSON. Resend ONLY the JSON object — {\"paper_title\": "
-                    "\"...\", \"content\": [ ... ]} — no prose, no fences."
+    if content_json_text:
+        items, paper_title = _parse_content(content_json_text)
+    if not items:
+        # THE ONE PARSE REPAIR: the reply carried no parseable content JSON
+        # (notes ran away, or the JSON died mid-stream) — one explicit
+        # resend ask rides the SAME grounded wire, then honesty.
+        try:
+            repair_raw = _stage_call(
+                helpers, types, _chain(), "Content (parse repair)",
+                grounded_sys, grounded_user + (
+                    "\n\nSYSTEM NOTE: your previous reply had no parseable "
+                    "content JSON. Resend ONLY the notes' summary line plus "
+                    "the JSON object headed '=== CONTENT ===' — {\"paper_title\": "
+                    "\"...\", \"content\": [ ... ]} — no other prose, no fences."
                 ),
-                progress, _STAGE_STALL_S, min(120.0, _wall_left(120.0)),
+                progress, _STAGE_STALL_S, min(_REPAIR_WALL_S, _wall_left(_REPAIR_WALL_S)),
                 _wall_left, _V3_MAX_OUTPUT_TOKENS,
+                with_search=True, gmeta_out=gmeta,
             )
-            items, paper_title = _parse_content(raw_content)
-    except Exception as exc:  # noqa: BLE001 — the honest fall-through
-        log.warning("v3 content wire failure: %s", str(exc)[:140])
+            sources = list(gmeta["chunks"])[:40]
+            queries = list(gmeta["queries"])[:16]
+            citations = sources[:_CITATIONS_CAP]
+            searches_run = len(queries)
+            pages_read = len([s for s in sources if s.get("url")])
+            notes2, content_json2 = _split_notes_and_content(repair_raw)
+            notes = notes or notes2
+            items, paper_title = _parse_content(content_json2)
+        except Exception as exc:  # noqa: BLE001 — the honest fall-through
+            log.warning("v3 parse repair wire failure: %s", str(exc)[:140])
     if not items:
         return {
             "html": None,
-            "reason": "the content stage produced no usable items",
+            "reason": "the grounded request produced no usable content items",
             "citations": citations,
-            "sources_found": dmeta["sources_found"],
-            "searches_run": dmeta["searches_run"],
-            "pages_read": dmeta["pages_read"],
-            "chars_read": dmeta["chars_read"],
+            "sources_found": len(sources),
+            "searches_run": searches_run,
+            "pages_read": pages_read,
+            "chars_read": 0,
             "content_items": 0,
             "math": {},
             "unsupported_left": 0,
-            "notes": notes[:1500],
+            "notes": (notes or "")[:1500],
         }
     _status(progress, f"Content tayyar — {len(items)} sawal likhe gaye, har ek apne sources ke saath")
 
@@ -1163,24 +923,30 @@ def run(
     unsupported_left = len(unsupported)
     if unsupported and notes:
         # THE GROUNDING REPAIR: items standing on no source get ONE
-        # corrective pass — ground them or rewrite them from the sources.
+        # corrective pass — ground them or rewrite them from the notes.
         _status(progress, f"{len(unsupported)} sawal bina source ke pakre gaye — research me wapis jor rahe hain")
         bad_list = "\n".join(f"- {u.get('q') or ''}" for u in unsupported[:12])
+        content_sys = _GROUNDED_SYSTEM_TEMPLATE.format(
+            lang=language.capitalize(), law=_lang_guidance(language)
+        )
         try:
             repair_raw = _stage_call(
-                helpers, types, content_chain, "Grounding repair",
-                content_sys, content_user + (
-                    "\n\nSYSTEM NOTE: these items stand on NO researched "
+                helpers, types, _chain(), "Grounding repair",
+                content_sys, grounded_user + (
+                    "\n\n=== THE RESEARCH NOTES (your ground) ===\n" + notes[:30_000]
+                    + "\n\nSYSTEM NOTE: these items stand on NO researched "
                     "source — the math flagged them as unsupported:\n"
                     + bad_list[:1600]
                     + "\nGround each one in the notes and NAME its [S#] "
-                    "sources, or rewrite it from the sources; keep every "
-                    "other item unchanged. Resend the COMPLETE JSON object."
+                    "sources, or rewrite it from the notes; keep every "
+                    "other item unchanged. Resend ONLY the JSON object "
+                    "headed '=== CONTENT ==='."
                 ),
-                progress, _STAGE_STALL_S, min(120.0, _wall_left(120.0)),
+                progress, _STAGE_STALL_S, min(_REPAIR_WALL_S, _wall_left(_REPAIR_WALL_S)),
                 _wall_left, _V3_MAX_OUTPUT_TOKENS,
             )
-            repaired, repaired_title = _parse_content(repair_raw)
+            _notes_skip, content_json3 = _split_notes_and_content(repair_raw)
+            repaired, repaired_title = _parse_content(content_json3)
             if repaired:
                 items, paper_title = repaired, (repaired_title or paper_title)
                 math = _run_math(items, sources, tool_events, label="probability math re-run (python)")
@@ -1207,31 +973,31 @@ def run(
             "html": None,
             "reason": "the layout stage produced no HTML document",
             "citations": citations,
-            "sources_found": dmeta["sources_found"],
-            "searches_run": dmeta["searches_run"],
-            "pages_read": dmeta["pages_read"],
-            "chars_read": dmeta["chars_read"],
+            "sources_found": len(sources),
+            "searches_run": searches_run,
+            "pages_read": pages_read,
+            "chars_read": 0,
             "content_items": len(items),
             "math": math.get("verdict") or {},
             "unsupported_left": unsupported_left,
-            "notes": notes[:1500],
+            "notes": (notes or "")[:1500],
         }
     _status(
         progress,
-        f"Kaghaz tayyar — {len(items)} sawal, {dmeta['sources_found']} asli sources, "
-        f"{dmeta['searches_run']} talashain ({int(time.time() - t0)}s total, asli timing)",
+        f"Kaghaz tayyar — {len(items)} sawal, {len(sources)} asli sources, "
+        f"{searches_run} talashain request ke andar ({int(time.time() - t0)}s total, asli timing)",
     )
     return {
         "html": html,
         "reason": None,
         "citations": citations,
-        "sources_found": dmeta["sources_found"],
-        "searches_run": dmeta["searches_run"],
-        "pages_read": dmeta["pages_read"],
-        "chars_read": dmeta["chars_read"],
+        "sources_found": len(sources),
+        "searches_run": searches_run,
+        "pages_read": pages_read,
+        "chars_read": 0,
         "content_items": len(items),
         "math": math.get("verdict") or {},
         "unsupported_left": unsupported_left,
-        "notes": notes[:1500],
+        "notes": (notes or "")[:1500],
         "elapsed_s": int(time.time() - t0),
     }

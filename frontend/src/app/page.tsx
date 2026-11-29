@@ -2147,6 +2147,28 @@ export default function ChatPage() {
           setPendingFiles(turnFiles ?? []);
           setFailedSend({ text, files: turnFiles });
           setError(friendlyError(e));
+          // THE FAILURE LIVES IN THE TRANSCRIPT (2026-12 UX law): the
+          // banner fades in 5.5s and the rose card in 12s (the calm law,
+          // kept) — but a turn the SERVER SAW left its honest story in the
+          // session transcript (the teacher's words + the assistant's
+          // plain-language error, already saved server-side). Adopt that
+          // session so the failure stays readable after the cards fade —
+          // never an empty hero holding a composer full of unexplained
+          // words (the "sent and got nothing" dead-end, found live).
+          const adoptId = turnTargetIdRef.current;
+          if (adoptId) {
+            try {
+              const adopted = await fetchComposeSession(adoptId);
+              if (adopted && (adopted.messages || []).length > 0 && turnOwnsView()) {
+                saveLocalChat(adopted);
+                rememberSession(sessionSummaryOf(adopted));
+                setSession(adopted);
+                setUrlSession(adopted.id, "replace");
+              }
+            } catch {
+              /* a truly dead session — the cards' story stands alone */
+            }
+          }
         }
         return null;
       } finally {
@@ -4004,7 +4026,13 @@ export default function ChatPage() {
               chat brain on the label, the brains sheet on the tap. The
               Settings ▸ Advanced fold stays in sync (same store). */}
           <button
-            onClick={() => setModelPickerOpen(true)}
+            onClick={() => {
+              // THE ONE-SHEET LAW (2026-12 UX fix): the model picker opened
+              // BEHIND the still-open Settings modal — two stacked layers
+              // fighting for the same teacher. Opening one closes the other.
+              setSettingsOpen(false);
+              setModelPickerOpen(true);
+            }}
             className="h-9 px-2 sm:px-2.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition shrink-0"
             title="Model selector — Quill ka chat brain aur paper engine chunein"
             aria-label="Model selector kholen"

@@ -319,38 +319,34 @@ def test_composer_call_carries_code_execution_for_probability_math():
 
 
 def test_search_waves_ask_twelve_results_and_carry_the_search_lesson():
-    """THE TEN-SOURCE FLOOR (updated to the v3 free-form engine, 2026-12):
-    every wave asks 12 results per probe (dedup lands >=10), the BSEK wave
-    still runs its SIX probes — and the DISCOVER stage now runs 10+
-    searches with the model ASKING ITS OWN questions plus coded boosters
-    for the surfaces (YouTube, blogs, PDFs, forums) the old waves missed
-    (user mandate: 'do more than 10 searches and find more reliable
-    sources ... it's somehow not searching youtube, blogs')."""
+    """THE SINGLE-REQUEST RESEARCH LAW (2026-12, user mandate verbatim:
+    'use web search in one single and same as paper generating request so
+    no 429 error'): the OLD pre-turn search storms (the BSEK six-probe
+    wave, the board-pattern wave, the predictor prefetch and the v3
+    14-probe wave) are DELETED from the paper turn — ~25 parallel search
+    calls on one shared key pool is exactly what answered 429
+    RESOURCE_EXHAUSTED. The paper engine's FIRST call now carries the
+    NATIVE google_search tool: Gemini runs its own 10+ searches INSIDE
+    the same request that writes the content. The chat agent's OWN
+    interactive web_search tool keeps its 12-result ask (different lane)."""
     import inspect
     src = inspect.getsource(bs.search_web)
     assert "max_results: int = 12" in src
     agent_src = inspect.getsource(ca)
-    # the BSEK wave probes ask 12
-    assert "ex.submit(bs.search_web, q, 12)" in agent_src
-    # the wave's query list carries the six lesson shapes
-    for lesson in (
-        "model paper {year}",
-        "past papers BSEK Karachi last 5 years",
-        "paper pattern sections marks distribution",
-        "marking scheme {year}",
-        "sindh textbook board {subject} class {cls} book chapters",
-        "youtube {subject} class {cls} book past papers model papers {year}",
-    ):
-        assert lesson in agent_src, lesson
-    # THE FREE-FORM SEARCH LAW (v3): the agent prompt teaches research-first
-    # with the engine asking its own questions across 10+ searches
-    assert "10+ live web searches" in ca.AGENT_SYSTEM_PROMPT
-    assert "ASKS ITS OWN research questions" in ca.AGENT_SYSTEM_PROMPT
+    # THE DEAD WAVES: no compose_agent wave submits parallel probes anymore
+    assert "ex.submit(bs.search_web, q, 12)" not in agent_src
+    assert "_bsek_mandatory_research" not in agent_src
+    assert "research_board_pattern" not in agent_src
+    # the paper-turn predictor prefetch is gated OFF exam asks
+    assert "not _exam_ask(_paper_brief)" in agent_src
+    # THE SINGLE-REQUEST LAW in the engine: the native tool rides the call
     engine_src = inspect.getsource(v3mod)
-    assert engine_src.count("bs.search_web, q, 10") >= 1  # the discover wave
+    assert "google_search=types.GoogleSearch()" in engine_src
     assert "_MIN_SEARCHES = 10" in engine_src  # the structural floor
-    assert "youtube" in engine_src and "blog" in engine_src  # the surfaces
-    # the agent's own web_search tool asks 12 and lists 12 in the citations bar
+    assert "with_search" in engine_src  # the same-request switch
+    assert "YouTube" in engine_src and "blogs" in engine_src  # the surfaces
+    assert "web_search_queries" in engine_src  # the REAL queries harvested
+    # the chat agent's own interactive web_search tool asks 12 (unchanged)
     assert "bs.search_web(query, 12)" in agent_src
     # the excerpts ride real context, not the 240-char keyhole
     blueprint_src = inspect.getsource(pb)

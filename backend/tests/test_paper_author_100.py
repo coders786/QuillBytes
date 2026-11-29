@@ -576,7 +576,7 @@ def test_engine_rides_walk_the_full_chain(monkeypatch):
 
     def _dying_then_lite(client, types, model, system, user_text,
                          on_progress=None, on_thought=None, mode_ref=None,
-                         meta_out=None, max_tokens=1000):
+                         meta_out=None, max_tokens=1000, **kwargs):
         seen["models"].append(model)
         if model != "gemini-3.5-flash-lite":
             exc = RuntimeError("503 UNAVAILABLE high demand")

@@ -15,11 +15,17 @@
  * meal is local. First-ever visit needs the network once (same as any
  * YouTube download); after that, airplane mode opens the app.
  */
-const SHELL = "sd-shell-v1";
-const ASSETS = "sd-assets-v1";
-const IMAGES = "sd-img-v1";
+const SHELL = "sd-shell-v2";
+const ASSETS = "sd-assets-v2";
+const IMAGES = "sd-img-v2";
 const IMG_MAX = 60;
-const NAV_TIMEOUT = 4000;
+// THE STALE-SHELL LAW (2026-12 UX fix, found live): a 4s fuse answered a
+// slow server (cold serverless function, a dev recompile) with the CACHED
+// shell — the teacher kept using the OLD app after every deploy and every
+// fix "did not work". ONLINE the truth is worth waiting for: a 10s fuse
+// still parachute-catches a dead wire, but never outruns a slow one.
+// OFFLINE the cache answers instantly (the YouTube law stays).
+const NAV_ONLINE_TIMEOUT = 10000;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -66,12 +72,20 @@ self.addEventListener("fetch", (event) => {
   // THE HONESTY LAW: /api/* passes straight through, untouched.
   if (url.pathname.startsWith("/api/")) return;
 
-  // Navigations: network-first with a short fuse, cache as the parachute.
+  // Navigations: network-first, cache as the parachute. ONLINE: 10s fuse
+  // (the stale-shell law — never outrun a slow-but-alive server). OFFLINE:
+  // the cache answers instantly.
   if (req.mode === "navigate") {
+    const online =
+      typeof navigator === "undefined" || navigator.onLine !== false;
+    const fuse = online ? NAV_ONLINE_TIMEOUT : 0;
     event.respondWith(
       (async () => {
         try {
-          const res = await withTimeout(fetch(req), NAV_TIMEOUT);
+          const res =
+            fuse > 0
+              ? await withTimeout(fetch(req), fuse)
+              : await fetch(req);
           if (
             res &&
             res.ok &&

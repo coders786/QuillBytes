@@ -35,6 +35,11 @@ type ResearchRun = {
   sources_found: number;
   pages_read: number;
   chars_read: number;
+  /** mode: "grounding" — the searches ran INSIDE the paper request via
+   *  the native google_search tool (the single-request law); the bar
+   *  renders the honest grounded phrasing, never "0 chars read". */
+  mode?: "grounding" | string;
+  searches_run: number;
   why?: string;
   cached?: boolean;
 };
@@ -119,6 +124,8 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           sources_found: Number(e.sources_found || 0),
           pages_read: Number(e.pages_read || 0),
           chars_read: Number(e.chars_read || 0),
+          mode: e.mode ? String(e.mode) : undefined,
+          searches_run: Number(e.searches_run || 0),
           why: e.why ? String(e.why) : undefined,
           cached: e.cached === true,
         })),
@@ -183,7 +190,9 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
             <Search className="w-3.5 h-3.5 shrink-0" />
             Research ·{" "}
             {research.every((r) => r.ok)
-              ? `${research.reduce((a, r) => a + r.pages_read, 0)} pages read`
+              ? research.some((r) => r.mode === "grounding")
+                ? `${research.reduce((a, r) => a + r.sources_found, 0)} sources`
+                : `${research.reduce((a, r) => a + r.pages_read, 0)} pages read`
               : "no answer"}
             <span className={research.every((r) => r.ok) ? "text-emerald-600" : "text-amber-600"}>
               {research.every((r) => r.ok) ? "✓" : "!"}
@@ -296,8 +305,9 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
                     )}
                   </span>
                   <span className="block text-[11px] text-zinc-500">
-                    {r.sources_found} sources found · {r.pages_read} pages actually read ·{" "}
-                    {r.chars_read.toLocaleString()} chars of real text
+                    {r.mode === "grounding"
+                      ? `${r.searches_run} google searches ran INSIDE the paper request · ${r.sources_found} sources grounded (Google's own index — YouTube, blogs, forums included)`
+                      : `${r.sources_found} sources found · ${r.pages_read} pages actually read${r.chars_read > 0 ? ` · ${r.chars_read.toLocaleString()} chars of real text` : ""}`}
                   </span>
                   {r.queries.length > 0 && (
                     <span className="block mt-1 text-[10px] font-mono text-zinc-400 leading-snug">

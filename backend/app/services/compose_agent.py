@@ -486,7 +486,7 @@ ROUTING EXAMPLES (read them as law):
   3. No attachment + "make a leave application" → lane="create".
 The explicit copy words + an attachment FORCE copy even if you first thought create — a paraphrased "copy" is the one unforgivable output.
 
-### PAPER ETIQUETTE — FREE-FORM: RESEARCH FIRST, CONTENT FIRST, LAYOUT LAST (hard, the 2026-12 mandate: "delete the whole paper making pipelines and prompts ... never enforcing rules of scheme, layout or any paper related material collection"): the engine that builds papers under you now runs in ONE free order — it ASKS ITS OWN research questions (10+ live web searches: official model papers, past-paper PDFs, YouTube coach walkthroughs, blogs, forums, textbook chapters), READS the top pages, writes the paper's CONTENT from those sources with every question naming the sources it stands on, runs the probability math on that content in real Python, and ONLY THEN arranges a layout. No pre-coded scheme, section count, marks map or layout template may dictate the paper — the researched sources, the teacher's attachment and their own words are the only inputs. If the research shows the board's real shape, follow it because the SOURCES say so; if no scheme is found, design the paper freely from the syllabus topics the sources carry. When the ask is genuinely ambiguous (board, class, chapters) you may still ask — at most THREE one-liners in a <clarify> card, only what the words, intake and attachment leave unanswered; when the ask is clear enough to build with honest assumptions, DO NOT ask — state the assumption and build in the same turn.
+### PAPER ETIQUETTE — FREE-FORM: RESEARCH FIRST, CONTENT FIRST, LAYOUT LAST (hard, the 2026-12 mandates: "delete the whole paper making pipelines and prompts ... never enforcing rules of scheme, layout or any paper related material collection" + "use web search in one single and same as paper generating request so no 429 error"): the engine that builds papers under you now runs in ONE free order and ONE request — its FIRST model call carries the NATIVE google_search tool, so the model runs its own 10+ DIFFERENT searches INSIDE the same request that then writes the paper's CONTENT (official model papers, past-paper PDFs, marking schemes, YouTube coach walkthroughs, blogs, forums, textbook chapters — Google's own index, never our scraper; the real queries and sources come back in the grounding metadata), every question names the sources it stands on, the probability math runs on that content in real Python, and ONLY THEN is a layout arranged. No pre-coded scheme, section count, marks map or layout template may dictate the paper — the grounded sources, the teacher's attachment and their own words are the only inputs. If the research shows the board's real shape, follow it because the SOURCES say so; if no scheme is found, design the paper freely from the syllabus topics the sources carry. When the ask is genuinely ambiguous (board, class, chapters) you may still ask — at most THREE one-liners in a <clarify> card, only what the words, intake and attachment leave unanswered; when the ask is clear enough to build with honest assumptions, DO NOT ask — state the assumption and build in the same turn.
 
 ### THE PAPER IS GROUNDED, NOT REMEMBERED (hard — the anti-hallucination law): every question stands on a source this turn — the research notes the engine reads (tagged S1..Sn), the teacher's attachment, or the teacher's own words. Real verses, hadiths, passages and question text come FROM those sources EXACTLY (script, tashkeel, honorifics), never from memory. An item standing on nothing is a defect — the math stage flags it and the engine re-grounds it. NEVER label a question "from a real past paper" unless a source showed it; predictor/coach material is mined for patterns, never printed as fact.
 
@@ -787,342 +787,6 @@ def _prediction_query(user_text: str, intake: Optional[Dict[str, Any]]) -> str:
     return " ".join(bits)[:200]
 
 
-# ---------------------------------------------------------------------------
-# THE MANDATORY BSEK RESEARCH (#104, the user's exact words: "it should
-# research the web pattern which is like the given attached pdf, just make
-# it use web search and code execution tool ... usually search the web for
-# youtube videos of the required subject book past papers and current year
-# model papers" + "not researching ... skim the webs ... not preferred").
-# For every Board of Secondary Education Karachi paper a DETERMINISTIC
-# pre-research wave runs BEFORE any section is written — never optional,
-# never skipped, never left to the model's own judgement:
-#
-#   1. "{board} {class} {subject} model paper {year}"            (search_web)
-#   2. "{subject} class {class} past papers BSEK Karachi"        (search_web)
-#   3. "youtube {subject} class {class} book past papers model papers {year}"
-#      (search_web)
-#   4. find_youtube("{subject} class {class} book past papers model papers {year}")
-#
-# The results land as ONE 'bsek_research' bundle, cached per
-# (board, class, subject, year) with a SHORT 24h TTL (the "current year"
-# stays fresh), the whole wave capped at ~12s with ~5s per probe, and the
-# facts ride into EVERY section prompt: the blueprint's research_note (the
-# sectioned round reads it) AND state["book_sources"] (bs.author_note's
-# digest). A dead wave prints the honest "research unavailable" marker —
-# a fabricated pattern is never written.
-# ---------------------------------------------------------------------------
-
-_BSEK_RESEARCH_TTL_HOURS = 24
-# THE TEN-SOURCE WALLS (user mandate, 2026-12: "searching 10 sources is the
-# minimum cap to hit if possible"): the wave now runs SIX search probes +
-# the YouTube finder + the past-paper fetcher in ONE parallel burst — six
-# 12-result probes deduped across hosts is what lands a double-digit source
-# sheet. The old 12s wall choked before the deep probes even answered; 24s
-# still sits far inside the 282s turn deadline.
-_BSEK_RESEARCH_WALL_S = 24.0
-_BSEK_RESEARCH_PROBE_S = 10.0
-# probes above the worker count just queue — six searches + yt + papers
-_BSEK_RESEARCH_WORKERS = 8
-
-
-def _bsek_subject_slug(blueprint: Dict[str, Any], intake: Optional[Dict[str, Any]], user_text: str) -> str:
-    """The research subject words: the intake's subject first, the teacher's
-    own opening words as filler, a safe slug for the cache key."""
-    sub = str((intake or {}).get("subject_name") or "").strip()
-    if not sub:
-        words = [w for w in re.split(r"\s+", (user_text or "")) if w][:6]
-        sub = " ".join(words)
-    slug = re.sub(r"[^a-z0-9\u0600-\u06FF]+", "-", (sub or "subject").lower()).strip("-")
-    return (slug or "subject")[:60]
-
-
-def _bsek_research_facts(bundle: Any) -> str:
-    """The wave's sources as the compact facts line the prompts ride —
-    titles only in the note (the URLs stay in the bundle's material).
-    THE TEN-SOURCE LAW (2026-12): up to 14 titles ride (the old [:6] hid
-    half the wave's evidence sheet from the round-read prompts)."""
-    if not isinstance(bundle, dict) or bundle.get("status") != "ready":
-        return ""
-    bits: List[str] = []
-    for m in (bundle.get("material") or [])[:14]:
-        if isinstance(m, dict):
-            t = str(m.get("title") or "").strip()
-            if t:
-                bits.append(t[:110])
-    return " | ".join(bits)
-
-
-def _bsek_mandatory_research(
-    db: Any,
-    blueprint: Dict[str, Any],
-    intake: Optional[Dict[str, Any]],
-    user_text: str,
-    progress: Optional[Any] = None,
-    institution_id: Optional[str] = None,
-) -> Optional[Dict[str, Any]]:
-    """THE BSEK PRE-RESEARCH WAVE (#104). Deterministic: the SAME four
-    probes for every BSEK paper, cached per (board, class, subject, year),
-    wall-capped, failure-honest. Returns the bundle (ready or honestly
-    empty) — never raises, never invents."""
-    try:
-        year = bs.prediction_year()
-    except Exception:  # noqa: BLE001 — a sick clock never kills research
-        year = datetime.now(timezone.utc).year
-    cls = str(
-        blueprint.get("class_num")
-        or (intake or {}).get("class_or_grade")
-        or "9"
-    )
-    subject = _bsek_subject_slug(blueprint, intake, user_text)
-    board = str((intake or {}).get("board") or "BSEK Karachi").strip() or "BSEK Karachi"
-    key = f"bresearch::bsek::{cls}::{subject}::{year}"
-
-    # THE CACHE FIRST (the book radar's own law): a hit answers at ~0ms and
-    # ~0 cost — the web is touched ONCE per (board, class, subject, year)
-    # per day, and the 24h TTL keeps "current year" honest.
-    try:
-        cached = bs.cache_get(db, key)
-    except Exception:  # noqa: BLE001
-        cached = None
-    if (
-        isinstance(cached, dict)
-        and cached.get("source_kind") == "bsek_research"
-        and cached.get("status") in ("ready", "empty")
-    ):
-        return cached
-
-    # THE SEARCH LESSON (user mandate, 2026-12: "teach it also what search
-    # for"): the wave no longer trusts one query shape. SIX deterministic
-    # probes cover the whole evidence surface a real paper needs — the
-    # board's current model paper, the multi-year past papers, the SECTION
-    # pattern (sections/marks/attempt-any), the official MARKING SCHEME,
-    # the Sindh Textbook Board's own book (chapter names ground the topics),
-    # and the YouTube coach layer. Every probe asks for 12 results; the
-    # dedup below lands the >=10-source floor.
-    queries = [
-        f"{board} {cls} {subject} model paper {year}",
-        f"{subject} class {cls} past papers BSEK Karachi last 5 years",
-        f"{subject} class {cls} paper pattern sections marks distribution {board}",
-        f"{board} class {cls} {subject} marking scheme {year}",
-        f"sindh textbook board {subject} class {cls} book chapters",
-        f"youtube {subject} class {cls} book past papers model papers {year}",
-    ]
-    yt_query = f"{subject} class {cls} book past papers model papers {year}"
-
-    def _emit(msg: str) -> None:
-        if progress is not None:
-            try:
-                progress({"type": "status", "phase": "engine", "message": msg})
-            except Exception:  # noqa: BLE001 — the rail never kills a turn
-                pass
-
-    _emit(
-        f"BSEK research chal raha hai — {year} model papers, past papers, "
-        "marking scheme aur YouTube coaches dekhe ja rahe hain (10+ sources "
-        "ka target, official scheme ke saath)"
-    )
-    started = time.time()
-    results: List[Dict[str, str]] = []
-    yt_bundle: Any = None
-    # THE ONE-WAVE LAW (the #94 finding): the probes leave AT ONCE; each
-    # wait is capped by the probe budget, the wave by the wall — the paper
-    # never starves for research, and never drowns in it either.
-    with ThreadPoolExecutor(max_workers=_BSEK_RESEARCH_WORKERS) as ex:
-        futs = {
-            f"q{i}": ex.submit(bs.search_web, q, 12)
-            for i, q in enumerate(queries)
-        }
-        futs["yt"] = ex.submit(bs.find_youtube, yt_query)
-        for name, fut in futs.items():
-            elapsed = time.time() - started
-            budget = min(_BSEK_RESEARCH_PROBE_S, max(0.5, _BSEK_RESEARCH_WALL_S - elapsed))
-            try:
-                val = fut.result(timeout=budget)
-            except Exception:  # noqa: BLE001 — a probe's death is weather
-                val = None
-            if name == "yt":
-                yt_bundle = val
-            elif isinstance(val, list):
-                results.extend(val)
-
-    seen: set = set()
-    link_material: List[Dict[str, Any]] = []
-    for r in results:
-        url = str((r or {}).get("url") or "")
-        if not url or url in seen:
-            continue
-        seen.add(url)
-        link_material.append(url)
-        if len(link_material) >= 18:
-            break
-
-    # THE READ-THE-SOURCE LAW (2026-12, the user's verdict that the "10
-    # sources" were link titles the paper never learned from): the wave now
-    # FETCHES the top hits' pages — HTML and PDF model/past papers alike —
-    # and their REAL text fills the excerpts AND content_text. The pattern
-    # parser and the scheme extractor can only parse page text; link titles
-    # were feeding both an empty sheet (content_text was "" by construction)
-    # and the paper fell back to the coded tiers every time. THE TEN-READ
-    # FLOOR (user mandate: "both searching 10 sources is the minimum cap to
-    # hit if possible"): up to 12 pages are fetched so at least 10 sources
-    # get actually READ when the web answers; each fetch rides its own
-    # timeout inside the wall.
-    pages_read = 0
-    chars_read = 0
-    material: List[Dict[str, Any]] = []
-    fetched_texts: List[str] = []
-    read_order = link_material[:12]
-    if read_order:
-        with ThreadPoolExecutor(max_workers=_BSEK_RESEARCH_WORKERS) as rex:
-            r_futs = {
-                u: rex.submit(bs.fetch_page_text, u) for u in read_order
-            }
-            for u, rf in r_futs.items():
-                elapsed = time.time() - started
-                budget = min(_BSEK_RESEARCH_PROBE_S, max(0.5, _BSEK_RESEARCH_WALL_S - elapsed))
-                try:
-                    page_text = rf.result(timeout=budget)
-                except Exception:  # noqa: BLE001 — a dead page is weather
-                    page_text = None
-                if not page_text:
-                    continue
-                pages_read += 1
-                chars_read += len(page_text)
-                fetched_texts.append(page_text)
-    fetched_by_url = dict(zip(read_order, fetched_texts))
-    for r in results:
-        url = str((r or {}).get("url") or "")
-        if not url or url not in fetched_by_url:
-            continue
-        page_text = fetched_by_url[url]
-        if url in {m["url"] for m in material}:
-            continue
-        material.append({
-            "kind": "bsek_pattern",
-            "title": str((r or {}).get("title") or "")[:200],
-            "url": url,
-            # THE REAL-CONTEXT LAW: the page's OWN text rides at the 1500-char
-            # research cap (the search snippet was a meta-description; the
-            # old 240-char keyhole fed the sections SEO chrome instead of
-            # scheme content — and the empty snippet fed it NOTHING).
-            "excerpt": page_text[:1500],
-        })
-        if len(material) >= 14:
-            break
-    if isinstance(yt_bundle, dict):
-        for m in (yt_bundle.get("material") or [])[:8]:
-            if not isinstance(m, dict):
-                continue
-            url = str(m.get("url") or "")
-            if not url or url in {x["url"] for x in material}:
-                continue
-            seen.add(url)
-            material.append({
-                "kind": "youtube",
-                "title": str(m.get("title") or "")[:200],
-                "url": url,
-                "excerpt": str(m.get("excerpt") or "")[:900],
-            })
-    elapsed_ms = int((time.time() - started) * 1000)
-    if material:
-        bundle: Dict[str, Any] = {
-            "source_kind": "bsek_research",
-            "status": "ready",
-            "title": (
-                f"BSEK {cls} {subject} — model papers, past papers & YouTube "
-                f"coaches ({year})"
-            )[:300],
-            "primary_url": material[0]["url"],
-            "urls": [m["url"] for m in material[:8]],
-            # THE EVIDENCE SHEET IS THE PAGE TEXT (2026-12): the joined,
-            # fetched page text — what parse_pattern_sections and the scheme
-            # extractor parse. An empty sheet here means NOTHING was readable;
-            # the bundle still lands (links ride) but the honest pages_read
-            # count tells the rail the truth.
-            "content_text": "\n\n---\n\n".join(fetched_texts)[:24000],
-            "format_notes": (
-                f"official-scheme pre-research wave ({len(material)} sources, "
-                f"{pages_read} pages read, {chars_read} chars of real text, "
-                f"{elapsed_ms}ms): model papers + past papers + YouTube "
-                "lesson/paper videos"
-            ),
-            "material": material,
-            # THE HONEST TELEMETRY FIELDS — the rail renders these verbatim
-            # (user mandate: "if it really did it than show it, if not than
-            # don't"): the REAL queries that left, the REAL page-read count.
-            "queries": queries,
-            "pages_read": pages_read,
-            "chars_read": chars_read,
-            "query": f"bsek {cls} {subject} {year}",
-        }
-        try:
-            bs.cache_put(db, key, bundle, institution_id)
-        except Exception:  # noqa: BLE001 — a sick DB never kills research
-            pass
-        _emit(
-            f"BSEK research mukammal — {len(material)} sources, {pages_read} "
-            f"pages parhe ({chars_read} chars, {elapsed_ms}ms); pattern ab "
-            "har section ko ground karega"
-        )
-        return bundle
-
-    # THE HONEST ZERO-READ (the wire answered, links landed, NOTHING was
-    # readable): the paper still lands via the coded fallback, but the rail
-    # carries the real numbers — never a "10 sources" story over zero text.
-    if link_material and pages_read == 0:
-        _emit(
-            "BSEK research: sources mile par koi page parha nahi ja saka "
-            "(sites ne block kiya ya links dead) — coded pattern istemal ho "
-            "raha hai"
-        )
-
-    # THE HONEST MARKER: the wave answered and found nothing, or the wire
-    # is down — say WHY, never fabricate. THE WEATHER LAW: a wire-down
-    # failure is never negative-cached (the #66 law) so the next turn
-    # retries; a genuine empty state rides the 24h TTL like the book radar.
-    if bs.wire_down():
-        _emit(
-            "BSEK research ki wire is waqt masroof hai — official scheme code "
-            "se enforce ho rahi hai (research dobara try hogi agli turn par)"
-        )
-        return {
-            "source_kind": "bsek_research",
-            "status": "empty",
-            "title": "BSEK research unavailable (web wire down)",
-            "primary_url": "",
-            "urls": [],
-            "content_text": "",
-            "format_notes": "research unavailable — the search wire answered 429/offline",
-            "material": [],
-            "queries": queries,
-            "pages_read": 0,
-            "chars_read": 0,
-        }
-    bundle = {
-        "source_kind": "bsek_research",
-        "status": "empty",
-        "title": f"BSEK {cls} {subject} — no pattern sources found ({year})",
-        "primary_url": "",
-        "urls": [],
-        "content_text": "",
-        "format_notes": (
-            f"research wave answered with nothing ({elapsed_ms}ms) — the "
-            "official scheme still rides by code"
-        ),
-        "material": [],
-        "queries": queries,
-        "pages_read": 0,
-        "chars_read": 0,
-    }
-    try:
-        bs.cache_put(db, key, bundle, institution_id)
-    except Exception:  # noqa: BLE001
-        pass
-    _emit(
-        "BSEK research khali lagi — official scheme phir bhi code se enforce "
-        "hai (honest khali, koi banana-void pattern nahi)"
-    )
-    return bundle
 
 
 # THE PROMPT NEVER SPEAKS (#79, user mandate: "don't show the prompt here
@@ -3416,15 +3080,22 @@ def _author_candidate(
         # never enforcing rules of scheme, layout or any paper related
         # material collection ... let it spit out first the well more than
         # 10 sources content and once content is spit out and ran the
-        # probability math THEN let it generate the layout"):
-        # D  DISCOVER — 10+ live searches, the model asks its own questions
-        #             (YouTube, blogs, PDFs, forums included), pages READ;
-        # N  NOTES    — free-form research digest, thoughts stream;
-        # C  CONTENT  — free-form content, every item naming its sources;
+        # probability math THEN let it generate the layout"
+        # + "use web search in one single and same as paper generating
+        # request so no 429 error"):
+        # G  GROUNDED RESEARCH+CONTENT — ONE streamed call carrying the
+        #             NATIVE google_search tool: the model runs its own
+        #             10+ searches INSIDE the same request that then
+        #             writes the notes and the content (YouTube, blogs,
+        #             forums included — Google's own index, not our
+        #             scraper); real queries + sources come back in the
+        #             grounding metadata;
         # M  MATH     — probability math in the real Python sandbox;
+        # (+ repair)  — unsupported items get one corrective pass;
         # L  LAYOUT   — only now, one free-form HTML call, no coded renderer.
-        # The old spec engine + sectioned round are DELETED — the plain
-        # single-call author below is the honest net.
+        # The old spec engine + sectioned round + every separate search
+        # wave are DELETED — the plain single-call author below is the
+        # honest net.
         # ------------------------------------------------------------------
         try:
             _v3 = paper_engine_v3.run(
@@ -5825,6 +5496,12 @@ def run_agent_turn(
     if (
         db is not None
         and _paper_brief
+        # THE SINGLE-REQUEST RESEARCH LAW (2026-12, user mandate: "use web
+        # search in one single and same as paper generating request so no
+        # 429 error"): on PAPER turns this prefetch is dead — the paper
+        # engine's own request carries google_search. Non-paper turns keep
+        # the predictor's old behavior untouched.
+        and not _exam_ask(_paper_brief)
         and not _book_bundle
         and _settings.SOURCE_SEARCH_ENABLED
     ):
@@ -5861,113 +5538,21 @@ def run_agent_turn(
                     ),
                 })
 
-    # THE RESEARCH-FIRST SECTIONS (#8-a, user mandate verbatim: "remove the
-    # section pre coded system instead let it explore the web search"): the
-    # board's ACTUAL pattern is researched BEFORE any blueprint is built —
-    # the coded tier table is the FALLBACK now, never the primary. For BSEK
-    # the mandatory #104 wave (moved UP, so its findings can shape the
-    # blueprint itself) runs first and its fetched text is parsed for
-    # section structure (no double fetch — the SAME bresearch:: cache); for
-    # every other board the generic pattern wave (search probes + the
-    # past-paper fetcher, its own bresearch::pattern:: key) rides. Parsed
-    # facts REPLACE the coded sections in resolve_blueprint; an honest empty
-    # (network dead, nothing parseable) falls back to the coded tiers.
+    # THE SINGLE-REQUEST RESEARCH LAW (2026-12, user mandate verbatim:
+    # "use web search in one single and same as paper generating request
+    # so no 429 error"): the OLD pre-turn search storms are DELETED - the
+    # BSEK six-probe wave, the generic board-pattern wave and the
+    # predictor prefetch. ~25 parallel search calls on one shared key
+    # pool is exactly what answered 429 RESOURCE_EXHAUSTED while the
+    # scraping ladder answered 0 ("0 sources found - 0 pages actually
+    # read" in the teacher's panel). The paper engine's FIRST call now
+    # carries the NATIVE google_search tool: Gemini runs its own 10+
+    # searches INSIDE the same request that writes the content - one
+    # request, one quota, real sources (YouTube, blogs and forums
+    # included) straight from the grounding metadata. The bundle slots
+    # below stay for the (now None) typed consumers.
     _pattern_research: Optional[Dict[str, Any]] = None
     _bsek_research_bundle: Optional[Dict[str, Any]] = None
-    if db is not None and _paper_brief and _exam_ask(_paper_brief) and _settings.SOURCE_SEARCH_ENABLED:
-        _det_board, _det_board_label = pb.detect_board(_paper_brief, normalized_intake)
-        _det_class = pb.detect_class(_paper_brief, normalized_intake)
-        _det_subject = " ".join(
-            [w for w in str((normalized_intake or {}).get("subject_name") or "").split() if w]
-            + [w for w in (_paper_brief or "").strip().split()[:6] if w]
-        ).strip()
-        if _det_board == "bsek":
-            # THE MANDATORY BSEK RESEARCH (#104), moved BEFORE the blueprint:
-            # the four-probe wave's fetched text is the pattern source AND
-            # the grounding source — one wave, one cache, two jobs.
-            try:
-                _bsek_research_bundle = _bsek_mandatory_research(
-                    db,
-                    {
-                        "board_key": "bsek",
-                        "class_num": _det_class,
-                    },
-                    normalized_intake, user_text,
-                    progress=progress, institution_id=institution_id,
-                )
-            except Exception:  # noqa: BLE001 — research never kills a paper turn
-                _bsek_research_bundle = None
-            if _bsek_research_bundle is not None:
-                try:
-                    _pat_text = (
-                        str(_bsek_research_bundle.get("content_text") or "")
-                        + "\n" + "\n".join(
-                            str((m or {}).get("excerpt") or "")
-                            for m in (_bsek_research_bundle.get("material") or [])
-                        )
-                    )
-                    _pat_parsed = pb.parse_pattern_sections(_pat_text)
-                except Exception:  # noqa: BLE001 — a parse never kills the turn
-                    _pat_parsed = None
-                # THE MODEL-ASSISTED SCHEME EXTRACTION (the 2026-11-28
-                # rigid-scheme mandate: "copy scheme from youtube videos,
-                # blogs, forums, coaching sites, pdfs"): when the regex
-                # parser honestly found nothing, ONE small high-thinking
-                # lite call re-reads the SAME research text with a
-                # conservative JSON-only brief — the coach-video summaries
-                # and forum posts the regexes never knew can still teach
-                # the real scheme. Validation stays strict (stated numbers
-                # only, arithmetic closes); a failed pass leaves the coded
-                # fallback riding and the FALLBACK PLAN note says so.
-                if not _pat_parsed:
-                    _det_board_label2 = dict((b[0], b[2]) for b in pb._BOARDS).get("bsek", "BSEK Karachi (Sindh)")
-                    _extract_chain = _EngineChain(paper_model_used, prefer="gemini-3.5-flash-lite")
-
-                    def _scheme_model_call(sys_p: str, user_p: str) -> str:
-                        def _one(client: Any) -> str:
-                            return _section_model_call(
-                                client, types, _extract_chain.current, sys_p, user_p,
-                            )
-                        return run_with_visible_retry(
-                            lambda: _rotating(_get_or_build_client, _one, pass_key=True),
-                            announce=_chain_announce(progress, _extract_chain),
-                            attempts=min(2, len(_extract_chain.models)),
-                            pause=lambda s: None,
-                        )
-
-                    try:
-                        _pat_parsed = pb.extract_scheme_with_model(
-                            _pat_text if _pat_text.strip() else "",
-                            str((normalized_intake or {}).get("subject_name") or ""),
-                            _det_board_label2, _det_class,
-                            _scheme_model_call,
-                        )
-                        if _pat_parsed:
-                            _emit_progress(progress, {
-                                "type": "status", "phase": "engine",
-                                "message": (
-                                    "Board ka asli scheme research text se nikal liya "
-                                    f"({len(_pat_parsed.get('sections') or [])} sections) — "
-                                    "abhi isi pattern par paper banega"
-                                ),
-                            })
-                    except Exception:  # noqa: BLE001 — the extractor never kills the turn
-                        _pat_parsed = None
-                if _pat_parsed:
-                    _pattern_research = {
-                        "source_kind": "pattern_research",
-                        "status": "ready",
-                        "title": str(_bsek_research_bundle.get("title") or "BSEK research"),
-                        "pattern": _pat_parsed,
-                    }
-        else:
-            try:
-                _pattern_research = pb.research_board_pattern(
-                    db, _det_board, _det_board_label, _det_class, _det_subject,
-                    institution_id=institution_id, progress=progress,
-                )
-            except Exception:  # noqa: BLE001 — research never kills a paper turn
-                _pattern_research = None
 
     # THE ATTACHMENT PATTERN (2026-12, user mandate: "maybe the memory also
     # has something to do with the format. find out" — found: the past-
@@ -6091,24 +5676,6 @@ def run_agent_turn(
                 ),
             })
 
-    if _bsek_research_bundle is not None:
-        _bsek_facts = _bsek_research_facts(_bsek_research_bundle)
-        if _bsek_facts:
-            if _blueprint is not None:
-                # the blueprint's research note refreshes (and rides the
-                # state dict the sectioned round reads), the chat contents
-                # get the same facts — both brains ground on the wave.
-                _blueprint["research_note"] = (
-                    (_blueprint.get("research_note") + " | " if _blueprint.get("research_note") else "")
-                    + _bsek_facts
-                )
-                _blueprint_note_text = pb.blueprint_note(_blueprint)
-            contents = contents + "\n\n" + (
-                "BSEK LIVE RESEARCH (the pre-research wave ran before any "
-                "question is written — ground the question shapes and "
-                "topics in these sources; never invent beyond them): "
-                + _bsek_facts
-            )
 
     # THE PINNED CONTEXT BLOCK (#8-a): appended AFTER the blueprint resolved
     # so the pin carries (a) the original ask, (b) the current document and
@@ -6245,76 +5812,6 @@ def run_agent_turn(
             "cached": _prediction_bundle.get("cache_state") in ("hit_memory", "hit_db"),
             "url": _prediction_bundle.get("primary_url"),
             "source_origin": "predictor",
-        })
-    if _bsek_research_bundle is not None and _bsek_research_bundle.get("status") == "ready":
-        # THE BSEK RESEARCH CHIP (#104): the mandatory pre-research wave's
-        # bundle joins state["book_sources"] — bs.author_note() digests it
-        # into EVERY section prompt's research_note (the plumbing the
-        # sectioned round already reads), and the tool event shows the
-        # teacher the research was real.
-        state["book_sources"].append(_bsek_research_bundle)
-        state["tool_events"].append({
-            "type": "source_found", "found": True,
-            "kind": "bsek_research",
-            "title": str(_bsek_research_bundle.get("title") or "")[:120],
-            "cached": _bsek_research_bundle.get("cache_state") in ("hit_memory", "hit_db"),
-            "url": _bsek_research_bundle.get("primary_url"),
-            "source_origin": "bsek-research",
-        })
-        # THE HONEST RESEARCH-RAN EVENT (2026-12, user mandate: "if it really
-        # did it than show it, if not than don't show it"): the REAL numbers
-        # the wave produced — the queries that left, the sources found, the
-        # pages actually READ and their character count. Zero embellishment:
-        # when zero pages were readable, the event says exactly that.
-        state["tool_events"].append({
-            "type": "research_ran",
-            "ok": bool(_bsek_research_bundle.get("pages_read")),
-            "label": "board pattern research (web)",
-            "queries": [
-                str(q)[:120] for q in (_bsek_research_bundle.get("queries") or [])[:6]
-            ],
-            "sources_found": len(_bsek_research_bundle.get("material") or []),
-            "pages_read": int(_bsek_research_bundle.get("pages_read") or 0),
-            "chars_read": int(_bsek_research_bundle.get("chars_read") or 0),
-            "cached": _bsek_research_bundle.get("cache_state") in ("hit_memory", "hit_db"),
-            "source_origin": "bsek-research",
-        })
-        # THE CITATIONS BAR (user mandate, 2026-11-28): the wave's source
-        # list rides too — the research bar renders every probe's real
-        # links, not just the primary one.
-        _wave_sources = [
-            {
-                "title": str((m or {}).get("title") or "")[:160],
-                "url": str((m or {}).get("url") or "")[:300],
-            }
-            for m in (_bsek_research_bundle.get("material") or [])[:8]
-            if isinstance(m, dict) and (m.get("url") or m.get("title"))
-        ]
-        if _wave_sources:
-            state["tool_events"].append({
-                "type": "web_searched",
-                "query": f"BSEK board pattern research: {str(_bsek_research_bundle.get('title') or '')[:80]}",
-                "ok": True, "count": len(_wave_sources),
-                "source_origin": "bsek-research",
-                "results": _wave_sources,
-            })
-    elif _bsek_research_bundle is not None:
-        # THE HONEST NEGATIVE (user mandate, 2026-12: a turn whose research
-        # did NOT answer must SAY so — never a silent skip the teacher reads
-        # as "Quill ignored my research ask"): the wave ran and returned
-        # honestly empty (wire down, or the web answered with nothing).
-        state["tool_events"].append({
-            "type": "research_ran",
-            "ok": False,
-            "label": "board pattern research (web)",
-            "queries": [
-                str(q)[:120] for q in (_bsek_research_bundle.get("queries") or [])[:6]
-            ],
-            "sources_found": 0,
-            "pages_read": 0,
-            "chars_read": 0,
-            "why": str(_bsek_research_bundle.get("format_notes") or "")[:140],
-            "source_origin": "bsek-research",
         })
     # THE CODE-RUNS BAR EVENT (user mandate: "make the seperate bar to see
     # citations and code executions"): the blueprint's MANDATORY Python
