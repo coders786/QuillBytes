@@ -638,6 +638,49 @@ def _candidate_keys() -> List[str]:
     return [(settings.GEMINI_API_KEY or "").strip()]
 
 
+# -------------------------------------------------------------------------
+# THE KEY COOLDOWN — the 429-storm fix (2026-12, "the webapp is constantly
+# showing me rate limiting"): a 429 RESOURCE_EXHAUSTED is a per-key velocity
+# WINDOW, not a blip. The old pool walk fired the next key INSTANTLY (no
+# pause between keys) and the outer visible retry re-walked the whole pool
+# — one logical call became 3×N wire hits inside ~30s, and a paper turn ran
+# that walk across its brain steps and engine stages: dozens of requests a
+# minute against keys whose per-minute quota was ALREADY closed. The
+# barrage itself is what kept the window shut — so the next turn hit 429
+# again, and the teacher read "rate limiting" on EVERY turn. Now a 429'd
+# key RESTS for its real window (Google's retryDelay when the SDK surfaced
+# it, else 30s, capped 60s): the walk skips resting keys, and when EVERY
+# key rests the walk fires NOTHING and hands the real remaining wait to
+# the quota-aware pause (dispatch.dispatch_backoff_s parses the retryDelay
+# shape out of the raised message).
+# -------------------------------------------------------------------------
+_KEY_COOLDOWN_UNTIL: Dict[str, float] = {}
+_KEY_COOLDOWN_DEFAULT_S = 30.0
+_KEY_COOLDOWN_MAX_S = 60.0
+
+
+def note_key_429(key: str, wait_s: Optional[float] = None) -> float:
+    """One key just answered 429 — it rests for its quota window."""
+    wait = wait_s if (wait_s and wait_s > 0) else _KEY_COOLDOWN_DEFAULT_S
+    wait = min(wait, _KEY_COOLDOWN_MAX_S)
+    _KEY_COOLDOWN_UNTIL[str(key)] = time.time() + wait
+    return wait
+
+
+def clear_key_cooldown(key: str) -> None:
+    """The key answered — its window is open again."""
+    _KEY_COOLDOWN_UNTIL.pop(str(key), None)
+
+
+def key_cooldown_remaining(key: str) -> float:
+    return max(0.0, _KEY_COOLDOWN_UNTIL.get(str(key), 0.0) - time.time())
+
+
+def reset_key_cooldowns() -> None:
+    """A fresh process state (and the tests' deterministic entry)."""
+    _KEY_COOLDOWN_UNTIL.clear()
+
+
 def _call_model_once(
     client_builder: Any,
     types: Any,

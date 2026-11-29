@@ -430,6 +430,7 @@ def test_rotating_walks_the_pool_on_retryable_status(monkeypatch):
     from app.services import compose_agent as ca
 
     ca._POOL_CURSOR["i"] = 0
+    ca._KEY_COOLDOWN_UNTIL.clear()
     built_on = []
 
     def _builder(key, timeout_ms):
@@ -458,6 +459,7 @@ def test_rotating_payload_level_400_raises_on_the_first_key(monkeypatch):
     from app.services import compose_agent as ca
 
     ca._POOL_CURSOR["i"] = 0
+    ca._KEY_COOLDOWN_UNTIL.clear()
     built_on = []
 
     def _builder(key, timeout_ms):
@@ -480,6 +482,7 @@ def test_rotating_expired_or_geo_blocked_key_hops_to_the_next(monkeypatch):
     from app.services import compose_agent as ca
 
     ca._POOL_CURSOR["i"] = 0
+    ca._KEY_COOLDOWN_UNTIL.clear()
     calls = {"n": 0}
 
     def _builder(key, timeout_ms):
@@ -503,6 +506,7 @@ def test_rotating_expired_or_geo_blocked_key_hops_to_the_next(monkeypatch):
 
     monkeypatch.setattr(ca, "_candidate_keys", lambda: ["k0", "k1", "k2"])
     ca._POOL_CURSOR["i"] = 0
+    ca._KEY_COOLDOWN_UNTIL.clear()
     out = ca._rotating(_builder, _dead_first)
     assert out == "ok"  # k1 answered
 
@@ -511,6 +515,7 @@ def test_rotating_exhausted_pool_raises_the_last_error(monkeypatch):
     from app.services import compose_agent as ca
 
     ca._POOL_CURSOR["i"] = 0
+    ca._KEY_COOLDOWN_UNTIL.clear()
     calls = {"n": 0}
 
     def _builder(key, timeout_ms):

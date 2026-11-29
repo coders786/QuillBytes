@@ -923,19 +923,24 @@ def run(
         # THE ONE PARSE REPAIR: the reply carried no parseable content JSON
         # (notes ran away, or the JSON died mid-stream) — one explicit
         # resend ask rides the SAME grounded wire, then honesty.
+        # THE QUOTA REST (the 429-storm fix): the repair does NOT re-run
+        # google_search — the research already happened and its notes are
+        # IN HAND; re-searching here tripled the grounded-request quota
+        # burn on exactly the turns where the wire was already fragile.
         t_rp = time.time()
         try:
             repair_raw = _stage_call(
                 helpers, types, _chain(), "Content (parse repair)",
                 grounded_sys, grounded_user + (
-                    "\n\nSYSTEM NOTE: your previous reply had no parseable "
-                    "content JSON. Resend ONLY the notes' summary line plus "
-                    "the JSON object headed '=== CONTENT ===' — {\"paper_title\": "
+                    "\n\n=== THE RESEARCH NOTES (your ground) ===\n" + (notes or "")[:20_000]
+                    + "\n\nSYSTEM NOTE: your previous reply had no parseable "
+                    "content JSON. From the research notes above, resend ONLY "
+                    "the notes' summary line plus the JSON object headed "
+                    "'=== CONTENT ===' — {\"paper_title\": "
                     "\"...\", \"content\": [ ... ]} — no other prose, no fences."
                 ),
                 progress, _STAGE_STALL_S, min(_REPAIR_WALL_S, _wall_left(_REPAIR_WALL_S)),
                 _wall_left, _V3_MAX_OUTPUT_TOKENS,
-                with_search=True, gmeta_out=gmeta,
             )
             sources = list(gmeta["chunks"])[:40]
             queries = list(gmeta["queries"])[:16]

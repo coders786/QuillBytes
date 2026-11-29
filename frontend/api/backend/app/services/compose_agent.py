@@ -71,6 +71,11 @@ from app.services.compose_engine import (
     MAX_HISTORY_TURNS,
     _decode_data_url,
     _candidate_keys,
+    _KEY_COOLDOWN_UNTIL,
+    _KEY_COOLDOWN_MAX_S,
+    clear_key_cooldown,
+    key_cooldown_remaining,
+    note_key_429,
 )
 from app.services.gemini_provider import (
     _ensure_sdk,
@@ -2277,20 +2282,51 @@ def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
     calls so consecutive turns don't hammer the same tired key first.
     `pass_key=True` hands fn the KEY STRING too (`fn(client, key)`) — the
     context-cache registry is keyed per API key (caches live server-side
-    per key), so the cached path needs to know which key built the client."""
-    keys = _candidate_keys() or [""]
-    n = len(keys)
+    per key), so the cached path needs to know which key built the client.
+
+    THE QUOTA REST LAW (the 429-storm fix, 2026-12 — "the webapp is
+    constantly showing me rate limiting"): a 429 is a per-key velocity
+    WINDOW. The old walk fired the next key with ZERO pause and every outer
+    attempt re-walked the whole pool — one logical call machine-gunned 3×N
+    requests into closed quota windows, which is what kept the limit
+    CONSTANT. Now every 429'd key rests (compose_engine's cooldown map,
+    Google's real retryDelay when the SDK surfaced it): the walk skips
+    resting keys, and when EVERY key rests it fires NOTHING — the raised
+    message carries Google's `retryDelay: Ns` shape so the quota-aware
+    pause waits the REAL remaining window before the next announced
+    attempt."""
+    all_keys = _candidate_keys() or [""]
+    active = [k for k in all_keys if key_cooldown_remaining(k) <= 0.0]
+    if not active:
+        # EVERY key is inside its 429 window — fire NOTHING. The message
+        # keeps the 429 signature up front (honest classification: the UI's
+        # quota wording and _honest_engine_reason both read it) and carries
+        # the retryDelay shape the quota-aware pause parses.
+        earliest_rest = min(key_cooldown_remaining(k) for k in all_keys)
+        wait = max(1.0, min(earliest_rest, _KEY_COOLDOWN_MAX_S))
+        raise RuntimeError(
+            f"429 RESOURCE_EXHAUSTED — every pool key is resting inside its "
+            f"quota window (retryDelay: {int(wait)}s)"
+        )
+    n = len(active)
     start = _POOL_CURSOR["i"] % n
     last_exc: Optional[BaseException] = None
     for step in range(n):
         idx = (start + step) % n
-        client = client_builder(keys[idx], CALL_TIMEOUT_MS)
+        client = client_builder(active[idx], CALL_TIMEOUT_MS)
         try:
-            result = fn(client, keys[idx]) if pass_key else fn(client)
+            result = fn(client, active[idx]) if pass_key else fn(client)
+            clear_key_cooldown(active[idx])  # the window is open again
             _POOL_CURSOR["i"] = idx  # the last healthy key goes first next time
             return result
         except Exception as exc:  # noqa: BLE001 — the pool walk IS the retry
             last_exc = exc
+            if upstream_status_code(exc) == 429:
+                # THIS key's quota window is closed — it rests (its real
+                # retryDelay when Google surfaced one); the next walk, this
+                # attempt's or a later call's, skips it instead of firing
+                # into the closed window again.
+                note_key_429(active[idx], parse_retry_delay(exc))
             if _is_key_level_failure(exc) or step == n - 1:
                 # A key-level 400 (expired/invalid token, geo-blocked key) is
                 # THIS key's fault, not the payload's — the next key is the
