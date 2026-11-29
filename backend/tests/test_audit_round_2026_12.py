@@ -27,6 +27,7 @@ from app.services import compose_agent as ca
 from app.services import paper_author as pa
 from app.services import paper_blueprint as pb
 from app.services import book_source as bs
+import app.services.paper_engine_v3 as v3mod
 
 
 class _FakeTypes:
@@ -318,11 +319,13 @@ def test_composer_call_carries_code_execution_for_probability_math():
 
 
 def test_search_waves_ask_twelve_results_and_carry_the_search_lesson():
-    """THE TEN-SOURCE FLOOR + THE SEARCH LESSON: every wave asks 12 results
-    per probe (dedup lands >=10), the BSEK wave runs SIX probes covering
-    model papers, past papers, the section pattern, the marking scheme, the
-    textbook chapters and YouTube — and the system prompt TEACHES the query
-    shapes (user mandate: 'teach it also what search for')."""
+    """THE TEN-SOURCE FLOOR (updated to the v3 free-form engine, 2026-12):
+    every wave asks 12 results per probe (dedup lands >=10), the BSEK wave
+    still runs its SIX probes — and the DISCOVER stage now runs 10+
+    searches with the model ASKING ITS OWN questions plus coded boosters
+    for the surfaces (YouTube, blogs, PDFs, forums) the old waves missed
+    (user mandate: 'do more than 10 searches and find more reliable
+    sources ... it's somehow not searching youtube, blogs')."""
     import inspect
     src = inspect.getsource(bs.search_web)
     assert "max_results: int = 12" in src
@@ -339,9 +342,14 @@ def test_search_waves_ask_twelve_results_and_carry_the_search_lesson():
         "youtube {subject} class {cls} book past papers model papers {year}",
     ):
         assert lesson in agent_src, lesson
-    # the system prompt teaches the probes + the ten-source floor
-    assert "THE SEARCH LESSON" in ca.AGENT_SYSTEM_PROMPT
-    assert "fewer than 10 sources" in ca.AGENT_SYSTEM_PROMPT
+    # THE FREE-FORM SEARCH LAW (v3): the agent prompt teaches research-first
+    # with the engine asking its own questions across 10+ searches
+    assert "10+ live web searches" in ca.AGENT_SYSTEM_PROMPT
+    assert "ASKS ITS OWN research questions" in ca.AGENT_SYSTEM_PROMPT
+    engine_src = inspect.getsource(v3mod)
+    assert engine_src.count("bs.search_web, q, 10") >= 1  # the discover wave
+    assert "_MIN_SEARCHES = 10" in engine_src  # the structural floor
+    assert "youtube" in engine_src and "blog" in engine_src  # the surfaces
     # the agent's own web_search tool asks 12 and lists 12 in the citations bar
     assert "bs.search_web(query, 12)" in agent_src
     # the excerpts ride real context, not the 240-char keyhole

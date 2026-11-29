@@ -82,6 +82,20 @@ GOOD_PAPER = {
 }
 
 
+@pytest.fixture(autouse=True)
+def _v3_fall_through(monkeypatch):
+    """THE V3 ENGINE ANSWERS HONESTLY-EMPTY IN THIS FILE: the API pins hold
+    the author path and the compose engine — the engine's fall-through is
+    the deterministic shape they were written against (and no network ever
+    opens). The engine's own laws live in test_paper_engine_v3.py."""
+    import app.services.paper_engine_v3 as _v3
+    monkeypatch.setattr(_v3, "run", lambda state, types, **kw: {
+        "html": None,
+        "reason": "v3 disabled in compose API pins",
+        "citations": [],
+    })
+
+
 @pytest.fixture()
 def client(db_session, monkeypatch):
     # THE TEST NET (#79): the radar/predictor web chains never run inside
@@ -220,14 +234,13 @@ def fake_agent(monkeypatch):
 # 1. engine contract
 # ---------------------------------------------------------------------------
 
-def test_engine_config_is_flash_lite_low_no_tools():
-    """THE QUICK QUILL LAW (user mandate, 2026-11-24: "make it output quickly
-    because i have to wait 1min... don't restrain or restrict it's thinking"):
-    the chat brain stays Flash-Lite but its DEFAULT thinking is LOW — a little
-    free reasoning, a fast first token; real work rides medium via the
+def test_engine_config_is_flash_lite_medium_no_tools():
+    """THE QUICK QUILL LAW, UPDATED TO THE THINKING DEPTH LAW (#114): the
+    chat brain stays Flash-Lite and its DEFAULT thinking rides "medium"
+    (a little free reasoning, a fast first token); real work rides the
     two-lane router (pinned in test_compose_agent)."""
     assert compose_engine.COMPOSER_MODEL == "gemini-3.5-flash-lite"
-    assert compose_engine.COMPOSER_THINKING == "low"
+    assert compose_engine.COMPOSER_THINKING == "medium"
     src = open(compose_engine.__file__, encoding="utf-8").read()
     # no tools / code execution anywhere in the config path
     assert "Tool(code_execution" not in src.split("def _call_model")[1].split("def ")[0]
@@ -318,7 +331,7 @@ def test_run_compose_turn_returns_meta(fake_engine):
     assert result["paper"]["header"]["institution_name_verbatim"] is None
     assert "header_brand_removed" in result["meta"]["hygiene"]
     assert result["meta"]["engine"] == "gemini-3.5-flash-lite"
-    assert result["meta"]["thinking"] == "low"
+    assert result["meta"]["thinking"] == "medium"  # THE THINKING DEPTH LAW (#114)
     assert result["meta"]["code_execution"] is False
     # content carried paper state + history + new message
     assert "CURRENT PAPER" in fake_engine["last_content"]

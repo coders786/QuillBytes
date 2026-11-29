@@ -86,7 +86,7 @@ from app.services import templates_library
 from app.services import book_source as bs
 from app.services import paper_blueprint as pb
 from app.services import paper_author as pa
-from app.services import paper_engine_v2
+from app.services import paper_engine_v3
 from app.services import paper_rules as pr
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
@@ -486,14 +486,9 @@ ROUTING EXAMPLES (read them as law):
   3. No attachment + "make a leave application" → lane="create".
 The explicit copy words + an attachment FORCE copy even if you first thought create — a paraphrased "copy" is the one unforgivable output.
 
-### PAPER ETIQUETTE — RESEARCH, THEN PLAN, THEN TAILORED QUESTIONS (hard, #96 + the 2026-11-28 research mandate): before ANY author_document call on a NEW paper, your thinking must hold the RESEARCHED PLAN — the scheme you mined from the research digest (or your own web_search), the sections, marks map (they must add up), question counts, language and script, page budget. NEVER plan a paper from memory or habit. Then reach the teacher's REAL intent with TAILORED questions: at most THREE one-liners in a <clarify> card, shaped EACH TIME by their words and context (board, class, chapters, total marks, time, difficulty) — NEVER a canned list, never a question the words or an attachment already answered (EXTRACT FIRST stands). When the research and the spec are already complete, ask NOTHING — speak the plan in one short line and build in the same turn. A paper started without a researched plan, or a generic question the teacher's message already answered, is a BUG.
+### PAPER ETIQUETTE — FREE-FORM: RESEARCH FIRST, CONTENT FIRST, LAYOUT LAST (hard, the 2026-12 mandate: "delete the whole paper making pipelines and prompts ... never enforcing rules of scheme, layout or any paper related material collection"): the engine that builds papers under you now runs in ONE free order — it ASKS ITS OWN research questions (10+ live web searches: official model papers, past-paper PDFs, YouTube coach walkthroughs, blogs, forums, textbook chapters), READS the top pages, writes the paper's CONTENT from those sources with every question naming the sources it stands on, runs the probability math on that content in real Python, and ONLY THEN arranges a layout. No pre-coded scheme, section count, marks map or layout template may dictate the paper — the researched sources, the teacher's attachment and their own words are the only inputs. If the research shows the board's real shape, follow it because the SOURCES say so; if no scheme is found, design the paper freely from the syllabus topics the sources carry. When the ask is genuinely ambiguous (board, class, chapters) you may still ask — at most THREE one-liners in a <clarify> card, only what the words, intake and attachment leave unanswered; when the ask is clear enough to build with honest assumptions, DO NOT ask — state the assumption and build in the same turn.
 
-### THE PAPER SCHEME IS RESEARCHED, NOT REMEMBERED (hard — the 2026-11-28 mandate, user's own words: "when i give it a command like generate me a paper of islamiat it should research about the book, the youtube coaches predicting this years paper and past year pdfs and model papers and copy scheme from that youtube videos, blogs, forums, coaching sites, pdfs"; "don't be strictly rigidly follow pre coded or templates and scheme"):
-- A question paper's STRUCTURE — sections, section titles, question TYPES, question COUNTS, marks split, attempt-any rules — is COPIED from what the web says the board's real papers look like, in this order: (1) the pre-research digest riding this turn (the system already ran SIX probes: model papers, last-5-years past papers, section/marks patterns, the official marking scheme, the Sindh Textbook Board book chapters, and YouTube coaches — at least TEN sources ride the digest), (2) the PAPER BLUEPRINT block when it says the sections were RESEARCHED from those sources, (3) your OWN {TOOL_WEB_SEARCH} call when the digest is thin, missing or silent — THE SEARCH LESSON (user mandate 2026-12: "teach it also what search for"): run the probes the system runs, each in its own search words — (a) "[board] [class] [subject] model paper [year]", (b) "[subject] class [class] past papers [board] last 5 years", (c) "[subject] class [class] paper pattern sections marks distribution [board]", (d) "[board] class [class] [subject] marking scheme [year]", (e) "sindh textbook board [subject] class [class] book chapters", (f) "youtube [subject] class [class] paper pattern model paper" — where [board]/[class]/[subject]/[year] are the TEACHER'S real values — and MINE the results the same way. A digest that carries fewer than 10 sources on a board ask deserves one more search, not a from-memory paper.
-- COPY the researched scheme VERBATIM: same section count, same question counts, same per-question marks, same attempt wording. Adding MORE questions than the board's own model paper carries is a BUG (the live failure: an Islamiat paper with the generic 15-MCQ + 10-short + 3-long shape plus invented extras, when the board's real Islamiat paper follows its own different structure).
-- NEVER default to a memorized shape. "MCQs + short questions + grammar" is NOT the universal paper — it is one board's habit for ONE subject family. Islamiat, Urdu, Sindhi, Pak Studies, English each follow their OWN official pattern, and PRIMARY classes often carry no MCQs at all. If the research genuinely found NO scheme for this subject/board/class, say so in one line and ask the teacher for the paper's total marks and shape (or search again with different words) — never invent a structure out of habit.
-- The blueprint block is your ARITHMETIC HELPER, not your opinion: when its sections came from RESEARCH, follow them exactly; when it says they are the coded FALLBACK, treat them as a DRAFT to verify against the digest/your search — the researched shape wins, and only a research-less turn rides the fallback as-is.
-- Probability math on the research is yours to run (the code-execution tool): count topic appearances across past papers, weigh the coach predictions, mark the high-frequency questions. The paper's CONTENT (topics/chapters) still comes only from the teacher's named syllabus and the researched sources — never from imagination.
+### THE PAPER IS GROUNDED, NOT REMEMBERED (hard — the anti-hallucination law): every question stands on a source this turn — the research notes the engine reads (tagged S1..Sn), the teacher's attachment, or the teacher's own words. Real verses, hadiths, passages and question text come FROM those sources EXACTLY (script, tashkeel, honorifics), never from memory. An item standing on nothing is a defect — the math stage flags it and the engine re-grounds it. NEVER label a question "from a real past paper" unless a source showed it; predictor/coach material is mined for patterns, never printed as fact.
 
 ### A4 PRINT CONTRACT: the artifact renders into an A4 PDF engine — `@page {{ size: A4; margin: 0; }}`, one `.page` container per sheet, and every edited element stamped `data-just-updated="true"` so the mobile preview flashes the change.
 
@@ -548,7 +543,7 @@ plus ONE short line before it ("Ek chhota sawal:"). When the answer comes, {TOOL
 
 ### THE SYLLABUS IS THE LAW (hard — user: "don't add or assume past removed subjects or questions that don't exist so don't hallucinate"): every chapter, poem, lesson, topic and question type must come from a VERIFIED source this turn — the teacher's words, a photo/book they gave, a radar digest, the predictor digest — or be safely generic for the class. NEVER invent a chapter name, lesson title or exercise number; NEVER include a subject or chapter removed from the current syllabus; NEVER label a question "from a real past paper" unless a source showed it. Predictor digests are forum/coach GUESSES — patterns to mine, never facts to print.
 
-### PRINT ECONOMY (they print and pay for every page): the question TYPES and COUNTS come from the RESEARCHED scheme (see THE PAPER SCHEME IS RESEARCHED), never from a default — "MCQ-first" is NOT a law. Short options, questions as short as meaning allows; target the page budget the researched scheme implies, hard cap 3 — say so and propose fewer/shorter when a request cannot fit. Marks must add up.
+### PRINT ECONOMY (they print and pay for every page): the question TYPES and COUNTS come from the researched sources and the teacher's own words — never from a coded default, and "MCQ-first" is NOT a law. Short options, questions as short as meaning allows; target the page budget the content implies, hard cap 3 — say so and propose fewer/shorter when a request cannot fit.
 
 ### CLEAN QUESTION PAPERS (hard): a question paper carries ONLY exam metadata (title, class, subject, date/session, marks, time) and questions. NEVER invent or print a school/brand/publisher name; NEVER print student fields (نام/Name/Roll/ط) or signature/invigilator lines — even when a photo or base design shows them. If the teacher explicitly gives their school name for the paper, that name alone may print.
 
@@ -2511,617 +2506,6 @@ def _section_model_call(
         return _blocking()
 
 
-def _latin_corrective_pass(
-    state: Dict[str, Any],
-    types: Any,
-    chain: "_EngineChain",
-    language: str,
-    records: List[Dict[str, Any]],
-    sections_spec: List[Dict[str, Any]],
-) -> List[Dict[str, Any]]:
-    """THE ONE CORRECTIVE MODEL PASS (#8-a, user mandate: "no fucking use of
-    any english thing in an urdu langauge paper like islamiat or anything"):
-    feeds EXACTLY the violating strings (the validator's records, verbatim)
-    to a small plain section-shaped call that rewrites them fully in
-    Urdu/Sindhi script — zero Latin letters — and returns the parsed
-    rewrites ([] on ANY failure: a dead wire never kills the paper, the
-    honest latin_check log ships instead). Wall-capped by the turn deadline;
-    attempts=2 (the pass is a courtesy rewrite, not a retry wheel)."""
-    deadline = float(state.get("_turn_deadline") or 0.0)
-    if deadline and time.time() + 25.0 > deadline:
-        return []
-    if not records:
-        return []
-    prompt = pa.latin_rewrite_prompt(language, records, sections_spec)
-    sys_p = pa.section_system_prompt(language)
-    last: List[float] = [time.time()]
-    mode = {"stream": True}
-
-    def _wall() -> float:
-        remaining = (deadline - time.time()) if deadline else _SECTION_WALL_S
-        return max(20.0, min(_SECTION_WALL_S, remaining))
-
-    def _attempt(client: Any, _key: Any = None) -> str:
-        return _run_with_stall_guard(
-            lambda: _section_model_call(
-                client, types, chain.current, sys_p, prompt,
-                on_progress=lambda: last.__setitem__(0, time.time()),
-                mode_ref=mode,
-            ),
-            _SECTION_STALL_S, _wall(), last, mode_ref=mode,
-        )
-
-    try:
-        raw = run_with_visible_retry(
-            lambda: _rotating(_get_or_build_client, _attempt, pass_key=True),
-            announce=None,
-            label="Zero-Latin rewrite",
-            attempts=2,
-            pause=(
-                (lambda s: None if (deadline and time.time() + 8.0 > deadline) else time.sleep(s))
-                if deadline
-                else time.sleep
-            ),
-        )
-    except Exception:  # noqa: BLE001 — the corrective pass never kills a paper
-        return []
-    return pa.parse_latin_rewrites(raw)
-
-
-def _sectioned_paper_round(
-    state: Dict[str, Any],
-    types: Any,
-    doc_id: str,
-    user_text: str,
-    instruction: str,
-    model: Optional[str],
-    language: Optional[str],
-    bp: Dict[str, Any],
-    unsolved: bool = False,
-) -> Tuple[Optional[str], Optional[str]]:
-    """Write the blueprint's paper section by section and render the design
-    in code. Returns (html, None) when EVERY section landed, or
-    (None, reason) so the caller falls through to the proven single-call
-    author (the safety net — never a half paper).
-
-    THE UNSOLVED MODE (user mandate: "unsolved paper question only without
-    answer line"): `unsolved=True` renders QUESTION ONLY — the ruled answer
-    lines never print, the board's own question-paper shape.
-
-    THE MANDATORY PYTHON (user mandate: "mandatory code execution of
-    python"): before the html renders, the sections' ACTUAL items ride a
-    real Python verification pass (sandbox_exec.run_model_code) — the marks
-    arithmetic, the exact question counts and the MCQ integrity (4 options,
-    no empty) are checked BY CODE, on the wire, every paper. A failing
-    section gets ONE code-reported corrective rewrite before the honest
-    shortfall prints."""
-    language = (language or "english").strip().lower() or "english"
-    progress = state.get("_progress")
-    deadline = float(state.get("_turn_deadline") or 0.0)
-    intake = state.get("intake") or {}
-    research_note = bs.author_note(state.get("book_sources"))
-    # THE ATTACHMENT SOURCE LAW (2026-12, user mandate: "i gave it the txt
-    # and it's not fucking analyzing it"): attached documents (typed
-    # .txt/.docx AND pdfs) are SOURCE MATERIAL the section briefs read —
-    # the teacher's own scheme/notes/past papers ground every section. The
-    # old gate EXCLUDED any file-riding turn from this whole round (the
-    # paper fell to the generic single-call author and the attachment
-    # never reached a question). The note rides WITH the research facts,
-    # clearly labelled, at a bounded cap so one huge doc cannot starve the
-    # section's output budget.
-    attach_doc_text = doc_text.describe_docs(
-        [d for d in (state.get("doc_files") or []) if isinstance(d, dict)]
-    )
-    attach_pdf_text = _attached_pdf_digests(state.get("files") or [])
-    attach_note = ""
-    if attach_doc_text or attach_pdf_text:
-        parts_a: List[str] = []
-        if attach_doc_text:
-            parts_a.append(attach_doc_text)
-        if attach_pdf_text:
-            parts_a.append(attach_pdf_text)
-        attach_note = (
-            "ATTACHED SOURCE MATERIAL (the teacher gave these files this "
-            "session — their REAL text is the paper's first source of "
-            "truth: topics, question shapes, quoted ayat/hadiths/passages "
-            "come FROM these words verbatim; never quote from memory "
-            "anything these files or the researched facts could supply):\n"
-            + "\n\n".join(parts_a)
-        )[:7000]
-        (state.get("tool_events") or []).append({
-            "type": "attachment_read",
-            "ok": True,
-            "label": "attachment text extracted",
-            "docs": len(state.get("doc_files") or []),
-            "pdfs": len(state.get("files") or []),
-            "chars": len(attach_note),
-            "source_origin": "attachment",
-        })
-    # THE PAPER BRIEF (#101, the topic-drift fix): the section briefs ride
-    # the session's ACCUMULATED ask — the original exam ask (which carries
-    # the teacher's TOPICS) plus the current turn's variant words ("make it
-    # unsolved") — never the bare follow-up alone. The live repro: a
-    # "make it unsolved" brief alone produced an off-syllabus paper (civics
-    # questions in an Urdu-lazmi paper!). THE PINNED CONTEXT LAW (#8-a):
-    # when the accumulated brief lost the original ask (a long session),
-    # the PINNED original ask restores it — the topics never drift.
-    ask = str(state.get("_paper_brief") or "").strip() or (user_text or instruction or "")
-    if not _exam_ask(ask):
-        _pin_ask = str(state.get("_original_ask") or "").strip()
-        if _pin_ask and _exam_ask(_pin_ask):
-            ask = f"{_pin_ask}\n{ask}".strip()
-
-    # THE PREDICTION-LITE SCORER (#100): an explicit prediction ask computes
-    # its chance buckets IN CODE from the research digest's real text — the
-    # code-execution wire shape (the sickest shape on the degraded wire) has
-    # no job here anymore. No digest, no claims.
-    pred_bundle = next(
-        (
-            b
-            for b in (state.get("book_sources") or [])
-            if isinstance(b, dict) and b.get("source_kind") == "prediction"
-        ),
-        None,
-    )
-    pred_labels = None
-    if pred_bundle is not None and _PREDICTION_ASK_RE.search(
-        f"{user_text or ''} {instruction or ''}"
-    ):
-        digest_text = bs.digest_for_prompt(pred_bundle, 3000)
-        topics_text = str(intake.get("topics") or "") or ask
-        pred_labels = pa.prediction_labels(topics_text, digest_text)
-        if pred_labels:
-            _emit_progress(progress, {
-                "type": "status", "phase": "engine",
-                "message": "Prediction chances code se nikal liye — web research ke pattern counts se",
-            })
-
-    subject = str(intake.get("subject_name") or "").strip()
-    # THE SUBJECT-FROM-LANGUAGE CONFLATION FIX (2026-11-28): the old code
-    # stamped subject "Urdu"/"Sindhi" whenever the language was urdu/sindhi
-    # and no subject was saved — with the ں sniff bug that printed
-    # "مضمون: Sindhi" on URDU Islamiat papers. The inference now runs only
-    # when the teacher's OWN words named that language as the subject (a
-    # real "sindhi ka paper" ask) — never from script sniffing or the
-    # medium profile.
-    if not subject:
-        _lang_subject_probe = f"{user_text or ''} {ask or ''}"
-        # THE SUBJECT NAME INFERENCE (2026-11-28): the teacher's words name
-        # the subject — "make me a islamiat paper" must print مضمون: اسلامیات
-        # on the masthead, not a blank. Each Urdu-medium subject maps to its
-        # own name; the language-word subjects (urdu/sindhi) map to theirs.
-        if re.search(
-            r"islam(?:i|iy|iy+y)ats?\b|islamiat\b|islamic\s+studies"
-            r"|اسلامیات|اسلاميات",
-            _lang_subject_probe,
-            re.I,
-        ):
-            subject = "اسلامیات" if _subject_language(_lang_subject_probe) == "urdu" else "Islamiat"
-        elif re.search(r"\burdu\b|اردو", _lang_subject_probe, re.I):
-            subject = "Urdu"
-        elif re.search(r"\bsindhi\b|سنڌي", _lang_subject_probe, re.I):
-            subject = "Sindhi"
-    ctx = {
-        "school": str(intake.get("school_name") or "").strip(),
-        # THE BRIEF carries the exam type ("urdu lazmi final term" lives in
-        # the ORIGINAL ask, not the follow-up "make it unsolved") — the
-        # regenerated paper keeps its Annual/Final identity. (#101)
-        "exam_title": pa.exam_title_for(ask, intake, language),
-        "subject": subject,
-        "class_label": str(
-            intake.get("class_or_grade")
-            or (f"Class {bp.get('class_num')}" if bp.get("class_num") else "")
-        ).strip(),
-        "language": language,
-        "prediction": pred_labels,
-        # THE ANSWER-LINES DEFAULT LAW (#8-a, user mandate: "never default
-        # to answer lines in any case of a question paper of what ever
-        # subject or document until the users explicitly asks for one"):
-        # the default is OFF for every subject and every document — ruled
-        # lines render ONLY when the teacher's OWN words asked for them
-        # (paper_rules.wants_answer_lines over the accumulated ask). The
-        # unsolved ask still outranks (an explicit "no answer lines" never
-        # renders lines).
-        "answer_lines": pr.wants_answer_lines(ask) and not unsolved,
-        "unsolved": unsolved,
-    }
-
-    # THE VISIBLE PLAN (the "didn't thought of anything" mandate): the
-    # teacher watches the plan before any question is written — the exact
-    # sections and the verified marks arithmetic, both code-made.
-    plan_bits = [
-        f"{s.get('name')}: {s.get('question_count')}×{s.get('per_question_marks')}"
-        for s in (bp.get("sections") or [])
-    ]
-    _emit_progress(progress, {
-        "type": "status", "phase": "engine",
-        "message": (
-            "Plan code se tayyar — " + ", ".join(plan_bits)
-            + f" = {bp.get('total_marks')} marks (hisaab verify ho chuka)"
-        ),
-    })
-
-    # THE STORM LAW (#100, the live oracle): sections are SMALL calls — the
-    # chain carries the lite brain at position TWO (today's capacity storm:
-    # lite 598ms healthy while 3.5/3.7-flash 503'd 'high demand'), and the
-    # ride walks the chain's FULL length — a walk that stops at attempt 3
-    # (the dispatch default) never reaches lite at index 4, which is exactly
-    # how today's sections died: three capacity-dead engines, the one
-    # healthy engine never tried.
-    chain = _EngineChain(model, prefer="gemini-3.5-flash-lite")
-    sections_data: List[Dict[str, Any]] = []
-
-    def _drive_section(spec: Dict[str, Any]) -> Optional[Dict[str, Any]]:
-        sys_p = pa.section_system_prompt(language)
-        # THE SECTION-AWARENESS WIRE (2026-12 audit Trap 1 fix): the sections
-        # ALREADY WRITTEN ride this section's brief — the loop is sequential,
-        # so by the time section C is briefed, A and B's actual questions sit
-        # in the prompt and the writer picks fresh syllabus ground instead of
-        # re-testing the same concepts.
-        user_p = pa.section_user_prompt(
-            bp, spec, ask, language,
-            research_note, pa.prediction_section_note(pred_labels),
-            prior_sections=list(sections_data),
-        )
-        if attach_note:
-            # THE ATTACHMENT RIDES EVERY SECTION BRIEF (2026-12): the
-            # teacher's own words/files outrank the web digest when they
-            # conflict — the brief carries both, attachment first.
-            user_p = attach_note + "\n\n" + user_p
-        last: List[float] = [time.time()]
-        mode = {"stream": True}
-        corrected = {"once": False}
-        spec_count = int(spec.get("question_count") or 0)
-
-        def _touch() -> None:
-            last[0] = time.time()
-
-        def _wall() -> float:
-            remaining = (deadline - time.time()) if deadline else _SECTION_WALL_S
-            return max(20.0, min(_SECTION_WALL_S, remaining))
-
-        def _parse_to_items(raw: str) -> List[Dict[str, Any]]:
-            data = pa.parse_section_json(raw)
-            # THE OVERRUN LAW (2026-12 audit Trap 2 fix): a researched scheme
-            # may legitimately carry more printed questions than the coded
-            # plan — the model's extras are kept (60 ceiling) instead of the
-            # old silent amputation back to the coded count.
-            return pa.normalize_section_items(
-                data, spec, language,
-                allow_overrun=str(bp.get("scheme_source") or "") == "research",
-            )
-
-        def _attempt(client: Any, _key: Any = None) -> Optional[Dict[str, Any]]:
-            # (_key rides the _rotating(pass_key=True) contract — the section
-            # wire needs no per-key cache, but the signature must ACCEPT it:
-            # the live TypeError "takes 1 positional argument but 2 were
-            # given" killed every section attempt before the wire ever saw
-            # one — the harness fake passed one arg, the real pool walk
-            # passes two.)
-            try:
-                raw = _run_with_stall_guard(
-                    lambda: _section_model_call(
-                        client, types, chain.current, sys_p, user_p,
-                        on_progress=_touch, mode_ref=mode,
-                    ),
-                    _SECTION_STALL_S, _wall(), last, mode_ref=mode,
-                )
-            except Exception as exc:  # noqa: BLE001 — announced, then re-raised
-                # THE KEY-MAP DIAG (#100): WHICH pool slot died, on WHICH
-                # engine, with WHAT class — index only, never key material.
-                try:
-                    _keys = _candidate_keys() or []
-                    _slot = (_keys.index(_key) + 1) if _key in _keys else 0
-                except Exception:  # noqa: BLE001
-                    _slot, _keys = 0, []
-                _emit_progress(progress, {
-                    "type": "status", "phase": "engine",
-                    "message": (
-                        f"Section {spec.get('name')} · {chain.current.replace('gemini-', '')}"
-                        f" · key#{_slot}/{len(_keys)} · "
-                        f"{exc.__class__.__name__}: {str(exc)[:90]}"
-                    ),
-                })
-                raise
-            items = _parse_to_items(raw)
-            if items and len(items) < spec_count and not corrected["once"]:
-                # THE EXACT-COUNT CORRECTIVE RIDE: one explicit resend ask —
-                # a short section is printed honestly (the renderer recomputes
-                # the totals), but one correction first is cheap.
-                corrected["once"] = True
-                retry_user = user_p + (
-                    f"\n\nSYSTEM NOTE: your reply carried {len(items)} item(s); this section "
-                    f"needs EXACTLY {spec_count}. Resend the COMPLETE JSON object with "
-                    f"exactly {spec_count} items."
-                )
-                raw2 = _run_with_stall_guard(
-                    lambda: _section_model_call(
-                        client, types, chain.current, sys_p, retry_user,
-                        on_progress=_touch, mode_ref=mode,
-                    ),
-                    _SECTION_STALL_S, _wall(), last, mode_ref=mode,
-                )
-                items2 = _parse_to_items(raw2)
-                if len(items2) > len(items):
-                    items = items2
-            if not items:
-                return None
-            data = pa.parse_section_json(raw)
-            instr = str((data or {}).get("instructions") or "")
-            return {"instructions": instr, "items": items}
-
-        return run_with_visible_retry(
-            lambda: _rotating(_get_or_build_client, _attempt, pass_key=True),
-            announce=_chain_announce(progress, chain),
-            attempts=len(chain.models),
-            pause=(
-                (lambda s: None if (time.time() + 8.0) > deadline else time.sleep(s))
-                if deadline
-                else time.sleep
-            ),
-        )
-
-    for spec in bp.get("sections") or []:
-        hb = _start_turn_heartbeat(
-            progress,
-            f"Section {spec.get('name')} likhi ja rahi hai"
-            f" ({spec.get('question_count')} sawal · {spec.get('marks')} marks)",
-        )
-        try:
-            data = _drive_section(spec)
-        except Exception as exc:  # noqa: BLE001 — a dead section falls to the safety net
-            # THE HONEST WIRE DIAG (#100): the exhaustion story rides the rail
-            # verbatim — class + message — so a degraded hour is READABLE
-            # (which shape died, on which engine), never a silent fall-through
-            # the ledger has to guess about.
-            _emit_progress(progress, {
-                "type": "status", "phase": "engine",
-                "message": (
-                    f"Section {spec.get('name')} ka wire masla — "
-                    f"{exc.__class__.__name__}: {str(exc)[:120]}"
-                ),
-            })
-            return None, (
-                f"section {spec.get('name')} wire failure: "
-                f"{exc.__class__.__name__}: {str(exc)[:140]}"
-            )
-        finally:
-            if hb is not None:
-                hb.set()
-        if data is None:
-            return None, f"section {spec.get('name')} could not be written"
-        sections_data.append(data)
-
-    # ------------------------------------------------------------------
-    # THE MANDATORY PYTHON VERIFICATION (user mandate: "mandatory code
-    # execution of python"): the paper's ACTUAL sections run through a REAL
-    # Python subprocess (sandbox_exec.run_model_code) BEFORE the design
-    # renders — marks arithmetic, exact question counts, MCQ integrity.
-    # Never a model claim: the code's own verdict rides the rail, and a
-    # short section earns ONE code-reported corrective rewrite while the
-    # turn budget allows.
-    # ------------------------------------------------------------------
-    def _verification_script() -> str:
-        import json as _json
-
-        payload = _json.dumps({
-            "sections": [
-                {
-                    "name": s.get("name"),
-                    "kind": s.get("kind"),
-                    "want": int(s.get("question_count") or 0),
-                    "per": int(s.get("per_question_marks") or 1),
-                    "marks": int(s.get("marks") or 0),
-                    # THE BSEK ATTEMPT LAW: an attempt-any section's marks
-                    # are what students ATTEMPT — min(got, attempt) x per.
-                    "attempt": int(s.get("attempt_count") or 0),
-                    "items": (sections_data[i] or {}).get("items") or [],
-                }
-                for i, s in enumerate(bp.get("sections") or [])
-            ],
-            "blueprint_total": int(bp.get("total_marks") or 0),
-        }, ensure_ascii=False)
-        return (
-            "import json\n"
-            "DATA = json.loads(r'''"
-            + payload.replace("'''", "''' + \"'''\" + '''")
-            + "''')\n"
-            "problems = []\n"
-            "total_actual = 0\n"
-            "for s in DATA['sections']:\n"
-            "    items = s['items']\n"
-            "    got = len(items)\n"
-            "    eff = min(got, s['attempt']) if s.get('attempt') else got\n"
-            "    actual_marks = eff * s['per']\n"
-            "    total_actual += actual_marks\n"
-            "    if got < s['want']:\n"
-            "        problems.append({'section': s['name'], 'issue': 'short_count', 'want': s['want'], 'got': got})\n"
-            "    elif s.get('attempt') and actual_marks != s['marks']:\n"
-            "        problems.append({'section': s['name'], 'issue': 'marks_mismatch', 'want': s['marks'], 'got': actual_marks})\n"
-            "    if s['kind'] == 'mcq':\n"
-            "        bad = [i + 1 for i, it in enumerate(items) if len(it.get('options') or []) != 4]\n"
-            "        if bad:\n"
-            "            problems.append({'section': s['name'], 'issue': 'mcq_options', 'questions': bad[:8]})\n"
-            "    empty = [i + 1 for i, it in enumerate(items) if not str(it.get('q') or '').strip()]\n"
-            "    if empty:\n"
-            "        problems.append({'section': s['name'], 'issue': 'empty_question', 'questions': empty[:8]})\n"
-            "print(json.dumps({'problems': problems, 'actual_total': total_actual, 'blueprint_total': DATA['blueprint_total']}))\n"
-        )
-
-    _verify_note = ""
-    try:
-        from app.services.sandbox_exec import run_model_code
-
-        _vres = run_model_code(_verification_script())
-        _vout = str(_vres.get("stdout") or "").strip()
-        _verdict: Dict[str, Any] = {}
-        if _vout:
-            try:
-                _verdict = json.loads(_vout.splitlines()[-1])
-            except Exception:  # noqa: BLE001 — the code spoke unclearly; carry on
-                _verdict = {}
-        _problems = _verdict.get("problems") or []
-        if _vres.get("exit_code") != 0 and not _verdict:
-            _verify_note = f"python verify exit {_vres.get('exit_code')}: {str(_vres.get('stderr') or '')[:120]}"
-        # THE CORRECTIVE RE-DRIVE: a code-reported short section earns ONE
-        # rewrite when the deadline leaves room (the code said so — not a
-        # guess; the renderer still recomputes totals honestly regardless).
-        if _problems and _verdict:
-            for p in _problems:
-                if p.get("issue") != "short_count":
-                    continue
-                _si = next(
-                    (
-                        i
-                        for i, s in enumerate(bp.get("sections") or [])
-                        if str(s.get("name")) == str(p.get("section"))
-                    ),
-                    None,
-                )
-                if _si is None or (deadline and time.time() + 30.0 > deadline):
-                    continue
-                _emit_progress(progress, {
-                    "type": "status", "phase": "engine",
-                    "message": (
-                        f"Python verify ne pakra: Section {p.get('section')} mein "
-                        f"{p.get('got')}/{p.get('want')} sawal — dobara likhi ja rahi hai"
-                    ),
-                })
-                try:
-                    _again = _drive_section(bp["sections"][_si])
-                except Exception:  # noqa: BLE001 — the re-drive never kills the paper
-                    _again = None
-                if _again and len(_again.get("items") or []) > len(
-                    (sections_data[_si] or {}).get("items") or []
-                ):
-                    sections_data[_si] = _again
-            # re-run the verifier on the corrected sections — the verdict
-            # that RENDERS is the code's second word, never the first
-            try:
-                _vres2 = run_model_code(_verification_script())
-                _vout2 = str(_vres2.get("stdout") or "").strip()
-                if _vout2:
-                    _verdict = json.loads(_vout2.splitlines()[-1])
-            except Exception:  # noqa: BLE001 — verification is best-effort
-                pass
-        _short = [
-            p for p in (_verdict.get("problems") or []) if p.get("issue") == "short_count"
-        ]
-        _actual_total = int(_verdict.get("actual_total") or 0)
-        # THE CODE-RUNS BAR EVENT (user mandate: "make the seperate bar to
-        # see citations and code executions"): the sandbox's own verdict
-        # rides the tool_events — the frontend research bar renders the
-        # REAL Python run (pass/fail + the problems it caught), not a
-        # hand-waved "verified".
-        (state.get("tool_events") or []).append({
-            "type": "code_executed",
-            "ok": bool(_verdict) and not (_verdict.get("problems") or []) and _vres.get("exit_code") == 0,
-            "label": "paper verify (python)",
-            "detail": (
-                f"marks {_actual_total}/{bp.get('total_marks')} · "
-                + (f"{len(_short)} short section(s)" if _short else "sections complete")
-            )[:160],
-            "log": (
-                json.dumps(_verdict.get("problems") or [], ensure_ascii=False)[:400]
-                or (_verify_note[:200] if _verify_note else "")
-            ),
-            "source_origin": "sandbox",
-        })
-        _emit_progress(progress, {
-            "type": "status", "phase": "engine",
-            "message": (
-                "Python code ne kaghaz verify kiya — "
-                + (
-                    f"total {_actual_total}/{bp.get('total_marks')} marks, "
-                    + (
-                        f"{len(_short)} section adhoora"
-                        if _short
-                        else "har section mukammal"
-                    )
-                )
-                + (
-                    f" ({_verify_note[:80]})"
-                    if _verify_note and not _verdict
-                    else ""
-                )
-            ),
-        })
-    except Exception as _vexc:  # noqa: BLE001 — the sandbox never kills a paper
-        (state.get("tool_events") or []).append({
-            "type": "code_executed", "ok": False,
-            "label": "paper verify (python)",
-            "detail": f"sandbox skipped ({_vexc.__class__.__name__}) — renderer re-checks marks",
-            "log": str(_vexc)[:200],
-            "source_origin": "sandbox",
-        })
-        _emit_progress(progress, {
-            "type": "status", "phase": "engine",
-            "message": f"Python verify skip ({_vexc.__class__.__name__}) — marks hisaab renderer me code se hoga",
-        })
-
-    # ------------------------------------------------------------------
-    # THE ZERO-LATIN VALIDATOR + THE ONE CORRECTIVE PASS (#8-a, user
-    # mandate: "no fucking use of any english thing in an urdu langauge
-    # paper like islamiat or anything"): the DETERMINISTIC scanner
-    # (paper_rules.latin_violations) reads every authored question text,
-    # option and instruction of an Urdu/Sindhi paper; any run of 2+ Latin
-    # letters outside the unit whitelist is a VIOLATION. Violations earn
-    # exactly ONE corrective model pass that feeds the violating strings
-    # verbatim ("rewrite these items fully in Urdu/Sindhi script, zero
-    # Latin letters"), then re-validates. The result rides the artifact
-    # metadata as `latin_check` ({"violations_before", "fixed",
-    # "remaining"}) — an Urdu paper never ships its English silently.
-    # ------------------------------------------------------------------
-    if language in ("urdu", "sindhi"):
-        _scan1 = pr.scan_sections_latin(sections_data)
-        if not _scan1["clean"]:
-            _emit_progress(progress, {
-                "type": "status", "phase": "engine",
-                "message": (
-                    f"Validator ne {len(_scan1['records'])} English word(s) pakre — "
-                    "sab Urdu/Sindhi script me dobara likhe ja rahe hain"
-                ),
-            })
-            _rewrites = _latin_corrective_pass(
-                state, types, chain, language,
-                _scan1["records"], bp.get("sections") or [],
-            )
-            if _rewrites:
-                try:
-                    pa.apply_latin_rewrites(sections_data, _rewrites)
-                except Exception:  # noqa: BLE001 — a bad apply never kills the paper
-                    pass
-            _scan2 = pr.scan_sections_latin(sections_data)
-            state["_latin_check"] = pr.latin_check_record(
-                _scan1["violations_before"], _scan2["clean"], _scan2["violations_before"]
-            )
-            _emit_progress(progress, {
-                "type": "status", "phase": "engine",
-                "message": (
-                    "Zero-English validator: "
-                    + (
-                        f"{_scan1['violations_before']} theek ho gaye — kaghaz ab poora Urdu/Sindhi hai"
-                        if _scan2["clean"]
-                        else f"{_scan2['violations_before']} word(s) bachi hain (log kaghaz ke metadata me hai)"
-                    )
-                ),
-            })
-        else:
-            state["_latin_check"] = pr.latin_check_record(0, True, 0)
-
-    _emit_progress(progress, {
-        "type": "status", "phase": "engine",
-        "message": (
-            "Kaghaz jama ho raha hai — design aur marks hisaab code se verify ho chuka"
-            + (" (sirf sawal, bina answer lines)" if unsolved else "")
-        ),
-    })
-    html = pa.build_sectioned_paper_html(bp, sections_data, ctx)
-    if not html or not arch.looks_like_html(html):
-        return None, "the sectioned renderer produced nothing"
-    return html, None
-
-
 # THE WALL GUARD (#58): the live probe caught the failure class precisely —
 # a capacity-sick model does not always answer 503 fast; on the STREAMING
 # wire it can CONNECT and then produce nothing, silently eating its whole
@@ -4019,27 +3403,31 @@ def _author_candidate(
         and (is_new or _seed_current)
         and lane == arch.AUTHOR_LANE_CREATE
         and not state.get("_images")
-        # THE ATTACHMENT LAW FIX (2026-12, user mandate: "it's also not
-        # reading attachments"): attached FILES (typed .txt/.docx and pdfs)
-        # no longer EXCLUDE the paper from the sectioned code renderer —
-        # they ride INTO it as source material (the ATTACHMENT SOURCE LAW
-        # inside _sectioned_paper_round). Only photos keep the vision
-        # single-call author (the sheet must be READ with eyes).
+        # THE ATTACHMENT LAW (2026-12): attached FILES (typed .txt/.docx and
+        # pdfs) ride INTO the engine as source material — the engine reads
+        # them WHOLE. Only photos keep the vision single-call author (the
+        # sheet must be READ with eyes).
         and not _teacher_picked
     ):
         _unsolved_flag = _is_unsolved_ask(user_text, instruction, str(state.get("_paper_brief") or ""))
         # ------------------------------------------------------------------
-        # THE V2 ENGINE (2026-12 REBUILD, user mandate: "rebuild the system
-        # completely from scratch ... still not used the pasted txt or read
-        # the .txt"): the paper build runs the CLEAN five-stage pipeline —
-        # full attachment read -> attachment-first format spec (one
-        # HIGH-thinking call whose thoughts STREAM to the chat strip) ->
-        # per-section writes grounded on the spec's verbatim source slices ->
-        # real Python verification -> the code renderer + CITATIONS. The old
-        # sectioned round below stays as the safety net only.
+        # THE V3 FREE-FORM ENGINE (2026-12, user mandate: "delete the whole
+        # paper making pipelines and prompts and remake from scratch ...
+        # never enforcing rules of scheme, layout or any paper related
+        # material collection ... let it spit out first the well more than
+        # 10 sources content and once content is spit out and ran the
+        # probability math THEN let it generate the layout"):
+        # D  DISCOVER — 10+ live searches, the model asks its own questions
+        #             (YouTube, blogs, PDFs, forums included), pages READ;
+        # N  NOTES    — free-form research digest, thoughts stream;
+        # C  CONTENT  — free-form content, every item naming its sources;
+        # M  MATH     — probability math in the real Python sandbox;
+        # L  LAYOUT   — only now, one free-form HTML call, no coded renderer.
+        # The old spec engine + sectioned round are DELETED — the plain
+        # single-call author below is the honest net.
         # ------------------------------------------------------------------
         try:
-            _v2 = paper_engine_v2.run(
+            _v3 = paper_engine_v3.run(
                 state, types,
                 brief=str(state.get("_paper_brief") or "").strip()
                 or f"{user_text or ''} {instruction or ''}".strip(),
@@ -4054,85 +3442,46 @@ def _author_candidate(
                     "guard": _run_with_stall_guard,
                 },
             )
-        except Exception as _v2_exc:  # noqa: BLE001 — v2's own death falls to the net
-            log.warning("paper v2 raised: %s", str(_v2_exc)[:160])
-            _v2 = {"html": None, "reason": f"v2 exception: {_v2_exc.__class__.__name__}"}
-        # THE CITATIONS SURVIVE THE FALL (2026-12, the "still didn't read and
-        # researched" verdict): the research ran BEFORE the wire failed — the
-        # citations land in the state even when v2's html did not, so a
-        # fall-through turn STILL ends its reply with the real source footer.
-        if _v2.get("citations"):
-            state["_v2_citations"] = _v2.get("citations") or []
-        if _v2.get("html"):
-            # THE CITATIONS CARRY (user mandate: "make it cite what it
-            # researched"): what the turn actually grounded on rides the
-            # state — the reply assembly appends the visible source footer.
-            state["_v2_citations"] = _v2.get("citations") or []
-            state["_v2_spec_origin"] = _v2.get("spec_origin")
+        except Exception as _v3_exc:  # noqa: BLE001 — v3's own death falls to the net
+            log.warning("paper v3 raised: %s", str(_v3_exc)[:160])
+            _v3 = {"html": None, "reason": f"v3 exception: {_v3_exc.__class__.__name__}"}
+        # THE CITATIONS SURVIVE THE FALL: the research ran BEFORE the wire
+        # failed — the citations land in the state even when v3's html did
+        # not, so a fall-through turn STILL ends its reply with the real
+        # source footer.
+        if _v3.get("citations"):
+            state["_paper_citations"] = _v3.get("citations") or []
+        if _v3.get("html"):
+            state["_paper_citations"] = _v3.get("citations") or []
             if _seed_current:
                 artifact = copy.deepcopy(current)
                 arch.append_version(
-                    artifact, _v2["html"],
+                    artifact, _v3["html"],
                     note=instruction[:150] or "the paper content",
                     origin="author",
                 )
             else:
                 artifact = arch.new_document_artifact(
-                    doc_id, _v2["html"],
+                    doc_id, _v3["html"],
                     template=_base_id,
                     note=instruction[:150] or "created",
                     origin="author",
                 )
             artifact["language"] = _artifact_language(artifact)
-            if isinstance(_v2.get("spec"), dict):
-                try:
-                    artifact["blueprint"] = copy.deepcopy(_v2["spec"])
-                except Exception:  # noqa: BLE001 — a sick stamp never kills the paper
-                    pass
-            if state.get("_latin_check") is not None:
-                artifact["latin_check"] = state.get("_latin_check")
-            return artifact, None
-        # THE HONEST FALL-THROUGH: v2's reason rides the logs and the
-        # sectioned round below is the safety net — never a half paper.
-        log.warning("paper v2 fell through: %s", str(_v2.get("reason"))[:160])
-        _sec_html, _sec_err = _sectioned_paper_round(
-            state, types, doc_id, user_text, instruction, model, language,
-            bp=_bp_state,
-            unsolved=_unsolved_flag,
-        )
-        if _sec_html:
-            if _seed_current:
-                artifact = copy.deepcopy(current)
-                arch.append_version(
-                    artifact, _sec_html,
-                    note=instruction[:150] or "the paper content",
-                    origin="author",
-                )
-            else:
-                artifact = arch.new_document_artifact(
-                    doc_id, _sec_html,
-                    template=_base_id,
-                    note=instruction[:150] or "created",
-                    origin="author",
-                )
-            artifact["language"] = _artifact_language(artifact)
-            # THE BLUEPRINT STAMP (#8-a): the paper's OWN plan rides the
-            # artifact — every later turn's pinned context reads it, so the
-            # blueprint survives into turns where no new blueprint resolves.
+            # THE BLUEPRINT STAMP: the session's plan rides the artifact —
+            # later turns' pinned context reads it (v3 treats it as context
+            # only, never as law).
             if isinstance(_bp_state, dict):
                 try:
                     artifact["blueprint"] = copy.deepcopy(_bp_state)
                 except Exception:  # noqa: BLE001 — a sick stamp never kills the paper
                     pass
-            # THE ZERO-LATIN LOG (#8-a): the validator's record rides the
-            # artifact metadata — never silently ship an Urdu paper full
-            # of English.
             if state.get("_latin_check") is not None:
                 artifact["latin_check"] = state.get("_latin_check")
             return artifact, None
-        # (None, reason) — the single-call author below is the safety net;
-        # the honest reason rides the logs for the ledger.
-        log.warning("sectioned paper round fell through: %s", str(_sec_err)[:160])
+        # THE HONEST FALL-THROUGH: v3's reason rides the logs; the plain
+        # single-call author below is the net (the sectioned round is gone).
+        log.warning("paper v3 fell through: %s", str(_v3.get("reason"))[:160])
 
     def _call(client: Any) -> Optional[str]:
         # THE PROBE (#99): every streamed byte the author wire delivers
@@ -6821,10 +6170,9 @@ def run_agent_turn(
         "files": files or [],
         # THE DOC DOOR'S STATE RIDE (2026-12, the "attachments not read"
         # verdict): the typed .txt/.docx documents ride the state dict too —
-        # the sectioned paper round reads their FULL extracted text as
-        # source material for every section brief, instead of the old
-        # behavior where an attachment EXCLUDED the paper from the good
-        # pipeline entirely.
+        # the paper engine reads their FULL extracted text as source
+        # material, instead of the old behavior where an attachment EXCLUDED
+        # the paper from the good pipeline entirely.
         "doc_files": doc_files or [],
         "_save_file": save_file,
         "_progress": progress,
@@ -8231,11 +7579,11 @@ def run_agent_turn(
     # reply ITSELF carries the source list — every title links its real URL.
     # The ResearchBar keeps the full interactive list; this footer is the
     # honest, always-visible cite in the words the teacher reads.
-    _v2_cites = state.get("_v2_citations") or []
-    if reply and _v2_cites:
+    _paper_cites = state.get("_paper_citations") or []
+    if reply and _paper_cites:
         try:
             footer_lines = ["", "Sources (is dafa ki research ke asli sources):"]
-            for _ci, _c in enumerate(_v2_cites[:8], 1):
+            for _ci, _c in enumerate(_paper_cites[:12], 1):
                 _t = str(_c.get("title") or "source")[:90].strip() or "source"
                 _u = str(_c.get("url") or "").strip()
                 footer_lines.append(

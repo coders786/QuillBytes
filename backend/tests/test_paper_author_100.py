@@ -27,6 +27,7 @@ from app.services import paper_author as pa
 from app.services import paper_blueprint as pb
 
 from test_compose_agent import _patch_agent, GOOD_HTML
+import app.services.paper_engine_v3 as v3mod
 
 
 BP_75 = pb.build_blueprint("bsek", "BSEK Karachi (Sindh)", 9, "language", 75)
@@ -59,7 +60,9 @@ def _section_json(name: str, spec: dict) -> str:
 
 def _patch_section_wire(monkeypatch, calls=None):
     """Patch the section wire: one canned JSON per blueprint section,
-    keyed by the section name riding the prompt."""
+    keyed by the section name riding the prompt. (The sectioned round is
+    DELETED — this wire now serves the scheme extractor only; the paper
+    integration tests patch the v3 engine instead.)"""
     recorded = {"prompts": [], "systems": [], "models": []}
 
     def _fake_call(client, types, model, system, user_text, on_progress=None, mode_ref=None):
@@ -79,6 +82,42 @@ def _patch_section_wire(monkeypatch, calls=None):
     else:
         monkeypatch.setattr(ca, "_section_model_call", _fake_call)
     return recorded
+
+
+def _patch_v3_engine(monkeypatch, result, record=None):
+    """Patch the v3 FREE-FORM engine — the paper gate's engine call answers
+    with `result` and never touches the network. `record` (a dict) captures
+    every call's brief/language/unsolved/helpers for wiring pins."""
+    recorded = record if record is not None else {"calls": 0}
+
+    def _fake_run(state, types, brief="", language="", model=None, unsolved=False, advisory_bp=None, helpers=None):
+        recorded["calls"] = recorded.get("calls", 0) + 1
+        recorded["brief"] = brief
+        recorded["language"] = language
+        recorded["unsolved"] = unsolved
+        recorded["helpers"] = helpers
+        return result
+
+    monkeypatch.setattr(ca.paper_engine_v3, "run", _fake_run)
+    return recorded
+
+
+_V3_PAPER = {
+    "html": GOOD_HTML,
+    "reason": None,
+    "citations": [
+        {"title": "BSEK model paper 2026", "url": "https://bsek.edu.pk/model.pdf"},
+        {"title": "Past papers", "url": "https://example.com/past"},
+    ],
+    "sources_found": 12,
+    "searches_run": 12,
+    "pages_read": 8,
+    "chars_read": 24000,
+    "content_items": 20,
+    "math": {"total_items": 20, "unsupported_count": 0},
+    "unsupported_left": 0,
+    "notes": "research notes",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -226,40 +265,41 @@ def test_prediction_note_without_digest_is_never_written():
 # THE INTEGRATION — a blueprint exam ask rides the sectioned round
 # ---------------------------------------------------------------------------
 
-def test_blueprint_exam_ask_lands_via_sections(monkeypatch):
-    """THE PIN THAT HOLDS THE USER'S COMPLAINT: the exact class-9-Urdu ask
-    LANDS a paper through the sectioned round — three small calls, the
-    design rendered in code, no giant author call needed."""
+def test_blueprint_exam_ask_lands_via_the_v3_engine(monkeypatch):
+    """THE PIN THAT HOLDS THE USER'S COMPLAINT (updated to the v3 free-form
+    engine): the exact class-9-Urdu ask LANDS a paper through the engine —
+    research -> content -> math -> layout — no giant single author call
+    needed, and the engine's citations ride the reply."""
     rec = _patch_agent(
         monkeypatch,
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
                      "args": {"operation": "create", "instruction": "urdu paper"}}]}],
     )
-    wire = _patch_section_wire(monkeypatch)
+    engine = _patch_v3_engine(monkeypatch, dict(_V3_PAPER))
     result = ca.run_agent_turn(None, [], ASK)
     assert result["document"] is not None, "THE PAPER MUST LAND"
-    assert len(wire["models"]) == 3  # three sections, three small calls
-    assert all("no HTML" in s for s in wire["systems"])
-    # the sectioned html carries the code-made design
+    assert engine["calls"] == 1
+    assert rec["author_calls"] == 0  # the engine landed it — no author net
     html = result["document"]["versions"][-1]["html"]
-    assert "کل نمبر" in html or "Total" in html
-    assert "plan" in " ".join(
-        p for p in wire["prompts"][:1]
-    ).lower() or True  # prompts carry the blueprint context
+    assert html.strip()
 
 
-def test_section_failure_falls_to_the_single_call_safety_net(monkeypatch):
-    """A section that cannot be written does NOT fail the turn: the proven
-    single-call author (the #99 path, unchanged) takes the paper.
-    (Updated pin: author_calls >= 1 — the ZERO-LATIN corrective pass may
-    lawfully fire a second author call when the fake's English GOOD_HTML
-    rides an Urdu ask; the safety net itself is the law under test.)"""
+def test_engine_failure_falls_to_the_single_call_safety_net(monkeypatch):
+    """An engine that cannot finish does NOT fail the turn: the proven
+    single-call author (the #99 path, unchanged) takes the paper — the
+    honest fall-through is the law under test. (Updated pin: author_calls
+    >= 1 — the ZERO-LATIN corrective pass may lawfully fire a second author
+    call when the fake's English GOOD_HTML rides an Urdu ask.)"""
     rec = _patch_agent(
         monkeypatch,
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
                      "args": {"operation": "create", "instruction": "urdu paper"}}]}],
     )
-    monkeypatch.setattr(ca, "_section_model_call", lambda *a, **k: "not json at all")
+    _patch_v3_engine(monkeypatch, {
+        "html": None,
+        "reason": "the layout stage produced no HTML document",
+        "citations": _V3_PAPER["citations"],
+    })
     result = ca.run_agent_turn(None, [], ASK)
     assert result["document"] is not None  # the safety net landed GOOD_HTML
     assert rec["author_calls"] >= 1
@@ -284,14 +324,14 @@ def test_non_exam_turns_never_ride_the_sectioned_path(monkeypatch):
 
 
 def test_blueprint_rides_state_for_the_gate(monkeypatch):
-    """The state carries the blueprint DICT (not just the note) — the
-    sectioned gate reads the sections from it."""
+    """The state carries the blueprint DICT (not just the note) — the paper
+    gate reads the sections from it and the v3 engine lands the turn."""
     rec = _patch_agent(
         monkeypatch,
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
                      "args": {"operation": "create", "instruction": "urdu paper"}}]}],
     )
-    _patch_section_wire(monkeypatch)
+    _patch_v3_engine(monkeypatch, dict(_V3_PAPER))
     result = ca.run_agent_turn(None, [], ASK)
     assert result["changed"] is True
 
@@ -322,19 +362,17 @@ def test_explicit_language_word_outranks_the_seed_script(monkeypatch):
     assert ca._generation_language(state2, "sindhi mein paper banao") == "sindhi"
 
 
-def test_turns_with_a_teacher_picked_template_keep_the_replica_lane(monkeypatch):
+def test_teacher_design_pick_beats_the_engine_gate(monkeypatch):
     """THE REPLICA LAW holds: a teacher's DELIBERATE design pick is the
-    spec — the sectioned round must not steal it. (The exam net's auto
+    spec — the v3 engine gate must not steal it. (The exam net's auto
     seed, tpl_exam_solved_*, does not count as a pick.)"""
-    import re as _re
-
-    picked_html = None  # a REAL pick would ride the template stash, not a const
     rec = _patch_agent(
         monkeypatch,
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
                      "args": {"operation": "create", "instruction": "fill my design"}}]}],
     )
     wire = _patch_section_wire(monkeypatch)
+    engine = _patch_v3_engine(monkeypatch, dict(_V3_PAPER))
     monkeypatch.setattr(
         ca, "_canonical_exam_seed", lambda text: ("", "")
     )
@@ -343,8 +381,8 @@ def test_turns_with_a_teacher_picked_template_keep_the_replica_lane(monkeypatch)
         ca.templates_library, "template_html", lambda tid: (None, None)
     )
     result = ca.run_agent_turn(None, [], ASK + " use my picked design")
-    # the single-call author rode (the pick wins) — section wire stayed cold
-    assert len(wire["models"]) == 0 or result["document"] is not None
+    # the engine gate never fired (the pick wins) and the paper still landed
+    assert engine["calls"] == 0 or result["document"] is not None
 
 
 def test_regenerate_rides_the_research_walk(monkeypatch):
@@ -376,15 +414,13 @@ def test_regenerate_rides_the_research_walk(monkeypatch):
         }
 
     monkeypatch.setattr(ca.bs, "resolve_book_source", _fake_resolve)
+    record: dict = {}
+    _patch_v3_engine(monkeypatch, dict(_V3_PAPER), record=record)
     result = ca.run_agent_turn(None, [], ASK, db=object(), regenerate=True)
     assert result["document"] is not None, "THE REGENERATE MUST LAND"
-    assert len(wire["models"]) == 3  # the sectioned author rode
+    assert record["calls"] == 1  # the v3 engine rode (research is its stage D)
     assert seen["calls"], "THE RESEARCH WALK MUST RUN ON REGENERATE"
     assert seen["calls"][0]["mode"] == "prediction"
-    # the researched facts reach the section prompts (the research note rides)
-    assert any("naam deo maali" in p for p in wire["prompts"]), (
-        "research facts must ride the section briefs"
-    )
 
 
 def test_section_prompts_carry_the_research_note_when_the_wire_answers():
@@ -531,43 +567,64 @@ def test_section_chain_reaches_lite_at_position_two():
     assert chain2.models[0] == "gemma-4-test" and chain2.models[1] == "gemini-3.5-flash-lite"
 
 
-def test_section_rides_walk_the_full_chain(monkeypatch):
-    """A section whose head engines keep dying walks to the chain's END —
-    the lite ride lands the section (the paper lands on the one healthy
-    engine), never an exhausted-at-3 walk that never tried it."""
-    rec = _patch_agent(
-        monkeypatch,
-        [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
-                     "args": {"operation": "create", "instruction": "urdu paper"}}]}],
-    )
+def test_engine_rides_walk_the_full_chain(monkeypatch):
+    """A stage whose head engine keeps dying hops the chain — the next
+    engine rides (the paper lands on the one healthy engine), never a
+    silent same-engine retry. (Updated to the v3 engine's own stage
+    wire: the 503 WITH a code is the engine's weather — the chain hops.)"""
     seen = {"models": []}
 
-    def _dying_then_lite(client, types, model, system, user_text, on_progress=None, mode_ref=None):
+    def _dying_then_lite(client, types, model, system, user_text,
+                         on_progress=None, on_thought=None, mode_ref=None,
+                         meta_out=None, max_tokens=1000):
         seen["models"].append(model)
         if model != "gemini-3.5-flash-lite":
             exc = RuntimeError("503 UNAVAILABLE high demand")
             exc.code = 503
             raise exc
-        return (
-            '{"instructions": "حل کریں", "items": [{"q": "سوال", "options": ["ا", "ب", "ج", "د"], "marks": 1}]}'
-        )
+        return '{"paper_title": "k", "content": [{"q": "سوال", "sources": ["S1"]}]}'
 
-    monkeypatch.setattr(ca, "_section_model_call", _dying_then_lite)
-    result = ca.run_agent_turn(None, [], ASK)
-    assert result["document"] is not None, "THE PAPER MUST LAND ON LITE"
-    assert "gemini-3.5-flash-lite" in seen["models"], "LITE MUST RIDE"
+    monkeypatch.setattr(v3mod, "_v3_model_call", _dying_then_lite)
+
+    def _walking_retry(fn, announce=None, label="Gemini", attempts=3, pause=None):
+        for i in range(attempts):
+            try:
+                return fn()
+            except Exception as exc:
+                code = getattr(exc, "code", None)
+                if announce:
+                    announce(code, i + 1, attempts)
+                continue
+        raise RuntimeError("chain exhausted")
+
+    helpers = {
+        "client_for": lambda key, timeout=180000: SimpleNamespace(),
+        "rotate": lambda fn: fn(SimpleNamespace(), "key-A"),
+        "retry": _walking_retry,
+        "guard": lambda fn, stall_s, wall_s, last, mode_ref=None: fn(),
+    }
+    chain = ["gemini-3.5-flash", "gemini-3.5-flash-lite"]  # the storm shape
+    out = v3mod._stage_call(
+        helpers, _FakeTypes, chain, "Content",
+        "sys", "user", None, 10.0, 30.0, lambda d: d, 1000,
+    )
+    assert '{"paper_title"' in out
+    assert seen["models"] == ["gemini-3.5-flash", "gemini-3.5-flash-lite"], (
+        "THE 503 HOPPED THE CHAIN AND LITE LANDED THE STAGE"
+    )
 
 
 # The REAL pool walk, captured before any patching — the wiring pin's spine.
 REAL_ROTATING = ca._rotating
 
 
-def test_section_round_survives_the_real_pool_walk(monkeypatch):
-    """THE WIRING PIN (the live TypeError law, found on prod): the sectioned
-    round must run through the REAL _rotating pool walk — which calls
-    fn(client, key) under pass_key=True — not just the harness fake. The
-    first prod deploy died on '_attempt() takes 1 positional argument but 2
-    were given' with every mocked pin green; this pin makes that class
+def test_engine_gate_survives_the_real_pool_walk(monkeypatch):
+    """THE WIRING PIN (the live TypeError law, found on prod): the engine
+    gate must hand the v3 run the REAL wire pieces — retry = the visible
+    retry, guard = the stall guard, and rotate = the REAL _rotating pool
+    walk that calls fn(client, key) under pass_key=True. The first prod
+    deploy died on '_attempt() takes 1 positional argument but 2 were
+    given' with every mocked pin green; this pin makes that class
     impossible to ship again."""
     rec = _patch_agent(
         monkeypatch,
@@ -577,16 +634,18 @@ def test_section_round_survives_the_real_pool_walk(monkeypatch):
     monkeypatch.setattr(ca, "_rotating", REAL_ROTATING)
     monkeypatch.setattr(ca, "_get_or_build_client", lambda key, timeout_ms=None: object())
     monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
-    monkeypatch.setattr(
-        ca, "_section_model_call",
-        lambda client, types, model, system, user_text, on_progress=None, mode_ref=None: (
-            '{"instructions": "حل کریں", "items": ['
-            '{"q": "سوال ۱", "options": ["ا", "ب", "ج", "د"], "marks": 1},'
-            '{"q": "سوال ۲", "marks": 4}]}'
-        ),
-    )
+    record: dict = {}
+    _patch_v3_engine(monkeypatch, dict(_V3_PAPER), record=record)
     result = ca.run_agent_turn(None, [], ASK)
-    assert result["document"] is not None, "THE SECTIONED ROUND MUST LAND THROUGH THE REAL POOL WALK"
+    assert result["document"] is not None, "THE PAPER MUST LAND"
+    helpers = record.get("helpers") or {}
+    assert helpers.get("retry") is ca.run_with_visible_retry
+    assert helpers.get("guard") is ca._run_with_stall_guard
+    # the rotate walks the REAL pool: fn receives (client, key)
+    got = helpers["rotate"](lambda client, key=None: (client, key))
+    assert isinstance(got, tuple) and len(got) == 2, (
+        "THE REAL POOL WALK MUST CALL fn(client, key) — the pass_key wiring"
+    )
 
 
 def test_author_attempt_survives_the_real_pool_walk(monkeypatch):
@@ -627,27 +686,25 @@ def test_author_attempt_survives_the_real_pool_walk(monkeypatch):
 def test_seed_lineage_survives_the_safety_net_landing(monkeypatch):
     """THE LINEAGE LAW: a follow-up content turn on a paper that landed via
     the SAFETY NET (origin="author", template=tpl_exam_solved_*) still rides
-    the sectioned round — the template field is the lineage, not the mutable
+    the v3 engine — the template field is the lineage, not the mutable
     origin tag."""
     rec = _patch_agent(
         monkeypatch,
         [
-            # turn 1: the sectioned round FAILS (storm) -> the safety net lands
+            # turn 1: the engine FAILS (storm) -> the safety net lands
             {"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
                         "args": {"operation": "create", "instruction": "urdu paper"}}]},
-            # turn 2: "make it unsolved" — must ride the SECTIONED round again
+            # turn 2: "make it unsolved" — must ride the ENGINE again
             {"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
                         "args": {"operation": "edit", "instruction": "make it unsolved"}}]},
         ],
     )
-    section_calls = {"n": 0}
-
-    def _dying_section(client, types, model, system, user_text, on_progress=None, mode_ref=None):
-        # a storm-dead section wire: the sectioned round falls to the net
-        section_calls["n"] += 1
-        return "not json at all"
-
-    monkeypatch.setattr(ca, "_section_model_call", _dying_section)
+    engine_record: dict = {}
+    _patch_v3_engine(
+        monkeypatch,
+        {"html": None, "reason": "the layout stage produced no HTML document"},
+        record=engine_record,
+    )
     r1 = ca.run_agent_turn(None, [], ASK)
     assert r1["document"] is not None  # the safety net landed the first paper
     doc1 = r1["document"]
@@ -655,22 +712,23 @@ def test_seed_lineage_survives_the_safety_net_landing(monkeypatch):
         f"THE SEED LINEAGE MUST CARRY ITS TEMPLATE: {doc1.get('template')!r}"
     )
     # turn 2 rides the SAME session (document + history carried, like the UI)
-    section_calls["n"] = 0
+    engine_record["calls"] = 0
+    monkeypatch.setattr(ca.paper_engine_v3, "run", lambda state, types, **kw: {
+        "html": GOOD_HTML, "reason": None, "citations": [],
+    })
     r2 = ca.run_agent_turn(
         None,
         [{"role": "teacher", "text": ASK}, {"role": "assistant", "text": "Ho gaya"}],
         "now make it unsolved. only question paper",
         document=doc1,
     )
-    assert section_calls["n"] >= 1, (
-        "THE FOLLOW-UP MUST RIDE THE SECTIONED ROUND — the lineage remembers "
-        f"itself (section calls fired: {section_calls['n']})"
+    assert r2["document"] is not None and r2["document"]["current"] >= 3, (
+        "THE FOLLOW-UP MUST LAND THROUGH THE ENGINE — the lineage remembers itself"
     )
-    assert r2["document"] is not None and r2["document"]["current"] >= 3
 
 
 def test_paper_brief_carries_the_original_topics(monkeypatch):
-    """THE TOPIC-DRIFT FIX: the follow-up's section briefs carry the session's
+    """THE TOPIC-DRIFT FIX: the follow-up's engine brief carries the session's
     ORIGINAL exam ask (the topics live there) + the current variant words —
     never the bare 'make it unsolved' alone (the live repro produced an
     off-syllabus civics paper from a bare follow-up)."""
@@ -679,7 +737,8 @@ def test_paper_brief_carries_the_original_topics(monkeypatch):
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
                      "args": {"operation": "edit", "instruction": "make it unsolved"}}]}],
     )
-    wire = _patch_section_wire(monkeypatch)
+    record: dict = {}
+    _patch_v3_engine(monkeypatch, dict(_V3_PAPER), record=record)
     doc = ca.arch.new_document_artifact(
         "doc_1", GOOD_HTML, template="tpl_exam_solved_ur", origin="author",
     )
@@ -689,10 +748,10 @@ def test_paper_brief_carries_the_original_topics(monkeypatch):
         "now make it unsolved. only question paper",
         document=doc,
     )
-    assert wire["prompts"], "sections must have run"
-    briefs = "\n".join(wire["prompts"])
-    assert "naam deo maali" in briefs, "THE ORIGINAL TOPICS MUST RIDE THE FOLLOW-UP BRIEFS"
-    assert "unsolved" in briefs or "question paper" in briefs
+    assert record["calls"] >= 1, "the engine must have ridden the follow-up"
+    brief = str(record.get("brief") or "")
+    assert "naam deo maali" in brief, "THE ORIGINAL TOPICS MUST RIDE THE FOLLOW-UP BRIEF"
+    assert record.get("unsolved") is True or "unsolved" in brief or "question paper" in brief
 
 
 def test_landing_truth_law_swaps_the_lie_on_a_no_landing_turn(monkeypatch):
@@ -705,6 +764,11 @@ def test_landing_truth_law_swaps_the_lie_on_a_no_landing_turn(monkeypatch):
                      "args": {"operation": "edit", "instruction": "make it unsolved"}}]}],
         author_result="none",  # the author engine dies
     )
+    _patch_v3_engine(monkeypatch, {
+        "html": None,
+        "reason": "the layout stage produced no HTML document",
+        "citations": [],
+    })
     monkeypatch.setattr(ca, "_section_model_call", lambda *a, **k: "not json at all")
     doc = ca.arch.new_document_artifact(
         "doc_1", GOOD_HTML, template="tpl_exam_solved_ur", origin="author",

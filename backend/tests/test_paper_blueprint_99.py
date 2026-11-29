@@ -36,6 +36,20 @@ def _fresh_caches():
     bs._LAST_SEARCH_ERROR.clear()
 
 
+@pytest.fixture(autouse=True)
+def _v3_fall_through(monkeypatch):
+    """THE V3 ENGINE ANSWERS HONESTLY-EMPTY IN THIS FILE: these pins hold
+    the AUTHOR path and the blueprint ride — the engine's fall-through is
+    the deterministic shape they were written against. The engine's own
+    laws live in test_paper_engine_v3.py."""
+    import app.services.paper_engine_v3 as _v3
+    monkeypatch.setattr(_v3, "run", lambda state, types, **kw: {
+        "html": None,
+        "reason": "v3 disabled in blueprint pins",
+        "citations": [],
+    })
+
+
 # ---------------------------------------------------------------------------
 # the deterministic blueprint — the arithmetic is code, not a mood
 # ---------------------------------------------------------------------------

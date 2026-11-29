@@ -3237,3 +3237,27 @@ THE FIXES (paper_engine_v2 + compose_agent):
 GATES: pytest — test_paper_engine_v2 13/13 (7 original + 6 NEW: mandatory wave with bundles riding; partial delivery ships الف+ب with 45-mark honest math + section_failed; MAX_TOKENS continuation joins the cut JSON; grounding chunks become real citations; spec self-repair resends the named complaint and the repaired spec becomes the law; lite never leads the paper chain), test_audit_round_2026_12 19/19, test_compose_agent 118/119 (+ the ONE documented pre-existing baseline failure, clarify-answer-net — confirmed pre-round), flake8 F/E9 clean. Mirror synced 0-diff (paper_engine_v2, compose_agent, v2 pins).
 
 HONEST LIMITS: the sandbox carries NO Gemini key — the live google_search grounding and the continuation hops are unit-pinned against the documented wire shapes and complete on production where keys exist. The dead/rate-limited key slots in the Vercel env still need replacing for the golden path to shine.
+
+## #115 — THE FREE-FORM PAPER ENGINE (v3) — the guardrail audit + the full delete-and-remake
+
+USER VERDICT (verbatim): "delete the whole paper making pipelines and prompts and remake from scratch never enforcing rules of scheme, layout or any paper related material collection. make it free form ask questions and do more than 10 searches and find more reliable sources becuase it's somehow not searching youtube, blogs, and other stuffs so don't make it generate content for a strict papr layout, let it spit out first the well more than 10 sources content and once content is spit out and ran the probabillity math 'then' let it generate the layout. so becuase it's not doing good. and hallucinating. so find out where are the hard guardrails are placed."
+
+THE GUARDRAIL AUDIT (where they were placed — all deleted with v2):
+1. paper_engine_v2._validate_spec — the strict JSON "format spec" (1..6 sections, count 1..60, per 1..25, attempt<=count, arithmetic must close or the WHOLE spec was None) — the rigid heart.
+2. paper_engine_v2._research_wave — TWO hardcoded queries, capped at 12 titles — the reason YouTube/blogs never surfaced and the chip printed "Sources · 1".
+3. paper_engine_v2._json_shape + _parse_section_items — exactly-4-options MCQ law, items DROPPED for shape defects.
+4. paper_author.build_sectioned_paper_html — the CODED renderer stamping the canonical layout over the research.
+5. The agent prompt's scheme law ("COPY the researched scheme VERBATIM", plan sections before research) — prompt-side rails.
+
+THE REMAKE — backend/app/services/paper_engine_v3.py (free-form, research-first):
+D DISCOVER: the model ASKS ITS OWN 12 research questions (free-form JSON plan; tolerant parser), coded boosters fill the plan to a structural floor (_MIN_SEARCHES=10, 13 boosters cover YouTube x2, blogs, PDFs, forums, marking scheme, textbook chapters, urdu-medium) — 10+ REAL searches every paper turn through the search_web ladder (Gemini grounding -> DDG -> Bing -> Mojeek), a dedicated find_youtube lens, the top 10 pages FETCHED AND READ (chars honest), every search a real web_searched event on BOTH rails (progress strip + tool_events for the ResearchBar).
+N NOTES: one free-form research digest ([S1]..[Sn] inline cites), thoughts stream.
+C CONTENT: one free-form content call — NO counts law, NO marks law, NO section law, NO layout; every item NAMES its sources; tolerant parser (content/items/questions aliases; an item needs only its question text; an MCQ without 4 options is NOT dropped). 65,536 output ceiling + 2 MAX_TOKENS continuation hops.
+M MATH: the user's probability math in the REAL sandbox — per-topic source coverage -> appearance_probability = distinct_sources/n_sources, source usage, and the UNSUPPORTED list (items standing on no source = the hallucination detector); unsupported items get ONE corrective grounding pass and the math re-runs.
+L LAYOUT: ONLY NOW — one free-form HTML call arranging the VERIFIED content; the model designs; no coded renderer; RTL guidance rides as text.
+
+COMPOSE_AGENT: import v3, gate calls ONLY the engine (the sectioned round + _latin_corrective_pass DELETED — ~570 lines), _v2_citations -> _paper_citations (footer now lists 12), the paper prompts rewritten to the FREE-FORM law (PAPER ETIQUETTE + THE PAPER IS GROUNDED + PRINT ECONOMY). The plain single-call author stays as the honest net.
+
+GATES: pytest — test_paper_engine_v3 9/9 (NEW pins: 10+ searches with real events; plan-dead wave still 10+ via boosters; tolerant parser drops nothing; real sandbox probability math with unsupported detection; grounding repair re-runs the math; full pipeline order content-before-layout with REAL streamed thoughts; citations 12+; MAX_TOKENS continuation; lite never leads), test_paper_author_100 28/28 (rewritten to the v3 gate: engine landing, engine-failure fall-through, real pool walk wiring, chain-hop semantics), test_paper_blueprint_99 19/19, audit_2026_12 19/19, compose 74/74, compose_agent 101+1 pre-existing baseline, infra/lanes/images batches green. Pre-existing unrelated failures documented: call_relay 4 (voice-relay code drift, untouched), compose_agent clarify-net 1. Mirrors synced 0-diff.
+
+HONEST LIMITS: the sandbox has NO Gemini key — the live 10+ search wave and the streaming thought parts are unit-pinned against the real wire shapes and complete on production. The Vercel env key slots (slot-2 dead, slot-1 rate-limited) still need healthy keys for the golden path.
