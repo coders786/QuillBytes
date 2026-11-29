@@ -3152,7 +3152,13 @@ def _author_candidate(
             return artifact, None
         # THE HONEST FALL-THROUGH: v3's reason rides the logs; the plain
         # single-call author below is the net (the sectioned round is gone).
+        # THE UNRESEARCHED STAMP: the reason is kept on state so the reply
+        # assembly can DISCLOSE the miss — a net paper that landed with zero
+        # grounded sources must never read as a researched one (the prod
+        # catch, #117: the G wire 429'd, the net landed a paper, and the
+        # reply said "Ho gaya" as if the research had run).
         log.warning("paper v3 fell through: %s", str(_v3.get("reason"))[:160])
+        state["_paper_fell_through"] = str(_v3.get("reason") or "no content")[:140]
 
     def _call(client: Any) -> Optional[str]:
         # THE PROBE (#99): every streamed byte the author wire delivers
@@ -7088,6 +7094,28 @@ def run_agent_turn(
                 )
             reply = reply.rstrip() + "\n" + "\n".join(footer_lines)
         except Exception:  # noqa: BLE001 — a footer never kills the reply
+            pass
+
+    # THE UNRESEARCHED DISCLOSURE LAW (#117, caught LIVE on production: the
+    # grounded wire answered 429 on every chain model, the safety net landed
+    # a paper, and the reply celebrated "Ho gaya" — the teacher read a
+    # RESEARCHED paper where NO research had run). When this turn's paper
+    # landed through the v3 fall-through with ZERO grounded sources, the
+    # reply must say so in one plain line — and carry the BYOK remedy.
+    if (
+        reply
+        and state.get("_paper_fell_through")
+        and not _paper_cites
+        and any(e.get("type") in _DOC_LANDED_TYPES for e in state["tool_events"])
+    ):
+        try:
+            reply = reply.rstrip() + (
+                "\n\nSach ye hai: is turn me web research nahi chal saki "
+                "(research wire ka masla — aksar 429 quota) — yeh kaghaz "
+                "BINA research ke bana hai. Apni Gemini key Settings me "
+                "lagayen to agla turn research ke saath chalega."
+            )
+        except Exception:  # noqa: BLE001 — a disclosure never kills the reply
             pass
 
     # THE FALSE-SUCCESS NET — THE LANDING TRUTH LAW (#101, caught LIVE on

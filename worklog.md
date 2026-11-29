@@ -3306,3 +3306,15 @@ THE LIVE UX BUG HUNT (agent-browser, real backend + real turns):
 GATES: pytest — test_paper_probability 13/13 NEW (determinism every-time, honest bounds, grounding gate, invalid-S noise, rare-topic outweighs + clamp, marks/count/none budgets, chip fields + 60-cap, topics table, summary sans rows), test_paper_engine_v3 16/16 (5 NEW: lottery event rides EVERY run with real rows; blueprint total_marks becomes the budget law; lottery rides the layout prompt; pipeline ledger G→M→L ordered with timings; ledger ships on honest failure with Rp FAILED; attachment A stage first), test_compose 74/74, author/audit/blueprint/dialect batches green, compose_agent 101 + the ONE documented pre-existing baseline failure. flake8 F/E9 clean on changed files (the 3 F401s in compose.py are pre-existing on the clean baseline — untouched). ESLint clean on ResearchBar + api.ts. Mirrors synced 0-diff (paper_probability NEW, paper_engine_v3, compose.py, tests).
 
 LIVE-VERIFIED (agent-browser + local uvicorn): page 200, onboarding, attachment flow, failure honesty, THE VANISHING-WORDS fix (disconnect at 4s → 2 messages stored), honest-reason line in the stored apology.
+
+## #117 ADDENDUM — THE LIVE PROD VERIFICATION (one real turn on sonar-docs.vercel.app)
+
+Deploy verified live: cache-age 16902s → 0s, fresh bundle set, and the new chip code found IN the served chunks (grep "Executed"/"gathered" hit). THEN the decisive test — one real class-5 quiz turn on prod:
+
+THE STORY THE EVENTS TOLD (the honest ledger's first live catch): the v3 engine's stage G (the ONE grounded request) answered 429 on gemini-3.7-flash AND gemini-3.8-flash (the chain walked, every attempt 429 — the shared key pool is quota-exhausted server-side; the single-request law held: ONE call, three attempts, no storm). Parse repair also 429'd. The engine fell through honestly (ledger shipped [G FAILED, Rp FAILED] — the new chip data worked on its first production turn), and the single-call safety net authored the quiz WITHOUT research — while the reply said "Ho gaya".
+
+THE HONESTY GAP FIXED: THE UNRESEARCHED DISCLOSURE LAW — when a paper lands through the v3 fall-through with ZERO grounded citations, the reply now says it plainly ("Sach ye hai: is turn me web research nahi chal saki (research wire ka masla — aksar 429 quota) — yeh kaghaz BINA research ke bana hai. Apni Gemini key Settings me lagayen…"). A fall-through WITH citations stays silent (the Sources footer already tells the truth). Two new pins: disclosure rides the zero-citation fall-through; a cited fall-through stays silent.
+
+THE PROD REMAINING RISK (for the user): the shared key pool itself is 429-exhausted — no code change can mint quota; the BYOK remedy (teacher's own key in Settings) is now DISCLOSED in the reply instead of hidden. gemini_configured=true on prod health; the 429 is per-key quota, not our call pattern (one request, three attempts).
+
+GATES: test_paper_author_100 30/30 (2 NEW), compose_agent batch 147+1 pre-existing baseline, flake8 hits pre-existing (verified on stashed baseline). Mirrors synced.

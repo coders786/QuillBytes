@@ -778,3 +778,48 @@ def test_landing_truth_law_swaps_the_lie_on_a_no_landing_turn(monkeypatch):
     assert doc_out is None or doc_out.get("current", 1) == 1  # nothing new landed
     assert "go on" in reply.lower(), "THE HONEST STORY OWNS THE RETRY"
     assert not ca._SUCCESS_CLAIM_RE.search(reply), f"THE LIE MUST NOT SURVIVE: {reply[:120]}"
+
+
+def test_net_landed_paper_discloses_the_research_miss(monkeypatch):
+    """THE UNRESEARCHED DISCLOSURE LAW (#117, caught LIVE on production):
+    the grounded wire 429'd on every chain model, the v3 engine fell
+    through with ZERO grounded sources, the safety net still landed a
+    paper — and the reply celebrated 'Ho gaya' as if the research had
+    run. The reply must now say, in plain words, that the paper is
+    UNRESEARCHED and carry the BYOK remedy. A fall-through WITH citations
+    (the grounding worked, only the layout died) stays silent — the
+    Sources footer already tells the truth there."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                     "args": {"operation": "create", "instruction": "urdu paper"}}]}],
+    )
+    _patch_v3_engine(monkeypatch, {
+        "html": None,
+        "reason": "the grounded request produced no usable content items",
+        "citations": [],  # the wire answered, google_search grounded NOTHING
+    })
+    result = ca.run_agent_turn(None, [], ASK)
+    assert result["document"] is not None  # the net landed GOOD_HTML
+    reply = str(result.get("reply") or "")
+    assert "BINA research ke" in reply, "THE DISCLOSURE MUST RIDE THE REPLY"
+    assert "Settings" in reply  # the BYOK remedy rides with it
+
+
+def test_fall_through_with_citations_stays_silent_on_research(monkeypatch):
+    """When the grounding WORKED (citations landed) and only a later stage
+    died, the net paper is still research-BACKED — no unresearched slur on
+    a turn whose Sources footer already carries the real citations."""
+    rec = _patch_agent(
+        monkeypatch,
+        [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
+                     "args": {"operation": "create", "instruction": "urdu paper"}}]}],
+    )
+    _patch_v3_engine(monkeypatch, {
+        "html": None,
+        "reason": "the layout stage produced no HTML document",
+        "citations": [{"title": "BSEK model paper", "url": "https://bsek.edu.pk/model.pdf"}],
+    })
+    result = ca.run_agent_turn(None, [], ASK)
+    assert result["document"] is not None
+    assert "BINA research ke" not in str(result.get("reply") or "")
