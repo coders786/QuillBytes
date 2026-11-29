@@ -175,7 +175,12 @@ class _FakeClient:
     def generate_content_stream(self, model=None, contents=None, config=None):
         system = str(getattr(config, "system_instruction", "") or "")
         has_tools = bool(getattr(config, "kw", {}).get("tools"))
-        self.calls.append({"system": system, "model": model, "tools": has_tools})
+        user = ""
+        try:
+            user = str(contents[0].parts[0].text or "")
+        except Exception:  # noqa: BLE001
+            pass
+        self.calls.append({"system": system, "model": model, "tools": has_tools, "user": user})
         chunks = [_FakeChunk([_FakePart(t, thought=True)]) for t in self.THOUGHTS]
         if "google_search tool riding this very request" in system:
             chunks.append(_FakeChunk([_FakePart(self.grounded_answer)], gmeta=self._gmeta()))
@@ -559,3 +564,134 @@ def test_lite_pick_never_leads_the_chain():
     assert "lite" not in ordered[0]
     if "gemini-3.5-flash-lite" in ordered:
         assert ordered.index("gemini-3.5-flash-lite") == len(ordered) - 1
+
+
+# ---------------------------------------------------------------------------
+# 10 — THE QUESTION LOTTERY (v3.2): the probability law that rides EVERY
+#      paper turn + the EXECUTION LEDGER (the chips' data)
+# ---------------------------------------------------------------------------
+
+def test_probability_math_event_rides_every_successful_run(v3_env):
+    """THE EVERY-TIME LAW: the lottery is in-process pure Python — it runs
+    on EVERY successful paper turn (no sandbox, no model, never skipped)
+    and its event carries EACH gathered question with its real math."""
+    seen, helpers = v3_env
+    state, events, progress = _state()
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers,
+    )
+    assert result["html"]
+    ev = next(e for e in events if e["type"] == "probability_math")
+    assert ev["ok"] is True
+    assert ev["law"] == "question-lottery v3.2"
+    assert ev["seed"]  # the deterministic pool seed — same pool, same math
+    # the fixture's 4 gathered questions, ALL kept (no budget law: free ask)
+    assert ev["total_gathered"] == 4 and ev["kept"] == 4 and ev["trimmed"] == 0
+    assert 0 < ev["mean_p"] <= 1
+    assert len(ev["rows"]) == 4
+    by_i = {r["i"]: r for r in ev["rows"]}
+    assert {"i", "q", "topic", "kind", "srcs", "p", "selected"} <= set(by_i[0])
+    # the grounding gate, pinned on the REAL fixture: the two-source MCQ
+    # outranks the one-source MCQ; the four-source long question tops them
+    assert by_i[0]["srcs"] == 2 and by_i[1]["srcs"] == 1
+    assert by_i[0]["p"] > by_i[1]["p"]
+    assert by_i[3]["srcs"] == 2 and by_i[3]["p"] >= by_i[0]["p"]
+    # the result carries the lottery summary (rows dropped, math kept)
+    assert result["lottery"]["law"] == ev["law"] and "rows" not in result["lottery"]
+
+
+def test_lottery_rides_the_layout_prompt_and_marks_budget(v3_env):
+    """The layout call's prompt carries the lottery verdict (the printed
+    totals stay honest), and the blueprint's total_marks becomes the
+    lottery's budget law."""
+    seen, helpers = v3_env
+    state, events, progress = _state()
+    bp = {"total_marks": 9}
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=bp, helpers=helpers,
+    )
+    assert result["html"]
+    calls = [c for cl in seen["clients"] for c in cl.calls if "system" in c]
+    layout_user = calls[-1]["user"]
+    assert "lottery" in layout_user  # the verdict rides the layout's math block
+    ev = next(e for e in events if e["type"] == "probability_math")
+    assert ev["budget"]["mode"] == "marks"
+    assert ev["budget"]["target"] == 9
+    kept_marks = sum((r["marks"] or 1) for r in ev["rows"] if r["selected"])
+    assert kept_marks <= 9
+    assert ev["budget"]["expected"] == kept_marks
+
+
+def test_pipeline_executed_lists_what_ran_in_order(v3_env):
+    """THE EXECUTED CHIP: one event lists the stages that actually ran, in
+    order, with real ok flags and timings — G research → M math → L layout."""
+    seen, helpers = v3_env
+    state, events, progress = _state()
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers,
+    )
+    assert result["html"]
+    ev = next(e for e in events if e["type"] == "pipeline_executed")
+    assert ev["ok"] is True
+    stages = ev["stages"]
+    assert [s["stage"] for s in stages] == ["G", "M", "L"]
+    assert all(s["ok"] for s in stages)
+    g, m, l = stages
+    assert "searches" in g["detail"] and "google_search" in g["label"]
+    assert "kept" in m["detail"]
+    assert "chars" in l["detail"]
+    assert all(isinstance(s["ms"], int) and s["ms"] >= 0 for s in stages)
+
+
+def test_pipeline_ledger_ships_even_on_an_honest_failure(v3_env):
+    """The Executed chip must NOT vanish when the paper dies — the failed
+    stages ride the ledger with their honest ok=False."""
+    seen, helpers = v3_env
+
+    class _DeadClient(_FakeClient):
+        def __init__(self):
+            super().__init__(grounded_answer="sirf baatein, koi JSON nahi")
+
+    def rotate(fn, pass_key=True):
+        client = _DeadClient()
+        seen["clients"].append(client)
+        return fn(client, "key-A") if pass_key else fn(client)
+
+    helpers2 = {**helpers, "rotate": rotate}
+    state, events, progress = _state()
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers2,
+    )
+    assert result["html"] is None
+    ev = next(e for e in events if e["type"] == "pipeline_executed")
+    assert ev["ok"] is False
+    stages = [s["stage"] for s in ev["stages"]]
+    assert "G" in stages and "Rp" in stages
+    rp = next(s for s in ev["stages"] if s["stage"] == "Rp")
+    assert rp["ok"] is False
+
+
+def test_attachment_stage_joins_the_ledger(v3_env):
+    """An attached file's read becomes the ledger's FIRST stage (A) — the
+    chip shows the teacher's file was read whole, before research ran."""
+    seen, helpers = v3_env
+    state, events, progress = _state()
+    state["doc_files"] = [{"name": "model-paper.txt", "text": "حصہ الف: 15 معروضی سوالات"}]
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers,
+    )
+    assert result["html"]
+    ev = next(e for e in events if e["type"] == "pipeline_executed")
+    assert [s["stage"] for s in ev["stages"]][0] == "A"
+    a = ev["stages"][0]
+    assert a["ok"] is True and "chars" in a["detail"]

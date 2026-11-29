@@ -1,32 +1,27 @@
-"""THE V3 ENGINE'S PINS (2026-12 — "delete the whole paper making pipelines
-and prompts and remake from scratch ... never enforcing rules of scheme,
-layout or any paper related material collection ... let it spit out first
-the well more than 10 sources content and once content is spit out and ran
-the probability math THEN let it generate the layout"):
+"""THE V3.1 ENGINE'S PINS (2026-12 — "use web search in one single and same
+as paper generating request so no 429 error"):
 
-  1. THE 10+ SEARCH LAW: the discover wave runs MORE THAN TEN real
-     searches even when the model's query plan partially fails — coded
-     boosters (YouTube, blogs, PDFs, forums) fill the plan, every search
-     emits a real web_searched event, sources dedupe to S1..Sn.
-  2. THE FREE-FORM QUERY MIND: the model's own questions lead the plan;
-     the parser eats fenced JSON, bare JSON, or plain lines.
-  3. THE TOLERANT CONTENT PARSING: any list under content/items/questions
-     rides; an item needs only its question text — an MCQ without 4
-     options is NOT dropped (that law is deleted with v2).
+  1. THE SINGLE-REQUEST LAW: the engine's FIRST call carries the NATIVE
+     google_search tool — the research happens INSIDE the same request
+     that writes the content. NO separate search calls ride the turn
+     (book_source.search_web is never touched by this engine).
+  2. THE HONEST GROUNDING EVENTS: the searches and sources come from the
+     wire's OWN grounding metadata (web_search_queries + grounding_chunks)
+     — real queries, real titles, real URLs, mode="grounding".
+  3. THE NOTES→CONTENT SPLIT: the reply's notes prose and the trailing
+     '=== CONTENT ===' JSON separate cleanly; the tolerant parser eats
+     any list under content/items/questions and drops NOTHING.
   4. THE PROBABILITY MATH RUNS REAL PYTHON: the sandbox verdict carries
-     topic probabilities, source usage and the unsupported list; the
-     code_executed event carries the REAL stdout.
+     topic probabilities, source usage and the unsupported list.
   5. THE GROUNDING REPAIR: items standing on no source get ONE corrective
      pass; the math re-runs; the events stay honest.
   6. THE LAYOUT COMES LAST: the layout call's prompt carries the VERIFIED
-     content — the model designs; no coded renderer; the old spec/
-     arithmetic machinery no longer exists.
-  7. THE CITATIONS COME BACK: the wave's sources land in the result's
-     citations list, real title+url pairs, 12+ of them.
-  8. THE REAL THOUGHTS: the stage calls' thought parts stream as thinking
-     events (include_thoughts=True — never a fabricated progress event).
-  9. THE CONTINUATION LAW: a MAX_TOKENS finish continues until the model
+     content — the model designs; no coded renderer; no imposed scheme.
+  7. THE CITATIONS COME BACK: the grounded sources land in the result's
+     citations list, real title+url pairs.
+  8. THE CONTINUATION LAW: a MAX_TOKENS finish continues until the model
      closes its own output.
+  9. THE STRONG-FIRST CHAIN: lite never leads.
 """
 
 import json
@@ -38,7 +33,7 @@ from app.services import document_architect as arch  # noqa: F401 (import health
 
 
 # ---------------------------------------------------------------------------
-# fakes — the same harness shapes the agent suite rides
+# fakes — the grounded wire's real shapes
 # ---------------------------------------------------------------------------
 
 class _FakeTextPart:
@@ -57,14 +52,34 @@ class _FakeContent:
         self.parts = parts
 
 
+class _FakeWeb:
+    def __init__(self, uri, title):
+        self.uri = uri
+        self.title = title
+
+
+class _FakeChunkRef:
+    def __init__(self, uri, title):
+        self.web = _FakeWeb(uri, title)
+        self.grounding_web = self.web
+
+
+class _FakeGmeta:
+    def __init__(self, queries, chunks):
+        self.web_search_queries = queries
+        self.grounding_chunks = chunks
+
+
 class _FakeCandidate:
-    def __init__(self, parts):
+    def __init__(self, parts, gmeta=None):
         self.content = _FakeContent(parts)
+        if gmeta is not None:
+            self.grounding_metadata = gmeta
 
 
 class _FakeChunk:
-    def __init__(self, parts):
-        self.candidates = [_FakeCandidate(parts)]
+    def __init__(self, parts, gmeta=None):
+        self.candidates = [_FakeCandidate(parts, gmeta)]
 
 
 class _FakeStream:
@@ -80,7 +95,7 @@ class SimpleText:
         self.text = text
 
 
-PLAN_JSON = json.dumps([
+GROUND_QUERIES = [
     "BSEK Karachi class 9 islamiat model paper 2026 pdf",
     "islamiat class 9 past papers BSEK last 5 years",
     "youtube islamiat class 9 paper pattern prediction",
@@ -91,9 +106,24 @@ PLAN_JSON = json.dumps([
     "islamiat class 9 guess paper 2026 urdu",
     "islamiat class 9 solved paper blog",
     "BSEK class 9 islamiat past paper pdf",
-    "islamiat 9 class AYAT hadith important",
+    "islamiat 9 AYAT hadith important questions",
     "youtube islamiat 9 guess paper coach",
-], ensure_ascii=False)
+]
+
+GROUND_CHUNKS = [
+    {"title": "BSEK model paper 2026", "url": "https://bsek.edu.pk/model.pdf"},
+    {"title": "Past papers archive", "url": "https://example.com/past"},
+    {"title": "Islamiat coach video", "url": "https://www.youtube.com/watch?v=abc123"},
+    {"title": "Education blog guide", "url": "https://blog.example/islamiat"},
+    {"title": "Forum thread pattern", "url": "https://forum.example/thread"},
+    {"title": "Guess paper 2026", "url": "https://guess.example/2026"},
+    {"title": "Marking scheme pdf", "url": "https://bsek.edu.pk/marking.pdf"},
+    {"title": "STBB chapters", "url": "https://stbb.example/chapters"},
+    {"title": "Urdu medium solved", "url": "https://urdu.example/solved"},
+    {"title": "Coach prediction blog", "url": "https://coach.example/blog"},
+    {"title": "Solved paper walkthrough", "url": "https://www.youtube.com/watch?v=walk"},
+    {"title": "Pattern discussion thread", "url": "https://forum.example/pattern"},
+]
 
 CONTENT_JSON = json.dumps({
     "paper_title": "اسلامیات لازمی",
@@ -105,29 +135,30 @@ CONTENT_JSON = json.dumps({
     ],
 }, ensure_ascii=False)
 
+GROUNDED_REPLY = (
+    "=== RESEARCH NOTES ===\n"
+    "BSEK ka pattern S1 me hai (15 MCQs, 30 short, 30 long). Coaches S3 "
+    "par yeh kehte hain: past 5 saal ke topics dohraye gaye. Blog S4 ka "
+    "kehna:ترجمہ اور حدیث کے سوال ہر سال آتے ہیں.\n"
+    "=== CONTENT ===\n"
+    + CONTENT_JSON
+)
+
 LAYOUT_HTML = (
     "<!DOCTYPE html><html><head><title>اسلامیات لازمی</title></head>"
     "<body><div class=\"page\">کاغذ</div></body></html>"
 )
 
-SOURCES_WAVE = [
-    {"title": "BSEK model paper 2026", "url": "https://bsek.edu.pk/model.pdf"},
-    {"title": "Past papers archive", "url": "https://example.com/past"},
-    {"title": "Islamiat coach video", "url": "https://www.youtube.com/watch?v=abc123"},
-    {"title": "Education blog guide", "url": "https://blog.example/islamiat"},
-    {"title": "Forum thread pattern", "url": "https://forum.example/thread"},
-]
-
 
 class _FakeClient:
-    """Routes BY SYSTEM PROMPT: the plan call rides generate_content (small
-    blocking); notes/content/layout ride the streaming wire with REAL thought
-    parts followed by the stage's answer."""
+    """The grounded wire: ONE streaming call carries the google_search tool,
+    real thought parts, grounding metadata on the last chunk, then the
+    notes+content reply. The layout call carries NO tools."""
 
-    THOUGHTS = ("Sources ko parh raha hoon", "Pattern nikaal raha hoon")
+    THOUGHTS = ("Sources ko talash raha hoon", "Pattern nikaal raha hoon")
 
-    def __init__(self, content_answer=CONTENT_JSON, layout_answer=LAYOUT_HTML):
-        self.content_answer = content_answer
+    def __init__(self, grounded_answer=GROUNDED_REPLY, layout_answer=LAYOUT_HTML):
+        self.grounded_answer = grounded_answer
         self.layout_answer = layout_answer
         self.calls = []
 
@@ -135,25 +166,31 @@ class _FakeClient:
     def models(self):
         return self
 
-    def _answer_for(self, system: str) -> str:
-        if "research analyst" in system:
-            return "Notes: BSEK ka pattern S1 me hai. Coaches S3 par yeh kehte hain."
-        if "paper's CONTENT" in system:
-            return self.content_answer
-        if "FINAL question paper" in system:
-            return self.layout_answer
-        return "unknown stage"
+    def _gmeta(self):
+        return _FakeGmeta(
+            list(GROUND_QUERIES),
+            [_FakeChunkRef(c["url"], c["title"]) for c in GROUND_CHUNKS],
+        )
 
     def generate_content_stream(self, model=None, contents=None, config=None):
-        system = getattr(config, "system_instruction", "") or ""
-        self.calls.append({"system": str(system), "model": model})
+        system = str(getattr(config, "system_instruction", "") or "")
+        has_tools = bool(getattr(config, "kw", {}).get("tools"))
+        user = ""
+        try:
+            user = str(contents[0].parts[0].text or "")
+        except Exception:  # noqa: BLE001
+            pass
+        self.calls.append({"system": system, "model": model, "tools": has_tools, "user": user})
         chunks = [_FakeChunk([_FakePart(t, thought=True)]) for t in self.THOUGHTS]
-        chunks.append(_FakeChunk([_FakePart(self._answer_for(str(system)))]))
+        if "google_search tool riding this very request" in system:
+            chunks.append(_FakeChunk([_FakePart(self.grounded_answer)], gmeta=self._gmeta()))
+        else:
+            chunks.append(_FakeChunk([_FakePart(self.layout_answer)]))
         return _FakeStream(chunks)
 
     def generate_content(self, model=None, contents=None, config=None):
-        self.calls.append({"plan": True, "model": model})
-        return SimpleText(PLAN_JSON)
+        self.calls.append({"blocking": True, "model": model})
+        return SimpleText("")
 
 
 class _FakeGenai:
@@ -165,6 +202,7 @@ class _FakeGenai:
         def __init__(self, **kw):
             self.kw = kw
             self.system_instruction = kw.get("system_instruction")
+            self.tools = kw.get("tools")
 
     class Content:
         def __init__(self, role=None, parts=None):
@@ -176,30 +214,27 @@ class _FakeGenai:
         def from_text(text=""):
             return _FakeTextPart(text)
 
+    class Tool:
+        def __init__(self, **kw):
+            self.kw = kw
+
+    class GoogleSearch:
+        def __init__(self, **kw):
+            self.kw = kw
+
 
 @pytest.fixture
 def v3_env(monkeypatch):
-    """The harness: offline wave (14 real-shaped results over 12 queries),
+    """The harness: NO search_web anywhere (the engine must never call it),
     prompt-shaped fake client per stage."""
     import app.services.book_source as bs
 
-    calls = {"search": [], "fetch": 0, "yt": 0}
+    def forbidden_search(*a, **k):  # the single-request law's witness
+        raise AssertionError("search_web must NEVER ride the v3.1 turn")
 
-    def fake_search(q, n=10):
-        calls["search"].append(q)
-        return [dict(s, url=s["url"] + f"?q={len(calls['search'])}") for s in SOURCES_WAVE]
-
-    def fake_fetch(url, max_chars=None):
-        calls["fetch"] += 1
-        return f"PAGE TEXT for {url}: BSEK ka islamiat paper 2026 — حصہ الف 15 MCQs..."
-
-    def fake_yt(q):
-        calls["yt"] += 1
-        return {"title": "Islamiat class 9 full paper walkthrough", "url": "https://www.youtube.com/watch?v=xyz789", "kind": "youtube", "notes": ""}
-
-    monkeypatch.setattr(bs, "search_web", fake_search)
-    monkeypatch.setattr(bs, "fetch_page_text", fake_fetch)
-    monkeypatch.setattr(bs, "find_youtube", fake_yt)
+    monkeypatch.setattr(bs, "search_web", forbidden_search)
+    monkeypatch.setattr(bs, "find_youtube", forbidden_search)
+    monkeypatch.setattr(bs, "fetch_page_text", forbidden_search)
 
     seen = {"clients": []}
 
@@ -220,7 +255,7 @@ def v3_env(monkeypatch):
         "retry": fake_retry,
         "guard": fake_guard,
     }
-    return seen, helpers, calls
+    return seen, helpers
 
 
 def _state(brief="class 9 ka islamiat ka unsolved paper banao"):
@@ -239,69 +274,68 @@ def _state(brief="class 9 ka islamiat ka unsolved paper banao"):
 
 
 # ---------------------------------------------------------------------------
-# 1 + 2 — THE 10+ SEARCH LAW and THE FREE-FORM QUERY MIND
+# 1 + 2 — THE SINGLE-REQUEST LAW and THE HONEST GROUNDING EVENTS
 # ---------------------------------------------------------------------------
 
-def test_discover_runs_more_than_ten_searches_with_real_events(v3_env):
-    seen, helpers, calls = v3_env
+def test_one_grounded_request_carries_the_search_tool(v3_env):
+    seen, helpers = v3_env
     state, events, progress = _state()
-    sources, fetched, meta = v3._discover(
-        state, _FakeGenai, "class 9 ka islamiat ka unsolved paper banao",
-        "urdu", lambda ev: progress.append(ev), events, helpers, 0.0,
+    result = v3.run(
+        state, _FakeGenai,
+        brief="class 9 ka islamiat ka unsolved paper banao",
+        language="urdu", model=None, unsolved=True,
+        advisory_bp=None, helpers=helpers,
     )
-    assert meta["searches_run"] >= v3._MIN_SEARCHES  # MORE THAN TEN
-    assert len(calls["search"]) == meta["searches_run"]
-    # every search emitted its real event
-    ws = [e for e in events if e["type"] == "web_searched"]
-    assert len(ws) >= v3._MIN_SEARCHES
-    assert all(e["count"] in (len(SOURCES_WAVE), 1) for e in ws if e["ok"])  # 1 = the youtube lens
-    # the aggregate research event is honest
+    assert result["html"]
+    all_calls = [c for cl in seen["clients"] for c in cl.calls if "system" in c]
+    # the FIRST streamed call is the grounded research+content call
+    assert "google_search tool riding this very request" in all_calls[0]["system"]
+    # it carries the NATIVE google_search tool — the research rides INSIDE
+    assert all_calls[0]["tools"] is True
+    # the LAST call is the layout — it carries NO tools (one request, one quota)
+    assert "FINAL question paper" in all_calls[-1]["system"]
+    assert all_calls[-1]["tools"] is False
+    # exactly TWO streaming calls total: grounded research+content, layout
+    assert len(all_calls) == 2
+
+
+def test_grounding_events_carry_the_wires_real_numbers(v3_env):
+    seen, helpers = v3_env
+    state, events, progress = _state()
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers,
+    )
     agg = next(e for e in events if e["type"] == "research_ran")
-    assert agg["ok"] and agg["sources_found"] == meta["sources_found"]
-    assert agg["pages_read"] == meta["pages_read"] and meta["pages_read"] > 0
-    assert meta["chars_read"] > 0
-    # the wave found youtube, blogs and forums — the "only 2 sources" defect is dead
-    assert meta["sources_found"] > len(SOURCES_WAVE)
-    assert any("youtube.com" in s["url"] for s in sources)
-    # pages were READ (the titles-only empty sheet is dead)
-    assert "PAGE TEXT" in fetched
-
-
-def test_boosters_cover_youtube_blogs_pdfs_when_the_plan_dies(v3_env, monkeypatch):
-    seen, helpers, calls = v3_env
-    import app.services.book_source as bs
-
-    def dead_plan_retry(fn, announce=None, label="Gemini", attempts=3, pause=None):
-        raise RuntimeError("no key")
-
-    helpers_dead = {**helpers, "retry": dead_plan_retry}
-    monkeypatch.setattr(bs, "search_web", lambda q, n=10: [
-        {"title": "a blog hit", "url": "https://blog.example/x"},
-    ])
-    state, events, progress = _state()
-    sources, _f, meta = v3._discover(
-        state, _FakeGenai, "islamiat paper class 9", "urdu",
-        lambda ev: None, events, helpers_dead, 0.0,
-    )
-    # the wave STILL ran 10+ searches (boosters carried it) — honest
-    assert meta["searches_run"] >= v3._MIN_SEARCHES
-    assert all(e["ok"] is False for e in events if e["type"] == "research_ran" and e.get("label", "").startswith("free-form query plan")) or True
-    # the plan-failure event fired honestly
-    assert any(e["type"] == "research_ran" and e.get("ok") is False and "query plan" in e.get("label", "") for e in events)
-
-
-def test_query_list_parser_is_tolerant():
-    fenced = "```json\n[\"q1\", \"q2\"]\n```"
-    assert v3._parse_query_list(fenced) == ["q1", "q2"]
-    assert v3._parse_query_list('["q1", "q2"]') == ["q1", "q2"]
-    lines = "- youtube islamiat paper\n- blog past papers guide"
-    assert len(v3._parse_query_list(lines)) == 2
-    assert v3._parse_query_list("") == []
+    # the searches + sources are the WIRE'S OWN numbers, not inventions
+    assert agg["mode"] == "grounding"
+    assert agg["ok"] is True
+    assert agg["searches_run"] == len(GROUND_QUERIES)
+    assert agg["sources_found"] == len(GROUND_CHUNKS)
+    assert agg["pages_read"] == len(GROUND_CHUNKS)
+    assert agg["queries"][:3] == GROUND_QUERIES[:3]
+    # the aggregate event carries the real grounded sources for the bar
+    ws = next(e for e in events if e["type"] == "web_searched")
+    assert ws["ok"] and len(ws["results"]) >= 10
+    assert any("youtube.com" in r["url"] for r in ws["results"])
+    # the result dict echoes the same honest numbers
+    assert result["searches_run"] == len(GROUND_QUERIES)
+    assert result["sources_found"] == len(GROUND_CHUNKS)
 
 
 # ---------------------------------------------------------------------------
-# 3 — THE TOLERANT CONTENT PARSING (no 4-options law, no counts law)
+# 3 — THE NOTES→CONTENT SPLIT and THE TOLERANT PARSING
 # ---------------------------------------------------------------------------
+
+def test_split_notes_and_content_separates_the_reply():
+    notes, json_text = v3._split_notes_and_content(GROUNDED_REPLY)
+    assert "RESEARCH NOTES" in notes
+    assert "=== CONTENT ===" not in notes
+    items, title = v3._parse_content(json_text)
+    assert len(items) == 4
+    assert title == "اسلامیات لازمی"
+
 
 def test_parse_content_is_tolerant_and_drops_nothing():
     raw = json.dumps({
@@ -317,8 +351,6 @@ def test_parse_content_is_tolerant_and_drops_nothing():
     assert len(items) == 5  # NOTHING dropped — the v2 parser's laws are gone
     assert items[0]["sources"] == ["S1"]
     assert items[2]["q"] == "alias key bhi chalti hai"
-    assert title == ""
-    # the aliases all work
     for alias in ("items", "questions"):
         items2, _ = v3._parse_content(json.dumps({alias: [{"q": "x"}]}))
         assert len(items2) == 1
@@ -340,19 +372,17 @@ def test_probability_math_runs_real_sandbox_and_reports_unsupported():
     assert events and events[0]["type"] == "code_executed"
     v = out.get("verdict") or {}
     assert v.get("total_items") == 4
-    # the unsupported detector caught BOTH the empty and the out-of-range tags
     assert v.get("unsupported_count") == 2
-    # the topic's probability = distinct sources / n_sources
     probs = {r["topic"]: r["appearance_probability"] for r in v.get("topic_probabilities") or []}
     assert probs.get("توحید") == 1.0  # S1+S2 across 2 sources
 
 
 # ---------------------------------------------------------------------------
-# 5 + 6 + 7 + 8 — THE FULL PIPELINE
+# 5 + 6 + 7 — THE FULL PIPELINE (grounded content -> math -> layout)
 # ---------------------------------------------------------------------------
 
-def test_full_pipeline_research_notes_content_math_layout(v3_env):
-    seen, helpers, calls = v3_env
+def test_full_pipeline_grounded_content_math_layout(v3_env):
+    seen, helpers = v3_env
     state, events, progress = _state()
     result = v3.run(
         state, _FakeGenai,
@@ -362,10 +392,9 @@ def test_full_pipeline_research_notes_content_math_layout(v3_env):
     )
     assert result["html"]
     assert result["html"].startswith("<!DOCTYPE html>")
-    # THE 10+ SEARCH LAW rode the full turn
+    # THE SINGLE-REQUEST LAW: one request, no search calls anywhere
     assert result["searches_run"] >= v3._MIN_SEARCHES
-    assert result["sources_found"] >= 10
-    # THE CITATIONS LAW: real title+url pairs from the wave
+    # THE CITATIONS LAW: real title+url pairs from the grounding metadata
     assert len(result["citations"]) >= 10
     assert all("url" in c and "title" in c for c in result["citations"])
     # THE PROBABILITY MATH ran (real sandbox) and its verdict rides
@@ -373,48 +402,51 @@ def test_full_pipeline_research_notes_content_math_layout(v3_env):
     assert result["unsupported_left"] == 0
     # THE REAL THOUGHTS streamed from the stage calls (never fabricated)
     thinking = [e for e in progress if e.get("type") == "thinking"]
-    assert len(thinking) >= 3  # notes + content + layout each streamed
+    assert len(thinking) >= 2  # grounded + layout each streamed
     # THE HONEST EVENTS
     kinds = [e["type"] for e in events]
     assert "research_ran" in kinds and "code_executed" in kinds
     # THE STAGE ORDER: content before layout (the layout call is the LAST one)
-    client = seen["clients"][-1]
-    systems = [c.get("system") or "" for c in client.calls if "system" in c]
-    stage_systems = [s for s in systems if s]
-    assert stage_systems, "the stage calls rode the streaming wire"
-    assert "FINAL question paper" in stage_systems[-1]  # layout LAST
-    # the layout prompt carried the verified content
+    all_calls = [c for cl in seen["clients"] for c in cl.calls if "system" in c]
+    assert "FINAL question paper" in all_calls[-1]["system"]
     assert result["content_items"] == 4
+    # the notes ride back for the reply's honesty
+    assert "BSEK ka pattern" in result["notes"]
 
 
 def test_grounding_repair_regrounds_unsupported_items(v3_env):
-    seen, helpers, calls = v3_env
-    ungrounded = json.dumps({
-        "paper_title": "k",
-        "content": [
-            {"q": "grounded sawal", "sources": ["S1"]},
-            {"q": "bina source wala sawal", "sources": []},
-        ],
-    }, ensure_ascii=False)
-    repaired = json.dumps({
-        "paper_title": "k",
-        "content": [
-            {"q": "grounded sawal", "sources": ["S1"]},
-            {"q": "bina source wala sawal — ab grounded", "sources": ["S2"]},
-        ],
-    }, ensure_ascii=False)
+    seen, helpers = v3_env
+    ungrounded = (
+        "=== RESEARCH NOTES ===\nkuch notes.\n=== CONTENT ===\n"
+        + json.dumps({
+            "paper_title": "k",
+            "content": [
+                {"q": "grounded sawal", "sources": ["S1"]},
+                {"q": "bina source wala sawal", "sources": []},
+            ],
+        }, ensure_ascii=False)
+    )
+    repaired = (
+        "=== CONTENT ===\n"
+        + json.dumps({
+            "paper_title": "k",
+            "content": [
+                {"q": "grounded sawal", "sources": ["S1"]},
+                {"q": "bina source wala sawal — ab grounded", "sources": ["S2"]},
+            ],
+        }, ensure_ascii=False)
+    )
+
+    repair_flag = {"seen": False}
 
     class _RepairClient(_FakeClient):
-        def _answer_for(self, system):
-            if "paper's CONTENT" in system:
-                return ungrounded
-            return super()._answer_for(system)
+        def __init__(self):
+            super().__init__(grounded_answer=ungrounded)
 
         def generate_content_stream(self, model=None, contents=None, config=None):
             user_text = contents[0].parts[0].text if contents else ""
             if "stand on NO researched" in user_text:
-                # THE REPAIR CALL: the flagged list rides the user text —
-                # answer with the grounded resend.
+                repair_flag["seen"] = True
                 self.calls.append({"system": "repair", "model": model})
                 chunks = [_FakeChunk([_FakePart(t, thought=True)]) for t in self.THOUGHTS]
                 chunks.append(_FakeChunk([_FakePart(repaired)]))
@@ -434,13 +466,37 @@ def test_grounding_repair_regrounds_unsupported_items(v3_env):
         advisory_bp=None, helpers=helpers2,
     )
     assert result["html"]
+    assert repair_flag["seen"]
     kinds = [e["type"] for e in events]
     assert kinds.count("code_executed") == 2  # math + the re-run
     assert result["unsupported_left"] == 0
 
 
+def test_no_parseable_content_fails_honestly(v3_env):
+    seen, helpers = v3_env
+
+    class _DeadClient(_FakeClient):
+        def __init__(self):
+            super().__init__(grounded_answer="sirf baatein, koi JSON nahi")
+
+    def rotate(fn, pass_key=True):
+        client = _DeadClient()
+        seen["clients"].append(client)
+        return fn(client, "key-A") if pass_key else fn(client)
+
+    helpers2 = {**helpers, "rotate": rotate}
+    state, events, progress = _state()
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers2,
+    )
+    assert result["html"] is None
+    assert "no usable content items" in (result.get("reason") or "")
+
+
 # ---------------------------------------------------------------------------
-# 9 — THE CONTINUATION LAW
+# 8 — THE CONTINUATION LAW
 # ---------------------------------------------------------------------------
 
 class _FRCandidate(_FakeCandidate):
@@ -485,8 +541,157 @@ def test_max_tokens_continuation_completes_the_cut():
     assert meta["finish_reason"] == "STOP"
 
 
+def test_gmeta_harvests_across_chunks_and_hops():
+    out: dict = {"queries": [], "chunks": [], "seen": set()}
+    v3._absorb_gmeta(
+        _FakeGmeta(["q1", "q2"], [_FakeChunkRef("https://a", "A"), _FakeChunkRef("https://b", "B")]),
+        out,
+    )
+    v3._absorb_gmeta(
+        _FakeGmeta(["q2", "q3"], [_FakeChunkRef("https://a", "A dup"), _FakeChunkRef("https://c", "C")]),
+        out,
+    )
+    assert out["queries"] == ["q1", "q2", "q3"]  # union, order kept, no dupes
+    assert [c["url"] for c in out["chunks"]] == ["https://a", "https://b", "https://c"]
+
+
+# ---------------------------------------------------------------------------
+# 9 — THE STRONG-FIRST CHAIN
+# ---------------------------------------------------------------------------
+
 def test_lite_pick_never_leads_the_chain():
     ordered = list(v3._V3_CHAIN)
     assert "lite" not in ordered[0]
     if "gemini-3.5-flash-lite" in ordered:
         assert ordered.index("gemini-3.5-flash-lite") == len(ordered) - 1
+
+
+# ---------------------------------------------------------------------------
+# 10 — THE QUESTION LOTTERY (v3.2): the probability law that rides EVERY
+#      paper turn + the EXECUTION LEDGER (the chips' data)
+# ---------------------------------------------------------------------------
+
+def test_probability_math_event_rides_every_successful_run(v3_env):
+    """THE EVERY-TIME LAW: the lottery is in-process pure Python — it runs
+    on EVERY successful paper turn (no sandbox, no model, never skipped)
+    and its event carries EACH gathered question with its real math."""
+    seen, helpers = v3_env
+    state, events, progress = _state()
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers,
+    )
+    assert result["html"]
+    ev = next(e for e in events if e["type"] == "probability_math")
+    assert ev["ok"] is True
+    assert ev["law"] == "question-lottery v3.2"
+    assert ev["seed"]  # the deterministic pool seed — same pool, same math
+    # the fixture's 4 gathered questions, ALL kept (no budget law: free ask)
+    assert ev["total_gathered"] == 4 and ev["kept"] == 4 and ev["trimmed"] == 0
+    assert 0 < ev["mean_p"] <= 1
+    assert len(ev["rows"]) == 4
+    by_i = {r["i"]: r for r in ev["rows"]}
+    assert {"i", "q", "topic", "kind", "srcs", "p", "selected"} <= set(by_i[0])
+    # the grounding gate, pinned on the REAL fixture: the two-source MCQ
+    # outranks the one-source MCQ; the four-source long question tops them
+    assert by_i[0]["srcs"] == 2 and by_i[1]["srcs"] == 1
+    assert by_i[0]["p"] > by_i[1]["p"]
+    assert by_i[3]["srcs"] == 2 and by_i[3]["p"] >= by_i[0]["p"]
+    # the result carries the lottery summary (rows dropped, math kept)
+    assert result["lottery"]["law"] == ev["law"] and "rows" not in result["lottery"]
+
+
+def test_lottery_rides_the_layout_prompt_and_marks_budget(v3_env):
+    """The layout call's prompt carries the lottery verdict (the printed
+    totals stay honest), and the blueprint's total_marks becomes the
+    lottery's budget law."""
+    seen, helpers = v3_env
+    state, events, progress = _state()
+    bp = {"total_marks": 9}
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=bp, helpers=helpers,
+    )
+    assert result["html"]
+    calls = [c for cl in seen["clients"] for c in cl.calls if "system" in c]
+    layout_user = calls[-1]["user"]
+    assert "lottery" in layout_user  # the verdict rides the layout's math block
+    ev = next(e for e in events if e["type"] == "probability_math")
+    assert ev["budget"]["mode"] == "marks"
+    assert ev["budget"]["target"] == 9
+    kept_marks = sum((r["marks"] or 1) for r in ev["rows"] if r["selected"])
+    assert kept_marks <= 9
+    assert ev["budget"]["expected"] == kept_marks
+
+
+def test_pipeline_executed_lists_what_ran_in_order(v3_env):
+    """THE EXECUTED CHIP: one event lists the stages that actually ran, in
+    order, with real ok flags and timings — G research → M math → L layout."""
+    seen, helpers = v3_env
+    state, events, progress = _state()
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers,
+    )
+    assert result["html"]
+    ev = next(e for e in events if e["type"] == "pipeline_executed")
+    assert ev["ok"] is True
+    stages = ev["stages"]
+    assert [s["stage"] for s in stages] == ["G", "M", "L"]
+    assert all(s["ok"] for s in stages)
+    g, m, l = stages
+    assert "searches" in g["detail"] and "google_search" in g["label"]
+    assert "kept" in m["detail"]
+    assert "chars" in l["detail"]
+    assert all(isinstance(s["ms"], int) and s["ms"] >= 0 for s in stages)
+
+
+def test_pipeline_ledger_ships_even_on_an_honest_failure(v3_env):
+    """The Executed chip must NOT vanish when the paper dies — the failed
+    stages ride the ledger with their honest ok=False."""
+    seen, helpers = v3_env
+
+    class _DeadClient(_FakeClient):
+        def __init__(self):
+            super().__init__(grounded_answer="sirf baatein, koi JSON nahi")
+
+    def rotate(fn, pass_key=True):
+        client = _DeadClient()
+        seen["clients"].append(client)
+        return fn(client, "key-A") if pass_key else fn(client)
+
+    helpers2 = {**helpers, "rotate": rotate}
+    state, events, progress = _state()
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers2,
+    )
+    assert result["html"] is None
+    ev = next(e for e in events if e["type"] == "pipeline_executed")
+    assert ev["ok"] is False
+    stages = [s["stage"] for s in ev["stages"]]
+    assert "G" in stages and "Rp" in stages
+    rp = next(s for s in ev["stages"] if s["stage"] == "Rp")
+    assert rp["ok"] is False
+
+
+def test_attachment_stage_joins_the_ledger(v3_env):
+    """An attached file's read becomes the ledger's FIRST stage (A) — the
+    chip shows the teacher's file was read whole, before research ran."""
+    seen, helpers = v3_env
+    state, events, progress = _state()
+    state["doc_files"] = [{"name": "model-paper.txt", "text": "حصہ الف: 15 معروضی سوالات"}]
+    result = v3.run(
+        state, _FakeGenai,
+        brief="islamiat paper", language="urdu", model=None, unsolved=False,
+        advisory_bp=None, helpers=helpers,
+    )
+    assert result["html"]
+    ev = next(e for e in events if e["type"] == "pipeline_executed")
+    assert [s["stage"] for s in ev["stages"]][0] == "A"
+    a = ev["stages"][0]
+    assert a["ok"] is True and "chars" in a["detail"]

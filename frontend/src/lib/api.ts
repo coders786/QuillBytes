@@ -788,7 +788,13 @@ export interface ComposeToolEvent {
     /** v2 engine (2026-12 rebuild): the honest research/attachment rows. */
     | "research_ran"
     | "attachment_read"
-    | "attachment_format";
+    | "attachment_format"
+    /** v3.2 (2026-12): the question lottery's verdict — every gathered
+     *  question with its real inclusion probability + the budget math. */
+    | "probability_math"
+    /** v3.2 (2026-12): the execution ledger — what executed, in order,
+     *  with per-stage ok flags and timings. */
+    | "pipeline_executed";
   /** source_found — the cache story: true = instant + free lookup. */
   cached?: boolean;
   /** source_found — the resolved source's link. */
@@ -831,6 +837,40 @@ export interface ComposeToolEvent {
   source_origin?: string;
   reason?: string;
   fields?: Record<string, string>;
+  /** probability_math — the lottery's per-question rows (the Questions
+   *  chip renders each gathered question with its math). */
+  law?: string;
+  seed?: string;
+  total_gathered?: number;
+  kept?: number;
+  trimmed?: number;
+  mean_p?: number;
+  unsupported_count?: number;
+  budget?: {
+    mode?: string;
+    target?: number | null;
+    expected?: number | null;
+    closed?: boolean;
+  };
+  rows?: Array<{
+    i: number;
+    q: string;
+    topic?: string;
+    kind?: string;
+    srcs: number;
+    p: number;
+    selected: boolean;
+    marks?: number | null;
+    flag?: string;
+  }>;
+  /** pipeline_executed — the ordered stage list (what executed). */
+  stages?: Array<{
+    stage: string;
+    label: string;
+    ok: boolean;
+    detail?: string;
+    ms?: number;
+  }>;
   /** legacy events — the question COUNT; onboarding_shown — the fields. */
   questions?: number | Array<Record<string, unknown>>;
   /** onboarding_shown — the document category; status_pop — fixing|ready. */

@@ -969,7 +969,11 @@ def test_api_message_turn_engine_failure_returns_200_apology(client, fake_agent)
     assert body["messages"][-2]["text"] == "please fix question 3"  # never lost
     apology = body["messages"][-1]
     assert "snag" in apology["text"]
-    assert apology["meta"] == {"engine_error": True}
+    # THE HONEST REASON LAW (2026-12 UX hunt): the apology NAMES the failure
+    # class in plain words instead of a bare "snag" — the meta carries it.
+    assert apology["meta"]["engine_error"] is True
+    assert "RuntimeError" in apology["meta"]["engine_error_reason"]
+    assert "Wajah:" in apology["text"]
     assert json.dumps(body["document"], sort_keys=True) == snapshot  # artifact untouched
 
 

@@ -56,11 +56,11 @@ import json
 import logging
 import re
 import time
-from datetime import datetime, timezone
 from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from app.services import sandbox_exec
 from app.services import paper_author as pa
+from app.services import paper_probability
 from app.services.doc_text import describe_docs
 from app.services.dispatch import (
     emit_retry_event,
@@ -390,6 +390,22 @@ def _parse_content(raw: str) -> Tuple[List[Dict[str, Any]], str]:
 # STAGE M — MATH: the probability math on the content (real Python)
 # ---------------------------------------------------------------------------
 
+def _blueprint_target(advisory_bp: Optional[Dict[str, Any]]) -> Optional[int]:
+    """The attached scheme's own total (the teacher's file or the typed
+    ask) — the marks budget the lottery walks toward. Bounded; a wild
+    number is ignored (the free-form ask stays free)."""
+    if not isinstance(advisory_bp, dict):
+        return None
+    for key in ("total_marks", "marks_total", "total"):
+        try:
+            v = int(advisory_bp.get(key))
+            if 5 <= v <= 500:
+                return v
+        except (TypeError, ValueError):
+            continue
+    return None
+
+
 def _probability_script(items: List[Dict[str, Any]], n_sources: int) -> str:
     payload = json.dumps({
         "n_sources": n_sources,
@@ -530,9 +546,9 @@ def _layout_user_prompt(
         f"=== LANGUAGE: {language} | UNSOLVED: {'yes' if unsolved else 'no'} ===",
         "=== THE MATH VERDICT (print totals honestly from this) ===\n"
         + json.dumps(
-            {k: verdict.get(k) for k in ("total_items", "by_kind", "topic_probabilities") if verdict.get(k) is not None},
+            {k: verdict.get(k) for k in ("total_items", "by_kind", "topic_probabilities", "lottery") if verdict.get(k) is not None},
             ensure_ascii=False,
-        )[:2000],
+        )[:2600],
         "=== THE VERIFIED CONTENT (arrange ALL of it; never alter a "
         "question) ===\n" + content_json[:90_000],
         _LAYOUT_FONTS,
@@ -780,6 +796,28 @@ def run(
     language = (language or "english").strip().lower() or "english"
     t0 = time.time()
 
+    # ---- the EXECUTION LEDGER: what ran, in order, with real timings —
+    # shipped as the `pipeline_executed` event (the Executed chip) at
+    # every exit, success or honest failure.
+    stages: List[Dict[str, Any]] = []
+
+    def _stage_end(stage: str, label: str, ok: bool, detail: str, t_start: float) -> None:
+        stages.append({
+            "stage": stage, "label": label, "ok": bool(ok),
+            "detail": str(detail)[:160],
+            "ms": int((time.time() - t_start) * 1000),
+        })
+
+    def _ship_pipeline(ok: bool) -> None:
+        tool_events.append({
+            "type": "pipeline_executed",
+            "ok": bool(ok),
+            "label": "what executed (in order)",
+            "stages": stages,
+            "detail": " → ".join(s["stage"] for s in stages) or "nothing ran",
+            "source_origin": "paper-v3",
+        })
+
     def _wall_left(default: float) -> float:
         if not deadline:
             return default
@@ -805,6 +843,7 @@ def run(
             "chars": attach_chars,
             "source_origin": "paper-v3",
         })
+        _stage_end("A", "attachment read whole", True, f"{attach_chars} chars", t0)
         _status(progress, f"Aap ki file poori parh li gayi ({attach_chars} chars) — content isi ke saath research se banega")
 
     # ---- STAGE G: ONE GROUNDED REQUEST — search + notes + content ---------
@@ -815,6 +854,7 @@ def run(
     )
     grounded_user = _grounded_user_prompt(brief, attach_text, language, unsolved)
     raw_grounded = ""
+    t_g = time.time()
     try:
         raw_grounded = _stage_call(
             helpers, types, _chain(), "Grounded research + content",
@@ -866,6 +906,12 @@ def run(
         progress,
         f"Research mukammal — {searches_run} talashain request ke andar chalin, {len(sources)} sources ground hue",
     )
+    _stage_end(
+        "G", "grounded research + content (google_search inside)",
+        bool(raw_grounded.strip()),
+        f"{searches_run} searches · {len(sources)} sources grounded",
+        t_g,
+    )
 
     # ---- the split: notes up top, content JSON at the bottom --------------
     notes, content_json_text = _split_notes_and_content(raw_grounded)
@@ -877,6 +923,7 @@ def run(
         # THE ONE PARSE REPAIR: the reply carried no parseable content JSON
         # (notes ran away, or the JSON died mid-stream) — one explicit
         # resend ask rides the SAME grounded wire, then honesty.
+        t_rp = time.time()
         try:
             repair_raw = _stage_call(
                 helpers, types, _chain(), "Content (parse repair)",
@@ -898,9 +945,15 @@ def run(
             notes2, content_json2 = _split_notes_and_content(repair_raw)
             notes = notes or notes2
             items, paper_title = _parse_content(content_json2)
+            if items:
+                _stage_end("Rp", "content parse repair", True,
+                           f"{len(items)} questions recovered", t_rp)
         except Exception as exc:  # noqa: BLE001 — the honest fall-through
             log.warning("v3 parse repair wire failure: %s", str(exc)[:140])
     if not items:
+        _stage_end("Rp", "content parse", False,
+                   "no parseable content JSON in the grounded reply", t_g)
+        _ship_pipeline(False)
         return {
             "html": None,
             "reason": "the grounded request produced no usable content items",
@@ -911,14 +964,64 @@ def run(
             "chars_read": 0,
             "content_items": 0,
             "math": {},
+            "lottery": {},
             "unsupported_left": 0,
             "notes": (notes or "")[:1500],
         }
     _status(progress, f"Content tayyar — {len(items)} sawal likhe gaye, har ek apne sources ke saath")
 
-    # ---- STAGE M: MATH (the probability math the user asked for) -----------
-    _status(progress, "Probability math chal raha hai — Python topics ke sources taul raha hai")
+    # ---- STAGE M: MATH — THE QUESTION LOTTERY (the user's probability
+    #      law, v3.2) runs IN-PROCESS on EVERY paper turn; the sandbox
+    #      audit stays as the independent second opinion. -------------------
+    _status(progress, "Probability math chal raha hai — har sawal ka inclusion probability, phir lottery")
+    t_m = time.time()
+
+    def _run_lottery(label: str) -> Dict[str, Any]:
+        """The deterministic per-question probability law + its honest
+        `probability_math` event (the Questions chip's data)."""
+        lot = paper_probability.compute_question_probabilities(
+            items, len(sources),
+            target_marks=_blueprint_target(advisory_bp),
+            paper_title=paper_title,
+        )
+        budget = lot.get("budget") or {}
+        b_txt = (
+            f"budget {budget.get('mode')}: {budget.get('expected')}/{budget.get('target')}"
+            if budget.get("mode") not in (None, "none", "") else "no budget law — all kept"
+        )
+        tool_events.append({
+            "type": "probability_math",
+            "ok": bool(lot.get("ok")),
+            "label": label,
+            "law": lot.get("law"),
+            "seed": lot.get("seed"),
+            "total_gathered": lot.get("total_gathered"),
+            "kept": lot.get("kept"),
+            "trimmed": lot.get("trimmed"),
+            "mean_p": lot.get("mean_p"),
+            "budget": budget,
+            "unsupported_count": len(lot.get("unsupported") or []),
+            "rows": (lot.get("rows") or [])[:40],
+            "detail": (
+                f"{lot.get('kept')}/{lot.get('total_gathered')} kept · "
+                f"mean P {lot.get('mean_p')} · {b_txt} · "
+                f"{len(lot.get('unsupported') or [])} unsupported"
+            ),
+            "source_origin": "paper-v3",
+        })
+        return lot
+
+    lot = _run_lottery("probability math — the question lottery")
+    _stage_end(
+        "M", "probability math (question lottery)", bool(lot.get("ok")),
+        f"{lot.get('kept')}/{lot.get('total_gathered')} kept · "
+        f"mean P {lot.get('mean_p')} · {len(lot.get('topics') or [])} topics",
+        t_m,
+    )
     math = _run_math(items, sources, tool_events)
+    math_verdict = math.get("verdict") if isinstance(math.get("verdict"), dict) else {}
+    if math_verdict is not None:
+        math_verdict["lottery"] = paper_probability.summary(lot)
     unsupported = (math.get("verdict") or {}).get("unsupported") or []
     unsupported_left = len(unsupported)
     if unsupported and notes:
@@ -950,15 +1053,24 @@ def run(
             if repaired:
                 items, paper_title = repaired, (repaired_title or paper_title)
                 math = _run_math(items, sources, tool_events, label="probability math re-run (python)")
+                lot = _run_lottery("probability math re-run — the question lottery")
+                _stage_end("Rg", "grounding repair", True,
+                           f"{len(items)} questions re-grounded · lottery re-ran", t_m)
+                math_verdict = math.get("verdict") if isinstance(math.get("verdict"), dict) else {}
+                if math_verdict is not None:
+                    math_verdict["lottery"] = paper_probability.summary(lot)
                 unsupported_left = len((math.get("verdict") or {}).get("unsupported") or [])
         except Exception as exc:  # noqa: BLE001 — a failed repair is honest
             log.warning("v3 grounding repair failed: %s", str(exc)[:140])
+            _stage_end("Rg", "grounding repair", False,
+                       f"wire failure: {exc.__class__.__name__}", t_m)
 
     # ---- STAGE L: LAYOUT (ONLY NOW) ----------------------------------------
     _status(progress, "Layout ban raha hai — tasdeeq shuda content final kaghaz par arrange ho raha hai")
     layout_sys = _LAYOUT_SYSTEM_TEMPLATE.format(lang=language.capitalize(), law=_lang_guidance(language))
     layout_user = _layout_user_prompt(items, paper_title, sources, math, brief, language, unsolved)
     html = ""
+    t_l = time.time()
     try:
         html = _clean_html(_stage_call(
             helpers, types, _chain(), "Layout",
@@ -969,6 +1081,9 @@ def run(
     except Exception as exc:  # noqa: BLE001 — the honest fall-through
         log.warning("v3 layout wire failure: %s", str(exc)[:140])
     if not _looks_like_html(html):
+        _stage_end("L", "layout (free-form html)", False,
+                   "no HTML document came back", t_l)
+        _ship_pipeline(False)
         return {
             "html": None,
             "reason": "the layout stage produced no HTML document",
@@ -979,9 +1094,13 @@ def run(
             "chars_read": 0,
             "content_items": len(items),
             "math": math.get("verdict") or {},
+            "lottery": paper_probability.summary(lot),
             "unsupported_left": unsupported_left,
             "notes": (notes or "")[:1500],
         }
+    _stage_end("L", "layout (free-form html)", True,
+               f"{len(html)} chars of printable paper", t_l)
+    _ship_pipeline(True)
     _status(
         progress,
         f"Kaghaz tayyar — {len(items)} sawal, {len(sources)} asli sources, "
@@ -997,6 +1116,7 @@ def run(
         "chars_read": 0,
         "content_items": len(items),
         "math": math.get("verdict") or {},
+        "lottery": paper_probability.summary(lot),
         "unsupported_left": unsupported_left,
         "notes": (notes or "")[:1500],
         "elapsed_s": int(time.time() - t0),

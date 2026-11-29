@@ -1,7 +1,7 @@
 "use client";
 
 import { useMemo, useState } from "react";
-import { ChevronDown, ExternalLink, Search, Terminal } from "@/components/icons";
+import { ChevronDown, ExternalLink, Layers, ListChecks, Search, Terminal } from "@/components/icons";
 import type { ComposeMessageMeta } from "@/lib/api";
 
 /**
@@ -27,6 +27,47 @@ import type { ComposeMessageMeta } from "@/lib/api";
  */
 
 type Citation = { title: string; url?: string; via?: string };
+
+/** v3.2 — THE EXECUTION LEDGER (what executed, in order): the ordered
+ *  stage list the paper engine actually ran, each with its real ok flag
+ *  and timing. This answers the teacher's "what did it even do?" at one
+ *  glance — the chip renders on success AND on honest failure. */
+type PipelineStage = {
+  stage: string;
+  label: string;
+  ok: boolean;
+  detail?: string;
+  ms?: number;
+};
+
+/** v3.2 — THE QUESTION LOTTERY: each gathered question with its real
+ *  inclusion probability (grounding share × topic/kind balance), the
+ *  budget math, and the unsupported flags — the chip's rows ARE the
+ *  "which question gathered" answer. */
+type LotteryRow = {
+  i: number;
+  q: string;
+  topic?: string;
+  kind?: string;
+  srcs: number;
+  p: number;
+  selected: boolean;
+  marks?: number | null;
+  flag?: string;
+};
+
+type LotteryVerdict = {
+  label: string;
+  law?: string;
+  seed?: string;
+  total_gathered: number;
+  kept: number;
+  trimmed: number;
+  mean_p: number;
+  budget?: { mode?: string; target?: number | null; expected?: number | null; closed?: boolean };
+  unsupported_count: number;
+  rows: LotteryRow[];
+};
 
 type ResearchRun = {
   ok: boolean;
@@ -65,7 +106,59 @@ type AttachmentFormat = {
 
 export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
   const events = Array.isArray(meta.tool_events) ? meta.tool_events : [];
-  const [open, setOpen] = useState<"none" | "sources" | "code" | "research" | "docs">("none");
+  const [open, setOpen] = useState<"none" | "sources" | "code" | "research" | "docs" | "pipeline" | "questions">("none");
+
+  // THE EXECUTION LEDGER (v3.2): the LAST pipeline_executed event wins
+  // (the ledger ships once per turn, success or failure).
+  const pipeline = useMemo<PipelineStage[]>(() => {
+    const evs = events.filter((e) => e.type === "pipeline_executed");
+    const last = evs[evs.length - 1];
+    return last && Array.isArray(last.stages)
+      ? last.stages.map((s) => ({
+          stage: String(s?.stage || "?"),
+          label: String(s?.label || ""),
+          ok: s?.ok !== false,
+          detail: s?.detail ? String(s.detail) : undefined,
+          ms: Number(s?.ms || 0),
+        }))
+      : [];
+  }, [events]);
+
+  // THE QUESTION LOTTERY (v3.2): the LAST probability_math event wins
+  // (a grounding repair re-runs the lottery — the chips show the FINAL
+  // math, never a stale first pass).
+  const lottery = useMemo<LotteryVerdict | null>(() => {
+    const evs = events.filter((e) => e.type === "probability_math");
+    const last = evs[evs.length - 1];
+    if (!last) return null;
+    return {
+      label: String(last.label || "probability math"),
+      law: last.law ? String(last.law) : undefined,
+      seed: last.seed ? String(last.seed) : undefined,
+      total_gathered: Number(last.total_gathered || 0),
+      kept: Number(last.kept || 0),
+      trimmed: Number(last.trimmed || 0),
+      mean_p: Number(last.mean_p || 0),
+      budget:
+        last.budget && typeof last.budget === "object"
+          ? (last.budget as LotteryVerdict["budget"])
+          : undefined,
+      unsupported_count: Number(last.unsupported_count || 0),
+      rows: Array.isArray(last.rows)
+        ? last.rows.map((r) => ({
+            i: Number(r?.i || 0),
+            q: String(r?.q || ""),
+            topic: r?.topic ? String(r.topic) : undefined,
+            kind: r?.kind ? String(r.kind) : undefined,
+            srcs: Number(r?.srcs || 0),
+            p: Number(r?.p || 0),
+            selected: r?.selected !== false,
+            marks: typeof r?.marks === "number" ? r.marks : null,
+            flag: r?.flag ? String(r.flag) : undefined,
+          }))
+        : [],
+    };
+  }, [events]);
 
   const citations = useMemo<Citation[]>(() => {
     const seen = new Set<string>();
@@ -168,14 +261,38 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
     runs.length === 0 &&
     research.length === 0 &&
     docsRead.length === 0 &&
-    fmtParsed.length === 0
+    fmtParsed.length === 0 &&
+    pipeline.length === 0 &&
+    !lottery
   )
     return null;
   const runsOk = runs.every((r) => r.ok);
+  const pipelineOk = pipeline.every((s) => s.ok);
 
   return (
     <div className="mt-1.5">
       <div className="flex flex-wrap items-center gap-1.5" aria-label="Research aur code runs">
+        {pipeline.length > 0 && (
+          <button
+            onClick={() => setOpen(open === "pipeline" ? "none" : "pipeline")}
+            aria-expanded={open === "pipeline"}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+              open === "pipeline"
+                ? "bg-zinc-900 text-white border-zinc-900"
+                : "bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-50"
+            }`}
+            title="Is turn ne kya kya chalaya — har stage, order ke saath, asli timing"
+          >
+            <Layers className="w-3.5 h-3.5 shrink-0" />
+            Executed · {pipeline.length} steps
+            <span className={pipelineOk ? "text-emerald-600" : "text-amber-600"}>
+              {pipelineOk ? "✓" : "!"}
+            </span>
+            <ChevronDown
+              className={`w-3 h-3 shrink-0 transition-transform ${open === "pipeline" ? "rotate-180" : ""}`}
+            />
+          </button>
+        )}
         {research.length > 0 && (
           <button
             onClick={() => setOpen(open === "research" ? "none" : "research")}
@@ -239,6 +356,28 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
             />
           </button>
         )}
+        {lottery && lottery.total_gathered > 0 && (
+          <button
+            onClick={() => setOpen(open === "questions" ? "none" : "questions")}
+            aria-expanded={open === "questions"}
+            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition ${
+              open === "questions"
+                ? "bg-zinc-900 text-white border-zinc-900"
+                : "bg-white text-zinc-600 border-zinc-300 hover:bg-zinc-50"
+            }`}
+            title="Har gathered sawal — uska inclusion probability, sources aur budget math"
+          >
+            <ListChecks className="w-3.5 h-3.5 shrink-0" />
+            Questions · {lottery.total_gathered} gathered
+            {lottery.trimmed > 0 ? ` · kept ${lottery.kept}` : ` · avg ${Math.round(lottery.mean_p * 100)}%`}
+            <span className={lottery.unsupported_count > 0 ? "text-amber-600" : "text-emerald-600"}>
+              {lottery.unsupported_count > 0 ? "!" : "✓"}
+            </span>
+            <ChevronDown
+              className={`w-3 h-3 shrink-0 transition-transform ${open === "questions" ? "rotate-180" : ""}`}
+            />
+          </button>
+        )}
         {citations.length > 0 && (
           <button
             onClick={() => setOpen(open === "sources" ? "none" : "sources")}
@@ -279,6 +418,98 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           </button>
         )}
       </div>
+
+      {open === "pipeline" && (
+        <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200">
+          {pipeline.map((s, si) => (
+            <div key={si} className="flex items-start gap-2 px-3 py-2">
+              <span
+                className={`mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[10px] font-bold ${
+                  s.ok ? "bg-zinc-900 text-white" : "bg-amber-500 text-white"
+                }`}
+                aria-hidden
+              >
+                {s.stage}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[12px] font-semibold text-zinc-700">
+                  {s.label}
+                  <span className={`ml-1.5 font-bold ${s.ok ? "text-emerald-600" : "text-amber-600"}`}>
+                    {s.ok ? "DONE" : "FAILED"}
+                  </span>
+                  {typeof s.ms === "number" && s.ms > 0 && (
+                    <span className="ml-1.5 text-[10px] font-medium text-zinc-400">
+                      {(s.ms / 1000).toFixed(1)}s
+                    </span>
+                  )}
+                </span>
+                {s.detail && (
+                  <span className="block text-[11px] text-zinc-500">{s.detail}</span>
+                )}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {open === "questions" && lottery && (
+        <div className="mt-1.5 max-h-64 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200">
+          <div className="px-3 py-2">
+            <span className="block text-[11px] text-zinc-500">
+              <span className="font-semibold text-zinc-700">{lottery.label}</span>
+              {" · "}P = inclusion probability (grounding share × topic/kind
+              balance, floor 0.30 — nothing silently dropped)
+              {lottery.budget?.mode && lottery.budget.mode !== "none" && (
+                <>
+                  {" · "}budget {lottery.budget.mode}:{" "}
+                  {lottery.budget.expected ?? "—"}/{lottery.budget.target ?? "—"}
+                  {lottery.budget.closed === false && " (gap honest)"}
+                </>
+              )}
+              {lottery.seed && (
+                <span className="ml-1 font-mono text-[10px] text-zinc-400">
+                  seed {lottery.seed}
+                </span>
+              )}
+              {lottery.rows.length < lottery.total_gathered && (
+                <span className="block mt-0.5 text-[10px] text-zinc-400">
+                  showing the first {lottery.rows.length} of {lottery.total_gathered} rows
+                </span>
+              )}
+            </span>
+          </div>
+          {lottery.rows.map((r) => (
+            <div key={r.i} className="flex items-start gap-2 px-3 py-2">
+              <span
+                className={`mt-0.5 inline-flex h-5 min-w-8 shrink-0 items-center justify-center rounded-md px-1 text-[10px] font-bold ${
+                  r.flag === "unsupported"
+                    ? "bg-amber-500 text-white"
+                    : r.selected
+                      ? "bg-zinc-900 text-white"
+                      : "bg-zinc-300 text-zinc-600"
+                }`}
+                aria-hidden
+              >
+                Q{r.i + 1}
+              </span>
+              <span className="min-w-0">
+                <span className="block text-[12px] text-zinc-700 truncate" dir="auto">
+                  {r.q}
+                </span>
+                <span className="block text-[10px] text-zinc-500">
+                  P {Math.round(r.p * 100)}%
+                  {r.topic ? ` · ${r.topic}` : ""}
+                  {r.kind ? ` · ${r.kind}` : ""}
+                  {` · ${r.srcs} src${r.srcs === 1 ? "" : "s"}`}
+                  {typeof r.marks === "number" && r.marks > 0 ? ` · ${r.marks} marks` : ""}
+                  {r.flag === "unsupported" ? " · NO SOURCE" : ""}
+                  {!r.selected ? " · trimmed by budget" : ""}
+                </span>
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {open === "research" && (
         <div className="mt-1.5 max-h-56 overflow-y-auto rounded-xl border border-zinc-200 bg-zinc-50 divide-y divide-zinc-200">

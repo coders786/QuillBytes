@@ -385,12 +385,14 @@ def test_teacher_design_pick_beats_the_engine_gate(monkeypatch):
     assert engine["calls"] == 0 or result["document"] is not None
 
 
-def test_regenerate_rides_the_research_walk(monkeypatch):
-    """THE USER'S EXACT COMPLAINT, PINNED: 'i clicked on regenerate … didn't
-    execute web search skill didn't calculated. nothing did.' The old
-    `not regenerate` flag SKIPPED the prediction prefetch on regenerate —
-    the research walk now rides EVERY paper turn (the pred:: cache makes
-    repeats ~free; the #99 wire_down law means a retry re-attempts)."""
+def test_regenerate_rides_the_single_request_law(monkeypatch):
+    """THE USER'S EXACT COMPLAINT, PINNED TWICE: first 'i clicked on
+    regenerate … didn't execute web search skill didn't calculated. nothing
+    did.', then (the #116 verdict) 'use web search in one single and same
+    as paper generating request so no 429 error'. The regenerate turn MUST
+    ride the v3 engine — and the SEPARATE research walk (the ~25-call 429
+    storm) must stay DARK: the research now happens INSIDE the engine's
+    one grounded request."""
     rec = _patch_agent(
         monkeypatch,
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
@@ -399,28 +401,17 @@ def test_regenerate_rides_the_research_walk(monkeypatch):
     wire = _patch_section_wire(monkeypatch)
     seen = {"calls": []}
 
-    def _fake_resolve(db, query, institution_id=None, progress=None, mode="book"):
+    def _must_stay_dark(db, query, institution_id=None, progress=None, mode="book"):
         seen["calls"].append({"mode": mode, "query": query})
-        return {
-            "status": "ready",
-            "source_kind": "prediction",
-            "title": "BSEK 2026 predicted pattern",
-            "content_text": (
-                "naam deo maali appears in the past three years; khatut e "
-                "ghalib twice; gharmi ki shidat once"
-            ),
-            "format_notes": "",
-            "sources": [],
-        }
+        raise AssertionError("the separate research wave ran on a v3.1 turn")
 
-    monkeypatch.setattr(ca.bs, "resolve_book_source", _fake_resolve)
+    monkeypatch.setattr(ca.bs, "resolve_book_source", _must_stay_dark)
     record: dict = {}
     _patch_v3_engine(monkeypatch, dict(_V3_PAPER), record=record)
     result = ca.run_agent_turn(None, [], ASK, db=object(), regenerate=True)
     assert result["document"] is not None, "THE REGENERATE MUST LAND"
-    assert record["calls"] == 1  # the v3 engine rode (research is its stage D)
-    assert seen["calls"], "THE RESEARCH WALK MUST RUN ON REGENERATE"
-    assert seen["calls"][0]["mode"] == "prediction"
+    assert record["calls"] == 1  # the v3 engine rode — research is inside it
+    assert not seen["calls"], "THE SEPARATE RESEARCH WALK MUST STAY DARK (the 429 storm is deleted)"
 
 
 def test_section_prompts_carry_the_research_note_when_the_wire_answers():

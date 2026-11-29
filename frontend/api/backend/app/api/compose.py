@@ -867,17 +867,62 @@ def save_compose_artifact(
     return _to_out(s)
 
 
-def _apology_turn(db: Session, s: ComposeSession, teacher_text: str) -> None:
+def _honest_engine_reason(exc: Optional[BaseException]) -> str:
+    """THE HONEST REASON LAW (2026-12 UX hunt: the stored apology said
+    'I hit a snag' for EVERY failure — a teacher hit live by 429 quota
+    exhaustion could not tell quota from key from timeout, on reload the
+    transcript said nothing at all). Classify the engine failure into one
+    plain bilingual line. Never leaks raw exception JSON — the words are
+    curated, the code stays in meta/status_code."""
+    if exc is None:
+        return ""
+    upstream = upstream_status_code(exc)
+    name = exc.__class__.__name__.lower()
+    if upstream == 429 or "resourceexhausted" in name:
+        return (
+            "Wajah: AI key pool ki quota (429) is waqt khatam hai — apni "
+            "Gemini key Settings me lagayen (aap ke apne quota par turn "
+            "hoga) ya thodi der baad dobara bhejein."
+        )
+    if upstream in (401, 403) or "unauthenticated" in name or "permission" in name:
+        return (
+            "Wajah: Gemini key nahi chali (401/403) — Settings me apni "
+            "key check karein."
+        )
+    if "timeout" in name or "deadline" in name:
+        return (
+            "Wajah: turn ka waqt khatam ho gaya — bara kaam tha; dobara "
+            "bhejein to yahi kaam chhote hisso me ho jata hai."
+        )
+    if "connection" in name or "network" in name:
+        return (
+            "Wajah: AI service tak wire nahi mila — internet/service ki "
+            "haisiyat check karein."
+        )
+    return f"Wajah: engine ka andaruni masla ({exc.__class__.__name__})."
+
+
+def _apology_turn(
+    db: Session,
+    s: ComposeSession,
+    teacher_text: str,
+    exc: Optional[BaseException] = None,
+) -> None:
     """FIX-2: an engine hiccup must never lose the teacher's message — store
     an honest apology, keep the stored artifacts untouched, commit. Shared
-    by the sync and streaming endpoints."""
+    by the sync and streaming endpoints. THE HONEST REASON LAW: when the
+    failure is classifiable (429 quota / bad key / timeout / wire), the
+    apology NAMES it — 'I hit a snag' alone read as a lie by the teacher
+    whose quota was visibly burning."""
+    reason = _honest_engine_reason(exc)
     _append(
         db,
         s,
         "assistant",
         "I hit a snag on my side — please send that again in a moment. "
-        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)",
-        meta={"engine_error": True},
+        "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)"
+        + (f" {reason}" if reason else ""),
+        meta={"engine_error": True, **({"engine_error_reason": reason} if reason else {})},
     )
     _auto_title(s, teacher_text)
     db.commit()
@@ -1005,7 +1050,7 @@ def send_compose_message(
             template_base_id=_template_for(dto)[1],
             teacher_context=_turn_teacher_context(db, institution_id),
         )
-    except ValueError:
+    except ValueError as _vexc:
         # THE HONEST VALUEERROR LAW (2026-12): the photo card only fits a
         # turn that CARRIES images — a text-only turn's ValueError is engine
         # weather and rides the honest apology path, never a photo
@@ -1015,13 +1060,13 @@ def send_compose_message(
                 status_code=422,
                 detail="That photo couldn't be read — try sending it again.",
             )
-        _apology_turn(db, s, text)
+        _apology_turn(db, s, text, exc=_vexc)
         return _to_out(s)
-    except Exception:
+    except Exception as exc:  # noqa: BLE001
         # FIX-2: an engine hiccup must never lose the teacher's message —
         # store an honest apology, keep the stored paper untouched, and
         # return the session 200 so the teacher can simply resend.
-        _apology_turn(db, s, text)
+        _apology_turn(db, s, text, exc=exc)
         return _to_out(s)
     _persist_turn_result(db, s, result, text)
     # THE TEACHER CONTEXT LEARNS (#71): same law as the create path.
@@ -1101,6 +1146,18 @@ def send_compose_message_stream(
                 db, s, text, turn_images, turn_files, dto.template,
                 skip_append=bool(dto.regenerate), doc_files=doc_files,
             )
+            # THE WORDS SURVIVE THE WIRE (2026-12 UX hunt, found live): the
+            # stage used to commit only at the turn's END verdict — a teacher
+            # who refreshed mid-turn (the engine still retrying) lost their
+            # OWN words: the request teardown closed the db session before
+            # the worker's final verdict could commit, and the transcript
+            # came back EMPTY on reload. The stage commits immediately —
+            # the teacher's message survives every outcome, disconnect
+            # included; only the turn's verdict may be lost, never their
+            # words.
+            if not dto.regenerate:
+                db.commit()
+                db.refresh(s)
             mode = _resolve_mode(s.mode)
             try:
                 result = run_agent_turn(
@@ -1139,7 +1196,7 @@ def send_compose_message_stream(
                         "detail": "That photo couldn't be read — try sending it again.",
                     })
                     return
-                _apology_turn(db, s, text)
+                _apology_turn(db, s, text, exc=_vexc)
                 tag = f"[{_vexc.__class__.__name__}]"
                 events.put({
                     "type": "error", "status_code": 503,
@@ -1151,7 +1208,7 @@ def send_compose_message_stream(
                 })
                 return
             except Exception as exc:  # noqa: BLE001 — FIX-2 apology + honest error event
-                _apology_turn(db, s, text)
+                _apology_turn(db, s, text, exc=exc)
                 # THE SHORT TAG, not the raw exception (found live on a
                 # teacher's phone: the raw ClientError JSON leaked into the
                 # error bubble — machine junk where words should be). The
