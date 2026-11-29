@@ -420,3 +420,246 @@ def test_reply_footer_carries_citations(monkeypatch, v2_env):
         footer_lines.append(f"{_ci}. [{_t}]({_u})" if _u else f"{_ci}. {_t}")
     footer = "\n".join(footer_lines)
     assert "[Islamiat model paper 2026](https://bsek.edu.pk/model.pdf)" in footer
+
+
+# ---------------------------------------------------------------------------
+# THE 2026-12 LAWS (user mandates: "make web search mandatory", "still
+# didn't worked and cut mid work", "give it more free intelligence rather
+# than rigid things")
+# ---------------------------------------------------------------------------
+
+class _FakeGroundingWeb:
+    def __init__(self, uri, title):
+        self.uri = uri
+        self.title = title
+
+
+class _FakeGroundingChunk:
+    def __init__(self, uri, title):
+        self.grounding_web = _FakeGroundingWeb(uri, title)
+
+
+class _FRCandidate(_FakeCandidate):
+    """A candidate that carries a finish_reason (the MAX_TOKENS wire shape)."""
+
+    def __init__(self, parts, finish_reason=""):
+        super().__init__(parts)
+        self.finish_reason = finish_reason
+        self.grounding_metadata = None
+
+
+class _RawChunk:
+    """A chunk that carries PRE-BUILT candidates (the _FakeChunk ctor wraps
+    its parts in a fresh candidate — these tests need their own objects)."""
+
+    def __init__(self, candidates):
+        self.candidates = candidates
+
+
+def test_research_wave_is_mandatory_even_when_bundles_ride(v2_env):
+    """THE MANDATORY WAVE LAW ("make web search mandatory"): a turn whose
+    research bundles already carry sources STILL runs the live wave — the
+    research_ran event fires on EVERY paper turn, and the wave's sources
+    merge into the citation list."""
+    seen, helpers = v2_env
+    state, events, progress = _state_with_txt(PAPER_TXT)
+    state["book_sources"] = [{
+        "status": "ready",
+        "title": "old bundle",
+        "material": [{"title": "Bundle source", "url": "https://bundle.example/old"}],
+    }]
+    result = v2.run(
+        state, _fake_types(),
+        brief="class 9 ka islamiat ka unsolved paper banao attached txt sy",
+        language="urdu", model=None, unsolved=True,
+        advisory_bp=None, helpers=helpers,
+    )
+    assert result["html"]
+    kinds = [e["type"] for e in events]
+    assert "research_ran" in kinds  # the wave ran DESPITE the bundle
+    wave = next(e for e in events if e["type"] == "research_ran")
+    assert wave["ok"] is True and wave["sources_found"] >= 1
+    urls = {c["url"] for c in result["citations"]}
+    assert "https://bsek.edu.pk/model.pdf" in urls  # the wave's real source
+    assert "https://bundle.example/old" in urls     # the bundle's too
+
+
+class _PartialClient(_FakeClient):
+    """The storm shape: sections الف and ب write fine, section ج's wire
+    answers junk (the capacity-storm reality that used to kill the paper)."""
+
+    def _answer_for(self, prompt: str) -> str:
+        if 'part "\u062c"' in prompt:
+            return "this is not json at all — the wire is dying"
+        return super()._answer_for(prompt)
+
+
+def test_partial_delivery_ships_delivered_sections(v2_env):
+    """THE PARTIAL DELIVERY LAW ("cut mid work"): one dead section no
+    longer kills the paper — the delivered sections SHIP with their own
+    honest arithmetic, the miss rides a section_failed event, and the
+    returned spec prints only what actually exists."""
+    seen, helpers = v2_env
+
+    def rotate(fn, pass_key=True):
+        client = _PartialClient()
+        seen["clients"].append(client)
+        return fn(client, "key-A") if pass_key else fn(client)
+
+    helpers = {**helpers, "rotate": rotate}
+    state, events, progress = _state_with_txt(PAPER_TXT)
+    result = v2.run(
+        state, _fake_types(),
+        brief="class 9 ka islamiat ka unsolved paper banao attached txt sy",
+        language="urdu", model=None, unsolved=True,
+        advisory_bp=None, helpers=helpers,
+    )
+    assert result["html"]  # THE PAPER STILL SHIPS
+    assert result["missing_sections"] == ["ج"]
+    assert result["delivered_sections"] == ["الف", "ب"]
+    assert result["spec"]["total_marks"] == 45  # 15 + 30 — the delivered math
+    kinds = [e["type"] for e in events]
+    assert "section_failed" in kinds
+    failed = next(e for e in events if e["type"] == "section_failed")
+    assert failed["section"] == "ج" and failed["ok"] is False
+
+
+def test_max_tokens_continuation_completes_the_cut():
+    """THE CONTINUATION LAW ("cut mid work"): a MAX_TOKENS finish no longer
+    truncates the reply — the wire continues until the model closes its own
+    output, and the pieces join."""
+    calls = {"n": 0}
+
+    class _ContClient:
+        @property
+        def models(self):
+            return self
+
+        def generate_content_stream(self, model=None, contents=None, config=None):
+            calls["n"] += 1
+            if calls["n"] == 1:
+                return _FakeStream([
+                    _RawChunk([_FRCandidate(
+                        [_FakePart('{"instructions": "x", "items": [')],
+                        "MAX_TOKENS",
+                    )]),
+                ])
+            return _FakeStream([
+                _RawChunk([_FRCandidate(
+                    [_FakePart('{"q": "s1", "marks": 1}]}')],
+                    "STOP",
+                )]),
+            ])
+
+        def generate_content(self, model=None, contents=None, config=None):
+            return SimpleText("")
+
+    meta: dict = {}
+    out = v2._v2_model_call(
+        _ContClient(), _FakeGenai, "gemini-3.5-flash", "sys", "user",
+        meta_out=meta,
+    )
+    assert out == '{"instructions": "x", "items": [{"q": "s1", "marks": 1}]}'
+    assert meta["continuations"] == 1
+    assert meta["finish_reason"] == "STOP"
+
+
+def test_grounding_chunks_become_citations():
+    """THE GROUNDING HARVEST LAW: the native google_search tool's real
+    results (grounding_chunks on the stream) land in meta_out["citations"]
+    — real title+url pairs, never invented."""
+    import types as _pytypes
+
+    class _GroundedCandidate(_FakeCandidate):
+        def __init__(self, parts):
+            super().__init__(parts)
+            self.grounding_metadata = _pytypes.SimpleNamespace(
+                grounding_chunks=[
+                    _FakeGroundingChunk("https://bsek.edu.pk/scheme", "BSEK scheme 2026"),
+                ]
+            )
+
+    class _GroundedClient:
+        @property
+        def models(self):
+            return self
+
+        def generate_content_stream(self, model=None, contents=None, config=None):
+            cand = _FakeCandidate([_FakePart("ok")])
+            cand.grounding_metadata = _pytypes.SimpleNamespace(
+                grounding_chunks=[
+                    _FakeGroundingChunk("https://bsek.edu.pk/scheme", "BSEK scheme 2026"),
+                ]
+            )
+            return _FakeStream([_RawChunk([cand])])
+
+    meta: dict = {}
+    out = v2._v2_model_call(
+        _GroundedClient(), _FakeGenai, "gemini-3.5-flash", "sys", "user",
+        meta_out=meta,
+    )
+    assert out == "ok"
+    assert meta["citations"][0]["url"] == "https://bsek.edu.pk/scheme"
+    assert meta["citations"][0]["title"] == "BSEK scheme 2026"
+
+
+class _RepairClient(_FakeClient):
+    """The spec's first answer breaks the arithmetic law; the corrective
+    resend (which NAMES the complaint) fixes it — free intelligence
+    repairing itself instead of a nuked spec."""
+
+    def _answer_for(self, prompt: str) -> str:
+        if "your JSON spec was REFUSED" in prompt:
+            return SPEC_JSON  # the repaired answer
+        return super()._answer_for(prompt)
+
+
+def test_spec_self_repair_resends_the_named_complaint(v2_env):
+    """THE FREE-INTELLIGENCE REPAIR LAW: a spec whose arithmetic does not
+    close gets ONE corrective resend that names the broken parts — the
+    repaired spec becomes the law (the old code nuked it to the coded
+    tiers immediately)."""
+    seen, helpers = v2_env
+
+    def rotate(fn, pass_key=True):
+        client = _RepairClient()
+        seen["clients"].append(client)
+        return fn(client, "key-A") if pass_key else fn(client)
+
+    helpers = {**helpers, "rotate": rotate}
+    broken = json.loads(SPEC_JSON)
+    broken["sections"][1]["per"] = 99
+    state, events, progress = _state_with_txt(PAPER_TXT)
+
+    # the spec client answers the FIRST spec call with the broken spec
+    class _BrokenThenFixed(_RepairClient):
+        def _answer_for(self, prompt: str) -> str:
+            if "THE TEACHER'S ATTACHED FILE" in prompt and "REFUSED" not in prompt:
+                return json.dumps(broken, ensure_ascii=False)
+            return super()._answer_for(prompt)
+
+    def rotate2(fn, pass_key=True):
+        client = _BrokenThenFixed()
+        seen["clients"].append(client)
+        return fn(client, "key-A") if pass_key else fn(client)
+
+    helpers2 = {**helpers, "rotate": rotate2}
+    result = v2.run(
+        state, _fake_types(),
+        brief="class 9 ka islamiat ka unsolved paper banao attached txt sy",
+        language="urdu", model=None, unsolved=True,
+        advisory_bp=None, helpers=helpers2,
+    )
+    assert result["spec_origin"] == "attachment"  # REPAIRED, not nuked
+    assert result["spec"]["total_marks"] == 75
+    # the repair call named the broken arithmetic
+    repair_calls = [c for c in seen["clients"][0].calls if "REFUSED" in c["prompt"]]
+    assert repair_calls, "the corrective resend carried the named complaint"
+
+
+def test_lite_pick_never_leads_the_paper_chain():
+    """THE FREE-INTELLIGENCE CHAIN LAW: a lite toolbar pick is honored for
+    chat but the paper brain never skims first — strong-first even then."""
+    assert v2._V2Chain("gemini-3.5-flash-lite").models[0] == "gemini-3.5-flash"
+    assert v2._V2Chain("gemini-3.7-flash").models[0] == "gemini-3.7-flash"
+    assert v2._V2Chain(None).models[0] == "gemini-3.5-flash"

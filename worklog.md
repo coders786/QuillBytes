@@ -3215,3 +3215,25 @@ THE RESULT ON THE REAL FILE: parse closes EXACTLY — 15 (معروضی MCQs) + 6
 GATES: pytest — test_attachment_dialect_113.py NEW 6/6 (the real specimen parses exactly; the misread-41 shape is REJECTED by the now-alive total law; the count cap stays for counts; پرچہ asks seed the gate; the ladder rides the attachment as top authority; a letter still parses to None), test_paper_engine_v2 7/7, test_paper_blueprint_99 + v2 44 passed, test_compose_agent 119 passed (+ the one documented pre-existing baseline failure, clarify-answer-net, confirmed on the clean baseline last round). Mirror 0-diff (compose_agent, paper_blueprint, dialect pins).
 
 DEPLOY: pushed to both remotes (QuillBytes + SonarDocs) on top of the remote #110/#112 history; Vercel auto-deploy verified live by bundle-set change.
+
+## #114 — 2026-11-28 · THE FREE-INTELLIGENCE ROUND — "still didn't worked and cut mid work"
+
+USER MANDATE (verbatim): "still didn't worked and cut mid work. so give it more free inteligence rather than rigid things and also make web serach mandatory and research how to eneable websearch and code execution tool in the gemini apis. and increase limits of token of output also don't generate random and vague thinking becuase you're faking it."
+
+THE RESEARCH (done, not guessed): the live Gemini API docs (ai.google.dev/gemini-api/docs/google-search + /code-execution) confirm the native tools — `tools=[Tool(google_search=GoogleSearch())]` (the model searches, grounds and cites server-side; the real URLs ride `grounding_metadata.grounding_chunks`) and `tools=[Tool(code_execution=ToolCodeExecution())]`; both ride `generate_content(_stream)` together. Output ceiling for the Flash family: 65,536 (thoughts count INSIDE it).
+
+THE DIAGNOSIS (why production "cut mid work" with vague/fake-looking thinking): v2 was ALL-OR-NOTHING on a 282s turn — one dead section (or the 200s spec call eating half the turn) returned html=None, the old safety net inherited a starved deadline and printed a partial odd paper (the screenshot's lone حصہ ب); the fall-through path streams NO model thoughts at all, so the strip showed only generic chat-brain summaries — read as "faking it"; research ran ONLY when bundles were empty; a MAX_TOKENS cut had no continuation.
+
+THE FIXES (paper_engine_v2 + compose_agent):
+1. THE MANDATORY WAVE: web research now runs on EVERY paper turn (renamed _research_wave; label "web research (mandatory wave)"; bundle citations still merge, wave first). The spec call itself rides the NATIVE google_search tool — its grounding_chunks are harvested into the citation list live (source_origin paper-v2-grounding), with a 400/INVALID_ARGUMENT tool-rejection detector that rides tool-free instead of dying.
+2. THE CONTINUATION LAW: MAX_TOKENS no longer cuts the work — _v2_model_call continues (≤2 hops, model-part + "continue exactly" user turn) until the model closes its own output; finish_reason/continuations land in meta_out.
+3. THE FAIR SLICE: the spec call may spend at most 45% of the turn's remaining time; every section gets its own honest slice ((remaining − 25s reserve) / sections-left, floor 45s) — the last section can no longer starve.
+4. THE PARTIAL DELIVERY LAW: a section that dies inside its slice is skipped HONESTLY (section_failed event + visible status) and the paper SHIPS with the delivered sections; the spec is recomputed to what actually printed (never a total the paper doesn't carry). Only a zero-section write falls through now.
+5. THE FREE-INTELLIGENCE REPAIR: a spec that fails the arithmetic law gets ONE corrective resend that NAMES the broken parts (the model fixes itself) before any coded fallback hears about it — the old code nuked the whole spec for one bad part.
+6. THE CHAIN LAW: a lite toolbar pick is honored for CHAT, but the paper brain never leads with the skim engine (strong-first even then).
+7. THE CITATIONS SURVIVE THE FALL: compose_agent stores _v2_citations even when v2's html is None — a fall-through turn STILL ends its reply with the real source footer.
+8. Output caps confirmed at max: _V2_MAX_OUTPUT_TOKENS=65_536 (named), settings.MAX_OUTPUT_TOKENS=65536, compose MAX_OUTPUT_TOKENS=65_536.
+
+GATES: pytest — test_paper_engine_v2 13/13 (7 original + 6 NEW: mandatory wave with bundles riding; partial delivery ships الف+ب with 45-mark honest math + section_failed; MAX_TOKENS continuation joins the cut JSON; grounding chunks become real citations; spec self-repair resends the named complaint and the repaired spec becomes the law; lite never leads the paper chain), test_audit_round_2026_12 19/19, test_compose_agent 118/119 (+ the ONE documented pre-existing baseline failure, clarify-answer-net — confirmed pre-round), flake8 F/E9 clean. Mirror synced 0-diff (paper_engine_v2, compose_agent, v2 pins).
+
+HONEST LIMITS: the sandbox carries NO Gemini key — the live google_search grounding and the continuation hops are unit-pinned against the documented wire shapes and complete on production where keys exist. The dead/rate-limited key slots in the Vercel env still need replacing for the golden path to shine.

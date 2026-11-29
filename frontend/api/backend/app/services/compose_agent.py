@@ -4057,6 +4057,12 @@ def _author_candidate(
         except Exception as _v2_exc:  # noqa: BLE001 — v2's own death falls to the net
             log.warning("paper v2 raised: %s", str(_v2_exc)[:160])
             _v2 = {"html": None, "reason": f"v2 exception: {_v2_exc.__class__.__name__}"}
+        # THE CITATIONS SURVIVE THE FALL (2026-12, the "still didn't read and
+        # researched" verdict): the research ran BEFORE the wire failed — the
+        # citations land in the state even when v2's html did not, so a
+        # fall-through turn STILL ends its reply with the real source footer.
+        if _v2.get("citations"):
+            state["_v2_citations"] = _v2.get("citations") or []
         if _v2.get("html"):
             # THE CITATIONS CARRY (user mandate: "make it cite what it
             # researched"): what the turn actually grounded on rides the
