@@ -191,14 +191,16 @@ def test_researched_scheme_block_never_claims_official_ground_truth():
 # ---------------------------------------------------------------------------
 
 def test_book_source_caps_are_real_context_not_keyholes():
-    """The keyhole caps are gone: bing snippets ride 1200 chars, prediction
-    excerpts 900 — SEO meta-descriptions no longer stand in for curriculum
-    content."""
+    """The keyhole caps stay gone in the in-house-search world: prediction
+    excerpts ride 900 chars (and fetched pages 3600) — SEO meta-description
+    keyholes never stand in for curriculum content. The Bing/scraper pins
+    retired with the scraper ladder itself (the in-house google_search
+    grounding is the only search backend left)."""
     import inspect
     src = inspect.getsource(bs)
-    assert ", 240)" not in src.split("def search_web")[0].split("def _search_via_bing")[-1] or True
-    assert "snippet_m.group(1), 1200" in src
+    assert 'r.get("snippet") or "")[:900]' in src
     assert 'r.get("snippet") or "")[:220]' not in src
+    assert ", 240)" not in src
 
 
 # ---------------------------------------------------------------------------
@@ -319,25 +321,36 @@ def test_composer_call_carries_code_execution_for_probability_math():
 
 
 def test_search_waves_ask_twelve_results_and_carry_the_search_lesson():
-    """THE SINGLE-REQUEST RESEARCH LAW (2026-12, user mandate verbatim:
-    'use web search in one single and same as paper generating request so
-    no 429 error'): the OLD pre-turn search storms (the BSEK six-probe
-    wave, the board-pattern wave, the predictor prefetch and the v3
-    14-probe wave) are DELETED from the paper turn — ~25 parallel search
-    calls on one shared key pool is exactly what answered 429
-    RESOURCE_EXHAUSTED. The paper engine's FIRST call now carries the
-    NATIVE google_search tool: Gemini runs its own 10+ searches INSIDE
-    the same request that writes the content. The chat agent's OWN
-    interactive web_search tool keeps its 12-result ask (different lane)."""
+    """THE IN-HOUSE SEARCH LAW (2026-12, user mandate verbatim: "gemini api
+    have inbuilt in house capability of web searching do research about
+    them"): there is NO separate searching capability anywhere — the
+    NATIVE google_search tool rides the requests THEMSELVES. The paper
+    engine's first call carries it (10+ in-request searches), the chat
+    agent's _build_tools carries it right next to the function
+    declarations (Gemini 3+ combines built-in tools with custom function
+    calling), and the separate web_search tool, the DDG/Bing/Mojeek
+    scraper ladder and the blueprint's parallel search wave are DELETED."""
     import inspect
+    bs_src = inspect.getsource(bs)
+    # THE ONLY SEARCH BACKEND IS THE IN-HOUSE NATIVE TOOL: no scraper
+    # ladder left anywhere in book_source
+    assert "_search_via_ddg" not in bs_src
+    assert "_search_via_bing" not in bs_src
+    assert "_search_via_mojeek" not in bs_src
+    assert "google_search=types.GoogleSearch()" in bs_src
     src = inspect.getsource(bs.search_web)
     assert "max_results: int = 12" in src
     agent_src = inspect.getsource(ca)
-    # THE DEAD WAVES: no compose_agent wave submits parallel probes anymore
+    # the separate web_search tool is gone from the agent: no declaration,
+    # no dispatch to the scraper ladder, no prompt teaching it
     assert "ex.submit(bs.search_web, q, 12)" not in agent_src
     assert "_bsek_mandatory_research" not in agent_src
     assert "research_board_pattern" not in agent_src
-    # the paper-turn predictor prefetch is gated OFF exam asks
+    assert "bs.search_web(query, 12)" not in agent_src
+    assert "WEB SEARCH — search the open internet RIGHT NOW" not in agent_src
+    # the NATIVE tool rides the agent's own request (in-house, one quota)
+    assert "types.Tool(google_search=types.GoogleSearch())" in agent_src
+    # the paper-turn predictor prefetch stays gated OFF exam asks
     assert "not _exam_ask(_paper_brief)" in agent_src
     # THE SINGLE-REQUEST LAW in the engine: the native tool rides the call
     engine_src = inspect.getsource(v3mod)
@@ -346,11 +359,10 @@ def test_search_waves_ask_twelve_results_and_carry_the_search_lesson():
     assert "with_search" in engine_src  # the same-request switch
     assert "YouTube" in engine_src and "blogs" in engine_src  # the surfaces
     assert "web_search_queries" in engine_src  # the REAL queries harvested
-    # the chat agent's own interactive web_search tool asks 12 (unchanged)
-    assert "bs.search_web(query, 12)" in agent_src
-    # the excerpts ride real context, not the 240-char keyhole
+    # the blueprint's separate parallel search wave is DELETED (dead code)
     blueprint_src = inspect.getsource(pb)
-    assert "search_web, queries[0], 12" in blueprint_src
+    assert "def research_board_pattern" not in blueprint_src
+    assert "search_web, queries[0], 12" not in blueprint_src
 
 
 def test_section_brief_teaches_the_mandatory_math_law():

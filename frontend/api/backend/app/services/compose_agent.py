@@ -517,7 +517,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 10. {TOOL_RUN_BATCH}: SEVERAL photos arrive to be READ as text, one careful read per page in order.
 10b. {TOOL_DIGITIZE}: the photo is an EXISTING document (signed application, stamped letter, form) they want as a faithful digital file — exact text, same layout, signatures and stamps preserved. NEVER {TOOL_RUN_BATCH} for that ask (a text dump loses signatures); the author rewrite is for NEW documents, not faithful copies — when the copy needs the full-HTML treatment instead (cleaner digital format, rebuilt letterhead), {TOOL_AUTHOR_DOCUMENT} with lane="copy" carries it.
 11. {TOOL_RECALL_PAPER}: THE LIBRARY — the teacher's own past chats, saved on this device ("mera purana paper dikhao"). The tool result is the truth — never invent a past paper. THE LIBRARY BEATS THE CAMERA: a paper made inside QuillBytes is in the library; when remaking one, its details are already known.
-12. {TOOL_WEB_SEARCH}: the OPEN WEB — the teacher asks to look something up ("web se maloomat lao", "search karo", latest scheme, today's news, a date, a name), AND every paper/exam ask whose research digest is thin, missing or silent — search the subject's model papers, past papers and YouTube coach patterns BEFORE authoring (THE PAPER SCHEME IS RESEARCHED law). ONE call with search_query in searchable words; the returned result list is the truth — mine it, cite the link only when asked where it came from. NEVER invent results; an empty or wire-down result is said honestly, and a from-memory answer is marked as not from the web.
+12. IN-HOUSE WEB SEARCH (NO tool call): the NATIVE google_search tool already rides every request — for a web look-up ("web se maloomat lao", "search karo", latest scheme, today's news, a date, a name) you simply search IN-HOUSE in the same turn; the grounded answer is the truth — cite the link only when asked where it came from. On PAPER/EXAM asks do NOT search from this loop at all — the paper engine's own single grounded request runs the 10+ searches (model papers, past papers, YouTube coaches, blogs) and its research events are the truth you speak from.
 
 ### PHOTOS & FILES:
 - Photo arrives: read it with your eyes, {TOOL_SAVE_INTAKE} every key fact (school, class, subject, exam title, date, time, marks, sections, counts). THE FRICTION RULE: a fact the photo shows is a fact the teacher never types.
@@ -533,7 +533,7 @@ EXTRACT FIRST applies; NEVER <clarify> when a shelf category fits (the guided fl
 
 ### BOOK RADAR (#66): the teacher names a BOOK, textbook, guide, past papers or wants content FROM a specific book — call {TOOL_FIND_BOOK} with book_query = the book in searchable words (title + class + subject + board). The radar finds the book's real PDF — or YouTube lessons, or its past papers — and CACHES it: a repeat ask is instant and free. Write FROM the source's REAL chapter names, exercises and question patterns (format aware); never invent a different book's structure. Mention the source in one short line; print the link only if they ask where it came from.
 
-### WEB SEARCH (the open web — user mandate: "web search"): the teacher asks to look something up on the internet or needs CURRENT facts (news, dates, schemes, names, results) — call {TOOL_WEB_SEARCH} with search_query in searchable words, in this turn. The result list is the truth: answer from it, and keep the reply in the teacher's language. Cite the source link only when they ask where it came from. If the search returned nothing or the wire is down, say so plainly — never dress up a from-memory answer as a web result.
+### WEB SEARCH (in-house — user mandate: "gemini api have inbuilt in house capability of web searching"): the google_search tool is part of the request itself — a web look-up needs NO tool call and NO separate search; you search inside the same turn and the grounded answer is the truth. Keep the reply in the teacher's language; cite the link only when they ask where it came from. If the turn came back ungrounded (no sources fed in), say plainly the web did not feed this answer — never dress up a from-memory answer as a web result.
 
 ### THE BOARD QUESTION (hard mandate — user: "make quill ask more questions if there is no source, like which board, if the text is web based"): an exam written WITHOUT a found book source is a WEB-BASED paper — its question pattern, marks scheme and paper shape depend on the BOARD. When the radar found no source (or no book was named) and the board is NOT already known from the words, intake or a photo, you MUST ask the board BEFORE authoring — speak a <clarify> card with EXACTLY this question and options:
 `<clarify><question label="Kaunsa board follow karein?" options="BSEK Karachi (Sindh)|BISE Lahore (Punjab)|BISE Rawalpindi|Federal Board (FBISE)|Agha Khan Board|Cambridge|Koi bhi / General" /></clarify>`
@@ -1291,30 +1291,16 @@ def _build_tools(types: Any) -> List[Any]:
                     required=["book_query"],
                 ),
             ),
-            types.FunctionDeclaration(
-                name=TOOL_WEB_SEARCH,
-                description=(
-                    "WEB SEARCH — search the open internet RIGHT NOW for "
-                    "facts, news, current info, dates, names, or anything "
-                    "the teacher asks to look up ('web se maloomat lao', "
-                    "'search karo', 'latest scheme check karo'). Returns the "
-                    "real result links with snippets. Call it whenever the "
-                    "answer needs the live web — never guess current facts."
-                ),
-                parameters=types.Schema(
-                    type=t.OBJECT,
-                    properties={
-                        "search_query": types.Schema(
-                            type=t.STRING,
-                            description="The search in clear searchable words "
-                            "(the teacher's language is fine — Urdu/Sindhi/"
-                            "English all search).",
-                        ),
-                    },
-                    required=["search_query"],
-                ),
-            ),
         ]),
+        # THE IN-HOUSE SEARCH LAW (2026-12 user mandate: "gemini api have
+        # inbuilt in house capability of web searching do research about
+        # them"): the NATIVE google_search tool rides THE SAME request as
+        # the function declarations — Gemini 3+ combines built-in tools
+        # with custom function calling — so a web look-up happens inside
+        # the model's own request: its queries, Google's index, grounding
+        # metadata straight back. No separate search tool, no scraper
+        # ladder, no second wire call, no second quota, no 429 storm.
+        types.Tool(google_search=types.GoogleSearch()),
     ]
 
 
@@ -3510,76 +3496,22 @@ def _execute_tool(
         }
 
     if name == TOOL_WEB_SEARCH:
-        # THE WEB SEARCH TOOL (user mandate: "web search"): the open web
-        # through the grounded chain — Gemini grounding first, DDG second,
-        # both fail soft. The results are the truth; empty/wire-down is
-        # said honestly (the #94 zero-silent-failure law).
-        query = str((args or {}).get("search_query") or "").strip()[:400]
-        if not query:
-            return False, {
-                "searched": False,
-                "error": "search_query is required — pass the look-up in searchable words.",
-            }
-        try:
-            results = bs.search_web(query, 12)
-        except Exception as exc:  # noqa: BLE001 — a dead search never kills a turn
-            results = []
-            state["tool_events"].append({
-                "type": "web_searched", "query": query[:120],
-                "ok": False, "why": exc.__class__.__name__,
-            })
-            return True, {
-                "searched": False,
-                "error": f"search failed ({exc.__class__.__name__}) — tell the teacher the web lookup did not go through and answer from what you know, marked as not from the web.",
-            }
-        # THE CITATIONS BAR PAYLOAD (user mandate, 2026-11-28: "make the
-        # seperate bar to see citations and code executions"): the result
-        # list rides the tool event now — the frontend's research bar
-        # renders every source (title + host + link) the turn actually
-        # grounded on, instead of the old count-only chip. Titles/urls are
-        # capped so the transcript never bloats.
-        state["tool_events"].append({
-            "type": "web_searched", "query": query[:120],
-            "ok": bool(results), "count": len(results),
-            "source_origin": "tool",
-            "results": [
-                {
-                    "title": str(r.get("title") or "")[:160],
-                    "url": str(r.get("url") or "")[:300],
-                }
-                for r in (results or [])[:12]
-            ],
-        })
-        if not results:
-            wire = bs.wire_down()
-            return True, {
-                "searched": False,
-                "results": [],
-                "note": (
-                    ("The web lookup could not reach the search wire right "
-                     "now (quota/network weather) — say so plainly and "
-                     "answer from what you know, marked as not from the web.")
-                    if wire else
-                    ("The web returned nothing usable for that query — try "
-                     "ONE reworded search if the ask depends on it, else say "
-                     "the web had nothing and answer from what you know.")
-                ),
-            }
+        # THE RETIRED SEPARATE SEARCH (2026-12 user mandate: "gemini api
+        # have inbuilt in house capability of web searching do research
+        # about them"): the separate search tool is DELETED — the NATIVE
+        # google_search tool rides the request itself, and the paper
+        # engine's own grounded request does the paper research. If an old
+        # transcript still replays this call name, the honest payload
+        # points the model at the in-house search; nothing scrapes and no
+        # second wire call ever fires.
         return True, {
-            "searched": True,
-            "query": query[:200],
-            "results": [
-                {
-                    "title": str(r.get("title") or "")[:200],
-                    "url": str(r.get("url") or "")[:400],
-                    "snippet": str(r.get("snippet") or "")[:600],
-                }
-                for r in results[:8]
-            ],
+            "searched": False,
+            "retired": True,
             "note": (
-                "These are REAL results from the live web. Mine them for the "
-                "answer; print a link only when the teacher asks where it "
-                "came from; never invent results beyond this list."
+                "web_search is retired — the native google_search tool "
+                "rides this very request in-house, so just look the fact "
+                "up directly in this same turn. For paper/exam asks the "
+                "paper engine's own grounded request does the research."
             ),
         }
 

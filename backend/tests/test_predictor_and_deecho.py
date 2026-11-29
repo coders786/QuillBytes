@@ -325,14 +325,19 @@ def test_exam_turn_rides_the_predictor_and_lands_clean(db_session, monkeypatch):
         None, [], "make me an exam paper for class 10 english",
         db=db_session, institution_id="inst-1",
     )
-    # the predictor ran in PREDICTION mode with searchable words
-    assert predictor_seen["mode"] == "prediction"
-    assert "english" in predictor_seen["q"].lower()
-    # the chip rode the rail; the digest rode the contents
+    # THE SINGLE-REQUEST RESEARCH LAW (2026-12 user mandate: "use web
+    # search in one single and same as paper generating request so no 429
+    # error" + "gemini api have inbuilt in house capability of web
+    # searching"): on EXAM turns the predictor prefetch is DEAD — the
+    # paper engine's own grounded request carries google_search and does
+    # the research. A separate predictor call on the shared key pool is
+    # exactly the 429 storm the user banned, so it must NEVER fire here.
+    assert predictor_seen["mode"] is None
+    assert predictor_seen["q"] is None
+    # no predictor chip rides — the engine's research events are the only
+    # research story this turn tells
     pred_events = [e for e in result["tool_events"] if e.get("type") == "source_found" and e.get("source_origin") == "predictor"]
-    assert pred_events and pred_events[0]["kind"] == "prediction"
-    assert any("SOURCE (prediction" in str(c) for c in rec["agent_contents"])
-    # THE PROMPT NEVER SPEAKS: the echo came back as one clean line
+    assert not pred_events
     assert result["reply"].startswith("Ho gaya —")
     assert "based on" not in result["reply"]
     # the card's summary is the descriptor, never the instruction

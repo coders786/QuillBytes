@@ -189,7 +189,7 @@ def test_tool_declaration_declares_the_lane_enum():
     by_name = {
         fc.name: fc
         for tool in ca._build_tools(types)
-        for fc in tool.function_declarations
+        for fc in (tool.function_declarations or [])
     }
     lane_schema = by_name["author_document"].parameters.properties["lane"]
     assert list(lane_schema.enum) == ["create", "copy"]

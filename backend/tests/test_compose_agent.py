@@ -185,17 +185,19 @@ def _file_state(files, saved=None):
 # tool declarations + roster — THE DE-SKILLED WIRE
 # ---------------------------------------------------------------------------
 
-def test_tools_declare_exactly_fourteen_functions():
+def test_tools_declare_exactly_thirteen_functions_plus_inhouse_search():
     """THE DE-SKILLING MANDATE: the restricted skills are gone. One document
     power (author_document — full HTML read/write) + eleven honest
     utilities + the document digitizer (digitize_document — faithful copies
     with signatures/stamps/layout) + THE BOOK RADAR (find_book_source — the
-    cached web source chain, #66) + WEB SEARCH (web_search — the open web on
-    demand, 2026-11-26 user mandate). No compose_paper, no edit_artifact, no
+    cached web source chain, #66). WEB SEARCH is NOT a function tool
+    anymore (2026-12 user mandate: "gemini api have inbuilt in house
+    capability of web searching") — the NATIVE google_search tool rides
+    the request itself. No compose_paper, no edit_artifact, no
     create_document, no surgical workers, no set_layout, no interrogate."""
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
-    decls = [d for t in tools for d in t.function_declarations]
+    decls = [d for t in tools for d in (t.function_declarations or [])]
     names = {d.name for d in decls}
     assert names == {
         "author_document",
@@ -205,8 +207,15 @@ def test_tools_declare_exactly_fourteen_functions():
         "merge_pdfs", "extract_pdf_pages", "watermark_pdf",
         "run_batch_ocr", "recall_paper",
         "digitize_document", "find_book_source",
-        "web_search",
     }
+    # THE IN-HOUSE SEARCH LAW (2026-12 user mandate: "gemini api have
+    # inbuilt in house capability of web searching"): the separate
+    # web_search function tool is GONE — the NATIVE google_search tool
+    # rides the request right next to the function declarations.
+    assert "web_search" not in names
+    assert any(
+        getattr(t, "google_search", None) is not None for t in tools
+    )
     by_name = {d.name: d for d in decls}
     # THE DOCUMENT POWER: operation + instruction required; doc_id optional.
     assert set(by_name["author_document"].parameters.required) == {"operation", "instruction"}
@@ -1871,7 +1880,10 @@ def test_prompt_carries_the_board_question_mandate():
 def test_save_intake_schema_carries_board():
     _genai, types = ca._ensure_sdk()
     tools = ca._build_tools(types)
-    names = {td.name: td for td in (d for t in tools for d in t.function_declarations)}
+    names = {
+        td.name: td
+        for td in (d for t in tools for d in (t.function_declarations or []))
+    }
     props = names["save_intake"].parameters.properties["fields"].properties
     assert "board" in props
 
