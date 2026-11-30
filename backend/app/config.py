@@ -52,7 +52,7 @@ class Settings(BaseSettings):
     MONTHLY_BUDGET_USD: float = Field(default=50.0, description="Monthly spending limit alert threshold")
 
     # Storage & DB
-    DATABASE_URL: str = Field(default="sqlite:///./sonardocs.db", description="Database connection URL")
+    DATABASE_URL: str = Field(default="sqlite:///./quillbytes.db", description="Database connection URL")
     STORAGE_DIR: str = Field(default="./storage/uploads", description="Directory for uploaded images")
     GENERATED_PDF_DIR: str = Field(default="./storage/pdfs", description="Directory for generated PDFs")
 
@@ -95,7 +95,7 @@ settings = Settings()
 # SQLite default. A proper env var set for THIS app always starts with
 # sqlite:///, postgresql+asyncpg:// or postgres://.
 if settings.DATABASE_URL.startswith("file:") or settings.DATABASE_URL.strip() == "":
-    settings.DATABASE_URL = "sqlite:///./sonardocs.db"
+    settings.DATABASE_URL = "sqlite:///./quillbytes.db"
 
 # Ensure storage directories exist
 os.makedirs(settings.STORAGE_DIR, exist_ok=True)

@@ -458,7 +458,7 @@ heading present after a single card tap); tsc --noEmit exit 0.
 
 **Status:** IN TEST — all six checks browser-proven on the dev build
 (screenshots m23–m27, d06) AND the golden path re-proven on PRODUCTION
-(sonar-docs.vercel.app, real Gemini: leave application built → card shows
+(quillbytes.vercel.app, real Gemini: leave application built → card shows
 Kholein | Edit karein → ONE tap opened the App editor with the real lines;
 screenshots p01–p04; zero page errors; settings card measured fixed
 576px on prod too). Graduates when the teacher confirms settings stop

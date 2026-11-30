@@ -11,7 +11,7 @@ import re
 import pathlib
 import sys
 
-ROOT = pathlib.Path("/home/z/repos/SonarDocs/frontend/src")
+ROOT = pathlib.Path("/home/z/repos/QuillBytes/frontend/src")
 ICONS_FILE = ROOT / "components" / "icons.tsx"
 MODULE = "@/components/icons"
 

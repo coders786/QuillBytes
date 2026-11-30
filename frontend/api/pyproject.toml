@@ -1,7 +1,7 @@
 [project]
-name = "sonardocs-backend"
+name = "quillbytes-backend"
 version = "1.0.0"
-description = "SonarDocs FastAPI backend (Vercel serverless function)"
+description = "QuillBytes FastAPI backend (Vercel serverless function)"
 requires-python = ">=3.12"
 dependencies = [
     "fastapi>=0.115.0",

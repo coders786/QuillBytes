@@ -1,4 +1,4 @@
-# SonarDocs backend — Vercel serverless function dependencies.
+# QuillBytes backend — Vercel serverless function dependencies.
 # Sized against the 250MB function limit: OpenCV (~150MB) stays excluded —
 # image_processing.py keeps a full PIL-only path for geometry/tone work.
 # ON-DEVICE AI super-resolution IS included: ncnn (+29MB) + numpy (+57MB)

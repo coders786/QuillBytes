@@ -1,5 +1,5 @@
 """
-Vercel Python Serverless entrypoint for the SonarDocs FastAPI backend.
+Vercel Python Serverless entrypoint for the QuillBytes FastAPI backend.
 
 The platform imports this module and looks for an ASGI `app` object.
 All backend routes (including SSE /api/jobs/{id}/events and /storage) are

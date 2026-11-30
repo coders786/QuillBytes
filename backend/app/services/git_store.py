@@ -108,7 +108,7 @@ def write_doc(scope: str, name: str, doc: Dict[str, Any], sha: Optional[str], me
     if not enabled():
         raise GitStoreError("git store not configured")
     body: Dict[str, Any] = {
-        "message": message[:200] or "sonardocs store update",
+        "message": message[:200] or "quillbytes store update",
         "content": base64.b64encode(json.dumps(doc, ensure_ascii=False).encode()).decode(),
         "branch": _branch(),
     }

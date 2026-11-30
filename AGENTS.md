@@ -1,7 +1,7 @@
-# AGENTS.md: SonarDocs Engineering Guidelines & Invariants
+# AGENTS.md: QuillBytes Engineering Guidelines & Invariants
 
 ## 1. Project Mission & Core Invariant
-SonarDocs digitizes handwritten Sindhi educational records (exam papers, marksheets, attendance rolls) and renders validated, publication-ready Sindhi PDFs.
+QuillBytes digitizes handwritten Sindhi educational records (exam papers, marksheets, attendance rolls) and renders validated, publication-ready Sindhi PDFs.
 > **Core Principle**: Correct it once. Store the verified correction. Use that knowledge to reduce future errors for the same institution.
 
 ## 2. Invariants & Rules of Engagement

@@ -8,7 +8,7 @@ import sqlite3
 import uuid
 from datetime import datetime, timezone
 
-DB = "/home/z/repos/SonarDocs/backend/sonardocs.db"
+DB = "/home/z/repos/QuillBytes/backend/quillbytes.db"
 
 PAGE_HEAD = """<!DOCTYPE html>
 <html lang="en"><head><meta charset="utf-8"><title>Class 6 Science Test</title><style>

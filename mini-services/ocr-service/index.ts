@@ -1,4 +1,4 @@
-// SonarDocs ocr-service — local VLM gateway for the agentic fallback runtime.
+// QuillBytes ocr-service — local VLM gateway for the agentic fallback runtime.
 // Independent bun service on port 3030. Wraps z-ai-web-dev-sdk createVision.
 //
 //   POST /vision  { system, prompt, images?: [{mime, base64}], max_tokens? }

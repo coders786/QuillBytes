@@ -73,7 +73,7 @@ function fireNative(title: string, body: string, tag: string, onClick?: () => vo
 
 /** The native doc-ready notification (bonus channel). */
 export function notifyDocReady(onClick?: () => void): void {
-  fireNative(NOTIFY_TITLE, NOTIFY_BODY, "sonardocs-doc-ready", onClick);
+  fireNative(NOTIFY_TITLE, NOTIFY_BODY, "quillbytes-doc-ready", onClick);
 }
 
 // ---------------------------------------------------------------------------
@@ -189,7 +189,7 @@ export function notifyRetry(attempt: number, max: number, code?: number): void {
     fireNative(
       RETRY_NOTIFY_TITLE,
       `Thoda ruk kar dobara koshish chal rahi hai (${attempt}/${max}) — aap ka document ban raha hai.`,
-      "sonardocs-retry",
+      "quillbytes-retry",
     );
   } catch {
     /* notifications are a courtesy — never a crash */
@@ -401,7 +401,7 @@ export function announceLanded(opts: LandedNotice): boolean {
     fireNative(
       "Quill replied — QuillBytes",
       (opts.preview || "Open QuillBytes — Quill has news.").slice(0, 140),
-      "sonardocs-reply",
+      "quillbytes-reply",
     );
   }
   return true;

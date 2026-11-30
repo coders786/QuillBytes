@@ -9,7 +9,7 @@ from evaluation.evaluator import EvaluationHarness
 
 def run_benchmarks():
     print("=" * 70)
-    print(" SonarDocs: Handwritten Sindhi OCR & Memory Evaluation Harness")
+    print(" QuillBytes: Handwritten Sindhi OCR & Memory Evaluation Harness")
     print("=" * 70)
 
     # Ground Truth Reference for a representative handwritten Sindhi examination

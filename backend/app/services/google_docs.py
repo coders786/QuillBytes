@@ -532,7 +532,7 @@ def _export_doc_as_pdf(token: str, document_id: str) -> bytes:
 def _upload_pdf_to_drive(token: str, name: str, pdf: bytes) -> Dict[str, Any]:
     """Multipart upload of the PDF into the user's Drive (drive.file scope —
     the app only touches files it created). Returns {file_id, url, ...}."""
-    boundary = f"sonardocs_{uuid.uuid4().hex}"
+    boundary = f"quillbytes_{uuid.uuid4().hex}"
     meta = "{\"name\": \"%s\", \"mimeType\": \"application/pdf\"}" % name.replace("\\", "\\\\").replace('"', '\\"')
     body = (
         f"--{boundary}\r\n"
@@ -766,7 +766,7 @@ def upload_batch_pdf_to_drive(token: str, batch: Batch, db: Session) -> Dict[str
     if not extractions:
         raise GoogleExportError("This batch has no extracted pages yet — run extraction first", status=400)
 
-    fd, tmp_path = tempfile.mkstemp(prefix=f"sonardocs_{batch.id}_", suffix=".pdf")
+    fd, tmp_path = tempfile.mkstemp(prefix=f"quillbytes_{batch.id}_", suffix=".pdf")
     try:
         os.close(fd)
         generate_sindhi_pdf(

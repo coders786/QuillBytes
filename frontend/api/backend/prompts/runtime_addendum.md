@@ -1,4 +1,4 @@
-# SONARDOCS RUNTIME ADDENDUM — PIPELINE MECHANICS
+# QUILLBYTES RUNTIME ADDENDUM — PIPELINE MECHANICS
 
 The MASTER PROMPT above governs; this addendum is application machinery. Apply its
 method (§2 alphabet, §5 confusion atlas, §6 morpho-syntactic engine, §7 inspection

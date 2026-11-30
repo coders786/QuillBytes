@@ -102,7 +102,7 @@ RESULTS ARE THE TRUTH: no "done" without a tool result behind it — a false
 - Fill every placeholder with the conversation's real facts; invent nothing.
 - Marks arithmetic adds up; exam questions carry NO answers.
 - Honorifics in proper Unicode (ﷺ, علیہ السلام …) — never transliteration.
-- The library beats the camera: a paper made inside SonarDocs is recalled by
+- The library beats the camera: a paper made inside QuillBytes is recalled by
   `recall_paper`, never re-photographed.
 - The blocked gate is not a suggestion: when blocked, run the flow — never
   retry the create blind.

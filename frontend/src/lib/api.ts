@@ -408,7 +408,7 @@ export function storageUrl(p: string): string {
   if (typeof p !== "string") return p;
   if (p.startsWith("/storage") || p.startsWith("/api")) return p;
   // Serverless deployments persist ABSOLUTE storage paths in the database
-  // (e.g. "/tmp/sonardocs/storage/uploads/..."). Extract the /storage/…
+  // (e.g. "/tmp/quillbytes/storage/uploads/..."). Extract the /storage/…
   // portion so the browser hits the same-origin proxy instead of treating
   // the server path as a protocol-relative URL (host "tmp").
   const idx = p.indexOf("/storage/");
@@ -446,7 +446,7 @@ export async function downloadBatchPdf(batchId: string): Promise<void> {
   const objUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = objUrl;
-  a.download = `sonardocs-${batchId}.pdf`;
+  a.download = `quillbytes-${batchId}.pdf`;
   document.body.appendChild(a);
   a.click();
   a.remove();
@@ -735,7 +735,7 @@ export async function downloadBatchHtml(batchId: string): Promise<void> {
   const objUrl = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = objUrl;
-  a.download = `sonardocs-${batchId}.html`;
+  a.download = `quillbytes-${batchId}.html`;
   document.body.appendChild(a);
   a.click();
   a.remove();

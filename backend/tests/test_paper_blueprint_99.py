@@ -5,7 +5,7 @@ is correctly generated and parsed. look at time also it's not properly
 planning, doing calculations, didn't researched that how the model paper
 looks etc etc so fix it. have a past context cache."
 
-The production evidence (sonar-docs.vercel.app, the BSEK Class 9 Urdu ask):
+The production evidence (quillbytes.vercel.app, the BSEK Class 9 Urdu ask):
 the document landed (chip "v2 · 3p") and the turn STILL called the chat brain
 one more time for a confirmation sentence — 45s→94s→130s of "Quill soch raha
 hai", then a 429 turned a finished turn into "Koshish 2/3". Meanwhile the

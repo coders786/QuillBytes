@@ -33,7 +33,7 @@ from app.config import settings
 from app.services.compose_engine import _candidate_keys
 from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
 
-log = logging.getLogger("sonardocs.word_editor")
+log = logging.getLogger("quillbytes.word_editor")
 
 # The cheap, fast brain — the same lite host book_source already uses. A
 # word fix costs a fraction of a cent and returns in a couple of seconds.

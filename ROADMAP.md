@@ -1,4 +1,4 @@
-# Sonar Docs — Product Roadmap: the Seven Asks
+# QuillBytes — Product Roadmap: the Seven Asks
 
 Planned: 2026-11-21 (Asia/Karachi) · in response to the seven-feature brief:
 (1) persistent template builder & saved presets, (2) visual point-and-click

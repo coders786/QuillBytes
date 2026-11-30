@@ -539,7 +539,7 @@ def get_or_create_context_cache(
         cfg_kwargs: Dict[str, Any] = {
             "system_instruction": system_text,
             "ttl": f"{ttl}s",
-            "display_name": f"sonardocs-{model[:24]}",
+            "display_name": f"quillbytes-{model[:24]}",
         }
         if tools_opt is not None:
             cfg_kwargs["tools"] = tools_opt

@@ -1036,7 +1036,7 @@ wheels = [
 ]
 
 [[package]]
-name = "sonardocs-backend"
+name = "quillbytes-backend"
 version = "1.0.0"
 source = { virtual = "." }
 dependencies = [

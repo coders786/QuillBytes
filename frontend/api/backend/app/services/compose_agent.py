@@ -108,7 +108,7 @@ from app.services.dispatch import (
     upstream_status_code,
 )
 
-log = logging.getLogger("sonardocs.compose_agent")
+log = logging.getLogger("quillbytes.compose_agent")
 
 AGENT_MAX_STEPS = 6  # generate calls per teacher turn (loop + retries)
 # THE MAX-CEILING LAW (user mandate, 2026-12: "increase the cap of tokens to

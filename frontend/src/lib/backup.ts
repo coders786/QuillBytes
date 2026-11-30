@@ -40,7 +40,9 @@ import {
 import { getProfile, saveProfile, type TeacherProfile } from "./api";
 
 export interface BackupFile {
-  kind: "sonardocs-backup";
+  /** "sonardocs-backup" is the pre-rebrand kind — old exported files
+   *  must keep importing after the QuillBytes rename. */
+  kind: "quillbytes-backup" | "sonardocs-backup";
   version: 1;
   createdAt: string;
   profile: TeacherProfile;
@@ -64,7 +66,7 @@ export async function buildBackup(): Promise<BackupFile> {
     if (rec && typeof rec.id === "string") chats.push(rec);
   }
   return {
-    kind: "sonardocs-backup",
+    kind: "quillbytes-backup",
     version: 1,
     createdAt: new Date().toISOString(),
     profile: getProfile(),
@@ -75,7 +77,7 @@ export async function buildBackup(): Promise<BackupFile> {
 export function backupFileName(): string {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, "0");
-  return `sonardocs-backup-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.json`;
+  return `quillbytes-backup-${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}.json`;
 }
 
 /** Builds the file AND hands it to the browser's download. Returns the
@@ -102,7 +104,11 @@ export function restoreFromBackupText(text: string): RestoreResult {
     return { imported: 0, skipped: 0, error: "unreadable" };
   }
   const b = data as BackupFile | null;
-  if (!b || b.kind !== "sonardocs-backup" || !Array.isArray(b.chats)) {
+  if (
+    !b ||
+    (b.kind !== "quillbytes-backup" && b.kind !== "sonardocs-backup") ||
+    !Array.isArray(b.chats)
+  ) {
     return { imported: 0, skipped: 0, error: "bad-file" };
   }
 

@@ -1,6 +1,6 @@
-# SonarDocs: Handwritten Sindhi Document Automation SaaS
+# QuillBytes: Handwritten Sindhi Document Automation SaaS
 
-**SonarDocs** is a production-minded SaaS platform designed for examination boards, schools, and educational institutions in Sindh, Pakistan, to digitize batches of handwritten Sindhi documents (exam papers, marksheets, attendance registers) and generate structured, publication-grade Sindhi PDFs.
+**QuillBytes** is a production-minded SaaS platform designed for examination boards, schools, and educational institutions in Sindh, Pakistan, to digitize batches of handwritten Sindhi documents (exam papers, marksheets, attendance registers) and generate structured, publication-grade Sindhi PDFs.
 
 The core guiding principle is:
 > **"Correct it once. Store the verified correction. Use that knowledge to reduce future errors for the same institution."**
@@ -24,7 +24,7 @@ The core guiding principle is:
 ## 2. Architecture Overview
 
 ```
-SonarDocs Architecture:
+QuillBytes Architecture:
 Frontend:   Next.js 15 App Router, React 19, TypeScript, Tailwind CSS
 Backend:    Python 3.12, FastAPI, SQLAlchemy 2.0 (Dual SQLite / PostgreSQL engine)
 AI Vision:  Google Gemini 3.5 Flash (google-genai SDK, Thinking, Code Execution)
@@ -44,7 +44,7 @@ Storage:    Local filesystem / S3-compatible private object store
 ### 1. Backend Setup
 ```bash
 # From workspace root:
-cd a:\SonarDocs
+cd a:\QuillBytes
 
 # Copy environment variables
 cp .env.example .env
@@ -62,7 +62,7 @@ Backend API will be accessible at `http://localhost:8000` with interactive Swagg
 ### 2. Frontend Setup
 ```bash
 # In a new terminal window:
-cd a:\SonarDocs\frontend
+cd a:\QuillBytes\frontend
 
 # Install dependencies (already completed)
 npm install

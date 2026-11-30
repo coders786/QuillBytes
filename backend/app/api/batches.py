@@ -1087,7 +1087,7 @@ def generate_batch_pdf(
     if not extractions:
         raise HTTPException(status_code=400, detail="No extracted data found to generate PDF")
 
-    pdf_filename = f"sonardocs_{batch.id}.pdf"
+    pdf_filename = f"quillbytes_{batch.id}.pdf"
     pdf_out = os.path.join(settings.GENERATED_PDF_DIR, pdf_filename)
     generate_sindhi_pdf(
         extractions, pdf_out,

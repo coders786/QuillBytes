@@ -23,7 +23,11 @@
  *                       handwritten page photographed once, reused forever)
  */
 
-const DB_NAME = "sonardocs-vault";
+const DB_NAME = "quillbytes-vault";
+/** Pre-rebrand vault name — its entries are carried over once, then
+ *  left untouched (never deleted: the old browser profile keeps its
+ *  history, this app just reads from the new home from now on). */
+const LEGACY_DB_NAME = "sonardocs-vault";
 const DB_VERSION = 1;
 const STORE = "docs";
 
@@ -45,27 +49,138 @@ function keyOf(kind: VaultKind, id: string): string {
 /** One shared IndexedDB connection (lazy, promise-cached). */
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 
+/** THE REBRAND CARRY-OVER (best-effort, once): if the legacy
+ *  "sonardocs-vault" exists on this browser and the new vault is still
+ *  empty, every entry is copied into "quillbytes-vault" BEFORE the first
+ *  open — so no saved document or template is lost by the rename.
+ *  Resolves silently in every failure case (the vault law: never throw). */
+function migrateLegacyVault(): Promise<void> {
+  return new Promise((resolve) => {
+    const done = () => resolve();
+    try {
+      if (typeof window === "undefined" || !("indexedDB" in window)) {
+        done();
+        return;
+      }
+      const list = window.indexedDB.databases?.() as
+        | Promise<Array<{ name?: string }>>
+        | undefined;
+      if (!list) {
+        done(); // API unsupported — skip quietly, the new vault starts fresh
+        return;
+      }
+      list
+        .then((dbs) => {
+          if (!dbs.some((d) => d && d.name === LEGACY_DB_NAME)) {
+            done(); // nothing to carry over
+            return;
+          }
+          const openLegacy = window.indexedDB.open(LEGACY_DB_NAME);
+          openLegacy.onerror = done;
+          openLegacy.onblocked = done;
+          openLegacy.onsuccess = () => {
+            const legacy = openLegacy.result;
+            const fail = () => {
+              try {
+                legacy.close();
+              } catch {}
+              done();
+            };
+            try {
+              const getAll = legacy
+                .transaction(STORE, "readonly")
+                .objectStore(STORE)
+                .getAll();
+              getAll.onerror = fail;
+              getAll.onsuccess = () => {
+                const entries = getAll.result || [];
+                if (!entries.length) {
+                  fail();
+                  return;
+                }
+                const openNew = window.indexedDB.open(DB_NAME, DB_VERSION);
+                openNew.onupgradeneeded = () => {
+                  const db = openNew.result;
+                  if (!db.objectStoreNames.contains(STORE)) {
+                    db.createObjectStore(STORE, { keyPath: "key" });
+                  }
+                };
+                openNew.onerror = fail;
+                openNew.onblocked = fail;
+                openNew.onsuccess = () => {
+                  const fresh = openNew.result;
+                  const closeBoth = () => {
+                    try {
+                      fresh.close();
+                    } catch {}
+                    try {
+                      legacy.close();
+                    } catch {}
+                    done();
+                  };
+                  try {
+                    const count = fresh
+                      .transaction(STORE, "readonly")
+                      .objectStore(STORE)
+                      .count();
+                    count.onerror = closeBoth;
+                    count.onsuccess = () => {
+                      if (count.result > 0) {
+                        closeBoth(); // new vault already in use — never overwrite
+                        return;
+                      }
+                      try {
+                        const t = fresh.transaction(STORE, "readwrite");
+                        const store = t.objectStore(STORE);
+                        for (const e of entries) store.put(e);
+                        t.oncomplete = closeBoth;
+                        t.onerror = closeBoth;
+                        t.onabort = closeBoth;
+                      } catch {
+                        closeBoth();
+                      }
+                    };
+                  } catch {
+                    closeBoth();
+                  }
+                };
+              };
+            } catch {
+              fail();
+            }
+          };
+        })
+        .catch(done);
+    } catch {
+      done();
+    }
+  });
+}
+
 function openDb(): Promise<IDBDatabase | null> {
   if (typeof window === "undefined" || !("indexedDB" in window)) {
     return Promise.resolve(null);
   }
   if (dbPromise) return dbPromise;
-  dbPromise = new Promise((resolve) => {
-    try {
-      const req = window.indexedDB.open(DB_NAME, DB_VERSION);
-      req.onupgradeneeded = () => {
-        const db = req.result;
-        if (!db.objectStoreNames.contains(STORE)) {
-          db.createObjectStore(STORE, { keyPath: "key" });
+  dbPromise = migrateLegacyVault().then(
+    () =>
+      new Promise<IDBDatabase | null>((resolve) => {
+        try {
+          const req = window.indexedDB.open(DB_NAME, DB_VERSION);
+          req.onupgradeneeded = () => {
+            const db = req.result;
+            if (!db.objectStoreNames.contains(STORE)) {
+              db.createObjectStore(STORE, { keyPath: "key" });
+            }
+          };
+          req.onsuccess = () => resolve(req.result);
+          req.onerror = () => resolve(null);
+          req.onblocked = () => resolve(null);
+        } catch {
+          resolve(null);
         }
-      };
-      req.onsuccess = () => resolve(req.result);
-      req.onerror = () => resolve(null);
-      req.onblocked = () => resolve(null);
-    } catch {
-      resolve(null);
-    }
-  });
+      })
+  );
   return dbPromise;
 }
 

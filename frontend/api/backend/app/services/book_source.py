@@ -45,7 +45,7 @@ from app.services.compose_engine import _candidate_keys, key_cooldown_remaining,
 from app.services.dispatch import is_retryable_status, upstream_status_code
 from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
 
-log = logging.getLogger("sonardocs.book_source")
+log = logging.getLogger("quillbytes.book_source")
 
 _USER_AGENT = (
     "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 "
