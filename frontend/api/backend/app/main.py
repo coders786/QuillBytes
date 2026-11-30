@@ -90,10 +90,17 @@ def health_check():
     """
     requested_model = settings.GEMINI_MODEL
     configured_known = requested_model in GeminiDocumentProvider.ALLOWED_MODELS
+    # THE ZERO-ALLOCATION GUARD (2026-12, "different account, different API,
+    # not in the same project, still the same snag"): a stale env naming a
+    # zero-allocation engine (3.7/3.8/3.5-flash — absent from the quota page,
+    # instant 429 on every project) is refused exactly like the provider's
+    # own resolution refuses it — health must report the engine that will
+    # REALLY run, never the one the env wished for.
+    zero_alloc = configured_known and requested_model in GeminiDocumentProvider.ZERO_ALLOCATION_MODELS
     resolved_default = (
-        requested_model
-        if configured_known
-        else GeminiDocumentProvider.DEFAULT_MODEL_ID
+        GeminiDocumentProvider.DEFAULT_MODEL_ID
+        if (not configured_known or zero_alloc)
+        else requested_model
     )
     gemini_configured = bool(settings.GEMINI_API_KEY and len(settings.GEMINI_API_KEY) > 20)
     if gemini_configured:
@@ -104,10 +111,14 @@ def health_check():
         active_engine = "none (fallback disabled)"
     model_config_warning = (
         None
-        if configured_known
+        if (configured_known and not zero_alloc)
         else (
-            f"GEMINI_MODEL '{requested_model}' is not a known engine — model routing "
-            f"fell back to '{resolved_default}'. Fix the deployment env to stop the silent reroute."
+            (f"GEMINI_MODEL '{requested_model}' carries ZERO free-tier allocation "
+             f"(absent from the quota page — instant 429 on every project); routing "
+             f"fell back to '{resolved_default}'. Fix the deployment env.")
+            if zero_alloc
+            else (f"GEMINI_MODEL '{requested_model}' is not a known engine — model routing "
+                  f"fell back to '{resolved_default}'. Fix the deployment env to stop the silent reroute.")
         )
     )
     return {
