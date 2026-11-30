@@ -71,11 +71,15 @@ from app.services.compose_engine import (
     MAX_HISTORY_TURNS,
     _decode_data_url,
     _candidate_keys,
-    _KEY_COOLDOWN_UNTIL,
     _KEY_COOLDOWN_MAX_S,
     clear_key_cooldown,
+    clear_model_cooldown,
     key_cooldown_remaining,
+    model_cooldown_remaining,
     note_key_429,
+    note_key_dead,
+    note_model_429,
+    quota_window_s,
 )
 from app.services.gemini_provider import (
     _ensure_sdk,
@@ -98,7 +102,6 @@ from app.services.dispatch import (
     emit_retry_event,
     is_quota_error,
     is_retryable_status,
-    parse_retry_delay,
     run_with_visible_retry,
     upstream_status_code,
 )
@@ -1971,7 +1974,16 @@ def _healthy_chain(head: Optional[str] = None, prefer: Optional[str] = None) -> 
     a small-call ride slots ONE proven-cheap engine (the lite brain — today's
     only healthy engine during the capacity storm, 598ms while every big
     engine 503'd) at position TWO — the pick rides first, the paper still
-    LANDS when the pick's tier is capacity-dead."""
+    LANDS when the pick's tier is capacity-dead.
+
+    THE MODEL LEDGER READS HERE (the research round, 2026-12): a model the
+    wire just 429'd (especially the limit-0 / per-day class — no allocation
+    on this key tier) is not sick, it is CLOSED — no backoff heals it this
+    turn. Resting models move to the BACK of the chain so the next attempt
+    (and the next stage, and the next turn) leads with the last engine that
+    actually answered, instead of re-leading with the dead head and paying
+    its instant 429 again. The head still rides FIRST when the teacher
+    picked it explicitly and the ledger has not proven it dead."""
     n = len(_ENGINE_CHAIN)
     ordered = [_ENGINE_CHAIN[(_ENGINE_CHAIN_CURSOR["i"] + k) % n] for k in range(n)]
     if head in _ENGINE_CHAIN:
@@ -1986,6 +1998,10 @@ def _healthy_chain(head: Optional[str] = None, prefer: Optional[str] = None) -> 
         and ordered[0] != prefer
     ):
         ordered = [ordered[0], prefer] + [m for m in ordered[1:] if m != prefer]
+    healthy = [m for m in ordered if model_cooldown_remaining(m) <= 0.0]
+    resting = [m for m in ordered if model_cooldown_remaining(m) > 0.0]
+    if healthy and resting:
+        ordered = healthy + resting
     return ordered
 
 
@@ -2294,15 +2310,28 @@ def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
     resting keys, and when EVERY key rests it fires NOTHING — the raised
     message carries Google's `retryDelay: Ns` shape so the quota-aware
     pause waits the REAL remaining window before the next announced
-    attempt."""
+    attempt.
+
+    THE DEAD-KEY REST + THE LONG-WINDOW LAW (the research round, 2026-12:
+    "still not fixed — the retries are doing very fast"): two holes were
+    left in the rest law, and prod fell into both —
+    1. A KEY-LEVEL death (400 invalid-key / 401 / 403) never rested: the
+       dead key was re-fired INSTANTLY on every walk of every stage — the
+       fastest wire hits in the storm. Now it rests 15 minutes.
+    2. A 429's real window (parsed retryDelay, the limit-0 / per-day class
+       — minutes to a day) collapsed to the 60s cap, so every turn re-fired
+       the closed window. Now the wire's own evidence sets the rest.
+    The all-resting raise now reports the MINIMUM wait across the keys
+    that actually REST (never 1s via a key that owes no rest)."""
     all_keys = _candidate_keys() or [""]
-    active = [k for k in all_keys if key_cooldown_remaining(k) <= 0.0]
+    resting = {k: key_cooldown_remaining(k) for k in all_keys}
+    active = [k for k in all_keys if resting[k] <= 0.0]
     if not active:
-        # EVERY key is inside its 429 window — fire NOTHING. The message
+        # EVERY key is inside its window — fire NOTHING. The message
         # keeps the 429 signature up front (honest classification: the UI's
         # quota wording and _honest_engine_reason both read it) and carries
         # the retryDelay shape the quota-aware pause parses.
-        earliest_rest = min(key_cooldown_remaining(k) for k in all_keys)
+        earliest_rest = min((r for r in resting.values() if r > 0.0), default=1.0)
         wait = max(1.0, min(earliest_rest, _KEY_COOLDOWN_MAX_S))
         raise RuntimeError(
             f"429 RESOURCE_EXHAUSTED — every pool key is resting inside its "
@@ -2321,12 +2350,20 @@ def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
             return result
         except Exception as exc:  # noqa: BLE001 — the pool walk IS the retry
             last_exc = exc
-            if upstream_status_code(exc) == 429:
-                # THIS key's quota window is closed — it rests (its real
-                # retryDelay when Google surfaced one); the next walk, this
-                # attempt's or a later call's, skips it instead of firing
-                # into the closed window again.
-                note_key_429(active[idx], parse_retry_delay(exc))
+            code = upstream_status_code(exc)
+            if code == 429:
+                # THIS key's quota window is closed — it rests for the wire's
+                # own evidence (its real retryDelay; the limit-0 / per-day
+                # class rests LONG). The next walk, this attempt's or a later
+                # call's, skips it instead of firing into the closed window
+                # again.
+                note_key_429(active[idx], quota_window_s(exc))
+            elif code in (401, 403) or _is_key_level_failure(exc):
+                # THE DEAD-KEY REST: an expired/invalid/blocked key answered
+                # — it rests 15 minutes instead of being re-fired instantly
+                # on every walk of every stage (the fastest wire hits in the
+                # old storm).
+                note_key_dead(active[idx])
             if _is_key_level_failure(exc) or step == n - 1:
                 # A key-level 400 (expired/invalid token, geo-blocked key) is
                 # THIS key's fault, not the payload's — the next key is the
@@ -2335,7 +2372,7 @@ def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
                     raise
                 if step == n - 1:
                     raise
-            elif not is_retryable_status(upstream_status_code(exc)):
+            elif not is_retryable_status(code):
                 raise
     # every key failed with a retryable status — the next outer attempt
     # (run_with_visible_retry keeps announcing) starts one key ahead
@@ -3133,6 +3170,15 @@ def _author_candidate(
                     "rotate": lambda fn: _rotating(_get_or_build_client, fn, pass_key=True),
                     "retry": run_with_visible_retry,
                     "guard": _run_with_stall_guard,
+                    # THE MODEL LEDGER (the research round, 2026-12): v3's
+                    # stage calls write it (a 429'd engine rests, a healthy
+                    # one clears) and v3's chains read it — the next stage
+                    # leads with the engine that ANSWERED.
+                    "model_rest": {
+                        "note": note_model_429,
+                        "clear": clear_model_cooldown,
+                        "remaining": model_cooldown_remaining,
+                    },
                 },
             )
         except Exception as _v3_exc:  # noqa: BLE001 — v3's own death falls to the net
@@ -3257,8 +3303,9 @@ def _author_candidate(
             raise RuntimeError(
                 "Gemini author attempt skipped past its wall (the visible retry takes over)"
             )
+        riding_model = author_chain.current
         try:
-            return _run_with_stall_guard(
+            out = _run_with_stall_guard(
                 lambda: _call(client),
                 _AUTHOR_STALL_S,
                 _author_wall(),
@@ -3279,7 +3326,7 @@ def _author_candidate(
             )
             _author_mode["stream"] = False
             _author_last[0] = time.time()
-            return _run_with_stall_guard(
+            out = _run_with_stall_guard(
                 lambda: arch.author_document(
                     client, types, contents,
                     instruction=instruction,
@@ -3300,6 +3347,12 @@ def _author_candidate(
                 _author_last,
                 mode_ref=_author_mode,
             )
+        except Exception as exc:  # noqa: BLE001 — THE MODEL LEDGER (2026-12)
+            if upstream_status_code(exc) == 429:
+                note_model_429(riding_model, exc)
+            raise
+        clear_model_cooldown(riding_model)
+        return out
 
     # THE ENGINE CHAIN ON THE AUTHOR (#58): the live probe caught the
     # author engine's DEFAULT model (gemini-3.5-flash) 503ing on the
@@ -5953,19 +6006,27 @@ def run_agent_turn(
         _hb_stop = _start_turn_heartbeat(progress, "Quill soch raha hai")
 
         def _gen_attempt(client: Any, api_key: Optional[str] = None, _step: int = _step) -> Any:
+            # THE MODEL LEDGER WRITES HERE (the research round, 2026-12):
+            # the chat brain knows which engine rode this attempt — a 429
+            # rests it, a success clears it, so the NEXT attempt/turn's
+            # `_healthy_chain` leads with the engine that answered.
+            riding_model = chat_chain.current
             tok, thought = _scoped_callbacks()
-            cached = _turn_prefix_cache(client, api_key or "", chat_chain.current)
+            cached = _turn_prefix_cache(client, api_key or "", riding_model)
             try:
-                return _agent_generate(
-                    client, types, contents, system, tools, model=chat_chain.current,
+                out = _agent_generate(
+                    client, types, contents, system, tools, model=riding_model,
                     thinking_level=chat_thinking,
                     on_token=tok if streaming else None,
                     cached_name=cached,
                     on_thought=thought,
                     has_images=bool(image_urls),
                 )
-            except Exception:
+            except Exception as exc:  # noqa: BLE001 — the ledger reads, then re-raises
                 if cached is None:
+                    # THE LEDGER (the wire answered 429 on this engine)
+                    if upstream_status_code(exc) == 429:
+                        note_model_429(riding_model, exc)
                     raise
                 # THE CACHE NEVER KILLS A TURN: one honest uncached retry
                 # (the live draft resets first so no token is duplicated),
@@ -5973,14 +6034,21 @@ def run_agent_turn(
                 if streaming:
                     _emit_progress(progress, {"type": "token", "reset": True})
                 tok2, thought2 = _scoped_callbacks()
-                return _agent_generate(
-                    client, types, contents, system, tools, model=chat_chain.current,
-                    thinking_level=chat_thinking,
-                    on_token=tok2 if streaming else None,
-                    cached_name=None,
-                    on_thought=thought2,
-                    has_images=bool(image_urls),
-                )
+                try:
+                    out = _agent_generate(
+                        client, types, contents, system, tools, model=riding_model,
+                        thinking_level=chat_thinking,
+                        on_token=tok2 if streaming else None,
+                        cached_name=None,
+                        on_thought=thought2,
+                        has_images=bool(image_urls),
+                    )
+                except Exception as exc2:  # noqa: BLE001 — the ledger reads the retry too
+                    if upstream_status_code(exc2) == 429:
+                        note_model_429(riding_model, exc2)
+                    raise
+            clear_model_cooldown(riding_model)
+            return out
 
         try:
             # THE WALL GUARD (#58): one attempt may never eat the turn — a

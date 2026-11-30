@@ -818,11 +818,32 @@ def _merge_zoom_readings(extraction_dict: Dict[str, Any], readings: List[Dict[st
 
 def _get_or_build_client(api_key: str, timeout_ms: int = 180000):
     """genai.Client per (key, timeout) — constructing one on throttled
-    background CPU costs ~75s (measured), so every reuse matters."""
+    background CPU costs ~75s (measured), so every reuse matters.
+
+    THE ONE-ATTEMPT-ONE-HIT LAW (the research round, 2026-12 — "the retries
+    are doing very fast"): the google-genai SDK carries its OWN automatic
+    retry (transient codes, default up to ~5 attempts with backoff — Google's
+    Gen AI SDK retry docs), so every logical call here fired up to 5
+    INVISIBLE wire hits before this product's dispatch ever saw the error:
+    our pool walk × visible retry × stage rides multiplied on top of an
+    already-multiplying SDK. The SDK retry is now bounded to ZERO — one
+    attempt, one wire hit, every odd code surfaces to OUR machinery, which
+    is the single, visible, quota-aware retry authority (announced cards,
+    real windows, resting keys/models). Defensive build: an SDK build that
+    rejects retry_options (older SDK) falls back to the timeout-only shape."""
     ck = (api_key, timeout_ms)
     c = _CLIENT_CACHE.get(ck)
     if c is None:
-        c = _genai_sdk.Client(api_key=api_key, http_options={"timeout": timeout_ms})
+        try:
+            c = _genai_sdk.Client(
+                api_key=api_key,
+                http_options={
+                    "timeout": timeout_ms,
+                    "retry_options": {"max_retries": 0},
+                },
+            )
+        except Exception:  # noqa: BLE001 — an older SDK without retry_options
+            c = _genai_sdk.Client(api_key=api_key, http_options={"timeout": timeout_ms})
         _CLIENT_CACHE[ck] = c
     return c
 

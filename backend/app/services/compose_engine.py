@@ -649,14 +649,27 @@ def _candidate_keys() -> List[str]:
 # barrage itself is what kept the window shut — so the next turn hit 429
 # again, and the teacher read "rate limiting" on EVERY turn. Now a 429'd
 # key RESTS for its real window (Google's retryDelay when the SDK surfaced
-# it, else 30s, capped 60s): the walk skips resting keys, and when EVERY
-# key rests the walk fires NOTHING and hands the real remaining wait to
-# the quota-aware pause (dispatch.dispatch_backoff_s parses the retryDelay
-# shape out of the raised message).
+# it, else 30s): the walk skips resting keys, and when EVERY key rests the
+# walk fires NOTHING and hands the real remaining wait to the quota-aware
+# pause (dispatch.dispatch_backoff_s parses the retryDelay shape out of
+# the raised message).
+#
+# THE LONG-WINDOW LAW (the research round, 2026-12: "still not fixed — the
+# retries are doing very fast"): the old 60s cap re-fired a key whose
+# window was DAILY (RPD) or whose limit was ZERO ("limit\": 0" — the model
+# has no allocation on this key tier) on every turn, every stage — the
+# limit-0 429 answers INSTANTLY, so the barrage came back just as fast.
+# Google's own guidance: stop on daily quotas; an immediate retry is not
+# recommended. Now: the parsed retryDelay is honored up to 15 minutes, a
+# limit-0 / per-day 429 rests the key 10 minutes, and a DEAD key
+# (400-key-level / 401 / 403) rests 15 minutes instead of being re-fired
+# instantly on every walk.
 # -------------------------------------------------------------------------
 _KEY_COOLDOWN_UNTIL: Dict[str, float] = {}
 _KEY_COOLDOWN_DEFAULT_S = 30.0
-_KEY_COOLDOWN_MAX_S = 60.0
+_KEY_COOLDOWN_MAX_S = 900.0
+_KEY_DEAD_REST_S = 900.0
+_KEY_LONG_WINDOW_S = 600.0
 
 
 def note_key_429(key: str, wait_s: Optional[float] = None) -> float:
@@ -665,6 +678,30 @@ def note_key_429(key: str, wait_s: Optional[float] = None) -> float:
     wait = min(wait, _KEY_COOLDOWN_MAX_S)
     _KEY_COOLDOWN_UNTIL[str(key)] = time.time() + wait
     return wait
+
+
+def note_key_dead(key: str) -> float:
+    """One key just answered a KEY-LEVEL death (400 invalid-key / 401 /
+    403) — it rests LONG: no cooldown meant every walk re-fired the dead
+    key instantly, the fastest wire hits in the whole storm. The window
+    outlives the turn so later walks (and later turns in this process)
+    skip it instead of machine-gunning it."""
+    return note_key_429(key, _KEY_DEAD_REST_S)
+
+
+def quota_window_s(exc: Optional[BaseException]) -> float:
+    """The rest a 429 deserves, from the wire's own evidence: Google's
+    parsed retryDelay (seconds or minutes) when present; 10 minutes for the
+    limit-0 / per-day class (a window that never opens inside a turn);
+    the 30s per-minute default otherwise."""
+    from app.services.dispatch import is_long_quota_window, parse_retry_delay
+
+    asked = parse_retry_delay(exc)
+    if asked and asked > 0:
+        return asked
+    if is_long_quota_window(exc):
+        return _KEY_LONG_WINDOW_S
+    return _KEY_COOLDOWN_DEFAULT_S
 
 
 def clear_key_cooldown(key: str) -> None:
@@ -679,6 +716,56 @@ def key_cooldown_remaining(key: str) -> float:
 def reset_key_cooldowns() -> None:
     """A fresh process state (and the tests' deterministic entry)."""
     _KEY_COOLDOWN_UNTIL.clear()
+
+
+# -------------------------------------------------------------------------
+# THE MODEL QUOTA LEDGER (the research round, 2026-12 — the limit-0 cure):
+# a 429 with a zero limit or a per-day quota is the MODEL's shape on this
+# KEY TIER, not a velocity blip — the free tier carries no allocation for
+# several of the chain's flash engines, so every call 429s INSTANTLY and
+# no backoff ever heals it. The old machinery treated it like weather:
+# the dead head model re-led every stage of every turn (3 wire hits × 6+
+# rides), which is the "constantly showing rate limiting" the teacher
+# kept reading. Now a model that 429s rests — long windows rest it 15
+# minutes — and every chain builder reads the ledger: resting models go
+# to the BACK, the last healthy engine leads. The teacher's explicit pick
+# is honored (never silently swapped) unless the ledger PROVED it dead
+# this process — a pick that 429s is a dead-end turn; the honest hop is
+# the only ride that lands.
+# -------------------------------------------------------------------------
+_MODEL_COOLDOWN_UNTIL: Dict[str, float] = {}
+_MODEL_COOLDOWN_DEFAULT_S = 120.0
+_MODEL_COOLDOWN_LONG_S = 900.0
+
+
+def note_model_429(model: str, exc: Optional[BaseException] = None) -> float:
+    """One model just answered 429 on the wire — it rests (long for the
+    limit-0 / per-day class, which no retry heals)."""
+    from app.services.dispatch import is_long_quota_window, parse_retry_delay
+
+    asked = parse_retry_delay(exc)
+    if asked and asked > 0:
+        wait = min(asked, _MODEL_COOLDOWN_LONG_S)
+    elif exc is not None and is_long_quota_window(exc):
+        wait = _MODEL_COOLDOWN_LONG_S
+    else:
+        wait = _MODEL_COOLDOWN_DEFAULT_S
+    _MODEL_COOLDOWN_UNTIL[str(model)] = time.time() + wait
+    return wait
+
+
+def clear_model_cooldown(model: str) -> None:
+    """The model answered — it is healthy again."""
+    _MODEL_COOLDOWN_UNTIL.pop(str(model), None)
+
+
+def model_cooldown_remaining(model: str) -> float:
+    return max(0.0, _MODEL_COOLDOWN_UNTIL.get(str(model), 0.0) - time.time())
+
+
+def reset_model_cooldowns() -> None:
+    """A fresh process state (and the tests' deterministic entry)."""
+    _MODEL_COOLDOWN_UNTIL.clear()
 
 
 def _call_model_once(

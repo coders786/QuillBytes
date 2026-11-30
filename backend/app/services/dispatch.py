@@ -62,19 +62,37 @@ _QUOTA_MAX_WAIT_S = 25.0
 _CODE_RE = re.compile(r"\b([1-5]\d{2})\b")
 
 # Google 429 bodies carry the window to wait — "retryDelay": "23s" (and
-# rarely "1.5s"). Bounded so a monster body can't stall the scan.
+# rarely "1.5s"); per-day and long-window bodies answer in MINUTES instead
+# ("retryDelay": "34m" / human text "Please retry in 34m"). Bounded so a
+# monster body can't stall the scan.
 _RETRY_DELAY_RE = re.compile(r"retryDelay\"?\s*[:=]\s*\"?(\d+(?:\.\d+)?)s")
+_RETRY_DELAY_MIN_RE = re.compile(r"retryDelay\"?\s*[:=]\s*\"?(\d+)m\b")
+_RETRY_HINT_MIN_RE = re.compile(r"retry[^.\n]{0,40}?in\s+(\d+)\s*m\b", re.IGNORECASE)
+
+# THE LONG-WINDOW CLASS (the research round, 2026-12): a 429 body naming a
+# per-DAY quota or a zero limit ("limit\": 0") never heals inside a turn —
+# the free-tier model has NO allocation at all. Google's own guidance:
+# "Stop on daily quotas", "an immediate retry is not recommended".
+_LONG_WINDOW_MARKERS = ("limit\": 0", "limit\":0", "perday", "per day", "per_day")
 
 
 def parse_retry_delay(exc: Optional[BaseException]) -> Optional[float]:
-    """Pull Google's requested wait out of a 429 body (`retryDelay: "Ns"`),
-    when the SDK surfaced it. Returns seconds, or None when absent."""
+    """Pull Google's requested wait out of a 429 body — seconds form
+    (`retryDelay: "23s"`), MINUTE form (`retryDelay: "34m"`, human text
+    "retry in 34m" — the per-day class answers in minutes). Returns SECONDS,
+    or None when absent."""
     if exc is None:
         return None
     try:
         raw = " ".join(str(exc).split())[:4000]
         m = _RETRY_DELAY_RE.search(raw)
         if not m:
+            mm = _RETRY_DELAY_MIN_RE.search(raw)
+            if mm:
+                return float(mm.group(1)) * 60.0
+            mh = _RETRY_HINT_MIN_RE.search(raw)
+            if mh:
+                return float(mh.group(1)) * 60.0
             # sometimes the body arrives as a dict repr the regex catches
             # through the escaped form — try json as a second chance
             start = raw.find("{'error'")
@@ -85,12 +103,29 @@ def parse_retry_delay(exc: Optional[BaseException]) -> Optional[float]:
                         rd = (d or {}).get("retryDelay")
                         if isinstance(rd, str) and rd.endswith("s"):
                             return float(rd[:-1])
+                        if isinstance(rd, str) and rd.endswith("m"):
+                            return float(rd[:-1]) * 60.0
                 except Exception:  # noqa: BLE001 — best-effort only
                     pass
             return None
         return float(m.group(1))
     except Exception:  # noqa: BLE001 — a parsing hiccup must never mask the real error
         return None
+
+
+def is_long_quota_window(exc: Optional[BaseException]) -> bool:
+    """True when this 429's window is LONGER than a ride can heal — a parsed
+    retryDelay past the ride's max wait, or a body naming the per-day /
+    limit-0 class (the model has NO allocation on this key tier). Such a
+    window never opens inside this turn: Google's own law — stop on daily
+    quotas, don't burn attempts into a closed window."""
+    if exc is None:
+        return False
+    body = " ".join(str(exc).split())[:4000].lower()
+    if any(marker in body for marker in _LONG_WINDOW_MARKERS):
+        return True
+    asked = parse_retry_delay(exc)
+    return asked is not None and asked > _QUOTA_MAX_WAIT_S
 
 
 def dispatch_backoff_s(code: Optional[int], attempt: int, exc: Optional[BaseException] = None) -> float:
@@ -190,7 +225,15 @@ def run_with_visible_retry(
     death) calls `announce(code, next_attempt, max_attempts)` BEFORE the
     next attempt fires — never a silent retry. Hard truths (400/401/403/
     404/413/422) raise on the first hit. Cancel-class exceptions are
-    BaseException subclasses and punch through untouched."""
+    BaseException subclasses and punch through untouched.
+
+    THE LONG-WINDOW FAST-FAIL (the research round, 2026-12 — "the retries
+    are doing very fast" + Google's own law "stop on daily quotas"): a 429
+    whose window exceeds the ride's max wait (25s) can NEVER heal inside
+    this ride — the old ride paused ~25s and re-fired into the same closed
+    window twice more, which the teacher read as fast, futile retry cards.
+    Now the ride ends after the FIRST attempt (no retry announcements, no
+    theater); short per-minute windows keep the full announced ride."""
     last_exc: Optional[BaseException] = None
     for attempt in range(1, attempts + 1):
         try:
@@ -201,6 +244,8 @@ def run_with_visible_retry(
             if not is_retryable_status(code):
                 raise
             if attempt >= attempts:
+                raise
+            if code == 429 and is_long_quota_window(exc):
                 raise
             if announce is not None:
                 try:

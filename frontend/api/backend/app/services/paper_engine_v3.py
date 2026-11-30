@@ -726,10 +726,19 @@ def _stage_call(
     gmeta_out: Optional[Dict[str, Any]] = None,
 ) -> str:
     """One full stage model call: the strong-first chain walks on retryable
-    failures (announced), the stall guard watches the silent wire."""
+    failures (announced), the stall guard watches the silent wire.
+
+    THE MODEL LEDGER WRITES HERE (the research round, 2026-12): this stage
+    KNOWS which engine rode the failing attempt, so a 429 lands in the
+    ledger (long rest for the limit-0 / per-day class) and a success clears
+    it — the next stage's chain (and the next turn's) leads with the engine
+    that actually answered instead of re-leading with the dead head."""
     rotate = helpers["rotate"]
     retry = helpers["retry"]
     guard = helpers["guard"]
+    model_rest = helpers.get("model_rest") or {}
+    _note_model_429 = model_rest.get("note")
+    _clear_model = model_rest.get("clear")
     idx = {"i": 0}
 
     def _advance() -> str:
@@ -740,18 +749,33 @@ def _stage_call(
     mode: Dict[str, bool] = {"stream": True}
 
     def _attempt(client: Any, _key: Any = None) -> str:
-        return guard(
-            lambda: _v3_model_call(
-                client, types, chain[idx["i"]], system, user_text,
-                on_progress=lambda: last.__setitem__(0, time.time()),
-                on_thought=lambda d: _emit(progress, {"type": "thinking", "text": d}),
-                mode_ref=mode,
-                max_tokens=max_tokens,
-                with_search=with_search,
-                gmeta_out=gmeta_out,
-            ),
-            stall_s, wall_s, last, mode_ref=mode,
-        )
+        riding = chain[idx["i"]]
+        try:
+            out = guard(
+                lambda: _v3_model_call(
+                    client, types, riding, system, user_text,
+                    on_progress=lambda: last.__setitem__(0, time.time()),
+                    on_thought=lambda d: _emit(progress, {"type": "thinking", "text": d}),
+                    mode_ref=mode,
+                    max_tokens=max_tokens,
+                    with_search=with_search,
+                    gmeta_out=gmeta_out,
+                ),
+                stall_s, wall_s, last, mode_ref=mode,
+            )
+        except Exception as exc:  # noqa: BLE001 — the ledger never swallows
+            if callable(_note_model_429):
+                try:
+                    _note_model_429(riding, exc)
+                except Exception:  # noqa: BLE001
+                    pass
+            raise
+        if callable(_clear_model):
+            try:
+                _clear_model(riding)
+            except Exception:  # noqa: BLE001
+                pass
+        return out
 
     return retry(
         lambda: rotate(lambda client, key=None: _attempt(client, key)),
@@ -823,12 +847,30 @@ def run(
             return default
         return max(20.0, min(default, deadline - time.time()))
 
+    model_rest = helpers.get("model_rest") or {}
+    _model_resting = model_rest.get("remaining")
+
     def _chain() -> List[str]:
+        """THE LEDGER-READ CHAIN (the research round, 2026-12): the static
+        strong-first order is only the START — models the wire just 429'd
+        (the limit-0 / per-day class answers instantly and never heals) go
+        to the BACK, so stage after stage and turn after turn lead with the
+        engine that actually ANSWERED instead of re-leading with the dead
+        head and paying its instant 429 again. The teacher's routed pick
+        still rides first unless the ledger PROVED it dead this process."""
         ordered = list(_V3_CHAIN)
         if model and model in ordered and "lite" not in model:
             ordered = [model] + [m for m in ordered if m != model]
         elif model and model not in ordered:
             ordered = [model] + ordered
+        if callable(_model_resting):
+            try:
+                healthy = [m for m in ordered if _model_resting(m) <= 0.0]
+                resting = [m for m in ordered if _model_resting(m) > 0.0]
+                if healthy and resting:
+                    ordered = healthy + resting
+            except Exception:  # noqa: BLE001 — a sick ledger never kills the chain
+                pass
         return ordered
 
     # ---- the attachment: read WHOLE, announced honestly -------------------
@@ -854,6 +896,7 @@ def run(
     )
     grounded_user = _grounded_user_prompt(brief, attach_text, language, unsolved)
     raw_grounded = ""
+    grounded_wire_died = False
     t_g = time.time()
     try:
         raw_grounded = _stage_call(
@@ -864,6 +907,7 @@ def run(
             with_search=True, gmeta_out=gmeta,
         )
     except Exception as exc:  # noqa: BLE001 — the honest fall-through
+        grounded_wire_died = True
         log.warning("v3 grounded wire failure: %s", str(exc)[:140])
         _status(progress, f"Research+content ka wire masla ({exc.__class__.__name__}) — dobara koshish jari hai")
 
@@ -927,34 +971,44 @@ def run(
         # google_search — the research already happened and its notes are
         # IN HAND; re-searching here tripled the grounded-request quota
         # burn on exactly the turns where the wire was already fragile.
-        t_rp = time.time()
-        try:
-            repair_raw = _stage_call(
-                helpers, types, _chain(), "Content (parse repair)",
-                grounded_sys, grounded_user + (
-                    "\n\n=== THE RESEARCH NOTES (your ground) ===\n" + (notes or "")[:20_000]
-                    + "\n\nSYSTEM NOTE: your previous reply had no parseable "
-                    "content JSON. From the research notes above, resend ONLY "
-                    "the notes' summary line plus the JSON object headed "
-                    "'=== CONTENT ===' — {\"paper_title\": "
-                    "\"...\", \"content\": [ ... ]} — no other prose, no fences."
-                ),
-                progress, _STAGE_STALL_S, min(_REPAIR_WALL_S, _wall_left(_REPAIR_WALL_S)),
-                _wall_left, _V3_MAX_OUTPUT_TOKENS,
-            )
-            sources = list(gmeta["chunks"])[:40]
-            queries = list(gmeta["queries"])[:16]
-            citations = sources[:_CITATIONS_CAP]
-            searches_run = len(queries)
-            pages_read = len([s for s in sources if s.get("url")])
-            notes2, content_json2 = _split_notes_and_content(repair_raw)
-            notes = notes or notes2
-            items, paper_title = _parse_content(content_json2)
-            if items:
-                _stage_end("Rp", "content parse repair", True,
-                           f"{len(items)} questions recovered", t_rp)
-        except Exception as exc:  # noqa: BLE001 — the honest fall-through
-            log.warning("v3 parse repair wire failure: %s", str(exc)[:140])
+        # THE WIRE-DEATH SHORT CUT (the research round, 2026-12): the repair
+        # exists for PARSE deaths — a wire that never ANSWERED (429/5xx,
+        # the whole pool resting) has nothing to resend from; the old code
+        # still fired the repair stage into the closed window (three more
+        # announced attempts, the teacher's "retries are doing very fast").
+        # A dead wire ships the honest pipeline at once.
+        if not grounded_wire_died:
+            t_rp = time.time()
+            try:
+                repair_raw = _stage_call(
+                    helpers, types, _chain(), "Content (parse repair)",
+                    grounded_sys, grounded_user + (
+                        "\n\n=== THE RESEARCH NOTES (your ground) ===\n" + (notes or "")[:20_000]
+                        + "\n\nSYSTEM NOTE: your previous reply had no parseable "
+                        "content JSON. From the research notes above, resend ONLY "
+                        "the notes' summary line plus the JSON object headed "
+                        "'=== CONTENT ===' — {\"paper_title\": "
+                        "\"...\", \"content\": [ ... ]} — no other prose, no fences."
+                    ),
+                    progress, _STAGE_STALL_S, min(_REPAIR_WALL_S, _wall_left(_REPAIR_WALL_S)),
+                    _wall_left, _V3_MAX_OUTPUT_TOKENS,
+                )
+                sources = list(gmeta["chunks"])[:40]
+                queries = list(gmeta["queries"])[:16]
+                citations = sources[:_CITATIONS_CAP]
+                searches_run = len(queries)
+                pages_read = len([s for s in sources if s.get("url")])
+                notes2, content_json2 = _split_notes_and_content(repair_raw)
+                notes = notes or notes2
+                items, paper_title = _parse_content(content_json2)
+                if items:
+                    _stage_end("Rp", "content parse repair", True,
+                               f"{len(items)} questions recovered", t_rp)
+            except Exception as exc:  # noqa: BLE001 — the honest fall-through
+                log.warning("v3 parse repair wire failure: %s", str(exc)[:140])
+        else:
+            _stage_end("Rp", "content parse", False,
+                       "the grounded wire never answered — no repair fired", t_g)
     if not items:
         _stage_end("Rp", "content parse", False,
                    "no parseable content JSON in the grounded reply", t_g)
