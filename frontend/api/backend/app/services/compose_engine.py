@@ -666,17 +666,89 @@ def _candidate_keys() -> List[str]:
 # instantly on every walk.
 # -------------------------------------------------------------------------
 _KEY_COOLDOWN_UNTIL: Dict[str, float] = {}
+_KEY_COOLDOWN_KIND: Dict[str, str] = {}
 _KEY_COOLDOWN_DEFAULT_S = 30.0
 _KEY_COOLDOWN_MAX_S = 900.0
 _KEY_DEAD_REST_S = 900.0
 _KEY_LONG_WINDOW_S = 600.0
 
+_LEDGER_LOADED = False
 
-def note_key_429(key: str, wait_s: Optional[float] = None) -> float:
-    """One key just answered 429 — it rests for its quota window."""
+
+def ensure_cooldown_ledger_loaded() -> None:
+    """THE PERSISTENT QUOTA LEDGER (the research round, 2026-12 — "even i
+    have rotated apis of my own and didn't work all 429 error codes"): the
+    serverless wire spins a fresh process on every cold start and the old
+    in-memory cooldowns died with it — every new turn re-probed quota
+    windows Google had ALREADY closed (per-minute velocity and the
+    per-DAY / limit-0 class). That re-probing is the "constantly showing
+    rate limiting" loop. Now every rest writes through to the SQLite
+    ledger (hashed key buckets — a RAW GEMINI KEY IS NEVER STORED) and a
+    cold process rehydrates the still-open windows on first use: a key or
+    model the wire proved dead stays dead across turns until its window
+    actually opens."""
+    global _LEDGER_LOADED
+    if _LEDGER_LOADED:
+        return
+    _LEDGER_LOADED = True
+    try:
+        from app.services import quota_persistence as qp
+
+        now = time.time()
+        for row in qp.load_cooldowns():
+            rid = str(row.get("id") or "")
+            until = float(row.get("until_ts") or 0.0)
+            if until <= now:
+                continue
+            if rid.startswith("key:"):
+                bucket = rid[4:]
+                _KEY_COOLDOWN_UNTIL[bucket] = max(
+                    _KEY_COOLDOWN_UNTIL.get(bucket, 0.0), until
+                )
+                _KEY_COOLDOWN_KIND.setdefault(
+                    bucket, str(row.get("kind") or "minute")
+                )
+            elif rid.startswith("model:"):
+                model = rid[6:]
+                _MODEL_COOLDOWN_UNTIL[model] = max(
+                    _MODEL_COOLDOWN_UNTIL.get(model, 0.0), until
+                )
+    except Exception:  # noqa: BLE001 — a cold ledger must never break the wire
+        pass
+
+
+def note_key_429(
+    key: str,
+    wait_s: Optional[float] = None,
+    exc: Optional[BaseException] = None,
+) -> float:
+    """One key just answered 429 — it rests for its quota window. The rest
+    also writes through to the persistent ledger, classified by the 429's
+    own quotaId: a per-minute window rests its real retryDelay; a per-DAY /
+    limit-0 window persists until Google's reset (the next Pacific
+    midnight), so a cold serverless turn never re-probes it."""
+    from app.services import quota_persistence as qp
+    from app.services.dispatch import quota_kind
+
+    ensure_cooldown_ledger_loaded()
     wait = wait_s if (wait_s and wait_s > 0) else _KEY_COOLDOWN_DEFAULT_S
     wait = min(wait, _KEY_COOLDOWN_MAX_S)
-    _KEY_COOLDOWN_UNTIL[str(key)] = time.time() + wait
+    bucket = qp.key_bucket(key)
+    kind = "minute"
+    if exc is not None:
+        try:
+            kind = quota_kind(exc) or "minute"
+        except Exception:  # noqa: BLE001 — classify defensively
+            kind = "minute"
+    _KEY_COOLDOWN_UNTIL[bucket] = time.time() + wait
+    _KEY_COOLDOWN_KIND[bucket] = kind
+    try:
+        if kind == "day":
+            qp.save_cooldown("key", bucket, qp.persist_until("day"), "day")
+        else:
+            qp.save_cooldown("key", bucket, time.time() + wait, "minute")
+    except Exception:  # noqa: BLE001
+        pass
     return wait
 
 
@@ -684,9 +756,19 @@ def note_key_dead(key: str) -> float:
     """One key just answered a KEY-LEVEL death (400 invalid-key / 401 /
     403) — it rests LONG: no cooldown meant every walk re-fired the dead
     key instantly, the fastest wire hits in the whole storm. The window
-    outlives the turn so later walks (and later turns in this process)
+    outlives the turn (and, via the ledger, the process) so later walks
     skip it instead of machine-gunning it."""
-    return note_key_429(key, _KEY_DEAD_REST_S)
+    from app.services import quota_persistence as qp
+
+    ensure_cooldown_ledger_loaded()
+    bucket = qp.key_bucket(key)
+    _KEY_COOLDOWN_UNTIL[bucket] = time.time() + _KEY_DEAD_REST_S
+    _KEY_COOLDOWN_KIND[bucket] = "dead"
+    try:
+        qp.save_cooldown("key", bucket, time.time() + _KEY_DEAD_REST_S, "dead")
+    except Exception:  # noqa: BLE001
+        pass
+    return _KEY_DEAD_REST_S
 
 
 def quota_window_s(exc: Optional[BaseException]) -> float:
@@ -706,16 +788,58 @@ def quota_window_s(exc: Optional[BaseException]) -> float:
 
 def clear_key_cooldown(key: str) -> None:
     """The key answered — its window is open again."""
-    _KEY_COOLDOWN_UNTIL.pop(str(key), None)
+    from app.services import quota_persistence as qp
+
+    bucket = qp.key_bucket(key)
+    _KEY_COOLDOWN_UNTIL.pop(bucket, None)
+    _KEY_COOLDOWN_KIND.pop(bucket, None)
+    try:
+        qp.purge_cooldown("key", bucket)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def clear_all_key_cooldowns() -> None:
+    """THE PER-PROJECT WINDOW LAW (the research round, 2026-12): Google's
+    Gemini quota is enforced PER PROJECT, not per key — the official docs
+    say it verbatim. One key answering means the whole project's window
+    opened again, so every VELOCITY ('minute') rest lifts at once and the
+    siblings stop carrying stale rests. DEAD rests (invalid/blocked
+    tokens) stay: a sibling key's success proves nothing about an invalid
+    token."""
+    alive = [b for b, k in _KEY_COOLDOWN_KIND.items() if k != "dead"]
+    for b in alive:
+        _KEY_COOLDOWN_UNTIL.pop(b, None)
+        _KEY_COOLDOWN_KIND.pop(b, None)
+    # Buckets with no kind row (legacy in-memory rests) are velocity rests.
+    for b in [b for b in _KEY_COOLDOWN_UNTIL if b not in _KEY_COOLDOWN_KIND]:
+        _KEY_COOLDOWN_UNTIL.pop(b, None)
+    try:
+        from app.services import quota_persistence as qp
+
+        qp.purge_non_dead_key_cooldowns()
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def key_cooldown_remaining(key: str) -> float:
-    return max(0.0, _KEY_COOLDOWN_UNTIL.get(str(key), 0.0) - time.time())
+    ensure_cooldown_ledger_loaded()
+    from app.services import quota_persistence as qp
+
+    return max(0.0, _KEY_COOLDOWN_UNTIL.get(qp.key_bucket(key), 0.0) - time.time())
 
 
 def reset_key_cooldowns() -> None:
-    """A fresh process state (and the tests' deterministic entry)."""
+    """A fresh process state (and the tests' deterministic entry) — the
+    persistent ledger rows for this scope go too."""
     _KEY_COOLDOWN_UNTIL.clear()
+    _KEY_COOLDOWN_KIND.clear()
+    try:
+        from app.services import quota_persistence as qp
+
+        qp.purge_cooldown("key", None)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 # -------------------------------------------------------------------------
@@ -740,32 +864,70 @@ _MODEL_COOLDOWN_LONG_S = 900.0
 
 def note_model_429(model: str, exc: Optional[BaseException] = None) -> float:
     """One model just answered 429 on the wire — it rests (long for the
-    limit-0 / per-day class, which no retry heals)."""
-    from app.services.dispatch import is_long_quota_window, parse_retry_delay
+    limit-0 / per-day class, which no retry heals). THE PERSISTENT LAW
+    (the research round, 2026-12): the day-class rest rides Google's REAL
+    reset (next Pacific midnight) in the ledger, so a cold serverless turn
+    does not re-lead the chain with an engine the wire already proved has
+    no allocation today."""
+    from app.services import quota_persistence as qp
+    from app.services.dispatch import (
+        is_long_quota_window,
+        parse_retry_delay,
+        quota_kind,
+    )
 
-    asked = parse_retry_delay(exc)
-    if asked and asked > 0:
-        wait = min(asked, _MODEL_COOLDOWN_LONG_S)
-    elif exc is not None and is_long_quota_window(exc):
-        wait = _MODEL_COOLDOWN_LONG_S
+    ensure_cooldown_ledger_loaded()
+    kind = "minute"
+    try:
+        kind = quota_kind(exc) or "minute"
+    except Exception:  # noqa: BLE001 — classify defensively
+        kind = "minute"
+    if kind == "day":
+        wait = _MODEL_COOLDOWN_LONG_S  # the honest in-turn rest
+        until = qp.persist_until("day")  # the cross-turn rest
     else:
-        wait = _MODEL_COOLDOWN_DEFAULT_S
-    _MODEL_COOLDOWN_UNTIL[str(model)] = time.time() + wait
+        asked = parse_retry_delay(exc)
+        if asked and asked > 0:
+            wait = min(asked, _MODEL_COOLDOWN_LONG_S)
+        elif exc is not None and is_long_quota_window(exc):
+            wait = _MODEL_COOLDOWN_LONG_S
+        else:
+            wait = _MODEL_COOLDOWN_DEFAULT_S
+        until = time.time() + wait
+    _MODEL_COOLDOWN_UNTIL[str(model)] = until
+    try:
+        qp.save_cooldown("model", str(model), until, kind)
+    except Exception:  # noqa: BLE001
+        pass
     return wait
 
 
 def clear_model_cooldown(model: str) -> None:
     """The model answered — it is healthy again."""
+    from app.services import quota_persistence as qp
+
     _MODEL_COOLDOWN_UNTIL.pop(str(model), None)
+    try:
+        qp.purge_cooldown("model", str(model))
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def model_cooldown_remaining(model: str) -> float:
+    ensure_cooldown_ledger_loaded()
     return max(0.0, _MODEL_COOLDOWN_UNTIL.get(str(model), 0.0) - time.time())
 
 
 def reset_model_cooldowns() -> None:
-    """A fresh process state (and the tests' deterministic entry)."""
+    """A fresh process state (and the tests' deterministic entry) — the
+    persistent ledger rows for this scope go too."""
     _MODEL_COOLDOWN_UNTIL.clear()
+    try:
+        from app.services import quota_persistence as qp
+
+        qp.purge_cooldown("model", None)
+    except Exception:  # noqa: BLE001
+        pass
 
 
 def _call_model_once(

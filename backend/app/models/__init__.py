@@ -8,6 +8,7 @@ from app.models.compose import ComposeSession, ComposeFile
 from app.models.source_cache import SourceCache
 from app.models.saved_template import SavedTemplate
 from app.models.teacher_memory import TeacherMemory
+from app.models.quota_cooldown import QuotaCooldown
 
 __all__ = [
     "Base",
@@ -24,4 +25,5 @@ __all__ = [
     "SourceCache",
     "SavedTemplate",
     "TeacherMemory",
+    "QuotaCooldown",
 ]

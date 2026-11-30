@@ -49,7 +49,7 @@ from app.services.compose_engine import (
     _sanitize_user_key,
 )
 from app.services.compose_agent import run_agent_turn, _rotating, _get_or_build_client
-from app.services.dispatch import upstream_status_code
+from app.services.dispatch import parse_retry_delay, quota_kind, upstream_status_code
 from app.services.gemini_provider import _ensure_sdk
 from app.services import document_architect as arch
 from app.services import templates_library
@@ -879,10 +879,47 @@ def _honest_engine_reason(exc: Optional[BaseException]) -> str:
     upstream = upstream_status_code(exc)
     name = exc.__class__.__name__.lower()
     if upstream == 429 or "resourceexhausted" in name:
+        # THE PER-PROJECT QUOTA LAW (the research round, 2026-12 — the
+        # teacher's "even i have rotated apis of my own and didn't work all
+        # 429 error codes"): Google's own docs say it verbatim — "Rate
+        # limits are applied per project, not per API key" and "Creating a
+        # new API key in the same project won't resolve the error." Every
+        # key minted in the same Google project draws the SAME quota pool,
+        # so rotating keys inside one project never changes the answer.
+        # The honest reason now says it, classified by the 429's own
+        # quotaId: the per-minute window opens in seconds; the per-day wall
+        # waits for Google's midnight-Pacific reset.
+        asked: Optional[float] = None
+        kind: Optional[str] = None
+        try:
+            kind = quota_kind(exc)
+            asked = parse_retry_delay(exc)
+        except Exception:  # noqa: BLE001 — the classification never masks the reason
+            pass
+        project_line = (
+            "Note: Google ki limit poore PROJECT par lagti hai — ek hi "
+            "project ki saari Gemini keys ka quota ek hi hota hai, is "
+            "liye naye keys banane se fark nahi parta. Asli izafa sirf "
+            "alag Google account/project ki key ya billing on karne se "
+            "aata hai."
+        )
+        if kind == "day":
+            return (
+                "Wajah: aaj ki AI quota khatam ho gayi hai (Google ki "
+                "per-day limit) — is project se ab koi request nahi "
+                "chalegi. " + project_line + " Rozana quota taqreeban "
+                "dopahar 1 baje (Pakistan waqt) wapas aata hai."
+            )
+        if asked and 0 < asked <= 600:
+            return (
+                f"Wajah: AI ki rush-limit (per-minute) lagi hui thi — "
+                f"taqreeban {int(asked)} second baad window khul jati "
+                "hai, thodi dair baad dobara bhejein. " + project_line
+            )
         return (
-            "Wajah: AI key pool ki quota (429) is waqt khatam hai — apni "
-            "Gemini key Settings me lagayen (aap ke apne quota par turn "
-            "hoga) ya thodi der baad dobara bhejein."
+            "Wajah: AI key pool ki quota (429) is waqt khatam hai — "
+            "thodi dair baad dobara bhejein, ya apni Gemini key "
+            "Settings me lagayen. " + project_line
         )
     if upstream in (401, 403) or "unauthenticated" in name or "permission" in name:
         return (

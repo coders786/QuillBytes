@@ -72,6 +72,8 @@ from app.services.compose_engine import (
     _decode_data_url,
     _candidate_keys,
     _KEY_COOLDOWN_MAX_S,
+    _KEY_COOLDOWN_UNTIL,
+    clear_all_key_cooldowns,
     clear_key_cooldown,
     clear_model_cooldown,
     key_cooldown_remaining,
@@ -2345,7 +2347,11 @@ def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
         client = client_builder(active[idx], CALL_TIMEOUT_MS)
         try:
             result = fn(client, active[idx]) if pass_key else fn(client)
-            clear_key_cooldown(active[idx])  # the window is open again
+            # THE PER-PROJECT WINDOW LAW (the research round, 2026-12):
+            # Google's quota is per PROJECT, not per key — one key answering
+            # proves the whole project's window opened again, so every
+            # velocity rest lifts at once (dead-token rests stay).
+            clear_all_key_cooldowns()
             _POOL_CURSOR["i"] = idx  # the last healthy key goes first next time
             return result
         except Exception as exc:  # noqa: BLE001 — the pool walk IS the retry
@@ -2354,10 +2360,11 @@ def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
             if code == 429:
                 # THIS key's quota window is closed — it rests for the wire's
                 # own evidence (its real retryDelay; the limit-0 / per-day
-                # class rests LONG). The next walk, this attempt's or a later
-                # call's, skips it instead of firing into the closed window
-                # again.
-                note_key_429(active[idx], quota_window_s(exc))
+                # class rests LONG — classified by the 429's own quotaId and
+                # persisted, so a cold turn never re-probes it). The next
+                # walk, this attempt's or a later call's, skips it instead
+                # of firing into the closed window again.
+                note_key_429(active[idx], quota_window_s(exc), exc=exc)
             elif code in (401, 403) or _is_key_level_failure(exc):
                 # THE DEAD-KEY REST: an expired/invalid/blocked key answered
                 # — it rests 15 minutes instead of being re-fired instantly

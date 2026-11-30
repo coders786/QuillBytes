@@ -68,6 +68,11 @@ _CODE_RE = re.compile(r"\b([1-5]\d{2})\b")
 _RETRY_DELAY_RE = re.compile(r"retryDelay\"?\s*[:=]\s*\"?(\d+(?:\.\d+)?)s")
 _RETRY_DELAY_MIN_RE = re.compile(r"retryDelay\"?\s*[:=]\s*\"?(\d+)m\b")
 _RETRY_HINT_MIN_RE = re.compile(r"retry[^.\n]{0,40}?in\s+(\d+)\s*m\b", re.IGNORECASE)
+# The human-text SECONDS form the real 429 message embeds —
+# "Please retry in 9.801146124s." (the research round, 2026-12: the
+# RetryInfo JSON is the authoritative shape, but some wires strip the
+# details array and leave only the sentence — parse it too).
+_RETRY_HINT_S_RE = re.compile(r"retry[^.\n]{0,40}?in\s+(\d+(?:\.\d+)?)\s*s\b", re.IGNORECASE)
 
 # THE LONG-WINDOW CLASS (the research round, 2026-12): a 429 body naming a
 # per-DAY quota or a zero limit ("limit\": 0") never heals inside a turn —
@@ -93,6 +98,9 @@ def parse_retry_delay(exc: Optional[BaseException]) -> Optional[float]:
             mh = _RETRY_HINT_MIN_RE.search(raw)
             if mh:
                 return float(mh.group(1)) * 60.0
+            hs = _RETRY_HINT_S_RE.search(raw)
+            if hs:
+                return float(hs.group(1))
             # sometimes the body arrives as a dict repr the regex catches
             # through the escaped form — try json as a second chance
             start = raw.find("{'error'")
@@ -126,6 +134,32 @@ def is_long_quota_window(exc: Optional[BaseException]) -> bool:
         return True
     asked = parse_retry_delay(exc)
     return asked is not None and asked > _QUOTA_MAX_WAIT_S
+
+
+def quota_kind(exc: Optional[BaseException]) -> Optional[str]:
+    """THE QUOTA CLASSIFIER (the research round, 2026-12 — "even i have
+    rotated apis of my own and didn't work all 429 error codes"): Google's
+    429 body NAMES the quota it hit in quotaId —
+    'GenerateRequestsPerMinutePerProjectPerModel' is a velocity window a
+    short rest heals; '…PerDay…' or a zero limit is a DAILY allocation no
+    retry heals (Google resets it at midnight Pacific). And the quota is
+    enforced PER PROJECT, not per key — every key minted in the same
+    project draws the SAME pool, which is why rotating keys inside one
+    project never changed the answer. Returns 'day' | 'minute' | None
+    (not a 429)."""
+    if exc is None:
+        return None
+    if upstream_status_code(exc) != 429:
+        return None
+    body = " ".join(str(exc).split())[:4000].lower()
+    if any(marker in body for marker in _LONG_WINDOW_MARKERS):
+        return "day"
+    if "perminute" in body or "per minute" in body or "per_minute" in body:
+        return "minute"
+    asked = parse_retry_delay(exc)
+    if asked is not None and asked > _QUOTA_MAX_WAIT_S:
+        return "day"
+    return "minute"
 
 
 def dispatch_backoff_s(code: Optional[int], attempt: int, exc: Optional[BaseException] = None) -> float:

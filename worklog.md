@@ -3363,3 +3363,23 @@ THE FIXES (all five):
 NET EFFECT (the turn math): a dead-pool paper turn was ~30-60 wire hits + minutes of retry cards + a ~150-200s wall burn; now ~4-6 wire hits, an honest fast ending in seconds, and the NEXT turn leads with the engine that last ANSWERED. No code can mint quota — the platform pool still needs live keys (BYOK in Settings rides the teacher's own quota; the reply already discloses it) — but the webapp no longer machine-guns closed windows, and the "constant rate limiting" loop is broken.
 
 GATES: full backend suite 751 passed / 5 failed — ALL FIVE verified identical on a stashed baseline (test_clarify_answer_net + 4 call-relay pins, pre-existing); conftest gains the autouse wire-state reset (both cooldown maps) so the suite stays order-independent; digitizer walk pins green after the `_KEY_COOLDOWN_UNTIL` re-import. Mirrors synced 0-diff.
+
+## #119 — THE PER-PROJECT QUOTA LAW (the "rotated my own keys, still all 429" research round)
+
+THE RESEARCH (live docs + the installed SDK's own source): Google's Gemini quota is enforced PER PROJECT, not per API key ("Rate limits are applied per project, not per API key" — ai.google.dev/gemini-api/docs/rate-limits; "Creating a new API key in the same project won't resolve the error" — troubleshooting). Every key minted in the same Google project draws the SAME pool — the teacher's key rotation was a no-op by Google's own law. The 429 body NAMES the quota: quotaId PerMinute*PerProjectPerModel = a velocity window; PerDay* / limit-0 = a DAILY allocation reset at midnight Pacific (no retry heals it). The google-genai SDK auto-retries 429 up to 4 times (1→2→4→8s jittered) UNLESS the client disables it.
+
+THE BUGS FOUND:
+1. THE SDK DISABLE WAS AN ACCIDENT: the client builder passed `retry_options: {max_retries: 0}` — but the installed google-genai 3.6.1 HttpRetryOptions has NO `max_retries` field (it is `attempts`); pydantic `extra_forbidden` REJECTED the whole http_options, and the disable only landed through the defensive fallback build. Live-verified: attempts:1 → stop_after_attempt(1); {} → 5 attempts.
+2. THE COOLDOWNS WERE PROCESS MEMORY: the key rest + model ledger died with every serverless cold start — each new turn re-probed quota windows Google had ALREADY closed. That re-probing was the "constantly showing rate limiting" loop.
+3. THE HONEST REASON LIED BY OMISSION: the 429 apology said "lagayen apni Gemini key" — the teacher rotated keys (same project) and read "still not fixed".
+
+THE FIXES:
+- THE PERSISTENT QUOTA LEDGER (new app/services/quota_persistence.py + app/models/quota_cooldown.py): every 429 rest writes through to SQLite (hashed key buckets — sha256[:16]; a RAW GEMINI KEY IS NEVER STORED) and a cold process rehydrates the still-open windows on first use. Day-class rests persist until Google's REAL reset (next Pacific midnight, capped 24h). reset_* purge the ledger (test determinism).
+- THE QUOTA CLASSIFIER: dispatch.quota_kind(exc) → 'day' | 'minute' | None, from the wire's own quotaId (PerDay/limit-0 markers vs PerMinute); parse_retry_delay now also reads the human-text seconds form ("Please retry in 9.8s").
+- THE EXPLICIT ONE-HIT SHAPE: `_get_or_build_client` passes `retry_options: {attempts: 1}` (the documented shape, no more validation-reject accident).
+- THE PER-PROJECT WINDOW LAW: `_rotating` on success calls clear_all_key_cooldowns() — one key answering proves the project's window opened, so every velocity rest lifts at once; DEAD-token rests stay. note_key_429/note_model_429 classify by quotaId and persist kind.
+- THE HONEST QUOTA REASON: `_honest_engine_reason` classifies — per-day → "aaj ki quota khatam; naye keys se fark nahi parta; taqreeban dopahar 1 baje (PKT) reset"; per-minute → "~Ns baad window khul jati hai"; BOTH carry the project law line (same-project keys share one pool; only a different project/account or billing adds quota).
+
+NET EFFECT: the app can no longer be surprised by its own cold starts (the ledger survives), a per-day wall is named honestly with the reset hour, per-minute windows carry Google's real seconds, and the reply finally answers the teacher's exact question: WHY rotating keys didn't work. No code can mint quota — different Google projects or billing remain the real quota adds — but the machine-gunning and the false hope are gone.
+
+GATES: backend suite 758 passed / 5 failed — all five verified identical on a stashed baseline (pre-existing); +7 new pins (test_quota_persistence: human-seconds parse, minute/day classifier, hash-bucket secrecy, cold-start rehydration, day-law persistence, dead-rest protection). Mirrors synced 0-diff.

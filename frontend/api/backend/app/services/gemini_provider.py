@@ -829,8 +829,12 @@ def _get_or_build_client(api_key: str, timeout_ms: int = 180000):
     already-multiplying SDK. The SDK retry is now bounded to ZERO — one
     attempt, one wire hit, every odd code surfaces to OUR machinery, which
     is the single, visible, quota-aware retry authority (announced cards,
-    real windows, resting keys/models). Defensive build: an SDK build that
-    rejects retry_options (older SDK) falls back to the timeout-only shape."""
+    real windows, resting keys/models). THE EXPLICIT SHAPE (the research
+    round, 2026-12): the SDK's HttpRetryOptions carries `attempts` (not
+    `max_retries` — that key made the whole http_options validation REJECT
+    and the disable only landed by accident through the fallback build);
+    `attempts: 1` is the documented one-attempt shape, with the defensive
+    fallback kept for an SDK that rejects it outright."""
     ck = (api_key, timeout_ms)
     c = _CLIENT_CACHE.get(ck)
     if c is None:
@@ -839,7 +843,7 @@ def _get_or_build_client(api_key: str, timeout_ms: int = 180000):
                 api_key=api_key,
                 http_options={
                     "timeout": timeout_ms,
-                    "retry_options": {"max_retries": 0},
+                    "retry_options": {"attempts": 1},
                 },
             )
         except Exception:  # noqa: BLE001 — an older SDK without retry_options
