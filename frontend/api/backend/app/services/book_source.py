@@ -26,6 +26,7 @@ in PARALLEL (the "faster" mandate); digests fed to the model are COMPACT
 (the "format aware" mandate — the model learns the book's true structure
 without token bloat).
 """
+import contextvars
 import io
 import logging
 import re
@@ -661,8 +662,17 @@ def find_prediction(query: str, year: Optional[int] = None) -> Optional[Dict[str
         f"coaching {query} {yr + 1} guess paper important questions",
     ]
     wave: List[List[Dict[str, Any]]] = [[] for _ in probe_qs]
+    # BYOK: pool workers do NOT inherit contextvars — the teacher's own key
+    # (armed by the route or the turn worker) rides in via an explicitly
+    # copied context (the compose_agent llm-fill pattern). Without this,
+    # every grounding search ran KEYLESS for BYOK teachers: env-less
+    # deployments returned zero results and the paper lost its sources.
+    _wave_ctx = contextvars.copy_context()
     with ThreadPoolExecutor(max_workers=len(probe_qs)) as wave_pool:
-        futs = [wave_pool.submit(search_web, q, 10 if i < 4 else 6) for i, q in enumerate(probe_qs)]
+        futs = [
+            wave_pool.submit(_wave_ctx.run, search_web, q, 10 if i < 4 else 6)
+            for i, q in enumerate(probe_qs)
+        ]
         for i, f in enumerate(futs):
             try:
                 wave[i] = f.result(timeout=max(6, int(settings.SOURCE_SEARCH_TIMEOUT_S)) + 4)
@@ -929,8 +939,9 @@ def _resolve_network(
         pred: Optional[Dict[str, Any]] = None
         papers: Optional[Dict[str, Any]] = None
         pool = ThreadPoolExecutor(max_workers=2)
-        f_pred = pool.submit(_pred_job)
-        f_pp = pool.submit(lambda: find_papers(query))
+        _pool_ctx = contextvars.copy_context()
+        f_pred = pool.submit(_pool_ctx.run, _pred_job)
+        f_pp = pool.submit(_pool_ctx.run, lambda: find_papers(query))
         try:
             pred = f_pred.result(timeout=budget)
         except _FutureTimeout:
@@ -963,8 +974,9 @@ def _resolve_network(
     # writes nothing (its future is abandoned).
     budget = min(22.0, max(12.0, float(settings.SOURCE_SEARCH_TIMEOUT_S) * 3))
     pool = ThreadPoolExecutor(max_workers=1)
+    _pdf_ctx = contextvars.copy_context()
     try:
-        pdf_bundle = pool.submit(_pdf_job).result(timeout=budget)
+        pdf_bundle = pool.submit(_pdf_ctx.run, _pdf_job).result(timeout=budget)
     except _FutureTimeout:
         pdf_bundle = None
     finally:
@@ -982,8 +994,9 @@ def _resolve_network(
     yt: Optional[Dict[str, Any]] = None
     papers: Optional[Dict[str, Any]] = None
     pool = ThreadPoolExecutor(max_workers=2)
-    f_yt = pool.submit(_yt_job)
-    f_pp = pool.submit(_papers_job)
+    _last_ctx = contextvars.copy_context()
+    f_yt = pool.submit(_last_ctx.run, _yt_job)
+    f_pp = pool.submit(_last_ctx.run, _papers_job)
     try:
         yt = f_yt.result(timeout=budget)
     except _FutureTimeout:

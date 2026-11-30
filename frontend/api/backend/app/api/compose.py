@@ -603,6 +603,7 @@ def topic_radar_search(
     force: bool = Query(False, description="Re-probe the web even when a cached answer exists"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ) -> Dict[str, Any]:
     """THE LEAN WEB SEARCH (#71): an on-demand reference lookup for ONE
     topic — open study PDFs/worksheets + YouTube lectures/explainers — so
@@ -613,6 +614,12 @@ def topic_radar_search(
     reusable templates are the only things this product keeps. Cached in
     the #66 source_cache (TTL'd, hit-counted): a repeat topic is instant
     and free."""
+    # BRING YOUR OWN KEY — the radar's Gemini-grounded search bills the
+    # teacher's own key when one rides the header (was: platform pool only
+    # — keyless on env-less deployments, the radar silently starved).
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     return _radar.resolve_topic_radar(
         db,
         topic,
@@ -644,6 +651,7 @@ def compose_engine_ping(
         default=False,
         description="Attach the code-execution tool to the probe (does this engine accept tools on the wire?)",
     ),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
     """Diagnostics: ONE minimal generate on the chat model through the same
     single-dispatch key path the agent uses (never retried — user mandate).
@@ -658,6 +666,12 @@ def compose_engine_ping(
         _rotating, _get_or_build_client, AGENT_PING, AGENT_PING_HEAVY,
         _engine_candidate_ping,
     )
+    # BRING YOUR OWN KEY — a teacher riding their own Settings key probes
+    # THEIR key here (the probe must report the teacher's real wire, not
+    # the platform pool's).
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     t0 = _t.time()
     try:
         if model:
@@ -759,7 +773,10 @@ def select_paper_version(
 
 
 @router.post("/edit-selection", response_model=SelectionEditOut)
-def edit_selection_words(dto: SelectionEditIn):
+def edit_selection_words(
+    dto: SelectionEditIn,
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+):
     """THE IN-APP EDITOR's word surgery (#67, user mandate: "add in app
     editor and only certain words writing not the whole page generation").
     The teacher selected a span on the sheet editor; this returns ONLY the
@@ -768,6 +785,13 @@ def edit_selection_words(dto: SelectionEditIn):
     pure text service and the fastest AI path in the app. The CALLER splices
     the replacement into the selected range — the rest of the page is
     untouched by construction, never regenerated."""
+    # BRING YOUR OWN KEY — the editor's word surgery is a REAL model call:
+    # the teacher's Settings key bills it (was: the route ignored the
+    # header — keyless on env-less deployments, every selection rewrite
+    # died on the missing engine key).
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     try:
         replacement = rewrite_selection(
             dto.text, dto.selection, dto.instruction or "", dto.language or ""
@@ -1351,6 +1375,7 @@ def vision_qa(
     dto: VisionQAIn,
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
     """THE VISION SELF-CORRECTION LOOP (user mandate: "Auto-QA via Vision ...
     Self-Healing Layout"). The client rendered the A4 document, captured the
@@ -1363,6 +1388,17 @@ def vision_qa(
     Verdicts: "ready" (nothing to do), "fixed" (rewritten, new version),
     "unknown" (QA engine hiccup — stand down honestly, never a fake
     all-clear), "fix_failed" (a bug was seen but the rewrite failed)."""
+    # BRING YOUR OWN KEY — THE SNAG'S ROOT (2026-12, the teacher's own
+    # diagnosis: "the api key is in the UI of settings so use that UI"):
+    # the frontend sent X-Gemini-Key on EVERY vision-qa call and this route
+    # silently DISCARDED it — the auto-QA pass after every document render
+    # then built a client with an EMPTY key on any deployment without env
+    # keys and surfaced "No API key was provided" — the same snag on every
+    # account, every project, every rotated key, because the UI key never
+    # reached THIS route. Now the teacher's own quota bills the QA loop.
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     s = _get_session(db, institution_id, session_id)
     doc = s.document_json if isinstance(s.document_json, dict) else None
     if not doc or doc.get("kind") != "html":

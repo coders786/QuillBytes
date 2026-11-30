@@ -49,7 +49,12 @@ from app.services.compose_engine import (
     _sanitize_user_key,
 )
 from app.services.compose_agent import run_agent_turn, _rotating, _get_or_build_client
-from app.services.dispatch import parse_retry_delay, quota_kind, upstream_status_code
+from app.services.dispatch import (
+    error_wire_trace,
+    parse_retry_delay,
+    quota_kind,
+    upstream_status_code,
+)
 from app.services.gemini_provider import _ensure_sdk
 from app.services import document_architect as arch
 from app.services import templates_library
@@ -598,6 +603,7 @@ def topic_radar_search(
     force: bool = Query(False, description="Re-probe the web even when a cached answer exists"),
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ) -> Dict[str, Any]:
     """THE LEAN WEB SEARCH (#71): an on-demand reference lookup for ONE
     topic — open study PDFs/worksheets + YouTube lectures/explainers — so
@@ -608,6 +614,12 @@ def topic_radar_search(
     reusable templates are the only things this product keeps. Cached in
     the #66 source_cache (TTL'd, hit-counted): a repeat topic is instant
     and free."""
+    # BRING YOUR OWN KEY — the radar's Gemini-grounded search bills the
+    # teacher's own key when one rides the header (was: platform pool only
+    # — keyless on env-less deployments, the radar silently starved).
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     return _radar.resolve_topic_radar(
         db,
         topic,
@@ -639,6 +651,7 @@ def compose_engine_ping(
         default=False,
         description="Attach the code-execution tool to the probe (does this engine accept tools on the wire?)",
     ),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
     """Diagnostics: ONE minimal generate on the chat model through the same
     single-dispatch key path the agent uses (never retried — user mandate).
@@ -653,6 +666,12 @@ def compose_engine_ping(
         _rotating, _get_or_build_client, AGENT_PING, AGENT_PING_HEAVY,
         _engine_candidate_ping,
     )
+    # BRING YOUR OWN KEY — a teacher riding their own Settings key probes
+    # THEIR key here (the probe must report the teacher's real wire, not
+    # the platform pool's).
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     t0 = _t.time()
     try:
         if model:
@@ -754,7 +773,10 @@ def select_paper_version(
 
 
 @router.post("/edit-selection", response_model=SelectionEditOut)
-def edit_selection_words(dto: SelectionEditIn):
+def edit_selection_words(
+    dto: SelectionEditIn,
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+):
     """THE IN-APP EDITOR's word surgery (#67, user mandate: "add in app
     editor and only certain words writing not the whole page generation").
     The teacher selected a span on the sheet editor; this returns ONLY the
@@ -763,6 +785,13 @@ def edit_selection_words(dto: SelectionEditIn):
     pure text service and the fastest AI path in the app. The CALLER splices
     the replacement into the selected range — the rest of the page is
     untouched by construction, never regenerated."""
+    # BRING YOUR OWN KEY — the editor's word surgery is a REAL model call:
+    # the teacher's Settings key bills it (was: the route ignored the
+    # header — keyless on env-less deployments, every selection rewrite
+    # died on the missing engine key).
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     try:
         replacement = rewrite_selection(
             dto.text, dto.selection, dto.instruction or "", dto.language or ""
@@ -926,6 +955,17 @@ def _honest_engine_reason(exc: Optional[BaseException]) -> str:
             "Wajah: Gemini key nahi chali (401/403) — Settings me apni "
             "key check karein."
         )
+    # THE MISSING-KEY TRUTH (2026-12, the dev panel caught it live: an
+    # engine turn whose REAL body was "No API key was provided..." surfaced
+    # for thirteen rounds as a generic engine failure — the raw body rode
+    # nowhere). Google's no-key / bad-key wording now names itself.
+    body_l = " ".join(str(exc).split())[:600].lower()
+    if "no api key" in body_l or "api key not valid" in body_l or "api key was provided" in body_l:
+        return (
+            "Wajah: koi Gemini key ride nahi hui (server ki key missing hai "
+            "ya invalid) — Settings me apni Gemini key lagayen ya server "
+            "env (GEMINI_API_KEY) theek karain."
+        )
     if "timeout" in name or "deadline" in name:
         return (
             "Wajah: turn ka waqt khatam ho gaya — bara kaam tha; dobara "
@@ -952,6 +992,13 @@ def _apology_turn(
     apology NAMES it — 'I hit a snag' alone read as a lie by the teacher
     whose quota was visibly burning."""
     reason = _honest_engine_reason(exc)
+    # THE DEV DEBUG WIRE (2026-12 mandate: "first show me real errors — every
+    # developer related debugging and raw error and warning catching system
+    # for dev only"): the curated words stay; the RAW exception trace (class,
+    # code, quota class, Google's asked wait, bounded body) rides the meta so
+    # the dev-only debug panel can show what the wire ACTUALLY said. Hidden
+    # from the teacher's bubbles; visible in the dev panel.
+    dev_trace = error_wire_trace(exc)
     _append(
         db,
         s,
@@ -959,7 +1006,11 @@ def _apology_turn(
         "I hit a snag on my side — please send that again in a moment. "
         "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)"
         + (f" {reason}" if reason else ""),
-        meta={"engine_error": True, **({"engine_error_reason": reason} if reason else {})},
+        meta={
+            "engine_error": True,
+            **({"engine_error_reason": reason} if reason else {}),
+            **({"engine_error_detail": dev_trace} if dev_trace else {}),
+        },
     )
     _auto_title(s, teacher_text)
     db.commit()
@@ -1231,6 +1282,7 @@ def send_compose_message_stream(
                     events.put({
                         "type": "error", "status_code": 422,
                         "detail": "That photo couldn't be read — try sending it again.",
+                        "dev_debug": error_wire_trace(_vexc),
                     })
                     return
                 _apology_turn(db, s, text, exc=_vexc)
@@ -1242,6 +1294,7 @@ def send_compose_message_stream(
                         "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.) "
                         + tag
                     ),
+                    "dev_debug": error_wire_trace(_vexc),
                 })
                 return
             except Exception as exc:  # noqa: BLE001 — FIX-2 apology + honest error event
@@ -1251,6 +1304,9 @@ def send_compose_message_stream(
                 # error bubble — machine junk where words should be). The
                 # verbatim code rides `status_code`/`upstream_status` for the
                 # curated retry card; the words stay bilingual and clean.
+                # THE DEV DEBUG WIRE: the RAW trace (class/code/quota class/
+                # asked wait/bounded body) rides `dev_debug` for the dev-only
+                # debug panel — the words stay clean, the dev sees everything.
                 upstream = upstream_status_code(exc)
                 tag = f"[{exc.__class__.__name__}" + (f" {upstream}" if upstream else "") + "]"
                 events.put({
@@ -1261,6 +1317,7 @@ def send_compose_message_stream(
                         "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.) "
                         + tag
                     ),
+                    "dev_debug": error_wire_trace(exc),
                 })
                 return
             _persist_turn_result(db, s, result, text)
@@ -1289,6 +1346,7 @@ def send_compose_message_stream(
             events.put({
                 "type": "error", "status_code": 503,
                 "detail": f"[{exc.__class__.__name__}] unexpected stream failure",
+                "dev_debug": error_wire_trace(exc),
             })
         finally:
             events.put(None)
@@ -1317,6 +1375,7 @@ def vision_qa(
     dto: VisionQAIn,
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
+    x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
 ):
     """THE VISION SELF-CORRECTION LOOP (user mandate: "Auto-QA via Vision ...
     Self-Healing Layout"). The client rendered the A4 document, captured the
@@ -1329,6 +1388,17 @@ def vision_qa(
     Verdicts: "ready" (nothing to do), "fixed" (rewritten, new version),
     "unknown" (QA engine hiccup — stand down honestly, never a fake
     all-clear), "fix_failed" (a bug was seen but the rewrite failed)."""
+    # BRING YOUR OWN KEY — THE SNAG'S ROOT (2026-12, the teacher's own
+    # diagnosis: "the api key is in the UI of settings so use that UI"):
+    # the frontend sent X-Gemini-Key on EVERY vision-qa call and this route
+    # silently DISCARDED it — the auto-QA pass after every document render
+    # then built a client with an EMPTY key on any deployment without env
+    # keys and surfaced "No API key was provided" — the same snag on every
+    # account, every project, every rotated key, because the UI key never
+    # reached THIS route. Now the teacher's own quota bills the QA loop.
+    own_key = _sanitize_user_key(x_gemini_key)
+    if own_key:
+        BYOK_KEY_VAR.set(own_key)
     s = _get_session(db, institution_id, session_id)
     doc = s.document_json if isinstance(s.document_json, dict) else None
     if not doc or doc.get("kind") != "html":
