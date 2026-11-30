@@ -187,9 +187,9 @@ MAX_BATCH_PAGES = MAX_IMAGES_PER_TURN
 # can pick the brain that keeps up. A teacher pick wins over the default.
 CHAT_MODEL_REGISTRY: Dict[str, str] = {
     "auto": "Flash-Lite — one steady chat brain (default)",
-    "gemini-3.5-flash": "Flash — balanced",
+    "gemini-3.5-flash": "Flash — no free-tier allocation (quota page 2026-12): picks will 429",
     "gemini-3.6-flash": "Flash 3.6 — vision-strong chat",
-    "gemini-3.7-flash": "Flash 3.7 — strongest Flash",
+    "gemini-3.7-flash": "Flash 3.7 — ZERO free-tier allocation (quota page 2026-12): picks will 429",
     # THE PROVEN NEW GENERATION (#96): gemini-4-hydrogen PASSED the prod
     # wire probe 2026-11-26 (ok, 27.8s) — the one Gemini 4 engine the key
     # pool can actually ride today. carbon/neon/argon stay provider-listed
@@ -271,8 +271,8 @@ PAPER_MODEL_REGISTRY: Dict[str, str] = {
     # says so honestly; the auto route never routes to it.
     "gemini-3.5-flash": "Flash — no free-tier allocation on this project (quota page 2026-12): picks will 429",
     "gemini-3.6-flash": "Flash 3.6 — vision-strong",
-    "gemini-3.7-flash": "Flash 3.7 — strongest (slower on heavy documents)",
-    "gemini-3.8-flash": "Flash 3.8 — newest",
+    "gemini-3.7-flash": "Flash 3.7 — ZERO free-tier allocation (absent from quota page, every project): picks will 429",
+    "gemini-3.8-flash": "Flash 3.8 — ZERO free-tier allocation (absent from quota page, every project): picks will 429",
     # THE NEW-GENERATION TIER (#96): teacher-selectable = the ONE engine
     # the prod wire probe PASSED (2026-11-26: hydrogen ok, 27.8s). The
     # rest of the family stayed in the pool probe's 429 quota state —
@@ -1977,17 +1977,18 @@ _KEY_LEVEL_400_MARKERS = (
 #   2. gemini-3.6-flash — 5 RPM / 20 RPD, vision-strong (photos/PDFs).
 #   3. gemini-4-hydrogen — 5 RPM / 20 RPD, the one Gemini 4 the wire probe
 #      passed (2026-11-26).
-#   4-5. 3.7/3.8-flash — back-stops only.
-# gemini-3.5-flash is REMOVED from the chain: an engine with no allocation
-# is a guaranteed instant 429 on every ride — the dead head the ledger kept
-# re-leading with. The model-429 ledger (_healthy_chain below) still moves
-# any engine the wire just closed to the BACK on top of this order.
+# THE DEAD BACK-STOPS REMOVED (2026-12, "different account, different API,
+# not in the same project, still the same snag"): 3.7/3.8-flash rode the
+# chain's tail as "back-stops" — but they are ABSENT from the quota page
+# entirely, i.e. ZERO free-tier allocation on EVERY Google project, EVERY
+# account, EVERY key. A brand-new project's funded trio can be healthy and
+# the tail would STILL answer instant limit-0 429s — that is exactly why
+# rotating accounts/projects never changed the snag. An engine with no
+# allocation is not a back-stop, it is a guaranteed 429.
 _ENGINE_CHAIN: List[str] = [
     "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
     "gemini-4-hydrogen",
-    "gemini-3.7-flash",
-    "gemini-3.8-flash",
 ]
 _ENGINE_CHAIN_CURSOR = {"i": 0}
 
@@ -2327,8 +2328,12 @@ def _walk_pace(seconds: float) -> None:
     time.sleep(seconds)
 
 
-_KEY_WALK_PACE_429_S = 1.5   # the beat before the next sibling probe on a quota hit
-_KEY_WALK_PACE_OTHER_S = 0.75  # the beat on 5xx/transport (capacity-storm pacing)
+# THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds more"): the
+# sibling beats were 1.5s/0.75s — now 13.5s/12.75s — every walk step waits
+# twelve full seconds more, so a multi-key walk can never machine-gun the
+# same per-project window.
+_KEY_WALK_PACE_429_S = 13.5   # the beat before the next sibling probe on a quota hit
+_KEY_WALK_PACE_OTHER_S = 12.75  # the beat on 5xx/transport (capacity-storm pacing)
 
 
 def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:

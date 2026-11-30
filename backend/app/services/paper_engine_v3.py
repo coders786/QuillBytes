@@ -98,13 +98,17 @@ _V3_CHAIN: List[str] = [
     # ride could land, and key rotation could never help (quota is per
     # PROJECT). The order now leads with the engine the quota page actually
     # funds (lite: 15 RPM / 500 RPD), then the vision brain, then the one
-    # proven Gemini 4; 3.7/3.8 are back-stops. The ledger reorder in _chain()
+    # proven Gemini 4. The ledger reorder in _chain()
     # still moves any engine the wire just closed to the BACK.
+    # THE DEAD BACK-STOPS REMOVED (2026-12, "different account, different
+    # API, not in the same project, still the same snag"): 3.7/3.8-flash are
+    # ABSENT from the quota page — zero free-tier allocation on EVERY
+    # project, EVERY account, EVERY key — so a brand-new project still
+    # 429'd the moment a ride reached the tail. A no-allocation engine is
+    # not a back-stop, it is a guaranteed 429.
     "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
     "gemini-4-hydrogen",
-    "gemini-3.7-flash",
-    "gemini-3.8-flash",
 ]
 
 

@@ -1,7 +1,0 @@
-{"seq": 1, "ts": 1795298183.931, "type": "status", "stage": "queued", "message": "Job 0ed72695f23d accepted for batch 'conflict batch'"}
-{"seq": 2, "ts": 1795298183.931, "type": "status", "stage": "queued", "message": "Retry requested — resuming from saved progress"}
-{"seq": 3, "ts": 1795298183.932, "type": "status", "stage": "engine", "message": "Runtime warmup complete in 0s — SDK + 0 API-key client(s) + 0 image payload(s) pre-built at request CPU"}
-{"seq": 4, "ts": 1795298183.939, "type": "status", "stage": "queued", "message": "Batch 'conflict batch' — 1 page(s) queued"}
-{"seq": 5, "ts": 1795298183.94, "type": "status", "stage": "page", "page_no": 1, "total_pages": 1, "filename": "page_01.jpg", "message": "Page 1/1: page_01.jpg"}
-{"seq": 6, "ts": 1795298183.95, "type": "status", "stage": "quality", "message": "Python page-quality report — 600x600 (0.36MP) · sharpness 74/100 (crisp, cv2-laplacian) · low contrast (std 27.0) · very bright (wash-out risk on thin strokes) (mean 251.5)"}
-{"seq": 7, "ts": 1795298183.951, "type": "status", "stage": "error", "message": "⏱ This run's time budget ran out before the engine could finish. Progress is saved — Retry continues from where it stopped, or switch model in Settings."}

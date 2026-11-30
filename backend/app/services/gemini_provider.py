@@ -73,13 +73,16 @@ from app.services.dispatch import (
 # model in this health-ordered chain, announced on the stream.
 # THE QUOTA-EVIDENCE ORDER (2026-12, the teacher's quota page): the old
 # order led 3.7 → 3.8 → 3.5-flash — engines with no free-tier allocation on
-# the project, so every extraction opened with guaranteed failures. The
-# quota-funded engines lead; 3.7/3.8 are back-stops.
+# the project, so every extraction opened with guaranteed failures.
+# THE DEAD BACK-STOPS REMOVED (2026-12, "different account, different API,
+# not in the same project, still the same snag"): 3.7/3.8-flash are ABSENT
+# from the quota page — zero free-tier allocation on EVERY project — so
+# even a brand-new project's fresh key 429'd instantly the moment a ride
+# reached them. Only quota-funded engines ride the chain now.
 EXTRACTION_ENGINE_CHAIN: List[str] = [
     "gemini-3.5-flash-lite",
     "gemini-3.6-flash",
-    "gemini-3.7-flash",
-    "gemini-3.8-flash",
+    "gemini-4-hydrogen",
 ]
 
 logger = logging.getLogger(__name__)
@@ -1625,7 +1628,11 @@ def rebuild_payload_after_audit(
 
 class GeminiDocumentProvider:
     # Verified model roster (researched against ai.google.dev/gemini-api/docs/models).
-    # gemini-3.7-flash stays the production engine (NOT deprecated, routes nowhere).
+    # THE QUOTA-PAGE TRUTH (2026-12): engines ABSENT from the teacher's AI-
+    # Studio quota page (3.7-flash, 3.8-flash, 3.5-flash) carry ZERO free-tier
+    # allocation — on EVERY Google project, EVERY account, EVERY key — so any
+    # call to them answers an instant limit-0 429. They stay listed for
+    # honesty, but marked dead; the chains never route to them again.
     # There is NO bare gemini-3.1-flash text model on the official roster — the
     # 3.1 Flash tier ships as gemini-3.1-flash-lite (other 3.1 variants are
     # -image/-tts/-live, none of them general-purpose text engines). 2.5 models
@@ -1636,15 +1643,15 @@ class GeminiDocumentProvider:
         # selectable); carbon/neon/argon answered 429 quota-exhausted on
         # every pool key (alive but capacity-capped — provider-listed only,
         # they graduate per the ledger when a fresh probe passes).
-        "gemini-4-carbon": {"label": "Gemini 4 Carbon", "status": "preview", "note": "Strongest of the family — 429 quota-capped on this pool (prod probe 2026-11-26); not teacher-selectable yet"},
-        "gemini-4-neon": {"label": "Gemini 4 Neon", "status": "preview", "note": "Fast frontier — 429 quota-capped on this pool (prod probe 2026-11-26); not teacher-selectable yet"},
-        "gemini-4-hydrogen": {"label": "Gemini 4 Hydrogen", "status": "stable", "note": "PROVEN on prod 2026-11-26 (ok, 27.8s) — the Gemini 4 pick"},
-        "gemini-4-argon": {"label": "Gemini 4 Argon", "status": "preview", "note": "Efficient frontier — 429 quota-capped on this pool (prod probe 2026-11-26); not teacher-selectable yet"},
-        "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "status": "stable", "note": "Newest Flash engine"},
-        "gemini-3.7-flash": {"label": "Gemini 3.7 Flash", "status": "stable", "note": "Production Flash engine — recommended"},
-        "gemini-3.6-flash": {"label": "Gemini 3.6 Flash", "status": "stable", "note": ""},
-        "gemini-3.5-flash": {"label": "Gemini 3.5 Flash", "status": "stable", "note": ""},
-        "gemini-3.5-flash-lite": {"label": "Gemini 3.5 Flash-Lite", "status": "stable", "note": ""},
+        "gemini-4-carbon": {"label": "Gemini 4 Carbon", "status": "preview", "note": "Zero free-tier allocation (quota page 2026-12) — instant 429 on every project"},
+        "gemini-4-neon": {"label": "Gemini 4 Neon", "status": "preview", "note": "Zero free-tier allocation (quota page 2026-12) — instant 429 on every project"},
+        "gemini-4-hydrogen": {"label": "Gemini 4 Hydrogen", "status": "stable", "note": "FUNDED: 5 RPM / 250K TPM / 20 RPD (quota page 2026-12) — proven on prod 2026-11-26"},
+        "gemini-4-argon": {"label": "Gemini 4 Argon", "status": "preview", "note": "Zero free-tier allocation (quota page 2026-12) — instant 429 on every project"},
+        "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "status": "retired", "note": "ABSENT from the quota page — zero free-tier allocation, instant 429 on every project (2026-12)"},
+        "gemini-3.7-flash": {"label": "Gemini 3.7 Flash", "status": "retired", "note": "ABSENT from the quota page — zero free-tier allocation, instant 429 on every project (2026-12)"},
+        "gemini-3.6-flash": {"label": "Gemini 3.6 Flash", "status": "stable", "note": "FUNDED: 5 RPM / 250K TPM / 20 RPD (quota page 2026-12)"},
+        "gemini-3.5-flash": {"label": "Gemini 3.5 Flash", "status": "retired", "note": "ABSENT from the quota page — zero free-tier allocation, instant 429 on every project (2026-12)"},
+        "gemini-3.5-flash-lite": {"label": "Gemini 3.5 Flash-Lite", "status": "stable", "note": "THE FUNDED WORKHORSE: 15 RPM / 250K TPM / 500 RPD (quota page 2026-12)"},
         "gemini-3.1-flash-lite": {"label": "Gemini 3.1 Flash-Lite", "status": "stable", "note": "3.1 Flash tier (no bare 3.1-flash exists)"},
         # THE DEAD PRO (#96 probe, 2026-11-25): 404 NOT_FOUND on this key
         # pool — it is NOT selectable anywhere (resolvers reject it).
@@ -1654,11 +1661,21 @@ class GeminiDocumentProvider:
         "gemini-2.5-pro": {"label": "Gemini 2.5 Pro", "status": "retired", "note": "404 NOT_FOUND at Google (retired upstream) — engine probe 2026-10-30; pick a 3.x engine"},
     }
     ALLOWED_MODELS = tuple(MODEL_REGISTRY.keys())
-    # The deployment fallback default (#96): the registry's iteration order
-    # now leads with the Gemini 4 family (the selector's headline), so the
-    # "stale env" fallback must NOT silently become the slowest engine — it
-    # pins to the production Flash.
-    DEFAULT_MODEL_ID = "gemini-3.7-flash"
+    # Engines the quota page proves carry ZERO free-tier allocation — they
+    # answer an instant limit-0 429 on EVERY Google project/account/key.
+    # Routing to them is routing to a guaranteed failure; the stale-env
+    # guard below refuses them as the deployment default.
+    ZERO_ALLOCATION_MODELS = (
+        "gemini-3.7-flash",
+        "gemini-3.8-flash",
+        "gemini-3.5-flash",
+    )
+    # The deployment fallback default: the quota page's ONLY engine with real
+    # headroom (15 RPM / 250K TPM / 500 RPD). The old default (gemini-3.7-
+    # flash) was the rebuild bug: an engine with zero allocation answered an
+    # instant 429 on every ride, on every project, and the teacher read it
+    # as "rotating keys/accounts never helps".
+    DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
     ALLOWED_THINKING_LEVELS = ("low", "medium", "high")
     # 2.5-generation models speak thinking_budget, not thinking_level.
     THINKING_BUDGET_MAP = {"low": 512, "medium": 2048, "high": 12288}
@@ -1686,12 +1703,26 @@ class GeminiDocumentProvider:
         # Model / thinking selection: request-level override wins when it is a
         # known value; otherwise the deployed engine default applies.
         requested_model = (model_override or "").strip().lower()
-        # Deployment default must itself be a whitelisted model — a stale env
-        # value (e.g. a retired model id) falls back to the registry default.
+        # Deployment default must itself be a whitelisted, FUNDED model — a
+        # stale env value (e.g. a retired model id) falls back to the registry
+        # default, and a ZERO-ALLOCATION engine (3.7/3.8/3.5-flash — absent
+        # from the quota page, instant 429 on every project) is refused even
+        # when the env names it explicitly: routing to it is routing to a
+        # guaranteed failure, and the stale-env value can't hide either way.
         # AI-routing honesty: the silent reroute is LOGGED so a stale or
         # mistyped GEMINI_MODEL env value can't hide (health reports it too).
         if settings.GEMINI_MODEL in self.ALLOWED_MODELS:
-            default_model = settings.GEMINI_MODEL
+            if settings.GEMINI_MODEL in self.ZERO_ALLOCATION_MODELS:
+                default_model = self.DEFAULT_MODEL_ID
+                logger.warning(
+                    "GEMINI_MODEL '%s' carries ZERO free-tier allocation "
+                    "(absent from the quota page — instant 429 on every "
+                    "project); routing fell back to '%s'. Fix the deployment env.",
+                    settings.GEMINI_MODEL,
+                    default_model,
+                )
+            else:
+                default_model = settings.GEMINI_MODEL
         else:
             default_model = self.DEFAULT_MODEL_ID
             logger.warning(
@@ -1700,6 +1731,14 @@ class GeminiDocumentProvider:
                 settings.GEMINI_MODEL,
                 default_model,
             )
+        if requested_model in self.ZERO_ALLOCATION_MODELS:
+            logger.warning(
+                "Requested model '%s' carries ZERO free-tier allocation "
+                "(instant 429 on every project) — riding '%s' instead.",
+                requested_model,
+                default_model,
+            )
+            requested_model = ""
         self.model_id = requested_model if requested_model in self.ALLOWED_MODELS else default_model
         requested_thinking = (thinking_override or "").strip().lower()
         self.thinking_level = requested_thinking if requested_thinking in self.ALLOWED_THINKING_LEVELS else settings.GEMINI_THINKING_LEVEL
@@ -3177,8 +3216,10 @@ class GeminiDocumentProvider:
                 # Give the demand spike one short, bounded window to clear and
                 # fire the corrective call once more — losing an otherwise-good
                 # page to a stale 503 costs more than the wait.
+                # THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds
+                # more"): the corrective-pass window was 8s — now 20s.
                 if any(sig in err_msg for sig in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED")):
-                    time.sleep(8.0)
+                    time.sleep(20.0)
                     try:
                         raw3 = retry_fn()
                         in_tokens += int(getattr(retry_fn, "last_in", 0) or 0)

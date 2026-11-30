@@ -62,3 +62,9 @@ tool-results/
 agent-ctx/
 .zscripts/
 *.log
+
+# --- runtime artifacts (never track) ---
+/storage/
+/shots-*/
+/agent-ctx/
+/.verify/
