@@ -160,6 +160,19 @@ import {
   shareFile,
 } from "@/lib/delivery";
 
+// THE DEV DEBUG SYSTEM (2026-12 mandate: "first show me real errors. on the
+// page add every developer related debugging and raw error and warning
+// catching system for dev only."): the capture singleton (console/window/
+// fetch/engine wire), the floating dev-only panel, and the render-crash
+// boundary. Dev-gated — teachers never see any of it.
+import {
+  devErrorsVisible,
+  installDevCapture,
+  recordRawError,
+} from "@/lib/devdebug";
+import DevDebugPanel from "@/components/DevDebugPanel";
+import AppErrorBoundary from "@/components/AppErrorBoundary";
+
 /** THE ONBOARDING CARD SHAPES — the guided flow's live event and the
  *  persisted message meta both map into these. */
 interface OnboardingQuestionSet {
@@ -244,6 +257,16 @@ function friendlyError(e: unknown): string {
   if (!msg) {
     return "Kuch ghalat ho gaya — dobara bhejein.";
   }
+  // THE DEV DEBUG WIRE (2026-12 mandate: "first show me real errors"): the
+  // raw text lands in the dev buffer BEFORE the words are curated, and —
+  // when the dev flag is on — the RAW line rides under the curated words on
+  // the page itself. Teachers never see it; the developer always can.
+  try {
+    recordRawError(msg, "ui");
+  } catch {
+    /* capture must never break the error path */
+  }
+  const devRaw = devErrorsVisible() ? `\n──────\n[DEV RAW] ${raw.slice(0, 900)}` : "";
   const m = msg.toLowerCase();
   // The session-rotated 404 has its own dedicated UI — pass it untouched.
   if (m.includes("not found on this server instance")) return msg;
@@ -303,14 +326,14 @@ function friendlyError(e: unknown): string {
     .replace(/\s*\{["'a-zA-Z_]*error[\s\S]*$/g, "")
     .replace(/\s{2,}/g, " ")
     .trim();
-  if (wordsOnly && wordsOnly !== msg) return wordsOnly;
+  if (wordsOnly && wordsOnly !== msg) return wordsOnly + devRaw;
   if (/\b400\b|failed.?precondition|invalid|bad.?request|location.?not.?supported/.test(m)) {
     return (
-      "Yeh message engine samajh nahi saka — thora badal kar bhejein."
+      "Yeh message engine samajh nahi saka — thora badal kar bhejein." + devRaw
     );
   }
   // Already human (backend bilingual copy etc.) — keep it.
-  return msg;
+  return msg + devRaw;
 }
 
 /**
@@ -1393,7 +1416,11 @@ export default function ChatPage() {
           if (!isRetryableStatus(status) || attempt >= RETRY_MAX_ATTEMPTS - 1) throw e;
           attempt += 1;
           announceRetry(status, attempt + 1, RETRY_MAX_ATTEMPTS, "Network");
-          await new Promise((r) => setTimeout(r, 900 * attempt));
+          // THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds
+          // more"): the client's own re-send used to pause 900ms×attempt —
+          // machine-gun tempo into the same closed window. Now twelve full
+          // seconds PLUS the old scale, every attempt.
+          await new Promise((r) => setTimeout(r, 12_000 + 900 * attempt));
           if (signal?.aborted) throw e;
         }
       }
@@ -3556,6 +3583,13 @@ export default function ChatPage() {
   const engineError =
     !!lastMessage && lastMessage.role === "assistant" && lastMessage.meta?.engine_error === true;
 
+  // THE DEV DEBUG WIRE: the apology turn's persisted RAW trace (class/code/
+  // quota class/bounded body) — rendered ONLY when the dev flag is on.
+  const devEngineDetail =
+    engineError && devErrorsVisible()
+      ? (lastMessage?.meta?.engine_error_detail as Record<string, unknown> | undefined)
+      : undefined;
+
   const retryPayload = useMemo<{
     text: string;
     files?: PendingAttachment[];
@@ -3921,6 +3955,14 @@ export default function ChatPage() {
      the right side is a document viewer and sender only; changes are
      asked for in the chat, anchored with the Mark tool. */
 
+  // THE DEV DEBUG CAPTURE (2026-12 mandate: "first show me real errors"):
+  // arms the console/window/fetch capture the moment the flag is on
+  // (?dev=1 once, or localStorage qb_dev_debug=1). Idempotent and inert
+  // for teachers — production stays silent without the flag.
+  useEffect(() => {
+    installDevCapture();
+  }, []);
+
   return (
     // THE CLIP LAW (#85, user mandate — the screenshots showed content
     // pushed off-screen and the rail's search bar clipped): `overflow-clip`
@@ -3928,7 +3970,12 @@ export default function ChatPage() {
     // (a hidden one can, programmatically: the browser's focus auto-scroll
     // and select-popups shifted the WHOLE app sideways/up). Nothing escapes
     // the viewport, and nothing can drag the frame.
+    <AppErrorBoundary>
     <div className="h-dvh flex bg-white text-zinc-900 overflow-clip">
+      {/* THE DEV DEBUG PANEL — floating, dev-only; renders nothing unless
+          the flag is on. Raw engine traces / network bodies / console live
+          here, tabbed, copyable. */}
+      <DevDebugPanel />
       {/* Desktop rail — collapsed to a slim strip (user mandate: every
           surface can close) or the full quiet rail. */}
       {railCollapsed ? (
@@ -4968,6 +5015,16 @@ export default function ChatPage() {
               </div>
             )}
 
+            {/* THE DEV RAW TRACE — the persisted engine_error_detail (class,
+                code, quota class, Google's asked wait, bounded raw body)
+                under the retry card, dev-only. "First show me real errors."
+                */}
+            {devEngineDetail && (
+              <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded-xl border border-dashed border-zinc-300 bg-zinc-50 px-3 py-2 font-mono text-[10px] leading-relaxed text-zinc-700">
+{JSON.stringify(devEngineDetail, null, 2)}
+              </pre>
+            )}
+
             {sessionGone && (
               <button
                 onClick={newPaper}
@@ -5661,5 +5718,6 @@ export default function ChatPage() {
         </div>
       )}
     </div>
+    </AppErrorBoundary>
   );
 }

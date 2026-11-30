@@ -1,5 +1,6 @@
 import { Batch, MemoryEntry, MemoryCategory } from "./types";
 import type { ExamPaperExtraction } from "./types";
+import { recordEngineEvent } from "./devdebug";
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL || "/api";
 const DEFAULT_INSTITUTION_ID = "default-institution";
@@ -995,6 +996,12 @@ export interface ComposeMessageMeta {
   suggest_camera?: boolean;
   /** The engine failed to process this turn — the UI offers a retry. */
   engine_error?: boolean;
+  /** The honest bilingual reason line (quota class / key / timeout). */
+  engine_error_reason?: string;
+  /** THE DEV DEBUG WIRE — the RAW exception trace (class, code, quota
+   *  class, Google's asked wait, bounded body) persisted with the apology
+   *  turn. Rendered only in the dev debug panel / dev flag on. */
+  engine_error_detail?: Record<string, unknown>;
   /** Agentic engine (native function calling): the model itself opened the
    *  camera, saved intake facts, and/or composed the paper this turn. */
   function_calling?: boolean;
@@ -2103,6 +2110,11 @@ export interface SkillEvent {
   /** error events — the REAL upstream engine code (429/503/…) when one
    *  surfaced; the client's curated retry/failure UI badges it verbatim. */
   upstream_status?: number;
+  /** error events — THE DEV DEBUG WIRE (2026-12: "first show me real
+   *  errors"): the backend's RAW exception trace (class, code, quota class,
+   *  Google's asked wait, bounded body). The teacher's UI never renders it;
+   *  the dev-only debug panel does. */
+  dev_debug?: Record<string, unknown>;
   /** token events — one live slice of the reply (reset=true clears the
    *  live draft: a new agent step is speaking). */
   text?: string;
@@ -2132,11 +2144,14 @@ export class StreamTurnError extends Error {
   status?: number;
   engine: boolean;
   upstream?: number;
-  constructor(message: string, opts?: { status?: number; engine?: boolean; upstream?: number }) {
+  /** The backend's raw exception trace (dev_debug) — dev panel only. */
+  devDebug?: Record<string, unknown>;
+  constructor(message: string, opts?: { status?: number; engine?: boolean; upstream?: number; devDebug?: Record<string, unknown> }) {
     super(message);
     this.status = opts?.status;
     this.engine = opts?.engine ?? false;
     this.upstream = opts?.upstream;
+    this.devDebug = opts?.devDebug;
   }
 }
 
@@ -2203,6 +2218,16 @@ export async function streamComposeTurn(
         if (onToken) onToken(ev.text || "", ev.reset === true);
         return;
       }
+      // THE DEV DEBUG WIRE (2026-12: "first show me real errors"): every
+      // status/retry/error event lands in the dev buffer with its raw
+      // payload — the curated UI stays calm, the dev sees the wire.
+      if (ev.type === "status" || ev.type === "error" || (ev.type === "skill" && ev.status !== "done")) {
+        try {
+          recordEngineEvent(ev as unknown as Record<string, unknown>);
+        } catch {
+          /* capture must never break the stream */
+        }
+      }
       if (ev.type === "final" && ev.session) finalSession = ev.session;
       onEvent(ev);
     };
@@ -2227,6 +2252,7 @@ export async function streamComposeTurn(
             status: ev.status_code ?? 503,
             engine: true,
             upstream: ev.upstream_status,
+            devDebug: ev.dev_debug,
           });
         }
       }

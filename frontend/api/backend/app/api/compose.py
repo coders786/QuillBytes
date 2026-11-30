@@ -49,7 +49,12 @@ from app.services.compose_engine import (
     _sanitize_user_key,
 )
 from app.services.compose_agent import run_agent_turn, _rotating, _get_or_build_client
-from app.services.dispatch import parse_retry_delay, quota_kind, upstream_status_code
+from app.services.dispatch import (
+    error_wire_trace,
+    parse_retry_delay,
+    quota_kind,
+    upstream_status_code,
+)
 from app.services.gemini_provider import _ensure_sdk
 from app.services import document_architect as arch
 from app.services import templates_library
@@ -952,6 +957,13 @@ def _apology_turn(
     apology NAMES it — 'I hit a snag' alone read as a lie by the teacher
     whose quota was visibly burning."""
     reason = _honest_engine_reason(exc)
+    # THE DEV DEBUG WIRE (2026-12 mandate: "first show me real errors — every
+    # developer related debugging and raw error and warning catching system
+    # for dev only"): the curated words stay; the RAW exception trace (class,
+    # code, quota class, Google's asked wait, bounded body) rides the meta so
+    # the dev-only debug panel can show what the wire ACTUALLY said. Hidden
+    # from the teacher's bubbles; visible in the dev panel.
+    dev_trace = error_wire_trace(exc)
     _append(
         db,
         s,
@@ -959,7 +971,11 @@ def _apology_turn(
         "I hit a snag on my side — please send that again in a moment. "
         "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.)"
         + (f" {reason}" if reason else ""),
-        meta={"engine_error": True, **({"engine_error_reason": reason} if reason else {})},
+        meta={
+            "engine_error": True,
+            **({"engine_error_reason": reason} if reason else {}),
+            **({"engine_error_detail": dev_trace} if dev_trace else {}),
+        },
     )
     _auto_title(s, teacher_text)
     db.commit()
@@ -1231,6 +1247,7 @@ def send_compose_message_stream(
                     events.put({
                         "type": "error", "status_code": 422,
                         "detail": "That photo couldn't be read — try sending it again.",
+                        "dev_debug": error_wire_trace(_vexc),
                     })
                     return
                 _apology_turn(db, s, text, exc=_vexc)
@@ -1242,6 +1259,7 @@ def send_compose_message_stream(
                         "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.) "
                         + tag
                     ),
+                    "dev_debug": error_wire_trace(_vexc),
                 })
                 return
             except Exception as exc:  # noqa: BLE001 — FIX-2 apology + honest error event
@@ -1251,6 +1269,9 @@ def send_compose_message_stream(
                 # error bubble — machine junk where words should be). The
                 # verbatim code rides `status_code`/`upstream_status` for the
                 # curated retry card; the words stay bilingual and clean.
+                # THE DEV DEBUG WIRE: the RAW trace (class/code/quota class/
+                # asked wait/bounded body) rides `dev_debug` for the dev-only
+                # debug panel — the words stay clean, the dev sees everything.
                 upstream = upstream_status_code(exc)
                 tag = f"[{exc.__class__.__name__}" + (f" {upstream}" if upstream else "") + "]"
                 events.put({
@@ -1261,6 +1282,7 @@ def send_compose_message_stream(
                         "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.) "
                         + tag
                     ),
+                    "dev_debug": error_wire_trace(exc),
                 })
                 return
             _persist_turn_result(db, s, result, text)
@@ -1289,6 +1311,7 @@ def send_compose_message_stream(
             events.put({
                 "type": "error", "status_code": 503,
                 "detail": f"[{exc.__class__.__name__}] unexpected stream failure",
+                "dev_debug": error_wire_trace(exc),
             })
         finally:
             events.put(None)

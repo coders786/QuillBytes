@@ -39,7 +39,7 @@ session) surface honestly on the FIRST hit — no theater, no burned time.
 import json
 import re
 import time
-from typing import Any, Callable, List, Optional
+from typing import Any, Callable, Dict, List, Optional
 
 # Codes a second attempt can actually heal. Everything else (400/401/403/
 # 404/413/422) is a hard truth: fail fast on the first hit.
@@ -48,11 +48,23 @@ RETRYABLE_STATUS_CODES = {408, 409, 425, 429, 500, 502, 503, 504}
 # The curated UI promises a bounded ride: one first try + two visible
 # retries, announced each time.
 DISPATCH_MAX_ATTEMPTS = 3
-_DISPATCH_BACKOFF_S = (1.0, 2.5)  # pause before attempt 2, before attempt 3
+# THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds more"): the
+# blip pauses were (1.0, 2.5) — machine-gun tempo. Now (13.0, 14.5): every
+# non-429 retry waits twelve full seconds more before re-firing.
+_DISPATCH_BACKOFF_S = (13.0, 14.5)  # pause before attempt 2, before attempt 3
 
 # THE QUOTA WINDOW (#58): a 429's window is real time, not a blip. Wait
 # what Google asked for (bounded) or an honest exponential; both stay far
 # under the compose turn's watchdog so the ride still heals inside one turn.
+#
+# THE +12s SLOWDOWN LAW (2026-12, the teacher's mandate: "slow the retry
+# by 12 seconds more"): every pause this module computes now carries TWELVE
+# extra seconds of slack — the blip pauses, the no-retryDelay quota
+# fallbacks, AND Google's own parsed windows (a named 34s window is waited
+# 46s: Google's body is a floor, never a target, and re-firing a window
+# half-open is the exact "constantly showing rate limiting" the teacher
+# kept reading). The fast-fail CLASS boundary below is untouched — waiting
+# longer is safe, re-firing early is not.
 #
 # THE 34s WINDOW LAW (the 2026-12 research round, "still not slowed and not
 # solved"): the old 25s cap re-fired a ride whose parsed retryDelay was 34s
@@ -62,8 +74,10 @@ _DISPATCH_BACKOFF_S = (1.0, 2.5)  # pause before attempt 2, before attempt 3
 # cap rises to 45s: any window the wire names up to 45s is waited FULLY
 # (never re-fired half-open), and anything longer still fast-fails into
 # the long-window class (is_long_quota_window) instead of burning rides.
-_QUOTA_BACKOFF_S = (5.0, 12.0)
+_QUOTA_BACKOFF_S = (17.0, 24.0)
 _QUOTA_MAX_WAIT_S = 45.0
+_QUOTA_WAIT_SLACK_S = 12.0  # THE +12s LAW — every real wait ends 12s calmer
+_QUOTA_WAIT_CAP_S = 75.0    # asked window + slack, hard-capped for the turn watchdog
 
 # A code hiding in a message like "429 Resource exhausted" or
 # "503 UNAVAILABLE. {'error': ...}" — bounded to the front of the message
@@ -173,9 +187,9 @@ def quota_kind(exc: Optional[BaseException]) -> Optional[str]:
 
 def dispatch_backoff_s(code: Optional[int], attempt: int, exc: Optional[BaseException] = None) -> float:
     """Seconds to pause before the next attempt. A 429 waits its real
-    window (Google's retryDelay, bounded — never the token-level instant
-    retry that burned the quota harder); every other retryable code keeps
-    the snappy blip pause. Deterministic except for a ±15% jitter so
+    window (Google's retryDelay + THE +12s slack — Google's body is a
+    floor, never a target) — bounded; every other retryable code keeps the
+    slowed blip pause. Deterministic except for a ±15% jitter so
     concurrent teachers never retry in lockstep."""
     import random as _random
 
@@ -183,7 +197,12 @@ def dispatch_backoff_s(code: Optional[int], attempt: int, exc: Optional[BaseExce
     if code == 429:
         asked = parse_retry_delay(exc)
         if asked is not None:
-            base = min(max(asked, 1.0), _QUOTA_MAX_WAIT_S)
+            # THE +12s LAW: wait Google's named window FULLY, then twelve
+            # more seconds of slack — never re-fire a window half-open.
+            base = min(
+                max(asked + _QUOTA_WAIT_SLACK_S, 1.0),
+                _QUOTA_WAIT_CAP_S,
+            )
         else:
             base = _QUOTA_BACKOFF_S[min(attempt - 1, len(_QUOTA_BACKOFF_S) - 1)]
     else:
@@ -191,7 +210,7 @@ def dispatch_backoff_s(code: Optional[int], attempt: int, exc: Optional[BaseExce
     jitter = base * 0.15
     out = max(0.2, base + _random.uniform(-jitter, jitter))
     if code == 429:
-        out = min(out, _QUOTA_MAX_WAIT_S + 1.0)  # the jitter never inflates a quota wait
+        out = min(out, _QUOTA_WAIT_CAP_S + 1.0)  # the jitter never inflates a quota wait
     return out
 
 
@@ -199,6 +218,44 @@ def is_quota_error(code: Optional[int]) -> bool:
     """True for 429-class (RESOURCE_EXHAUSTED) — the curated UI words it as
     a quota limit, not a network hiccup."""
     return code == 429
+
+
+# THE DEV DEBUG WIRE (2026-12 mandate: "first show me real errors — every
+# developer related debugging and raw error catching"): the curated words
+# stay for the teacher, but a BOUNDED raw trace of the real exception now
+# rides every failure so the dev-only debug panel can show what the wire
+# actually said. Raw bodies are trimmed to 1200 chars; keys never ride.
+_RAW_BODY_MAX_CHARS = 1200
+
+
+def error_wire_trace(exc: Optional[BaseException]) -> Dict[str, Any]:
+    """The raw-error envelope for the dev debug panel: class name, HTTP-ish
+    code, quota class, Google's asked wait, and the bounded raw body.
+    Best-effort — a tracing hiccup must never mask the real error."""
+    if exc is None:
+        return {}
+    out: Dict[str, Any] = {}
+    try:
+        out["class"] = exc.__class__.__name__
+        code = upstream_status_code(exc)
+        if code is not None:
+            out["code"] = code
+        try:
+            kind = quota_kind(exc)
+            if kind:
+                out["quota_kind"] = kind
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            asked = parse_retry_delay(exc)
+            if asked is not None:
+                out["retry_delay_s"] = asked
+        except Exception:  # noqa: BLE001
+            pass
+        out["body"] = " ".join(str(exc).split())[:_RAW_BODY_MAX_CHARS]
+    except Exception:  # noqa: BLE001 — tracing never breaks the wire
+        pass
+    return out
 
 
 # A code hiding in a message like "429 Resource exhausted" or
