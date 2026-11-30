@@ -315,7 +315,10 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> L
             if key_cooldown_remaining(key) > 0.0:
                 continue  # this key's quota window is still closed
             if _ki and _last_err is not None:
-                time.sleep(0.5)  # the sibling beat — never an instant re-fire
+                # THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds
+                # more"): the sibling beat was 0.5s — now 12.5s, never an
+                # instant re-fire into the same per-project window.
+                time.sleep(12.5)  # the sibling beat — never an instant re-fire
             try:
                 client = _get_or_build_client(key, settings.SOURCE_SEARCH_TIMEOUT_S * 1000)
                 resp = client.models.generate_content(

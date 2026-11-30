@@ -2328,8 +2328,12 @@ def _walk_pace(seconds: float) -> None:
     time.sleep(seconds)
 
 
-_KEY_WALK_PACE_429_S = 1.5   # the beat before the next sibling probe on a quota hit
-_KEY_WALK_PACE_OTHER_S = 0.75  # the beat on 5xx/transport (capacity-storm pacing)
+# THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds more"): the
+# sibling beats were 1.5s/0.75s — now 13.5s/12.75s — every walk step waits
+# twelve full seconds more, so a multi-key walk can never machine-gun the
+# same per-project window.
+_KEY_WALK_PACE_429_S = 13.5   # the beat before the next sibling probe on a quota hit
+_KEY_WALK_PACE_OTHER_S = 12.75  # the beat on 5xx/transport (capacity-storm pacing)
 
 
 def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:

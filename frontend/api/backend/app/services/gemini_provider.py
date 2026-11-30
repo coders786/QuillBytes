@@ -3216,8 +3216,10 @@ class GeminiDocumentProvider:
                 # Give the demand spike one short, bounded window to clear and
                 # fire the corrective call once more — losing an otherwise-good
                 # page to a stale 503 costs more than the wait.
+                # THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds
+                # more"): the corrective-pass window was 8s — now 20s.
                 if any(sig in err_msg for sig in ("503", "429", "UNAVAILABLE", "RESOURCE_EXHAUSTED")):
-                    time.sleep(8.0)
+                    time.sleep(20.0)
                     try:
                         raw3 = retry_fn()
                         in_tokens += int(getattr(retry_fn, "last_in", 0) or 0)

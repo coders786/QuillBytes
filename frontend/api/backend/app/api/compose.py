@@ -931,6 +931,17 @@ def _honest_engine_reason(exc: Optional[BaseException]) -> str:
             "Wajah: Gemini key nahi chali (401/403) — Settings me apni "
             "key check karein."
         )
+    # THE MISSING-KEY TRUTH (2026-12, the dev panel caught it live: an
+    # engine turn whose REAL body was "No API key was provided..." surfaced
+    # for thirteen rounds as a generic engine failure — the raw body rode
+    # nowhere). Google's no-key / bad-key wording now names itself.
+    body_l = " ".join(str(exc).split())[:600].lower()
+    if "no api key" in body_l or "api key not valid" in body_l or "api key was provided" in body_l:
+        return (
+            "Wajah: koi Gemini key ride nahi hui (server ki key missing hai "
+            "ya invalid) — Settings me apni Gemini key lagayen ya server "
+            "env (GEMINI_API_KEY) theek karain."
+        )
     if "timeout" in name or "deadline" in name:
         return (
             "Wajah: turn ka waqt khatam ho gaya — bara kaam tha; dobara "
