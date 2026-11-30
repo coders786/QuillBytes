@@ -355,10 +355,13 @@ def test_architect_thinking_override_lands_on_current_models():
 
 def test_paper_route_constants_pin_the_two_engines():
     """The auto paper route: vision turns (photo/PDF/OCR) ride the
-    vision-strong brain; plain text rides the fast production author. Both
-    constants stay pinned — the turn router and /api/health read them."""
+    vision-strong brain; plain text rides the quota-funded lite author
+    (the 2026-12 quota-evidence law: the old gemini-3.5-flash default had
+    NO free-tier allocation and opened every plain paper turn with a
+    guaranteed failure). Both constants stay pinned — the turn router and
+    /api/health read them."""
     assert ca.PAPER_MODEL_VISION == "gemini-3.6-flash"
-    assert ca.PAPER_MODEL_PLAIN == "gemini-3.5-flash"
+    assert ca.PAPER_MODEL_PLAIN == "gemini-3.5-flash-lite"
     assert ca.DEFAULT_PAPER_MODEL == "auto"
 
 

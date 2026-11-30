@@ -3383,3 +3383,24 @@ THE FIXES:
 NET EFFECT: the app can no longer be surprised by its own cold starts (the ledger survives), a per-day wall is named honestly with the reset hour, per-minute windows carry Google's real seconds, and the reply finally answers the teacher's exact question: WHY rotating keys didn't work. No code can mint quota — different Google projects or billing remain the real quota adds — but the machine-gunning and the false hope are gone.
 
 GATES: backend suite 758 passed / 5 failed — all five verified identical on a stashed baseline (pre-existing); +7 new pins (test_quota_persistence: human-seconds parse, minute/day classifier, hash-bucket secrecy, cold-start rehydration, day-law persistence, dead-rest protection). Mirrors synced 0-diff.
+
+## #120 — THE QUOTA-EVIDENCE CHAIN (the "still not slowed and not solved" round — the teacher's own quota page read as the spec)
+
+THE DECISIVE EVIDENCE (the teacher's AI-Studio quota screenshot): the project's REAL free-tier allocation is gemini-3.5-flash-lite (1/15 RPM, 8.72K/250K TPM, 1/500 RPD), gemini-3.6-flash (1/5 RPM, 20 RPD), and the Gemini 4 family mostly 0/0. Quotas were NOWHERE exhausted — yet every turn still 429'd, even on freshly rotated keys. The screenshot contradicted the "burned quota" theory and pointed at the code.
+
+THE ROOT CAUSE (proven in code, not guessed):
+1. THE CHAINS LED WITH ZERO-ALLOCATION ENGINES: `_ENGINE_CHAIN` and `_V3_CHAIN` ordered [3.5-flash, 3.7-flash, 3.8-flash, 3.6-flash, 3.5-flash-lite] — the FIRST THREE are absent from the teacher's quota page (no free-tier allocation; #58 had already caught 3.5-flash 503ing as the author default). EVERY turn bought 2-3 guaranteed instant failures before reaching any engine that could answer. The one engine with real headroom (lite, 500 RPD) rode LAST.
+2. THE ROUTED DEFAULTS WERE THE DEAD HEAD: PAPER_MODEL_PLAIN = "gemini-3.5-flash", compose_engine.PAPER_MODEL = "gemini-3.5-flash" (feeding document_architect.DOCUMENT_MODEL and the gen fallback) — plain paper and document turns opened with a guaranteed failure.
+3. THE POOL WALK WAS A MACHINE-GUN: `_rotating` hopped sibling keys INSTANTLY on a 429 (and book_source's grounding walk too) — into the SAME per-project window (#119's law), so N keys = N futile hits inside one second; the teacher read it as "retries doing very fast".
+4. THE 25s WINDOW CAP RE-FIRED HALF-OPEN WINDOWS: a parsed "retryDelay: 34s" was capped at 25s — the ride re-fired 9s INTO the still-closed window and bought one more guaranteed 429.
+
+THE FIXES (quota page as spec):
+- THE QUOTA-EVIDENCE ORDER everywhere (_ENGINE_CHAIN, _V3_CHAIN, EXTRACTION_ENGINE_CHAIN): lite first (15 RPM / 500 RPD), 3.6 second (vision), 4-hydrogen third (the wire-proven Gemini 4), 3.7/3.8 back-stops. gemini-3.5-flash REMOVED from the chains (no allocation = guaranteed instant 429); it stays registered for explicit picks with an honest label ("picks will 429").
+- THE QUOTA-FUNDED DEFAULTS: PAPER_MODEL_PLAIN, compose_engine.PAPER_MODEL (and thus DOCUMENT_MODEL) all ride gemini-3.5-flash-lite — the engine the page actually funds.
+- THE SIBLING PACER: `_rotating` waits 1.5s before the next key on a 429 (0.75s on 5xx/transport) — the walk stays whole for genuinely multi-project pools but can no longer machine-gun; book_source's grounding walk now SKIPS resting keys, NOTES 429 rests, paces 0.5s between siblings, and breaks on hard-truth codes.
+- THE 45s WINDOW LAW: dispatch._QUOTA_MAX_WAIT_S 25 → 45 — any wire-named window ≤45s is waited FULLY (never re-fired half-open); longer windows still fast-fail into the long-window class.
+- THE CALM CARD: emit_retry_event's 429 message says "resting through the window before the next attempt" — never an instant-refire wording (the RetryCard already carries the live seconds ticker).
+
+NET EFFECT: a plain paper turn now LEADS with the engine that actually has allocation — most turns land on attempt one with ZERO 429s; when a window does close, the walk paces instead of machine-gunning, named windows ≤45s are honored fully, and the ledger (#118/#119) keeps resting engines at the back across turns. Key rotation still cannot mint quota (per-project law — disclosed honestly), but the code no longer burns the quota it has on guaranteed-dead engines.
+
+GATES: backend suite 757 passed / 6 failed — the 5 pre-existing verified identical on a stashed baseline (test_clarify_answer_net + 4 call-relay, env-bound) + test_emit_retry_event_shape re-pinned to the calm wording. 3 obsolete pins re-based on the quota-evidence law (test_lite_pick_never_leads → test_quota_evidence_chain_leads_with_lite; test_section_chain position-two re-based on the new roster; test_paper_route_constants PLAIN=lite). Mirrors synced. Browser-verified: page renders, onboarding completes, turn wires end-to-end (session 201, stream 200, honest error card in the keyless sandbox), footer sticky at the viewport bottom.

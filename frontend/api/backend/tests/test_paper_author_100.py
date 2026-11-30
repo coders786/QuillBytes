@@ -543,14 +543,14 @@ def test_author_transport_death_falls_back_to_blocking():
 
 
 def test_section_chain_reaches_lite_at_position_two():
-    """THE STORM LAW (the live oracle, 2026-11-26): 3.5/3.7/3.8-flash all
-    503'd 'high demand' while gemini-3.5-flash-lite answered in 598ms — and
-    the section walk (dispatch default: 3 attempts) exhausted at index 3,
-    NEVER REACHING lite at index 4. The section chain now carries lite at
-    position TWO and rides the chain's FULL length."""
-    chain = ca._EngineChain("gemini-3.5-flash", prefer="gemini-3.5-flash-lite")
-    assert chain.models[0] == "gemini-3.5-flash"  # the routed pick rides first
-    assert chain.models[1] == "gemini-3.5-flash-lite"  # the storm engine second
+    """THE STORM LAW (the live oracle, 2026-11-26) kept, re-based on the
+    quota-evidence chain (2026-12): the routed pick rides FIRST, the lite
+    brain (the one engine with real free-tier headroom) rides at position
+    TWO behind it, and the chain's FULL roster rides. A routed pick outside
+    the roster (the old 3.5-flash default) still leads explicitly."""
+    chain = ca._EngineChain("gemini-3.6-flash", prefer="gemini-3.5-flash-lite")
+    assert chain.models[0] == "gemini-3.6-flash"  # the routed pick rides first
+    assert chain.models[1] == "gemini-3.5-flash-lite"  # the quota-funded engine second
     assert len(chain.models) == len(ca._ENGINE_CHAIN)  # the full roster rides
     assert ca._EngineChain("gemini-3.5-flash-lite").models[0] == "gemini-3.5-flash-lite"
     # an explicit pick outside the roster still leads; lite still sits second

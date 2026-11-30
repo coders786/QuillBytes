@@ -53,8 +53,17 @@ _DISPATCH_BACKOFF_S = (1.0, 2.5)  # pause before attempt 2, before attempt 3
 # THE QUOTA WINDOW (#58): a 429's window is real time, not a blip. Wait
 # what Google asked for (bounded) or an honest exponential; both stay far
 # under the compose turn's watchdog so the ride still heals inside one turn.
+#
+# THE 34s WINDOW LAW (the 2026-12 research round, "still not slowed and not
+# solved"): the old 25s cap re-fired a ride whose parsed retryDelay was 34s
+# — 9 seconds INTO the still-closed window — so every such ride bought one
+# more guaranteed 429 and the teacher read the limit as CONSTANT. Free-tier
+# per-minute bodies commonly answer "retryDelay: 26s..34s", so the honor
+# cap rises to 45s: any window the wire names up to 45s is waited FULLY
+# (never re-fired half-open), and anything longer still fast-fails into
+# the long-window class (is_long_quota_window) instead of burning rides.
 _QUOTA_BACKOFF_S = (5.0, 12.0)
-_QUOTA_MAX_WAIT_S = 25.0
+_QUOTA_MAX_WAIT_S = 45.0
 
 # A code hiding in a message like "429 Resource exhausted" or
 # "503 UNAVAILABLE. {'error': ...}" — bounded to the front of the message
@@ -232,6 +241,19 @@ def emit_retry_event(
     if not callable(emit):
         return
     try:
+        # THE CALM CARD (the 2026-12 round, "still not slowed"): a 429 card
+        # must never read like an instant re-fire — the ride is resting
+        # through Google's window first, and the words say so.
+        if code == 429:
+            message = (
+                f"{label} hit the quota limit (429) — resting through the "
+                f"window before the next attempt ({next_attempt} of {max_attempts})…"
+            )
+        else:
+            message = (
+                f"{label} returned {code if code else 'a network error'} — "
+                f"retrying (attempt {next_attempt} of {max_attempts})…"
+            )
         emit({
             "type": "status",
             "phase": "retry",
@@ -239,10 +261,7 @@ def emit_retry_event(
             "max_attempts": max_attempts,
             "status_code": code,
             "label": label,
-            "message": (
-                f"{label} returned {code if code else 'a network error'} — "
-                f"retrying (attempt {next_attempt} of {max_attempts})…"
-            ),
+            "message": message,
         })
     except Exception:  # noqa: BLE001 — announcing must never kill a turn
         pass

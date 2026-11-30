@@ -86,14 +86,25 @@ _CONTENT_WALL_S = 220.0
 _LAYOUT_WALL_S = 220.0
 _REPAIR_WALL_S = 120.0
 
-# THE STRONG-FIRST CHAIN — the paper brain rides the strongest healthy
-# engine; lite never leads the paper (it only skims).
+# THE QUOTA-EVIDENCE CHAIN — the paper brain rides the engine the project's
+# quota page actually funds FIRST; the old "lite never leads" doctrine died
+# the day the quota page proved the big engines carry no free allocation
+# (an order that opens every ride with three guaranteed 429s lands nothing).
 _V3_CHAIN: List[str] = [
-    "gemini-3.5-flash",
+    # THE QUOTA-EVIDENCE ORDER (2026-12, the teacher's own quota page —
+    # "rotated apis of my own and didn't work all 429"): the old strong-first
+    # order led with gemini-3.5-flash → 3.7 → 3.8, engines the project has NO
+    # free-tier allocation for — three guaranteed instant 429s before any
+    # ride could land, and key rotation could never help (quota is per
+    # PROJECT). The order now leads with the engine the quota page actually
+    # funds (lite: 15 RPM / 500 RPD), then the vision brain, then the one
+    # proven Gemini 4; 3.7/3.8 are back-stops. The ledger reorder in _chain()
+    # still moves any engine the wire just closed to the BACK.
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
     "gemini-3.7-flash",
     "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
 ]
 
 

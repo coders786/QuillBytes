@@ -69,12 +69,15 @@ COMPOSER_MODEL = "gemini-3.5-flash-lite"  # the CHAT loop — cheap, fast, tool-
 # visible reasoning (the strip shows the plan, the language read, the lane
 # pick) while the paper ask keeps its HIGH floor (see smart_route_chat_model).
 COMPOSER_THINKING = "medium"
-# The paper itself is composed by the APPROPRIATE model: gemini-3.5-flash
-# — a full step up from the lite CHAT loop (better Sindhi + structure), yet
-# fast and steady enough that a complete paper JSON always lands inside the
-# serverless window. Found live: 3.7-flash + long JSON swung 100s -> 280s+
-# and 504'd the function cap; 3.5-flash is the engine the deadline holds.
-PAPER_MODEL = "gemini-3.5-flash"
+# The paper itself is composed by the APPROPRIATE model. THE QUOTA-EVIDENCE
+# LAW (2026-12, the teacher's own quota page): the old gemini-3.5-flash pick
+# — "fast and steady enough" — has NO free-tier allocation on the project,
+# so every compose/document turn opened with a guaranteed failure before any
+# chain could hop. The lite brain is the engine the quota page actually
+# funds (15 RPM / 250K TPM / 500 RPD), it is FASTER than 3.5-flash (the old
+# deadline finding was against 3.7's 280s swings — lite is nowhere near it),
+# and it is the same brain the chat loop already rides successfully.
+PAPER_MODEL = "gemini-3.5-flash-lite"
 CALL_TIMEOUT_MS = 150_000
 # THE MAX-CEILING LAW (user mandate, 2026-12: "increase the cap of tokens to
 # max"): the Flash family's wire maximum — thoughts count INSIDE this budget

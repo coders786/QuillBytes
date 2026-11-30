@@ -265,7 +265,11 @@ def smart_route_chat_model(
 PAPER_MODEL_REGISTRY: Dict[str, str] = {
     "auto": "Smart — routes itself per turn (default)",
     "gemini-3.5-flash-lite": "Flash-Lite — latest lite engine, lightest + fastest",
-    "gemini-3.5-flash": "Author engine — fast, reliable",
+    # THE QUOTA-EVIDENCE NOTE (2026-12): 3.5-flash stays REGISTERED for an
+    # explicit teacher pick, but the quota page shows the project carries no
+    # free-tier allocation for it — every pick is a dead-end ride. The label
+    # says so honestly; the auto route never routes to it.
+    "gemini-3.5-flash": "Flash — no free-tier allocation on this project (quota page 2026-12): picks will 429",
     "gemini-3.6-flash": "Flash 3.6 — vision-strong",
     "gemini-3.7-flash": "Flash 3.7 — strongest (slower on heavy documents)",
     "gemini-3.8-flash": "Flash 3.8 — newest",
@@ -298,7 +302,12 @@ DEFAULT_PAPER_MODEL = "auto"
 # (user mandate 2026-11-24: "use code execution on paper model" — the
 # engine that thinks is the engine that reads and writes, no handoff).
 PAPER_MODEL_VISION = "gemini-3.6-flash"  # photo/PDF/OCR-ask turns
-PAPER_MODEL_PLAIN = "gemini-3.5-flash"  # plain-text authoring turns
+# THE QUOTA-EVIDENCE DEFAULT (2026-12, the teacher's quota page): the plain
+# author rode gemini-3.5-flash — an engine the project has no free-tier
+# allocation for — so EVERY plain paper turn opened with a guaranteed
+# failure before the chain could hop anywhere. The default is the engine
+# the quota page actually funds: the lite brain (15 RPM / 500 RPD).
+PAPER_MODEL_PLAIN = "gemini-3.5-flash-lite"  # plain-text authoring turns
 
 
 def resolve_paper_model(raw: Optional[str]) -> str:
@@ -1955,12 +1964,30 @@ _KEY_LEVEL_400_MARKERS = (
 # chain, and the hop is ANNOUNCED on the stream. The chain cursor persists
 # per process (like the key pool's) so consecutive turns start on the model
 # that last answered.
+# THE QUOTA-EVIDENCE CHAIN (the 2026-12 research round — the teacher's own
+# AI-Studio quota page, "rotated apis of my own and didn't work all 429"):
+# the OLD order led with gemini-3.5-flash → 3.7 → 3.8 — three engines the
+# project has NO free-tier allocation for (they are absent from the quota
+# page; #58 separately caught 3.5-flash 503ing as the author default), so
+# EVERY turn bought 3 instant failures before reaching an engine that could
+# answer, and rotating keys changed nothing (quota is PER PROJECT —
+# dispatch.quota_kind). The order now rides the quota page's truth:
+#   1. gemini-3.5-flash-lite — 15 RPM / 250K TPM / 500 RPD: the ONLY engine
+#      with real headroom; most turns must land here on attempt one.
+#   2. gemini-3.6-flash — 5 RPM / 20 RPD, vision-strong (photos/PDFs).
+#   3. gemini-4-hydrogen — 5 RPM / 20 RPD, the one Gemini 4 the wire probe
+#      passed (2026-11-26).
+#   4-5. 3.7/3.8-flash — back-stops only.
+# gemini-3.5-flash is REMOVED from the chain: an engine with no allocation
+# is a guaranteed instant 429 on every ride — the dead head the ledger kept
+# re-leading with. The model-429 ledger (_healthy_chain below) still moves
+# any engine the wire just closed to the BACK on top of this order.
 _ENGINE_CHAIN: List[str] = [
-    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
+    "gemini-4-hydrogen",
     "gemini-3.7-flash",
     "gemini-3.8-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
 ]
 _ENGINE_CHAIN_CURSOR = {"i": 0}
 
@@ -2287,6 +2314,23 @@ def _is_key_level_failure(exc: BaseException) -> bool:
     return any(marker in msg for marker in _KEY_LEVEL_400_MARKERS)
 
 
+# THE SIBLING PACER (the 2026-12 round, "still not slowed"): when one key
+# answers 429 and the walk hands the probe to the NEXT pool key, the old
+# walk fired it INSTANTLY — a 6-key pool machine-gunned 6 wire hits inside
+# one second into (per Google's own law) the SAME per-project window, which
+# is the exact shape the teacher screenshotted as "retries doing very fast".
+# Now every sibling probe on a retryable failure waits a real beat first:
+# the walk is still whole (multi-project pools keep their survival — the
+# 2026-11-17 live finding), but it can no longer read as a machine-gun.
+# Module-level so tests can freeze time.
+def _walk_pace(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+_KEY_WALK_PACE_429_S = 1.5   # the beat before the next sibling probe on a quota hit
+_KEY_WALK_PACE_OTHER_S = 0.75  # the beat on 5xx/transport (capacity-storm pacing)
+
+
 def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
     """Run `fn(client)` across the KEY POOL — the pool exists precisely to
     survive per-key 429/503 velocity limits (found live 2026-11-17: the
@@ -2381,6 +2425,19 @@ def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
                     raise
             elif not is_retryable_status(code):
                 raise
+            else:
+                # THE SIBLING PACER: the next probe waits a real beat (1.5s
+                # on a quota hit — the per-project window is shared, so an
+                # instant sibling probe is a guaranteed futile hit; 0.75s on
+                # the capacity-storm class). The walk stays whole for pools
+                # that genuinely span projects — it just stops reading as a
+                # machine-gun.
+                try:
+                    _walk_pace(
+                        _KEY_WALK_PACE_429_S if code == 429 else _KEY_WALK_PACE_OTHER_S
+                    )
+                except Exception:  # noqa: BLE001 — pacing must never kill the walk
+                    pass
     # every key failed with a retryable status — the next outer attempt
     # (run_with_visible_retry keeps announcing) starts one key ahead
     _POOL_CURSOR["i"] = (start + 1) % n

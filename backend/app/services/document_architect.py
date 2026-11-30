@@ -37,7 +37,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.services.compose_engine import PAPER_MODEL
 
-DOCUMENT_MODEL = PAPER_MODEL  # gemini-3.5-flash — the author engine
+DOCUMENT_MODEL = PAPER_MODEL  # the quota-funded lite author (quota-evidence law, 2026-12)
 MAX_DOCUMENT_TOKENS = 32_000  # a complete multi-page A4 html needs headroom
 MAX_VERSIONS = 8  # versioned states kept per document artifact
 

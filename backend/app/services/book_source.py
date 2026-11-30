@@ -41,7 +41,8 @@ import httpx
 
 from app.config import settings
 from app.models.source_cache import SourceCache
-from app.services.compose_engine import _candidate_keys
+from app.services.compose_engine import _candidate_keys, key_cooldown_remaining, note_key_429
+from app.services.dispatch import is_retryable_status, upstream_status_code
 from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
 
 log = logging.getLogger("sonardocs.book_source")
@@ -301,8 +302,20 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> L
         # on three dead keys while four live ones sat waiting. A search is
         # ONE call per key — walk the WHOLE pool before declaring the wire
         # dead.
-        last_exc: Optional[BaseException] = None
-        for key in keys:
+        #
+        # THE PACED WALK (the 2026-12 round, "still not slowed and not
+        # solved"): the walk also SKIPS keys already resting inside their
+        # quota window (compose_engine's cooldown map — a key the wire just
+        # 429'd is not probed again), NOTES every 429 so the NEXT walk skips
+        # that key, and waits a real beat between sibling probes — a 6-key
+        # pool can no longer machine-gun 6 hits into the same per-project
+        # window inside one second.
+        _last_err: Optional[BaseException] = None
+        for _ki, key in enumerate(keys):
+            if key_cooldown_remaining(key) > 0.0:
+                continue  # this key's quota window is still closed
+            if _ki and _last_err is not None:
+                time.sleep(0.5)  # the sibling beat — never an instant re-fire
             try:
                 client = _get_or_build_client(key, settings.SOURCE_SEARCH_TIMEOUT_S * 1000)
                 resp = client.models.generate_content(
@@ -347,13 +360,25 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> L
                 if out:
                     return out[:max_results]
             except Exception as exc:  # noqa: BLE001 — walk the key pool
-                last_exc = exc
+                _last_err = exc
                 _LAST_SEARCH_ERROR["gemini"] = (
                     f"{exc.__class__.__name__}: {str(exc)[:220]}"
                 )
+                # THE QUOTA REST: a 429'd key rests for its real window (the
+                # cooldown map + the persistent ledger) so the NEXT search
+                # walk skips it instead of firing into the closed window.
+                if upstream_status_code(exc) == 429:
+                    try:
+                        note_key_429(key)
+                    except Exception:  # noqa: BLE001 — the rest must never kill the walk
+                        pass
+                elif not is_retryable_status(upstream_status_code(exc)):
+                    # a hard truth (auth/payload) — the next key will answer
+                    # it the same way; walking further only burns quota.
+                    break
                 continue
-        if last_exc is not None:
-            log.warning("gemini source search failed: %s", last_exc.__class__.__name__)
+        if _last_err is not None:
+            log.warning("gemini source search failed: %s", _last_err.__class__.__name__)
         else:
             _LAST_SEARCH_ERROR["gemini"] = "grounding answered with no chunks"
     except Exception as exc:  # noqa: BLE001 — the outer guard keeps the record too

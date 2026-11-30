@@ -70,16 +70,16 @@ from app.services.dispatch import (
 # THE EXTRACTION ENGINE CHAIN (#58): the OCR engine rides the same
 # per-model-capacity law the compose agent rides — a retryable failure
 # (429 quota window / 503 model down) hands the next attempt to the NEXT
-# model in this health-ordered chain, announced on the stream. The live
-# probe caught gemini-3.7-flash 503ing the deployed pool once already
-# (#57 caught it for voice) — the extraction never dies on one sick model
-# while four healthy engines sit idle.
+# model in this health-ordered chain, announced on the stream.
+# THE QUOTA-EVIDENCE ORDER (2026-12, the teacher's quota page): the old
+# order led 3.7 → 3.8 → 3.5-flash — engines with no free-tier allocation on
+# the project, so every extraction opened with guaranteed failures. The
+# quota-funded engines lead; 3.7/3.8 are back-stops.
 EXTRACTION_ENGINE_CHAIN: List[str] = [
+    "gemini-3.5-flash-lite",
+    "gemini-3.6-flash",
     "gemini-3.7-flash",
     "gemini-3.8-flash",
-    "gemini-3.5-flash",
-    "gemini-3.6-flash",
-    "gemini-3.5-flash-lite",
 ]
 
 logger = logging.getLogger(__name__)

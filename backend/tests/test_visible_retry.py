@@ -119,7 +119,10 @@ def test_upstream_code_extraction():
 
 
 def test_emit_retry_event_shape():
-    """The wire event the client's curated card renders from."""
+    """The wire event the client's curated card renders from. THE CALM CARD
+    (the 2026-12 round, "still not slowed"): a 429 card never reads like an
+    instant re-fire — it says the ride is resting through the quota window
+    first, with the attempt counter intact."""
     sink = []
     emit_retry_event(sink.append, "Gemini", 429, 2, 3)
     ev = sink[0]
@@ -128,7 +131,13 @@ def test_emit_retry_event_shape():
     assert ev["status_code"] == 429
     assert ev["attempt"] == 2
     assert ev["max_attempts"] == 3
-    assert "retrying" in ev["message"] and "2 of 3" in ev["message"]
+    assert "quota limit" in ev["message"] and "resting" in ev["message"]
+    assert "2 of 3" in ev["message"]
+
+    # a non-429 retryable keeps the classic wording
+    sink2 = []
+    emit_retry_event(sink2.append, "Gemini", 503, 2, 3)
+    assert "retrying" in sink2[0]["message"] and "2 of 3" in sink2[0]["message"]
 
 
 # ---------------------------------------------------------------------------

@@ -559,11 +559,17 @@ def test_gmeta_harvests_across_chunks_and_hops():
 # 9 — THE STRONG-FIRST CHAIN
 # ---------------------------------------------------------------------------
 
-def test_lite_pick_never_leads_the_chain():
+def test_quota_evidence_chain_leads_with_lite():
+    """THE QUOTA-EVIDENCE LAW (2026-12, the teacher's own quota page): the
+    lite brain is the ONLY engine with real free-tier headroom (15 RPM /
+    250K TPM / 500 RPD) — the chain LEADS with it. The old 'lite never
+    leads' doctrine opened every ride with three guaranteed 429s on the
+    zero-allocation engines (3.5/3.7/3.8-flash) and is dead; the ledger
+    reorder still moves any engine the wire just closed to the BACK."""
     ordered = list(v3._V3_CHAIN)
-    assert "lite" not in ordered[0]
-    if "gemini-3.5-flash-lite" in ordered:
-        assert ordered.index("gemini-3.5-flash-lite") == len(ordered) - 1
+    assert ordered[0] == "gemini-3.5-flash-lite"
+    assert "gemini-3.5-flash" not in ordered  # the zero-allocation engine is out
+    assert len(ordered) == 5  # the full roster rides
 
 
 # ---------------------------------------------------------------------------
