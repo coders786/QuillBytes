@@ -200,36 +200,41 @@ def test_tool_declaration_declares_the_lane_enum():
 # the model selector — the Pro tier lands in both registries
 # ---------------------------------------------------------------------------
 
-def test_new_generation_models_are_legal_chat_and_paper_picks():
-    """THE MODEL SELECTOR (#96, user mandate: "add a model selector because
-    only gemini lite is breaking..."): gemini-4-hydrogen — PROVEN on the
-    prod wire 2026-11-26 (ok, 27.8s) — is selectable for BOTH brains; the
-    quota-capped family members, unknown ids and the 404-DEAD 3.1-pro
-    preview fall back / stay unselectable."""
-    assert "gemini-4-hydrogen" in ca.CHAT_MODEL_REGISTRY
-    assert "gemini-4-hydrogen" in ca.PAPER_MODEL_REGISTRY
-    assert ca.resolve_chat_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
-    assert ca.resolve_paper_model("gemini-4-hydrogen") == "gemini-4-hydrogen"
-    # The quota-capped family members (prod probe 2026-11-26: 429 on every
-    # pool key) are NOT teacher-selectable — a pick that 429s is a dead end.
+def test_verified_models_are_legal_chat_and_paper_picks():
+    """THE VERIFIED ROSTER (rebuilt 2026-12): only ids quoted from
+    docs/research/gemini-api.md are selectable for BOTH brains; the
+    nonexistent id (3.7-flash), the 404-DEAD pro preview and unknown ids
+    fall back / stay unselectable."""
+    assert "gemini-3.6-flash" in ca.CHAT_MODEL_REGISTRY
+    assert "gemini-3.6-flash" in ca.PAPER_MODEL_REGISTRY
+    assert ca.resolve_chat_model("gemini-3.6-flash") == "gemini-3.6-flash"
+    assert ca.resolve_paper_model("gemini-3.6-flash") == "gemini-3.6-flash"
+    # The Gemini 4 family is NOT teacher-selectable (research: capacity
+    # class, and no free-of-charge row was fetchable for them).
+    assert "gemini-4-hydrogen" not in ca.CHAT_MODEL_REGISTRY
     assert "gemini-4-neon" not in ca.CHAT_MODEL_REGISTRY
     assert "gemini-4-carbon" not in ca.CHAT_MODEL_REGISTRY
+    assert "gemini-4-hydrogen" not in ca.PAPER_MODEL_REGISTRY
     assert "gemini-4-neon" not in ca.PAPER_MODEL_REGISTRY
     assert "gemini-4-carbon" not in ca.PAPER_MODEL_REGISTRY
-    # THE DEAD PRO (probe 2026-11-25: 404 NOT_FOUND) is NOT selectable.
+    # THE NONEXISTENT ID (docs/research/gemini-api.md: 0 occurrences) is
+    # NOT selectable — and an unknown pick falls back.
+    assert "gemini-3.7-flash" not in ca.CHAT_MODEL_REGISTRY
+    assert "gemini-3.7-flash" not in ca.PAPER_MODEL_REGISTRY
     assert "gemini-3.1-pro-preview" not in ca.CHAT_MODEL_REGISTRY
     assert "gemini-3.1-pro-preview" not in ca.PAPER_MODEL_REGISTRY
-    assert ca.resolve_chat_model("gemini-3.1-pro-preview") == ca.DEFAULT_CHAT_MODEL
+    assert ca.resolve_chat_model("gemini-3.7-flash") == ca.DEFAULT_CHAT_MODEL
     assert ca.resolve_chat_model("unknown-model") == ca.DEFAULT_CHAT_MODEL
     assert ca.resolve_paper_model("unknown-model") == ca.DEFAULT_PAPER_MODEL
 
 
 def test_chat_registry_carries_the_upgrades():
-    """The selector's honest rows: 3.6 (vision-strong) and 3.7 both ride
-    the chat registry next to lite and Pro."""
+    """The selector's honest rows: 3.6 (vision-strong) and 3.8 both ride
+    the chat registry next to lite — all VERIFIED ids."""
     assert "gemini-3.6-flash" in ca.CHAT_MODEL_REGISTRY
-    assert "gemini-3.7-flash" in ca.CHAT_MODEL_REGISTRY
+    assert "gemini-3.8-flash" in ca.CHAT_MODEL_REGISTRY
     assert ca.resolve_chat_model("gemini-3.6-flash") == "gemini-3.6-flash"
+    assert ca.resolve_chat_model("gemini-3.8-flash") == "gemini-3.8-flash"
 
 
 # ---------------------------------------------------------------------------

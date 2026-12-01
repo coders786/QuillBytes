@@ -6,10 +6,14 @@ import os
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
 
-    # API Security & Gemini
-    GEMINI_API_KEY: str = Field(default="", description="Google Gemini API Key")
-    GEMINI_API_KEYS: str = Field(default="", description="Optional comma-separated Gemini key pool — rotates on transient capacity errors")
-    GEMINI_MODEL: str = Field(default="gemini-3.7-flash", description="Gemini model identifier (see GeminiDocumentProvider.MODEL_REGISTRY for the verified roster)")
+    # API Security & Gemini — THE ONE-KEY LAW (docs/research/gemini-api.md
+    # section 2: "Rate limits are applied per project, not per API key" +
+    # "Creating a new API key in the same project won't resolve the error").
+    # The comma-separated key pool is DELETED — it bought zero quota and
+    # every rotation was a second hit on the same project bucket. One env
+    # key + the teacher's BYOK header are the only two keys in the system.
+    GEMINI_API_KEY: str = Field(default="", description="Google Gemini API Key (the single platform key; teachers may instead send X-Gemini-Key per request)")
+    GEMINI_MODEL: str = Field(default="gemini-3.5-flash-lite", description="Gemini model id — must be one of app/ai/catalog.GEMINI_MODEL_CATALOG (verified against fetched official docs; gemini-3.7-flash does NOT exist)")
     GEMINI_THINKING_LEVEL: str = Field(default="medium", description="Thinking level: low, medium, high (Gemini 3 knob)")
     GEMINI_ENABLE_CODE_EXECUTION: bool = Field(default=True, description="Enable code execution tool — available but budget-limited by the master prompt")
     GEMINI_MEDIA_RESOLUTION: str = Field(default="high", description="Image media resolution: low, medium, high (high = fine tiles, fewer crops needed)")
@@ -45,13 +49,14 @@ class Settings(BaseSettings):
     # the app renders into a deterministic A4 sheet. The key NEVER enters the
     # repo or a client bundle — env at deploy time, or the teacher's own key
     # rides the X-Groq-Key header per request (the BYOK law, Groq flavor).
+    # Research basis (docs/research/groq-api.md): limits are per-ORG — the
+    # 429 fallback ladder is deleted (it burned the same org bucket); the
+    # only sanctioned hop is a 404 not_found on the primary id.
     GROQ_API_KEY: str = Field(default="", description="Groq API key (server-side only; teachers may instead send X-Groq-Key per request)")
     GROQ_BASE_URL: str = Field(default="https://api.groq.com/openai/v1", description="Groq OpenAI-compatible base URL")
-    GROQ_MODEL: str = Field(default="openai/gpt-oss-120b", description="Primary research engine (65,536 max completion tokens at the provider)")
-    GROQ_FALLBACK_MODEL: str = Field(default="openai/gpt-oss-20b", description="Degradation engine when the primary is rate-limited/unavailable")
-    GROQ_TEMPERATURE: float = Field(default=0.15, description="Low temperature — factual discipline and stable JSON")
-    GROQ_TOP_P: float = Field(default=0.2, description="Tight top-p — focused token selection")
-    GROQ_REASONING_EFFORT: str = Field(default="high", description="gpt-oss reasoning depth: low/medium/high")
+    GROQ_MODEL: str = Field(default="openai/gpt-oss-120b", description="Primary research engine (must be openai/gpt-oss-120b or openai/gpt-oss-20b)")
+    GROQ_TEMPERATURE: float = Field(default=0.15, description="Low temperature — factual discipline and stable JSON (top_p is NOT sent: docs say alter one or the other, never both)")
+    GROQ_REASONING_EFFORT: str = Field(default="medium", description="gpt-oss reasoning depth: low/medium/high (documented default medium; out-of-set values are rejected with 400)")
     # THE FREE-TIER TIGHTROPE: the spec ceiling for max_completion_tokens is
     # 32768 (under the 65,536 provider limit), but Groq's free tier sits at
     # ~8,000 TPM — a 32k completion cap + prompt would instant-429 every
@@ -60,7 +65,6 @@ class Settings(BaseSettings):
     GROQ_MAX_COMPLETION_TOKENS: int = Field(default=4608, description="Completion ceiling — 32768 is the paid-tier spec value; free tier must stay under the TPM bucket")
     GROQ_INPUT_MAX_CHARS: int = Field(default=12_000, description="Max extracted attachment+question chars per call — the TPM free-tier guard")
     GROQ_TIMEOUT_S: int = Field(default=240, description="Per-call HTTP timeout — must stay under the Vercel 300s maxDuration")
-    GROQ_RETRY_MAX_WAIT_S: int = Field(default=20, description="Max seconds we will wait out a 429 before degrading/failing — beyond this the caller gets retry_after_s and decides")
 
     # Fallback pipeline (local VLM via ocr-service) — used when Gemini is not
     # configured or fails; every fallback use is disclosed in the stream + UI.

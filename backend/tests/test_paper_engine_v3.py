@@ -567,9 +567,9 @@ def test_quota_evidence_chain_leads_with_lite():
     zero-allocation engines (3.5/3.7/3.8-flash) and is dead; the ledger
     reorder still moves any engine the wire just closed to the BACK."""
     ordered = list(v3._V3_CHAIN)
-    assert ordered[0] == "gemini-3.5-flash-lite"
-    assert "gemini-3.5-flash" not in ordered  # the zero-allocation engine is out
-    assert len(ordered) == 5  # the full roster rides
+    # THE ONE-ENGINE LAW (rebuilt 2026-12): the verified free-of-charge
+    # engine rides alone — no hops, no dead back-stops.
+    assert ordered == ["gemini-3.5-flash-lite"]
 
 
 # ---------------------------------------------------------------------------

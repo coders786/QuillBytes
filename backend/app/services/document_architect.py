@@ -1149,7 +1149,7 @@ def author_document(
             # (429/5xx — the engine's own capacity weather, per-engine)
             # re-raises untouched: the dispatch chain hops ENGINES, as
             # designed.
-            from app.services.dispatch import upstream_status_code, is_retryable_status
+            from app.ai.errors import upstream_status_code, is_retryable_status
             code = upstream_status_code(exc)
             if code is not None and is_retryable_status(code):
                 raise

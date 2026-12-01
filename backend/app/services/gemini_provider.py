@@ -59,31 +59,21 @@ from pydantic import BaseModel, ValidationError
 from app.config import settings
 from app.schemas.extraction import ExamPaperExtraction
 from app.services import ocr_stream, sandbox_exec
-from app.services.dispatch import (
-    DISPATCH_MAX_ATTEMPTS,
-    dispatch_backoff_s,
-    emit_retry_event,
-    is_retryable_status,
-    upstream_status_code,
-)
+# THE REBUILT AI LAYER (2026-12): error classification + model truth live in
+# app/ai (docs/research/gemini-api.md). The dispatch retry machinery is
+# DELETED — one call, honest failure.
+from app.ai import catalog
+from app.ai.errors import upstream_status_code
+from app.ai.sdk import ensure_sdk as _ai_ensure_sdk, build_client as _ai_build_client
 
-# THE EXTRACTION ENGINE CHAIN (#58): the OCR engine rides the same
-# per-model-capacity law the compose agent rides — a retryable failure
-# (429 quota window / 503 model down) hands the next attempt to the NEXT
-# model in this health-ordered chain, announced on the stream.
-# THE QUOTA-EVIDENCE ORDER (2026-12, the teacher's quota page): the old
-# order led 3.7 → 3.8 → 3.5-flash — engines with no free-tier allocation on
-# the project, so every extraction opened with guaranteed failures.
-# THE DEAD BACK-STOPS REMOVED (2026-12, "different account, different API,
-# not in the same project, still the same snag"): 3.7/3.8-flash are ABSENT
-# from the quota page — zero free-tier allocation on EVERY project — so
-# even a brand-new project's fresh key 429'd instantly the moment a ride
-# reached them. Only quota-funded engines ride the chain now.
-EXTRACTION_ENGINE_CHAIN: List[str] = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-4-hydrogen",
-]
+# THE ONE-ENGINE LAW (rebuilt 2026-12): the extraction engine rides the ONE
+# verified, free-of-charge model from docs/research/gemini-api.md section 1
+# (gemini-3.5-flash-lite — its model page carries the "Free of charge"
+# pricing row). The old EXTRACTION_ENGINE_CHAIN hopped models on 429/5xx —
+# every hop was another wire hit against the same per-project bucket, and
+# the chain contained engines the docs do not fund. One engine, one call,
+# honest failure; the app/ai retry policy is the only (bounded, documented)
+# second attempt anywhere.
 
 logger = logging.getLogger(__name__)
 
@@ -138,14 +128,8 @@ class BatchCancelled(BaseException):
 
 
 def _ensure_sdk() -> Tuple[Any, Any]:
-    """Return (genai, types); self-heals if the module-level import failed."""
-    global _genai_sdk, _genai_types, _SDK_READY
-    if _SDK_READY and _genai_sdk is not None and _genai_types is not None:
-        return _genai_sdk, _genai_types
-    from google import genai as _g
-    from google.genai import types as _t
-    _genai_sdk, _genai_types, _SDK_READY = _g, _t, True
-    return _genai_sdk, _genai_types
+    """Return (genai, types) — delegated to app/ai/sdk (the one bootstrap)."""
+    return _ai_ensure_sdk()
 
 
 class CorrectionAuditItem(BaseModel):
@@ -820,39 +804,9 @@ def _merge_zoom_readings(extraction_dict: Dict[str, Any], readings: List[Dict[st
 
 
 def _get_or_build_client(api_key: str, timeout_ms: int = 180000):
-    """genai.Client per (key, timeout) — constructing one on throttled
-    background CPU costs ~75s (measured), so every reuse matters.
-
-    THE ONE-ATTEMPT-ONE-HIT LAW (the research round, 2026-12 — "the retries
-    are doing very fast"): the google-genai SDK carries its OWN automatic
-    retry (transient codes, default up to ~5 attempts with backoff — Google's
-    Gen AI SDK retry docs), so every logical call here fired up to 5
-    INVISIBLE wire hits before this product's dispatch ever saw the error:
-    our pool walk × visible retry × stage rides multiplied on top of an
-    already-multiplying SDK. The SDK retry is now bounded to ZERO — one
-    attempt, one wire hit, every odd code surfaces to OUR machinery, which
-    is the single, visible, quota-aware retry authority (announced cards,
-    real windows, resting keys/models). THE EXPLICIT SHAPE (the research
-    round, 2026-12): the SDK's HttpRetryOptions carries `attempts` (not
-    `max_retries` — that key made the whole http_options validation REJECT
-    and the disable only landed by accident through the fallback build);
-    `attempts: 1` is the documented one-attempt shape, with the defensive
-    fallback kept for an SDK that rejects it outright."""
-    ck = (api_key, timeout_ms)
-    c = _CLIENT_CACHE.get(ck)
-    if c is None:
-        try:
-            c = _genai_sdk.Client(
-                api_key=api_key,
-                http_options={
-                    "timeout": timeout_ms,
-                    "retry_options": {"attempts": 1},
-                },
-            )
-        except Exception:  # noqa: BLE001 — an older SDK without retry_options
-            c = _genai_sdk.Client(api_key=api_key, http_options={"timeout": timeout_ms})
-        _CLIENT_CACHE[ck] = c
-    return c
+    """genai.Client per (key, timeout) — delegated to app/ai/sdk (the
+    one-attempt-one-hit client shape lives there now)."""
+    return _ai_build_client(api_key, timeout_ms)
 
 
 def warm_gemini_runtime(image_paths: Optional[List[str]] = None, extra_keys: Optional[List[str]] = None) -> Dict[str, Any]:
@@ -860,25 +814,22 @@ def warm_gemini_runtime(image_paths: Optional[List[str]] = None, extra_keys: Opt
     synchronously by the extract-stream endpoint before it returns; the
     background worker then only does network + streaming.
 
-    `extra_keys`: BYOK — the teacher's own key(s) get their client(s)
-    pre-built here too, or the first BYOK page would pay the ~75s client
-    build inside the throttled worker thread (measured live, see the
-    cold-start guard note in batches.py).
-    """
+    THE ONE-KEY LAW: `extra_keys` beyond the FIRST entry are IGNORED — the
+    pool is gone (docs/research/gemini-api.md section 2: quota is per
+    project; extra keys buy nothing). Only the platform key warms here;
+    a BYOK request warms its own single client on first use."""
     t0 = time.time()
-    info: Dict[str, Any] = {"sdk_ready": _SDK_READY, "clients": 0, "images": 0}
-    if _SDK_READY:
-        pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
-        if not pool and settings.GEMINI_API_KEY:
-            pool = [settings.GEMINI_API_KEY]
-        seen = set(pool)
-        for k in (extra_keys or []):
-            if k and k not in seen:
-                pool.append(k)
-                seen.add(k)
-        for k in pool:
-            _get_or_build_client(k, 180000)
-            _get_or_build_client(k, 240000)
+    info: Dict[str, Any] = {"sdk_ready": False, "clients": 0, "images": 0}
+    try:
+        _ai_ensure_sdk()
+        info["sdk_ready"] = True
+    except Exception:  # noqa: BLE001 — the warm must never break the endpoint
+        info["sdk_ready"] = False
+    if info["sdk_ready"]:
+        key = (settings.GEMINI_API_KEY or "").strip()
+        if key:
+            _get_or_build_client(key, 180000)
+            _get_or_build_client(key, 240000)
             info["clients"] += 2
     for p in (image_paths or []):
         try:
@@ -1627,55 +1578,22 @@ def rebuild_payload_after_audit(
 
 
 class GeminiDocumentProvider:
-    # Verified model roster (researched against ai.google.dev/gemini-api/docs/models).
-    # THE QUOTA-PAGE TRUTH (2026-12): engines ABSENT from the teacher's AI-
-    # Studio quota page (3.7-flash, 3.8-flash, 3.5-flash) carry ZERO free-tier
-    # allocation — on EVERY Google project, EVERY account, EVERY key — so any
-    # call to them answers an instant limit-0 429. They stay listed for
-    # honesty, but marked dead; the chains never route to them again.
-    # There is NO bare gemini-3.1-flash text model on the official roster — the
-    # 3.1 Flash tier ships as gemini-3.1-flash-lite (other 3.1 variants are
-    # -image/-tts/-live, none of them general-purpose text engines). 2.5 models
-    # accept thinking_budget only (no thinking_level); handled per-request below.
+    # THE VERIFIED ROSTER (rebuilt 2026-12): backed 1:1 by
+    # app/ai/catalog.GEMINI_MODEL_CATALOG, which contains ONLY ids quoted
+    # from docs/research/gemini-api.md section 1 (fetched official model
+    # pages; free-of-charge rows). The old registry listed invented ids
+    # (gemini-3.7-flash does not exist anywhere in the docs) and "retired"
+    # entries the old code still routed to — every one of those was an
+    # instant 429/404 on a fresh account. The catalog is the single truth.
     MODEL_REGISTRY: Dict[str, Dict[str, str]] = {
-        # THE GEMINI 4 FAMILY (#96, probed on the REAL wire from PROD
-        # 2026-11-26): hydrogen PASSED (ok, 27.8s — proven, teacher-
-        # selectable); carbon/neon/argon answered 429 quota-exhausted on
-        # every pool key (alive but capacity-capped — provider-listed only,
-        # they graduate per the ledger when a fresh probe passes).
-        "gemini-4-carbon": {"label": "Gemini 4 Carbon", "status": "preview", "note": "Zero free-tier allocation (quota page 2026-12) — instant 429 on every project"},
-        "gemini-4-neon": {"label": "Gemini 4 Neon", "status": "preview", "note": "Zero free-tier allocation (quota page 2026-12) — instant 429 on every project"},
-        "gemini-4-hydrogen": {"label": "Gemini 4 Hydrogen", "status": "stable", "note": "FUNDED: 5 RPM / 250K TPM / 20 RPD (quota page 2026-12) — proven on prod 2026-11-26"},
-        "gemini-4-argon": {"label": "Gemini 4 Argon", "status": "preview", "note": "Zero free-tier allocation (quota page 2026-12) — instant 429 on every project"},
-        "gemini-3.8-flash": {"label": "Gemini 3.8 Flash", "status": "retired", "note": "ABSENT from the quota page — zero free-tier allocation, instant 429 on every project (2026-12)"},
-        "gemini-3.7-flash": {"label": "Gemini 3.7 Flash", "status": "retired", "note": "ABSENT from the quota page — zero free-tier allocation, instant 429 on every project (2026-12)"},
-        "gemini-3.6-flash": {"label": "Gemini 3.6 Flash", "status": "stable", "note": "FUNDED: 5 RPM / 250K TPM / 20 RPD (quota page 2026-12)"},
-        "gemini-3.5-flash": {"label": "Gemini 3.5 Flash", "status": "retired", "note": "ABSENT from the quota page — zero free-tier allocation, instant 429 on every project (2026-12)"},
-        "gemini-3.5-flash-lite": {"label": "Gemini 3.5 Flash-Lite", "status": "stable", "note": "THE FUNDED WORKHORSE: 15 RPM / 250K TPM / 500 RPD (quota page 2026-12)"},
-        "gemini-3.1-flash-lite": {"label": "Gemini 3.1 Flash-Lite", "status": "stable", "note": "3.1 Flash tier (no bare 3.1-flash exists)"},
-        # THE DEAD PRO (#96 probe, 2026-11-25): 404 NOT_FOUND on this key
-        # pool — it is NOT selectable anywhere (resolvers reject it).
-        "gemini-3.1-pro-preview": {"label": "Gemini 3.1 Pro (preview)", "status": "retired", "note": "404 NOT_FOUND at Google on this pool — engine probe 2026-11-25; the Gemini 4 family is the upgrade path"},
-        "gemini-2.5-flash": {"label": "Gemini 2.5 Flash", "status": "retired", "note": "404 NOT_FOUND at Google (retired upstream) — engine probe 2026-10-30; pick a 3.x engine"},
-        "gemini-2.5-flash-lite": {"label": "Gemini 2.5 Flash-Lite", "status": "stable", "note": "Legacy lite — thinking via budget"},
-        "gemini-2.5-pro": {"label": "Gemini 2.5 Pro", "status": "retired", "note": "404 NOT_FOUND at Google (retired upstream) — engine probe 2026-10-30; pick a 3.x engine"},
+        mid: {"label": label, "status": "stable", "note": "verified in docs/research/gemini-api.md"}
+        for mid, label in catalog.GEMINI_MODEL_CATALOG.items()
     }
     ALLOWED_MODELS = tuple(MODEL_REGISTRY.keys())
-    # Engines the quota page proves carry ZERO free-tier allocation — they
-    # answer an instant limit-0 429 on EVERY Google project/account/key.
-    # Routing to them is routing to a guaranteed failure; the stale-env
-    # guard below refuses them as the deployment default.
-    ZERO_ALLOCATION_MODELS = (
-        "gemini-3.7-flash",
-        "gemini-3.8-flash",
-        "gemini-3.5-flash",
-    )
-    # The deployment fallback default: the quota page's ONLY engine with real
-    # headroom (15 RPM / 250K TPM / 500 RPD). The old default (gemini-3.7-
-    # flash) was the rebuild bug: an engine with zero allocation answered an
-    # instant 429 on every ride, on every project, and the teacher read it
-    # as "rotating keys/accounts never helps".
-    DEFAULT_MODEL_ID = "gemini-3.5-flash-lite"
+    # The deployment fallback default: the documented free-of-charge
+    # workhorse. gemini-3.7-flash (the old default) DOES NOT EXIST — zero
+    # occurrences in any fetched page.
+    DEFAULT_MODEL_ID = catalog.DEFAULT_EXTRACTION_MODEL
     ALLOWED_THINKING_LEVELS = ("low", "medium", "high")
     # 2.5-generation models speak thinking_budget, not thinking_level.
     THINKING_BUDGET_MAP = {"low": 512, "medium": 2048, "high": 12288}
@@ -1688,63 +1606,38 @@ class GeminiDocumentProvider:
         language: str = "sindhi",
         mode: Optional[str] = None,
     ):
-        # Key pool: GEMINI_API_KEYS (comma-separated) rotates on transient
-        # capacity errors (503/429 are frequently per-project velocity limits);
-        # falls back to GEMINI_API_KEY.
-        pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
-        if not pool:
-            pool = [settings.GEMINI_API_KEY] if settings.GEMINI_API_KEY else []
-        # BYOK: an explicit api_key IS the whole pool — the teacher's own
-        # quota, zero rotation onto the platform keys.
-        if api_key:
-            pool = [api_key]
-        self.key_pool = pool
-        self.api_key = api_key or (pool[0] if pool else "")
+        # THE ONE KEY (rebuilt 2026-12): an explicit api_key IS the key —
+        # the teacher's own quota (BYOK). Otherwise exactly the platform env
+        # key. No pool, no rotation (docs/research/gemini-api.md section 2:
+        # quota is per project; extra keys buy zero quota).
+        self.api_key = (api_key or settings.GEMINI_API_KEY or "").strip()
         # Model / thinking selection: request-level override wins when it is a
-        # known value; otherwise the deployed engine default applies.
+        # verified value; otherwise the catalog default applies. An unknown
+        # override is logged (never a silent hop inside a turn) and the
+        # request rides the verified default.
         requested_model = (model_override or "").strip().lower()
-        # Deployment default must itself be a whitelisted, FUNDED model — a
-        # stale env value (e.g. a retired model id) falls back to the registry
-        # default, and a ZERO-ALLOCATION engine (3.7/3.8/3.5-flash — absent
-        # from the quota page, instant 429 on every project) is refused even
-        # when the env names it explicitly: routing to it is routing to a
-        # guaranteed failure, and the stale-env value can't hide either way.
-        # AI-routing honesty: the silent reroute is LOGGED so a stale or
-        # mistyped GEMINI_MODEL env value can't hide (health reports it too).
-        if settings.GEMINI_MODEL in self.ALLOWED_MODELS:
-            if settings.GEMINI_MODEL in self.ZERO_ALLOCATION_MODELS:
-                default_model = self.DEFAULT_MODEL_ID
-                logger.warning(
-                    "GEMINI_MODEL '%s' carries ZERO free-tier allocation "
-                    "(absent from the quota page — instant 429 on every "
-                    "project); routing fell back to '%s'. Fix the deployment env.",
-                    settings.GEMINI_MODEL,
-                    default_model,
-                )
-            else:
-                default_model = settings.GEMINI_MODEL
-        else:
-            default_model = self.DEFAULT_MODEL_ID
+        resolved_override = catalog.resolve_gemini_model(requested_model, catalog.DEFAULT_EXTRACTION_MODEL)
+        if requested_model and requested_model != resolved_override:
             logger.warning(
-                "GEMINI_MODEL '%s' is not a known engine — model routing fell "
-                "back to '%s'. Fix the deployment env.",
+                "Requested model '%s' is not a verified id (docs/research/"
+                "gemini-api.md) — riding '%s' instead.",
+                requested_model,
+                resolved_override,
+            )
+        default_model = catalog.resolve_gemini_model(settings.GEMINI_MODEL, catalog.DEFAULT_EXTRACTION_MODEL)
+        if settings.GEMINI_MODEL != default_model:
+            logger.warning(
+                "GEMINI_MODEL '%s' is not a verified model id — resolution "
+                "runs '%s'. Fix the deployment env.",
                 settings.GEMINI_MODEL,
                 default_model,
             )
-        if requested_model in self.ZERO_ALLOCATION_MODELS:
-            logger.warning(
-                "Requested model '%s' carries ZERO free-tier allocation "
-                "(instant 429 on every project) — riding '%s' instead.",
-                requested_model,
-                default_model,
-            )
-            requested_model = ""
-        self.model_id = requested_model if requested_model in self.ALLOWED_MODELS else default_model
+        self.model_id = resolved_override if requested_model else default_model
         requested_thinking = (thinking_override or "").strip().lower()
         self.thinking_level = requested_thinking if requested_thinking in self.ALLOWED_THINKING_LEVELS else settings.GEMINI_THINKING_LEVEL
         if self.thinking_level not in self.ALLOWED_THINKING_LEVELS:
             self.thinking_level = "medium"
-        self.model_selected = bool(requested_model in self.ALLOWED_MODELS)
+        self.model_selected = bool(requested_model and requested_model == resolved_override)
         self.thinking_selected = bool(requested_thinking in self.ALLOWED_THINKING_LEVELS)
 
         # HYPER-THINK MODE: excessive integral reasoning + more python tool
@@ -1950,60 +1843,31 @@ class GeminiDocumentProvider:
         routed_note = f" (routed thinking={thinking_level_override})" if thinking_level_override else ""
         if self.api_key:
             self._emit(job_id, "status", stage="engine", message=f"Gemini {self.model_id} (thinking={thinking_level_override or self.thinking_level}{routed_note}, code_execution={self.enable_code_execution and not schema_mode})")
-            # THE VISIBLE RETRY (user mandate, 2026-11-15) + THE ENGINE CHAIN
-            # (#58): every odd status code is announced on the stream and the
-            # SAME dispatch retries — bounded (3 attempts), announced every
-            # time, never silent. A retryable failure now HOPS ENGINES (the
-            # next chain model rides the next attempt — the hop is in the
-            # announcement), so a model down at capacity never kills a page
-            # while healthy engines sit idle. Hard truths (400/401/403/404/
-            # 413/422) end the attempt on the first hit.
-            last_exc: Optional[BaseException] = None
-            # THE ENGINE CHAIN (per attempt): attempt 1 rides the configured
-            # model; every retryable failure hops to the next chain engine
-            # (announced with the hop in the label) and rides it.
-            chain = [self.model_id] + [m for m in EXTRACTION_ENGINE_CHAIN if m != self.model_id]
-            chain_idx = 0
-            for attempt in range(1, DISPATCH_MAX_ATTEMPTS + 1):
-                if cancel_check is not None and cancel_check():
-                    raise BatchCancelled("user cancelled before a retry attempt")
-                try:
-                    self.model_id = chain[chain_idx]
-                    payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline, cancel_check=cancel_check, thinking_level_override=thinking_level_override)
-                    payload.execution_time_seconds = round(time.time() - started, 2)
-                    return payload
-                except GeminiAuthError:
-                    raise
-                except Exception as e:  # noqa: BLE001 — every code is announced, then retried or raised
-                    last_exc = e
-                    code = upstream_status_code(e)
-                    if not is_retryable_status(code):
-                        raise GeminiExtractionError(
-                            f"Gemini failed — status {code} surfaced as it happened, no retry: {str(e)[:260]}"
-                        ) from e
-                    if attempt >= DISPATCH_MAX_ATTEMPTS:
-                        break
-                    # THE ENGINE HOP: the next attempt rides the next chain
-                    # model — announced so the teacher SEES the reroute.
-                    next_model = chain[min(chain_idx + 1, len(chain) - 1)]
-                    hop = (
-                        f"Engine {chain[chain_idx].replace('gemini-', '')}"
-                        f"\u2192{next_model.replace('gemini-', '')}"
-                        if next_model != chain[chain_idx]
-                        else "Gemini"
-                    )
-                    chain_idx = min(chain_idx + 1, len(chain) - 1)
-                    emit_retry_event(
-                        lambda ev: self._emit(job_id, ev.get("type"), **{k: v for k, v in ev.items() if k != "type"}),
-                        hop, code, attempt + 1, DISPATCH_MAX_ATTEMPTS,
-                    )
-                    # THE QUOTA-AWARE PAUSE (#58): a 429 waits its real
-                    # window (parsed retryDelay, bounded) — never the instant
-                    # blip pause that re-fired into the closed window.
-                    time.sleep(dispatch_backoff_s(code, attempt, e))
-            raise GeminiExtractionError(
-                f"Gemini failed after {DISPATCH_MAX_ATTEMPTS} announced attempts — no silent fallback: {str(last_exc)[:260]}"
-            ) from last_exc
+            # THE ONE-CALL LAW (rebuilt 2026-12): one attempt, no chain, no
+            # retries, no engine hops. Every hop the old loop made was
+            # another wire hit against the same per-project quota bucket
+            # (docs/research/gemini-api.md section 2) and the retry storm it
+            # produced read as "constant rate limiting". Any failure raises
+            # straight through with the upstream code in the message — the
+            # HUMAN decides to re-send. The bounded, documented single retry
+            # (app/ai/retry.py) exists only in lanes that opt in.
+            if cancel_check is not None and cancel_check():
+                raise BatchCancelled("user cancelled before the extraction")
+            try:
+                payload = self._extract_via_gemini(image_path, system_instruction, task_prompt, job_id=job_id, deadline=deadline, cancel_check=cancel_check, thinking_level_override=thinking_level_override)
+                payload.execution_time_seconds = round(time.time() - started, 2)
+                return payload
+            except GeminiAuthError:
+                raise
+            except BatchCancelled:
+                raise
+            except EngineDeadlineExceeded:
+                raise
+            except Exception as e:  # noqa: BLE001 — surfaced exactly as it happened
+                code = upstream_status_code(e)
+                raise GeminiExtractionError(
+                    f"Gemini failed — status {code} surfaced as it happened, no retry: {str(e)[:260]}"
+                ) from e
         # NO key configured: the local agentic VLM IS the engine (nothing
         # failed — this is the only runtime available; never a fallback).
         self._emit(job_id, "status", stage="engine", message="GEMINI_API_KEY not configured — running the local agentic VLM runtime")
@@ -2593,7 +2457,7 @@ class GeminiDocumentProvider:
         cached_name: Optional[str] = None
         try:
             types.GenerateContentConfig(cached_content="cachedContents/probe")
-            primary_key = self.key_pool[0] if self.key_pool else self.api_key
+            primary_key = self.api_key
             cached_name = _get_or_create_context_cache(
                 client,
                 primary_key,
@@ -2723,19 +2587,14 @@ class GeminiDocumentProvider:
         _json_only_retry.last_out = 0
 
         def _key_for(attempt_idx: int) -> str:
-            if len(self.key_pool) > 1:
-                return self.key_pool[attempt_idx % len(self.key_pool)]
+            # THE ONE KEY: no pool — the single resolved key for this run.
             return self.api_key
 
         def _client_for(attempt_idx: int, timeout_ms: int = 180000, announce: bool = True):
-            """The cached client for the SINGLE dispatch — always the first
-            pool key (no rotation: never retried, user mandate 2026-11-14).
+            """The cached client for the SINGLE dispatch — the one key.
             Clients are pre-built at request time by warm_gemini_runtime(); a
             cache miss here builds synchronously."""
-            key = _key_for(attempt_idx)
-            if announce and key != self.api_key:
-                self._emit(job_id, "status", stage="engine", message=f"Using the pool's first Gemini API key ({len(self.key_pool)} configured — no rotation, single dispatch)")
-            return _get_or_build_client(key, timeout_ms)
+            return _get_or_build_client(_key_for(attempt_idx), timeout_ms)
 
         # ONE dispatch — never retried (user mandate, 2026-11-14: "never
         # retry on your own — remove the auto retry system when any kind of

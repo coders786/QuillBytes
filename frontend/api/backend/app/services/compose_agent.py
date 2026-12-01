@@ -70,23 +70,22 @@ from app.services.compose_engine import (
     CALL_TIMEOUT_MS,
     MAX_HISTORY_TURNS,
     _decode_data_url,
-    _candidate_keys,
-    _KEY_COOLDOWN_MAX_S,
-    _KEY_COOLDOWN_UNTIL,
-    clear_all_key_cooldowns,
-    clear_key_cooldown,
-    clear_model_cooldown,
-    key_cooldown_remaining,
-    model_cooldown_remaining,
-    note_key_429,
-    note_key_dead,
-    note_model_429,
-    quota_window_s,
 )
 from app.services.gemini_provider import (
     _ensure_sdk,
     _get_or_build_client,
     get_or_create_context_cache,
+)
+# THE REBUILT AI LAYER (2026-12): one key, verified models, honest errors.
+# The dispatch retry machinery, the cooldown ledger and the pool walk are
+# DELETED (docs/research/gemini-api.md section 2 + section 7).
+from app.ai import catalog
+from app.ai.keys import _candidate_keys, resolve_gemini_key
+from app.ai.errors import (
+    AIError,
+    classify_error,
+    is_retryable_status,
+    upstream_status_code,
 )
 from app.config import settings as _settings
 from app.services import pdf_tools
@@ -98,16 +97,64 @@ from app.services import book_source as bs
 from app.services import paper_blueprint as pb
 from app.services import paper_author as pa
 from app.services import paper_engine_v3
-from app.services import groq_research
 from app.services import paper_rules as pr
-from app.services.dispatch import (
-    DISPATCH_MAX_ATTEMPTS,
-    emit_retry_event,
-    is_quota_error,
-    is_retryable_status,
-    run_with_visible_retry,
-    upstream_status_code,
-)
+
+
+# ---------------------------------------------------------------------------
+# THE VISIBLE-RETRY COMPAT + THE HONEST RETRY CARD (rebuilt 2026-12).
+# dispatch.py is deleted; these two locals keep the announcement contract.
+# THE LAW (docs/research/groq-api.md section 5 + gemini-api.md section 7
+# rule 4): ONE attempt; at most ONE more, and only for the documented
+# transient classes (velocity 429 / 5xx / timeout / network) with a small
+# documented wait (<= 15s). Daily quota, auth, bad request, not-found:
+# NEVER retried — the error surfaces exactly as it happened.
+# ---------------------------------------------------------------------------
+def run_with_visible_retry(fn, announce=None, pause=None, attempts=None, label="Gemini"):
+    del attempts  # the old 3-attempt ladder is gone; one documented retry max
+    try:
+        return fn()
+    except Exception as exc:
+        info = classify_error(exc)
+        kind = info.get("kind")
+        wait = info.get("retry_after_s")
+        if kind not in ("rate_velocity", "server", "timeout", "network"):
+            raise
+        if wait is not None and wait > 15.0:
+            # A window longer than the cap is the caller's decision — the
+            # honest error carries retry_after_s for the UI countdown.
+            raise
+        code = upstream_status_code(exc)
+        if announce is not None:
+            try:
+                announce(code, 2, 2)
+            except Exception:  # noqa: BLE001 — the announcement never kills the wire
+                pass
+        sleep_s = wait if (wait and wait > 0) else 1.0
+        if pause is not None:
+            pause(min(sleep_s, 15.0))
+        else:
+            time.sleep(min(sleep_s, 15.0))
+        return fn()
+
+
+def _emit_retry_event(progress: Any, label: str, code: Any, nxt: int, mx: int) -> None:
+    """THE HONEST RETRY CARD: fired ONLY when the documented single retry
+    actually happens — no more automatic 2/3 ladders."""
+    if progress is None:
+        return
+    try:
+        _emit_progress(progress, {
+            "type": "status", "phase": "retry", "label": label,
+            "code": code, "next_attempt": nxt, "max_attempts": mx,
+            "message": (
+                f"{label} hit the quota limit ({code}) — resting through the "
+                "window before the next attempt"
+                if code == 429
+                else f"{label} wobbled ({code}) — one retry (attempt {nxt} of {mx})"
+            ),
+        })
+    except Exception:  # noqa: BLE001
+        pass
 
 log = logging.getLogger("quillbytes.compose_agent")
 
@@ -187,18 +234,16 @@ MAX_BATCH_PAGES = MAX_IMAGES_PER_TURN
 # ledger) — so a teacher whose work demands deeper planning/sources/math
 # can pick the brain that keeps up. A teacher pick wins over the default.
 CHAT_MODEL_REGISTRY: Dict[str, str] = {
+    # THE VERIFIED ROSTER (rebuilt 2026-12): ids quoted from
+    # docs/research/gemini-api.md section 1 ONLY. The old registry offered
+    # engines the docs do not fund and ids that do not exist
+    # (gemini-3.7-flash has ZERO occurrences in any fetched page) — every
+    # such pick was an instant 429/404 on ANY fresh account.
     "auto": "Flash-Lite — one steady chat brain (default)",
-    "gemini-3.5-flash": "Flash — no free-tier allocation (quota page 2026-12): picks will 429",
-    "gemini-3.6-flash": "Flash 3.6 — vision-strong chat",
-    "gemini-3.7-flash": "Flash 3.7 — ZERO free-tier allocation (quota page 2026-12): picks will 429",
-    # THE PROVEN NEW GENERATION (#96): gemini-4-hydrogen PASSED the prod
-    # wire probe 2026-11-26 (ok, 27.8s) — the one Gemini 4 engine the key
-    # pool can actually ride today. carbon/neon/argon stay provider-listed
-    # but NOT teacher-selectable: the same probe caught 429 quota-exhausted
-    # on every pool key — a pick that 429s is a dead-end turn, and dead
-    # buttons are forbidden. They graduate per the ledger when the quota
-    # state passes a fresh probe.
-    "gemini-4-hydrogen": "Gemini 4 — the newest generation (proven on the wire)",
+    "gemini-3.5-flash-lite": "Flash-Lite — the verified free-of-charge workhorse",
+    "gemini-3.6-flash": "Flash 3.6 — vision-strong (verified, free of charge)",
+    "gemini-3.8-flash": "Flash 3.8 — the strongest verified Flash (free of charge)",
+    "gemini-2.5-flash-lite": "Legacy flash-lite — still served per its model page",
 }
 DEFAULT_CHAT_MODEL = "auto"
 
@@ -264,42 +309,16 @@ def smart_route_chat_model(
 
 
 PAPER_MODEL_REGISTRY: Dict[str, str] = {
+    # THE VERIFIED ROSTER (rebuilt 2026-12) — see CHAT_MODEL_REGISTRY. The
+    # gpt-oss paper pick and the unverified gemma ids are GONE: GPT-OSS
+    # research lives in the /research lane (research_report.py on app/ai);
+    # the paper engine rides Gemini only. docs/research/groq-api.md: Groq
+    # limits are per-ORG — a Groq paper ladder cannot dodge them.
     "auto": "Smart — routes itself per turn (default)",
     "gemini-3.5-flash-lite": "Flash-Lite — latest lite engine, lightest + fastest",
-    # THE QUOTA-EVIDENCE NOTE (2026-12): 3.5-flash stays REGISTERED for an
-    # explicit teacher pick, but the quota page shows the project carries no
-    # free-tier allocation for it — every pick is a dead-end ride. The label
-    # says so honestly; the auto route never routes to it.
-    "gemini-3.5-flash": "Flash — no free-tier allocation on this project (quota page 2026-12): picks will 429",
     "gemini-3.6-flash": "Flash 3.6 — vision-strong",
-    "gemini-3.7-flash": "Flash 3.7 — ZERO free-tier allocation (absent from quota page, every project): picks will 429",
-    "gemini-3.8-flash": "Flash 3.8 — ZERO free-tier allocation (absent from quota page, every project): picks will 429",
-    # THE NEW-GENERATION TIER (#96): teacher-selectable = the ONE engine
-    # the prod wire probe PASSED (2026-11-26: hydrogen ok, 27.8s). The
-    # rest of the family stayed in the pool probe's 429 quota state —
-    # selectable-but-429 is a dead-end turn, so neon/carbon/argon are
-    # reachable only through the engine probe, per the ledger law.
-    "gemini-4-hydrogen": "Gemini 4 — newest generation (proven on the wire)",
-    # THE GPT-OSS PAPER ENGINE (2026-12, user mandate: "it has all capabilities
-    # to be a paper engine only gpt oss 120B. so tune it to be a paper engine"):
-    # an explicit pick rides the SAME v3 pipeline (G research → M probability
-    # math → L layout) on GROQ's wire — browser_search inside the one request,
-    # the 20b sibling as the 429 safety net. TEXT-ONLY reality, said honestly:
-    # photo turns keep the Gemini vision author (the sheet must be READ), and
-    # the document-edit net keeps its Gemini chain. The key rides X-Groq-Key
-    # (Settings -> AI Key) or the env GROQ_API_KEY — never the Gemini pool.
-    "gpt-oss-120b": "GPT-OSS 120B — the Groq paper engine (research + Python probability math + layout; photo turns ride Gemini vision)",
-    # THE TEST MODELS (#85, user mandate: "use gemma 4 most powerful model
-    # ... add it as a test model so i can test it because it will gonna have
-    # low rate of 503 or high rate limiting"). PROVEN ON THE REAL WIRE
-    # 2026-11-24 (the /compose/ping/engine candidate probe):
-    #   - both ACCEPT the code-execution tool (ok, 1.2s / 48s);
-    #   - both REJECT thinking_level (400 INVALID_ARGUMENT: "Thinking level
-    #     is not supported for this model") — the author engine omits the
-    #     thinking config on gemma ids, so the wire stays legal;
-    #   - the 26b-a4b answered a plain ping in 2.4s, the 31b in 27s.
-    "gemma-4-26b-a4b-it": "TEST — Gemma 4 Fast: code execution on, no thinking (fastest, low 503)",
-    "gemma-4-31b-it": "TEST — Gemma 4 31B (strongest): code execution on, no thinking (slower)",
+    "gemini-3.8-flash": "Flash 3.8 — the strongest verified Flash",
+    "gemini-2.5-flash-lite": "Legacy flash-lite — still served per its model page",
 }
 # SMART MODELING FOR THE PAPER ENGINE (user mandate): "use Smart modeling for
 # paper vision and ocr and it's creation not just for chat model" — "auto"
@@ -1965,83 +1984,36 @@ _KEY_LEVEL_400_MARKERS = (
 )
 
 
-# THE ENGINE CHAIN (#58 — "kill the bug which is interfering with every
-# single request and giving back 503 error or resource exhausted error"):
-# the live probe caught the production pool 503ing on ONE model
-# (gemini-3.5-flash — the author engine's default) while every other engine
-# answered fine. Per-model capacity failures are the outage class — so a
-# retryable failure hands the attempt to the NEXT model in a health-ordered
-# chain, and the hop is ANNOUNCED on the stream. The chain cursor persists
-# per process (like the key pool's) so consecutive turns start on the model
-# that last answered.
-# THE QUOTA-EVIDENCE CHAIN (the 2026-12 research round — the teacher's own
-# AI-Studio quota page, "rotated apis of my own and didn't work all 429"):
-# the OLD order led with gemini-3.5-flash → 3.7 → 3.8 — three engines the
-# project has NO free-tier allocation for (they are absent from the quota
-# page; #58 separately caught 3.5-flash 503ing as the author default), so
-# EVERY turn bought 3 instant failures before reaching an engine that could
-# answer, and rotating keys changed nothing (quota is PER PROJECT —
-# dispatch.quota_kind). The order now rides the quota page's truth:
-#   1. gemini-3.5-flash-lite — 15 RPM / 250K TPM / 500 RPD: the ONLY engine
-#      with real headroom; most turns must land here on attempt one.
-#   2. gemini-3.6-flash — 5 RPM / 20 RPD, vision-strong (photos/PDFs).
-#   3. gemini-4-hydrogen — 5 RPM / 20 RPD, the one Gemini 4 the wire probe
-#      passed (2026-11-26).
-# THE DEAD BACK-STOPS REMOVED (2026-12, "different account, different API,
-# not in the same project, still the same snag"): 3.7/3.8-flash rode the
-# chain's tail as "back-stops" — but they are ABSENT from the quota page
-# entirely, i.e. ZERO free-tier allocation on EVERY Google project, EVERY
-# account, EVERY key. A brand-new project's funded trio can be healthy and
-# the tail would STILL answer instant limit-0 429s — that is exactly why
-# rotating accounts/projects never changed the snag. An engine with no
-# allocation is not a back-stop, it is a guaranteed 429.
+# THE ONE-ENGINE LAW (rebuilt 2026-12): the chain is ONE verified engine.
+# The old three-model chain hopped on every retryable failure — each hop
+# another wire hit against the same per-project quota bucket
+# (docs/research/gemini-api.md section 2), and the roster mixed funded
+# engines with ids the docs do not fund (instant limit-0 429s on ANY fresh
+# project). One engine, one call, honest failure; run_with_visible_retry
+# (above) is the only bounded second attempt.
 _ENGINE_CHAIN: List[str] = [
-    "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-4-hydrogen",
+    catalog.DEFAULT_PAPER_MODEL,
 ]
 _ENGINE_CHAIN_CURSOR = {"i": 0}
 
 
 def _healthy_chain(head: Optional[str] = None, prefer: Optional[str] = None) -> List[str]:
-    """The chain ordered cursor-first (the model that last answered goes
-    first), with `head` forced to the front when it is a known engine — the
-    teacher's pick / the router's route always rides FIRST; the chain only
-    matters when that engine is sick. AN EXPLICIT PICK OUTSIDE THE CHAIN
-    (the #85 test models — the gemma family) rides FIRST TOO, with the
-    chain behind it as the sickness net: a deliberate pick must never be
-    silently swapped for a default engine. `prefer` (#100's SECTION RIDES):
-    a small-call ride slots ONE proven-cheap engine (the lite brain — today's
-    only healthy engine during the capacity storm, 598ms while every big
-    engine 503'd) at position TWO — the pick rides first, the paper still
-    LANDS when the pick's tier is capacity-dead.
-
-    THE MODEL LEDGER READS HERE (the research round, 2026-12): a model the
-    wire just 429'd (especially the limit-0 / per-day class — no allocation
-    on this key tier) is not sick, it is CLOSED — no backoff heals it this
-    turn. Resting models move to the BACK of the chain so the next attempt
-    (and the next stage, and the next turn) leads with the last engine that
-    actually answered, instead of re-leading with the dead head and paying
-    its instant 429 again. The head still rides FIRST when the teacher
-    picked it explicitly and the ledger has not proven it dead."""
-    n = len(_ENGINE_CHAIN)
-    ordered = [_ENGINE_CHAIN[(_ENGINE_CHAIN_CURSOR["i"] + k) % n] for k in range(n)]
-    if head in _ENGINE_CHAIN:
-        ordered = [head] + [m for m in ordered if m != head]
-    elif head:
-        # an explicit pick outside the chain (test model) leads; the chain
-        # only answers when the pick itself is retryable-sick
-        ordered = [head] + [m for m in ordered if m != head]
-    if (
-        prefer in _ENGINE_CHAIN
-        and len(ordered) > 1
-        and ordered[0] != prefer
-    ):
-        ordered = [ordered[0], prefer] + [m for m in ordered[1:] if m != prefer]
-    healthy = [m for m in ordered if model_cooldown_remaining(m) <= 0.0]
-    resting = [m for m in ordered if model_cooldown_remaining(m) > 0.0]
-    if healthy and resting:
-        ordered = healthy + resting
+    """The chain with `head` forced to the front when present — the
+    teacher's pick / the router's route always rides FIRST. The old
+    cursor rotation, the cooldown-ledger reorder and the section "prefer"
+    slotting are DELETED: no pool, no ledger, no hops — one verified
+    engine under the honest head."""
+    del prefer  # the section-prefer slotting died with the chain hops
+    ordered = list(_ENGINE_CHAIN)
+    head = (head or "").strip()
+    if head:
+        if head in _ENGINE_CHAIN:
+            ordered = [head] + [m for m in ordered if m != head]
+        else:
+            # an explicit pick outside the chain rides FIRST with the
+            # verified engine under it — a deliberate pick is never
+            # silently swapped for a default
+            ordered = [head] + ordered
     return ordered
 
 
@@ -2091,7 +2063,7 @@ def _chain_announce(progress: Any, chain: "_EngineChain") -> Callable[[Optional[
     def _announce(code: Optional[int], nxt: int, mx: int) -> None:
         chain.advance()
         _emit_progress(progress, {"type": "token", "reset": True})
-        emit_retry_event(progress, chain.hop_label() or "Gemini", code, nxt, mx)
+        _emit_retry_event(progress, chain.hop_label() or "Gemini", code, nxt, mx)
     return _announce
 
 
@@ -2198,7 +2170,7 @@ def _section_model_call(
                         parts_text.append(ptext)
         return "".join(parts_text)
     except Exception as exc:  # noqa: BLE001
-        from app.services.dispatch import is_retryable_status as _irt, upstream_status_code as _usc
+        from app.ai.errors import is_retryable_status as _irt, upstream_status_code as _usc
         code = _usc(exc)
         if code is not None and _irt(code):
             raise
@@ -2325,138 +2297,20 @@ def _is_key_level_failure(exc: BaseException) -> bool:
     return any(marker in msg for marker in _KEY_LEVEL_400_MARKERS)
 
 
-# THE SIBLING PACER (the 2026-12 round, "still not slowed"): when one key
-# answers 429 and the walk hands the probe to the NEXT pool key, the old
-# walk fired it INSTANTLY — a 6-key pool machine-gunned 6 wire hits inside
-# one second into (per Google's own law) the SAME per-project window, which
-# is the exact shape the teacher screenshotted as "retries doing very fast".
-# Now every sibling probe on a retryable failure waits a real beat first:
-# the walk is still whole (multi-project pools keep their survival — the
-# 2026-11-17 live finding), but it can no longer read as a machine-gun.
-# Module-level so tests can freeze time.
-def _walk_pace(seconds: float) -> None:
-    time.sleep(seconds)
-
-
-# THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds more"): the
-# sibling beats were 1.5s/0.75s — now 13.5s/12.75s — every walk step waits
-# twelve full seconds more, so a multi-key walk can never machine-gun the
-# same per-project window.
-_KEY_WALK_PACE_429_S = 13.5   # the beat before the next sibling probe on a quota hit
-_KEY_WALK_PACE_OTHER_S = 12.75  # the beat on 5xx/transport (capacity-storm pacing)
-
-
+# THE ONE-KEY DISPATCH (rebuilt 2026-12): the pool walk, the sibling pacer,
+# the +12s pacing laws, the key rests and the persistent cooldown ledger
+# are DELETED. docs/research/gemini-api.md section 2: "Rate limits are
+# applied per project, not per API key" — a pool bought zero quota, and
+# the pacing sleeps burned the very windows they claimed to protect. One
+# key, one client, one call; any failure raises straight through.
 def _rotating(client_builder: Any, fn, pass_key: bool = False) -> Any:
-    """Run `fn(client)` across the KEY POOL — the pool exists precisely to
-    survive per-key 429/503 velocity limits (found live 2026-11-17: the
-    historical "rotating" built every client on pool[0], so one rate-limited
-    key killed the whole turn while five healthy keys sat idle). This call
-    walks the pool from the last healthy key: a retryable status hops to the
-    NEXT key inside the same attempt, a hard truth raises immediately, and
-    the outer dispatch.run_with_visible_retry keeps its announced attempts
-    on top (a fresh outer attempt starts on the key after the last hop).
-    The retry policy stays visible and bounded; the cursor persists across
-    calls so consecutive turns don't hammer the same tired key first.
-    `pass_key=True` hands fn the KEY STRING too (`fn(client, key)`) — the
-    context-cache registry is keyed per API key (caches live server-side
-    per key), so the cached path needs to know which key built the client.
-
-    THE QUOTA REST LAW (the 429-storm fix, 2026-12 — "the webapp is
-    constantly showing me rate limiting"): a 429 is a per-key velocity
-    WINDOW. The old walk fired the next key with ZERO pause and every outer
-    attempt re-walked the whole pool — one logical call machine-gunned 3×N
-    requests into closed quota windows, which is what kept the limit
-    CONSTANT. Now every 429'd key rests (compose_engine's cooldown map,
-    Google's real retryDelay when the SDK surfaced it): the walk skips
-    resting keys, and when EVERY key rests it fires NOTHING — the raised
-    message carries Google's `retryDelay: Ns` shape so the quota-aware
-    pause waits the REAL remaining window before the next announced
-    attempt.
-
-    THE DEAD-KEY REST + THE LONG-WINDOW LAW (the research round, 2026-12:
-    "still not fixed — the retries are doing very fast"): two holes were
-    left in the rest law, and prod fell into both —
-    1. A KEY-LEVEL death (400 invalid-key / 401 / 403) never rested: the
-       dead key was re-fired INSTANTLY on every walk of every stage — the
-       fastest wire hits in the storm. Now it rests 15 minutes.
-    2. A 429's real window (parsed retryDelay, the limit-0 / per-day class
-       — minutes to a day) collapsed to the 60s cap, so every turn re-fired
-       the closed window. Now the wire's own evidence sets the rest.
-    The all-resting raise now reports the MINIMUM wait across the keys
-    that actually REST (never 1s via a key that owes no rest)."""
-    all_keys = _candidate_keys() or [""]
-    resting = {k: key_cooldown_remaining(k) for k in all_keys}
-    active = [k for k in all_keys if resting[k] <= 0.0]
-    if not active:
-        # EVERY key is inside its window — fire NOTHING. The message
-        # keeps the 429 signature up front (honest classification: the UI's
-        # quota wording and _honest_engine_reason both read it) and carries
-        # the retryDelay shape the quota-aware pause parses.
-        earliest_rest = min((r for r in resting.values() if r > 0.0), default=1.0)
-        wait = max(1.0, min(earliest_rest, _KEY_COOLDOWN_MAX_S))
-        raise RuntimeError(
-            f"429 RESOURCE_EXHAUSTED — every pool key is resting inside its "
-            f"quota window (retryDelay: {int(wait)}s)"
-        )
-    n = len(active)
-    start = _POOL_CURSOR["i"] % n
-    last_exc: Optional[BaseException] = None
-    for step in range(n):
-        idx = (start + step) % n
-        client = client_builder(active[idx], CALL_TIMEOUT_MS)
-        try:
-            result = fn(client, active[idx]) if pass_key else fn(client)
-            # THE PER-PROJECT WINDOW LAW (the research round, 2026-12):
-            # Google's quota is per PROJECT, not per key — one key answering
-            # proves the whole project's window opened again, so every
-            # velocity rest lifts at once (dead-token rests stay).
-            clear_all_key_cooldowns()
-            _POOL_CURSOR["i"] = idx  # the last healthy key goes first next time
-            return result
-        except Exception as exc:  # noqa: BLE001 — the pool walk IS the retry
-            last_exc = exc
-            code = upstream_status_code(exc)
-            if code == 429:
-                # THIS key's quota window is closed — it rests for the wire's
-                # own evidence (its real retryDelay; the limit-0 / per-day
-                # class rests LONG — classified by the 429's own quotaId and
-                # persisted, so a cold turn never re-probes it). The next
-                # walk, this attempt's or a later call's, skips it instead
-                # of firing into the closed window again.
-                note_key_429(active[idx], quota_window_s(exc), exc=exc)
-            elif code in (401, 403) or _is_key_level_failure(exc):
-                # THE DEAD-KEY REST: an expired/invalid/blocked key answered
-                # — it rests 15 minutes instead of being re-fired instantly
-                # on every walk of every stage (the fastest wire hits in the
-                # old storm).
-                note_key_dead(active[idx])
-            if _is_key_level_failure(exc) or step == n - 1:
-                # A key-level 400 (expired/invalid token, geo-blocked key) is
-                # THIS key's fault, not the payload's — the next key is the
-                # honest next attempt. A payload-level 400 raises at once.
-                if not _is_key_level_failure(exc):
-                    raise
-                if step == n - 1:
-                    raise
-            elif not is_retryable_status(code):
-                raise
-            else:
-                # THE SIBLING PACER: the next probe waits a real beat (1.5s
-                # on a quota hit — the per-project window is shared, so an
-                # instant sibling probe is a guaranteed futile hit; 0.75s on
-                # the capacity-storm class). The walk stays whole for pools
-                # that genuinely span projects — it just stops reading as a
-                # machine-gun.
-                try:
-                    _walk_pace(
-                        _KEY_WALK_PACE_429_S if code == 429 else _KEY_WALK_PACE_OTHER_S
-                    )
-                except Exception:  # noqa: BLE001 — pacing must never kill the walk
-                    pass
-    # every key failed with a retryable status — the next outer attempt
-    # (run_with_visible_retry keeps announcing) starts one key ahead
-    _POOL_CURSOR["i"] = (start + 1) % n
-    raise last_exc  # pragma: no cover
+    """Run `fn(client)` on the ONE resolved key. `pass_key=True` hands fn
+    the KEY STRING too (`fn(client, key)`) — the context-cache registry is
+    keyed per API key, so the cached path needs to know which key built
+    the client."""
+    key = resolve_gemini_key()
+    client = client_builder(key, CALL_TIMEOUT_MS)
+    return fn(client, key) if pass_key else fn(client)
 
 
 class _LiveTokenScrubber:
@@ -3249,21 +3103,6 @@ def _author_candidate(
                     "rotate": lambda fn: _rotating(_get_or_build_client, fn, pass_key=True),
                     "retry": run_with_visible_retry,
                     "guard": _run_with_stall_guard,
-                    # THE MODEL LEDGER (the research round, 2026-12): v3's
-                    # stage calls write it (a 429'd engine rests, a healthy
-                    # one clears) and v3's chains read it — the next stage
-                    # leads with the engine that ANSWERED.
-                    "model_rest": {
-                        "note": note_model_429,
-                        "clear": clear_model_cooldown,
-                        "remaining": model_cooldown_remaining,
-                    },
-                    # THE GPT-OSS KEY (the BYOK law, Groq edition): the
-                    # compose route armed the teacher's X-Groq-Key into the
-                    # contextvar; resolved_groq_key falls back to the env
-                    # GROQ_API_KEY. The v3 Groq stages read it from here —
-                    # never the Gemini pool, never logged.
-                    "groq_key": groq_research.resolved_groq_key(),
                 },
             )
         except Exception as _v3_exc:  # noqa: BLE001 — v3's own death falls to the net
@@ -3432,29 +3271,13 @@ def _author_candidate(
                 _author_last,
                 mode_ref=_author_mode,
             )
-        except Exception as exc:  # noqa: BLE001 — THE MODEL LEDGER (2026-12)
-            if upstream_status_code(exc) == 429:
-                note_model_429(riding_model, exc)
+        except Exception:
             raise
-        clear_model_cooldown(riding_model)
         return out
 
-    # THE ENGINE CHAIN ON THE AUTHOR (#58): the live probe caught the
-    # author engine's DEFAULT model (gemini-3.5-flash) 503ing on the
-    # deployed pool while every other engine answered — every paper-creating
-    # turn died all three attempts on the sick model. The author rides the
-    # chain now: a retryable failure hands the next attempt to the next
-    # engine, announced ("Engine 3.5-flash→3.7-flash").
-    # THE GPT-OSS NET GUARD (the paper pick honesty law): the Groq pick
-    # rides ONLY the v3 stages above — this Gemini net (and every chain hop
-    # below) must never see the gpt-oss id (it would 404 on the Gemini
-    # wire). The net falls back to the funded lite engine, and the turn's
-    # reply discloses the v3 miss through _paper_fell_through.
-    author_chain = _EngineChain(
-        PAPER_MODEL_PLAIN
-        if model == paper_engine_v3.GROQ_PAPER_ENGINE
-        else model
-    )
+    # THE AUTHOR ENGINE (rebuilt 2026-12): one verified engine per ride —
+    # no chain hops, no ledger. A failure raises honestly.
+    author_chain = _EngineChain(model or PAPER_MODEL_PLAIN)
     author_progress = state.get("_progress")
     author_hb = _start_turn_heartbeat(
         author_progress,
@@ -4198,7 +4021,7 @@ def _execute_tool(
                             client, types, b, "image/jpeg",
                             # THE GPT-OSS VISION LAW: gpt-oss is text-only —
                             # photo work keeps the vision-strong Gemini brain.
-                            model=(PAPER_MODEL_VISION if paper_model_used == paper_engine_v3.GROQ_PAPER_ENGINE else paper_model_used),
+                            model=paper_model_used,
                             hint=n
                         ),
                     )
@@ -4332,7 +4155,7 @@ def _execute_tool(
                     lambda client, b=blob, m=mime, g=goal: _batch_read_page(
                         client, types, b, m, g,
                         # THE GPT-OSS VISION LAW (see above): photos stay Gemini.
-                        model=(PAPER_MODEL_VISION if paper_model_used == paper_engine_v3.GROQ_PAPER_ENGINE else paper_model_used),
+                        model=paper_model_used,
                     ),
                 )
                 pages_out.append({"page": idx, "text": (text or "").strip()[:4_000]})
@@ -6136,11 +5959,8 @@ def run_agent_turn(
                     on_thought=thought,
                     has_images=bool(image_urls),
                 )
-            except Exception as exc:  # noqa: BLE001 — the ledger reads, then re-raises
+            except Exception as exc:
                 if cached is None:
-                    # THE LEDGER (the wire answered 429 on this engine)
-                    if upstream_status_code(exc) == 429:
-                        note_model_429(riding_model, exc)
                     raise
                 # THE CACHE NEVER KILLS A TURN: one honest uncached retry
                 # (the live draft resets first so no token is duplicated),
@@ -6157,11 +5977,8 @@ def run_agent_turn(
                         on_thought=thought2,
                         has_images=bool(image_urls),
                     )
-                except Exception as exc2:  # noqa: BLE001 — the ledger reads the retry too
-                    if upstream_status_code(exc2) == 429:
-                        note_model_429(riding_model, exc2)
+                except Exception:
                     raise
-            clear_model_cooldown(riding_model)
             return out
 
         try:

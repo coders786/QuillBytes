@@ -30,8 +30,8 @@ import re
 from typing import Optional
 
 from app.config import settings
-from app.services.compose_engine import _candidate_keys
-from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
+from app.ai.keys import _candidate_keys
+from app.ai.sdk import ensure_sdk as _ensure_sdk, build_client as _get_or_build_client
 
 log = logging.getLogger("quillbytes.word_editor")
 

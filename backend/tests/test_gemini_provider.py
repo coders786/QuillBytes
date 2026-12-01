@@ -11,13 +11,10 @@ from app.config import settings
 from app.schemas.extraction import ExamPaperExtraction, InstitutionHeader
 
 def test_missing_api_key_raises_auth_error():
-    # ENV ISOLATION: a deployment may legitimately carry a key pool
-    # (GEMINI_API_KEYS / GEMINI_API_KEY in .env) — this test pins the
-    # "no key anywhere" contract, so the ambient pool is silenced for its
-    # run (a real dispatch with fake bytes would 400 instead of surfacing
-    # the auth truth).
-    with patch.object(settings, "GEMINI_API_KEYS", ""), \
-         patch.object(settings, "GEMINI_API_KEY", ""):
+    # ENV ISOLATION: this test pins the "no key anywhere" contract, so the
+    # ambient env key is silenced for its run (a real dispatch with fake
+    # bytes would 400 instead of surfacing the auth truth).
+    with patch.object(settings, "GEMINI_API_KEY", ""):
         provider = GeminiDocumentProvider(api_key="")
     # auth must be checked before the image is even opened — use a real temp
     # file and disable the local VLM fallback so the GeminiAuthError surfaces
@@ -41,7 +38,10 @@ def test_missing_api_key_raises_auth_error():
 
 def test_gemini_provider_mock_successful_extraction():
     provider = GeminiDocumentProvider(api_key="test-key-12345")
-    assert provider.model_id == "gemini-3.7-flash"
+    # THE VERIFIED DEFAULT (rebuilt 2026-12): gemini-3.7-flash does not
+    # exist (docs/research/gemini-api.md) — the provider rides the catalog
+    # default and reports the env refusal through model_config_warning.
+    assert provider.model_id == GeminiDocumentProvider.DEFAULT_MODEL_ID
     assert provider.thinking_level == "medium"
     assert provider.enable_code_execution is True
 

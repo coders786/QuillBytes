@@ -63,9 +63,8 @@ class _FakeTypes:
 
 def test_paper_thinking_is_high_on_every_current_engine():
     for model in (
-        "gemini-3.5-flash",
         "gemini-3.5-flash-lite",
-        "gemini-3.7-flash",
+        "gemini-3.6-flash",
         "gemini-3.8-flash",
     ):
         cfg = pa.paper_thinking_config(model, _FakeTypes)

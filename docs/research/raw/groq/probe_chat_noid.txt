@@ -1,0 +1,15 @@
+HTTP/2 403 
+date: Tue, 01 Dec 2026 15:14:22 GMT
+content-type: application/json
+content-length: 33
+cache-control: private, max-age=0, no-store, no-cache, must-revalidate, post-check=0, pre-check=0
+expires: Thu, 01 Jan 1970 00:00:01 GMT
+referrer-policy: same-origin
+x-frame-options: SAMEORIGIN
+strict-transport-security: max-age=15552000
+set-cookie: __cf_bm=IBRO.vP_4EJTqdysgAi3UJQsEjJ0ztKQ8tBZlW6Aolk-1796138062.3789268-1.0.1.1-CHFExkjv5Vw2Tj_FdkauauLQkDL69xO_OutffCdL_b1uciQHbQTQDguuvAbYdK2SudRERO3pysHmxMi7pVYM4TpzaV20kbmjDHMdabfkTNWx6sm4nGsA7YaQEHcNirvY; HttpOnly; SameSite=None; Partitioned; Secure; Path=/; Domain=groq.com; Expires=Tue, 01 Dec 2026 15:44:22 GMT
+server: cloudflare
+cf-ray: a6330a89dc3610a6-HKG
+alt-svc: h3=":443"; ma=86400
+
+{"error":{"message":"Forbidden"}}

@@ -41,21 +41,15 @@ from app.schemas.compose import (
 from app.services.compose_engine import MAX_STORED_MESSAGES as _MAX_STORED  # restore seed cap
 from app.schemas.extraction import ExamPaperExtraction
 from app.services.compose_engine import (
-    BYOK_KEY_VAR,
     CHAT_GREETING,
     GREETING,
     INTERVIEW_GREETING,
     MAX_STORED_MESSAGES,
-    _sanitize_user_key,
 )
+from app.ai.keys import BYOK_KEY_VAR, sanitize_user_key as _sanitize_user_key
+from app.ai.errors import parse_retry_delay, upstream_status_code, classify_error, AIError
+from app.ai.sdk import ensure_sdk as _ensure_sdk
 from app.services.compose_agent import run_agent_turn, _rotating, _get_or_build_client
-from app.services.dispatch import (
-    error_wire_trace,
-    parse_retry_delay,
-    quota_kind,
-    upstream_status_code,
-)
-from app.services.gemini_provider import _ensure_sdk
 from app.services import document_architect as arch
 from app.services import templates_library
 from app.services.pdf_generator import generate_sindhi_pdf, generate_document_pdf
@@ -896,6 +890,20 @@ def save_compose_artifact(
     return _to_out(s)
 
 
+def error_wire_trace(exc: Optional[BaseException]) -> Dict[str, Any]:
+    """THE HONEST WIRE TRACE (rebuilt 2026-12; replaces dispatch's version):
+    the classified kind, the upstream status, the provider's own wait and
+    its own words — the dev debug surface shows what ACTUALLY happened, no
+    curated paraphrase."""
+    info = classify_error(exc)
+    return {
+        "kind": info.get("kind"),
+        "upstream_status": upstream_status_code(exc),
+        "retry_after_s": info.get("retry_after_s"),
+        "message": str(exc)[:400],
+    }
+
+
 def _honest_engine_reason(exc: Optional[BaseException]) -> str:
     """THE HONEST REASON LAW (2026-12 UX hunt: the stored apology said
     'I hit a snag' for EVERY failure — a teacher hit live by 429 quota
@@ -907,24 +915,17 @@ def _honest_engine_reason(exc: Optional[BaseException]) -> str:
         return ""
     upstream = upstream_status_code(exc)
     name = exc.__class__.__name__.lower()
-    if upstream == 429 or "resourceexhausted" in name:
-        # THE PER-PROJECT QUOTA LAW (the research round, 2026-12 — the
-        # teacher's "even i have rotated apis of my own and didn't work all
-        # 429 error codes"): Google's own docs say it verbatim — "Rate
-        # limits are applied per project, not per API key" and "Creating a
-        # new API key in the same project won't resolve the error." Every
-        # key minted in the same Google project draws the SAME quota pool,
-        # so rotating keys inside one project never changes the answer.
-        # The honest reason now says it, classified by the 429's own
-        # quotaId: the per-minute window opens in seconds; the per-day wall
-        # waits for Google's midnight-Pacific reset.
-        asked: Optional[float] = None
-        kind: Optional[str] = None
-        try:
-            kind = quota_kind(exc)
-            asked = parse_retry_delay(exc)
-        except Exception:  # noqa: BLE001 — the classification never masks the reason
-            pass
+    info = classify_error(exc)
+    kind = info.get("kind")
+    if upstream == 429 or "resourceexhausted" in name or kind in ("rate_velocity", "rate_daily"):
+        # THE PER-PROJECT QUOTA LAW (docs/research/gemini-api.md section 2,
+        # verbatim): "Rate limits are applied per project, not per API key"
+        # + "Creating a new API key in the same project won't resolve the
+        # error." The wording now names the CLASS the provider documented
+        # (per-minute window vs daily quota) — the "key pool" fiction is
+        # gone because the pool is gone: there is exactly one key.
+        asked: Optional[float] = info.get("retry_after_s")
+        kind = kind or "rate_velocity"
         project_line = (
             "Note: Google ki limit poore PROJECT par lagti hai — ek hi "
             "project ki saari Gemini keys ka quota ek hi hota hai, is "
@@ -932,12 +933,12 @@ def _honest_engine_reason(exc: Optional[BaseException]) -> str:
             "alag Google account/project ki key ya billing on karne se "
             "aata hai."
         )
-        if kind == "day":
+        if kind == "rate_daily":
             return (
                 "Wajah: aaj ki AI quota khatam ho gayi hai (Google ki "
                 "per-day limit) — is project se ab koi request nahi "
-                "chalegi. " + project_line + " Rozana quota taqreeban "
-                "dopahar 1 baje (Pakistan waqt) wapas aata hai."
+                "chalegi. " + project_line + " Rozana quota Google ke "
+                "Pacific midnight reset par wapas aata hai."
             )
         if asked and 0 < asked <= 600:
             return (
@@ -946,9 +947,9 @@ def _honest_engine_reason(exc: Optional[BaseException]) -> str:
                 "hai, thodi dair baad dobara bhejein. " + project_line
             )
         return (
-            "Wajah: AI key pool ki quota (429) is waqt khatam hai — "
-            "thodi dair baad dobara bhejein, ya apni Gemini key "
-            "Settings me lagayen. " + project_line
+            "Wajah: AI ki rush-limit (429) lagi hui hai — thodi dair baad "
+            "dobara bhejein, ya apni Gemini key Settings me lagayen. "
+            + project_line
         )
     if upstream in (401, 403) or "unauthenticated" in name or "permission" in name:
         return (
@@ -1105,11 +1106,11 @@ def send_compose_message(
     if own_key:
         BYOK_KEY_VAR.set(own_key)
     # THE GROQ BYOK LAW: the frontend rides X-Groq-Key on every call; the
-    # gpt-oss paper pick's v3 stages read it through the groq_research
-    # contextvar (the env GROQ_API_KEY stays the platform fallback). The
-    # worker thread copies the context, so the key crosses the boundary.
-    from app.services import groq_research as _gq
-    _gq.arm_groq_byok(_sanitize_user_key(x_groq_key))
+    # research lane reads it through app/ai.keys' contextvar (the env
+    # GROQ_API_KEY stays the platform fallback). The worker thread copies
+    # the context, so the key crosses the boundary.
+    from app.ai.keys import arm_groq_byok as _arm_groq
+    _arm_groq(_sanitize_user_key(x_groq_key))
     s = _get_session(db, institution_id, session_id)
     text = (dto.text or "").strip()[:4000]
     turn_images = _collect_images(dto)
@@ -1240,8 +1241,8 @@ def send_compose_message_stream(
     def _worker() -> None:
         if own_key:
             BYOK_KEY_VAR.set(own_key)
-        from app.services import groq_research as _gq
-        _gq.arm_groq_byok(own_groq_key)
+        from app.ai.keys import arm_groq_byok as _arm_groq
+        _arm_groq(own_groq_key)
         try:
             prior = _stage_teacher_turn(
                 db, s, text, turn_images, turn_files, dto.template,

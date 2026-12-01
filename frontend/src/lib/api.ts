@@ -311,12 +311,9 @@ export interface ResearchStatus {
   env_key_configured: boolean;
   model: string;
   fallback_model: string;
-  selectable_models?: Record<string, string>;
-  default_model_pick?: string;
   tools: string[];
   reasoning_effort: string;
   temperature: number;
-  top_p: number;
   max_completion_tokens: number;
   input_max_chars: number;
   free_tier_note: string;
@@ -337,20 +334,13 @@ export async function fetchResearchStatus(): Promise<ResearchStatus | null> {
 export async function runResearchReport(
   question: string,
   attachments: ResearchAttachmentInput[],
-  signal?: AbortSignal,
-  model?: string
+  signal?: AbortSignal
 ): Promise<ResearchRunResult> {
   try {
     const res = await queuedFetch(`${API_BASE}/research/report`, {
       method: "POST",
       headers: getHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify(
-        // The teacher's research-engine pick (the dropdown law): an unknown
-        // id resolves to "auto" server-side, so any stale value is safe.
-        model && model !== DEFAULT_RESEARCH_MODEL
-          ? { question, attachments, model }
-          : { question, attachments }
-      ),
+      body: JSON.stringify({ question, attachments }),
       signal,
     });
     if (res.ok) {
@@ -1385,78 +1375,6 @@ export interface ComposeFilePayload {
   data_url: string;
 }
 
-// ---------------------------------------------------------------------------
-// Model select — THE 2026-11-24 ARCHITECTURE LAW (user mandate: "use a flash
-// lite model for chating and function calling flash lite on medium thinking
-// and use code execution on paper model"): the chat loop rides Flash-Lite at
-// medium thinking on EVERY turn — no per-source escalation; attachments ride
-// the PAPER engine, which reads them with code execution and writes the
-// document in one stream. "auto" = Flash-Lite (the steady brain). A teacher
-// pick from THE BRAINS panel overrides the default. Mirrors the backend's
-// compose_agent.CHAT_MODEL_REGISTRY (unknown ids fall back server-side).
-// ---------------------------------------------------------------------------
-
-export interface ChatModelOption {
-  id: string;
-  label: string;
-  desc: string;
-}
-
-export const CHAT_MODELS: ChatModelOption[] = [
-  // THE ONE FLASH-LITE (#85, user mandate: "why two flash lite"): the
-  // duplicate row died — "auto" IS the Flash-Lite chat brain (the #83
-  // architecture law server-side), so the picker shows one honest row per
-  // brain. A stored direct-pick id migrates below.
-  { id: "auto", label: "Flash-Lite", desc: "hamesha tez aur bharosemand (default)" },
-  { id: "gemini-3.5-flash", label: "Flash", desc: "balanced" },
-  { id: "gemini-3.6-flash", label: "Flash 3.6", desc: "vision-strong — photo samajh mein sab se behtar" },
-  { id: "gemini-3.7-flash", label: "Flash 3.7", desc: "sab se strong Flash" },
-  // THE PROVEN NEW GENERATION (#96, user mandate: "add a model selector
-  // because only gemini lite is breaking in thinking, source and model
-  // papers gathering, probability calculation, a certain paper format"):
-  // gemini-4-hydrogen PASSED the prod wire probe 2026-11-26 (ok, 27.8s).
-  // The family's carbon/neon/argon stayed 429-quota'd on every pool key —
-  // selectable-but-429 is a dead-end turn, so the picker offers ONLY the
-  // proven engine. The dead 3.1-pro preview id (404 on the wire) is
-  // deliberately NOT offered either.
-  { id: "gemini-4-hydrogen", label: "Gemini 4", desc: "nayi generation — gehra soch, sources aur guess-paper math" },
-];
-
-export const DEFAULT_CHAT_MODEL = CHAT_MODELS[0].id;
-// The OLD seeded default (before smart modeling) — a stored value of this id
-// was almost never a deliberate pick, so it migrates to the Smart router.
-const LEGACY_DEFAULT_CHAT_MODEL = "gemini-3.5-flash-lite";
-
-const CHAT_MODEL_KEY = "sd_chat_model";
-
-/** The device's selected chat model (SSR-safe). */
-export function getChatModel(): string {
-  if (typeof window === "undefined") return DEFAULT_CHAT_MODEL;
-  try {
-    const v = window.localStorage.getItem(CHAT_MODEL_KEY);
-    if (v === LEGACY_DEFAULT_CHAT_MODEL) {
-      // one-time migration: the old seed default becomes the Smart router
-      window.localStorage.setItem(CHAT_MODEL_KEY, DEFAULT_CHAT_MODEL);
-      return DEFAULT_CHAT_MODEL;
-    }
-    return CHAT_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_CHAT_MODEL;
-  } catch {
-    return DEFAULT_CHAT_MODEL;
-  }
-}
-
-export function setChatModel(id: string): void {
-  try {
-    if (CHAT_MODELS.some((m) => m.id === id)) window.localStorage.setItem(CHAT_MODEL_KEY, id);
-  } catch {
-    /* best-effort — storage may be full or partitioned */
-  }
-}
-
-export function chatModelLabel(id: string): string {
-  return CHAT_MODELS.find((m) => m.id === id)?.label ?? id;
-}
-
 /** DETERMINISTIC paper-set version switch (the tabs' 'Make main') — the
  *  backend swaps the stored paper for real; no model call involved. */
 export async function selectPaperVersion(
@@ -1469,131 +1387,6 @@ export async function selectPaperVersion(
     body: JSON.stringify({ version }),
   });
   return composeJson<ComposeSessionState>(res);
-}
-
-// ---------------------------------------------------------------------------
-// PAPER model select (user mandate: "add paper model selection") — the
-// teacher ALSO picks the brain that WRITES/EDITS papers and documents; the
-// chat orchestrator stays on its own picker above. Mirrors the backend's
-// compose_agent.PAPER_MODEL_REGISTRY (unknown ids fall back server-side).
-// ---------------------------------------------------------------------------
-
-export const PAPER_MODELS: ChatModelOption[] = [
-  { id: "auto", label: "Smart", desc: "har turn pe khud chunta hai (default)" },
-  // THE GPT-OSS PAPER ENGINE (user mandate: "it has all capabilities to be
-  // a paper engine only gpt oss 120B. so tune it to be a paper engine"):
-  // the SAME v3 pipeline (browser_search research -> Python probability
-  // math -> layout) on Groq's wire, the 20b sibling as the 429 safety net.
-  // Text-only reality said honestly in the desc: photo turns keep the
-  // Gemini vision brain. Mirrors the backend's PAPER_MODEL_REGISTRY.
-  {
-    id: "gpt-oss-120b",
-    label: "GPT-OSS 120B",
-    desc: "Groq paper engine — research + Python math + layout; photos Gemini pe",
-  },
-  { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "latest lite engine — sab se halka aur tez" },
-  { id: "gemini-3.5-flash", label: "Paper 3.5", desc: "tez, bharosemand" },
-  { id: "gemini-3.6-flash", label: "Paper 3.6", desc: "vision-strong" },
-  { id: "gemini-3.7-flash", label: "Paper 3.7", desc: "strongest, slower" },
-  { id: "gemini-3.8-flash", label: "Paper 3.8", desc: "newest" },
-  // THE PROVEN NEW GENERATION (#96): gemini-4-hydrogen PASSED the prod
-  // wire probe (2026-11-26, 27.8s) — the picker offers only engines the
-  // key pool can actually ride; the quota-capped family members stay
-  // reachable through the engine probe per the ledger law.
-  { id: "gemini-4-hydrogen", label: "Paper 4", desc: "nayi generation — efficient, agentic" },
-  // THE TEST MODELS (#85, user mandate: "use gemma 4 most powerful model
-  // with medium thinking and code execution to format and do non ocr work
-  // that doesn't need images like sindhi so add it as a test model"). The
-  // wire probe (2026-11-24) proved: code execution ACCEPTED on both,
-  // thinking_level REJECTED on the family (400) — so the desc says the
-  // honest shape. See TESTING.md at the repo root for the promotion/removal
-  // ledger.
-  { id: "gemma-4-26b-a4b-it", label: "Gemma 4 Fast (TEST)", desc: "code execution on · no thinking · sab se tez, low 503" },
-  { id: "gemma-4-31b-it", label: "Gemma 4 31B (TEST)", desc: "code execution on · no thinking · strongest, slower" },
-];
-
-export const DEFAULT_PAPER_MODEL = PAPER_MODELS[0].id;
-
-const PAPER_MODEL_KEY = "sd_paper_model";
-
-/** The device's selected paper-engine model (SSR-safe). */
-export function getPaperModel(): string {
-  if (typeof window === "undefined") return DEFAULT_PAPER_MODEL;
-  try {
-    const v = window.localStorage.getItem(PAPER_MODEL_KEY);
-    return PAPER_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_PAPER_MODEL;
-  } catch {
-    return DEFAULT_PAPER_MODEL;
-  }
-}
-
-export function setPaperModel(id: string): void {
-  try {
-    if (PAPER_MODELS.some((m) => m.id === id)) window.localStorage.setItem(PAPER_MODEL_KEY, id);
-  } catch {
-    /* best-effort — storage may be full or partitioned */
-  }
-}
-
-export function paperModelLabel(id: string): string {
-  return PAPER_MODELS.find((m) => m.id === id)?.label ?? id;
-}
-
-// ---------------------------------------------------------------------------
-// RESEARCH engine select (the dropdown law, 2026-12): gpt-oss models are the
-// brains of THE RESEARCH DOOR (the Groq single-call pipeline — browser
-// search + Python probability math + the A4 sheet). THE BRAINS panel and
-// Settings both offer the group; the pick persists on the device and rides
-// every /research/report call. Mirrors the backend's
-// groq_research.RESEARCH_MODEL_REGISTRY (unknown ids fall back to "auto"
-// server-side — a stale pick can never kill a run).
-// ---------------------------------------------------------------------------
-
-export const RESEARCH_MODELS: ChatModelOption[] = [
-  {
-    id: "auto",
-    label: "Auto",
-    desc: "GPT-OSS 120B pehle, 20B safety net neechay (default)",
-  },
-  {
-    id: "openai/gpt-oss-120b",
-    label: "GPT-OSS 120B",
-    desc: "sab se gehra soch — browser search + Python probability math",
-  },
-  {
-    id: "openai/gpt-oss-20b",
-    label: "GPT-OSS 20B",
-    desc: "sab se tez aur halka research brain",
-  },
-];
-
-export const DEFAULT_RESEARCH_MODEL = RESEARCH_MODELS[0].id;
-
-const RESEARCH_MODEL_KEY = "sd_research_model";
-
-/** The device's selected research engine (SSR-safe). */
-export function getResearchModel(): string {
-  if (typeof window === "undefined") return DEFAULT_RESEARCH_MODEL;
-  try {
-    const v = window.localStorage.getItem(RESEARCH_MODEL_KEY);
-    return RESEARCH_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_RESEARCH_MODEL;
-  } catch {
-    return DEFAULT_RESEARCH_MODEL;
-  }
-}
-
-export function setResearchModel(id: string): void {
-  try {
-    if (RESEARCH_MODELS.some((m) => m.id === id)) {
-      window.localStorage.setItem(RESEARCH_MODEL_KEY, id);
-    }
-  } catch {
-    /* best-effort — storage may be full or partitioned */
-  }
-}
-
-export function researchModelLabel(id: string): string {
-  return RESEARCH_MODELS.find((m) => m.id === id)?.label ?? id;
 }
 
 /** The wire body of one teacher turn — shared by the sync and streaming

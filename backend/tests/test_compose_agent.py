@@ -245,7 +245,9 @@ def test_tools_declare_exactly_thirteen_functions_plus_inhouse_search():
 def test_model_select_registry_pins_the_teacher_facing_choices():
     """The model-select feature: the orchestrator's registry and the
     author-engine's registry validate teacher picks; unknown falls back."""
-    assert ca.resolve_chat_model("gemini-3.7-flash") == "gemini-3.7-flash"
+    # gemini-3.7-flash DOES NOT EXIST (docs/research/gemini-api.md) — an
+    # unknown pick falls back to the default, never rides.
+    assert ca.resolve_chat_model("gemini-3.7-flash") == ca.DEFAULT_CHAT_MODEL
     assert ca.resolve_chat_model("bogus") == ca.DEFAULT_CHAT_MODEL
     assert ca.resolve_paper_model("gemini-3.6-flash") == "gemini-3.6-flash"
     assert ca.resolve_paper_model(None) == ca.DEFAULT_PAPER_MODEL
@@ -1064,7 +1066,7 @@ def test_execute_batch_reads_pages_in_order(monkeypatch):
         return "page text"
 
     monkeypatch.setattr(ca, "_batch_read_page", _fake_batch_read)
-    monkeypatch.setattr(ca, "_rotating", lambda builder, fn: fn(object()))
+    monkeypatch.setattr(ca, "_rotating", lambda builder, fn, pass_key=False: fn(object(), "k") if pass_key else fn(object()))
     state = {
         "tool_events": [], "intake": {},
         "_images": [_png_data_url(b"p1"), _png_data_url(b"p2")],
@@ -2196,7 +2198,7 @@ def test_photo_replica_net_runs_the_digitizer(monkeypatch):
         }
 
     monkeypatch.setattr(ca.dig, "digitize_page", _fake_digitize)
-    monkeypatch.setattr(ca, "_rotating", lambda builder, fn: fn(object()))
+    monkeypatch.setattr(ca, "_rotating", lambda builder, fn, pass_key=False: fn(object(), "k") if pass_key else fn(object()))
     rec = _patch_agent(monkeypatch, [{"text": "Ji."}])
     result = ca.run_agent_turn(
         None,

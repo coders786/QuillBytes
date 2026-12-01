@@ -365,7 +365,7 @@ def test_guard_messages_scan_to_no_http_code():
 def test_visible_retry_hops_on_a_stall_kill():
     """The stall kill rides run_with_visible_retry: attempt 1 stalls, the
     retry fires (announced), attempt 2 succeeds — the hop is real."""
-    from app.services.dispatch import run_with_visible_retry
+    from app.services.compose_agent import run_with_visible_retry
     calls = {"n": 0}
     def _flaky():
         calls["n"] += 1

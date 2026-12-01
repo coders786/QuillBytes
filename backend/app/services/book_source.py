@@ -42,9 +42,11 @@ import httpx
 
 from app.config import settings
 from app.models.source_cache import SourceCache
-from app.services.compose_engine import _candidate_keys, key_cooldown_remaining, note_key_429
-from app.services.dispatch import is_retryable_status, upstream_status_code
-from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
+# THE REBUILT AI LAYER (2026-12): one key (no pool, no cooldown rests),
+# exact error classification. docs/research/gemini-api.md section 2.
+from app.ai.keys import _candidate_keys
+from app.ai.errors import is_retryable_status, upstream_status_code
+from app.ai.sdk import ensure_sdk as _ensure_sdk, build_client as _get_or_build_client
 
 log = logging.getLogger("quillbytes.book_source")
 
@@ -295,31 +297,16 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> L
         genai, types = _ensure_sdk()
         keys = _candidate_keys()
         if not keys:
-            _LAST_SEARCH_ERROR["gemini"] = "no API key on the pool"
+            _LAST_SEARCH_ERROR["gemini"] = "no API key configured"
             return []
-        # THE FULL-POOL WALK (#94, the prod 429 finding): grounding carries
-        # its OWN quota (separate from generation — papers built fine while
-        # search answered 429 RESOURCE_EXHAUSTED). The old keys[:3] walk died
-        # on three dead keys while four live ones sat waiting. A search is
-        # ONE call per key — walk the WHOLE pool before declaring the wire
-        # dead.
-        #
-        # THE PACED WALK (the 2026-12 round, "still not slowed and not
-        # solved"): the walk also SKIPS keys already resting inside their
-        # quota window (compose_engine's cooldown map — a key the wire just
-        # 429'd is not probed again), NOTES every 429 so the NEXT walk skips
-        # that key, and waits a real beat between sibling probes — a 6-key
-        # pool can no longer machine-gun 6 hits into the same per-project
-        # window inside one second.
+        # THE ONE-CALL LAW (rebuilt 2026-12): ONE call on the ONE key. The
+        # old full-pool walk paced its sibling probes (the +12s laws) and
+        # parked 429'd keys in cooldown rests — machinery that manufactured
+        # the very "constant rate limiting" it fought. Grounding carries its
+        # own quota (separate from generation); when it says no, the honest
+        # empty list is the answer.
         _last_err: Optional[BaseException] = None
         for _ki, key in enumerate(keys):
-            if key_cooldown_remaining(key) > 0.0:
-                continue  # this key's quota window is still closed
-            if _ki and _last_err is not None:
-                # THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds
-                # more"): the sibling beat was 0.5s — now 12.5s, never an
-                # instant re-fire into the same per-project window.
-                time.sleep(12.5)  # the sibling beat — never an instant re-fire
             try:
                 client = _get_or_build_client(key, settings.SOURCE_SEARCH_TIMEOUT_S * 1000)
                 resp = client.models.generate_content(
@@ -363,24 +350,16 @@ def _search_via_gemini(query: str, max_results: int, prompt_hint: str = "") -> L
                         out.append({"title": "", "url": uri, "snippet": ""})
                 if out:
                     return out[:max_results]
-            except Exception as exc:  # noqa: BLE001 — walk the key pool
+            except Exception as exc:  # noqa: BLE001 — surfaced honestly
                 _last_err = exc
                 _LAST_SEARCH_ERROR["gemini"] = (
                     f"{exc.__class__.__name__}: {str(exc)[:220]}"
                 )
-                # THE QUOTA REST: a 429'd key rests for its real window (the
-                # cooldown map + the persistent ledger) so the NEXT search
-                # walk skips it instead of firing into the closed window.
-                if upstream_status_code(exc) == 429:
-                    try:
-                        note_key_429(key)
-                    except Exception:  # noqa: BLE001 — the rest must never kill the walk
-                        pass
-                elif not is_retryable_status(upstream_status_code(exc)):
-                    # a hard truth (auth/payload) — the next key will answer
-                    # it the same way; walking further only burns quota.
-                    break
-                continue
+                # A retryable capacity code COULD heal inside this call's
+                # budget, but re-firing the same request into the same
+                # per-project window is exactly the self-rate-limiting the
+                # rebuild removed — fail honestly instead.
+                break
         if _last_err is not None:
             log.warning("gemini source search failed: %s", _last_err.__class__.__name__)
         else:

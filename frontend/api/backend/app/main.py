@@ -30,9 +30,11 @@ from app.api.voice import router as voice_router
 from app.api.call import router as call_router
 from app.api.tts import router as tts_router
 from app.api.research import router as research_router
+from app.api.aimodels import router as aimodels_router
 from app.services.gemini_provider import GeminiDocumentProvider
 from app.services.compose_engine import COMPOSER_MODEL, COMPOSER_THINKING, PAPER_MODEL
 from app.services.compose_agent import PAPER_MODEL_VISION, PAPER_MODEL_PLAIN
+from app.ai import catalog
 
 # Ensure tables are created
 Base.metadata.create_all(bind=engine)
@@ -77,33 +79,18 @@ app.include_router(voice_router, prefix="/api")
 app.include_router(call_router, prefix="/api")
 app.include_router(tts_router, prefix="/api")
 app.include_router(research_router, prefix="/api")
+app.include_router(aimodels_router, prefix="/api")
 
 @app.get("/api/health")
 def health_check():
-    """HONEST engine health: reports whether a Gemini key is actually
-    configured and which engine will really run — the UI labels never claim
-    Gemini when the fallback is what will execute. Also publishes the
-    whitelists the UI may offer for per-run model / thinking selection.
-
-    AI-routing honesty: when the deployed GEMINI_MODEL is NOT a known
-    registry engine, traffic silently reroutes to the registry default.
-    That reroute is reported loudly here (model_config_warning) so a stale
-    or mistyped env value can never hide behind a healthy-looking engine.
-    """
+    """HONEST engine health (rebuilt 2026-12 on app/ai/catalog): reports
+    whether a Gemini key is actually configured and which model will really
+    run. The roster comes ONLY from docs/research/gemini-api.md — a stale or
+    banned env id (gemini-3.7-flash does not exist; 2.5-flash/2.5-pro are
+    deprecated) is reported loudly via model_config_warning, never silently
+    routed while pretending the env value is live."""
     requested_model = settings.GEMINI_MODEL
-    configured_known = requested_model in GeminiDocumentProvider.ALLOWED_MODELS
-    # THE ZERO-ALLOCATION GUARD (2026-12, "different account, different API,
-    # not in the same project, still the same snag"): a stale env naming a
-    # zero-allocation engine (3.7/3.8/3.5-flash — absent from the quota page,
-    # instant 429 on every project) is refused exactly like the provider's
-    # own resolution refuses it — health must report the engine that will
-    # REALLY run, never the one the env wished for.
-    zero_alloc = configured_known and requested_model in GeminiDocumentProvider.ZERO_ALLOCATION_MODELS
-    resolved_default = (
-        GeminiDocumentProvider.DEFAULT_MODEL_ID
-        if (not configured_known or zero_alloc)
-        else requested_model
-    )
+    resolved_default = catalog.resolve_gemini_model(requested_model, catalog.DEFAULT_EXTRACTION_MODEL)
     gemini_configured = bool(settings.GEMINI_API_KEY and len(settings.GEMINI_API_KEY) > 20)
     if gemini_configured:
         active_engine = resolved_default
@@ -113,14 +100,11 @@ def health_check():
         active_engine = "none (fallback disabled)"
     model_config_warning = (
         None
-        if (configured_known and not zero_alloc)
+        if resolved_default == requested_model
         else (
-            (f"GEMINI_MODEL '{requested_model}' carries ZERO free-tier allocation "
-             f"(absent from the quota page — instant 429 on every project); routing "
-             f"fell back to '{resolved_default}'. Fix the deployment env.")
-            if zero_alloc
-            else (f"GEMINI_MODEL '{requested_model}' is not a known engine — model routing "
-                  f"fell back to '{resolved_default}'. Fix the deployment env to stop the silent reroute.")
+            f"GEMINI_MODEL '{requested_model}' is not a verified model id "
+            f"(see docs/research/gemini-api.md — banned/nonexistent ids are "
+            f"refused); resolution runs '{resolved_default}'. Fix the env."
         )
     )
     return {
@@ -153,12 +137,13 @@ def health_check():
         # THE GROQ RESEARCH ENGINE (2026-12): availability truth for the
         # Settings pane — no key material ever rides this field.
         "groq_configured": bool((settings.GROQ_API_KEY or "").strip()),
-        "groq_model": settings.GROQ_MODEL,
+        "groq_model": catalog.resolve_groq_model(settings.GROQ_MODEL),
         "google_docs_oauth_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
-        # Production-verified model roster with metadata so the UI can label
-        # engine status honestly.
+        # THE VERIFIED MODEL ROSTER (docs/research/gemini-api.md section 1)
+        # — the only ids the UI may offer.
         "available_models": [
-            {"id": mid, **meta} for mid, meta in GeminiDocumentProvider.MODEL_REGISTRY.items()
+            {"id": mid, "label": label}
+            for mid, label in catalog.GEMINI_MODEL_CATALOG.items()
         ],
         "available_thinking_levels": list(GeminiDocumentProvider.ALLOWED_THINKING_LEVELS),
         "available_languages": list(ALLOWED_LANGUAGES),
@@ -184,11 +169,7 @@ def engine_test(model: Optional[str] = None, tools: bool = False):
     from google import genai
     from google.genai import types
 
-    resolved = (
-        model
-        if model in GeminiDocumentProvider.ALLOWED_MODELS
-        else GeminiDocumentProvider.DEFAULT_MODEL_ID
-    )
+    resolved = catalog.resolve_gemini_model(model, catalog.DEFAULT_EXTRACTION_MODEL)
     key = settings.GEMINI_API_KEY
     if not key or len(key) < 20:
         return {"ok": False, "model": resolved, "error": "no Gemini key configured"}

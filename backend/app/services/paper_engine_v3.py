@@ -61,13 +61,11 @@ from typing import Any, Callable, Dict, List, Optional, Tuple
 from app.services import sandbox_exec
 from app.services import paper_author as pa
 from app.services import paper_probability
-from app.services import groq_research as gq
 from app.services.doc_text import describe_docs
-from app.services.dispatch import (
-    emit_retry_event,
-    is_retryable_status,
-    upstream_status_code,
-)
+# THE REBUILT AI LAYER (2026-12): error classification lives in app/ai; the
+# dispatch retry machinery and the groq_research module are DELETED.
+from app.ai.errors import is_retryable_status, upstream_status_code
+from app.ai import catalog
 
 log = logging.getLogger("paper_engine_v3")
 
@@ -92,41 +90,20 @@ _REPAIR_WALL_S = 120.0
 # the day the quota page proved the big engines carry no free allocation
 # (an order that opens every ride with three guaranteed 429s lands nothing).
 _V3_CHAIN: List[str] = [
-    # THE QUOTA-EVIDENCE ORDER (2026-12, the teacher's own quota page —
-    # "rotated apis of my own and didn't work all 429"): the old strong-first
-    # order led with gemini-3.5-flash → 3.7 → 3.8, engines the project has NO
-    # free-tier allocation for — three guaranteed instant 429s before any
-    # ride could land, and key rotation could never help (quota is per
-    # PROJECT). The order now leads with the engine the quota page actually
-    # funds (lite: 15 RPM / 500 RPD), then the vision brain, then the one
-    # proven Gemini 4. The ledger reorder in _chain()
-    # still moves any engine the wire just closed to the BACK.
-    # THE DEAD BACK-STOPS REMOVED (2026-12, "different account, different
-    # API, not in the same project, still the same snag"): 3.7/3.8-flash are
-    # ABSENT from the quota page — zero free-tier allocation on EVERY
-    # project, EVERY account, EVERY key — so a brand-new project still
-    # 429'd the moment a ride reached the tail. A no-allocation engine is
-    # not a back-stop, it is a guaranteed 429.
-    "gemini-3.5-flash-lite",
-    "gemini-3.6-flash",
-    "gemini-4-hydrogen",
+    # THE ONE-ENGINE LAW (rebuilt 2026-12): the paper brain rides the ONE
+    # verified, free-of-charge engine from docs/research/gemini-api.md
+    # section 1 (gemini-3.5-flash-lite). The old chain hopped 3.5->3.6->4
+    # on retryable failures — every hop another wire hit on the same
+    # per-project quota bucket, and the tail contained engines the docs do
+    # not fund. One engine, one call, honest failure.
+    catalog.DEFAULT_PAPER_MODEL,
 ]
 
-# THE GPT-OSS PAPER ENGINE (2026-12, user mandate: "it has all capabilities
-# to be a paper engine only gpt oss 120B. so tune it to be a paper engine"):
-# an explicit paper-engine pick of gpt-oss-120b rides the SAME v3 pipeline
-# on GROQ's wire — G (browser_search inside the one request — Groq's exact
-# analog of Gemini's native google_search-in-one-call), M (the in-process
-# probability law — pure code, engine-agnostic), L (one free-form HTML
-# call). A pick that 429s degrades to the 20b sibling, never a dead end.
-# gpt-oss is TEXT-ONLY: photo turns keep the Gemini vision author (the v3
-# gate already excludes photos), and the document-edit net keeps its
-# Gemini chain (compose maps the id before the net builds its chain).
-GROQ_PAPER_ENGINE = "gpt-oss-120b"
-GROQ_PAPER_FALLBACK_ENGINE = "gpt-oss-20b"
-_GROQ_LADDER: List[str] = [GROQ_PAPER_ENGINE, GROQ_PAPER_FALLBACK_ENGINE]
-_GROQ_SEARCH_TOOL = [{"type": "browser_search"}]  # TRAP 1 law: browser_search rides with NO response_format — the JSON contract lives in the prompts
-_GROQ_SHORT_WAIT_S = 20.0  # the one policy wait for a short 429 (the research pipeline's law)
+# THE GPT-OSS PAPER STAGE IS DELETED (rebuilt 2026-12): the gpt-oss pick,
+# its Groq ladder and its stage wire are gone. GPT-OSS research lives in
+# app/services/research_report.py on the app/ai client (the /research/report
+# lane); the paper engine rides Gemini only. Research basis:
+# docs/research/groq-api.md (per-ORG limits — ladders cannot dodge them).
 
 
 def _emit(progress: Any, event: Dict[str, Any]) -> None:
@@ -149,7 +126,7 @@ def _chain_announce(progress: Any, label: str, advance: Callable[[], str]) -> Ca
 
     def _announce(code: Optional[int], nxt: int, mx: int) -> None:
         nxt_model = advance()
-        emit_retry_event(progress, f"{label} ({nxt_model})", code, nxt, mx)
+        _emit_retry_event(progress, f"{label} ({nxt_model})", code, nxt, mx)
 
     return _announce
 
@@ -742,118 +719,25 @@ def _v3_model_call(
         return _blocking()
 
 
-def _groq_stage_call(
-    helpers: Dict[str, Any],
-    label: str,
-    system: str,
-    user_text: str,
-    progress: Any,
-    wall_s: float,
-    wall_left: Callable[[float], float],
-    max_tokens: int,
-    with_search: bool = False,
-    gmeta_out: Optional[Dict[str, Any]] = None,
-) -> str:
-    """THE GROQ STAGE WIRE (the gpt-oss paper pick): the SAME stage contract
-    as the Gemini path — plain text in, the stage's text out (content JSON,
-    repair resend, or full HTML) — on Groq's chat.completions wire.
-
-    - reasoning_effort HIGH + reasoning_format parsed (the round-18 spec
-      constants — deep reasoning, and the reasoning never pollutes the
-      text the parsers read).
-    - `with_search` (the G stage) rides browser_search INSIDE the same
-      request — Groq's exact analog of the Gemini native google_search
-      law (one request, one quota). TRAP 1: browser_search is NOT
-      compatible with response_format json_schema — none is ever sent;
-      the JSON contract lives in the stage prompts.
-    - THE LADDER: 120b first, the 20b sibling under it; a short 429 on the
-      head is slept off ONCE (the research pipeline's policy), a long one
-      degrades to the sibling. The wall (`wall_left`) bounds the whole
-      stage — the turn deadline still rules.
-    - Citations: the browser_search annotations (real title+url) are
-      harvested into `gmeta_out["chunks"]` (the same store the Gemini
-      grounding metadata fills), and `gmeta_out["engine"] = "groq"` names
-      the honest wire for the research event's label.
-    - KEY: helpers["groq_key"] — the compose route armed the teacher's
-      X-Groq-Key (the BYOK law); the env GROQ_API_KEY is the platform
-      fallback. Empty key -> an honest GroqAuthError (the stage dies
-      loudly, the turn falls to the net WITH the disclosure — never a
-      silent Gemini ride on an explicit Groq pick)."""
-    key = (helpers.get("groq_key") or "").strip()
-    if not key:
-        raise gq.GroqAuthError(
-            "no Groq key for the gpt-oss paper engine — paste one in "
-            "Settings -> AI Key (it rides X-Groq-Key) or set GROQ_API_KEY "
-            "server-side"
-        )
-    if gmeta_out is not None:
-        gmeta_out["engine"] = "groq"
-    deadline_at = time.time() + max(20.0, min(wall_s, wall_left(wall_s)))
-    last_exc: Optional[Exception] = None
-
-    def _payload(engine: str) -> Dict[str, Any]:
-        body: Dict[str, Any] = {
-            "model": engine,
-            "messages": [
-                {"role": "system", "content": system},
-                {"role": "user", "content": user_text},
-            ],
-            "temperature": 0.6,
-            "reasoning_effort": "high",
-            "reasoning_format": "parsed",
-            "max_completion_tokens": max_tokens,
-        }
-        if with_search:
-            body["tools"] = list(_GROQ_SEARCH_TOOL)
-        return body
-
-    for idx, engine in enumerate(_GROQ_LADDER):
-        waited = False
-        attempt = 0
-        while attempt < 2:
-            attempt += 1
-            if time.time() >= deadline_at:
-                raise last_exc or gq.GroqTransportError(
-                    "the Groq stage ran out of its turn wall"
-                )
-            try:
-                _emit(progress, {
-                    "type": "status", "phase": "engine",
-                    "message": f"{label}: {engine} (Groq"
-                               + (", browser_search inside)" if with_search else ")"),
-                })
-                data, _ms = gq.chat_call(key, _payload(engine))
-                content, _usage = gq.content_of(data)
-                if gmeta_out is not None and with_search:
-                    seen = gmeta_out.setdefault("seen", set())
-                    for cit in gq.citations_of(data):
-                        if cit["url"] in seen:
-                            continue
-                        seen.add(cit["url"])
-                        gmeta_out.setdefault("chunks", []).append(cit)
-                    if gmeta_out.get("chunks"):
-                        gmeta_out.setdefault("queries", []).append(
-                            "browser_search inside the paper request"
-                        )
-                return content
-            except gq.GroqAuthError:
-                raise  # a rejected key is the teacher's fix — never a ladder game
-            except gq._RateLimitedHTTP as rl:
-                last_exc = rl
-                wait = rl.wait if rl.wait is not None else _GROQ_SHORT_WAIT_S
-                if (
-                    idx == 0 and attempt == 1 and not waited
-                    and wait <= _GROQ_SHORT_WAIT_S
-                    and time.time() + wait < deadline_at
-                ):
-                    waited = True
-                    time.sleep(wait + 0.5)
-                    continue  # the one policy wait on the head engine
-                break  # degrade to the sibling engine
-            except (gq.GroqTransportError, gq.GroqResearchError) as exc:
-                last_exc = exc
-                break  # degrade to the sibling engine
-    raise last_exc or gq.GroqTransportError("the Groq ladder answered nothing")
+def _emit_retry_event(progress: Any, label: str, code: Any, nxt: int, mx: int) -> None:
+    """THE VISIBLE RETRY CARD (local rebuild; dispatch is deleted): the
+    curated status event the frontend renders when the ONE documented-shape
+    retry actually fires."""
+    if progress is None:
+        return
+    try:
+        _emit(progress, {
+            "type": "status", "phase": "retry", "label": label,
+            "code": code, "next_attempt": nxt, "max_attempts": mx,
+            "message": (
+                f"{label} hit the quota limit ({code}) — resting through the "
+                "window before the next attempt"
+                if code == 429
+                else f"{label} wobbled ({code}) — retrying (attempt {nxt} of {mx})"
+            ),
+        })
+    except Exception:  # noqa: BLE001 — announcement must never kill the turn
+        pass
 
 
 def _stage_call(
@@ -882,17 +766,6 @@ def _stage_call(
     rotate = helpers["rotate"]
     retry = helpers["retry"]
     guard = helpers["guard"]
-    model_rest = helpers.get("model_rest") or {}
-    # THE GPT-OSS INTERCEPT (the paper engine pick): a chain led by the
-    # Groq engine rides the Groq wire — every stage call site is untouched.
-    if chain and chain[0] == GROQ_PAPER_ENGINE:
-        return _groq_stage_call(
-            helpers, label, system, user_text, progress,
-            wall_s, wall_left, max_tokens,
-            with_search=with_search, gmeta_out=gmeta_out,
-        )
-    _note_model_429 = model_rest.get("note")
-    _clear_model = model_rest.get("clear")
     idx = {"i": 0}
 
     def _advance() -> str:
@@ -917,18 +790,8 @@ def _stage_call(
                 ),
                 stall_s, wall_s, last, mode_ref=mode,
             )
-        except Exception as exc:  # noqa: BLE001 — the ledger never swallows
-            if callable(_note_model_429):
-                try:
-                    _note_model_429(riding, exc)
-                except Exception:  # noqa: BLE001
-                    pass
+        except Exception:
             raise
-        if callable(_clear_model):
-            try:
-                _clear_model(riding)
-            except Exception:  # noqa: BLE001
-                pass
         return out
 
     return retry(
@@ -1001,36 +864,16 @@ def run(
             return default
         return max(20.0, min(default, deadline - time.time()))
 
-    model_rest = helpers.get("model_rest") or {}
-    _model_resting = model_rest.get("remaining")
-
     def _chain() -> List[str]:
-        """THE LEDGER-READ CHAIN (the research round, 2026-12): the static
-        strong-first order is only the START — models the wire just 429'd
-        (the limit-0 / per-day class answers instantly and never heals) go
-        to the BACK, so stage after stage and turn after turn lead with the
-        engine that actually ANSWERED instead of re-leading with the dead
-        head and paying its instant 429 again. The teacher's routed pick
-        still rides first unless the ledger PROVED it dead this process."""
-        # THE GPT-OSS PIN (the paper pick honesty law): an explicit Groq
-        # pick returns the Groq ladder VERBATIM — the Gemini ledger never
-        # reorders it, and no Gemini engine ever sneaks into a Groq chain
-        # (a silent mixed ride would lie about the pick).
-        if model == GROQ_PAPER_ENGINE:
-            return list(_GROQ_LADDER)
+        """THE ONE-ENGINE CHAIN (rebuilt 2026-12): the teacher's routed pick
+        rides first when it is a verified id; the verified default under it.
+        No ledger, no hops — the engine that fails fails honestly."""
         ordered = list(_V3_CHAIN)
-        if model and model in ordered and "lite" not in model:
-            ordered = [model] + [m for m in ordered if m != model]
-        elif model and model not in ordered:
-            ordered = [model] + ordered
-        if callable(_model_resting):
-            try:
-                healthy = [m for m in ordered if _model_resting(m) <= 0.0]
-                resting = [m for m in ordered if _model_resting(m) > 0.0]
-                if healthy and resting:
-                    ordered = healthy + resting
-            except Exception:  # noqa: BLE001 — a sick ledger never kills the chain
-                pass
+        resolved = catalog.resolve_gemini_model(model, catalog.DEFAULT_PAPER_MODEL)
+        if model and resolved != catalog.DEFAULT_PAPER_MODEL and resolved in ordered:
+            ordered = [resolved] + [m for m in ordered if m != resolved]
+        elif model and resolved not in ordered:
+            ordered = [resolved] + ordered
         return ordered
 
     # ---- the attachment: read WHOLE, announced honestly -------------------

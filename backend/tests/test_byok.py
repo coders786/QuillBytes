@@ -9,13 +9,13 @@ Pins:
    lengths) without ever logging or echoing the value.
 3. GeminiDocumentProvider(api_key=...) — the explicit key IS the whole
    pool: rotation can never leak onto the platform keys.
-4. warm_gemini_runtime(extra_keys=[...]) pre-builds the teacher's client
-   alongside the platform pool (cold-start CPU guard stays true for BYOK).
+4. warm_gemini_runtime(extra_keys=[...]) keeps its signature; the pool is
+   gone (one platform key warms), so extra_keys are ignored by law.
 """
 
 import pytest
 
-from app.services.compose_engine import (
+from app.ai.keys import (
     BYOK_KEY_VAR,
     _candidate_keys,
     _sanitize_user_key,
@@ -42,9 +42,11 @@ def test_byok_key_is_the_only_candidate():
     assert keys == [OWN], "the teacher's own key must be the ONLY dispatch candidate"
 
 
-def test_no_byok_falls_back_to_the_platform_pool(monkeypatch):
-    monkeypatch.setattr(settings, "GEMINI_API_KEYS", "AAA_platform1,BBB_platform2", raising=False)
-    assert _candidate_keys() == ["AAA_platform1", "BBB_platform2"]
+def test_no_byok_falls_back_to_the_platform_key(monkeypatch):
+    # THE ONE-KEY LAW (rebuilt 2026-12): no pool — the platform env key is
+    # the single fallback candidate.
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "AAA_platform1", raising=False)
+    assert _candidate_keys() == ["AAA_platform1"]
 
 
 def test_sanitize_user_key_strips_junk():
@@ -62,14 +64,13 @@ def test_key_format_check_is_soft():
     assert not _user_key_looks_real("not-a-key")
 
 
-def test_provider_explicit_key_is_the_whole_pool(monkeypatch):
-    monkeypatch.setattr(settings, "GEMINI_API_KEYS", "AAA_platform1,BBB_platform2", raising=False)
+def test_provider_explicit_key_is_the_only_key(monkeypatch):
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "AAA_platform1", raising=False)
     p = GeminiDocumentProvider(api_key=OWN)
-    assert p.key_pool == [OWN], "BYOK rotation must never reach the platform keys"
-    assert p.api_key == OWN
-    # and without an explicit key the platform pool stands
+    assert p.api_key == OWN, "BYOK never reaches the platform key"
+    # and without an explicit key the platform env key stands
     p2 = GeminiDocumentProvider()
-    assert p2.key_pool == ["AAA_platform1", "BBB_platform2"]
+    assert p2.api_key == "AAA_platform1"
 
 
 def test_executor_wrapper_keeps_byok_visible_in_worker_threads():

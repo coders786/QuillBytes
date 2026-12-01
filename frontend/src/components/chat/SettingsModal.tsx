@@ -3,9 +3,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Brain, BookOpen, ChevronRight, CheckCircle2, Download, ExternalLink, Eye, EyeOff, FileJson, GraduationCap, KeyRound, Layers, Loader2, PlayCircle, School, ShieldCheck, Trash2, Upload, UserRound, Volume2, X } from "@/components/icons";
 import {
-  CHAT_MODELS,
-  PAPER_MODELS,
-  RESEARCH_MODELS,
   geminiKeyLooksValid,
   getGeminiKey,
   getGroqKey,
@@ -81,13 +78,7 @@ interface Props {
    *  read the SAME store, in the same instant. */
   onMemoryChanged?: (p: TeacherMemoryProfile | null) => void;
   /** THE MODEL PICKERS (the jargon-sweep chunk). */
-  chatModel?: string;
-  paperModel?: string;
   /** The research-engine pick (the dropdown law — the GPT-OSS group). */
-  researchModel?: string;
-  onChatModelChange?: (id: string) => void;
-  onPaperModelChange?: (id: string) => void;
-  onResearchModelChange?: (id: string) => void;
 }
 
 const inputCls =
@@ -102,12 +93,6 @@ export default function SettingsModal({
   memoryProfile,
   memoryCurrent,
   onMemoryChanged,
-  chatModel,
-  paperModel,
-  researchModel,
-  onChatModelChange,
-  onPaperModelChange,
-  onResearchModelChange,
 }: Props) {
   const [tab, setTab] = useState<Tab | null>(null); // null = the index (mobile root)
   const [profile, setProfile] = useState<TeacherProfile>({ name: "", school: "" });
@@ -953,71 +938,6 @@ export default function SettingsModal({
         </div>
       </div>
 
-      {/* ADVANCED — THE MODEL PICKERS (the jargon-sweep chunk): the raw
-          engine names never face a teacher by default; they live behind
-          one deliberate tap, folded, in Settings only. */}
-      <details className="mt-3 rounded-xl border border-zinc-200 bg-white px-3 py-2.5">
-        <summary className="text-[12.5px] font-bold text-zinc-600 cursor-pointer select-none flex items-center justify-between">
-          Advanced — Quill ke engines
-          <span className="text-[10.5px] font-semibold text-zinc-400">optional</span>
-        </summary>
-        <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-          <label className="block min-w-0">
-            <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
-              Chat engine
-            </span>
-            <select
-              value={chatModel ?? ""}
-              onChange={(e) => onChatModelChange?.(e.target.value)}
-              className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 cursor-pointer"
-              aria-label="Chat engine"
-            >
-              {CHAT_MODELS.map((m) => (
-                <option key={m.id} value={m.id} title={m.desc}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block min-w-0">
-            <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
-              Paper engine
-            </span>
-            <select
-              value={paperModel ?? ""}
-              onChange={(e) => onPaperModelChange?.(e.target.value)}
-              className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 cursor-pointer"
-              aria-label="Paper engine"
-            >
-              {PAPER_MODELS.map((m) => (
-                <option key={m.id} value={m.id} title={m.desc}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-          <label className="block min-w-0 sm:col-span-2">
-            <span className="block text-[10px] font-semibold text-zinc-400 pb-0.5">
-              Research engine — research report ka brain (GPT-OSS)
-            </span>
-            <select
-              value={researchModel ?? ""}
-              onChange={(e) => onResearchModelChange?.(e.target.value)}
-              className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-zinc-900/10 cursor-pointer"
-              aria-label="Research engine"
-            >
-              {RESEARCH_MODELS.map((m) => (
-                <option key={m.id} value={m.id} title={m.desc}>
-                  {m.label}
-                </option>
-              ))}
-            </select>
-          </label>
-        </div>
-        <p className="text-[11px] text-zinc-400 mt-2 leading-relaxed">
-          Default hi behtareen hai — ye sirf tab badlein jab khaas wajah ho.
-        </p>
-      </details>
     </section>
   );
 

@@ -40,7 +40,6 @@ full paper. Robust to truncated/loose model JSON via the shared salvage
 helpers.
 """
 import base64
-import contextvars
 import json
 import re
 import time
@@ -54,14 +53,18 @@ from app.services.paper_rules import sanitize_generated_paper, scan_paper_latin,
 # think HIGH (the mandate: "high thinking for lite model for paper creation
 # mandatory"), never the skim band.
 from app.services.paper_author import paper_thinking_config
-from app.services.gemini_provider import (
-    _ensure_sdk,
-    _get_or_build_client,
-    _autoclose_truncated_json,
-    _trim_to_last_complete_json,
+# THE REBUILT AI LAYER (2026-12): keys/JSON-repair/SDK access live in app/ai
+# now — one key per request (no pool), deterministic JSON repair, one-attempt
+# clients. Rules + quotes: docs/research/gemini-api.md.
+from app.ai import catalog
+from app.ai.jsontools import (
+    autoclose_truncated_json as _autoclose_truncated_json,
+    trim_to_last_complete_json as _trim_to_last_complete_json,
 )
+from app.ai.keys import resolve_gemini_key
+from app.ai.sdk import ensure_sdk as _ensure_sdk, build_client as _get_or_build_client
 
-COMPOSER_MODEL = "gemini-3.5-flash-lite"  # the CHAT loop — cheap, fast, tool-driven
+COMPOSER_MODEL = catalog.DEFAULT_CHAT_MODEL  # the CHAT loop — cheap, fast, tool-driven
 # THE THINKING DEPTH LAW (2026-12 rebuild, user mandate: "it should think
 # more than just 2 or 4 blocks ... it didn't thought well"): the chat brain's
 # DEFAULT thinking is MEDIUM — the 2-4 skim blocks the teacher screenshotted
@@ -77,7 +80,7 @@ COMPOSER_THINKING = "medium"
 # funds (15 RPM / 250K TPM / 500 RPD), it is FASTER than 3.5-flash (the old
 # deadline finding was against 3.7's 280s swings — lite is nowhere near it),
 # and it is the same brain the chat loop already rides successfully.
-PAPER_MODEL = "gemini-3.5-flash-lite"
+PAPER_MODEL = catalog.DEFAULT_PAPER_MODEL
 CALL_TIMEOUT_MS = 150_000
 # THE MAX-CEILING LAW (user mandate, 2026-12: "increase the cap of tokens to
 # max"): the Flash family's wire maximum — thoughts count INSIDE this budget
@@ -587,350 +590,17 @@ def _paper_pin_view(paper_json: Optional[str]) -> str:
 # turn surfaces it honestly. The HUMAN decides to re-send.
 
 # -------------------------------------------------------------------------
-# BRING YOUR OWN KEY (BYOK) — a teacher may paste their own Gemini API key
-# in Settings; it rides every request as the X-Gemini-Key header and ALL
-# LLM work for that request bills THEIR quota, never the platform pool.
-# Stored per-device in the browser's localStorage — the server never
-# persists, logs or echoes it. The ContextVar carries the key through the
-# request's thread (set by the API route / the turn worker); _candidate_keys
-# honors it FIRST so every engine path (chat loop, paper author, digitizer,
-# safe nets) lands on the same single dispatch.
+# BYOK + THE ONE KEY (rebuilt 2026-12): the BYOK ContextVar, the key
+# sanitizer and the single-key resolution live in app/ai/keys.py now.
+# The key pool walk and the entire key/model cooldown ledger (in-memory
+# maps + the persistent quota_cooldowns SQLite table) are DELETED —
+# docs/research/gemini-api.md section 2: "Rate limits are applied per
+# project, not per API key" + "Creating a new API key in the same project
+# won't resolve the error." A pool bought zero quota; the ledger parked
+# the whole app in homemade blackouts; the retries that fed them burned
+# the very windows they claimed to protect. One key, one call, honest
+# failure. (resolve_gemini_key() raises AIError(no_key) when nothing rides.)
 # -------------------------------------------------------------------------
-BYOK_KEY_VAR: "contextvars.ContextVar[str]" = contextvars.ContextVar("sd_byok_key", default="")
-
-# THE TWO KEY SHAPES (2026-11-27): `AIza…` is Google's classic key prefix;
-# the new AI Studio long-lived keys ship as `AQ.…` (measured live: a real
-# `AQ.` key completed models.list() with 65 models from US egress — it IS a
-# valid Gemini key). The old regex called every `AQ.` key "not real" and the
-# Settings hint scolded a perfectly working key.
-_BYOK_KEY_RE = re.compile(r"^(?:AIza[0-9A-Za-z_\-]{20,}|AQ\.[A-Za-z0-9._\-]{20,})$")
-
-
-def _sanitize_user_key(raw: Optional[str]) -> str:
-    """Clean the header value into a plausible Gemini key (or empty).
-
-    Lenient on purpose: it is the teacher's own key, and Google's own 400
-    is the honest verdict for a wrong one — we only guard against junk
-    (control characters, absurd lengths) and never log or echo the value.
-    """
-    key = (raw or "").strip()[:256]
-    if not key:
-        return ""
-    if any(ord(c) < 0x20 for c in key):
-        return ""
-    return key
-
-
-def _user_key_looks_real(key: str) -> bool:
-    """Soft format check (AIza… — Google's stable prefix) for the UI hint."""
-    return bool(_BYOK_KEY_RE.match(key or ""))
-
-
-def _candidate_keys() -> List[str]:
-    # BYOK first: when the teacher rides their own key, the pool IS that
-    # one key — no rotation, no silent fall-back to the platform quota.
-    own = (BYOK_KEY_VAR.get() or "").strip()
-    if own:
-        return [own]
-    pool = [k.strip() for k in (getattr(settings, "GEMINI_API_KEYS", "") or "").split(",") if k.strip()]
-    if pool:
-        return pool
-    # no pool configured — single candidate: exactly the key the single
-    # dispatch uses (an empty string reaches the client builder and the SDK
-    # raises its own honest auth error)
-    return [(settings.GEMINI_API_KEY or "").strip()]
-
-
-# -------------------------------------------------------------------------
-# THE KEY COOLDOWN — the 429-storm fix (2026-12, "the webapp is constantly
-# showing me rate limiting"): a 429 RESOURCE_EXHAUSTED is a per-key velocity
-# WINDOW, not a blip. The old pool walk fired the next key INSTANTLY (no
-# pause between keys) and the outer visible retry re-walked the whole pool
-# — one logical call became 3×N wire hits inside ~30s, and a paper turn ran
-# that walk across its brain steps and engine stages: dozens of requests a
-# minute against keys whose per-minute quota was ALREADY closed. The
-# barrage itself is what kept the window shut — so the next turn hit 429
-# again, and the teacher read "rate limiting" on EVERY turn. Now a 429'd
-# key RESTS for its real window (Google's retryDelay when the SDK surfaced
-# it, else 30s): the walk skips resting keys, and when EVERY key rests the
-# walk fires NOTHING and hands the real remaining wait to the quota-aware
-# pause (dispatch.dispatch_backoff_s parses the retryDelay shape out of
-# the raised message).
-#
-# THE LONG-WINDOW LAW (the research round, 2026-12: "still not fixed — the
-# retries are doing very fast"): the old 60s cap re-fired a key whose
-# window was DAILY (RPD) or whose limit was ZERO ("limit\": 0" — the model
-# has no allocation on this key tier) on every turn, every stage — the
-# limit-0 429 answers INSTANTLY, so the barrage came back just as fast.
-# Google's own guidance: stop on daily quotas; an immediate retry is not
-# recommended. Now: the parsed retryDelay is honored up to 15 minutes, a
-# limit-0 / per-day 429 rests the key 10 minutes, and a DEAD key
-# (400-key-level / 401 / 403) rests 15 minutes instead of being re-fired
-# instantly on every walk.
-# -------------------------------------------------------------------------
-_KEY_COOLDOWN_UNTIL: Dict[str, float] = {}
-_KEY_COOLDOWN_KIND: Dict[str, str] = {}
-_KEY_COOLDOWN_DEFAULT_S = 30.0
-_KEY_COOLDOWN_MAX_S = 900.0
-_KEY_DEAD_REST_S = 900.0
-_KEY_LONG_WINDOW_S = 600.0
-
-_LEDGER_LOADED = False
-
-
-def ensure_cooldown_ledger_loaded() -> None:
-    """THE PERSISTENT QUOTA LEDGER (the research round, 2026-12 — "even i
-    have rotated apis of my own and didn't work all 429 error codes"): the
-    serverless wire spins a fresh process on every cold start and the old
-    in-memory cooldowns died with it — every new turn re-probed quota
-    windows Google had ALREADY closed (per-minute velocity and the
-    per-DAY / limit-0 class). That re-probing is the "constantly showing
-    rate limiting" loop. Now every rest writes through to the SQLite
-    ledger (hashed key buckets — a RAW GEMINI KEY IS NEVER STORED) and a
-    cold process rehydrates the still-open windows on first use: a key or
-    model the wire proved dead stays dead across turns until its window
-    actually opens."""
-    global _LEDGER_LOADED
-    if _LEDGER_LOADED:
-        return
-    _LEDGER_LOADED = True
-    try:
-        from app.services import quota_persistence as qp
-
-        now = time.time()
-        for row in qp.load_cooldowns():
-            rid = str(row.get("id") or "")
-            until = float(row.get("until_ts") or 0.0)
-            if until <= now:
-                continue
-            if rid.startswith("key:"):
-                bucket = rid[4:]
-                _KEY_COOLDOWN_UNTIL[bucket] = max(
-                    _KEY_COOLDOWN_UNTIL.get(bucket, 0.0), until
-                )
-                _KEY_COOLDOWN_KIND.setdefault(
-                    bucket, str(row.get("kind") or "minute")
-                )
-            elif rid.startswith("model:"):
-                model = rid[6:]
-                _MODEL_COOLDOWN_UNTIL[model] = max(
-                    _MODEL_COOLDOWN_UNTIL.get(model, 0.0), until
-                )
-    except Exception:  # noqa: BLE001 — a cold ledger must never break the wire
-        pass
-
-
-def note_key_429(
-    key: str,
-    wait_s: Optional[float] = None,
-    exc: Optional[BaseException] = None,
-) -> float:
-    """One key just answered 429 — it rests for its quota window. The rest
-    also writes through to the persistent ledger, classified by the 429's
-    own quotaId: a per-minute window rests its real retryDelay; a per-DAY /
-    limit-0 window persists until Google's reset (the next Pacific
-    midnight), so a cold serverless turn never re-probes it."""
-    from app.services import quota_persistence as qp
-    from app.services.dispatch import quota_kind
-
-    ensure_cooldown_ledger_loaded()
-    wait = wait_s if (wait_s and wait_s > 0) else _KEY_COOLDOWN_DEFAULT_S
-    wait = min(wait, _KEY_COOLDOWN_MAX_S)
-    bucket = qp.key_bucket(key)
-    kind = "minute"
-    if exc is not None:
-        try:
-            kind = quota_kind(exc) or "minute"
-        except Exception:  # noqa: BLE001 — classify defensively
-            kind = "minute"
-    _KEY_COOLDOWN_UNTIL[bucket] = time.time() + wait
-    _KEY_COOLDOWN_KIND[bucket] = kind
-    try:
-        if kind == "day":
-            qp.save_cooldown("key", bucket, qp.persist_until("day"), "day")
-        else:
-            qp.save_cooldown("key", bucket, time.time() + wait, "minute")
-    except Exception:  # noqa: BLE001
-        pass
-    return wait
-
-
-def note_key_dead(key: str) -> float:
-    """One key just answered a KEY-LEVEL death (400 invalid-key / 401 /
-    403) — it rests LONG: no cooldown meant every walk re-fired the dead
-    key instantly, the fastest wire hits in the whole storm. The window
-    outlives the turn (and, via the ledger, the process) so later walks
-    skip it instead of machine-gunning it."""
-    from app.services import quota_persistence as qp
-
-    ensure_cooldown_ledger_loaded()
-    bucket = qp.key_bucket(key)
-    _KEY_COOLDOWN_UNTIL[bucket] = time.time() + _KEY_DEAD_REST_S
-    _KEY_COOLDOWN_KIND[bucket] = "dead"
-    try:
-        qp.save_cooldown("key", bucket, time.time() + _KEY_DEAD_REST_S, "dead")
-    except Exception:  # noqa: BLE001
-        pass
-    return _KEY_DEAD_REST_S
-
-
-def quota_window_s(exc: Optional[BaseException]) -> float:
-    """The rest a 429 deserves, from the wire's own evidence: Google's
-    parsed retryDelay (seconds or minutes) when present; 10 minutes for the
-    limit-0 / per-day class (a window that never opens inside a turn);
-    the 30s per-minute default otherwise."""
-    from app.services.dispatch import is_long_quota_window, parse_retry_delay
-
-    asked = parse_retry_delay(exc)
-    if asked and asked > 0:
-        return asked
-    if is_long_quota_window(exc):
-        return _KEY_LONG_WINDOW_S
-    return _KEY_COOLDOWN_DEFAULT_S
-
-
-def clear_key_cooldown(key: str) -> None:
-    """The key answered — its window is open again."""
-    from app.services import quota_persistence as qp
-
-    bucket = qp.key_bucket(key)
-    _KEY_COOLDOWN_UNTIL.pop(bucket, None)
-    _KEY_COOLDOWN_KIND.pop(bucket, None)
-    try:
-        qp.purge_cooldown("key", bucket)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def clear_all_key_cooldowns() -> None:
-    """THE PER-PROJECT WINDOW LAW (the research round, 2026-12): Google's
-    Gemini quota is enforced PER PROJECT, not per key — the official docs
-    say it verbatim. One key answering means the whole project's window
-    opened again, so every VELOCITY ('minute') rest lifts at once and the
-    siblings stop carrying stale rests. DEAD rests (invalid/blocked
-    tokens) stay: a sibling key's success proves nothing about an invalid
-    token."""
-    alive = [b for b, k in _KEY_COOLDOWN_KIND.items() if k != "dead"]
-    for b in alive:
-        _KEY_COOLDOWN_UNTIL.pop(b, None)
-        _KEY_COOLDOWN_KIND.pop(b, None)
-    # Buckets with no kind row (legacy in-memory rests) are velocity rests.
-    for b in [b for b in _KEY_COOLDOWN_UNTIL if b not in _KEY_COOLDOWN_KIND]:
-        _KEY_COOLDOWN_UNTIL.pop(b, None)
-    try:
-        from app.services import quota_persistence as qp
-
-        qp.purge_non_dead_key_cooldowns()
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def key_cooldown_remaining(key: str) -> float:
-    ensure_cooldown_ledger_loaded()
-    from app.services import quota_persistence as qp
-
-    return max(0.0, _KEY_COOLDOWN_UNTIL.get(qp.key_bucket(key), 0.0) - time.time())
-
-
-def reset_key_cooldowns() -> None:
-    """A fresh process state (and the tests' deterministic entry) — the
-    persistent ledger rows for this scope go too."""
-    _KEY_COOLDOWN_UNTIL.clear()
-    _KEY_COOLDOWN_KIND.clear()
-    try:
-        from app.services import quota_persistence as qp
-
-        qp.purge_cooldown("key", None)
-    except Exception:  # noqa: BLE001
-        pass
-
-
-# -------------------------------------------------------------------------
-# THE MODEL QUOTA LEDGER (the research round, 2026-12 — the limit-0 cure):
-# a 429 with a zero limit or a per-day quota is the MODEL's shape on this
-# KEY TIER, not a velocity blip — the free tier carries no allocation for
-# several of the chain's flash engines, so every call 429s INSTANTLY and
-# no backoff ever heals it. The old machinery treated it like weather:
-# the dead head model re-led every stage of every turn (3 wire hits × 6+
-# rides), which is the "constantly showing rate limiting" the teacher
-# kept reading. Now a model that 429s rests — long windows rest it 15
-# minutes — and every chain builder reads the ledger: resting models go
-# to the BACK, the last healthy engine leads. The teacher's explicit pick
-# is honored (never silently swapped) unless the ledger PROVED it dead
-# this process — a pick that 429s is a dead-end turn; the honest hop is
-# the only ride that lands.
-# -------------------------------------------------------------------------
-_MODEL_COOLDOWN_UNTIL: Dict[str, float] = {}
-_MODEL_COOLDOWN_DEFAULT_S = 120.0
-_MODEL_COOLDOWN_LONG_S = 900.0
-
-
-def note_model_429(model: str, exc: Optional[BaseException] = None) -> float:
-    """One model just answered 429 on the wire — it rests (long for the
-    limit-0 / per-day class, which no retry heals). THE PERSISTENT LAW
-    (the research round, 2026-12): the day-class rest rides Google's REAL
-    reset (next Pacific midnight) in the ledger, so a cold serverless turn
-    does not re-lead the chain with an engine the wire already proved has
-    no allocation today."""
-    from app.services import quota_persistence as qp
-    from app.services.dispatch import (
-        is_long_quota_window,
-        parse_retry_delay,
-        quota_kind,
-    )
-
-    ensure_cooldown_ledger_loaded()
-    kind = "minute"
-    try:
-        kind = quota_kind(exc) or "minute"
-    except Exception:  # noqa: BLE001 — classify defensively
-        kind = "minute"
-    if kind == "day":
-        wait = _MODEL_COOLDOWN_LONG_S  # the honest in-turn rest
-        until = qp.persist_until("day")  # the cross-turn rest
-    else:
-        asked = parse_retry_delay(exc)
-        if asked and asked > 0:
-            wait = min(asked, _MODEL_COOLDOWN_LONG_S)
-        elif exc is not None and is_long_quota_window(exc):
-            wait = _MODEL_COOLDOWN_LONG_S
-        else:
-            wait = _MODEL_COOLDOWN_DEFAULT_S
-        until = time.time() + wait
-    _MODEL_COOLDOWN_UNTIL[str(model)] = until
-    try:
-        qp.save_cooldown("model", str(model), until, kind)
-    except Exception:  # noqa: BLE001
-        pass
-    return wait
-
-
-def clear_model_cooldown(model: str) -> None:
-    """The model answered — it is healthy again."""
-    from app.services import quota_persistence as qp
-
-    _MODEL_COOLDOWN_UNTIL.pop(str(model), None)
-    try:
-        qp.purge_cooldown("model", str(model))
-    except Exception:  # noqa: BLE001
-        pass
-
-
-def model_cooldown_remaining(model: str) -> float:
-    ensure_cooldown_ledger_loaded()
-    return max(0.0, _MODEL_COOLDOWN_UNTIL.get(str(model), 0.0) - time.time())
-
-
-def reset_model_cooldowns() -> None:
-    """A fresh process state (and the tests' deterministic entry) — the
-    persistent ledger rows for this scope go too."""
-    _MODEL_COOLDOWN_UNTIL.clear()
-    try:
-        from app.services import quota_persistence as qp
-
-        qp.purge_cooldown("model", None)
-    except Exception:  # noqa: BLE001
-        pass
 
 
 def _call_model_once(
@@ -945,7 +615,7 @@ def _call_model_once(
     image turns). Returns (model_text, client) so the corrective JSON
     repair (a content pass, not a retry) reuses the same client. Any
     status code / transport error raises straight through."""
-    client = client_builder(_candidate_keys()[0], CALL_TIMEOUT_MS)
+    client = client_builder(resolve_gemini_key(), CALL_TIMEOUT_MS)
     text = _call_model(client, types, contents, system_instruction=system_instruction)
     return text, client
 

@@ -26,7 +26,7 @@ from app.schemas.extraction import ExamPaperExtraction
 from app.services.image_processing import process_page_image
 from app.services.page_ordering import propose_batch_page_order
 from app.services.gemini_provider import GeminiDocumentProvider, GeminiAuthError, GeminiExtractionError, EngineDeadlineExceeded, BatchCancelled, rebuild_payload_after_audit
-from app.services.compose_engine import BYOK_KEY_VAR, _sanitize_user_key
+from app.ai.keys import BYOK_KEY_VAR, sanitize_user_key as _sanitize_user_key
 from app.services.validator import validate_exam_paper
 from app.services.memory_engine import InstitutionalMemoryService
 from app.services.pdf_generator import generate_sindhi_pdf

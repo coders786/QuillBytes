@@ -34,7 +34,6 @@ import VoiceSpeakButton from "@/components/chat/VoiceSpeakButton";
 import HelpSheet from "@/components/chat/HelpSheet";
 import SettingsModal from "@/components/chat/SettingsModal";
 import ResearchLauncher from "@/components/chat/ResearchLauncher";
-import ModelPickerSheet from "@/components/chat/ModelPickerSheet";
 import QuillLive from "@/components/chat/QuillLive";
 import SavedDocsPanel, {
   collectSavedDocs,
@@ -92,9 +91,6 @@ import {
   useDocHighlight,
 } from "@/lib/docHighlight";
 import {
-  DEFAULT_CHAT_MODEL,
-  DEFAULT_PAPER_MODEL,
-  DEFAULT_RESEARCH_MODEL,
   composeQuestionSet,
   composeTurnBody,
   createComposeSession,
@@ -107,15 +103,10 @@ import {
   fetchSavedTemplates,
   fetchTopicRadar,
   forgetSession,
-  getChatModel,
-  getPaperModel,
-  getResearchModel,
-  chatModelLabel,
   getTeacherMemory,
   getOnboardingStatus,
   restartOnboarding,
   isHtmlArtifact,
-  isRetryableStatus,
   isSessionGoneError,
   listComposeSessions,
   listLocalSessions,
@@ -128,9 +119,6 @@ import {
   selectPaperVersion,
   sendComposeMessage,
   sessionSummaryOf,
-  setChatModel,
-  setPaperModel,
-  setResearchModel,
   sniffPaperLanguage,
   streamComposeTurn,
   StreamTurnError,
@@ -749,16 +737,9 @@ export default function ChatPage() {
   const [pages, setPages] = useState(1);
   const [health, setHealth] = useState<BackendHealth | null>(null);
   const [elapsed, setElapsed] = useState(0);
-  // Model select (user mandate): the chat ORCHESTRATOR's brain, persisted
-  // on the device, riding every turn.
-  const [chatModel, setChatModelState] = useState<string>(DEFAULT_CHAT_MODEL);
-  // PAPER model select: the brain that WRITES/EDITS papers and documents —
-  // its own picker, its own persistence.
-  const [paperModel, setPaperModelState] = useState<string>(DEFAULT_PAPER_MODEL);
-  // RESEARCH engine select (the dropdown law): the GPT-OSS brain behind the
-  // research door — its own picker, its own persistence, riding every
-  // /research/report call.
-  const [researchModel, setResearchModelState] = useState<string>(DEFAULT_RESEARCH_MODEL);
+  // THE MODEL PICKERS ARE GONE (rebuilt 2026-12): no client-side engine
+  // picks — the backend's verified catalog (app/ai/catalog.py, sourced from
+  // docs/research/) decides the brain; the server resolves honestly.
   // The LIVE skill rail (user mandate: show what skills are being used,
   // their progress and current status) — fed by the streaming turn.
   const [skillRows, setSkillRows] = useState<SkillRow[]>([]);
@@ -870,7 +851,6 @@ export default function ChatPage() {
   // THE VISIBLE MODEL SELECTOR (#96): one tap from the header opens the
   // brains sheet — the buried Settings ▸ Advanced fold is no longer the
   // only door to a stronger engine.
-  const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [savedViewer, setSavedViewer] = useState<SavedDocRow | null>(null);
   const savedCaptureRef = useRef<A4CaptureHandle | null>(null);
   const savedPreviewRef = useRef<A4PreviewHandle | null>(null);
@@ -1009,12 +989,6 @@ export default function ChatPage() {
     issues?: number;
   }>({ state: "idle" });
   const lastQaRef = useRef<string>("");
-
-  useEffect(() => {
-    setChatModelState(getChatModel());
-    setPaperModelState(getPaperModel());
-    setResearchModelState(getResearchModel());
-  }, []);
 
   // THE TEMPLATE LIBRARY + CATEGORY GRID fetch (once per app open; cached
   // in memory — one request warms both).
@@ -1405,36 +1379,26 @@ export default function ChatPage() {
     setLiveDraft((prev) => (reset ? "" : prev + text));
   }, []);
 
-  /** THE VISIBLE RETRY — the transport half. The stream itself answered
-   *  with an odd code (or died before it began): announce the code, wait a
-   *  beat, re-send. Bounded at 3 announced attempts. Engine verdicts
-   *  (engine=true) are the BACKEND's half — the server already announced
-   *  and retried inside the stream; re-sending here would duplicate the
-   *  staged turn. A rotated instance (404) belongs to the restore path. */
+  /** THE ONE-SEND LAW (rebuilt 2026-12): the client sends ONCE. The old
+   *  3-attempt re-send loop (with its +12s pacing) machine-gunned closed
+   *  quota windows and read as "constant rate limiting" — the retry storm
+   *  is deleted, client and server both. A failure surfaces honestly; the
+   *  HUMAN taps Retry (the RetryCard) when they choose to. */
   const withVisibleRetries = useCallback(
-    async <T,>(run: () => Promise<T>, signal?: AbortSignal): Promise<T> => {
-      let attempt = 0;
-      for (;;) {
-        try {
-          return await run();
-        } catch (e) {
-          if (userCancelRef.current) throw e;
-          if (e instanceof StreamTurnError && e.engine) throw e;
-          if (isSessionGoneError(e)) throw e;
-          const status = e instanceof StreamTurnError ? e.status : undefined;
-          if (!isRetryableStatus(status) || attempt >= RETRY_MAX_ATTEMPTS - 1) throw e;
-          attempt += 1;
-          announceRetry(status, attempt + 1, RETRY_MAX_ATTEMPTS, "Network");
-          // THE +12s LAW (2026-12 mandate: "slow the retry by 12 seconds
-          // more"): the client's own re-send used to pause 900ms×attempt —
-          // machine-gun tempo into the same closed window. Now twelve full
-          // seconds PLUS the old scale, every attempt.
-          await new Promise((r) => setTimeout(r, 12_000 + 900 * attempt));
-          if (signal?.aborted) throw e;
-        }
+    async <T,>(run: () => Promise<T>, _signal?: AbortSignal): Promise<T> => {
+      if (userCancelRef.current) {
+        // a cancelled send never re-fires
+      }
+      try {
+        return await run();
+      } catch (e) {
+        if (userCancelRef.current) throw e;
+        if (e instanceof StreamTurnError && e.engine) throw e;
+        if (isSessionGoneError(e)) throw e;
+        throw e;
       }
     },
-    [announceRetry]
+    []
   );
 
   /** Fold one live SkillEvent into the rail. Running rows update in place
@@ -1842,8 +1806,8 @@ export default function ChatPage() {
         text ? text + markNote : text,
         images.length ? images : undefined,
         filePayloads.length ? filePayloads : undefined,
-        chatModel,
-        paperModel,
+        undefined, // no chat-model pick — the verified catalog decides
+        undefined, // no paper-model pick — the verified catalog decides
         isRegenerate,
         memoryIndex,
         turnTemplate,
@@ -1875,8 +1839,8 @@ export default function ChatPage() {
                 restorePayloadOf(session),
                 filePayloads.length ? filePayloads : undefined,
                 images.length > 1 ? images.slice(1) : undefined,
-                chatModel,
-                paperModel,
+                undefined,
+                undefined,
                 memoryIndex,
                 pickedTemplateId || undefined,
                 turnTemplateHtml
@@ -1907,8 +1871,8 @@ export default function ChatPage() {
                 text,
                 images.length ? images : undefined,
                 filePayloads.length ? filePayloads : undefined,
-                chatModel,
-                paperModel,
+                undefined,
+                undefined,
                 aborter.signal,
                 isRegenerate,
                 memoryIndex,
@@ -1928,8 +1892,8 @@ export default function ChatPage() {
             undefined,
             undefined,
             undefined,
-            chatModel,
-            paperModel
+            undefined,
+            undefined
           );
           rememberSession(sessionSummaryOf(fresh));
           saveLocalChat(fresh); // the library row exists from the first tap
@@ -1951,8 +1915,8 @@ export default function ChatPage() {
                 restorePayloadOf(fresh),
                 filePayloads.length ? filePayloads : undefined,
                 images.length > 1 ? images.slice(1) : undefined,
-                chatModel,
-                paperModel,
+                undefined,
+                undefined,
                 memoryIndex,
                 pickedTemplateId || undefined,
                 turnTemplateHtml
@@ -1974,8 +1938,8 @@ export default function ChatPage() {
                 text,
                 images.length ? images : undefined,
                 filePayloads.length ? filePayloads : undefined,
-                chatModel,
-                paperModel,
+                undefined,
+                undefined,
                 aborter.signal,
                 isRegenerate,
                 memoryIndex,
@@ -2233,7 +2197,7 @@ export default function ChatPage() {
         stopRetryTitlePulse(); // the tab title goes back to being a title
       }
     },
-    [session, sending, chatModel, paperModel, pickedTemplateId, savedTemplateHtml, marks, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
+    [session, sending, pickedTemplateId, savedTemplateHtml, marks, applySkillEvent, withVisibleRetries, onToken, setUrlSession, refreshSessions]
   );
 
   // THE OUTBOX DRAIN (#89): connection returns (or a queued chat opens)
@@ -4075,28 +4039,6 @@ export default function ChatPage() {
             </div>
           </div>
 
-          {/* THE MODEL SELECTOR (#96, user mandate: "add a model selector
-              because only gemini lite is breaking in thinking, source and
-              model papers gathering, probability calculation, a certain
-              paper format"): one visible chip in the header — the current
-              chat brain on the label, the brains sheet on the tap. The
-              Settings ▸ Advanced fold stays in sync (same store). */}
-          <button
-            onClick={() => {
-              // THE ONE-SHEET LAW (2026-12 UX fix): the model picker opened
-              // BEHIND the still-open Settings modal — two stacked layers
-              // fighting for the same teacher. Opening one closes the other.
-              setSettingsOpen(false);
-              setModelPickerOpen(true);
-            }}
-            className="h-9 px-2 sm:px-2.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition shrink-0"
-            title="Model selector — Quill ka chat brain aur paper engine chunein"
-            aria-label="Model selector kholen"
-          >
-            <Brain className="w-[15px] h-[15px]" />
-            <span className="hidden md:inline font-bold">{chatModelLabel(chatModel)}</span>
-          </button>
-
           {/* RESEARCH — the Groq single-call research door: web-verified
               sources + Python probability math -> a printable A4 report.
               Same island shape as the header buttons around it. */}
@@ -5572,49 +5514,13 @@ export default function ChatPage() {
         }}
       />
 
-      {/* SETTINGS — profile + Bring your Own Key (one calm home). The model
-          pickers ride along as the Advanced section (jargon-sweep chunk). */}
-      {/* THE MODEL SELECTOR SHEET (#96): both brains, honest trade-offs,
-          persisted through the SAME stores Settings uses. */}
-      <ModelPickerSheet
-        open={modelPickerOpen}
-        chatModel={chatModel}
-        paperModel={paperModel}
-        researchModel={researchModel}
-        onPickChat={(id) => {
-          setChatModelState(id);
-          setChatModel(id);
-        }}
-        onPickPaper={(id) => {
-          setPaperModelState(id);
-          setPaperModel(id);
-        }}
-        onPickResearch={(id) => {
-          setResearchModelState(id);
-          setResearchModel(id);
-        }}
-        onClose={() => setModelPickerOpen(false)}
-      />
-
+      {/* SETTINGS — profile + Bring your Own Key (one calm home).
+          THE MODEL PICKERS ARE GONE (rebuilt 2026-12): the verified catalog
+          decides the brains; no client-side engine selection exists. */}
       <SettingsModal
         open={settingsOpen}
         onClose={() => setSettingsOpen(false)}
         onRedoProfile={handleRedoProfile}
-        chatModel={chatModel}
-        paperModel={paperModel}
-        researchModel={researchModel}
-        onChatModelChange={(id) => {
-          setChatModelState(id);
-          setChatModel(id);
-        }}
-        onPaperModelChange={(id) => {
-          setPaperModelState(id);
-          setPaperModel(id);
-        }}
-        onResearchModelChange={(id) => {
-          setResearchModelState(id);
-          setResearchModel(id);
-        }}
         // THE MEMORY'S NEW HOME (#85, user mandate: memory shows in settings
         // only): the persona + the current chat's working facts render in
         // the settings panel's "Quill ki yaad" section — never in the chat.

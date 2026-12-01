@@ -14,8 +14,6 @@ import A4ResearchReport from "@/components/chat/A4ResearchReport";
 import {
   fetchResearchStatus,
   getGroqKey,
-  getResearchModel,
-  researchModelLabel,
   runResearchReport,
   type ResearchAttachmentInput,
   type ResearchMeta,
@@ -134,11 +132,9 @@ export default function ResearchLauncher() {
     setPhase("running");
     const ac = new AbortController();
     abortRef.current = ac;
-    // THE TEACHER'S ENGINE PICK (the dropdown law): the GPT-OSS brain from
-    // THE BRAINS panel rides this call; an unknown stored id resolves to
-    // "auto" server-side, so the body only carries deliberate picks.
-    const pick = getResearchModel();
-    const res = await runResearchReport(q, attachments, ac.signal, pick);
+    // THE ONE-BRAIN LAW (rebuilt 2026-12): no client-side engine pick —
+    // the backend's verified catalog rides (docs/research/groq-api.md).
+    const res = await runResearchReport(q, attachments, ac.signal);
     if (res.ok && res.report) {
       setResult({ report: res.report, meta: res.meta });
       setPhase("done");
@@ -187,9 +183,9 @@ export default function ResearchLauncher() {
                     Research Report
                   </div>
                   <div className="truncate text-[11px] text-zinc-500">
-                    {getResearchModel() === "auto" && status
-                      ? `${status.model} (auto ladder) · ${status.tools.join(" + ")}`
-                      : `${researchModelLabel(getResearchModel())} · web sources + Python probability math`}
+                    {status
+                      ? `${status.model} · ${status.tools.join(" + ")}`
+                      : "web sources + Python probability math"}
                   </div>
                 </div>
               </div>

@@ -43,8 +43,8 @@ from fastapi import APIRouter, Header, HTTPException, Response
 from pydantic import BaseModel
 
 from app.api.call import _discover_models
-from app.services.compose_engine import BYOK_KEY_VAR, _candidate_keys, _sanitize_user_key
-from app.services.gemini_provider import _ensure_sdk, _get_or_build_client
+from app.ai.keys import BYOK_KEY_VAR, _candidate_keys, sanitize_user_key as _sanitize_user_key
+from app.ai.sdk import ensure_sdk as _ensure_sdk, build_client as _get_or_build_client
 from app.voices import (
     DEFAULT_VOICE,
     VOICE_SAMPLE_LINE,

@@ -13,8 +13,8 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.schemas.templates import DetectIn, SavedTemplateCreate, SavedTemplatePatch
 from app.services import format_copier, template_store
-from app.services.compose_engine import BYOK_KEY_VAR, _sanitize_user_key
-from app.services.gemini_provider import _ensure_sdk
+from app.ai.keys import BYOK_KEY_VAR, sanitize_user_key as _sanitize_user_key
+from app.ai.sdk import ensure_sdk as _ensure_sdk
 from app.services.compose_agent import _get_or_build_client, _rotating
 
 router = APIRouter(prefix="/templates", tags=["Saved Templates"])

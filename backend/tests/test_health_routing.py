@@ -32,7 +32,7 @@ def client(db_session):
 
 
 def test_health_reports_known_model_without_warning(client, monkeypatch):
-    known = "gemini-3.7-flash"
+    known = "gemini-3.5-flash-lite"
     assert known in GeminiDocumentProvider.ALLOWED_MODELS
     monkeypatch.setattr(settings, "GEMINI_MODEL", known)
     res = client.get("/api/health")
