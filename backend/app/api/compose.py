@@ -951,6 +951,12 @@ def _honest_engine_reason(exc: Optional[BaseException]) -> str:
             "dobara bhejein, ya apni Gemini key Settings me lagayen. "
             + project_line
         )
+    if kind == "no_key" or "no gemini key is riding" in str(exc).lower()[:200]:
+        return (
+            "Wajah: koi Gemini key ride nahi hui — Settings me apni Gemini "
+            "key lagayen (wo aap ke apne quota par chalegi) ya server env "
+            "(GEMINI_API_KEY) set karain."
+        )
     if upstream in (401, 403) or "unauthenticated" in name or "permission" in name:
         return (
             "Wajah: Gemini key nahi chali (401/403) — Settings me apni "
