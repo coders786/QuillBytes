@@ -14,6 +14,8 @@ import A4ResearchReport from "@/components/chat/A4ResearchReport";
 import {
   fetchResearchStatus,
   getGroqKey,
+  getResearchModel,
+  researchModelLabel,
   runResearchReport,
   type ResearchAttachmentInput,
   type ResearchMeta,
@@ -132,7 +134,11 @@ export default function ResearchLauncher() {
     setPhase("running");
     const ac = new AbortController();
     abortRef.current = ac;
-    const res = await runResearchReport(q, attachments, ac.signal);
+    // THE TEACHER'S ENGINE PICK (the dropdown law): the GPT-OSS brain from
+    // THE BRAINS panel rides this call; an unknown stored id resolves to
+    // "auto" server-side, so the body only carries deliberate picks.
+    const pick = getResearchModel();
+    const res = await runResearchReport(q, attachments, ac.signal, pick);
     if (res.ok && res.report) {
       setResult({ report: res.report, meta: res.meta });
       setPhase("done");
@@ -181,9 +187,9 @@ export default function ResearchLauncher() {
                     Research Report
                   </div>
                   <div className="truncate text-[11px] text-zinc-500">
-                    {status
-                      ? `${status.model} · ${status.tools.join(" + ")}`
-                      : "one call: web sources + Python probability math"}
+                    {getResearchModel() === "auto" && status
+                      ? `${status.model} (auto ladder) · ${status.tools.join(" + ")}`
+                      : `${researchModelLabel(getResearchModel())} · web sources + Python probability math`}
                   </div>
                 </div>
               </div>

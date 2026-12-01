@@ -31,6 +31,11 @@ class ResearchAttachment(BaseModel):
 class ResearchRequest(BaseModel):
     question: str = Field(min_length=5, max_length=2000)
     attachments: List[ResearchAttachment] = Field(default_factory=list, max_length=3)
+    # THE TEACHER'S RESEARCH BRAIN PICK (the dropdown law): the id from
+    # THE BRAINS panel's Research-engine group; unknown ids resolve to
+    # "auto" server-side (compose_agent's resolve law), so a stale stored
+    # pick can never 422 the turn.
+    model: Optional[str] = Field(default=None, max_length=64)
 
 
 @router.get("/status")
@@ -70,9 +75,12 @@ def research_report(
         doc_blocks.append("\n".join(label_bits) + f"\n{doc['text']}")
         budget = max(1000, budget - doc["chars"])
 
-    # ---- the one call
+    # ---- the one call (the ladder honors the teacher's engine pick)
     try:
-        result = gr.run_research(req.question.strip(), doc_blocks, x_groq_key)
+        result = gr.run_research(
+            req.question.strip(), doc_blocks, x_groq_key,
+            model_pick=gr.resolve_research_model(req.model),
+        )
     except gr.GroqAuthError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     except gr.RateLimitedError as exc:

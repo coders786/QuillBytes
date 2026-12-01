@@ -1,8 +1,16 @@
 "use client";
 
 import { useEffect } from "react";
-import { Brain, Check, Sparkles, X } from "@/components/icons";
-import { CHAT_MODELS, PAPER_MODELS, chatModelLabel, paperModelLabel, type ChatModelOption } from "@/lib/api";
+import { Brain, Check, Search, Sparkles, X } from "@/components/icons";
+import {
+  CHAT_MODELS,
+  PAPER_MODELS,
+  RESEARCH_MODELS,
+  chatModelLabel,
+  paperModelLabel,
+  researchModelLabel,
+  type ChatModelOption,
+} from "@/lib/api";
 
 /**
  * ModelPickerSheet — THE VISIBLE MODEL SELECTOR (#96, user mandate: "add a
@@ -11,27 +19,36 @@ import { CHAT_MODELS, PAPER_MODELS, chatModelLabel, paperModelLabel, type ChatMo
  * format"). The pickers existed but lived buried in Settings ▸ AI Key ▸
  * Advanced — a teacher hitting lite's limits had no discoverable way to
  * reach for a stronger brain. This sheet opens from the header's brain
- * chip in ONE tap and carries BOTH brains with honest descriptions:
+ * chip in ONE tap and carries the brains with honest descriptions:
  *   - Chat brain — the talker/planner on every turn.
  *   - Paper engine — the writer of papers and documents.
+ *   - Research engine — THE GPT-OSS GROUP (2026-12, the dropdown law):
+ *     the Groq brains behind the research door (browser search + Python
+ *     probability math + the A4 sheet). A pick here rides the
+ *     /research/report ladder — it never touches the Gemini chat/paper
+ *     loops, so the group only offers engines that REALLY run.
  * Each row is a 44px+ touch target with the label, the plain-language
- * trade-off, and the check on the live pick. The pick persists through the
- * SAME stores Settings uses (sd_chat_model / sd_paper_model), so the two
- * doors can never disagree.
+ * trade-off, and the check on the live pick. The picks persist through
+ * the SAME stores Settings uses (sd_chat_model / sd_paper_model /
+ * sd_research_model), so the two doors can never disagree.
  */
 export default function ModelPickerSheet({
   open,
   chatModel,
   paperModel,
+  researchModel,
   onPickChat,
   onPickPaper,
+  onPickResearch,
   onClose,
 }: {
   open: boolean;
   chatModel: string;
   paperModel: string;
+  researchModel: string;
   onPickChat: (id: string) => void;
   onPickPaper: (id: string) => void;
+  onPickResearch: (id: string) => void;
   onClose: () => void;
 }) {
   // Esc closes — the keyboard law every sheet in the app follows.
@@ -130,9 +147,20 @@ export default function ModelPickerSheet({
           {rows(PAPER_MODELS, paperModel, onPickPaper)}
         </div>
 
+        <div className="flex items-center gap-1.5 mb-1.5 mt-4">
+          <Search className="w-4 h-4 text-zinc-500" />
+          <span className="text-[11px] font-bold text-zinc-500 uppercase tracking-wide">
+            Research engine — research report ka brain (GPT-OSS)
+          </span>
+        </div>
+        <div role="radiogroup" aria-label="Research engine" className="grid gap-1.5">
+          {rows(RESEARCH_MODELS, researchModel, onPickResearch)}
+        </div>
+
         <p className="text-[11px] text-zinc-400 font-medium leading-relaxed mt-3">
           Abhi: chat <span className="font-bold text-zinc-600">{chatModelLabel(chatModel)}</span> ·
-          paper <span className="font-bold text-zinc-600">{paperModelLabel(paperModel)}</span>
+          paper <span className="font-bold text-zinc-600">{paperModelLabel(paperModel)}</span> ·
+          research <span className="font-bold text-zinc-600">{researchModelLabel(researchModel)}</span>
         </p>
       </div>
     </div>

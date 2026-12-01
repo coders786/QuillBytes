@@ -311,6 +311,8 @@ export interface ResearchStatus {
   env_key_configured: boolean;
   model: string;
   fallback_model: string;
+  selectable_models?: Record<string, string>;
+  default_model_pick?: string;
   tools: string[];
   reasoning_effort: string;
   temperature: number;
@@ -335,13 +337,20 @@ export async function fetchResearchStatus(): Promise<ResearchStatus | null> {
 export async function runResearchReport(
   question: string,
   attachments: ResearchAttachmentInput[],
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  model?: string
 ): Promise<ResearchRunResult> {
   try {
     const res = await queuedFetch(`${API_BASE}/research/report`, {
       method: "POST",
       headers: getHeaders({ "Content-Type": "application/json" }),
-      body: JSON.stringify({ question, attachments }),
+      body: JSON.stringify(
+        // The teacher's research-engine pick (the dropdown law): an unknown
+        // id resolves to "auto" server-side, so any stale value is safe.
+        model && model !== DEFAULT_RESEARCH_MODEL
+          ? { question, attachments, model }
+          : { question, attachments }
+      ),
       signal,
     });
     if (res.ok) {
@@ -1517,6 +1526,63 @@ export function setPaperModel(id: string): void {
 
 export function paperModelLabel(id: string): string {
   return PAPER_MODELS.find((m) => m.id === id)?.label ?? id;
+}
+
+// ---------------------------------------------------------------------------
+// RESEARCH engine select (the dropdown law, 2026-12): gpt-oss models are the
+// brains of THE RESEARCH DOOR (the Groq single-call pipeline — browser
+// search + Python probability math + the A4 sheet). THE BRAINS panel and
+// Settings both offer the group; the pick persists on the device and rides
+// every /research/report call. Mirrors the backend's
+// groq_research.RESEARCH_MODEL_REGISTRY (unknown ids fall back to "auto"
+// server-side — a stale pick can never kill a run).
+// ---------------------------------------------------------------------------
+
+export const RESEARCH_MODELS: ChatModelOption[] = [
+  {
+    id: "auto",
+    label: "Auto",
+    desc: "GPT-OSS 120B pehle, 20B safety net neechay (default)",
+  },
+  {
+    id: "openai/gpt-oss-120b",
+    label: "GPT-OSS 120B",
+    desc: "sab se gehra soch — browser search + Python probability math",
+  },
+  {
+    id: "openai/gpt-oss-20b",
+    label: "GPT-OSS 20B",
+    desc: "sab se tez aur halka research brain",
+  },
+];
+
+export const DEFAULT_RESEARCH_MODEL = RESEARCH_MODELS[0].id;
+
+const RESEARCH_MODEL_KEY = "sd_research_model";
+
+/** The device's selected research engine (SSR-safe). */
+export function getResearchModel(): string {
+  if (typeof window === "undefined") return DEFAULT_RESEARCH_MODEL;
+  try {
+    const v = window.localStorage.getItem(RESEARCH_MODEL_KEY);
+    return RESEARCH_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_RESEARCH_MODEL;
+  } catch {
+    return DEFAULT_RESEARCH_MODEL;
+  }
+}
+
+export function setResearchModel(id: string): void {
+  try {
+    if (RESEARCH_MODELS.some((m) => m.id === id)) {
+      window.localStorage.setItem(RESEARCH_MODEL_KEY, id);
+    }
+  } catch {
+    /* best-effort — storage may be full or partitioned */
+  }
+}
+
+export function researchModelLabel(id: string): string {
+  return RESEARCH_MODELS.find((m) => m.id === id)?.label ?? id;
 }
 
 /** The wire body of one teacher turn — shared by the sync and streaming

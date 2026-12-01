@@ -53,6 +53,39 @@ from app.services.doc_text import DocTextError, decode_doc_data_url, extract_tex
 
 GROQ_TOOLS = [{"type": "browser_search"}, {"type": "code_interpreter"}]
 
+# ---------------------------------------------------------------------------
+# THE TEACHER'S RESEARCH BRAIN PICK (the dropdown law, 2026-12): gpt-oss
+# models are selectable from THE BRAINS panel's Research-engine group and
+# the pick rides every /research/report call. "auto" is the honest default
+# — the strong engine with the fallback ladder under it; an explicit pick
+# forces THAT engine first and keeps the other one as the safety net, so
+# a forced pick can never become a dead-end turn (the rate-limit ladder
+# still degrades to the sibling engine). Unknown ids fall back to auto —
+# mirrors compose_agent's resolve_* law.
+# ---------------------------------------------------------------------------
+RESEARCH_MODEL_REGISTRY: Dict[str, str] = {
+    "auto": "Auto — GPT-OSS 120B first, the 20B safety net under it (default)",
+    "openai/gpt-oss-120b": "GPT-OSS 120B — deep reasoning, browser search + Python probability math",
+    "openai/gpt-oss-20b": "GPT-OSS 20B — the lightest, fastest brain",
+}
+DEFAULT_RESEARCH_MODEL_PICK = "auto"
+
+
+def resolve_research_model(raw: Optional[str]) -> str:
+    """Validate the teacher's research-engine pick; unknown/absent -> auto."""
+    return raw if raw in RESEARCH_MODEL_REGISTRY else DEFAULT_RESEARCH_MODEL_PICK
+
+
+def research_ladder(pick: str) -> List[str]:
+    """The [primary, fallback] engine ladder for one pick: auto and the
+    120b pick lead with the strong engine; an explicit 20b pick leads
+    light (the teacher asked for fast) with the strong engine as the
+    safety net."""
+    if pick == "openai/gpt-oss-20b":
+        return [settings.GROQ_FALLBACK_MODEL, settings.GROQ_MODEL]
+    return [settings.GROQ_MODEL, settings.GROQ_FALLBACK_MODEL]
+
+
 PDF_ATTACH_MAX_BYTES = 2_500_000   # mirrors the doc_text attachment cap
 PDF_ATTACH_MAX_PAGES = 20          # extraction budget per PDF attachment
 
@@ -391,16 +424,19 @@ def _content_of(data: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
 
 
 def run_research(question: str, doc_blocks: List[str],
-                 user_key: Optional[str]) -> Dict[str, Any]:
+                 user_key: Optional[str],
+                 model_pick: str = DEFAULT_RESEARCH_MODEL_PICK) -> Dict[str, Any]:
     """THE PIPELINE: key resolution -> one primary call (the ladder under
-    it) -> parse with repair -> normalized report dict. Never logs keys,
-    never returns raw HTML from the model (Trap 2 — the app renders)."""
+    the teacher's engine pick) -> parse with repair -> normalized report
+    dict. Never logs keys, never returns raw HTML from the model (Trap 2 —
+    the app renders)."""
     key = (user_key or "").strip() or (settings.GROQ_API_KEY or "").strip()
     if not key:
         raise GroqAuthError(
             "no Groq key configured — paste one in Settings -> AI Key "
             "(it rides the X-Groq-Key header) or set GROQ_API_KEY server-side"
         )
+    picked_model = resolve_research_model(model_pick)
     url = settings.GROQ_BASE_URL.rstrip("/") + "/chat/completions"
     messages = build_messages(question, doc_blocks)
     cap = float(settings.GROQ_RETRY_MAX_WAIT_S)
@@ -417,7 +453,7 @@ def run_research(question: str, doc_blocks: List[str],
             "tools": GROQ_TOOLS,
         }
 
-    ladder = [settings.GROQ_MODEL, settings.GROQ_FALLBACK_MODEL]
+    ladder = research_ladder(picked_model)
     last_wait: Optional[float] = None
     data: Optional[Dict[str, Any]] = None
     usage: Dict[str, Any] = {}
@@ -498,6 +534,7 @@ def run_research(question: str, doc_blocks: List[str],
         "report": _normalize_report(report, question),
         "meta": {
             "model_used": model_used,
+            "picked_model": picked_model,
             "degraded": degraded,
             "primary_model": settings.GROQ_MODEL,
             "fallback_model": settings.GROQ_FALLBACK_MODEL,
@@ -624,6 +661,8 @@ def research_status() -> Dict[str, Any]:
         "env_key_configured": bool((settings.GROQ_API_KEY or "").strip()),
         "model": settings.GROQ_MODEL,
         "fallback_model": settings.GROQ_FALLBACK_MODEL,
+        "selectable_models": RESEARCH_MODEL_REGISTRY,
+        "default_model_pick": DEFAULT_RESEARCH_MODEL_PICK,
         "tools": [t.get("type") for t in GROQ_TOOLS],
         "reasoning_effort": settings.GROQ_REASONING_EFFORT,
         "temperature": settings.GROQ_TEMPERATURE,

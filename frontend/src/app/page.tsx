@@ -94,6 +94,7 @@ import {
 import {
   DEFAULT_CHAT_MODEL,
   DEFAULT_PAPER_MODEL,
+  DEFAULT_RESEARCH_MODEL,
   composeQuestionSet,
   composeTurnBody,
   createComposeSession,
@@ -108,6 +109,7 @@ import {
   forgetSession,
   getChatModel,
   getPaperModel,
+  getResearchModel,
   chatModelLabel,
   getTeacherMemory,
   getOnboardingStatus,
@@ -128,6 +130,7 @@ import {
   sessionSummaryOf,
   setChatModel,
   setPaperModel,
+  setResearchModel,
   sniffPaperLanguage,
   streamComposeTurn,
   StreamTurnError,
@@ -752,6 +755,10 @@ export default function ChatPage() {
   // PAPER model select: the brain that WRITES/EDITS papers and documents —
   // its own picker, its own persistence.
   const [paperModel, setPaperModelState] = useState<string>(DEFAULT_PAPER_MODEL);
+  // RESEARCH engine select (the dropdown law): the GPT-OSS brain behind the
+  // research door — its own picker, its own persistence, riding every
+  // /research/report call.
+  const [researchModel, setResearchModelState] = useState<string>(DEFAULT_RESEARCH_MODEL);
   // The LIVE skill rail (user mandate: show what skills are being used,
   // their progress and current status) — fed by the streaming turn.
   const [skillRows, setSkillRows] = useState<SkillRow[]>([]);
@@ -1006,6 +1013,7 @@ export default function ChatPage() {
   useEffect(() => {
     setChatModelState(getChatModel());
     setPaperModelState(getPaperModel());
+    setResearchModelState(getResearchModel());
   }, []);
 
   // THE TEMPLATE LIBRARY + CATEGORY GRID fetch (once per app open; cached
@@ -5572,6 +5580,7 @@ export default function ChatPage() {
         open={modelPickerOpen}
         chatModel={chatModel}
         paperModel={paperModel}
+        researchModel={researchModel}
         onPickChat={(id) => {
           setChatModelState(id);
           setChatModel(id);
@@ -5579,6 +5588,10 @@ export default function ChatPage() {
         onPickPaper={(id) => {
           setPaperModelState(id);
           setPaperModel(id);
+        }}
+        onPickResearch={(id) => {
+          setResearchModelState(id);
+          setResearchModel(id);
         }}
         onClose={() => setModelPickerOpen(false)}
       />
@@ -5589,6 +5602,7 @@ export default function ChatPage() {
         onRedoProfile={handleRedoProfile}
         chatModel={chatModel}
         paperModel={paperModel}
+        researchModel={researchModel}
         onChatModelChange={(id) => {
           setChatModelState(id);
           setChatModel(id);
@@ -5596,6 +5610,10 @@ export default function ChatPage() {
         onPaperModelChange={(id) => {
           setPaperModelState(id);
           setPaperModel(id);
+        }}
+        onResearchModelChange={(id) => {
+          setResearchModelState(id);
+          setResearchModel(id);
         }}
         // THE MEMORY'S NEW HOME (#85, user mandate: memory shows in settings
         // only): the persona + the current chat's working facts render in
