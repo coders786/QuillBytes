@@ -40,7 +40,7 @@ from app.voices import (
     voice_gender,
     voice_roster,
 )
-from app.services.compose_engine import BYOK_KEY_VAR
+from app.ai.keys import BYOK_KEY_VAR  # the rebuilt home (app/ai/keys, audit fix)
 
 client = TestClient(app)
 

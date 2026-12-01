@@ -2012,9 +2012,13 @@ def test_document_landing_silences_the_clarify_card(monkeypatch):
 
 
 def test_clarify_answer_net_builds_from_the_composed_answers(monkeypatch):
-    """THE CLARIFY ANSWER NET: the teacher answered the board card and the
-    lite brain just CHATTED (no author call) — the deterministic round runs
-    on ask + answers together, origin net. The paper ALWAYS builds."""
+    """THE CLARIFY ANSWER NET (v3 wire contract): the teacher answered the
+    board card and the lite brain just CHATTED (no author call) — the
+    deterministic round runs on ask + answers together, origin net. THE V3
+    PAPER LANE: one net round legitimately makes MULTIPLE author-model
+    calls — the pre-computed PAPER BLUEPRINT rides first (the parsed
+    ask + answers become the official scheme), then the ZERO-LATIN REWRITE
+    pass on the produced paper. The paper ALWAYS builds."""
     history = [
         {"role": "teacher", "text": _EXAM_ASK, "meta": None},
         {"role": "assistant", "text": "Chand zaroori baatein — card par jawab de dein.",
@@ -2022,10 +2026,12 @@ def test_clarify_answer_net_builds_from_the_composed_answers(monkeypatch):
     ]
     rec = _patch_agent(monkeypatch, [{"text": "Ji bilkul, note kar liya!"}])
     result = ca.run_agent_turn(None, history, _BOARD_ANSWER)
-    assert rec["author_calls"] == 1  # the net ran the round the model skipped
-    instruction = rec["author_requests"][0]["instruction"]
-    assert "Original ask:" in instruction and _EXAM_ASK in instruction
-    assert "BSEK Karachi (Sindh)" in instruction  # the answer rides the spec
+    assert rec["author_calls"] >= 1  # the net ran the round the model skipped
+    # THE V3 BLUEPRINT: the net's spec (ask + answers) pre-computes into the
+    # official-scheme blueprint — the board answer rides the spec verbatim.
+    blueprint = rec["author_requests"][0]["instruction"]
+    assert "PAPER BLUEPRINT" in blueprint
+    assert "BSEK Karachi (Sindh)" in blueprint
     ev = [e for e in result["tool_events"] if e["type"] == "document_created"][0]
     assert ev["origin"] == "net"
     assert result["document"] is not None

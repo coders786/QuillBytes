@@ -1343,6 +1343,8 @@ export interface ComposeSessionState {
 async function composeJson<T>(res: Response): Promise<T> {
   if (!res.ok) {
     let detail = "Composer request failed";
+    let errKind: string | undefined;
+    let errRetryAfterS: number | undefined;
     try {
       const body = await res.json();
       if (typeof body?.detail === "string") {
@@ -1352,14 +1354,31 @@ async function composeJson<T>(res: Response): Promise<T> {
         // first human-readable message instead of "[object Object]".
         const first = body.detail[0]?.msg;
         detail = first ? `The request was rejected: ${first}` : detail;
+      } else if (body?.detail && typeof body.detail === "object") {
+        // THE HONEST ERROR CODES (audit fix contract): the honest-dispatcher
+        // 429 rides a STRUCTURED detail (ok/kind/error/retry_after_s/provider
+        // — the same shape /api/research/report has always returned). The
+        // human words live in `error`; the machine truth rides the error
+        // object so the UI can show the quota card instead of inviting an
+        // instant retry into an exhausted bucket.
+        const d = body.detail;
+        detail = typeof d.error === "string" && d.error ? d.error : String(d);
+        if (typeof d.kind === "string") errKind = d.kind;
+        if (typeof d.retry_after_s === "number") errRetryAfterS = d.retry_after_s;
       } else if (body?.detail) {
         detail = String(body.detail);
       }
     } catch {
       /* keep default */
     }
-    const err = new Error(detail) as Error & { status?: number };
+    const err = new Error(detail) as Error & {
+      status?: number;
+      kind?: string;
+      retry_after_s?: number;
+    };
     err.status = res.status;
+    err.kind = errKind;
+    err.retry_after_s = errRetryAfterS;
     throw err;
   }
   return res.json() as Promise<T>;
@@ -2180,6 +2199,14 @@ export interface SkillEvent {
   /** error events — the REAL upstream engine code (429/503/…) when one
    *  surfaced; the client's curated retry/failure UI badges it verbatim. */
   upstream_status?: number;
+  /** error events — THE HONEST ERROR CLASS (audit fix contract): the
+   *  documented taxonomy word (rate_daily / rate_velocity / auth / no_key /
+   *  server …) straight from app.ai.errors.classify_error — the quota card
+   *  keys off this instead of guessing from the raw exception text. */
+  kind?: string;
+  /** error events — the provider's own asked wait in seconds when it rode
+   *  the wire (429 retry-after); a real countdown beats a fake spinner. */
+  retry_after_s?: number;
   /** error events — THE DEV DEBUG WIRE (2026-12: "first show me real
    *  errors"): the backend's RAW exception trace (class, code, quota class,
    *  Google's asked wait, bounded body). The teacher's UI never renders it;

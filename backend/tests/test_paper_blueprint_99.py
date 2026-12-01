@@ -343,10 +343,12 @@ def test_stall_guard_lets_a_flowing_write_finish():
 
 
 def test_guard_messages_scan_to_no_http_code():
-    """THE MESSAGE LAW: upstream_status_code() scans exception text for a
-    3-digit code — a message like 'past its 120s wall guard' parsed as code
-    120 and DISABLED the chain hop. Both guards' messages must scan to
-    None (a transport-class, always-retryable failure)."""
+    """THE MESSAGE LAW (kept; home moved by the rebuild): upstream_status_code()
+    scans exception text for a REAL 4xx/5xx wire code only — a message like
+    'past its 120s wall guard' can never parse as code 120 again (the regex
+    is bounded to 4\d\d|5\d\d). Both guards' messages must scan to None —
+    and under the rebuilt law an unclassified failure is NOT retried
+    (is_retryable_status(None) is False; the human's Retry tap owns it)."""
     stall = RuntimeError(
         "Gemini author attempt stalled — no fresh bytes past its stall guard"
     )
@@ -356,27 +358,51 @@ def test_guard_messages_scan_to_no_http_code():
     author_wall = RuntimeError(
         "Gemini author attempt ended past its wall (the paper will retry on the next engine)"
     )
-    from app.services.dispatch import upstream_status_code, is_retryable_status
+    from app.ai.errors import upstream_status_code, is_retryable_status  # dispatch.py is deleted
     for exc in (stall, chat_wall, author_wall):
         assert upstream_status_code(exc) is None
-        assert is_retryable_status(upstream_status_code(exc)) is True
+        assert is_retryable_status(upstream_status_code(exc)) is False
 
 
 def test_visible_retry_hops_on_a_stall_kill():
-    """The stall kill rides run_with_visible_retry: attempt 1 stalls, the
-    retry fires (announced), attempt 2 succeeds — the hop is real."""
+    """THE NO-AUTO-RETRY LAW (rebuilt 2026-12): a stall-guard kill is an
+    UNCLASSIFIED failure — run_with_visible_retry re-raises it on attempt
+    ONE (never a silent second dispatch); the human's Retry tap owns any
+    second attempt. Only the DOCUMENTED transient classes (velocity 429 /
+    5xx / timeout / network) earn the ONE announced retry."""
     from app.services.compose_agent import run_with_visible_retry
+
+    # 1) the stall kill: one attempt, honest raise, zero retries
     calls = {"n": 0}
-    def _flaky():
+
+    def _stalled():
         calls["n"] += 1
-        if calls["n"] == 1:
-            raise RuntimeError(
-                "Gemini author attempt stalled — no fresh bytes past its stall guard"
-            )
+        raise RuntimeError(
+            "Gemini author attempt stalled — no fresh bytes past its stall guard"
+        )
+
+    with pytest.raises(RuntimeError):
+        run_with_visible_retry(_stalled, announce=lambda *a: None, pause=lambda s: None)
+    assert calls["n"] == 1  # ONE attempt — the stall surfaces exactly as it happened
+
+    # 2) the documented transient class: exactly ONE announced retry
+    calls2 = {"n": 0}
+    announced = []
+
+    def _flaky_503():
+        calls2["n"] += 1
+        if calls2["n"] == 1:
+            raise RuntimeError("503 UNAVAILABLE. {'message': 'high demand'}")
         return "html"
-    out = run_with_visible_retry(_flaky, announce=lambda *a: None, pause=lambda s: None)
+
+    out = run_with_visible_retry(
+        _flaky_503,
+        announce=lambda code, nxt, mx: announced.append((code, nxt, mx)),
+        pause=lambda s: None,
+    )
     assert out == "html"
-    assert calls["n"] == 2
+    assert calls2["n"] == 2  # one retry max — the 3-attempt ladder is gone
+    assert announced and announced[0][1] == 2  # the retry was ANNOUNCED, not silent
 
 
 def test_author_document_streams_and_fires_the_probe():

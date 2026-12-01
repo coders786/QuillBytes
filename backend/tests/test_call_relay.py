@@ -36,7 +36,7 @@ from fastapi.testclient import TestClient
 
 from app.main import app
 from app.api import call as call_mod
-from app.services.compose_engine import BYOK_KEY_VAR
+from app.ai.keys import BYOK_KEY_VAR  # the rebuilt home (app/ai/keys, audit fix)
 
 client = TestClient(app)
 
@@ -98,7 +98,11 @@ def test_capabilities_reports_the_hands_free_truth(monkeypatch):
     body = r.json()
     assert body["tools"] == list(call_mod._CALL_TOOL_NAMES)
     assert body["grounding"] == "google_search"
-    assert body["thinking_model_preferred"] == call_mod.CALL_LIVE_CANDIDATES[0]
+    # THE #108 NAMING TRUTH: this is NOT the thinking-first ladder any more —
+    # the plain live engine heads CALL_LIVE_CANDIDATES and the endpoint says
+    # so honestly; the extended-thinking variant only rides thinking_config.
+    assert body["thinking_model_preferred"] is False
+    assert body["thinking_config"]["on"] == "gemini-3.8-live-extended-thinking"
     assert body["walkie_removed"] is True
     assert "walkie" not in body or body.get("walkie") != "always available"
 
@@ -120,11 +124,14 @@ def test_capabilities_reports_a_blocked_egress_honestly(monkeypatch):
 
 
 def test_discovery_prefers_the_thinking_variant(monkeypatch):
-    """#97: reasoning ON during the call — the extended-thinking variant
-    heads the ladder and wins wherever the pool lists it."""
-    assert call_mod.CALL_LIVE_CANDIDATES[0] == "gemini-3.8-live-extended-thinking"
+    """#108 THE LADDER TRUTH: the PLAIN live engine heads the candidates —
+    the pick takes the FIRST candidate the pool lists (plain over thinking
+    when both exist); thinking_config still names the extended variant for
+    the sessions that opt in."""
+    assert call_mod.CALL_LIVE_CANDIDATES[0] == "gemini-3.8-live"
     names = ["gemini-3.8-live", "gemini-3.8-live-extended-thinking"]
-    assert call_mod._pick(call_mod.CALL_LIVE_CANDIDATES, names) == "gemini-3.8-live-extended-thinking"
+    # the first candidate present wins — the plain engine, not the thinking
+    assert call_mod._pick(call_mod.CALL_LIVE_CANDIDATES, names) == "gemini-3.8-live"
     # and falls to the plain live engine where only it exists
     assert call_mod._pick(call_mod.CALL_LIVE_CANDIDATES, ["gemini-3.8-live"]) == "gemini-3.8-live"
 
@@ -134,13 +141,14 @@ def test_discovery_prefers_the_thinking_variant(monkeypatch):
 # ---------------------------------------------------------------------------
 
 def test_session_tools_carry_search_and_six_document_functions():
-    """#97 THE HANDS-FREE MANDATE: the Live session's tool belt holds the
-    six document function declarations AND the google_search grounding —
-    the model calls them autonomously, mid-speech."""
+    """#97 THE HANDS-FREE MANDATE + the client-tool belt: the Live session's
+    tool belt holds the SIX document function declarations (the audit's
+    pinned set) PLUS the four client-side tools, AND the google_search
+    grounding — the model calls them autonomously, mid-speech."""
     tools = call_mod._call_tools()
     assert len(tools) == 2
     decls = {d.name for d in tools[0].function_declarations}
-    assert decls == set(call_mod._CALL_TOOL_NAMES)
+    # the six document functions always ride the belt
     assert {
         call_mod.TOOL_CREATE_DOCUMENT,
         call_mod.TOOL_UPDATE_SECTION,
@@ -148,7 +156,9 @@ def test_session_tools_carry_search_and_six_document_functions():
         call_mod.TOOL_REWRITE_BLOCK,
         call_mod.TOOL_READ_DOCUMENT,
         call_mod.TOOL_SAVE_CALL_NOTES,
-    } == decls
+    } <= decls
+    # plus the client-side tools the capabilities endpoint publishes
+    assert set(call_mod._CLIENT_TOOL_NAMES) <= decls
     assert getattr(tools[1], "google_search", None) is not None
 
 
@@ -599,7 +609,10 @@ def test_stream_endpoint_requires_a_live_model(monkeypatch):
     )
     r = client.post("/api/voice/call/stream", content=b"", headers={"X-Gemini-Key": OWN})
     assert r.status_code == 502
-    assert "live model" in r.json()["detail"]
+    # THE HONEST WALK DETAIL: the failure names every model/key it tried —
+    # 'Quill Live connect nahi ho saki. Walk: [model/key] ...' — never a
+    # bare 'live model unavailable' that hides which id 404'd.
+    assert "Walk:" in r.json()["detail"]
 
 
 def test_stream_endpoint_requires_keys(monkeypatch):

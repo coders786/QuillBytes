@@ -263,18 +263,75 @@ def _to_out(s: ComposeSession) -> ComposeSessionOut:
     )
 
 
-def _engine_503(exc: Exception) -> HTTPException:
-    """Honest 503: friendly message first, plus a compact technical hint so
-    failures are diagnosable from the client (upstream quota/region errors
-    otherwise vanish into a bare 503)."""
-    hint = str(exc) or exc.__class__.__name__
-    hint = " ".join(hint.split())[:180]
+def _turn_http_error(exc: Exception) -> HTTPException:
+    """THE HONEST ERROR CODES (API regression audit fix, 2026-12-02).
+
+    THE BUG (caught live on the deployed wire): this catch-all flattened
+    EVERY engine failure into a 503 'try again in a moment' — including the
+    provider's own `429 RESOURCE_EXHAUSTED` quota answer. A 503 invites an
+    immediate retry; a quota 429 demands the opposite (wait for the window
+    / ride your own key). That mismatch was the exact 'wrong error codes +
+    instant retrying' complaint: the client saw 'temporarily unavailable',
+    retried at once, and hammered an exhausted bucket into a longer lockout.
+
+    THE FIX: classify via app.ai.errors.classify_error — it understands BOTH
+    the rebuilt AIError AND the raw SDK exceptions the legacy gemini_provider
+    lane still raises — and raise the TRUE status:
+      rate_velocity / rate_daily  -> 429 + kind + retry_after_s (research
+                                     contract shape, same fields as
+                                     /api/research/report)
+      no_key / auth               -> 400 + the Settings hint (BYOK law)
+      permission                  -> 403
+      everything else             -> the honest bilingual 503.
+    Nothing is swallowed: the provider's own words always ride the detail."""
+    cls = classify_error(exc)
+    kind = str(cls.get("kind") or "unknown")
+    words = " ".join(str(exc).split())[:300]
+    # THE LEGACY LANE'S KEYLESS TRUTH: gemini_provider raises GeminiAuthError
+    # (a plain exception, no wire code) when no key is configured — word-
+    # matched here so a missing key can never masquerade as a 503.
+    if kind in ("unknown",) and (
+        "api key not valid" in words.lower()
+        or "unauthenticated" in words.lower()
+        or "geminiautherror" in exc.__class__.__name__.lower()
+        or "not configured" in words.lower()
+    ):
+        kind = "auth"
+    if kind in ("rate_velocity", "rate_daily"):
+        detail: Dict[str, Any] = {
+            "ok": False,
+            "kind": kind,
+            "error": words
+            or "The engine's quota is exhausted for now — please wait or ride your own key.",
+            "retry_after_s": cls.get("retry_after_s"),
+            "provider": cls.get("provider"),
+        }
+        model = getattr(exc, "model", "")
+        if model:
+            detail["model_tried"] = model
+        return HTTPException(status_code=429, detail=detail)
+    if kind in ("no_key", "auth"):
+        return HTTPException(
+            status_code=400,
+            detail=(
+                "No working Gemini key is riding this request — add your key in "
+                "Settings (it rides X-Gemini-Key and bills your own quota) or set "
+                "the GEMINI_API_KEY deployment env."
+                + (f" [{words[:160]}]" if words else "")
+            ),
+        )
+    if kind == "permission":
+        return HTTPException(
+            status_code=403,
+            detail=words or "The engine refused access for this key.",
+        )
+    hint = f"{exc.__class__.__name__}: {words}"[:180]
     return HTTPException(
         status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
         detail=(
             "The composer engine is temporarily unavailable — please try again in a moment. "
             "(Engine is waqt maujood nahin — thori dair mein dobara koshish karein.) "
-            f"[{exc.__class__.__name__}: {hint}]"
+            f"[{hint}]"
         ),
     )
 
@@ -476,7 +533,7 @@ def create_compose_session(
                 # FIX-1: no orphan "New paper" rows on a failed first turn.
                 db.delete(s)
                 db.commit()
-                raise _engine_503(exc)
+                raise _turn_http_error(exc)
             # FIX-2 (restore variant): the rebuilt conversation is durable —
             # store an honest apology, keep the paper untouched, return 200
             # so the teacher can simply resend on the SAME session.
@@ -1318,6 +1375,10 @@ def send_compose_message_stream(
                 })
                 return
             except Exception as exc:  # noqa: BLE001 — FIX-2 apology + honest error event
+                # THE HONEST ERROR CODES (audit fix): the stream card carries
+                # the TRUE class — a quota 429 rides status_code 429 + kind +
+                # retry_after_s so the UI counts down instead of inviting an
+                # instant retry into an exhausted bucket.
                 _apology_turn(db, s, text, exc=exc)
                 # THE SHORT TAG, not the raw exception (found live on a
                 # teacher's phone: the raw ClientError JSON leaked into the
@@ -1329,9 +1390,12 @@ def send_compose_message_stream(
                 # debug panel — the words stay clean, the dev sees everything.
                 upstream = upstream_status_code(exc)
                 tag = f"[{exc.__class__.__name__}" + (f" {upstream}" if upstream else "") + "]"
+                _cls = classify_error(exc)
                 events.put({
                     "type": "error", "status_code": upstream or 503,
                     "upstream_status": upstream,
+                    "kind": _cls.get("kind"),
+                    "retry_after_s": _cls.get("retry_after_s"),
                     "detail": (
                         "I hit a snag on my side — please send that again in a moment. "
                         "(Aik masla aa gaya — meharbani kar ke dobara bhej dein.) "

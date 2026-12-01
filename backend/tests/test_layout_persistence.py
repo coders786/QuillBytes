@@ -171,6 +171,9 @@ def test_select_version_chip_persists(api, monkeypatch):
 def test_vision_qa_fix_persists_as_a_version(api, monkeypatch):
     """THE VISION LOOP'S persistence: the auto-fix lands as version 2 with
     origin vision_qa and survives a reload."""
+    from app.ai.keys import BYOK_KEY_VAR
+
+    BYOK_KEY_VAR.set("test-key")  # the vision-qa render probe resolves a real key first
     _script_agent(monkeypatch, [
         {"calls": [{"name": "author_document",
                     "args": {"operation": "create", "instruction": "letter"}}],

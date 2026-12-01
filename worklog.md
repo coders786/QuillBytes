@@ -3439,3 +3439,37 @@ GATES: backend suite 757 passed / 6 failed — the 5 pre-existing verified ident
   (or paste in Settings). Parser/fence/repair/header logic unit-verified inline.
 - Serverless note: frontend node_modules was missing in the sandbox — `bun install`
   restored it; unrelated to this feature.
+
+## 2026-12-02 — THE API REGRESSION AUDIT (Principal-Engineer Pass vs. the 2026-11-28 Baseline)
+- BASELINE: cc7d50db (2026-11-28 22:45 UTC, "#113 THE REAL FILE DIALECT") — the last commit before Nov 29.
+- PHASE 1 (diff audit, cc7d50db..HEAD): 489 files; the AI surface rebuilt (app/ai/ layer born; dispatch.py +
+  paper_engine_v2.py deleted; paper_engine_v3/research_report born; compose.py +214; config/main rewired). Route
+  table vs frontend calls: ALL 66 backend paths match every `${API_BASE}/…` call — no 404-level breaks. CORS
+  unchanged (allow_headers=*). ResearchRequest{question, attachments} matches the client body exactly; stale
+  `model` picks deleted on BOTH sides; stream NDJSON event union intact (tool events ride session meta, not the
+  stream).
+- PHASE 2 (root causes, caught LIVE on the deployed wire):
+  1) THE WRONG ERROR CODE: POST /api/compose returned HTTP 503 "temporarily unavailable" for the provider's own
+     429 RESOURCE_EXHAUSTED quota answer — a 503 invites an instant retry INTO an exhausted bucket (the exact
+     "wrong error codes + instant retrying" complaint). Root: compose.py's catch-all flattened everything;
+     the compose turn rides the legacy gemini_provider lane whose raw ClientError bypasses the AIError taxonomy.
+  2) TEST SUITE BLIND: 2 collection errors (BYOK_KEY_VAR moved to app/ai/keys) + 16 failures asserting the
+     DELETED machinery (key pools, retry hops, multi-engine chains, no-key turns succeeding).
+  3) ENV DRIFT: Vercel still carries GEMINI_MODEL=gemini-3.7-flash (a banned, nonexistent id) — the resolve law
+     neutralizes it (runs gemini-3.5-flash-lite) and /api/health warns loudly; MANUAL STEP: set the env to
+     gemini-3.5-flash-lite or unset it.
+  4) THE PLATFORM QUOTA ITSELF: ping passes (small call fits the remaining TPM) while real turns 429 — the
+     platform key's free tier is exhausted; the BYOK law (X-Gemini-Key) and a fresh/billed key are the real fix.
+- PHASE 3 (re-engineered):
+  - compose.py: _engine_503 → _turn_http_error — the honest dispatcher (classify_error understands BOTH the
+    rebuilt AIError AND the legacy raw SDK exceptions): quota 429 → HTTP 429 + kind + retry_after_s (the
+    research contract shape), keyless/auth → 400 + Settings hint, permission → 403, transport weather → the
+    honest bilingual 503. Stream error events now carry kind + retry_after_s too. Regression PINNED in tests.
+  - frontend composeJson: reads the structured 429 detail (human words from `error`, kind + retry_after_s onto
+    the thrown error) — the quota card renders instead of a retry-inviting loop; SkillEvent carries kind/retry_after_s.
+  - TESTS RESTORED TO GREEN: 743 passed / 0 failed (was 2 collection errors + 16 failures). Imports re-based
+    (app.ai.keys), obsolete assertions re-written onto the CURRENT documented laws (one-engine roster, no auto
+    retry on unclassified stalls, ONE announced retry for documented transients, #108 plain-live ladder,
+    10-declaration tool belt, v3 blueprint+rewrite author lane, BYOK armed at the key seam).
+- VERIFIED: tsc clean; parity check green; lint delta zero (api.ts clean); local live route smoke: keyless turn
+  now HTTP 400 with the Settings hint (was 503); /api/health + core GETs 200.

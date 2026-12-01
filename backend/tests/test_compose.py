@@ -48,6 +48,16 @@ from app.services.compose_engine import (
 from tests.conftest import db_session  # noqa: F401  (fixture import marker)
 
 
+def _arm_byok_key() -> None:
+    """THE ONE-KEY LAW (rebuilt 2026-12, audit fix): the engine resolves a
+    key BEFORE the _call_model/_get_or_build_client seams — every engine-
+    level test arms the BYOK ContextVar so the turn rides the exact path a
+    real teacher request rides (X-Gemini-Key -> resolve_gemini_key)."""
+    from app.ai.keys import BYOK_KEY_VAR
+
+    BYOK_KEY_VAR.set("test-key")
+
+
 GOOD_PAPER = {
     "header": {
         "institution_name_verbatim": "پبلس اسڪول",
@@ -324,6 +334,7 @@ def test_split_reply_unchanged_marker():
 
 
 def test_run_compose_turn_returns_meta(fake_engine):
+    _arm_byok_key()
     result = compose_engine.run_compose_turn(None, [], "ڪلاس 5 جو سنڌي پرچو ٺاهيو")
     assert result["changed"] is True
     # #69 THE CLEAN-PAPER MANDATE: a composed paper never stores a school/brand
@@ -339,6 +350,7 @@ def test_run_compose_turn_returns_meta(fake_engine):
 
 
 def test_run_compose_turn_retries_bad_json_then_gives_up(monkeypatch):
+    _arm_byok_key()
     state = {"n": 0}
 
     def _bad(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
@@ -552,6 +564,7 @@ def test_merge_intake_never_loses_answers():
 
 
 def test_engine_interview_mode_selects_interview_prompt_and_tracks_intake(monkeypatch):
+    _arm_byok_key()
     captured = {}
 
     def _fake_call(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
@@ -581,6 +594,7 @@ def test_engine_interview_mode_selects_interview_prompt_and_tracks_intake(monkey
 
 
 def test_engine_interview_ends_when_paper_composed(monkeypatch):
+    _arm_byok_key()
     def _fake_call(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
         return (
             "پرچو تيار آهي ✓\n"
@@ -614,6 +628,7 @@ def test_engine_interview_ends_when_paper_composed(monkeypatch):
 
 
 def test_engine_instant_mode_ignores_intake_path(monkeypatch):
+    _arm_byok_key()
     captured = {}
 
     def _fake_call(client_obj, types, user_content, system_instruction=SYSTEM_PROMPT):
@@ -754,9 +769,9 @@ def test_engine_never_retries_on_transient_errors(monkeypatch):
 
     monkeypatch.setattr(ce, "_call_model", _flaky)
     monkeypatch.setattr(ce, "_get_or_build_client", _fake_builder)
-    monkeypatch.setattr(
-        ce, "_candidate_keys", lambda: ["key-A", "key-B"]
-    )
+    # THE ONE-KEY LAW: the pool is gone — the seam is resolve_gemini_key,
+    # which yields the ONE key this request rides (no second key exists).
+    monkeypatch.setattr(ce, "resolve_gemini_key", lambda: "key-A")
     raised = False
     try:
         ce.run_compose_turn(None, [], "make it")
@@ -765,6 +780,53 @@ def test_engine_never_retries_on_transient_errors(monkeypatch):
     assert raised
     assert captured_keys == ["key-A"]  # the FIRST key only — zero rotation
     assert calls["n"] == 1             # ONE dispatch — zero retries
+
+
+def test_turn_http_error_carries_the_true_status_classes():
+    """THE HONEST ERROR CODES (the audit regression pin, 2026-12-02): the
+    live deploy once flattened the provider's own `429 RESOURCE_EXHAUSTED`
+    quota answer into a 503 'try again in a moment' — which invited the
+    instant-retry storm the wire had just survived. This pin makes that
+    class impossible to ship again: quota -> 429 with kind + retry_after_s
+    (the research contract shape), keyless/auth -> 400 with the Settings
+    hint, transport weather -> the honest bilingual 503."""
+    from app.api.compose import _turn_http_error
+
+    class _SdkError(Exception):
+        def __init__(self, msg, code=None):
+            super().__init__(msg)
+            self.code = code
+
+    # 1) the EXACT live failure: a raw SDK 429, code attr present
+    r = _turn_http_error(_SdkError(
+        "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, "
+        "'message': 'You exceeded your current quota'}}", 429,
+    ))
+    assert r.status_code == 429
+    assert r.detail["ok"] is False
+    assert r.detail["kind"] in ("rate_velocity", "rate_daily")
+    assert "retry_after_s" in r.detail
+    assert "429 RESOURCE_EXHAUSTED" in r.detail["error"]  # the provider's own words ride
+
+    # 2) 429 by TEXT only (the raw-string lane)
+    assert _turn_http_error(_SdkError("429 RESOURCE_EXHAUSTED quota exceeded")).status_code == 429
+
+    # 3) the legacy keyless error: never a 503 — the Settings hint, 400
+    class _GeminiAuthError(Exception):
+        pass
+
+    r3 = _turn_http_error(_GeminiAuthError(
+        "GEMINI_API_KEY is not configured and fallback is disabled."
+    ))
+    assert r3.status_code == 400
+    assert "Settings" in r3.detail
+
+    # 4) transport weather keeps the honest 503 (a stall is NOT a quota)
+    r4 = _turn_http_error(RuntimeError(
+        "Gemini author attempt stalled — no fresh bytes past its stall guard"
+    ))
+    assert r4.status_code == 503
+    assert "temporarily unavailable" in r4.detail
 
 
 def test_engine_does_not_rotate_on_persistent_errors(monkeypatch):
@@ -786,7 +848,8 @@ def test_engine_does_not_rotate_on_persistent_errors(monkeypatch):
 
     monkeypatch.setattr(ce, "_call_model", _region_blocked)
     monkeypatch.setattr(ce, "_get_or_build_client", _fake_builder)
-    monkeypatch.setattr(ce, "_candidate_keys", lambda: ["key-A", "key-B"])
+    # THE ONE-KEY LAW: the seam is resolve_gemini_key (one key, no pool).
+    monkeypatch.setattr(ce, "resolve_gemini_key", lambda: "key-A")
     try:
         ce.run_compose_turn(None, [], "make it")
         raised = False
@@ -2311,6 +2374,7 @@ def test_api_vision_qa_ready_verdict(client, fake_agent, monkeypatch):
     nothing persisted."""
     from app.services import document_architect as arch
 
+    _arm_byok_key()  # the vision-qa render probe resolves a real key first
     sid = _seed_document(client, fake_agent, monkeypatch)
     monkeypatch.setattr(arch, "analyze_render", lambda *a, **k: {
         "verdict": "ready", "issues": [], "fix_brief": ""
@@ -2334,6 +2398,8 @@ def test_api_vision_qa_fix_round(client, fake_agent, monkeypatch):
     transcript."""
     from app.services import document_architect as arch
     from tests.test_compose_agent import GOOD_HTML as _H
+
+    _arm_byok_key()  # the vision-qa render probe resolves a real key first
 
     sid = _seed_document(client, fake_agent, monkeypatch)
     monkeypatch.setattr(arch, "analyze_render", lambda *a, **k: {

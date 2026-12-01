@@ -543,16 +543,18 @@ def test_author_transport_death_falls_back_to_blocking():
 
 
 def test_section_chain_reaches_lite_at_position_two():
-    """THE STORM LAW (the live oracle, 2026-11-26) kept, re-based on the
-    quota-evidence chain (2026-12): the routed pick rides FIRST, the lite
-    brain (the one engine with real free-tier headroom) rides at position
-    TWO behind it, and the chain's FULL roster rides. A routed pick outside
-    the roster (the old 3.5-flash default) still leads explicitly."""
+    """THE ONE-ENGINE LAW (rebuilt 2026-12, docs/research/gemini-api.md):
+    the ROSTER holds exactly ONE verified, free-of-charge engine
+    (gemini-3.5-flash-lite) — the old multi-engine hop chain died with the
+    rebuild (every hop another wire hit on the same per-project quota
+    bucket, and the tail contained engines the docs do not fund). A routed
+    pick outside the roster still LEADS explicitly, with the one verified
+    engine as the safety net behind it."""
     chain = ca._EngineChain("gemini-3.6-flash", prefer="gemini-3.5-flash-lite")
     assert chain.models[0] == "gemini-3.6-flash"  # the routed pick rides first
-    assert chain.models[1] == "gemini-3.5-flash-lite"  # the quota-funded engine second
-    assert len(chain.models) == len(ca._ENGINE_CHAIN)  # the full roster rides
-    assert ca._EngineChain("gemini-3.5-flash-lite").models[0] == "gemini-3.5-flash-lite"
+    assert chain.models[1] == "gemini-3.5-flash-lite"  # the verified engine is the net
+    assert ca._ENGINE_CHAIN == ["gemini-3.5-flash-lite"]  # the roster is ONE engine
+    assert ca._EngineChain("gemini-3.5-flash-lite").models == ["gemini-3.5-flash-lite"]
     # an explicit pick outside the roster still leads; lite still sits second
     chain2 = ca._EngineChain("gemma-4-test", prefer="gemini-3.5-flash-lite")
     assert chain2.models[0] == "gemma-4-test" and chain2.models[1] == "gemini-3.5-flash-lite"
@@ -622,6 +624,9 @@ def test_engine_gate_survives_the_real_pool_walk(monkeypatch):
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
                      "args": {"operation": "create", "instruction": "urdu paper"}}]}],
     )
+    from app.ai.keys import BYOK_KEY_VAR
+
+    BYOK_KEY_VAR.set("key-A")  # THE ONE-KEY LAW: the turn resolves a key BEFORE the wire
     monkeypatch.setattr(ca, "_rotating", REAL_ROTATING)
     monkeypatch.setattr(ca, "_get_or_build_client", lambda key, timeout_ms=None: object())
     monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
@@ -651,6 +656,9 @@ def test_author_attempt_survives_the_real_pool_walk(monkeypatch):
         [{"calls": [{"name": ca.TOOL_AUTHOR_DOCUMENT,
                      "args": {"operation": "create", "instruction": "urdu paper"}}]}],
     )
+    from app.ai.keys import BYOK_KEY_VAR
+
+    BYOK_KEY_VAR.set("key-A")  # THE ONE-KEY LAW: the turn resolves a key BEFORE the wire
     monkeypatch.setattr(ca, "_rotating", REAL_ROTATING)
     monkeypatch.setattr(ca, "_get_or_build_client", lambda key, timeout_ms=None: object())
     monkeypatch.setattr(ca, "_candidate_keys", lambda: ["key-A"])
