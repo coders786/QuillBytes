@@ -1096,6 +1096,7 @@ def send_compose_message(
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
     x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+    x_groq_key: Optional[str] = Header(None, alias="X-Groq-Key"),
 ):
     # BRING YOUR OWN KEY: a key in the header rides this request's own
     # thread — set BEFORE any engine work so every model call bills the
@@ -1103,6 +1104,12 @@ def send_compose_message(
     own_key = _sanitize_user_key(x_gemini_key)
     if own_key:
         BYOK_KEY_VAR.set(own_key)
+    # THE GROQ BYOK LAW: the frontend rides X-Groq-Key on every call; the
+    # gpt-oss paper pick's v3 stages read it through the groq_research
+    # contextvar (the env GROQ_API_KEY stays the platform fallback). The
+    # worker thread copies the context, so the key crosses the boundary.
+    from app.services import groq_research as _gq
+    _gq.arm_groq_byok(_sanitize_user_key(x_groq_key))
     s = _get_session(db, institution_id, session_id)
     text = (dto.text or "").strip()[:4000]
     turn_images = _collect_images(dto)
@@ -1181,6 +1188,7 @@ def send_compose_message_stream(
     db: Session = Depends(get_db),
     institution_id: str = Depends(get_current_institution_id),
     x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
+    x_groq_key: Optional[str] = Header(None, alias="X-Groq-Key"),
 ):
     """THE LIVE SKILL STREAM (user mandate: "show what skills being used and
     their progress and current status"). Same turn as POST /messages, but
@@ -1222,6 +1230,9 @@ def send_compose_message_stream(
     # the turn worker (contextvars do not cross a bare Thread boundary), so
     # every model call of this turn bills the teacher's own quota.
     own_key = _sanitize_user_key(x_gemini_key)
+    # THE GROQ BYOK LAW (the gpt-oss paper pick): same capture-then-arm
+    # pattern — the v3 Groq stages read it inside the worker's context.
+    own_groq_key = _sanitize_user_key(x_groq_key)
 
     def _progress(ev: Dict[str, Any]) -> None:
         events.put(dict(ev))
@@ -1229,6 +1240,8 @@ def send_compose_message_stream(
     def _worker() -> None:
         if own_key:
             BYOK_KEY_VAR.set(own_key)
+        from app.services import groq_research as _gq
+        _gq.arm_groq_byok(own_groq_key)
         try:
             prior = _stage_teacher_turn(
                 db, s, text, turn_images, turn_files, dto.template,

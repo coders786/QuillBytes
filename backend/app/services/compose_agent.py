@@ -98,6 +98,7 @@ from app.services import book_source as bs
 from app.services import paper_blueprint as pb
 from app.services import paper_author as pa
 from app.services import paper_engine_v3
+from app.services import groq_research
 from app.services import paper_rules as pr
 from app.services.dispatch import (
     DISPATCH_MAX_ATTEMPTS,
@@ -279,6 +280,15 @@ PAPER_MODEL_REGISTRY: Dict[str, str] = {
     # selectable-but-429 is a dead-end turn, so neon/carbon/argon are
     # reachable only through the engine probe, per the ledger law.
     "gemini-4-hydrogen": "Gemini 4 — newest generation (proven on the wire)",
+    # THE GPT-OSS PAPER ENGINE (2026-12, user mandate: "it has all capabilities
+    # to be a paper engine only gpt oss 120B. so tune it to be a paper engine"):
+    # an explicit pick rides the SAME v3 pipeline (G research → M probability
+    # math → L layout) on GROQ's wire — browser_search inside the one request,
+    # the 20b sibling as the 429 safety net. TEXT-ONLY reality, said honestly:
+    # photo turns keep the Gemini vision author (the sheet must be READ), and
+    # the document-edit net keeps its Gemini chain. The key rides X-Groq-Key
+    # (Settings -> AI Key) or the env GROQ_API_KEY — never the Gemini pool.
+    "gpt-oss-120b": "GPT-OSS 120B — the Groq paper engine (research + Python probability math + layout; photo turns ride Gemini vision)",
     # THE TEST MODELS (#85, user mandate: "use gemma 4 most powerful model
     # ... add it as a test model so i can test it because it will gonna have
     # low rate of 503 or high rate limiting"). PROVEN ON THE REAL WIRE
@@ -3248,6 +3258,12 @@ def _author_candidate(
                         "clear": clear_model_cooldown,
                         "remaining": model_cooldown_remaining,
                     },
+                    # THE GPT-OSS KEY (the BYOK law, Groq edition): the
+                    # compose route armed the teacher's X-Groq-Key into the
+                    # contextvar; resolved_groq_key falls back to the env
+                    # GROQ_API_KEY. The v3 Groq stages read it from here —
+                    # never the Gemini pool, never logged.
+                    "groq_key": groq_research.resolved_groq_key(),
                 },
             )
         except Exception as _v3_exc:  # noqa: BLE001 — v3's own death falls to the net
@@ -3429,7 +3445,16 @@ def _author_candidate(
     # turn died all three attempts on the sick model. The author rides the
     # chain now: a retryable failure hands the next attempt to the next
     # engine, announced ("Engine 3.5-flash→3.7-flash").
-    author_chain = _EngineChain(model)
+    # THE GPT-OSS NET GUARD (the paper pick honesty law): the Groq pick
+    # rides ONLY the v3 stages above — this Gemini net (and every chain hop
+    # below) must never see the gpt-oss id (it would 404 on the Gemini
+    # wire). The net falls back to the funded lite engine, and the turn's
+    # reply discloses the v3 miss through _paper_fell_through.
+    author_chain = _EngineChain(
+        PAPER_MODEL_PLAIN
+        if model == paper_engine_v3.GROQ_PAPER_ENGINE
+        else model
+    )
     author_progress = state.get("_progress")
     author_hb = _start_turn_heartbeat(
         author_progress,
@@ -4170,7 +4195,11 @@ def _execute_tool(
                     data = _rotating(
                         _get_or_build_client,
                         lambda client, b=blob, n=note: dig.digitize_page(
-                            client, types, b, "image/jpeg", model=paper_model_used, hint=n
+                            client, types, b, "image/jpeg",
+                            # THE GPT-OSS VISION LAW: gpt-oss is text-only —
+                            # photo work keeps the vision-strong Gemini brain.
+                            model=(PAPER_MODEL_VISION if paper_model_used == paper_engine_v3.GROQ_PAPER_ENGINE else paper_model_used),
+                            hint=n
                         ),
                     )
                 except Exception:  # noqa: BLE001 — the honest second engine
@@ -4301,7 +4330,9 @@ def _execute_tool(
                 text = _rotating(
                     _get_or_build_client,
                     lambda client, b=blob, m=mime, g=goal: _batch_read_page(
-                        client, types, b, m, g, model=paper_model_used
+                        client, types, b, m, g,
+                        # THE GPT-OSS VISION LAW (see above): photos stay Gemini.
+                        model=(PAPER_MODEL_VISION if paper_model_used == paper_engine_v3.GROQ_PAPER_ENGINE else paper_model_used),
                     ),
                 )
                 pages_out.append({"page": idx, "text": (text or "").strip()[:4_000]})
@@ -5439,6 +5470,20 @@ def run_agent_turn(
             "message": (
                 f"Paper engine: {paper_model_used} + code execution — "
                 + ("reads the attachment with python eyes, thinks and writes in ONE stream" if paper_vision else "plain authoring")
+            ),
+        })
+    elif paper_model_used == paper_engine_v3.GROQ_PAPER_ENGINE:
+        # THE GPT-OSS PICK, NAMED HONESTLY: the v3 pipeline rides Groq's
+        # wire (browser_search research → Python probability math →
+        # layout), the 20b sibling under it. Photo turns stay Gemini
+        # vision (the map is at the digitize sites); the key rides
+        # X-Groq-Key / env — never the Gemini pool.
+        _emit_progress(progress, {
+            "type": "status",
+            "phase": "engine",
+            "message": (
+                "Paper engine: gpt-oss-120b (Groq) — browser_search research, "
+                "Python probability math, layout; photos ride Gemini vision"
             ),
         })
     _emit_progress(progress, {"type": "status", "phase": "thinking"})

@@ -1480,6 +1480,17 @@ export async function selectPaperVersion(
 
 export const PAPER_MODELS: ChatModelOption[] = [
   { id: "auto", label: "Smart", desc: "har turn pe khud chunta hai (default)" },
+  // THE GPT-OSS PAPER ENGINE (user mandate: "it has all capabilities to be
+  // a paper engine only gpt oss 120B. so tune it to be a paper engine"):
+  // the SAME v3 pipeline (browser_search research -> Python probability
+  // math -> layout) on Groq's wire, the 20b sibling as the 429 safety net.
+  // Text-only reality said honestly in the desc: photo turns keep the
+  // Gemini vision brain. Mirrors the backend's PAPER_MODEL_REGISTRY.
+  {
+    id: "gpt-oss-120b",
+    label: "GPT-OSS 120B",
+    desc: "Groq paper engine — research + Python math + layout; photos Gemini pe",
+  },
   { id: "gemini-3.5-flash-lite", label: "Flash-Lite", desc: "latest lite engine — sab se halka aur tez" },
   { id: "gemini-3.5-flash", label: "Paper 3.5", desc: "tez, bharosemand" },
   { id: "gemini-3.6-flash", label: "Paper 3.6", desc: "vision-strong" },

@@ -39,6 +39,7 @@ import io
 import json
 import re
 import time
+from contextvars import ContextVar
 from email.utils import parsedate_to_datetime
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -421,6 +422,75 @@ def _content_of(data: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
     if not content.strip():
         raise GroqParseError("the model returned empty content", "")
     return content, usage
+
+
+# --------------------------------------------------------------------------
+# THE BYOK LAW, GROQ EDITION (the paper engine rides Groq too now): the
+# frontend already attaches X-Groq-Key on EVERY call; the compose turn
+# routes arm this contextvar with the teacher's key, and the paper
+# engine's stages read it through resolved_groq_key (BYOK first, the env
+# GROQ_API_KEY as the platform fallback). Never logged, never echoed.
+# --------------------------------------------------------------------------
+GROQ_BYOK_KEY_VAR: ContextVar[str] = ContextVar("groq_byok_key", default="")
+
+
+def arm_groq_byok(raw: Optional[str]) -> None:
+    """Arm the teacher's Groq key for this request's context (the compose
+    routes call this with the X-Groq-Key header value)."""
+    GROQ_BYOK_KEY_VAR.set((raw or "").strip())
+
+
+def resolved_groq_key(user_key: Optional[str] = None) -> str:
+    """The one key resolution: explicit arg -> the armed BYOK key -> the
+    platform env. Empty string = no usable key anywhere."""
+    return (
+        (user_key or "").strip()
+        or GROQ_BYOK_KEY_VAR.get().strip()
+        or (settings.GROQ_API_KEY or "").strip()
+    )
+
+
+def chat_call(key: str, payload: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
+    """ONE Groq chat.completions call — the paper engine's stage wire.
+    Returns (raw response dict, elapsed_ms); raises the same typed errors
+    as the research pipeline (GroqAuthError / _RateLimitedHTTP with the
+    parsed retry-after / GroqTransportError / GroqResearchError)."""
+    url = settings.GROQ_BASE_URL.rstrip("/") + "/chat/completions"
+    return _post_chat(url, key, payload)
+
+
+def content_of(data: Dict[str, Any]) -> Tuple[str, Dict[str, Any]]:
+    """Public pass-through of _content_of for engine callers."""
+    return _content_of(data)
+
+
+def citations_of(data: Dict[str, Any]) -> List[Dict[str, str]]:
+    """The browser_search annotations — real title+url pairs when the
+    provider carried them (the OpenAI-compatible annotations shape).
+    An empty list is honest: the caller's research event already speaks
+    the truth when grounding surfaced nothing."""
+    out: List[Dict[str, str]] = []
+    try:
+        message = ((data.get("choices") or [{}])[0].get("message") or {})
+        for ann in message.get("annotations") or []:
+            cit = ann.get("url_citation") or {}
+            url = str(cit.get("url") or "").strip()
+            if not url:
+                continue
+            out.append({
+                "title": str(cit.get("title") or url)[:160],
+                "url": url,
+            })
+    except (AttributeError, IndexError, TypeError):
+        return []
+    seen: set = set()
+    deduped: List[Dict[str, str]] = []
+    for c in out:
+        if c["url"] in seen:
+            continue
+        seen.add(c["url"])
+        deduped.append(c)
+    return deduped
 
 
 def run_research(question: str, doc_blocks: List[str],
