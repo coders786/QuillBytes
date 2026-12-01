@@ -40,6 +40,28 @@ class Settings(BaseSettings):
     SOURCE_TTL_PAPERS_DAYS: int = Field(default=30, description="Cache TTL (days) for past-paper bundles")
     SOURCE_TTL_EMPTY_HOURS: int = Field(default=6, description="Negative-cache TTL (hours) — searches that found nothing")
 
+    # THE GROQ RESEARCH ENGINE (2026-12, openai/gpt-oss-120b): one call does
+    # web-grounded research + Python probability math + a strict JSON report
+    # the app renders into a deterministic A4 sheet. The key NEVER enters the
+    # repo or a client bundle — env at deploy time, or the teacher's own key
+    # rides the X-Groq-Key header per request (the BYOK law, Groq flavor).
+    GROQ_API_KEY: str = Field(default="", description="Groq API key (server-side only; teachers may instead send X-Groq-Key per request)")
+    GROQ_BASE_URL: str = Field(default="https://api.groq.com/openai/v1", description="Groq OpenAI-compatible base URL")
+    GROQ_MODEL: str = Field(default="openai/gpt-oss-120b", description="Primary research engine (65,536 max completion tokens at the provider)")
+    GROQ_FALLBACK_MODEL: str = Field(default="openai/gpt-oss-20b", description="Degradation engine when the primary is rate-limited/unavailable")
+    GROQ_TEMPERATURE: float = Field(default=0.15, description="Low temperature — factual discipline and stable JSON")
+    GROQ_TOP_P: float = Field(default=0.2, description="Tight top-p — focused token selection")
+    GROQ_REASONING_EFFORT: str = Field(default="high", description="gpt-oss reasoning depth: low/medium/high")
+    # THE FREE-TIER TIGHTROPE: the spec ceiling for max_completion_tokens is
+    # 32768 (under the 65,536 provider limit), but Groq's free tier sits at
+    # ~8,000 TPM — a 32k completion cap + prompt would instant-429 every
+    # call. The default below fits the free tier (input cap ~3k tokens +
+    # ~4.5k completion tokens); paid deployments raise both via env.
+    GROQ_MAX_COMPLETION_TOKENS: int = Field(default=4608, description="Completion ceiling — 32768 is the paid-tier spec value; free tier must stay under the TPM bucket")
+    GROQ_INPUT_MAX_CHARS: int = Field(default=12_000, description="Max extracted attachment+question chars per call — the TPM free-tier guard")
+    GROQ_TIMEOUT_S: int = Field(default=240, description="Per-call HTTP timeout — must stay under the Vercel 300s maxDuration")
+    GROQ_RETRY_MAX_WAIT_S: int = Field(default=20, description="Max seconds we will wait out a 429 before degrading/failing — beyond this the caller gets retry_after_s and decides")
+
     # Fallback pipeline (local VLM via ocr-service) — used when Gemini is not
     # configured or fails; every fallback use is disclosed in the stream + UI.
     OCR_FALLBACK_ENABLED: bool = Field(default=True, description="Allow local VLM fallback when Gemini unavailable")

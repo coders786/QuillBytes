@@ -7,9 +7,12 @@ import {
   PAPER_MODELS,
   geminiKeyLooksValid,
   getGeminiKey,
+  getGroqKey,
   getProfile,
+  groqKeyLooksValid,
   onboardingLabel,
   saveGeminiKey,
+  saveGroqKey,
   saveProfile,
   updateTeacherMemory,
   type TeacherMemoryProfile,
@@ -106,6 +109,10 @@ export default function SettingsModal({
   const [keyDraft, setKeyDraft] = useState("");
   const [savedKey, setSavedKey] = useState("");
   const [showKey, setShowKey] = useState(false);
+  // THE GROQ RESEARCH KEY — same BYOK law, second vault slot
+  const [groqDraft, setGroqDraft] = useState("");
+  const [savedGroqKey, setSavedGroqKey] = useState("");
+  const [showGroq, setShowGroq] = useState(false);
   const [savedFlash, setSavedFlash] = useState(false);
   const [flashMsg, setFlashMsg] = useState("Saved on this device");
   const [flashBad, setFlashBad] = useState(false);
@@ -160,6 +167,9 @@ export default function SettingsModal({
     setSavedKey(k);
     setKeyDraft("");
     setShowKey(false);
+    setSavedGroqKey(getGroqKey());
+    setGroqDraft("");
+    setShowGroq(false);
     setBackupCount(localChatCount());
   }, [open]);
 
@@ -281,6 +291,27 @@ export default function SettingsModal({
     if (saveGeminiKey("")) {
       setSavedKey("");
       flashSaved("Key remove ho gayi");
+    } else {
+      flashSaveFail();
+    }
+  };
+
+  const handleSaveGroqKey = () => {
+    const clean = groqDraft.trim();
+    if (!clean) return;
+    if (saveGroqKey(clean)) {
+      setSavedGroqKey(clean);
+      setGroqDraft("");
+      flashSaved();
+    } else {
+      flashSaveFail();
+    }
+  };
+
+  const handleRemoveGroqKey = () => {
+    if (saveGroqKey("")) {
+      setSavedGroqKey("");
+      flashSaved("Groq key remove ho gayi");
     } else {
       flashSaveFail();
     }
@@ -822,6 +853,98 @@ export default function SettingsModal({
           Get a free key
           <ExternalLink className="w-3.5 h-3.5 text-zinc-400" />
         </a>
+      </div>
+
+      {/* THE GROQ RESEARCH KEY — the research report's engine rides its own
+          key (same BYOK law): gsk_… lives in this browser only and rides
+          X-Groq-Key on research calls. The platform env GROQ_API_KEY is the
+          shared fallback when this is empty. */}
+      <div className="mt-5 border-t border-zinc-200 pt-4">
+        <div className="flex items-center gap-1.5 mb-1.5">
+          <KeyRound className="w-4 h-4 text-zinc-500" />
+          <h3 className="text-[12.5px] font-bold text-zinc-800">
+            Groq key — Research Report engine
+          </h3>
+        </div>
+        <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
+          Research reports (web-verified sources + Python probability math)
+          Groq par chalti hain. Apni <span className="font-mono">gsk_…</span> key
+          lagayein to wo <span className="font-semibold text-zinc-700">aap ke quota</span> par
+          chalegi — ya khali chhodein aur platform key par chalein.
+        </p>
+        {savedGroqKey ? (
+          <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-3 mb-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 min-w-0">
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                <div className="min-w-0">
+                  <p className="text-[12px] font-bold text-emerald-800 leading-tight">
+                    Groq key active
+                  </p>
+                  <p className="text-[11px] text-emerald-700/80 font-mono truncate">
+                    {savedGroqKey.slice(0, 10)}…{savedGroqKey.slice(-4)}
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={handleRemoveGroqKey}
+                className="w-11 h-11 rounded-lg flex items-center justify-center text-emerald-700 hover:bg-emerald-100 transition shrink-0"
+                title="Remove Groq key — research platform key par chalegi"
+                aria-label="Remove your Groq key"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+        ) : null}
+        <div className="relative">
+          <input
+            id="sd-byok-groq"
+            type={showGroq ? "text" : "password"}
+            className={inputCls + " pr-10 font-mono text-[12px]"}
+            placeholder="gsk_… (paste your Groq API key)"
+            value={groqDraft}
+            onChange={(e) => setGroqDraft(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && groqDraft.trim()) handleSaveGroqKey();
+            }}
+            maxLength={256}
+            autoComplete="off"
+            spellCheck={false}
+          />
+          <button
+            type="button"
+            onClick={() => setShowGroq((v) => !v)}
+            className="absolute right-2 top-1/2 -translate-y-1/2 w-7 h-7 rounded-md flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition"
+            aria-label={showGroq ? "Hide Groq key" : "Show Groq key"}
+          >
+            {showGroq ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          </button>
+        </div>
+        {groqDraft.trim() && !groqKeyLooksValid(groqDraft) && (
+          <p className="text-[11px] text-amber-700 mt-1.5">
+            A Groq key usually starts with <span className="font-mono">gsk_</span>. Saving
+            anyway is allowed; Groq will honestly refuse an invalid one.
+          </p>
+        )}
+        <div className="flex items-center gap-2 mt-3 flex-wrap">
+          <button
+            onClick={handleSaveGroqKey}
+            disabled={!groqDraft.trim()}
+            className="h-11 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 disabled:opacity-40 disabled:cursor-not-allowed text-white text-xs font-bold transition"
+          >
+            Save Groq key
+          </button>
+          <a
+            href="https://console.groq.com/keys"
+            target="_blank"
+            rel="noopener noreferrer"
+            className="h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-xs font-bold flex items-center gap-1.5 transition"
+          >
+            Get a free Groq key
+            <ExternalLink className="w-3.5 h-3.5 text-zinc-400" />
+          </a>
+        </div>
       </div>
 
       {/* ADVANCED — THE MODEL PICKERS (the jargon-sweep chunk): the raw

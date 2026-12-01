@@ -182,9 +182,209 @@ export function geminiKeyLooksValid(key: string): boolean {
   return GEMINI_KEY_SHAPES.some((re) => re.test(k));
 }
 
+// ---------------------------------------------------------------------------
+// THE GROQ RESEARCH KEY (BYOK, Groq flavor): same law as the Gemini key —
+// the teacher's `gsk_…` key lives in their browser only, rides the
+// X-Groq-Key header on research calls, and is never stored server-side.
+// ---------------------------------------------------------------------------
+
+const GROQ_KEY_STORAGE = "sd_byok_groq";
+
+export function getGroqKey(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    return (window.localStorage.getItem(GROQ_KEY_STORAGE) || "").trim();
+  } catch {
+    return "";
+  }
+}
+
+export function saveGroqKey(key: string): boolean {
+  try {
+    const clean = key.trim();
+    if (clean) window.localStorage.setItem(GROQ_KEY_STORAGE, clean);
+    else window.localStorage.removeItem(GROQ_KEY_STORAGE);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** The one real Groq key shape: `gsk_` + base62 (~52 chars measured on
+ *  live keys). Loose on purpose — a rejected key surfaces an honest
+ *  401 from the backend, not a scolding in Settings. */
+const GROQ_KEY_SHAPE = /^gsk_[A-Za-z0-9]{20,}$/;
+
+export function groqKeyLooksValid(key: string): boolean {
+  return GROQ_KEY_SHAPE.test(key.trim());
+}
+
 function byokHeaders(): Record<string, string> {
   const key = getGeminiKey();
-  return key ? { "X-Gemini-Key": key } : {};
+  const groqKey = getGroqKey();
+  const headers: Record<string, string> = {};
+  if (key) headers["X-Gemini-Key"] = key;
+  if (groqKey) headers["X-Groq-Key"] = groqKey;
+  return headers;
+}
+
+// ---------------------------------------------------------------------------
+// THE GROQ RESEARCH REPORT PIPELINE — one call does browser_search research
+// + Python probability math, returns strict JSON the app renders into a
+// deterministic A4 sheet (the model never writes HTML — Trap 2). Errors map
+// honestly: 422 bad attachment, 400 key, 429 rate limit (retry_after_s),
+// 502 JSON parse, 504 transport.
+// ---------------------------------------------------------------------------
+
+export interface ResearchSource {
+  title: string;
+  url?: string;
+  note?: string;
+}
+
+export interface ResearchProbResult {
+  name: string;
+  value: number | string;
+  unit?: string;
+  note?: string;
+}
+
+export interface ResearchProbabilityModel {
+  question?: string;
+  method?: string;
+  assumptions?: string[];
+  results?: ResearchProbResult[];
+  pythonVerified?: boolean;
+}
+
+export interface ResearchSectionTable {
+  headers: string[];
+  rows: string[][];
+}
+
+export interface ResearchSection {
+  heading: string;
+  body?: string;
+  bullets?: string[];
+  table?: ResearchSectionTable;
+  callout?: string;
+}
+
+export interface ResearchReport {
+  executiveSummary?: string;
+  probabilityModel?: ResearchProbabilityModel;
+  sections?: ResearchSection[];
+  sources?: ResearchSource[];
+  rtl?: boolean;
+}
+
+export interface ResearchMeta {
+  model_used: string;
+  degraded?: boolean;
+  primary_model?: string;
+  fallback_model?: string;
+  elapsed_ms?: number;
+  usage?: Record<string, unknown>;
+  tools?: string[];
+  reasoning_effort?: string;
+  attachments?: string[];
+}
+
+export interface ResearchAttachmentInput {
+  name: string;
+  data_url: string;
+}
+
+export interface ResearchRunResult {
+  ok: boolean;
+  report?: ResearchReport;
+  meta?: ResearchMeta;
+  error?: string;
+  kind?: string;
+  retry_after_s?: number;
+  model_tried?: string;
+  snippet?: string;
+}
+
+export interface ResearchStatus {
+  ok: boolean;
+  env_key_configured: boolean;
+  model: string;
+  fallback_model: string;
+  tools: string[];
+  reasoning_effort: string;
+  temperature: number;
+  top_p: number;
+  max_completion_tokens: number;
+  input_max_chars: number;
+  free_tier_note: string;
+}
+
+export async function fetchResearchStatus(): Promise<ResearchStatus | null> {
+  try {
+    const res = await queuedFetch(`${API_BASE}/research/status`, {
+      headers: getHeaders(),
+    });
+    if (!res.ok) return null;
+    return (await res.json()) as ResearchStatus;
+  } catch {
+    return null;
+  }
+}
+
+export async function runResearchReport(
+  question: string,
+  attachments: ResearchAttachmentInput[],
+  signal?: AbortSignal
+): Promise<ResearchRunResult> {
+  try {
+    const res = await queuedFetch(`${API_BASE}/research/report`, {
+      method: "POST",
+      headers: getHeaders({ "Content-Type": "application/json" }),
+      body: JSON.stringify({ question, attachments }),
+      signal,
+    });
+    if (res.ok) {
+      const data = (await res.json()) as {
+        ok: boolean;
+        report: ResearchReport;
+        meta: ResearchMeta;
+      };
+      return { ok: true, report: data.report, meta: data.meta };
+    }
+    // The honest error body rides both shapes — FastAPI wraps dict detail
+    // in {detail: {...}} for HTTPException; plain strings arrive bare.
+    let payload: Record<string, unknown> = {};
+    try {
+      payload = (await res.json()) as Record<string, unknown>;
+    } catch {
+      /* empty body — fall through with status text */
+    }
+    const detail =
+      (payload.detail as Record<string, unknown> | string | undefined) ?? payload;
+    if (typeof detail === "string") {
+      return { ok: false, error: detail, kind: `http_${res.status}` };
+    }
+    return {
+      ok: false,
+      error: String(detail.error || res.statusText || "request failed"),
+      kind: String(detail.kind || `http_${res.status}`),
+      retry_after_s:
+        typeof detail.retry_after_s === "number" ? detail.retry_after_s : undefined,
+      model_tried:
+        typeof detail.model_tried === "string" ? detail.model_tried : undefined,
+      snippet: typeof detail.snippet === "string" ? detail.snippet : undefined,
+    };
+  } catch (err) {
+    if (err instanceof DOMException && err.name === "AbortError") {
+      return { ok: false, error: "cancelled", kind: "cancelled" };
+    }
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : "network failure",
+      kind: "network",
+    };
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -3404,3 +3404,38 @@ THE FIXES (quota page as spec):
 NET EFFECT: a plain paper turn now LEADS with the engine that actually has allocation — most turns land on attempt one with ZERO 429s; when a window does close, the walk paces instead of machine-gunning, named windows ≤45s are honored fully, and the ledger (#118/#119) keeps resting engines at the back across turns. Key rotation still cannot mint quota (per-project law — disclosed honestly), but the code no longer burns the quota it has on guaranteed-dead engines.
 
 GATES: backend suite 757 passed / 6 failed — the 5 pre-existing verified identical on a stashed baseline (test_clarify_answer_net + 4 call-relay, env-bound) + test_emit_retry_event_shape re-pinned to the calm wording. 3 obsolete pins re-based on the quota-evidence law (test_lite_pick_never_leads → test_quota_evidence_chain_leads_with_lite; test_section_chain position-two re-based on the new roster; test_paper_route_constants PLAIN=lite). Mirrors synced. Browser-verified: page renders, onboarding completes, turn wires end-to-end (session 201, stream 200, honest error card in the keyless sandbox), footer sticky at the viewport bottom.
+
+## 2026-12 — THE GROQ RESEARCH ENGINE (openai/gpt-oss-120b)
+
+- NEW `POST /api/research/report` + `GET /api/research/status` (both trees, PARITY OK):
+  one single Groq call does the whole pipeline — `browser_search` research with real
+  cited sources, `code_interpreter` Python probability math, strict-JSON output that
+  the app renders into a deterministic A4 sheet.
+- Trap guards, each verified live: (1) NO `response_format` ever — Groq docs forbid
+  json_schema with browser_search; JSON contract rides the system prompt, fences
+  stripped, local repair + one tool-free repair call. (2) The model NEVER writes
+  HTML — `A4ResearchReport.tsx` is the only layout brain (@page A4 16mm,
+  break-inside only on small cards/rows, thead repeats). (3) 429s honor
+  Retry-After / x-ratelimit-reset-* under a 20s policy cap, sleep once on the
+  primary, degrade to `openai/gpt-oss-20b`, else return `retry_after_s` for the UI
+  countdown (clamped at 3600s display bound).
+- Free-tier TPM reality: `GROQ_MAX_COMPLETION_TOKENS` defaults 4608 (not the 32768
+  spec ceiling) + `GROQ_INPUT_MAX_CHARS` 12000 — env-overridable on paid quota.
+  `GROQ_TIMEOUT_S` 240 stays under the Vercel 300s maxDuration (already set).
+- Attachments (.txt/.pdf/.docx) extract server-side BEFORE the provider call
+  (doc_text ladder + pypdf); a bad file 422s honestly (verified live:
+  "broken.pdf: base64 decode failed").
+- BYOK Groq flavor: Settings -> AI Key gains a Groq pane (sd_byok_groq); the key
+  rides `X-Groq-Key` per request (api.ts byokHeaders), env `GROQ_API_KEY` is the
+  platform fallback; neither is ever stored server-side or logged. Law #2 audit
+  updated (Gemini work arms BYOK_KEY_VAR; Groq work rides X-Groq-Key — no arming).
+- UI: `ResearchLauncher.tsx` header island (chat header + advanced-page headers),
+  honest elapsed ticker + cancel + 429 countdown; `A4ResearchReport.tsx` print/PDF
+  sheet with RTL support (backend rtl sniff).
+- VERIFIED LIVE in sandbox: status probe honest; full browser flow (open sheet,
+  fill, run) reaches Groq through the proxy and renders the typed error honestly —
+  the key supplied in chat is DEAD (Groq direct: HTTP 403 Forbidden) — owner must
+  generate a fresh key at console.groq.com/keys, set `GROQ_API_KEY` in Vercel env
+  (or paste in Settings). Parser/fence/repair/header logic unit-verified inline.
+- Serverless note: frontend node_modules was missing in the sandbox — `bun install`
+  restored it; unrelated to this feature.

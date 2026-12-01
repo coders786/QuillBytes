@@ -33,6 +33,7 @@ import OnboardingFlow from "@/components/chat/OnboardingFlow";
 import VoiceSpeakButton from "@/components/chat/VoiceSpeakButton";
 import HelpSheet from "@/components/chat/HelpSheet";
 import SettingsModal from "@/components/chat/SettingsModal";
+import ResearchLauncher from "@/components/chat/ResearchLauncher";
 import ModelPickerSheet from "@/components/chat/ModelPickerSheet";
 import QuillLive from "@/components/chat/QuillLive";
 import SavedDocsPanel, {
@@ -4088,7 +4089,12 @@ export default function ChatPage() {
             <span className="hidden md:inline font-bold">{chatModelLabel(chatModel)}</span>
           </button>
 
-          {/* MY SAVED DOCUMENTS at the top of the mobile screen (user
+          {/* RESEARCH — the Groq single-call research door: web-verified
+              sources + Python probability math -> a printable A4 report.
+              Same island shape as the header buttons around it. */}
+          <ResearchLauncher />
+
+        {/* MY SAVED DOCUMENTS at the top of the mobile screen (user
               mandate: the safety net lives in the header too). Icon-only on
               a phone — the label breathes on wider screens. */}
           <button

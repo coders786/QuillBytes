@@ -29,6 +29,7 @@ from app.api.onboarding import router as onboarding_router
 from app.api.voice import router as voice_router
 from app.api.call import router as call_router
 from app.api.tts import router as tts_router
+from app.api.research import router as research_router
 from app.services.gemini_provider import GeminiDocumentProvider
 from app.services.compose_engine import COMPOSER_MODEL, COMPOSER_THINKING, PAPER_MODEL
 from app.services.compose_agent import PAPER_MODEL_VISION, PAPER_MODEL_PLAIN
@@ -75,6 +76,7 @@ app.include_router(onboarding_router, prefix="/api")
 app.include_router(voice_router, prefix="/api")
 app.include_router(call_router, prefix="/api")
 app.include_router(tts_router, prefix="/api")
+app.include_router(research_router, prefix="/api")
 
 @app.get("/api/health")
 def health_check():
@@ -148,6 +150,10 @@ def health_check():
             "paper_engine_code_execution": True,
         },
         "fallback_enabled": settings.OCR_FALLBACK_ENABLED,
+        # THE GROQ RESEARCH ENGINE (2026-12): availability truth for the
+        # Settings pane — no key material ever rides this field.
+        "groq_configured": bool((settings.GROQ_API_KEY or "").strip()),
+        "groq_model": settings.GROQ_MODEL,
         "google_docs_oauth_configured": bool(settings.GOOGLE_CLIENT_ID and settings.GOOGLE_CLIENT_SECRET),
         # Production-verified model roster with metadata so the UI can label
         # engine status honestly.

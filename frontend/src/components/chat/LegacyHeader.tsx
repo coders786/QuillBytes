@@ -2,6 +2,7 @@ import Link from "next/link";
 import { Database, Layers, LayoutTemplate, ShieldCheck, Sparkles } from "@/components/icons";
 import { QuillMark } from "@/components/brand";
 import SettingsGear from "@/components/chat/SettingsGear";
+import ResearchLauncher from "@/components/chat/ResearchLauncher";
 
 /**
  * LegacyHeader — the old root-layout header, kept for the advanced pages
@@ -70,6 +71,10 @@ export default function LegacyHeader() {
             <ShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
             <span>Tenant: BISE &amp; Schools Sindh</span>
           </div>
+          {/* RESEARCH — the Groq single-call research door (web sources +
+              Python probability math -> A4 report), same island shape as
+              the gear beside it. */}
+          <ResearchLauncher />
           {/* SETTINGS — profile + Bring your Own Key, same home as the chat header. */}
           <SettingsGear />
         </div>

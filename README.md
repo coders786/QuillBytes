@@ -18,6 +18,7 @@ The core guiding principle is:
 - **ChatGPT-Style Institutional Memory Manager**: Card-based AI memory engine with categories (Handwriting Confusion, School Aliases, Spelling Preferences, Date Formats, Rules), search, inline editing, active/inactive toggles, delete, and audit provenance.
 - **Pure-Python Sindhi PDF Engine**: ReportLab + embedded SIL Lateef font + bidirectional cursive reshaping (100% self-contained across Windows and Linux with zero external C-library dependencies).
 - **Direct Exports**: Immediate one-click downloads for PDF, structured JSON, and CSV marksheet data.
+- **Groq Research Reports (`openai/gpt-oss-120b`)**: one single call — `browser_search` gathers and verifies real cited sources, `code_interpreter` runs every probability number in Python (never mental math), and the validated JSON renders into a deterministic, print-ready A4 report sheet. Attach `.txt` / `.pdf` / `.docx` source files; BYOK via the `X-Groq-Key` header or server-side `GROQ_API_KEY`.
 
 ---
 
@@ -25,9 +26,10 @@ The core guiding principle is:
 
 ```
 QuillBytes Architecture:
-Frontend:   Next.js 15 App Router, React 19, TypeScript, Tailwind CSS
+Frontend:   Next.js 16 App Router, React 19, TypeScript, Tailwind CSS
 Backend:    Python 3.12, FastAPI, SQLAlchemy 2.0 (Dual SQLite / PostgreSQL engine)
 AI Vision:  Google Gemini 3.5 Flash (google-genai SDK, Thinking, Code Execution)
+AI Research: Groq openai/gpt-oss-120b (browser_search + code_interpreter, strict JSON -> A4)
 Typography: SIL Lateef Regular TTF (assets/fonts/Lateef-Regular.ttf), arabic-reshaper, python-bidi
 Validation: Pydantic v2 + Deterministic Domain Math Checkers
 Storage:    Local filesystem / S3-compatible private object store
@@ -105,6 +107,7 @@ npm run build
 ## 6. Security, Privacy & Spending Limits
 
 - `GEMINI_API_KEY` is kept server-side only; never leaked into client bundles or URLs.
+- `GROQ_API_KEY` likewise server-side only (teachers may send their own key per request as the `X-Groq-Key` header — it is never stored server-side or logged). Never commit either key.
 - Document images are stored in access-controlled storage directories.
 - Requests enforce exponential backoff with jitter and hard page limits (max 50 pages per batch).
 - Application-level spending budget (`MONTHLY_BUDGET_USD=50.0`) alerts and circuit-breaks excessive requests.
