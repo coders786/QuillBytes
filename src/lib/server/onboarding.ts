@@ -2,16 +2,16 @@ import type { OnboardingOption, OnboardingQuestion, TeacherMemoryProfile } from 
 import { store } from "./store";
 
 const WIZARD_ROLES: OnboardingOption[] = [
-  { value: "school_teacher", label: "School teacher hoon" },
-  { value: "academy_ustad", label: "Academy / tuition parhata hoon" },
-  { value: "home_tutor", label: "Parent / ghar par tuition" },
-  { value: "student", label: "Student hoon" },
+  { value: "school_teacher", label: "School Teacher" },
+  { value: "academy_ustad", label: "Tutor / Academy" },
+  { value: "home_tutor", label: "Parent / Home Tutor" },
+  { value: "student", label: "Student" },
 ];
 
 const MEDIUMS: OnboardingOption[] = [
-  { value: "english", label: "English medium" },
-  { value: "urdu", label: "Urdu medium" },
-  { value: "sindhi", label: "Sindhi medium" },
+  { value: "english", label: "English Medium" },
+  { value: "urdu", label: "Urdu Medium" },
+  { value: "sindhi", label: "Sindhi Medium" },
 ];
 
 interface OnboardingNode {
@@ -27,16 +27,16 @@ const NODES: OnboardingNode[] = [
   {
     id: "who",
     field: "role",
-    prompt: "Aap kaun hain?",
-    hint: "Quill isi hisaab se aap ki har document tayyar karega.",
+    prompt: "Select your role",
+    hint: "Used to tailor paper structure and defaults.",
     kind: "single",
     options: WIZARD_ROLES,
   },
   {
     id: "setup",
     field: "medium",
-    prompt: "Default medium aur school ka naam?",
-    hint: "Papers isi zubaan mein banenge (English / Urdu / Sindhi) — school ka naam documents par chapta hai. Dono optional hain.",
+    prompt: "Default medium & institution",
+    hint: "Both are optional and can be changed anytime in Settings.",
     kind: "setup",
     options: MEDIUMS,
   },

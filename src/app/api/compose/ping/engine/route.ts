@@ -14,8 +14,8 @@ export async function GET(req: Request) {
   const modelParam = url.searchParams.get("model");
   const smartPing = selectSmartModel({
     stage: "rewrite_selection",
-    requestedChatModel: modelParam || MODELS.ORCHESTRATOR,
-    requestedPaperModel: modelParam || MODELS.ORCHESTRATOR,
+    requestedChatModel: modelParam || "auto",
+    requestedPaperModel: modelParam || "auto",
     text: "ping",
   });
   const t0 = Date.now();

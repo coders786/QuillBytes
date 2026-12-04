@@ -1,110 +1,98 @@
-# QuillBytes: Handwritten Sindhi Document Automation SaaS
+# QuillBytes
 
-**QuillBytes** is a production-minded SaaS platform designed for examination boards, schools, and educational institutions in Sindh, Pakistan, to digitize batches of handwritten Sindhi documents (exam papers, marksheets, attendance registers) and generate structured, publication-grade Sindhi PDFs.
+**Low-Cost School Document Studio & Exam Digitization AI**
+*Built by **Syed Shah Bajid** for the **Gulberg Town Science Fair 2026** as an affordable solution to the high cost of school paper digitizing, OCR, and bilingual exam preparation.*
 
-The core guiding principle is:
-> **"Correct it once. Store the verified correction. Use that knowledge to reduce future errors for the same institution."**
-
----
-
-## 1. Key Features
-
-- **Multi-Image Batch Upload & Quality Inspection**: Upload multi-page batches (JPEG, PNG, WebP). Automatic EXIF rotation, blur scoring, deskewing, illumination normalization (CLAHE), and perceptual hash duplicate detection.
-- **Heuristic Page Ordering**: Proposes page sequences using Eastern Arabic numerals (`۱, ۲, ۳...`), Western numerals, and section continuation headings (`حصو پهريون`, `حصو ٻيون`), with user confirmation before extraction.
-- **Vision Extraction with Gemini 3.5 Flash**: Powered by the official `google-genai` Python SDK with `medium` thinking budget and code execution tool call support for sub-region visual inspection. Fails cleanly with clear errors if `GEMINI_API_KEY` is missing.
-- **Natural Layout-Preserving Schema**: Follows the natural formatting of the physical paper (exam sections, questions, handwritten student answers, marks, rubrics, and marginal notes) instead of forcing rigid grids.
-- **Deterministic Domain Validation**: Out-of-LLM math checks (sum of question marks vs total paper marks), bounds checks, date validation, and qualitative confidence classification (`high`, `medium`, `low`).
-- **Dual-Pane Human Review Workspace**: Side-by-side high-resolution scan viewer (with zoom, pan, and original vs preprocessed toggles) and right-to-left Sindhi field editor.
-- **ChatGPT-Style Institutional Memory Manager**: Card-based AI memory engine with categories (Handwriting Confusion, School Aliases, Spelling Preferences, Date Formats, Rules), search, inline editing, active/inactive toggles, delete, and audit provenance.
-- **Pure-Python Sindhi PDF Engine**: ReportLab + embedded SIL Lateef font + bidirectional cursive reshaping (100% self-contained across Windows and Linux with zero external C-library dependencies).
-- **Direct Exports**: Immediate one-click downloads for PDF, structured JSON, and CSV marksheet data.
+Turn prompts, photos, and handwritten PDFs into print-ready A4 documents by chat or voice.
 
 ---
 
-## 2. Architecture Overview
+## What It Does
 
-```
-QuillBytes Architecture:
-Frontend:   Next.js 15 App Router, React 19, TypeScript, Tailwind CSS
-Backend:    Python 3.12, FastAPI, SQLAlchemy 2.0 (Dual SQLite / PostgreSQL engine)
-AI Vision:  Google Gemini 3.5 Flash (google-genai SDK, Thinking, Code Execution)
-Typography: SIL Lateef Regular TTF (assets/fonts/Lateef-Regular.ttf), arabic-reshaper, python-bidi
-Validation: Pydantic v2 + Deterministic Domain Math Checkers
-Storage:    Local filesystem / S3-compatible private object store
-```
+- **Chat & Paper Builder**: Generate exam papers, worksheets, notes, and letters formatted to exact A4 bounds.
+- **Voice Pen (`QuillLive`)**: Real-time WebSocket voice assistant with acoustic wave visualization, live status updates, and direct document commands.
+- **Model Selector**: Pick between **Smart Auto**, **Gemini 3.1 Lite**, **Gemini 3.5**, **Gemini 3.6**, **Gemini 3.7**, **Gemini 3.8**, and **Gemini 4**, plus thinking depth.
+- **Photo & PDF Rebuilds**: Upload scans or paste files directly into the prompt bar to extract questions, match layouts, or merge PDFs.
+- **Google Login & Cloud Sync**: Optional Google Sign-In via Firebase Auth to sync profile defaults and generated documents in Firestore (`Settings → Account`), alongside offline JSON backup export/import.
+- **Memory & Rules**: Persistent class/board/subject defaults (`Settings → Memory`) and extraction rules (`/memory`).
+- **One-Click Exports**: Print-exact PDF, editable Word (`.docx`), PNG snapshots, and browser share sheet support.
 
 ---
 
-## 3. Quick Start Guide
+## Stack
 
-### Prerequisites
-- Python `3.12+`
-- Node.js `20+` or `26+` and npm
+| Layer | Technology |
+| --- | --- |
+| App & API | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4 |
+| Realtime Voice | Node HTTP + WebSocket bridge (`server.ts`) |
+| AI SDK | `@google/genai` (server-side `GEMINI_API_KEY`) |
+| Auth & Sync | Firebase Auth (Google Sign-In) + Cloud Firestore |
+| Document Export | Playwright / Chromium PDF, `jspdf`, `html2canvas`, Word `.docx` |
 
-### 1. Backend Setup
+---
+
+## Project Routes
+
+| Route | Purpose |
+| --- | --- |
+| `/` | Main chat workspace, voice pen, A4 preview & model selector |
+| `/dashboard` | Multi-page batch scan upload & processing queue |
+| `/templates` | Saved template formats gallery |
+| `/memory` | Extraction & institutional rule manager |
+| `/api/health` | Runtime health check & configured model status |
+
+---
+
+## Setup
+
+### 1. Install dependencies
+
 ```bash
-# From workspace root:
-cd a:\QuillBytes
-
-# Copy environment variables
-cp .env.example .env
-
-# Configure your GEMINI_API_KEY in .env
-# GEMINI_API_KEY=your_key_here
-# GEMINI_MODEL=gemini-3.5-flash
-
-# Run FastAPI backend
-cd backend
-python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --reload
-```
-Backend API will be accessible at `http://localhost:8000` with interactive Swagger docs at `http://localhost:8000/docs`.
-
-### 2. Frontend Setup
-```bash
-# In a new terminal window:
-cd a:\QuillBytes\frontend
-
-# Install dependencies (already completed)
 npm install
+```
 
-# Start Next.js development server
+### 2. Configure environment
+
+Copy [`.env.example`](./.env.example) to `.env` and add your Gemini key:
+
+```bash
+cp .env.example .env
+```
+
+Minimal `.env`:
+
+```env
+GEMINI_API_KEY=your_gemini_api_key
+GEMINI_MODEL=gemini-3.5-flash
+```
+
+All Gemini API keys remain strictly server-side (`process.env.GEMINI_API_KEY`).
+
+### 3. Run locally
+
+```bash
 npm run dev
 ```
-Frontend will be running at `http://localhost:3000`.
+
+Runs the app and WebSocket voice bridge on `http://localhost:3000`.
 
 ---
 
-## 4. Running Automated Tests
-
-Run the complete backend test suite (24 unit & integration tests covering image preprocessing, heuristic page ordering, Gemini provider, deterministic validation, institutional memory, and Sindhi PDF generation):
+## Scripts
 
 ```bash
-python -m pytest backend/tests -v
-```
-
-Run the benchmark evaluation harness on held-out Sindhi fixtures:
-```bash
-python evaluation/run_eval.py
-```
-
-Build the Next.js production bundle:
-```bash
-cd frontend
-npm run build
+npm test        # Run AI routing & model unit tests
+npm run lint    # ESLint checks
+npm run build   # Production Next.js build
 ```
 
 ---
 
-## 5. System Prompts & Customization Rules
+## Documentation
 
-- OCR System Instruction: Version-controlled at `prompts/sindhi_ocr_system.md`.
-- Durable Project Invariants: Documented in root `AGENTS.md`.
-
----
-
-## 6. Security, Privacy & Spending Limits
-
-- `GEMINI_API_KEY` is kept server-side only; never leaked into client bundles or URLs.
-- Document images are stored in access-controlled storage directories.
-- Requests enforce exponential backoff with jitter and hard page limits (max 50 pages per batch).
-- Application-level spending budget (`MONTHLY_BUDGET_USD=50.0`) alerts and circuit-breaks excessive requests.
+- [Project Architecture & Laws](./AGENTS.md)
+- [Roadmap](./ROADMAP.md)
+- [Testing Guide](./TESTING.md)
+- [Thinking & Pipeline Spec](./public/thinking-remodel.md)
+- [Gemini API Reference Notes](./docs/research/gemini-api.md)
+- [Firebase Schema Blueprint](./firebase-blueprint.json) · [Security Rules](./firestore.rules)

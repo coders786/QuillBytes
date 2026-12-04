@@ -97,7 +97,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
     setPhase("sending");
     const out = await answerOnboarding(question.id, value);
     if (!out) {
-      setErr("Jawab save nahi hua — dobara koshish karein.");
+      setErr("Could not save answer — try again.");
       setPhase("asking");
       return;
     }
@@ -116,8 +116,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
     setPhase("backing");
     const out = await backOnboarding();
     if (!out || !out.question) {
-      // a dead wire never lies — stay on the current question
-      setErr("Wapas nahi ja saka — dobara koshish karein.");
+      setErr("Could not go back — try again.");
       setPhase("asking");
       return;
     }
@@ -131,15 +130,13 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
     setPhase("sending");
     const ok = await skipOnboarding();
     if (!ok) {
-      setErr("Skip nahi hua — dobara koshish karein.");
+      setErr("Could not skip — try again.");
       setPhase("asking");
       return;
     }
     onSkip();
   };
 
-  // The completion — the researched celebration (Slack/Wise): big check,
-  // the learned facts by name, calm green, auto-dismiss.
   if (phase === "done") {
     const bits: string[] = [];
     const p = finalProfile;
@@ -162,7 +159,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
             <Check className="w-7 h-7" strokeWidth={3} />
           </span>
           <p className="text-[17px] font-bold text-emerald-900">
-            Shukriya{p?.teacher_name ? `, ${p.teacher_name}` : ""}! Quill yaad rakhta hai
+            Setup complete{p?.teacher_name ? `, ${p.teacher_name}` : ""}
           </p>
           {bits.length > 0 && (
             <p className="mt-1.5 text-[13px] text-emerald-800/80 font-medium leading-snug">
@@ -170,7 +167,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
             </p>
           )}
           <p className="mt-2 text-[12.5px] text-emerald-700/70">
-            Ab har document isi hisaab se banega — sawal dobara nahi.
+            Preferences saved for upcoming documents.
           </p>
         </div>
       </div>
@@ -208,16 +205,16 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
             onClick={() => void handleBack()}
             disabled={phase !== "asking"}
             className="flex items-center gap-1 min-h-[44px] px-2.5 -ml-2.5 rounded-xl text-[13px] font-bold text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition disabled:opacity-40"
-            aria-label="Pichla sawal"
+            aria-label="Back"
           >
             <ChevronLeft className="w-5 h-5" strokeWidth={2.5} />
-            Wapas
+            Back
           </button>
         ) : (
           <span className="min-h-[44px] px-2.5" aria-hidden="true" />
         )}
         <span className="flex-1 text-center text-[12px] font-bold uppercase tracking-wide text-zinc-400">
-          Sawal {question.step}/{question.total}
+          Step {question.step}/{question.total}
         </span>
         <span className="min-h-[44px] px-2.5 w-[74px]" aria-hidden="true" />
       </div>
@@ -307,25 +304,25 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
                 onChange={(e) => setSchoolDraft(e.target.value)}
                 maxLength={120}
                 className="mt-3 w-full min-h-[56px] rounded-2xl border border-zinc-200 bg-white px-4 text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
-                placeholder="School ka naam (optional) — e.g. Govt. High School"
-                aria-label="School ka naam (optional)"
+                placeholder="Institution name (optional)"
+                aria-label="Institution name (optional)"
               />
               <button
                 onClick={() => void send({ medium: mediumPick, school_name: schoolDraft.trim() })}
                 disabled={phase !== "asking"}
-                className="mt-4 min-h-[56px] w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-40 text-white text-[15.5px] font-bold transition flex items-center justify-center gap-2"
+                className="mt-4 min-h-[56px] w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-40 text-white text-[15.5px] font-bold transition flex items-center justify-center gap-2 cursor-pointer"
               >
                 {phase === "sending" ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <>
                     <Check className="w-4 h-4" strokeWidth={3} />
-                    Ho gaya — paper banayen
+                    Continue
                   </>
                 )}
               </button>
               <p className="mt-2 text-[12px] text-zinc-500 text-center leading-snug">
-                Dono optional hain — baad mein Settings se bhi badal sakte hain.
+                Optional — you can change these anytime in Settings.
               </p>
             </div>
           )}
@@ -338,17 +335,14 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
         </div>
       </div>
 
-      {/* THE HONEST EXIT — PROMINENT now (the mandate: "a prominent
-          [Skip / Abhi Paper Banayen] button"): a real bordered button in
-          the thumb zone, never a grey whisper. */}
       <div className="shrink-0 px-4 sm:px-6 pb-[max(12px,env(safe-area-inset-bottom))] pt-1">
         <button
           onClick={() => void handleSkip()}
           disabled={phase !== "asking"}
-          className="w-full min-h-[48px] rounded-2xl border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 text-[13.5px] font-bold transition flex items-center justify-center gap-1.5"
-          aria-label="Skip karein — abhi paper banayen"
+          className="w-full min-h-[48px] rounded-2xl border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 text-[13.5px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+          aria-label="Skip setup"
         >
-          Abhi paper banayen — skip
+          Skip
         </button>
       </div>
     </div>
@@ -362,16 +356,12 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
     );
   }
 
-  // THE FIRST-TIME MEETING IS THE TAKEOVER (#74): the whole screen, nothing
-  // behind it — the researched Notion/Duolingo pattern. The wizard mounts
-  // AFTER hydration (every window-independent render here; the mic gates
-  // itself per the #73 hydration law), so SSR and client agree.
   return (
     <div
       className="fixed inset-0 z-[80] bg-white flex flex-col"
       role="dialog"
       aria-modal="true"
-      aria-label="Pehli dafa — Quill se mil kar profile banayen"
+      aria-label="Quick Setup"
     >
       {body}
     </div>

@@ -1,7 +1,7 @@
 {
   "name": "QuillBytes",
   "short_name": "QuillBytes",
-  "description": "Chat your docs into existence — papers, letters and notes that print perfect, even when the internet does not.",
+  "description": "Chat-first document studio with voice control, OCR rebuilds, templates, and print-ready A4 PDF and Word export.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",

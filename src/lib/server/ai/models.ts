@@ -19,7 +19,10 @@ export const ALLOWED_CHAT_MODELS = new Set<string>([
   MODELS.PRIMARY,
   MODELS.FAST_LITE,
   MODELS.FLASH_LITE_NEXT,
+  "gemini-3.5-flash",
   "gemini-3.6-flash",
+  "gemini-3.7-flash",
+  "gemini-3.8-flash",
   MODELS.SEARCH_LITE,
 ]);
 
@@ -78,7 +81,22 @@ const VALID_THINKING_MODES = new Set<string>([
  * Resolves the Gemini API key strictly from the server-side environment secret.
  */
 export function resolveServerApiKey(): string {
-  return (process.env.GEMINI_API_KEY || "").trim();
+  const direct = (process.env.GEMINI_API_KEY || "").trim();
+  if (direct) return direct;
+
+  const poolRaw = (process.env.GEMINI_API_KEYS || "").trim();
+  if (poolRaw) {
+    const first = poolRaw
+      .split(/[\s,;]+/)
+      .map((s) => s.trim())
+      .find(Boolean);
+    if (first) return first;
+  }
+
+  return (
+    (process.env.GOOGLE_API_KEY || "").trim() ||
+    (process.env.GOOGLE_GENERATIVE_AI_API_KEY || "").trim()
+  );
 }
 
 export function getAiClient(): { ai: GoogleGenAI; key: string } {
@@ -394,6 +412,7 @@ export function selectSmartModel(opts: {
 
   const hasExplicitPaper = Boolean(explicitPaper && explicitPaper !== "auto");
   const hasExplicitChat = Boolean(explicitChat && explicitChat !== "auto");
+  const envDefaultModel = resolveModelId("auto", MODELS.FAST_LITE);
   const isSearchStage =
     opts.stage === "research_primary" ||
     opts.stage === "research_secondary" ||
@@ -409,39 +428,43 @@ export function selectSmartModel(opts: {
     reason = "Live web search & curriculum lookup";
   } else if (isVisionStage) {
     model = hasExplicitPaper
-      ? resolveModelId(explicitPaper, MODELS.FAST_LITE)
-      : MODELS.FAST_LITE;
+      ? resolveModelId(explicitPaper, envDefaultModel)
+      : envDefaultModel;
     mediaResolution = MediaResolution.MEDIA_RESOLUTION_HIGH;
     reason = "Reading uploaded page";
   } else if (opts.stage === "detect_format" && (opts.hasAttachments || opts.isOcr)) {
     model = hasExplicitPaper
-      ? resolveModelId(explicitPaper, MODELS.FAST_LITE)
-      : MODELS.FAST_LITE;
+      ? resolveModelId(explicitPaper, envDefaultModel)
+      : envDefaultModel;
     mediaResolution = MediaResolution.MEDIA_RESOLUTION_HIGH;
     reason = "Reading sample layout";
   } else if (isPaperStage) {
     model = hasExplicitPaper
-      ? resolveModelId(explicitPaper, MODELS.FAST_LITE)
-      : MODELS.FAST_LITE;
+      ? resolveModelId(explicitPaper, envDefaultModel)
+      : envDefaultModel;
     reason =
       model === MODELS.PRIMARY
         ? "Deep paper writing mode"
         : "Fast & free paper writing";
   } else {
     model = hasExplicitChat
-      ? resolveModelId(explicitChat, MODELS.FAST_LITE)
-      : MODELS.FAST_LITE;
+      ? resolveModelId(explicitChat, envDefaultModel)
+      : envDefaultModel;
     reason =
       model === MODELS.PRIMARY
-        ? "Deep reasoning mode"
-        : "Fast & free studio assistant";
+        ? "Deep reasoning"
+        : "Fast assistant";
   }
 
-  const fallbackChain = isSearchStage
-    ? [MODELS.SEARCH_LITE, MODELS.FAST_LITE, MODELS.FLASH_LITE_NEXT, "gemini-3.6-flash", MODELS.PRIMARY]
-    : model === MODELS.PRIMARY
-    ? [MODELS.PRIMARY, MODELS.FAST_LITE, MODELS.FLASH_LITE_NEXT, "gemini-3.6-flash"]
-    : [model, MODELS.FLASH_LITE_NEXT, "gemini-3.6-flash", MODELS.PRIMARY];
+  const fallbackChain = Array.from(
+    new Set(
+      isSearchStage
+        ? [MODELS.SEARCH_LITE, envDefaultModel, MODELS.FAST_LITE, MODELS.FLASH_LITE_NEXT, "gemini-3.6-flash", MODELS.PRIMARY]
+        : model === MODELS.PRIMARY
+        ? [MODELS.PRIMARY, envDefaultModel, MODELS.FAST_LITE, MODELS.FLASH_LITE_NEXT, "gemini-3.6-flash"]
+        : [model, envDefaultModel, MODELS.FAST_LITE, MODELS.FLASH_LITE_NEXT, "gemini-3.6-flash", MODELS.PRIMARY]
+    )
+  );
 
   const smartThinking = selectSmartThinking({
     stage: opts.stage,
@@ -490,7 +513,7 @@ export function sanitizeConfigForModel(
     delete copy.topK;
     delete copy.candidateCount;
     delete copy.maxOutputTokens;
-  } else if (model === MODELS.FAST_LITE && opts?.stage) {
+  } else if (!isGemini4Model(model) && opts?.stage) {
     const { liteSampling, seed } = getStageLiteSampling(opts.stage);
     if (copy.temperature === undefined) copy.temperature = liteSampling.temperature;
     if (copy.topP === undefined) copy.topP = liteSampling.topP;

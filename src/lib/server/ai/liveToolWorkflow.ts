@@ -8,8 +8,11 @@ export async function executeLiveVoiceToolWorkflow(opts: {
   targetSessionId: string;
   name: string;
   args: Record<string, unknown>;
+  model?: string;
+  paperModel?: string;
+  thinkingLevel?: string;
 }): Promise<Record<string, unknown>> {
-  const { institutionId, targetSessionId, name, args } = opts;
+  const { institutionId, targetSessionId, name, args, model, paperModel, thinkingLevel } = opts;
 
   if (name === "search_curriculum" || name === "web_search") {
     const query = String(args.query || args.topic || args.prompt || "").trim();
@@ -225,9 +228,9 @@ export async function executeLiveVoiceToolWorkflow(opts: {
     const updated = await runOrchestratedTurnWorkflow({
       session,
       text: instruction,
-      model: MODELS.FAST_LITE,
-      paperModel: MODELS.FAST_LITE,
-      thinkingLevel: "low",
+      model: model || "auto",
+      paperModel: paperModel || "auto",
+      thinkingLevel: thinkingLevel || "auto",
       images: [],
       files: [],
       emit: () => {},

@@ -1150,33 +1150,38 @@ export interface ChatModelOption {
 export const CHAT_MODELS: ChatModelOption[] = [
   {
     id: "auto",
-    label: "Smart Auto (Free & Fast)",
-    desc: "Uses fast free-tier Flash-Lite for chat & paper drafting, and verified Web Research Lite for search",
+    label: "Smart Auto",
+    desc: "Routes chat, search, and vision automatically",
   },
   {
     id: "gemini-3.1-flash-lite",
-    label: "Fast & Free (3.1 Flash-Lite)",
-    desc: "Quick replies, paper drafting, and page reading tuned for free limits",
+    label: "Gemini 3.1 Lite",
+    desc: "Fast replies and light edits",
+  },
+  {
+    id: "gemini-3.6-flash",
+    label: "Gemini 3.6",
+    desc: "Balanced chat and structured drafting",
+  },
+  {
+    id: "gemini-3.8-flash",
+    label: "Gemini 3.8",
+    desc: "Sharp multi-step reasoning",
   },
   {
     id: "gemini-2.5-flash-lite",
-    label: "Web Research Lite (2.5 Flash-Lite)",
-    desc: "Free-tier Google Search across boards, YouTube, blogs, and coaching sites",
+    label: "Gemini 2.5 Search",
+    desc: "Web research and syllabus lookup",
   },
   {
     id: "gemini-4-hydrogen",
-    label: "Deep Reasoning (Hydrogen)",
-    desc: "Extra reasoning depth for dense scanned pages and complex multi-step plans",
+    label: "Gemini 4",
+    desc: "Deep reasoning and dense OCR",
   },
 ];
 
 export const DEFAULT_CHAT_MODEL = CHAT_MODELS[0].id;
 const LEGACY_CHAT_MODELS = new Set([
-  "gemini-3.5-flash",
-  "gemini-3.5-flash-lite",
-  "gemini-3.6-flash",
-  "gemini-3.7-flash",
-  "gemini-3.8-flash",
   "gemini-3.1-pro-preview",
   "gemini-2.5-flash",
   "gemini-2.5-pro",
@@ -1232,18 +1237,38 @@ export async function selectPaperVersion(
 export const PAPER_MODELS: ChatModelOption[] = [
   {
     id: "auto",
-    label: "Smart Auto (Free & Fast)",
-    desc: "Fast, free-tier-friendly paper drafting & formatting, with deep vision for uploaded pages",
+    label: "Smart Auto",
+    desc: "Picks optimal speed and depth per task",
   },
   {
     id: "gemini-3.1-flash-lite",
-    label: "Fast Paper Writer (Flash-Lite)",
-    desc: "Quick exam papers, worksheets, and edits that stay gently inside free limits",
+    label: "Gemini 3.1 Lite",
+    desc: "Instant drafts and quick fixes",
+  },
+  {
+    id: "gemini-3.5-flash",
+    label: "Gemini 3.5",
+    desc: "Clean layouts at high throughput",
+  },
+  {
+    id: "gemini-3.6-flash",
+    label: "Gemini 3.6",
+    desc: "Crisp multi-section exam papers",
+  },
+  {
+    id: "gemini-3.7-flash",
+    label: "Gemini 3.7",
+    desc: "Balanced precision and bilingual flow",
+  },
+  {
+    id: "gemini-3.8-flash",
+    label: "Gemini 3.8",
+    desc: "High-accuracy authoring and formatting",
   },
   {
     id: "gemini-4-hydrogen",
-    label: "Deep Paper Writer (Hydrogen)",
-    desc: "Extra depth for complex bilingual papers and scanned handwritten documents",
+    label: "Gemini 4",
+    desc: "Deepest check for OCR and tough exams",
   },
 ];
 
@@ -1285,33 +1310,33 @@ export function paperModelLabel(id: string): string {
 export const THINKING_LEVELS: ChatModelOption[] = [
   {
     id: "auto",
-    label: "Smart Auto",
-    desc: "Automatically balances speed and careful checking for each task",
+    label: "Auto",
+    desc: "Adapts reasoning depth per turn",
   },
   {
     id: "minimal",
     label: "Instant",
-    desc: "Fastest replies and quick edits",
+    desc: "Fastest turnaround",
   },
   {
     id: "low",
     label: "Quick",
-    desc: "Light checking with fast turnaround",
+    desc: "Light verification",
   },
   {
     id: "medium",
     label: "Balanced",
-    desc: "Thoughtful planning for papers and research",
+    desc: "Structured planning",
   },
   {
     id: "high",
     label: "Thorough",
-    desc: "Careful verification for marks, translations, and long papers",
+    desc: "Careful marks and language audit",
   },
   {
     id: "xhigh",
-    label: "Deepest",
-    desc: "Maximum checking for complex bilingual exams",
+    label: "Max",
+    desc: "Deepest verification",
   },
 ];
 
@@ -1625,7 +1650,15 @@ export async function getTeacherMemory(): Promise<TeacherMemoryOut | null> {
 }
 
 export async function updateTeacherMemory(
-  patch: { school_name?: string; teacher_name?: string; reset?: boolean }
+  patch: {
+    school_name?: string;
+    teacher_name?: string;
+    class_level?: string;
+    board?: string;
+    medium?: string;
+    subjects?: string[];
+    reset?: boolean;
+  }
 ): Promise<TeacherMemoryProfile | null> {
   try {
     const res = await queuedFetch(`${API_BASE}/teacher-memory`, {

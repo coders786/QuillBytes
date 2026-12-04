@@ -12,6 +12,9 @@ export async function POST(req: Request) {
     name?: string;
     args?: Record<string, unknown>;
     session_id?: string;
+    model?: string;
+    paper_model?: string;
+    thinking_level?: string;
   };
   const name = (body.name || "").trim();
   const args = body.args || {};
@@ -27,6 +30,9 @@ export async function POST(req: Request) {
       targetSessionId,
       name,
       args,
+      model: body.model,
+      paperModel: body.paper_model,
+      thinkingLevel: body.thinking_level,
     });
     if (res.ok === false && res.error) {
       return NextResponse.json(res, { status: 400 });

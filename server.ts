@@ -18,6 +18,7 @@ import {
   isLiveModelFallbackWorthy,
   resolveLiveVoice,
 } from "./src/lib/server/ai/liveConfig.ts";
+import { resolveServerApiKey } from "./src/lib/server/ai/models.ts";
 
 type ClientControlMessage =
   | { type: "audio"; data?: string }
@@ -45,7 +46,7 @@ function sendJson(ws: WebSocket, payload: Record<string, unknown>) {
 }
 
 function resolveBridgeApiKey(): string {
-  return (process.env.GEMINI_API_KEY || "").trim();
+  return resolveServerApiKey();
 }
 
 async function openGeminiLiveSession(opts: {
@@ -358,7 +359,12 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
 }
 
 app.prepare().then(() => {
-  const upgradeHandler = app.getUpgradeHandler();
+  const customApp = app as unknown as {
+    upgradeHandler?: (req: IncomingMessage, socket: Duplex, head: Buffer) => Promise<void>;
+    didWebSocketSetup?: boolean;
+  };
+  customApp.didWebSocketSetup = true;
+  const upgradeHandler = customApp.upgradeHandler ?? app.getUpgradeHandler();
   const wss = new WebSocketServer({ noServer: true });
 
   wss.on("connection", (clientWs: WebSocket, req: IncomingMessage) => {

@@ -4,18 +4,18 @@ import { useEffect, useId, useRef } from "react";
 
 export interface QuillPenProps {
   className?: string;
-  /** Live state: drives subtle nib glow + animated ink bead */
+  /** Live state: drives nib glow and ink tip pulse */
   active?: boolean;
-  /** Speaking state: highlights nib tip in emerald */
+  /** Speaking state: highlights nib tip in bright emerald */
   speaking?: boolean;
   /** Muted state: dims ink glow */
   muted?: boolean;
 }
 
 /**
- * QuillPen — crisp vector fountain pen mark with balanced nib, collar, and
- * animated emerald breather dot & ink bead. Scales cleanly from 20px icon button
- * size up to hero display size.
+ * QuillPen — minimalist sculpted pen mark with chamfered collar, precision
+ * split nib, and emerald ink tip. Scales cleanly from 20px icon button
+ * up to 72px hero/hovering voice pen.
  */
 export default function QuillPen({
   className = "",
@@ -23,22 +23,23 @@ export default function QuillPen({
   speaking = false,
   muted = false,
 }: QuillPenProps) {
-  const dropRef = useRef<SVGCircleElement | null>(null);
+  const tipGlowRef = useRef<SVGCircleElement | null>(null);
   const uid = useId().replace(/[^a-zA-Z0-9]/g, "");
-  const bodyGradId = `qb-body-${uid}`;
+  const barrelGradId = `qb-barrel-${uid}`;
   const nibGradId = `qb-nib-${uid}`;
+  const clipGradId = `qb-clip-${uid}`;
 
   useEffect(() => {
     const reduced = window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
     if (reduced) return;
     let raf = 0;
     const t0 = performance.now();
-    const speed = speaking ? 4.2 : active ? 2.4 : 1.0;
-    const amp = speaking ? 2.2 : active ? 1.8 : 1.3;
+    const speed = speaking ? 5.2 : active ? 3.0 : 1.1;
+    const amp = speaking ? 1.8 : active ? 1.4 : 0.9;
     const tick = (now: number) => {
       const t = (now - t0) / 1000;
-      const drift = amp * Math.sin(speed * t + 1.0);
-      dropRef.current?.setAttribute("cy", (111 + drift).toFixed(2));
+      const pulse = amp * Math.sin(speed * t);
+      tipGlowRef.current?.setAttribute("r", (3.2 + pulse * 0.45).toFixed(2));
       raf = requestAnimationFrame(tick);
     };
     raf = requestAnimationFrame(tick);
@@ -52,72 +53,93 @@ export default function QuillPen({
       <span className="inline-flex sd-quill-sway w-full h-full">
         <svg viewBox="0 0 120 120" className="w-full h-full" fill="none">
           <defs>
-            <linearGradient id={bodyGradId} x1="44" y1="16" x2="76" y2="78" gradientUnits="userSpaceOnUse">
-              <stop offset="0%" stopColor="#3f3f46" />
-              <stop offset="48%" stopColor="#18181b" />
+            <linearGradient id={barrelGradId} x1="42" y1="14" x2="78" y2="74" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#52525b" />
+              <stop offset="45%" stopColor="#27272a" />
               <stop offset="100%" stopColor="#09090b" />
             </linearGradient>
-            <linearGradient id={nibGradId} x1="48" y1="80" x2="72" y2="104" gradientUnits="userSpaceOnUse">
+            <linearGradient id={nibGradId} x1="48" y1="78" x2="72" y2="106" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stopColor="#fafafa" />
+              <stop offset="55%" stopColor="#d4d4d8" />
+              <stop offset="100%" stopColor="#a1a1aa" />
+            </linearGradient>
+            <linearGradient id={clipGradId} x1="58" y1="18" x2="64" y2="48" gradientUnits="userSpaceOnUse">
               <stop offset="0%" stopColor="#e4e4e7" />
-              <stop offset="55%" stopColor="#a1a1aa" />
               <stop offset="100%" stopColor="#71717a" />
             </linearGradient>
           </defs>
 
-          <g transform="rotate(42 60 60)">
-            {/* Cap top finial */}
+          <g transform="rotate(40 60 60)">
+            {/* Crown finial */}
             <path
-              d="M 55 15 C 57.5 11.5 62.5 11.5 65 15 L 67 21 L 53 21 Z"
-              fill="#52525b"
+              d="M 55.5 14 C 57.8 10.5 62.2 10.5 64.5 14 L 66 20 L 54 20 Z"
+              fill={inkColor}
               stroke="#09090b"
-              strokeWidth="1.8"
+              strokeWidth="1.6"
               strokeLinejoin="round"
             />
-            {/* Sculpted tapered barrel */}
+            {/* Tapered pen barrel */}
             <path
-              d="M 46.5 74 C 46.5 55 49 34 53 20 L 67 20 C 71 34 73.5 55 73.5 74 Z"
-              fill={`url(#${bodyGradId})`}
+              d="M 48 72 C 48 53 50 32 54 19.5 L 66 19.5 C 70 32 72 53 72 72 Z"
+              fill={`url(#${barrelGradId})`}
               stroke="#09090b"
               strokeWidth="2"
               strokeLinejoin="round"
             />
-            {/* Clean specular highlight */}
+            {/* Sleek pocket clip accent */}
+            <rect
+              x="58.2"
+              y="22"
+              width="3.6"
+              height="24"
+              rx="1.8"
+              fill={`url(#${clipGradId})`}
+              opacity="0.9"
+            />
+            {/* Specular edge highlight */}
             <path
-              d="M 54.5 25 C 52.5 39 51.5 55 51.5 69"
-              stroke="rgba(255,255,255,0.42)"
-              strokeWidth="2.8"
+              d="M 53.2 24 C 51.6 38 51 53 51 67"
+              stroke="rgba(255,255,255,0.45)"
+              strokeWidth="2.2"
               strokeLinecap="round"
             />
-            {/* Brushed collar ring */}
+            {/* Metallic grip collar */}
             <rect
-              x="44.5"
-              y="73"
-              width="31"
-              height="6.5"
-              rx="2.6"
-              fill="#d4d4d8"
+              x="46"
+              y="71.5"
+              width="28"
+              height="6"
+              rx="3"
+              fill="#e4e4e7"
               stroke="#09090b"
               strokeWidth="1.6"
             />
-            {/* Precision metallic fountain nib */}
+            {/* Sculpted nib */}
             <path
-              d="M 48.5 79.5 L 71.5 79.5 C 72 89.5 67 98 60 104 C 53 98 48 89.5 48.5 79.5 Z"
+              d="M 49.5 77.5 L 70.5 77.5 C 71 87.5 66.5 96.5 60 103 C 53.5 96.5 49 87.5 49.5 77.5 Z"
               fill={`url(#${nibGradId})`}
               stroke="#09090b"
               strokeWidth="1.8"
               strokeLinejoin="round"
             />
-            {/* Nib ink slit */}
+            {/* Precision nib slit */}
             <path
-              d="M 60 104 L 60 89"
-              stroke="#09090b"
-              strokeWidth="1.9"
+              d="M 60 102.5 L 60 87.5"
+              stroke="#18181b"
+              strokeWidth="1.8"
               strokeLinecap="round"
             />
-            {/* Breather dot */}
-            <circle cx="60" cy="88.5" r="2.6" fill={inkColor} />
-            {/* Suspended emerald ink bead */}
-            <circle ref={dropRef} cx="60" cy="111" r="3.4" fill={inkColor} />
+            {/* Breather hole */}
+            <circle cx="60" cy="86.5" r="2.5" fill={inkColor} />
+            {/* Ink tip dot */}
+            <circle
+              ref={tipGlowRef}
+              cx="60"
+              cy="108.5"
+              r="3.2"
+              fill={inkColor}
+              opacity={muted ? 0.5 : 0.95}
+            />
           </g>
         </svg>
       </span>

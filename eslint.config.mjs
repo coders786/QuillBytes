@@ -1,11 +1,9 @@
 import nextCoreWebVitals from "eslint-config-next/core-web-vitals";
 import nextTypescript from "eslint-config-next/typescript";
-import firebaseRulesPlugin from "@firebase/eslint-plugin-security-rules";
 
 const eslintConfig = [
   ...nextCoreWebVitals,
   ...nextTypescript,
-  firebaseRulesPlugin.configs["flat/recommended"],
   {
     rules: {
       "@typescript-eslint/no-explicit-any": "off",

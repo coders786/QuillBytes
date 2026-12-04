@@ -104,14 +104,13 @@ import {
   fetchComposeCategories,
   fetchComposeSession,
   fetchComposeTemplates,
-  fetchHealth,
   fetchSavedTemplates,
   fetchTopicRadar,
   forgetSession,
   getChatModel,
   getPaperModel,
   getThinkingLevel,
-  chatModelLabel,
+  paperModelLabel,
   getTeacherMemory,
   getOnboardingStatus,
   restartOnboarding,
@@ -135,7 +134,6 @@ import {
   sniffPaperLanguage,
   streamComposeTurn,
   StreamTurnError,
-  type BackendHealth,
   type ComposeCategory,
   type ComposeFilePayload,
   type ComposeToolEvent,
@@ -177,6 +175,7 @@ import {
 } from "@/lib/devdebug";
 import DevDebugPanel from "@/components/DevDebugPanel";
 import AppErrorBoundary from "@/components/AppErrorBoundary";
+import { useGoogleAccount } from "@/hooks/useGoogleAccount";
 
 /** THE ONBOARDING CARD SHAPES — the guided flow's live event and the
  *  persisted message meta both map into these. */
@@ -405,7 +404,7 @@ function LandedThinkingChip({ text }: { text: string }) {
         aria-expanded={open}
       >
         <Brain className="w-3 h-3" aria-hidden />
-        Details (Quill ki soch)
+        Reasoning Details
         <ChevronDown
           className={`w-3 h-3 transition-transform ${open ? "rotate-180" : ""}`}
           aria-hidden
@@ -740,7 +739,8 @@ export default function ChatPage() {
   // ONE machine now; the old justLanded ref (set at three sites, cleared
   // by four guards, read without a re-render) is gone.
   const [pages, setPages] = useState(1);
-  const [health, setHealth] = useState<BackendHealth | null>(null);
+  const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
+  const googleAccount = useGoogleAccount();
   const [elapsed, setElapsed] = useState(0);
   // Model select (user mandate): the chat ORCHESTRATOR's brain, persisted
   // on the device, riding every turn.
@@ -1148,26 +1148,18 @@ export default function ChatPage() {
 
   const workingPhrase = useCallback(
     (photo: boolean) => {
-      // The honest approximation (user mandate: "remaining time calculated
-      // approximation"): rough seconds-left learned from REAL turn lengths.
-      // Found live (the teacher's dense full-page WhatsApp photo sat at 147s
-      // while the UI said "taking longer than usual" from ~55s — that IS the
-      // usual time for a handwritten-page rebuild): a photo turn reads the
-      // page AND the strong paper engine rewrites every question, so the
-      // honest baseline is ~2 minutes, not 45s. Over the estimate it says so
-      // plainly instead of promising.
       const eta = photo ? 120 : 30;
       const left = eta - elapsed;
-      const tail = left > 0 ? ` · ~${left}s baqi` : "";
-      const over = elapsed > eta + 60 ? " · thora zyada waqt lag raha hai…" : "";
+      const tail = left > 0 ? ` · ~${left}s` : "";
+      const over = elapsed > eta + 60 ? " · taking a bit longer…" : "";
       if (photo) {
-        if (elapsed < 12) return `Aap ki photo parh raha hoon…${tail}`;
-        if (elapsed < 35) return `Samajh raha hoon…${tail}`;
-        return `Likha ja raha hai — poora page do minute lagta hai…${tail}${over}`;
+        if (elapsed < 12) return `Reading image…${tail}`;
+        if (elapsed < 35) return `Analyzing layout…${tail}`;
+        return `Writing document…${tail}${over}`;
       }
-      if (elapsed < 10) return `Soch raha hai…${tail}`;
-      if (elapsed < 30) return `Details jama kar raha hoon…${tail}`;
-      return `Aap ka document likha ja raha hai…${tail}${over}`;
+      if (elapsed < 10) return `Thinking…${tail}`;
+      if (elapsed < 30) return `Preparing paper…${tail}`;
+      return `Writing document…${tail}${over}`;
     },
     [elapsed]
   );
@@ -1230,9 +1222,6 @@ export default function ChatPage() {
 
   useEffect(() => {
     void refreshSessions();
-    fetchHealth()
-      .then(setHealth)
-      .catch(() => setHealth(null));
   }, [refreshSessions]);
 
   // ---- URL sync (?s=<id>) — deep-linkable chats ----------------------------
@@ -2091,7 +2080,16 @@ export default function ChatPage() {
               setSavedTemplateHtml(null);
               setLiveTemplates(null);
               setLiveOnboarding(null);
-              setToast("✅ Aap ka document tayyar hai");
+              setToast("Document ready");
+              if (googleAccount.user) {
+                void googleAccount.syncPaperToCloud({
+                  paperId: String(next.document.doc_id),
+                  title: next.document.title || next.title || "Untitled",
+                  subject: next.intake?.subject_name || undefined,
+                  board: teacherMemory?.board || undefined,
+                  contentHtml: next.document.html || "",
+                });
+              }
             }
           }
           const landedIsDoc = isHtmlArtifact(next.document);
@@ -3133,8 +3131,8 @@ export default function ChatPage() {
       setOnboardingQ(null);
       setOnboardingRedo(false);
       if (profile && typeof profile === "object") setTeacherMemory(profile);
-      setToast("Quill ab aap ka context yaad rakhta hai — har document isi hisaab se.");
-      window.setTimeout(() => setToast(null), 5200);
+      setToast("Defaults saved for upcoming documents.");
+      window.setTimeout(() => setToast(null), 4000);
     },
     []
   );
@@ -3708,34 +3706,19 @@ export default function ChatPage() {
     scrollBottom();
   }, [empty, session, optimistic, optimisticImage, sending, scrollBottom]);
 
-  const engineDot =
-    !health || health.status === "unreachable"
-      ? "bg-zinc-300"
-      : health.gemini_configured
-      ? "bg-zinc-900"
-      : "bg-amber-500";
-
-  // ---- Render ---------------------------------------------------------------
-
   const [fileDlBusy, setFileDlBusy] = useState(false);
   const handleDownloadFile = useCallback((fileId: string, filename?: string) => {
     setFileDlBusy(true);
     downloadComposeFile(fileId, filename)
-      .then(() => flashDeliveryPill("Ho gaya! File Downloads folder / notification mein hai.", 5000))
+      .then(() => flashDeliveryPill("File saved to Downloads.", 4500))
       .catch(() =>
-        setError("The file didn't come through — produce it again in the chat.")
+        setError("The file didn't come through — generate it again in chat.")
       )
       .finally(() => setFileDlBusy(false));
   }, []);
 
-  // ---- THE GUIDERS (worklog #38): first-run hints + the verified idle engine
-  // Research shape (NN/g): no tours — contextual, once-ever, self-clearing.
   const idleFiredRef = useRef<Set<string>>(new Set());
 
-  // (2026-11-17 user mandate: the pills NEVER pop over an open document
-  // pane, saved panel/viewer, library recall or question modal — Quill
-  // stays quiet while the teacher is READING. The ref mirror keeps the
-  // once-ever timers honest without re-arming them.)
   const surfaceCoveredRef = useRef(false);
   useEffect(() => {
     surfaceCoveredRef.current = Boolean(
@@ -3743,22 +3726,16 @@ export default function ChatPage() {
     );
   }, [docPaneOpen, savedOpen, savedViewer, recallView, questionModal]);
 
-  // THE VERIFIED IDLE GUIDE — 22s desktop / 30s phone of TRUE inactivity
-  // (no pointer/key/wheel/touch/scroll, tab visible) teaches ONE thing,
-  // once per session: the ready document, or the empty composer.
   useIdleWindow(() => {
     if (sending || surfaceCoveredRef.current) return;
     if (htmlArtifact && !idleFiredRef.current.has("doc")) {
-      // THE LAST match, never the first: two cards of one document share
-      // the data-doc-card id — the teacher should be pointed at the art
-      // they just got, not the version they outgrew.
       const cards = window.document.querySelectorAll<HTMLElement>("[data-doc-card]");
       const card = cards.length ? cards[cards.length - 1] : null;
       if (card) {
         idleFiredRef.current.add("doc");
-        triggerGuidancePop(card, "Document tayyar hai — bhejein ya save karein.", "emerald", {
+        triggerGuidancePop(card, "Document ready — open, share, or export.", "emerald", {
           badgeId: "sd-badge-idle-doc",
-          badgeMs: 6500,
+          badgeMs: 6000,
         });
         return;
       }
@@ -3767,9 +3744,9 @@ export default function ChatPage() {
       const prompt = window.document.querySelector<HTMLElement>(".sd-prompt");
       if (prompt) {
         idleFiredRef.current.add("empty");
-        triggerGuidancePop(prompt, "Kya banana hai? Likhein, ya Quill se baat karein.", "blue", {
+        triggerGuidancePop(prompt, "Type a request or tap the voice pen to start.", "blue", {
           badgeId: "sd-badge-idle-empty",
-          badgeMs: 6500,
+          badgeMs: 6000,
         });
       }
     }
@@ -3888,6 +3865,7 @@ export default function ChatPage() {
         setSidebarOpen(false);
       }}
       savedDocsCount={savedDocsCount}
+      authUser={googleAccount.user}
     />
   );
   const drawerSidebar = (
@@ -3910,8 +3888,6 @@ export default function ChatPage() {
         setSidebarOpen(false);
       }}
       onOpenSettings={() => {
-        // THE DRAWER HANDOFF: the chip opens settings and the drawer steps
-        // aside — the panel is the surface, never a stack of two overlays.
         setSidebarOpen(false);
         setSettingsOpen(true);
       }}
@@ -3920,16 +3896,10 @@ export default function ChatPage() {
         setSidebarOpen(false);
       }}
       savedDocsCount={savedDocsCount}
+      authUser={googleAccount.user}
     />
   );
 
-  /* #108 THE APP-CONTROL EXECUTOR — Quill Live's function calls run HERE,
-     against the real page state: the model can open the documents pane,
-     the print preview, the template gallery, Settings; type into the
-     composer; send a chat message; raise a note. Every branch returns an
-     HONEST summary (the model speaks it back). The callbacks close over
-     the live state setters, so the closure is rebuilt each render — fine,
-     the engine's onAppTool indirection resolves it per call. */
   const executeAppTool = useCallback(
     async (call: {
       id: string;
@@ -3941,43 +3911,49 @@ export default function ChatPage() {
         const view = String(args.view || "");
         if (view === "documents") {
           setDocPaneOpen(true);
-          return { ok: true, summary: "documents pane khul gaya" };
+          setVoiceStatus("Documents opened");
+          return { ok: true, summary: "Documents opened" };
         }
         if (view === "preview") {
           setPaperOpen(true);
-          return { ok: true, summary: "paper preview khul gaya" };
+          setVoiceStatus("Preview opened");
+          return { ok: true, summary: "Preview opened" };
         }
         if (view === "templates") {
           setSavedDoorOpen(true);
-          return { ok: true, summary: "template gallery khul gayi" };
+          setVoiceStatus("Templates opened");
+          return { ok: true, summary: "Templates opened" };
         }
         if (view === "settings") {
           setSettingsOpen(true);
-          return { ok: true, summary: "Settings khul gaye" };
+          setVoiceStatus("Settings opened");
+          return { ok: true, summary: "Settings opened" };
         }
-        return { ok: false, summary: `unknown view '${view}'` };
+        return { ok: false, summary: `Unknown view '${view}'` };
       }
       if (call.name === "set_composer_draft") {
         const text = String(args.text ?? "");
-        if (!text.trim()) return { ok: false, summary: "the draft text was empty" };
+        if (!text.trim()) return { ok: false, summary: "Draft text was empty" };
         setInput(text);
-        return { ok: true, summary: "draft prompt box mein likh diya" };
+        setVoiceStatus("Updated draft");
+        return { ok: true, summary: "Draft updated" };
       }
       if (call.name === "send_chat_message") {
         const text = String(args.text ?? "");
-        if (!text.trim()) return { ok: false, summary: "the message was empty" };
+        if (!text.trim()) return { ok: false, summary: "Message was empty" };
         setInput(text);
+        setVoiceStatus("Updating chat…");
         void send(text);
-        return { ok: true, summary: "chat mein bhej diya — jawab chat mein aayega" };
+        return { ok: true, summary: "Sent to chat" };
       }
       if (call.name === "show_note") {
         const text = String(args.text ?? "");
-        if (!text.trim()) return { ok: false, summary: "the note was empty" };
+        if (!text.trim()) return { ok: false, summary: "Note was empty" };
         setToast(text.slice(0, 300));
-        window.setTimeout(() => setToast(null), 5200);
-        return { ok: true, summary: "note screen par dikha diya" };
+        window.setTimeout(() => setToast(null), 4800);
+        return { ok: true, summary: "Note displayed" };
       }
-      return { ok: false, summary: `unknown app tool '${call.name}'` };
+      return { ok: false, summary: `Unknown app tool '${call.name}'` };
     },
     [send]
   );
@@ -4024,7 +4000,7 @@ export default function ChatPage() {
             onClick={newPaper}
             className="w-9 h-9 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white flex items-center justify-center transition"
             title="New chat"
-            aria-label="Naya chat shuru karein"
+            aria-label="New chat"
           >
             <Plus className="w-[17px] h-[17px]" />
           </button>
@@ -4032,19 +4008,16 @@ export default function ChatPage() {
           <button
             onClick={() => setSavedOpen(true)}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="My Saved Documents"
-            aria-label="My Saved Documents kholein"
+            title="Saved"
+            aria-label="Saved documents"
           >
             <FolderOpen className="w-[17px] h-[17px]" />
           </button>
-          {/* THE COLLAPSED-RAIL SETTINGS DOOR (#55, the copied ChatGPT
-              fallback): "a small settings icon in larger viewports when the
-              sidebar is not open" — the strip keeps the door reachable. */}
           <button
             onClick={() => setSettingsOpen(true)}
             className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="Settings kholein"
-            aria-label="Settings kholein — profile, memory, voice aur engines"
+            title="Settings"
+            aria-label="Settings"
           >
             <Settings className="w-[17px] h-[17px]" />
           </button>
@@ -4057,11 +4030,11 @@ export default function ChatPage() {
 
       {/* Mobile drawer */}
       {sidebarOpen && (
-        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-label="Chat history">
+        <div className="fixed inset-0 z-40 lg:hidden" role="dialog" aria-label="History">
           <button
             className="absolute inset-0 bg-black/30 animate-fade-in"
             onClick={() => setSidebarOpen(false)}
-            aria-label="Close chat history"
+            aria-label="Close sidebar"
           />
           <div className="absolute left-0 top-0 bottom-0 w-[300px] max-w-[86vw] shadow-2xl animate-slide-in-left">
             {drawerSidebar}
@@ -4075,75 +4048,54 @@ export default function ChatPage() {
           <button
             onClick={() => setSidebarOpen(true)}
             className="lg:hidden w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="Chat history"
-            aria-label="Open chat history"
+            title="History"
+            aria-label="Open history"
           >
             <Menu className="w-[18px] h-[18px]" />
           </button>
 
-          {/* MOBILE SCALE (research pass): the identity block flexes — the
-              title takes the free space instead of fighting fixed neighbors,
-              so it can never truncate to "QuillB..." on a narrow phone.
-              THE HOUSE MARK (custom SVG): the minimalist quill badge. */}
-          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          <div className="flex items-center gap-2 min-w-0 flex-1">
             <QuillMark className="h-7 w-7 shrink-0" />
             <div className="min-w-0">
               <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
                 QuillBytes
               </h1>
-              <p className="hidden sm:flex items-center gap-1.5 text-[10.5px] text-zinc-400 leading-tight">
-                <span className={`w-1.5 h-1.5 rounded-full ${engineDot}`} title="Engine status" />
-                {session?.title ? session.title : "chat your docs into existence"}
+              <p className="hidden sm:block text-[10.5px] text-zinc-400 leading-tight truncate">
+                {session?.title ? session.title : "Document Studio"}
               </p>
             </div>
           </div>
 
-          {/* THE MODEL SELECTOR (#96, user mandate: "add a model selector
-              because only gemini lite is breaking in thinking, source and
-              model papers gathering, probability calculation, a certain
-              paper format"): one visible chip in the header — the current
-              chat brain on the label, the brains sheet on the tap. The
-              Settings ▸ Advanced fold stays in sync (same store). */}
           <button
             onClick={() => {
-              // THE ONE-SHEET LAW (2026-12 UX fix): the model picker opened
-              // BEHIND the still-open Settings modal — two stacked layers
-              // fighting for the same teacher. Opening one closes the other.
               setSettingsOpen(false);
               setModelPickerOpen(true);
             }}
-            className="h-9 px-2 sm:px-2.5 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition shrink-0"
-            title="Model selector — Quill ka chat brain aur paper engine chunein"
-            aria-label="Model selector kholen"
+            className="h-9 px-2.5 sm:px-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
+            title="Select Models"
+            aria-label="Open model selector"
           >
-            <Brain className="w-[15px] h-[15px]" />
+            <Brain className="w-[15px] h-[15px] shrink-0" />
             <span suppressHydrationWarning className="hidden md:inline font-bold">
-              {chatModelLabel(chatModel)}
+              {paperModelLabel(paperModel)}
             </span>
           </button>
 
-          {/* MY SAVED DOCUMENTS at the top of the mobile screen (user
-              mandate: the safety net lives in the header too). Icon-only on
-              a phone — the label breathes on wider screens. */}
           <button
             onClick={() => setSavedOpen(true)}
-            className="w-9 h-9 sm:w-auto sm:pl-2.5 sm:pr-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition"
-            title="My Saved Documents — tamam documents yahan mehfooz; dobara kholein, bhejein, save karein"
-            aria-label="My Saved Documents kholein"
+            className="w-9 h-9 sm:w-auto sm:pl-2.5 sm:pr-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
+            title="Saved"
+            aria-label="Saved documents"
           >
             <FolderOpen className="w-[17px] h-[17px]" />
             <span className="hidden sm:inline">Saved</span>
           </button>
 
-          {/* SETTINGS (#54): the gear MOVED into the composer — the chat
-              window's always-on-screen thumb zone. The header row keeps the
-              chat-first actions (Saved, New) uncramped. */}
-
           <button
             onClick={newPaper}
-            className="h-9 w-9 sm:w-auto sm:px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition"
-            title="Naya chat shuru karein"
-            aria-label="Naya chat shuru karein"
+            className="h-9 w-9 sm:w-auto sm:px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
+            title="New"
+            aria-label="New paper"
           >
             <Plus className="w-[17px] h-[17px]" />
             <span className="hidden sm:inline">New</span>
@@ -4152,8 +4104,6 @@ export default function ChatPage() {
 
         {/* Transcript */}
         <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
-          {/* THE CHAT-OPEN LOADER (no local copy path): a cold serverless
-              instance reads as a dead tap without this quiet line. */}
           {sessionLoading && (
             <div
               className="sticky top-0 z-20 flex items-center justify-center gap-2 bg-white/85 backdrop-blur px-3 py-2 text-[12px] font-semibold text-zinc-500 border-b border-zinc-100"
@@ -4161,29 +4111,18 @@ export default function ChatPage() {
               aria-live="polite"
             >
               <Loader2 className="w-4 h-4 animate-spin text-zinc-400" />
-              Chat khul raha hai…
+              Loading…
             </div>
           )}
           {empty ? (
-            /* THE OVERFLOW-SAFE HERO — `my-auto` centers when there is room
-                and hands the overflow to the scroll when there isn't. The old
-                `justify-center` clipped the intro line off the TOP of the
-                screen on tall-content phones (found live: "text out of the
-                box and not showing") — margin-auto never clips, it scrolls. */
             <div className="min-h-full flex flex-col px-3 sm:px-4 py-5">
               <div className="my-auto flex flex-col items-center w-full">
-                {/* THE BLOB PEN (#81, user mandate: "new name quill a blob
-                    pen instead of ink blob and quill … minimalist"): Quill
-                    is a real pen now — shaft, band, nib, slit, breather
-                    hole and one falling emerald ink bit — floating and
-                    swaying like a hand about to write. The logo above is
-                    the brand; Quill is the mascot; two different beings. */}
-                <QuillPen className="w-16 h-16 sm:w-[72px] sm:h-[72px] mb-1" />
-                <h2 className="text-[17px] sm:text-xl font-bold text-zinc-900 text-center tracking-[-0.01em]">
-                  Aaj kya banayen?
+                <QuillPen className="w-16 h-16 sm:w-[72px] sm:h-[72px] mb-1.5" />
+                <h2 className="text-[18px] sm:text-xl font-bold text-zinc-900 text-center tracking-[-0.01em]">
+                  What should we create?
                 </h2>
                 <p className="mt-1 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm">
-                  Quill ko batayen kya banana hai — print-ready document wapas milega.
+                  Describe a paper, upload a draft, or use voice to build print-ready documents.
                 </p>
 
                 {/* The essentials pop-ups (user mandate: asked in chat,
@@ -4801,7 +4740,7 @@ export default function ChatPage() {
                     aria-expanded={thinkingOpen}
                   >
                     <Brain className={thinkingOpen ? "w-3.5 h-3.5" : "w-3.5 h-3.5 opacity-60"} aria-hidden />
-                    Quill soch raha hai — Details
+                    Thinking — Details
                     <ChevronDown
                       className={`w-3 h-3 transition-transform ${thinkingOpen ? "rotate-180" : ""}`}
                       aria-hidden
@@ -5141,17 +5080,57 @@ export default function ChatPage() {
                 (the #108 mandate), the browser-voice awaaz test runs first,
                 and the model can drive the app via onAppTool. */}
             <OfflinePill />
+            {voiceStatus && !/listening|muted/i.test(voiceStatus) && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-center justify-center gap-2 px-3 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[12px] font-semibold animate-fade-in"
+              >
+                <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
+                <span className="truncate">{voiceStatus}</span>
+              </div>
+            )}
             <QuillLive
               sessionId={session?.id ?? null}
+              chatModel={chatModel}
+              paperModel={paperModel}
+              thinkingLevel={thinkingLevel}
+              onStatusUpdate={(msg) => setVoiceStatus(msg)}
+              onSessionRefresh={(sid) => {
+                if (!sid) return;
+                if (!sessionIdRef.current) sessionIdRef.current = sid;
+                fetchComposeSession(sid)
+                  .then((s) => {
+                    setSession(s);
+                    saveLocalChat(s);
+                    setSessions((prev) => mergeSessionLists([sessionSummaryOf(s)], prev));
+                    scrollBottom();
+                  })
+                  .catch(() => {
+                    /* next turn refreshes */
+                  });
+              }}
               onDocument={(doc) => {
                 const id = doc.session_id || sessionIdRef.current;
                 if (!id) return;
                 if (!sessionIdRef.current) sessionIdRef.current = id;
+                setToast("Document ready");
+                window.setTimeout(() => setToast(null), 4000);
                 fetchComposeSession(id)
                   .then((s) => {
                     setSession(s);
                     saveLocalChat(s);
                     setSessions((prev) => mergeSessionLists([sessionSummaryOf(s)], prev));
+                    scrollBottom();
+                    if (googleAccount.user && isHtmlArtifact(s.document)) {
+                      void googleAccount.syncPaperToCloud({
+                        paperId: String(s.document.doc_id || doc.doc_id),
+                        title: s.document.title || doc.title || s.title || "Untitled",
+                        subject: s.intake?.subject_name || undefined,
+                        board: teacherMemory?.board || undefined,
+                        contentHtml: s.document.html || "",
+                      });
+                    }
                   })
                   .catch(() => {
                     /* next turn or reopen refreshes */
@@ -5387,14 +5366,14 @@ export default function ChatPage() {
                   >
                     <div className="flex items-start gap-2.5">
                       <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-                      <p className="flex-1 min-w-0 text-[14px] font-bold text-emerald-900 leading-snug">
-                        Document khul gaya! Tip: Baar baar dhundne ke liye isay 'Share on WhatsApp' se bhej kar rakh lein.
+                      <p className="flex-1 min-w-0 text-[13.5px] font-bold text-emerald-900 leading-snug">
+                        Document opened — share or export using the bar above.
                       </p>
                       <button
                         onClick={dismissInspectorTip}
                         className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-emerald-500 hover:text-emerald-800 hover:bg-emerald-100 transition"
                         title="Got it"
-                        aria-label="Dismiss the tip"
+                        aria-label="Dismiss tip"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -5652,12 +5631,19 @@ export default function ChatPage() {
           setThinkingLevelState(id);
           setThinkingLevel(id);
         }}
-        // THE MEMORY'S NEW HOME (#85, user mandate: memory shows in settings
-        // only): the persona + the current chat's working facts render in
-        // the settings panel's "Quill ki yaad" section — never in the chat.
         memoryProfile={teacherMemory}
         memoryCurrent={currentIntake}
         onMemoryChanged={(p) => setTeacherMemory(p)}
+        authUser={googleAccount.user}
+        authBusy={googleAccount.authBusy}
+        authError={googleAccount.authError}
+        cloudSyncing={googleAccount.cloudSyncing}
+        cloudPapersCount={googleAccount.cloudPapersCount}
+        lastSyncedAt={googleAccount.lastSyncedAt}
+        onGoogleSignIn={() => void googleAccount.signIn()}
+        onGoogleSignOut={() => void googleAccount.signOut()}
+        onSyncCloud={() => void googleAccount.refreshCloud()}
+        onProfileCloudSync={(partial) => void googleAccount.syncProfileToCloud(partial)}
       />
 
       {/* THE ONE VOICE DOOR (#81) — the call lives in the floating bubble

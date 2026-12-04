@@ -351,7 +351,7 @@ export default function TemplateQuestionModal({
                     className="shrink-0 h-[52px] px-3 rounded-xl border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-[13px] font-semibold text-zinc-700 flex items-center gap-1.5 transition"
                   >
                     <CalendarDays className="w-4 h-4" />
-                    Aaj ki date
+                    Today
                   </button>
                 )}
                 {!q.required && (
@@ -359,7 +359,7 @@ export default function TemplateQuestionModal({
                     type="button"
                     onClick={() => skipField(q.id)}
                     className="shrink-0 h-[52px] px-3 rounded-xl border border-dashed border-zinc-300 bg-white hover:bg-zinc-50 text-[13px] font-semibold text-zinc-500 flex items-center gap-1 transition"
-                    title="Skip karein — optional field pe aap atkenge nahi"
+                    title="Skip optional field"
                   >
                     <SkipForward className="w-4 h-4" />
                     Skip
@@ -370,21 +370,18 @@ export default function TemplateQuestionModal({
           </div>
         )}
 
-        {/* The generating state — honest progress while the engine writes */}
         {generating && (
           <div className="px-4 py-7 flex flex-col items-center text-center">
             <span className="w-9 h-9 border-[3px] border-zinc-200 border-t-zinc-900 rounded-full animate-spin" />
             <p className="mt-3 text-[15px] font-bold text-zinc-900">
-              {statusPhrase || "Aap ka document likha ja raha hai…"}
+              {statusPhrase || "Creating document…"}
             </p>
             <p className="mt-1 text-[12px] text-zinc-400 leading-snug max-w-[260px]">
-              Aik minute — aap ka A4 document ban kar check ho raha hai.
+              Formatting layout and verifying A4 print bounds.
             </p>
           </div>
         )}
 
-        {/* Footer — navigation + the skip-all valve. MOBILE: the safe-area
-            inset keeps the buttons clear of the iPhone home indicator. */}
         <div className="px-4 pt-3 pb-[max(1rem,env(safe-area-inset-bottom))] space-y-2">
           {!generating && questions.length > 0 && (
             <div className="flex items-center gap-2">
@@ -409,25 +406,19 @@ export default function TemplateQuestionModal({
                 ) : (
                   <>
                     <Sparkles className="w-5 h-5" />
-                    Document banayen
+                    Create Document
                   </>
                 )}
               </button>
             </div>
           )}
-          {/* EVERYTHING ALREADY ANSWERED (user mandate: the AI must never
-              re-ask a stated detail): zero questions left, the teacher's
-              own words seeded as prefills — the PRIMARY action is the
-              Generate press itself. The old card stranded the teacher with
-              only a small "Generate Now with Current Info" link — a dead
-              end that looked like a locked form. */}
           {!generating && questions.length === 0 && prefilled.length > 0 && (
             <button
               onClick={generateNow}
               className="w-full h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-semibold flex items-center justify-center gap-2 transition shadow-sm"
             >
               <Sparkles className="w-5 h-5" />
-              Document banayen
+              Create Document
             </button>
           )}
           {!generating && questions.length > 0 && (
@@ -439,12 +430,10 @@ export default function TemplateQuestionModal({
                   ? "bg-emerald-50 border border-emerald-300 text-emerald-700 cursor-default"
                   : "border border-zinc-300 bg-white text-zinc-500 hover:bg-zinc-50 hover:border-zinc-400"
               }`}
-              title="Baqi sawal chhor dein — jo bhara hai usi se bane ga"
+              title="Generate immediately using filled fields"
             >
               <CheckCircle2 className="w-4 h-4" />
-              {answeredAll
-                ? "Sab jawab aa gaye — ab Document banayen"
-                : "Jo diya hai usi se abhi banayen"}
+              {answeredAll ? "Ready — Create Document" : "Generate Now"}
             </button>
           )}
         </div>

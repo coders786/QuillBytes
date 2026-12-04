@@ -14,6 +14,7 @@ import {
   isThinkingSupportedModel,
   parseDataUrl,
   resolveModelId,
+  resolveServerApiKey,
   resolveThinkingLevel,
   sanitizeConfigForModel,
   selectSmartModel,
@@ -188,7 +189,11 @@ test("selectSmartThinking calibrates depth per stage and respects explicit overr
 test("resolveModelId validates allowed models and falls back cleanly", () => {
   assert.equal(resolveModelId("gemini-4-hydrogen"), "gemini-4-hydrogen");
   assert.equal(resolveModelId("gemini-3.1-flash-lite"), "gemini-3.1-flash-lite");
+  assert.equal(resolveModelId("gemini-3.5-flash"), "gemini-3.5-flash");
   assert.equal(resolveModelId("gemini-3.5-flash-lite"), "gemini-3.5-flash-lite");
+  assert.equal(resolveModelId("gemini-3.6-flash"), "gemini-3.6-flash");
+  assert.equal(resolveModelId("gemini-3.7-flash"), "gemini-3.7-flash");
+  assert.equal(resolveModelId("gemini-3.8-flash"), "gemini-3.8-flash");
   assert.equal(resolveModelId("gemini-2.5-flash-lite"), "gemini-2.5-flash-lite");
   assert.equal(resolveModelId("gemini-1.5-flash"), MODELS.PRIMARY);
   assert.equal(resolveModelId("unknown-model", MODELS.FAST_LITE), MODELS.FAST_LITE);
@@ -352,4 +357,52 @@ test("extractStatusCode and formatAiError never direct users to client Settings 
 
   const quotaMsg = formatAiError({ status: 429, message: "RESOURCE_EXHAUSTED" });
   assert.match(quotaMsg, /429|quota/i);
+});
+
+test("selectSmartModel honors process.env.GEMINI_MODEL when model choice is auto", () => {
+  const prevModel = process.env.GEMINI_MODEL;
+  try {
+    process.env.GEMINI_MODEL = "gemini-3.6-flash";
+    const autoChat = selectSmartModel({
+      requestedChatModel: "auto",
+      text: "hello",
+      stage: "orchestrate",
+    });
+    assert.equal(autoChat.model, "gemini-3.6-flash");
+
+    const autoPaper = selectSmartModel({
+      requestedPaperModel: "auto",
+      text: "make a math test",
+      stage: "author",
+    });
+    assert.equal(autoPaper.model, "gemini-3.6-flash");
+  } finally {
+    if (prevModel === undefined) delete process.env.GEMINI_MODEL;
+    else process.env.GEMINI_MODEL = prevModel;
+  }
+});
+
+test("resolveServerApiKey prefers GEMINI_API_KEY and falls back to GEMINI_API_KEYS or GOOGLE_API_KEY", () => {
+  const prevDirect = process.env.GEMINI_API_KEY;
+  const prevPool = process.env.GEMINI_API_KEYS;
+  const prevGoogle = process.env.GOOGLE_API_KEY;
+  try {
+    process.env.GEMINI_API_KEY = "direct-key";
+    process.env.GEMINI_API_KEYS = "pool-a,pool-b";
+    process.env.GOOGLE_API_KEY = "google-key";
+    assert.equal(resolveServerApiKey(), "direct-key");
+
+    delete process.env.GEMINI_API_KEY;
+    assert.equal(resolveServerApiKey(), "pool-a");
+
+    delete process.env.GEMINI_API_KEYS;
+    assert.equal(resolveServerApiKey(), "google-key");
+  } finally {
+    if (prevDirect === undefined) delete process.env.GEMINI_API_KEY;
+    else process.env.GEMINI_API_KEY = prevDirect;
+    if (prevPool === undefined) delete process.env.GEMINI_API_KEYS;
+    else process.env.GEMINI_API_KEYS = prevPool;
+    if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
+    else process.env.GOOGLE_API_KEY = prevGoogle;
+  }
 });

@@ -10,6 +10,7 @@ import {
 import {
   doc,
   getDocFromServer,
+  getFirestore,
   initializeFirestore,
   persistentLocalCache,
   persistentMultipleTabManager,
@@ -48,7 +49,6 @@ function initDb(): Firestore {
   } catch {
     // Already initialized (hot reload / second import)
   }
-  const { getFirestore } = require("firebase/firestore") as typeof import("firebase/firestore");
   firestoreInstance = getFirestore(firebaseApp, firebaseConfig.firestoreDatabaseId);
   return firestoreInstance;
 }
@@ -74,19 +74,28 @@ if (typeof window !== "undefined") {
 export function formatFirebaseAuthError(err: unknown): string {
   const code =
     err && typeof err === "object" && "code" in err ? String((err as { code: string }).code) : "";
+  const host = typeof window !== "undefined" ? window.location.hostname : "current domain";
   if (code === "auth/popup-blocked") {
-    return "Popup blocked by browser — allow popups for this site and try again.";
+    return "Popup was blocked by your browser. Please allow popups for this site and click Sign In again.";
   }
   if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-    return "Google sign-in popup was closed before completing.";
+    return "Sign-in cancelled: The Google popup was closed before completing.";
   }
   if (code === "auth/unauthorized-domain") {
-    return "This domain is not yet authorized in Firebase Auth settings.";
+    return `Domain "${host}" is not authorized in Firebase Auth. Add it under Firebase Console → Authentication → Settings → Authorized domains.`;
+  }
+  if (code === "auth/operation-not-allowed") {
+    return "Google Sign-in is not enabled in Firebase. Enable Google under Authentication → Sign-in method in Firebase Console.";
   }
   if (code === "auth/network-request-failed") {
-    return "Network error during Google sign-in — check your connection.";
+    return "Network error during Google sign-in. Please check your internet connection and retry.";
   }
-  return "Google sign-in could not complete. Please try again.";
+  const message =
+    err && typeof err === "object" && "message" in err ? String((err as { message: string }).message) : "";
+  if (message && !message.includes("auth/")) {
+    return `Google sign-in error: ${message}`;
+  }
+  return "Google sign-in could not complete. Please check Firebase authorization or try again.";
 }
 
 export async function signInWithGoogle(): Promise<User> {

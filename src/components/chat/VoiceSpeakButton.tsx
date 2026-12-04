@@ -64,8 +64,8 @@ export default function VoiceSpeakButton({
       type="button"
       onClick={toggle}
       aria-pressed={speaking}
-      aria-label={speaking ? "Awaaz band karein" : "Quill ki baat sun kar samjhein"}
-      title={speaking ? "Awaaz band karein" : "Quill ki baat sun kar samjhein"}
+      aria-label={speaking ? "Stop audio" : "Read aloud"}
+      title={speaking ? "Stop" : "Read aloud"}
       className={`w-8 h-8 rounded-full flex items-center justify-center transition ${
         speaking
           ? "bg-emerald-600 text-white"

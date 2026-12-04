@@ -1,5 +1,5 @@
 import type { GoogleGenAI } from "@google/genai";
-import { MODELS, generateWithModelFallback } from "./models";
+import { MODELS, generateWithModelFallback, resolveModelId } from "./models";
 
 const ALLOWED_VOICES = new Set(["Charon", "Puck", "Fenrir", "Kore", "Leda", "Aoede", "Zephyr"]);
 
@@ -43,7 +43,7 @@ export async function transcribeAudioWorkflow(
         ],
       },
     },
-    [MODELS.TRANSCRIBE, MODELS.ORCHESTRATOR]
+    [MODELS.TRANSCRIBE, resolveModelId("auto", MODELS.ORCHESTRATOR), MODELS.ORCHESTRATOR]
   );
 
   return (resp.text || "").trim();

@@ -108,15 +108,11 @@ export default function Composer({
             }
           }}
           rows={1}
-          placeholder="Kya banana hai?"
+          placeholder="Describe a paper, edit, or upload…"
           className="flex-1 min-w-0 resize-none bg-transparent pl-4 pr-1 py-2.5 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[104px] overflow-y-auto"
-          aria-label="Quill ko message likhein"
+          aria-label="Message prompt"
         />
 
-        {/* The quiet tools, inside the shell — photos and PDFs without
-            crowding the row (they only appear, never shout). NO mic, NO
-            phone (#81): the one voice door is the floating Quill bubble
-            above this bar. */}
         <div className="flex items-center shrink-0 pr-1.5 gap-0.5">
           <input
             ref={galleryRef}
@@ -131,9 +127,9 @@ export default function Composer({
             type="button"
             onClick={() => galleryRef.current?.click()}
             disabled={sending || disabled}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition"
-            title="Photo, PDF ya document (.txt/.docx) attach karein"
-            aria-label="Photo, PDF ya document (.txt/.docx) attach karein"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition cursor-pointer"
+            title="Attach files"
+            aria-label="Attach image, PDF, or document"
           >
             <ImagePlus className="w-[18px] h-[18px]" />
           </button>
@@ -141,13 +137,13 @@ export default function Composer({
             type="button"
             onClick={onOpenCamera}
             disabled={sending || disabled}
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition disabled:opacity-40 ${
+            className={`w-9 h-9 rounded-full flex items-center justify-center transition disabled:opacity-40 cursor-pointer ${
               suggestCamera
                 ? "bg-zinc-900 text-white shadow-md animate-pulse-soft"
                 : "text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100"
             }`}
-            title={suggestCamera ? "AI ne photo mangi — camera kholein" : "Photo lein"}
-            aria-label="Photo lein"
+            title="Camera"
+            aria-label="Capture photo"
           >
             <Camera className="w-[18px] h-[18px]" />
           </button>

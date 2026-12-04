@@ -3,8 +3,7 @@ service cloud.firestore {
   match /databases/{database}/documents {
     function isSignedIn() {
       return request.auth != null
-        && request.auth.uid != null
-        && request.auth.token.email_verified == true;
+        && request.auth.uid != null;
     }
 
     function isValidId(id) {

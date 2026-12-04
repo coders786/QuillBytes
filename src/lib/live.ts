@@ -55,6 +55,7 @@ export interface LiveCallbacks {
   onLine?: (line: LiveLine) => void;
   onMicLevel: (level: number) => void;
   onVoiceLevel: (level: number) => void;
+  onAudioBands?: (bands: number[], isModel: boolean) => void;
   onSpeaking?: (speaking: boolean) => void;
   onError: (message: string, code: string) => void;
   onTranscript?: (lines: LiveLine[]) => void;
@@ -64,6 +65,7 @@ export interface LiveCallbacks {
   onSelfTest?: (report: SelfTestReport) => void;
   onInteractionStatus?: (status: "IDLE" | "IN_PROGRESS") => void;
   onModelChange?: (model: string) => void;
+  onSessionRefresh?: (sessionId: string) => void;
 }
 
 const INPUT_RATE = 16000;
@@ -79,6 +81,9 @@ const DOC_TOOL_NAMES = new Set([
   "append_content",
   "rewrite_block",
   "read_document",
+  "get_page_count",
+  "set_paper_margins",
+  "set_max_pages",
   "save_call_notes",
   "edit_document",
   "search_curriculum",
@@ -146,25 +151,49 @@ function base64ToPcm16(b64: string): Int16Array {
 function levelOf(analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number {
   analyser.getByteTimeDomainData(buf);
   let peak = 0;
+  let sumSq = 0;
   for (let i = 0; i < buf.length; i++) {
     const v = Math.abs(buf[i] - 128) / 128;
     if (v > peak) peak = v;
+    sumSq += v * v;
   }
-  return Math.min(1, peak * 1.6);
+  const rms = Math.sqrt(sumSq / Math.max(1, buf.length));
+  return Math.min(1, Math.max(peak * 1.9, rms * 3.4));
+}
+
+function bandsOf(analyser: AnalyserNode, freqBuf: Uint8Array<ArrayBuffer>, count = 20): number[] {
+  analyser.getByteFrequencyData(freqBuf);
+  const out = new Array<number>(count);
+  const usable = Math.max(count, Math.floor(freqBuf.length * 0.55));
+  const step = Math.max(1, Math.floor(usable / count));
+  for (let i = 0; i < count; i++) {
+    let sum = 0;
+    const start = i * step;
+    for (let j = 0; j < step && start + j < freqBuf.length; j++) {
+      sum += freqBuf[start + j];
+    }
+    out[i] = Math.min(1, (sum / step / 255) * 1.55);
+  }
+  return out;
 }
 
 export class QuillLiveEngine {
   private cb: LiveCallbacks;
   private sessionId: string;
+  private chatModel: string;
+  private paperModel: string;
+  private thinkingLevel: string;
   private micStream: MediaStream | null = null;
   private micCtx: AudioContext | null = null;
   private outCtx: AudioContext | null = null;
   private processor: ScriptProcessorNode | null = null;
   private micAnalyser: AnalyserNode | null = null;
   private micBuf: Uint8Array<ArrayBuffer> | null = null;
+  private micFreqBuf: Uint8Array<ArrayBuffer> | null = null;
   private meterRaf = 0;
   private playAnalyser: AnalyserNode | null = null;
   private playBuf: Uint8Array<ArrayBuffer> | null = null;
+  private playFreqBuf: Uint8Array<ArrayBuffer> | null = null;
   private playRaf = 0;
   private sliceTimer = 0;
   private capTimer = 0;
@@ -186,9 +215,28 @@ export class QuillLiveEngine {
   private pendingContext = true;
   private setupSeen = false;
 
-  constructor(opts: { callbacks: LiveCallbacks; sessionId?: string | null }) {
+  constructor(opts: {
+    callbacks: LiveCallbacks;
+    sessionId?: string | null;
+    chatModel?: string;
+    paperModel?: string;
+    thinkingLevel?: string;
+  }) {
     this.cb = opts.callbacks;
     this.sessionId = String(opts.sessionId || "");
+    this.chatModel = String(opts.chatModel || "auto");
+    this.paperModel = String(opts.paperModel || "auto");
+    this.thinkingLevel = String(opts.thinkingLevel || "auto");
+  }
+
+  setModelPrefs(prefs: {
+    chatModel?: string;
+    paperModel?: string;
+    thinkingLevel?: string;
+  }): void {
+    if (prefs.chatModel) this.chatModel = prefs.chatModel;
+    if (prefs.paperModel) this.paperModel = prefs.paperModel;
+    if (prefs.thinkingLevel) this.thinkingLevel = prefs.thinkingLevel;
   }
 
   get running(): boolean {
@@ -211,14 +259,20 @@ export class QuillLiveEngine {
       const ctx = new Ctor({ sampleRate: OUTPUT_RATE });
       this.outCtx = ctx;
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.65;
       analyser.connect(ctx.destination);
       this.playAnalyser = analyser;
       this.playBuf = new Uint8Array(analyser.frequencyBinCount);
+      this.playFreqBuf = new Uint8Array(analyser.frequencyBinCount);
       this.playCursor = ctx.currentTime;
       const tick = () => {
         if (!this.playAnalyser || !this.playBuf) return;
-        this.cb.onVoiceLevel(levelOf(this.playAnalyser, this.playBuf));
+        const lvl = levelOf(this.playAnalyser, this.playBuf);
+        this.cb.onVoiceLevel(lvl);
+        if (this.playFreqBuf && this.cb.onAudioBands && this.playQueue.length > 0) {
+          this.cb.onAudioBands(bandsOf(this.playAnalyser, this.playFreqBuf, 20), true);
+        }
         this.playRaf = requestAnimationFrame(tick);
       };
       this.playRaf = requestAnimationFrame(tick);
@@ -280,7 +334,7 @@ export class QuillLiveEngine {
       if (typeof speechSynthesis !== "undefined") {
         const voices = speechSynthesis.getVoices();
         report.voiceCount = voices.length;
-        const u = new SpeechSynthesisUtterance("Quill Live awaaz test — theek sun rahi hai?");
+        const u = new SpeechSynthesisUtterance("Quill voice check ready.");
         u.volume = 0.9;
         u.rate = 1;
         const spoke = await new Promise<boolean>((resolve) => {
@@ -322,14 +376,14 @@ export class QuillLiveEngine {
     this.transcript = [];
     this.liveStart = Date.now();
     this.cb.onPhase("checking");
-    this.cb.onStatus("Awaaz check chal rahi hai…");
+    this.cb.onStatus("Checking audio…");
 
     const ctx = this.ensureOutputCtx();
     if (!ctx) {
       this.stopped = true;
       this.cb.onPhase("error");
       this.cb.onError(
-        "Speaker ka audio engine shuru nahi ho saka — browser check karein.",
+        "Unable to start browser audio engine.",
         "audio"
       );
       return;
@@ -344,7 +398,7 @@ export class QuillLiveEngine {
     });
 
     this.cb.onPhase("connecting");
-    this.cb.onStatus("Quill Live model check ho raha hai…");
+    this.cb.onStatus("Connecting voice…");
 
     try {
       const capRes = await fetch("/api/voice/live/capabilities");
@@ -360,7 +414,7 @@ export class QuillLiveEngine {
           this.teardown();
           this.cb.onPhase("error");
           this.cb.onError(
-            cap.reason || "Server environment GEMINI_API_KEY configured nahi hai.",
+            cap.reason || "Voice service is unavailable right now.",
             "no-key"
           );
           return;
@@ -370,7 +424,7 @@ export class QuillLiveEngine {
       /* proceed to WebSocket bridge */
     }
 
-    this.cb.onStatus("Mic aur Live session jur raha hai…");
+    this.cb.onStatus("Starting microphone…");
     try {
       this.micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -386,13 +440,13 @@ export class QuillLiveEngine {
       this.cb.onPhase("error");
       if (name === "NotAllowedError" || name === "SecurityError") {
         this.cb.onError(
-          "Mic ki ijazat nahi hai — browser ke address bar ke mic icon se Allow karein, phir dobara koshish karein.",
+          "Microphone access denied — allow mic permission in browser settings.",
           "not-allowed"
         );
       } else if (name === "NotFoundError" || name === "OverconstrainedError") {
-        this.cb.onError("Mic nahi mila — device ka mic check karein.", "no-device");
+        this.cb.onError("No microphone found on this device.", "no-device");
       } else {
-        this.cb.onError("Mic shuru nahi ho saka — dobara koshish karein.", name || "mic");
+        this.cb.onError("Unable to start microphone.", name || "mic");
       }
       return;
     }
@@ -412,7 +466,7 @@ export class QuillLiveEngine {
       if (Date.now() - this.liveStart >= LIVE_CAP_MS) break;
       this.pendingContext = true;
       this.cb.onPhase("connecting");
-      this.cb.onStatus(`Reconnecting... دوبارہ رابطہ ہو رہا ہے (${legs + 1})`);
+      this.cb.onStatus(`Reconnecting (${legs + 1})…`);
     }
     if (!this.stopped) this.end("cap");
   }
@@ -429,7 +483,7 @@ export class QuillLiveEngine {
           })
         );
       } catch (e) {
-        this.failLeg(`Live socket open nahi ho saka: ${String(e)}`, "socket");
+        this.failLeg(`Voice connection error: ${String(e)}`, "socket");
         resolve("done");
         return;
       }
@@ -461,12 +515,12 @@ export class QuillLiveEngine {
           return;
         }
         if (code || message) {
-          this.failLeg(message || "Live session connect nahi ho saka.", code || "ws-error");
+          this.failLeg(message || "Voice connection failed.", code || "ws-error");
           resolve("done");
           return;
         }
         if (!opened) {
-          this.failLeg("Live WebSocket bridge connect nahi ho saka.", "ws-error");
+          this.failLeg("Voice connection could not open.", "ws-error");
           resolve("done");
           return;
         }
@@ -475,7 +529,7 @@ export class QuillLiveEngine {
         } else {
           this.silentLegs += 1;
           if (this.silentLegs === 2) {
-            this.cb.onStatus("Live jur gaya hai magar model khamosh hai — dobara koshish karein.");
+            this.cb.onStatus("Connected, waiting for voice response…");
           }
         }
         this.legHadContent = false;
@@ -484,7 +538,7 @@ export class QuillLiveEngine {
 
       this.setupTimer = window.setTimeout(() => {
         if (!opened || !this.setupSeen) {
-          settle("done", "timeout", "Live model setup timeout — thori dair baad dobara koshish karein.");
+          settle("done", "timeout", "Voice setup timed out — try again.");
         }
       }, SETUP_TIMEOUT_MS);
 
@@ -535,7 +589,7 @@ export class QuillLiveEngine {
             window.clearTimeout(this.setupTimer);
             if (msg.model) this.cb.onModelChange?.(String(msg.model));
             this.cb.onPhase("live");
-            this.cb.onStatus("Quill sun raha hai — boliye!");
+            this.cb.onStatus("Listening");
             if (this.pendingContext && this.transcript.length) {
               this.sendContextFrame();
               this.pendingContext = false;
@@ -612,10 +666,10 @@ export class QuillLiveEngine {
           const ist = String(msg.status).toUpperCase();
           if (ist === "IN_PROGRESS") {
             this.settleTurn();
-            this.cb.onStatus("Quill soch raha hai…");
+            this.cb.onStatus("Thinking…");
             this.cb.onInteractionStatus?.("IN_PROGRESS");
           } else if (ist === "IDLE") {
-            this.cb.onStatus("Quill sun raha hai — boliye!");
+            this.cb.onStatus("Listening");
             this.cb.onInteractionStatus?.("IDLE");
           }
         }
@@ -693,12 +747,14 @@ export class QuillLiveEngine {
       this.cb.onToolStatus?.(`tool:${name}`);
       this.cb.onStatus(
         name === "create_document"
-          ? "Quill is creating your document…"
-          : name === "read_document"
-          ? "Quill is reading your document…"
+          ? "Creating paper…"
+          : name === "read_document" || name === "get_page_count"
+          ? "Reading paper…"
           : name === "search_curriculum" || name === "web_search"
-          ? "Quill is searching the web…"
-          : "Quill is updating your document…"
+          ? "Searching sources…"
+          : name === "set_paper_margins" || name === "set_max_pages"
+          ? "Updating layout…"
+          : "Updating paper…"
       );
       const payload = await this.executeDocTool(name, args);
       if (payload && typeof payload === "object") {
@@ -709,6 +765,9 @@ export class QuillLiveEngine {
           if (nextSessionId && !this.sessionId) {
             this.sessionId = nextSessionId;
           }
+          if (nextSessionId) {
+            this.cb.onSessionRefresh?.(nextSessionId);
+          }
           this.cb.onDocument?.({
             doc_id: landed.doc_id,
             title: landed.title,
@@ -717,6 +776,13 @@ export class QuillLiveEngine {
             session_id: nextSessionId,
             origin: "live",
           });
+          this.cb.onStatus("Paper ready");
+        } else if (resultSessionId) {
+          if (!this.sessionId) {
+            this.sessionId = resultSessionId;
+          }
+          this.cb.onSessionRefresh?.(resultSessionId);
+          this.cb.onStatus("Updated chat");
         }
       }
       responses.push({ id, name, response: payload || { ok: false, error: "no response" } });
@@ -744,7 +810,14 @@ export class QuillLiveEngine {
       const res = await fetch("/api/voice/tools/execute", {
         method: "POST",
         headers,
-        body: JSON.stringify({ name, args, session_id: this.sessionId }),
+        body: JSON.stringify({
+          name,
+          args,
+          session_id: this.sessionId,
+          model: this.chatModel,
+          paper_model: this.paperModel,
+          thinking_level: this.thinkingLevel,
+        }),
       });
       const j = (await res.json().catch(() => null)) as Record<string, unknown> | null;
       if (!res.ok) {
@@ -799,14 +872,20 @@ export class QuillLiveEngine {
       this.micCtx = ctx;
       const src = ctx.createMediaStreamSource(this.micStream!);
       const analyser = ctx.createAnalyser();
-      analyser.fftSize = 512;
+      analyser.fftSize = 256;
+      analyser.smoothingTimeConstant = 0.65;
       src.connect(analyser);
       this.micAnalyser = analyser;
       this.micBuf = new Uint8Array(analyser.frequencyBinCount);
+      this.micFreqBuf = new Uint8Array(analyser.frequencyBinCount);
 
       const tick = () => {
         if (!this.micAnalyser || !this.micBuf) return;
-        this.cb.onMicLevel(levelOf(this.micAnalyser, this.micBuf));
+        const lvl = levelOf(this.micAnalyser, this.micBuf);
+        this.cb.onMicLevel(lvl);
+        if (this.micFreqBuf && this.cb.onAudioBands) {
+          this.cb.onAudioBands(bandsOf(this.micAnalyser, this.micFreqBuf, 20), false);
+        }
         this.meterRaf = requestAnimationFrame(tick);
       };
       this.meterRaf = requestAnimationFrame(tick);
@@ -827,7 +906,7 @@ export class QuillLiveEngine {
 
       this.sliceTimer = window.setInterval(() => this.drainPending(), SLICE_MS);
     } catch {
-      this.cb.onStatus("Mic wire nahi bandhi — baat phir bhi chal sakti hai.");
+      this.cb.onStatus("Mic stream limited");
     }
   }
 
@@ -912,7 +991,7 @@ export class QuillLiveEngine {
     if (reason === "cap") {
       this.transcript.push({
         who: "quill",
-        text: "Live ki limit poori ho gayi — chat mein kaam continue karein!",
+        text: "Voice session limit reached — continue in chat.",
       });
     }
     this.stop();

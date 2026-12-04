@@ -3,11 +3,15 @@ import "./globals.css";
 import ServiceWorkerHost from "@/components/chat/ServiceWorkerHost";
 
 export const metadata: Metadata = {
-  title: "QuillBytes — chat your docs into existence",
+  title: "QuillBytes — Document Studio",
   description:
-    "The whole app is one chat: tell Quill what to make — a paper, a letter, notes — send a photo when it asks, and it builds, checks, remembers and delivers the print-ready PDF — all by conversation.",
-  // THE SHELL LAWS (#89): installable (manifest + QuillMark icon) and
-  // theme-matched so the browser chrome never fights the app's zinc ramp.
+    "Low-cost school paper digitizing and exam studio built by Syed Shah Bajid for Gulberg Town Science Fair 2026.",
+  openGraph: {
+    title: "QuillBytes — Document Studio",
+    description:
+      "Low-cost school paper digitizing and exam studio built by Syed Shah Bajid for Gulberg Town Science Fair 2026.",
+    type: "website",
+  },
   manifest: "/manifest.webmanifest",
   icons: { icon: "/icon.svg", apple: "/icon.svg" },
 };

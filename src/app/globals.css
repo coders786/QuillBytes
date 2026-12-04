@@ -235,6 +235,14 @@
   will-change: transform;
   transform-origin: 62% 42%;
 }
+@keyframes qb-pen-vibrate {
+  0%, 100% { box-shadow: 0 10px 28px -4px rgba(16, 185, 129, 0.35), 0 0 0 0 rgba(16, 185, 129, 0.35); }
+  50% { box-shadow: 0 14px 34px -4px rgba(16, 185, 129, 0.5), 0 0 0 6px rgba(16, 185, 129, 0); }
+}
+.qb-pen-vibrate-active {
+  animation: qb-pen-vibrate 1.8s ease-out infinite;
+  will-change: transform, box-shadow;
+}
 
 /* MessageArrivalFx animations */
 @keyframes sd-arrival-ring {
