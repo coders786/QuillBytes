@@ -26,13 +26,13 @@ function relativeWhen(iso: string | null | undefined): string {
   if (isNaN(d.getTime())) return "";
   const diff = Date.now() - d.getTime();
   const mins = Math.floor(diff / 60_000);
-  if (mins < 1) return "now";
-  if (mins < 60) return `${mins}m`;
+  if (mins < 1) return "abhi";
+  if (mins < 60) return `${mins}m pehle`;
   const hours = Math.floor(mins / 60);
-  if (hours < 24) return `${hours}h`;
+  if (hours < 24) return `${hours}h pehle`;
   const days = Math.floor(hours / 24);
-  if (days === 1) return "1d";
-  if (days < 7) return `${days}d`;
+  if (days === 1) return "kal";
+  if (days < 7) return `${days} din pehle`;
   const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
   const sameYear = d.getFullYear() === new Date().getFullYear();
   return `${d.getDate()} ${months[d.getMonth()]}${sameYear ? "" : " " + d.getFullYear()}`;
@@ -102,9 +102,9 @@ export default function SessionSidebar({
   }, [sessions, query]);
 
   const displayName =
-    (authUser?.displayName || "").trim() || chipProfile.name.trim() || "Guest";
+    (authUser?.displayName || "").trim() || chipProfile.name.trim() || "Guest User";
   const displaySub =
-    (authUser?.email || "").trim() || chipProfile.school.trim() || "Account & Settings";
+    (authUser?.email || "").trim() || chipProfile.school.trim() || "Account aur Settings";
 
   return (
     <div className="flex flex-col h-full min-h-0 bg-white">
@@ -114,9 +114,9 @@ export default function SessionSidebar({
           <button
             type="button"
             onClick={onCollapse}
-            className="w-10 h-10 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
-            title="Hide sidebar"
-            aria-label="Hide sidebar"
+            className="w-11 h-11 rounded-lg flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+            title="Sidebar chhupayein"
+            aria-label="Sidebar chhupayein"
           >
             <PanelLeftClose className="w-5 h-5" strokeWidth={2} />
           </button>
@@ -125,9 +125,9 @@ export default function SessionSidebar({
           <button
             type="button"
             onClick={onClose}
-            className="w-10 h-10 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
-            title="Close menu"
-            aria-label="Close sidebar"
+            className="w-11 h-11 rounded-lg flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+            title="Menu band karein"
+            aria-label="Sidebar band karein"
           >
             <X className="w-5 h-5" strokeWidth={2} />
           </button>
@@ -141,30 +141,30 @@ export default function SessionSidebar({
           className="w-full min-h-[48px] px-3 rounded-xl bg-zinc-900 hover:bg-zinc-700 active:scale-[0.99] text-white font-bold text-[15px] flex items-center justify-center gap-2 transition shadow-sm cursor-pointer"
         >
           <Plus className="w-4 h-4" strokeWidth={2.5} />
-          New Paper
+          New Paper Banayen
         </button>
       </div>
 
       <div className="flex-1 min-h-0 flex flex-col border-t border-zinc-200">
-        <p className="px-4 pt-3 pb-1.5 text-[11.5px] font-bold uppercase tracking-wider text-zinc-400">
-          History
+        <p className="px-4 pt-3 pb-1.5 text-[12px] font-bold uppercase tracking-wider text-zinc-600">
+          Purani Chats
         </p>
         <div className="px-3 pb-1.5">
           <div className="relative">
-            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+            <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-zinc-500" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search"
-              aria-label="Search history"
-              className="w-full min-h-[42px] pl-9 pr-9 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 focus:bg-white focus:border-zinc-400 text-[14px] text-zinc-800 placeholder:text-zinc-400 focus:outline-none transition"
+              placeholder="Purane papers search karein…"
+              aria-label="Purane papers search karein"
+              className="w-full min-h-[44px] pl-9 pr-10 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 focus:bg-white focus:border-zinc-400 text-[14px] text-zinc-800 placeholder:text-zinc-500 focus:outline-none transition"
             />
             {query && (
               <button
                 type="button"
                 onClick={() => setQuery("")}
-                className="absolute right-1.5 top-1/2 -translate-y-1/2 w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
-                aria-label="Clear search"
+                className="absolute right-1 top-1/2 -translate-y-1/2 w-9 h-9 rounded-lg flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+                aria-label="Search clear karein"
               >
                 <X className="w-4 h-4" />
               </button>
@@ -174,16 +174,16 @@ export default function SessionSidebar({
 
         <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll px-3 pb-3">
           {loading && sessions.length === 0 ? (
-            <div className="py-10 flex items-center justify-center text-zinc-300">
+            <div className="py-10 flex items-center justify-center text-zinc-400">
               <Loader2 className="w-5 h-5 animate-spin" />
             </div>
           ) : sessions.length === 0 ? (
-            <p className="px-3 py-10 text-[13px] text-zinc-400 text-center leading-relaxed">
-              No papers yet.
+            <p className="px-3 py-10 text-[13.5px] text-zinc-600 text-center leading-relaxed">
+              Abhi koi paper nahi bana.
             </p>
           ) : filtered.length === 0 ? (
-            <p className="px-3 py-10 text-[13px] text-zinc-400 text-center">
-              No matches.
+            <p className="px-3 py-10 text-[13.5px] text-zinc-600 text-center">
+              Koi milta paper nahi mila.
             </p>
           ) : (
             <ul className="space-y-1.5">
@@ -202,8 +202,8 @@ export default function SessionSidebar({
                   >
                     {confirmingId === s.id ? (
                       <div className="flex items-center gap-2 pl-3 pr-2 py-2 min-h-[50px]">
-                        <span className="text-[12px] font-semibold text-red-600 whitespace-nowrap">
-                          Delete?
+                        <span className="text-[13px] font-semibold text-red-700 whitespace-nowrap">
+                          Hata dein?
                         </span>
                         <span className="flex-1" />
                         <button
@@ -212,17 +212,17 @@ export default function SessionSidebar({
                             onDelete(s.id);
                             setConfirmingId(null);
                           }}
-                          className="h-8 px-2.5 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[12px] font-bold flex items-center gap-1 transition cursor-pointer"
+                          className="min-h-[38px] px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white text-[12.5px] font-bold flex items-center gap-1 transition cursor-pointer"
                         >
                           <Check className="w-3.5 h-3.5" strokeWidth={2.5} />
-                          Yes
+                          Haan
                         </button>
                         <button
                           type="button"
                           onClick={() => setConfirmingId(null)}
-                          className="h-8 px-2.5 rounded-lg border border-zinc-300 bg-white text-zinc-600 hover:bg-zinc-100 text-[12px] font-bold transition cursor-pointer"
+                          className="min-h-[38px] px-3 rounded-lg border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-100 text-[12.5px] font-bold transition cursor-pointer"
                         >
-                          No
+                          Nahi
                         </button>
                       </div>
                     ) : (
@@ -238,21 +238,21 @@ export default function SessionSidebar({
                         }}
                         className="flex items-center gap-2 pl-3 pr-2 py-2 min-h-[50px] cursor-pointer"
                         title={s.title}
-                        aria-label={`Open ${s.title}`}
+                        aria-label={`${s.title} kholein`}
                       >
                         <FileText
                           className={`w-[17px] h-[17px] shrink-0 ${
                             active
                               ? "text-zinc-900"
                               : s.has_paper
-                              ? "text-zinc-500"
-                              : "text-zinc-300"
+                              ? "text-zinc-600"
+                              : "text-zinc-400"
                           }`}
                           strokeWidth={active ? 2.25 : 2}
                         />
                         <span className="flex-1 min-w-0">
                           <span
-                            className={`block truncate text-[13.5px] leading-snug ${
+                            className={`block truncate text-[14px] leading-snug ${
                               active ? "font-bold text-zinc-900" : "font-semibold text-zinc-800"
                             }`}
                           >
@@ -261,7 +261,7 @@ export default function SessionSidebar({
                           {when && (
                             <span
                               suppressHydrationWarning
-                              className="block truncate text-[11px] text-zinc-400 leading-snug mt-0.5"
+                              className="block truncate text-[12px] text-zinc-600 leading-snug mt-0.5"
                             >
                               {when}
                             </span>
@@ -276,14 +276,14 @@ export default function SessionSidebar({
                                 onDuplicate(s.id);
                               }}
                               disabled={busy}
-                              className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-800 hover:bg-zinc-100 active:scale-[0.96] transition disabled:opacity-60 cursor-pointer"
-                              title="Duplicate"
-                              aria-label={`Duplicate ${s.title}`}
+                              className="w-10 h-10 rounded-lg flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 active:scale-[0.96] transition disabled:opacity-60 cursor-pointer"
+                              title="Copy banayen"
+                              aria-label={`${s.title} ki copy banayen`}
                             >
                               {busy ? (
-                                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                <Loader2 className="w-4 h-4 animate-spin" />
                               ) : (
-                                <Copy className="w-3.5 h-3.5" strokeWidth={2} />
+                                <Copy className="w-4 h-4" strokeWidth={2} />
                               )}
                             </button>
                           )}
@@ -293,11 +293,11 @@ export default function SessionSidebar({
                               e.stopPropagation();
                               setConfirmingId(s.id);
                             }}
-                            className="w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-red-600 hover:bg-red-50 transition cursor-pointer"
-                            title="Delete"
-                            aria-label={`Delete ${s.title}`}
+                            className="w-10 h-10 rounded-lg flex items-center justify-center text-zinc-600 hover:text-red-700 hover:bg-red-50 transition cursor-pointer"
+                            title="Hatayein"
+                            aria-label={`${s.title} hatayein`}
                           >
-                            <Trash2 className="w-3.5 h-3.5" strokeWidth={2} />
+                            <Trash2 className="w-4 h-4" strokeWidth={2} />
                           </button>
                         </span>
                       </div>
@@ -315,14 +315,14 @@ export default function SessionSidebar({
           <button
             type="button"
             onClick={onOpenTemplates}
-            className="w-full min-h-[44px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-2.5 transition cursor-pointer"
+            className="w-full min-h-[46px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-2.5 transition cursor-pointer"
             aria-haspopup="dialog"
           >
             <span className="w-8 h-8 shrink-0 rounded-lg bg-zinc-100 text-zinc-700 flex items-center justify-center">
               <LayoutTemplate className="w-4 h-4" strokeWidth={2} />
             </span>
             <span className="flex-1 min-w-0 text-[14px] font-semibold text-zinc-800">
-              Templates
+              Saved Templates
             </span>
           </button>
         )}
@@ -330,15 +330,15 @@ export default function SessionSidebar({
           <button
             type="button"
             onClick={onOpenSavedDocs}
-            className="w-full min-h-[44px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-2.5 transition cursor-pointer"
+            className="w-full min-h-[46px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-2.5 transition cursor-pointer"
           >
             <span className="w-8 h-8 shrink-0 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
               <BookOpenCheck className="w-4 h-4" strokeWidth={2} />
             </span>
             <span className="flex-1 min-w-0 text-[14px] font-semibold text-zinc-800">
-              Saved
+              Saved Papers
               {savedDocsCount > 0 && (
-                <span className="ml-1.5 text-[12px] font-bold text-zinc-400">
+                <span className="ml-1.5 text-[12.5px] font-bold text-zinc-600">
                   ({savedDocsCount})
                 </span>
               )}
@@ -349,13 +349,13 @@ export default function SessionSidebar({
           <button
             type="button"
             onClick={onOpenHelp}
-            className="w-full min-h-[44px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-2.5 transition cursor-pointer"
+            className="w-full min-h-[46px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-left flex items-center gap-2.5 transition cursor-pointer"
           >
             <span className="w-8 h-8 shrink-0 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
               <LifeBuoy className="w-4 h-4" strokeWidth={2} />
             </span>
             <span className="flex-1 min-w-0 text-[14px] font-semibold text-zinc-800">
-              Help
+              Help &amp; Guide
             </span>
           </button>
         )}
@@ -367,7 +367,7 @@ export default function SessionSidebar({
             type="button"
             onClick={onOpenSettings}
             className="w-full min-h-[52px] px-2.5 py-2 rounded-xl hover:bg-zinc-100 text-left flex items-center gap-2.5 transition cursor-pointer"
-            aria-label="Account and Settings"
+            aria-label="Account aur Settings"
           >
             {authUser?.photoURL ? (
               <img
@@ -381,7 +381,7 @@ export default function SessionSidebar({
                 className="w-9 h-9 shrink-0 rounded-full text-white text-[13px] font-bold flex items-center justify-center bg-zinc-800"
                 aria-hidden="true"
               >
-                {displayName !== "Guest"
+                {displayName !== "Guest User"
                   ? displayName.charAt(0).toUpperCase()
                   : <UserRound className="w-4 h-4" />}
               </span>
@@ -389,13 +389,13 @@ export default function SessionSidebar({
             <span className="flex-1 min-w-0">
               <span
                 suppressHydrationWarning
-                className="block text-[13.5px] font-bold text-zinc-900 leading-tight truncate"
+                className="block text-[14px] font-bold text-zinc-900 leading-tight truncate"
               >
                 {displayName}
               </span>
               <span
                 suppressHydrationWarning
-                className="block text-[11px] text-zinc-400 leading-tight truncate mt-0.5"
+                className="block text-[12px] text-zinc-600 leading-tight truncate mt-0.5"
               >
                 {displaySub}
               </span>

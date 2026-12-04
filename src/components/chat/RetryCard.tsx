@@ -80,7 +80,6 @@ export function RetryCard({
     const t = window.setTimeout(() => onDismiss(notice.key), AMBER_LINGER_MS);
     return () => window.clearTimeout(t);
     // re-arm per notice — a fresh attempt is a fresh card with a fresh window
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [notice.key]);
 
   if (notice.failed) {

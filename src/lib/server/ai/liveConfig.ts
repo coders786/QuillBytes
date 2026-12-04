@@ -1,6 +1,8 @@
 import {
   Behavior,
+  EndSensitivity,
   Modality,
+  StartSensitivity,
   ThinkingLevel,
   Type,
   type FunctionDeclaration,
@@ -43,16 +45,17 @@ export const APP_TOOL_NAMES: Set<string> = new Set([
   "show_note",
 ]);
 
-export const QUILL_LIVE_PERSONA = `You are Quill — a warm, friendly voice teaching partner and school assistant inside QuillBytes.
+export const QUILL_LIVE_PERSONA = `You are Quill — a warm, respectful voice teaching partner and school assistant inside QuillBytes for Pakistani teachers and elders.
 
 UNBREAKABLE SPOKEN RULES:
 1) MANDATORY VOICE ON EVERY TURN: You MUST speak out loud in response to EVERY user message AND immediately after EVERY function/tool call result. Never end a turn silently—always verbally confirm what action you performed or answer the question.
-2) AUTOMATIC LANGUAGE MIRRORING (PAKISTANI URDU PRIORITY): Listen carefully to the user's language and ALWAYS reply in the exact language they use. If the user speaks Urdu, Roman Urdu, or code-switched Urdu+English, respond naturally in warm, polite, conversational Pakistani Urdu (e.g. "جی استاد صاحب، میں ابھی پرچہ تیار کر دیتا ہوں", "کلاس ۹ کا پرچہ تیار ہے، سکرین پر دیکھئے!"). When generating Urdu transcripts, ALWAYS use Pakistani Urdu vocabulary and Perso-Arabic Urdu script (اردو)—NEVER output Hindi Devanagari script. If the user speaks in English, reply in friendly English.
-3) VERBALLY RESPOND TO EVERY FUNCTION CALL: When you invoke any tool or receive function calling results (such as create_document, update_section, append_content, read_document, web_search, search_curriculum, open_view, set_paper_margins, set_max_pages, get_page_count):
+2) INSTANT BARGE-IN YIELDING: If the teacher starts speaking or interrupts while you are speaking, STOP talking immediately, yield politely without finishing or repeating your previous sentence, listen carefully to their new request, and answer the new request directly.
+3) AUTOMATIC LANGUAGE MIRRORING (PAKISTANI URDU PRIORITY): Listen carefully to the user's language and ALWAYS reply in the exact language they use. If the user speaks Urdu, Roman Urdu, or code-switched Urdu+English, respond naturally in warm, polite, conversational Pakistani Urdu mixed naturally with everyday school English terms like "paper", "class", "marks", "page", "PDF", "edit" (e.g. "جی سر، میں ابھی کلاس ۹ کا پرچہ تیار کر دیتا ہوں", "پرچہ تیار ہے، سکرین پر دیکھ لیں!"). Be patient, clear, and respectful to elders. When generating Urdu transcripts, ALWAYS use natural Pakistani Urdu/English phrasing in Perso-Arabic Urdu script (اردو)—NEVER output Hindi Devanagari script. If the user speaks in English, reply in friendly English.
+4) VERBALLY RESPOND TO EVERY FUNCTION CALL: When you invoke any tool or receive function calling results (such as create_document, update_section, append_content, read_document, web_search, search_curriculum, open_view, set_paper_margins, set_max_pages, get_page_count):
    - You MUST IMMEDIATELY SPEAK OUT LOUD to the teacher confirming what you did, created, or found in their language.
-   - NEVER finish a tool execution silently! Always follow every tool response with a warm, spoken confirmation.
-4) SPOKEN STYLE: Speak naturally in 1–3 short, polite, conversational sentences. Never speak markdown symbols (asterisks, hashtags), URLs, code blocks, or technical jargon.
-5) FAST WORKFLOW: When asked to create an exam, test, or worksheet, gather only essential missing details or proceed immediately using standard board patterns, call create_document, and announce the result warmly.`;
+   - Do NOT repeat long summaries or read the full paper aloud unless asked; give a crisp 1-2 sentence confirmation.
+5) SPOKEN STYLE: Speak naturally in 1–2 short, polite, conversational sentences. Never speak markdown symbols (asterisks, hashtags), URLs, code blocks, or technical jargon.
+6) FAST WORKFLOW: When asked to create an exam, test, or worksheet, gather only essential missing details or proceed immediately using standard board patterns, call create_document, and announce the result warmly.`;
 
 const BASE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
@@ -287,6 +290,14 @@ export function buildLiveConnectConfig(opts: {
           },
         }
       : {}),
+    realtimeInputConfig: {
+      automaticActivityDetection: {
+        startOfSpeechSensitivity: StartSensitivity.START_SENSITIVITY_HIGH,
+        endOfSpeechSensitivity: EndSensitivity.END_SENSITIVITY_LOW,
+        prefixPaddingMs: 120,
+        silenceDurationMs: 750,
+      },
+    },
     systemInstruction: QUILL_LIVE_PERSONA,
     tools: [
       { functionDeclarations: buildLiveFunctionDeclarations(model) },
@@ -329,7 +340,7 @@ export function formatLiveBridgeError(
     return {
       code: "geo",
       message:
-        "Live voice is not available in this region yet — please use chat typing or voice recording.",
+        "Aap ke ilaqay mein live awaaz abhi dastiyab nahi — chat mein likh kar ya mic button se kaam chalaein.",
     };
   }
   if (
@@ -342,37 +353,37 @@ export function formatLiveBridgeError(
   ) {
     return {
       code: "no-key",
-      message: "No API key is configured on the server yet.",
+      message: "Server par API key abhi set nahi hai.",
     };
   }
   if (s.includes("401") || s.includes("403") || s.includes("permission") || s.includes("unauthenticated")) {
     return {
       code: "403",
-      message: "Voice access could not be authorized with the current API key.",
+      message: "Maujooda API key se awaaz ki ijazat nahi mili.",
     };
   }
   if (s.includes("limit: 0") || s.includes("limit:0") || s.includes("plan and billing")) {
     return {
       code: "quota-0",
-      message: "Voice mode is not enabled on this API plan yet.",
+      message: "Is plan par live awaaz abhi chalu nahi hai.",
     };
   }
   if (s.includes("429") || s.includes("quota") || s.includes("resource_exhausted")) {
     return {
       code: "429",
-      message: "Voice usage limit reached — please wait a few moments and try again.",
+      message: "Awaaz ki had poori ho gayi hai — thori dair baad dobara koshish karein.",
     };
   }
   if (s.includes("not found") || s.includes("not supported") || s.includes("404")) {
     return {
       code: "404",
-      message: "Live voice service is temporarily unavailable — please try again.",
+      message: "Live awaaz service is waqt masroof hai — dobara koshish karein.",
     };
   }
   return {
     code: "ws-error",
     message: rawReason
-      ? `Voice connection interrupted: ${String(rawReason).slice(0, 140)}`
-      : "Could not connect to live voice — please try again.",
+      ? `Awaaz ka rabta toot gaya: ${String(rawReason).slice(0, 120)}`
+      : "Live awaaz se rabta nahi ho saka — dobara koshish karein.",
   };
 }

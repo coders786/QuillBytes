@@ -91,10 +91,10 @@ export default function ModelPickerSheet({
       className="fixed inset-0 z-[75] flex items-end sm:items-center justify-center"
       role="dialog"
       aria-modal="true"
-      aria-label="Models"
+      aria-label="AI Model Chunein"
     >
       <button
-        aria-label="Close models"
+        aria-label="Model list band karein"
         onClick={onClose}
         className="absolute inset-0 bg-black/40 cursor-default"
         tabIndex={-1}
@@ -102,15 +102,15 @@ export default function ModelPickerSheet({
       <div className="relative w-full sm:w-[560px] max-h-[86vh] overflow-y-auto sd-chat-scroll rounded-t-2xl sm:rounded-2xl bg-white shadow-2xl p-4 pb-[max(16px,env(safe-area-inset-bottom))] animate-pop-in">
         <div className="flex items-center justify-between gap-2 mb-3">
           <div>
-            <h2 className="font-bold text-[15px] text-zinc-900 leading-tight">Models</h2>
-            <p className="text-[11.5px] text-zinc-500 mt-0.5">
-              Pick speed and quality for chat and paper generation.
+            <h2 className="font-bold text-[16px] text-zinc-900 leading-tight">AI Model Chunein</h2>
+            <p className="text-[12.5px] text-zinc-600 mt-0.5">
+              Paper aur chat ke liye apni pasand ka speed aur quality level chunein.
             </p>
           </div>
           <button
             onClick={onClose}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
-            aria-label="Close"
+            className="w-11 h-11 rounded-xl flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+            aria-label="Band karein"
           >
             <X className="w-5 h-5" />
           </button>
@@ -118,8 +118,8 @@ export default function ModelPickerSheet({
 
         <div className="flex items-center gap-1.5 mb-1.5">
           <Sparkles className="w-4 h-4 text-emerald-600" />
-          <span className="text-[11px] font-bold text-zinc-600 uppercase tracking-wide">
-            Paper
+          <span className="text-[12px] font-bold text-zinc-700 uppercase tracking-wide">
+            Paper Model
           </span>
         </div>
         <div role="radiogroup" aria-label="Paper model" className="grid sm:grid-cols-2 gap-1.5 mb-4">
@@ -128,8 +128,8 @@ export default function ModelPickerSheet({
 
         <div className="flex items-center gap-1.5 mb-1.5">
           <Brain className="w-4 h-4 text-emerald-600" />
-          <span className="text-[11px] font-bold text-zinc-600 uppercase tracking-wide">
-            Chat
+          <span className="text-[12px] font-bold text-zinc-700 uppercase tracking-wide">
+            Chat Model
           </span>
         </div>
         <div role="radiogroup" aria-label="Chat model" className="grid sm:grid-cols-2 gap-1.5 mb-4">
@@ -140,11 +140,11 @@ export default function ModelPickerSheet({
           <>
             <div className="flex items-center gap-1.5 mb-1.5">
               <Brain className="w-4 h-4 text-emerald-600" />
-              <span className="text-[11px] font-bold text-zinc-600 uppercase tracking-wide">
-                Depth
+              <span className="text-[12px] font-bold text-zinc-700 uppercase tracking-wide">
+                Thinking Level
               </span>
             </div>
-            <div role="radiogroup" aria-label="Reasoning depth" className="grid grid-cols-3 gap-1.5">
+            <div role="radiogroup" aria-label="Thinking level" className="grid grid-cols-3 gap-1.5">
               {THINKING_LEVELS.map((t) => {
                 const active = t.id === thinkingLevel;
                 return (
@@ -154,13 +154,13 @@ export default function ModelPickerSheet({
                     aria-checked={active}
                     onClick={() => onPickThinking(t.id)}
                     title={t.desc}
-                    className={`min-h-[38px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-1.5 text-left border transition cursor-pointer ${
+                    className={`min-h-[44px] px-2.5 py-1.5 rounded-xl flex items-center justify-between gap-1.5 text-left border transition cursor-pointer ${
                       active
                         ? "border-zinc-900 bg-zinc-900 text-white"
                         : "border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-900"
                     }`}
                   >
-                    <span className="text-[12px] font-bold leading-tight truncate">{t.label}</span>
+                    <span className="text-[13px] font-bold leading-tight truncate">{t.label}</span>
                     {active && <Check className="w-3.5 h-3.5 shrink-0 text-emerald-400" />}
                   </button>
                 );
@@ -170,17 +170,17 @@ export default function ModelPickerSheet({
         )}
 
         <div className="mt-3 pt-2.5 border-t border-zinc-100 flex items-center justify-between gap-2">
-          <p className="text-[11px] text-zinc-500 font-medium truncate">
-            <span className="font-bold text-zinc-800">{paperModelLabel(paperModel)}</span> ·{" "}
-            <span className="font-bold text-zinc-800">{chatModelLabel(chatModel)}</span> ·{" "}
-            <span className="font-bold text-zinc-800">{thinkingLevelLabel(thinkingLevel)}</span>
+          <p className="text-[12px] text-zinc-600 font-medium truncate">
+            <span className="font-bold text-zinc-900">{paperModelLabel(paperModel)}</span> ·{" "}
+            <span className="font-bold text-zinc-900">{chatModelLabel(chatModel)}</span> ·{" "}
+            <span className="font-bold text-zinc-900">{thinkingLevelLabel(thinkingLevel)}</span>
           </p>
           <button
             type="button"
             onClick={onClose}
-            className="h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-[12px] font-bold shrink-0 transition cursor-pointer"
+            className="min-h-[42px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13.5px] font-bold shrink-0 transition cursor-pointer"
           >
-            Done
+            Done ✓
           </button>
         </div>
       </div>

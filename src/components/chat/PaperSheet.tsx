@@ -139,16 +139,16 @@ export default function PaperSheet({
           capture: captureRef.current,
         });
         if (how === "downloaded") {
-          flashDeliveryPill("Saved! Check your Downloads folder.", 5000);
+          flashDeliveryPill("Save ho gaya! Apne Downloads folder mein dekhein.", 5000);
         } else if (how === "shared") {
-          flashDeliveryPill("Shared!", 2500);
+          flashDeliveryPill("Share ho gaya!", 2500);
         } else if (how === "printed") {
-          flashDeliveryPill("Print window opened — ready to print!", 4000);
+          flashDeliveryPill("Print screen khul gayi — print ke liye ready!", 4000);
         }
       } catch (e) {
         setFailedMsg(
           (e instanceof Error && e.message) ||
-            "Could not export right now — please try again."
+            "Abhi save nahi ho saka — meherbani karke dobara koshish karein."
         );
       } finally {
         setBusy(false);
@@ -214,66 +214,60 @@ export default function PaperSheet({
 
   return (
     <div className="fixed inset-0 z-50 bg-white flex flex-col animate-pop-in" role="dialog" aria-label="Paper preview">
-      <header className="h-12 shrink-0 flex items-center gap-2 px-3 sm:px-4 border-b border-zinc-200 bg-white">
-        <h2 className="flex-1 min-w-0 truncate font-bold text-sm text-zinc-900">
-          {editing ? "App editor" : title}
+      <header className="h-14 shrink-0 flex items-center gap-2 px-3 sm:px-4 border-b border-zinc-200 bg-white">
+        <h2 className="flex-1 min-w-0 truncate font-bold text-[15px] text-zinc-900">
+          {editing ? "Simple Editor" : title}
         </h2>
         {editing ? (
-          <span className="hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border bg-zinc-100 text-zinc-700 border-zinc-200">
-            sawal cards — chun kar badlein
+          <span className="hidden sm:inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold border bg-zinc-100 text-zinc-700 border-zinc-200">
+            question cards — select kar ke edit karein
           </span>
         ) : (
           <>
-            <span className={`hidden sm:inline-flex px-2 py-0.5 rounded-full text-[10px] font-bold border ${badge}`}>
+            <span className={`hidden sm:inline-flex px-2.5 py-0.5 rounded-full text-[11px] font-bold border ${badge}`}>
               {effectivePages <= 1 ? "1 page ✓" : `≈ ${effectivePages} pages`}
             </span>
             {canEdit && (
               <button
                 onClick={() => setEditing(true)}
-                className="h-9 px-3 rounded-lg border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white text-xs font-bold flex items-center gap-1.5 transition"
-                title="Sawal cards kholen — line pe tap karein, chun kar badlein; Quill sirf chuni hui lines badalta hai, poora page kabhi nahi banayega"
-                aria-label="App editor kholen"
+                className="min-h-[44px] px-3 rounded-xl border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white text-[13px] font-bold flex items-center gap-1.5 transition cursor-pointer"
+                title="Question cards kholen — kisi bhi line par tap kar ke edit karein"
+                aria-label="Simple editor kholen"
               >
                 <PencilLine className="w-4 h-4" />
-                {/* #95: the label shows on PHONES too — an icon-only pencil
-                    among four grey header icons was the second of the two
-                    hidden edit doors; a verb beats a glyph for elders. */}
                 <span>Edit karein</span>
               </button>
             )}
-            {/* THE ONE EXPORT ICON (#96): one tray-arrow button; EVERY kind
-                of export lives in its menu. The dark fill makes THE delivery
-                action findable from anywhere in the sheet. */}
             <div className="relative shrink-0">
               <button
                 onClick={() => setExportOpen((v) => !v)}
                 disabled={busy}
                 aria-expanded={exportOpen}
                 aria-haspopup="menu"
-                className="h-9 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
-                title="Export karein — PDF, WhatsApp share, Print, Photo"
-                aria-label="Export menu kholen — PDF, share, print, photo"
+                className="min-h-[44px] px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13px] font-bold flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer"
+                title="Save ya share karein — PDF, WhatsApp, Print, Photo"
+                aria-label="Save ya share menu kholen"
               >
                 {busy ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <Export className="w-4 h-4" />
                 )}
-                <span className="hidden sm:inline">Export</span>
+                <span>Save / Share</span>
               </button>
               {exportOpen && (
                 <>
                   {/* The outside-tap scrim — invisible, closes the menu. */}
                   <button
-                    aria-label="Export menu band karein"
+                    aria-label="Save menu band karein"
                     onClick={() => setExportOpen(false)}
                     className="fixed inset-0 z-40 cursor-default"
                     tabIndex={-1}
                   />
                   <div
                     role="menu"
-                    aria-label="Export options"
-                    className="absolute right-0 top-11 z-50 w-64 rounded-xl border border-zinc-200 bg-white shadow-xl p-1.5 animate-pop-in"
+                    aria-label="Save aur bhejne ke options"
+                    className="absolute right-0 top-12 z-50 w-68 rounded-xl border border-zinc-200 bg-white shadow-xl p-1.5 animate-pop-in"
                   >
                     {exportRows.map(({ kind, label, sub, icon: Icon }) => (
                       <button
@@ -281,7 +275,7 @@ export default function PaperSheet({
                         role="menuitem"
                         onClick={() => void runExport(kind)}
                         disabled={busy}
-                        className="w-full min-h-[44px] px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left hover:bg-zinc-100 transition disabled:opacity-50"
+                        className="w-full min-h-[46px] px-2.5 py-1.5 rounded-lg flex items-center gap-2.5 text-left hover:bg-zinc-100 transition disabled:opacity-50 cursor-pointer"
                       >
                         <span className="w-8 h-8 shrink-0 rounded-lg bg-zinc-100 flex items-center justify-center text-zinc-700">
                           {busyKind === kind ? (
@@ -291,10 +285,10 @@ export default function PaperSheet({
                           )}
                         </span>
                         <span className="min-w-0">
-                          <span className="block text-[12.5px] font-bold text-zinc-900 leading-tight">
+                          <span className="block text-[13px] font-bold text-zinc-900 leading-tight">
                             {label}
                           </span>
-                          <span className="block text-[10.5px] font-medium text-zinc-400 leading-tight truncate">
+                          <span className="block text-[11.5px] font-medium text-zinc-600 leading-tight truncate">
                             {sub}
                           </span>
                         </span>
@@ -314,9 +308,9 @@ export default function PaperSheet({
               onClose();
             }
           }}
-          className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-          title={editing ? "App editor band karein — tabdeeliyan rad" : "Wapis chat par"}
-          aria-label={editing ? "App editor band karein" : "Paper preview band karein"}
+          className="w-11 h-11 rounded-xl flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+          title={editing ? "Editor band karein" : "Wapis chat par"}
+          aria-label={editing ? "Editor band karein" : "Paper preview band karein"}
         >
           <X className="w-5 h-5" />
         </button>

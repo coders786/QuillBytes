@@ -28,6 +28,7 @@ type ClientControlMessage =
       functionResponses?: Array<{
         id?: string;
         name?: string;
+        scheduling?: string;
         response?: Record<string, unknown>;
       }>;
     };
@@ -276,12 +277,24 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
           turnComplete: true,
         });
       } else if (msg.type === "toolResponse" && Array.isArray(msg.functionResponses)) {
+        const supportsScheduling = isExtendedThinkingLiveModel(model);
         session.sendToolResponse({
-          functionResponses: msg.functionResponses.map((fr) => ({
-            id: fr.id,
-            name: fr.name,
-            response: fr.response || {},
-          })),
+          functionResponses: msg.functionResponses.map((fr) => {
+            const sched =
+              fr.scheduling === "INTERRUPT"
+                ? FunctionResponseScheduling.INTERRUPT
+                : fr.scheduling === "SILENT"
+                ? FunctionResponseScheduling.SILENT
+                : fr.scheduling === "WHEN_IDLE"
+                ? FunctionResponseScheduling.WHEN_IDLE
+                : undefined;
+            return {
+              id: fr.id,
+              name: fr.name,
+              ...(supportsScheduling && sched ? { scheduling: sched } : {}),
+              response: fr.response || {},
+            };
+          }),
         });
       }
     } catch (err: unknown) {
@@ -339,7 +352,7 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
       if (i < LIVE_MODELS.length - 1 && isLiveModelFallbackWorthy(lastErrMsg)) {
         sendJson(clientWs, {
           type: "status",
-          message: "Connecting to backup voice line…",
+          message: "Doosri awaaz line se jor raha hoon…",
         });
         continue;
       }

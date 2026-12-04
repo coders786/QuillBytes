@@ -22,44 +22,44 @@ export interface SkillRow {
 }
 
 const SKILL_LABELS: Record<string, { en: string; ur: string }> = {
-  orchestrate: { en: "Understanding your request", ur: "Understanding your request" },
-  research_data: { en: "Searching syllabus, YouTube & web", ur: "Searching syllabus, YouTube & web" },
-  draft_scheme: { en: "Planning paper & writing questions", ur: "Planning paper & writing questions" },
-  author_document: { en: "Formatting printable A4 paper", ur: "Formatting printable A4 paper" },
-  edit_document: { en: "Updating your document", ur: "Updating your document" },
-  read_attachment: { en: "Reading attached pages", ur: "Reading attached pages" },
-  web_search: { en: "Searching web & study portals", ur: "Searching web & study portals" },
-  python_scraper: { en: "Reading linked study file", ur: "Reading linked study file" },
-  open_camera: { en: "Opening camera", ur: "Opening camera" },
-  save_intake: { en: "Saving paper details", ur: "Saving paper details" },
-  compose_paper: { en: "Writing the paper", ur: "Writing the paper" },
-  edit_artifact: { en: "Applying your update", ur: "Applying your update" },
-  create_document: { en: "Creating your document", ur: "Creating your document" },
-  recall_paper: { en: "Checking your saved papers", ur: "Checking your saved papers" },
-  interrogate: { en: "Checking details with you", ur: "Checking details with you" },
-  export_pdf: { en: "Preparing printable PDF", ur: "Preparing printable PDF" },
-  share_paper: { en: "Preparing to share", ur: "Preparing to share" },
-  check_paper: { en: "Checking marks & layout", ur: "Checking marks & layout" },
-  lookup_memory: { en: "Checking saved school preferences", ur: "Checking saved school preferences" },
-  remember_correction: { en: "Remembering your preference", ur: "Remembering your preference" },
-  merge_pdfs: { en: "Combining PDF files", ur: "Combining PDF files" },
-  extract_pdf_pages: { en: "Extracting selected pages", ur: "Extracting selected pages" },
-  watermark_pdf: { en: "Adding watermark", ur: "Adding watermark" },
-  set_layout: { en: "Adjusting page layout", ur: "Adjusting page layout" },
-  ask_details: { en: "Checking quick options", ur: "Checking quick options" },
-  run_batch_ocr: { en: "Reading attached pages", ur: "Reading attached pages" },
-  digitize_document: { en: "Typing up attached page", ur: "Typing up attached page" },
-  add_questions: { en: "Adding questions", ur: "Adding questions" },
-  remove_questions: { en: "Removing questions", ur: "Removing questions" },
-  set_header: { en: "Updating header details", ur: "Updating header details" },
-  shuffle_questions: { en: "Shuffling questions", ur: "Shuffling questions" },
-  translate_paper: { en: "Translating document", ur: "Translating document" },
-  find_book_source: { en: "Finding study resources online", ur: "Finding study resources online" },
+  orchestrate: { en: "Aap ki request samajh raha hai", ur: "Aap ki request samajh raha hai" },
+  research_data: { en: "Syllabus aur books check kar raha hai", ur: "Syllabus aur books check kar raha hai" },
+  draft_scheme: { en: "Paper ka format aur questions likh raha hai", ur: "Paper ka format aur questions likh raha hai" },
+  author_document: { en: "Clean A4 paper layout bana raha hai", ur: "Clean A4 paper layout bana raha hai" },
+  edit_document: { en: "Paper mein changes kar raha hai", ur: "Paper mein changes kar raha hai" },
+  read_attachment: { en: "Uploaded file ya photo parh raha hai", ur: "Uploaded file ya photo parh raha hai" },
+  web_search: { en: "Web aur board notes search kar raha hai", ur: "Web aur board notes search kar raha hai" },
+  python_scraper: { en: "Study link check kar raha hai", ur: "Study link check kar raha hai" },
+  open_camera: { en: "Camera open kar raha hai", ur: "Camera open kar raha hai" },
+  save_intake: { en: "Paper ki details save kar raha hai", ur: "Paper ki details save kar raha hai" },
+  compose_paper: { en: "Paper likh raha hai", ur: "Paper likh raha hai" },
+  edit_artifact: { en: "Aap ki edit apply kar raha hai", ur: "Aap ki edit apply kar raha hai" },
+  create_document: { en: "Paper ready kar raha hai", ur: "Paper ready kar raha hai" },
+  recall_paper: { en: "Saved papers check kar raha hai", ur: "Saved papers check kar raha hai" },
+  interrogate: { en: "Aap se confirm kar raha hai", ur: "Aap se confirm kar raha hai" },
+  export_pdf: { en: "Print ke liye PDF ready kar raha hai", ur: "Print ke liye PDF ready kar raha hai" },
+  share_paper: { en: "Share karne ke liye ready kar raha hai", ur: "Share karne ke liye ready kar raha hai" },
+  check_paper: { en: "Marks aur calculation check kar raha hai", ur: "Marks aur calculation check kar raha hai" },
+  lookup_memory: { en: "Saved school settings dekh raha hai", ur: "Saved school settings dekh raha hai" },
+  remember_correction: { en: "Aap ki correction save kar raha hai", ur: "Aap ki correction save kar raha hai" },
+  merge_pdfs: { en: "PDF files merge kar raha hai", ur: "PDF files merge kar raha hai" },
+  extract_pdf_pages: { en: "Selected pages nikal raha hai", ur: "Selected pages nikal raha hai" },
+  watermark_pdf: { en: "School watermark laga raha hai", ur: "School watermark laga raha hai" },
+  set_layout: { en: "Page layout set kar raha hai", ur: "Page layout set kar raha hai" },
+  ask_details: { en: "Quick options ready kar raha hai", ur: "Quick options ready kar raha hai" },
+  run_batch_ocr: { en: "Uploaded photos parh raha hai", ur: "Uploaded photos parh raha hai" },
+  digitize_document: { en: "Handwritten paper ko clean type kar raha hai", ur: "Handwritten paper ko clean type kar raha hai" },
+  add_questions: { en: "New questions add kar raha hai", ur: "New questions add kar raha hai" },
+  remove_questions: { en: "Selected questions hata raha hai", ur: "Selected questions hata raha hai" },
+  set_header: { en: "Paper ka header update kar raha hai", ur: "Paper ka header update kar raha hai" },
+  shuffle_questions: { en: "Questions ki order shuffle kar raha hai", ur: "Questions ki order shuffle kar raha hai" },
+  translate_paper: { en: "Paper translate kar raha hai", ur: "Paper translate kar raha hai" },
+  find_book_source: { en: "Book aur syllabus details search kar raha hai", ur: "Book aur syllabus details search kar raha hai" },
 };
 
 function skillLabel(skill: string): string {
   const meta = SKILL_LABELS[skill];
-  if (meta) return meta.en;
+  if (meta) return meta.ur;
   return skill.replace(/_/g, " ");
 }
 
@@ -79,7 +79,7 @@ export default function SkillRail({
     <div
       className="mt-2 w-full max-w-md rounded-2xl border border-emerald-200/80 bg-white px-3.5 py-2.5 shadow-sm animate-fade-up"
       aria-live="polite"
-      aria-label="Live progress steps"
+      aria-label="Kaam ka current status"
     >
       {rows.map((r) => {
         const running = r.status === "running";
@@ -96,36 +96,36 @@ export default function SkillRail({
               ) : r.status === "done" ? (
                 <Check className="w-3.5 h-3.5 text-emerald-600" strokeWidth={3} />
               ) : r.status === "blocked" ? (
-                <Pause className="w-3 h-3 text-amber-500" strokeWidth={3} />
+                <Pause className="w-3 h-3 text-amber-600" strokeWidth={3} />
               ) : (
-                <X className="w-3.5 h-3.5 text-red-500" strokeWidth={3} />
+                <X className="w-3.5 h-3.5 text-red-600" strokeWidth={3} />
               )}
             </span>
-            <span className="min-w-0 flex-1 text-[12.5px] leading-snug">
-              <span className={running ? "font-semibold text-zinc-900" : "font-medium text-zinc-600"}>
+            <span className="min-w-0 flex-1 text-[13px] leading-snug">
+              <span className={running ? "font-semibold text-zinc-900" : "font-medium text-zinc-700"}>
                 {skillLabel(r.skill)}
               </span>
               {running && r.detail ? (
-                <span className="text-emerald-800/80"> — {r.detail}</span>
+                <span className="text-emerald-900"> — {r.detail}</span>
               ) : null}
               {r.status === "done" && (r.summary || r.ms != null) ? (
-                <span className="text-zinc-400">
+                <span className="text-zinc-600">
                   {" — "}
                   {r.summary ||
                     `${(Math.round((r.ms || 0) / 100) / 10).toFixed(1)}s`}
                 </span>
               ) : null}
               {(r.status === "failed" || r.status === "blocked") && r.detail ? (
-                <span className="text-zinc-500"> — {r.detail}</span>
+                <span className="text-zinc-600"> — {r.detail}</span>
               ) : null}
             </span>
           </div>
         );
       })}
-      <div className="flex items-center gap-1.5 pt-1.5 px-1.5 text-[11px] text-zinc-500">
+      <div className="flex items-center gap-1.5 pt-1.5 px-1.5 text-[12px] text-zinc-600">
         <span className="w-1.5 h-1.5 shrink-0 rounded-full bg-emerald-500 animate-pulse" />
         <span className="min-w-0 truncate">
-          {etaText || (phase === "thinking" ? "Thinking…" : "Preparing your response…")}
+          {etaText || (phase === "thinking" ? "Soch raha hai…" : "Jawab ready ho raha hai…")}
           {elapsed > 0 ? ` · ${elapsed}s` : ""}
         </span>
       </div>

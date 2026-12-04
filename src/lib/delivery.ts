@@ -43,6 +43,22 @@ export function dataUrlToFile(dataUrl: string, filename: string, mime: string): 
  *  Fallback: automatic download + a WhatsApp text deep-link.
  *  #51: a teacher who backs OUT of the share sheet gets "cancelled" back —
  *  the callers must NOT celebrate a cancelled action with "Bhej diya!". */
+function openUrlSafe(url: string, newTab = true): boolean {
+  try {
+    const a = document.createElement("a");
+    a.href = url;
+    if (newTab) a.target = "_blank";
+    a.rel = "noopener noreferrer";
+    a.style.display = "none";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export async function shareFile(
   file: File,
   title: string,
@@ -58,10 +74,9 @@ export async function shareFile(
     }
   }
   triggerDownload(file, file.name);
-  window.open(
+  openUrlSafe(
     `https://wa.me/?text=${encodeURIComponent(opts?.fallbackText || `Here's my document: ${title}`)}`,
-    "_blank",
-    "noopener,noreferrer"
+    true
   );
   return "downloaded";
 }
@@ -130,15 +145,9 @@ export async function shareComposePdf(sessionId: string, title: string): Promise
 export async function printComposePdf(sessionId: string): Promise<void> {
   const blob = await pdfBlob(sessionId);
   const url = URL.createObjectURL(blob);
-  const win = window.open(url, "_blank", "noopener");
-  if (!win) {
-    // Popup blocked — download instead; the teacher opens it manually.
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "paper.pdf";
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  const opened = openUrlSafe(url, true);
+  if (!opened) {
+    triggerDownload(blob, "paper.pdf");
   }
   window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
 }
@@ -280,18 +289,13 @@ export async function exportArtifact(opts: {
   return printBlob(blob, `${safeFileName(title)}.pdf`);
 }
 
-/** Open a PDF blob in a fresh tab (the browser's viewer → print). Popup
- *  blocked → an automatic download so the teacher is never stranded. */
+/** Open a PDF blob in a fresh tab (the browser's viewer → print), falling back
+ *  to automatic download so the teacher is never stranded. */
 async function printBlob(blob: Blob, filename: string): Promise<ExportOutcome> {
   const url = URL.createObjectURL(blob);
-  const win = window.open(url, "_blank", "noopener");
-  if (!win) {
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+  const opened = openUrlSafe(url, true);
+  if (!opened) {
+    triggerDownload(blob, filename);
   }
   window.setTimeout(() => URL.revokeObjectURL(url), 120_000);
   return "printed";

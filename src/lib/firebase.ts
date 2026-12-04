@@ -61,7 +61,7 @@ export async function testFirestoreConnection(): Promise<boolean> {
     return true;
   } catch (error) {
     if (error instanceof Error && error.message.includes("the client is offline")) {
-      console.error("Firestore offline check: check Firebase configuration.");
+      console.warn("Firestore offline check: check Firebase configuration.");
     }
     return false;
   }
@@ -76,26 +76,26 @@ export function formatFirebaseAuthError(err: unknown): string {
     err && typeof err === "object" && "code" in err ? String((err as { code: string }).code) : "";
   const host = typeof window !== "undefined" ? window.location.hostname : "current domain";
   if (code === "auth/popup-blocked") {
-    return "Popup was blocked by your browser. Please allow popups for this site and click Sign In again.";
+    return "Browser ne Google Sign-In popup block kar diya — popup allow karein aur dobara click karein.";
   }
   if (code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request") {
-    return "Sign-in cancelled: The Google popup was closed before completing.";
+    return "Sign-in cancel ho gaya: Google popup poora hone se pehle band ho gaya.";
   }
   if (code === "auth/unauthorized-domain") {
-    return `Domain "${host}" is not authorized in Firebase Auth. Add it under Firebase Console → Authentication → Settings → Authorized domains.`;
+    return `Domain "${host}" Firebase Auth mein allow nahi hai. Firebase Console → Authentication → Settings → Authorized domains mein add karein.`;
   }
   if (code === "auth/operation-not-allowed") {
-    return "Google Sign-in is not enabled in Firebase. Enable Google under Authentication → Sign-in method in Firebase Console.";
+    return "Firebase mein Google Sign-in enable nahi hai. Firebase Console mein Authentication → Sign-in method se Google on karein.";
   }
   if (code === "auth/network-request-failed") {
-    return "Network error during Google sign-in. Please check your internet connection and retry.";
+    return "Internet connection ka masla hai — network check kar ke dobara Sign In karein.";
   }
   const message =
     err && typeof err === "object" && "message" in err ? String((err as { message: string }).message) : "";
   if (message && !message.includes("auth/")) {
     return `Google sign-in error: ${message}`;
   }
-  return "Google sign-in could not complete. Please check Firebase authorization or try again.";
+  return "Google sign-in complete nahi ho saka — dobara try karein.";
 }
 
 export async function signInWithGoogle(): Promise<User> {

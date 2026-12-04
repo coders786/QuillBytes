@@ -203,7 +203,7 @@ export default function SettingsModal({
     if (paneScrollRef.current) paneScrollRef.current.scrollTop = 0;
   }, [tab, open]);
 
-  const flashSaved = (msg = "Saved") => {
+  const flashSaved = (msg = "Mehfooz ho gaya") => {
     setFlashMsg(msg);
     setFlashBad(false);
     setSavedFlash(true);
@@ -218,7 +218,7 @@ export default function SettingsModal({
   };
 
   const flashSaveFail = () => {
-    flashLine("Storage unavailable in this browser context", true);
+    flashLine("Is browser mein mehfooz karne ki sahulat band hai", true);
   };
 
   const persistProfile = (silent: boolean): boolean => {
@@ -242,11 +242,11 @@ export default function SettingsModal({
       .then((p) => {
         if (p) onMemoryChanged?.(p);
         setProfSave("saved");
-        flashSaved("Profile saved");
+        flashSaved("Profile save ho gayi ✓");
       })
       .catch(() => {
         setProfSave("error");
-        flashLine("Could not save profile", true);
+        flashLine("Profile save nahi ho saki", true);
       });
     return true;
   };
@@ -272,10 +272,10 @@ export default function SettingsModal({
         subjects: subjectsList,
       });
       setMemSave("saved");
-      flashSaved("Memory updated");
+      flashSaved("Memory update ho gayi ✓");
     } else {
       setMemSave("error");
-      flashLine("Failed to update memory", true);
+      flashLine("Memory update nahi ho saki", true);
     }
   };
 
@@ -301,8 +301,8 @@ export default function SettingsModal({
       onEnd: () => setSampleVoice(null),
       onError: () => {
         setSampleVoice(null);
-        flashLine("Previewing with device voice", true);
-        speakBilingual("Voice preview active.", {
+        flashLine("Device ki awaaz par sunaya ja raha hai", true);
+        speakBilingual("Assalam-o-Alaikum, awaaz ka namuna chal raha hai.", {
           gender: genderOfVoiceId(id),
         });
       },
@@ -315,14 +315,14 @@ export default function SettingsModal({
       flashSaveFail();
       return;
     }
-    flashSaved(`Voice: ${id}`);
+    flashSaved(`Awaaz chuni gayi: ${id}`);
   };
 
   const handleBackup = async () => {
     setBackupBusy(true);
     try {
       const n = await downloadBackup();
-      flashLine(`Exported ${n} chat${n === 1 ? "" : "s"}`, false, 3400);
+      flashLine(`${n} guftagu backup ho gayi`, false, 3400);
     } catch {
       flashSaveFail();
     } finally {
@@ -338,14 +338,14 @@ export default function SettingsModal({
     try {
       const r = await restoreFromBackupFile(file);
       if (r.error === "bad-file") {
-        flashLine("Invalid backup file", true);
+        flashLine("Yeh backup file durust nahi lagti", true);
       } else if (r.error === "unreadable") {
-        flashLine("Could not read file", true);
+        flashLine("Yeh file parhi nahi ja saki", true);
       } else if (r.imported === 0) {
-        flashLine("No new chats found in backup", false);
+        flashLine("Backup mein koi nayi guftagu nahi mili", false);
       } else {
         flashLine(
-          `Imported ${r.imported} chat${r.imported === 1 ? "" : "s"}`,
+          `${r.imported} guftagu wapis aa gayi`,
           false,
           3400
         );
@@ -365,14 +365,13 @@ export default function SettingsModal({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
 
   if (!open) return null;
 
-  const accountHint = authUser?.email || "Not signed in";
+  const accountHint = authUser?.email || "Account link nahi hai";
   const profileHint = profile.name.trim() || "Optional";
-  const backupHint = `${backupCount} local chat${backupCount === 1 ? "" : "s"}`;
+  const backupHint = `${backupCount} saved chats`;
   const modelsHint = PAPER_MODELS.find((m) => m.id === paperModel)?.label || "Smart Auto";
 
   const memoryFactCount = (() => {
@@ -387,16 +386,25 @@ export default function SettingsModal({
       memoryProfile.subjects?.length ? "1" : "",
     ].filter(Boolean).length;
   })();
-  const memoryHint = memoryFactCount > 0 ? `${memoryFactCount} saved` : "Empty";
+  const memoryHint = memoryFactCount > 0 ? `${memoryFactCount} details saved` : "Abhi khali hai";
   const voiceGender: VoiceGender = genderOfVoiceId(voiceId);
-  const voiceHint = `${voiceId} · ${autoSpeak ? "Auto on" : "Manual"}`;
+  const voiceHint = `${voiceId} · ${autoSpeak ? "Auto-speak On" : "Button dabane par"}`;
 
-  const detectedHost = typeof window !== "undefined" ? window.location.hostname : "ais-dev-x4m66aqafvuqwidxsodvdr-70603405022.us-east1.run.app";
+  const fallbackDevHost = "ais-dev-cneahx32ykjiy2gajjsvgd-486013250841.asia-east1.run.app";
+  const detectedHost = typeof window !== "undefined" ? window.location.hostname : fallbackDevHost;
   const firebaseSettingsUrl = "https://console.firebase.google.com/project/gdp-event-whl7fr/authentication/settings";
-  const cloudRunDomains = [
-    "ais-dev-x4m66aqafvuqwidxsodvdr-70603405022.us-east1.run.app",
-    "ais-pre-x4m66aqafvuqwidxsodvdr-70603405022.us-east1.run.app",
-  ];
+  const cloudRunDomains = (() => {
+    if (detectedHost.startsWith("ais-dev-")) {
+      return [detectedHost, detectedHost.replace(/^ais-dev-/, "ais-pre-")];
+    }
+    if (detectedHost.startsWith("ais-pre-")) {
+      return [detectedHost.replace(/^ais-pre-/, "ais-dev-"), detectedHost];
+    }
+    return [
+      fallbackDevHost,
+      "ais-pre-cneahx32ykjiy2gajjsvgd-486013250841.asia-east1.run.app",
+    ];
+  })();
 
   const accountPane = (
     <section aria-label="Account" role="tabpanel" className="space-y-4">
@@ -418,17 +426,17 @@ export default function SettingsModal({
             )}
             <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <p className="text-[14px] font-bold text-zinc-900 truncate">
+                <p className="text-[15px] font-bold text-zinc-900 truncate">
                   {authUser.displayName || "Google Account"}
                 </p>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800">
-                  <Check className="w-3 h-3" /> Signed in
+                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
+                  <Check className="w-3 h-3" /> Jora hua
                 </span>
               </div>
-              <p className="text-[12px] text-zinc-500 truncate">{authUser.email}</p>
-              <p className="text-[11px] font-medium text-emerald-700 mt-1">
-                {cloudPapersCount} paper{cloudPapersCount === 1 ? "" : "s"} synced in Firestore
-                {lastSyncedAt ? " · Connected" : ""}
+              <p className="text-[12.5px] text-zinc-600 truncate">{authUser.email}</p>
+              <p className="text-[12px] font-medium text-emerald-700 mt-1">
+                {cloudPapersCount} papers cloud par save hain
+                {lastSyncedAt ? " · Synced" : ""}
               </p>
             </div>
           </div>
@@ -438,9 +446,9 @@ export default function SettingsModal({
               <ShieldCheck className="w-5 h-5" />
             </span>
             <div className="min-w-0 flex-1">
-              <p className="text-[14px] font-bold text-zinc-900">Google Account Sync</p>
-              <p className="text-[12px] text-zinc-500 mt-0.5 leading-snug">
-                Connect your Google account to sync papers, remember teacher profile settings, and access documents across devices.
+              <p className="text-[15px] font-bold text-zinc-900">Google Account se Save Karein</p>
+              <p className="text-[13px] text-zinc-600 mt-0.5 leading-snug">
+                Apna Google account link karein taake papers, school ka naam aur settings har phone ya computer par safe rahein.
               </p>
             </div>
           </div>
@@ -453,7 +461,7 @@ export default function SettingsModal({
           role="alert"
         >
           <div className="flex items-center gap-2 font-bold text-red-800">
-            <span>Sign-in Notice</span>
+            <span>Sign-in ki Ittila</span>
           </div>
           <p className="leading-relaxed">{authError}</p>
         </div>
@@ -468,10 +476,10 @@ export default function SettingsModal({
                 type="button"
                 onClick={onSyncCloud}
                 disabled={cloudSyncing || authBusy}
-                className="h-11 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-2 transition disabled:opacity-60 cursor-pointer shadow-sm"
+                className="min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13px] font-bold flex items-center gap-2 transition disabled:opacity-60 cursor-pointer shadow-sm"
               >
                 <RefreshCw className={`w-4 h-4 ${cloudSyncing ? "animate-spin" : ""}`} />
-                {cloudSyncing ? "Syncing…" : "Sync Cloud Papers"}
+                {cloudSyncing ? "Sync ho raha hai…" : "Papers Sync Karein"}
               </button>
             )}
             {onGoogleSignOut && (
@@ -479,9 +487,9 @@ export default function SettingsModal({
                 type="button"
                 onClick={onGoogleSignOut}
                 disabled={authBusy}
-                className="h-11 px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-xs font-bold transition disabled:opacity-60 cursor-pointer"
+                className="min-h-[46px] px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-bold transition disabled:opacity-60 cursor-pointer"
               >
-                Sign out
+                Sign out (Bahar niklein)
               </button>
             )}
           </>
@@ -491,14 +499,14 @@ export default function SettingsModal({
               type="button"
               onClick={onGoogleSignIn}
               disabled={authBusy}
-              className="h-11 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-xs font-bold flex items-center gap-2.5 transition disabled:opacity-60 cursor-pointer shadow-sm"
+              className="min-h-[46px] px-5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13.5px] font-bold flex items-center gap-2.5 transition disabled:opacity-60 cursor-pointer shadow-sm"
             >
               {authBusy ? (
                 <Loader2 className="w-4 h-4 animate-spin" />
               ) : (
                 <ShieldCheck className="w-4 h-4 text-emerald-400" />
               )}
-              {authBusy ? "Opening Google Sign-in…" : "Sign in with Google"}
+              {authBusy ? "Google khul raha hai…" : "Google se Sign in karein"}
             </button>
           )
         )}
@@ -618,18 +626,18 @@ export default function SettingsModal({
 
   const profilePane = (
     <section aria-label="Profile" role="tabpanel">
-      <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
-        Used automatically for document headers and defaults.
+      <p className="text-[13px] leading-relaxed text-zinc-600 mb-3">
+        Aap ka naam aur school ka naam har naye paper ke header mein khud lag jata hai.
       </p>
-      <div className="space-y-2.5">
+      <div className="space-y-3">
         <div>
-          <label htmlFor="sd-prof-name" className="block text-[11px] font-semibold text-zinc-500 mb-1">
-            Name
+          <label htmlFor="sd-prof-name" className="block text-[12px] font-bold text-zinc-700 mb-1">
+            Aap ka Naam
           </label>
           <input
             id="sd-prof-name"
             className={inputCls}
-            placeholder="Your name"
+            placeholder="Masalan: Ustad Ahmad Ali"
             value={profile.name}
             onChange={(e) => {
               setProfile((p) => ({ ...p, name: e.target.value }));
@@ -640,13 +648,13 @@ export default function SettingsModal({
           />
         </div>
         <div>
-          <label htmlFor="sd-prof-school" className="block text-[11px] font-semibold text-zinc-500 mb-1">
-            Institution
+          <label htmlFor="sd-prof-school" className="block text-[12px] font-bold text-zinc-700 mb-1">
+            School ya Academy ka Naam
           </label>
           <input
             id="sd-prof-school"
             className={inputCls}
-            placeholder="School or organization"
+            placeholder="Masalan: Govt. High School Gulberg"
             value={profile.school}
             onChange={(e) => {
               setProfile((p) => ({ ...p, school: e.target.value }));
@@ -661,21 +669,21 @@ export default function SettingsModal({
             type="button"
             onClick={handleSaveProfile}
             disabled={profSave === "saving"}
-            className="h-11 px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold transition flex items-center gap-2 disabled:opacity-60 cursor-pointer"
-            aria-label="Save changes"
+            className="min-h-[46px] px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13.5px] font-bold transition flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+            aria-label="Changes save karein"
           >
             {profSave === "saving" ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-            Save
+            Save karein
           </button>
           {profSave === "saved" && (
-            <span className="text-[12px] font-bold text-emerald-700 flex items-center gap-1" role="status">
+            <span className="text-[13px] font-bold text-emerald-700 flex items-center gap-1" role="status">
               <CheckCircle2 className="w-4 h-4" />
-              Saved
+              Save ho gaya
             </span>
           )}
           {profSave === "error" && (
-            <span className="text-[12px] font-bold text-red-700" role="alert">
-              Save failed
+            <span className="text-[13px] font-bold text-red-700" role="alert">
+              Save nahi ho saka
             </span>
           )}
         </div>
@@ -683,58 +691,58 @@ export default function SettingsModal({
           <button
             type="button"
             onClick={onRedoProfile}
-            className="min-h-[44px] w-full rounded-xl text-zinc-600 hover:text-zinc-900 hover:bg-zinc-50 text-[12px] font-semibold transition flex items-center justify-center gap-2 border border-zinc-200 mt-1 cursor-pointer"
+            className="min-h-[46px] w-full rounded-xl text-zinc-800 hover:text-zinc-900 hover:bg-zinc-50 text-[13px] font-semibold transition flex items-center justify-center gap-2 border border-zinc-200 mt-1 cursor-pointer"
           >
-            <UserRound className="w-4 h-4 text-zinc-400" />
-            Quick Setup
+            <UserRound className="w-4 h-4 text-zinc-600" />
+            Quick Setup Dobara Karein
           </button>
         )}
 
         <button
           type="button"
           onClick={() => setTab("voice")}
-          className="min-h-[44px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition cursor-pointer"
+          className="min-h-[48px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition cursor-pointer"
         >
-          <Volume2 className="w-4 h-4 text-zinc-400 shrink-0" />
+          <Volume2 className="w-4 h-4 text-zinc-600 shrink-0" />
           <span className="min-w-0 flex-1">
-            <span className="block text-[12.5px] font-semibold text-zinc-700 leading-tight">
-              Voice — {voiceId} ({voiceGender === "male" ? "Male" : "Female"})
+            <span className="block text-[13.5px] font-semibold text-zinc-800 leading-tight">
+              Awaaz — {voiceId} ({voiceGender === "male" ? "Mardana" : "Zanana"})
             </span>
-            <span className="block text-[10.5px] text-zinc-400 leading-tight mt-px">
-              Configure speech output
+            <span className="block text-[12px] text-zinc-600 leading-tight mt-px">
+              Bol kar sunane wali awaaz chunein
             </span>
           </span>
-          <ChevronRight className="w-4 h-4 text-zinc-300 shrink-0" />
+          <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
         </button>
 
         <a
           href="/thinking-remodel.md"
           target="_blank"
           rel="noreferrer"
-          className="min-h-[44px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition"
+          className="min-h-[48px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition"
         >
-          <Eye className="w-4 h-4 text-zinc-400 shrink-0" />
+          <Eye className="w-4 h-4 text-zinc-600 shrink-0" />
           <span className="min-w-0 flex-1">
-            <span className="block text-[12.5px] font-semibold text-zinc-700 leading-tight">
-              Architecture Notes
+            <span className="block text-[13.5px] font-semibold text-zinc-800 leading-tight">
+              Takneeki Tafseel (Notes)
             </span>
-            <span className="block text-[10.5px] text-zinc-400 leading-tight mt-px">
-              Reasoning and document pipeline spec
+            <span className="block text-[12px] text-zinc-600 leading-tight mt-px">
+              System aur paper tayyari ka tareeqa
             </span>
           </span>
-          <ExternalLink className="w-4 h-4 text-zinc-300 shrink-0" />
+          <ExternalLink className="w-4 h-4 text-zinc-500 shrink-0" />
         </a>
       </div>
     </section>
   );
 
   const voicePane = (
-    <section aria-label="Voice" role="tabpanel">
-      <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
-        Choose the active voice for live conversations and read-aloud responses.
+    <section aria-label="Awaaz (Voice)" role="tabpanel">
+      <p className="text-[13px] leading-relaxed text-zinc-600 mb-3">
+        Baat-cheet aur paper parh kar sunane ke liye pasandeeda awaaz chunein.
       </p>
 
-      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Voice category">
+      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Awaaz ki qisam">
         {(["male", "female"] as VoiceGender[]).map((g) => {
           const selected = voiceGender === g;
           return (
@@ -747,26 +755,26 @@ export default function SettingsModal({
                 const first = GEMINI_VOICES.find((v) => v.gender === g);
                 if (first) pickVoice(first.id);
               }}
-              className={`min-h-[48px] rounded-xl border text-[13px] font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
+              className={`min-h-[48px] rounded-xl border text-[13.5px] font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
                 selected
                   ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
-                  : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                  : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
               }`}
             >
               <UserRound className="w-4 h-4 shrink-0" />
-              {g === "male" ? "Male" : "Female"}
+              {g === "male" ? "Mardana Awaaz" : "Zanana Awaaz"}
             </button>
           );
         })}
       </div>
 
-      <div className="mt-2.5 space-y-1.5" role="radiogroup" aria-label="Voice options">
+      <div className="mt-2.5 space-y-1.5" role="radiogroup" aria-label="Awaaz ke options">
         {GEMINI_VOICES.map((v) => {
           const selected = voiceId === v.id;
           const busy = sampleVoice === v.id;
           const pickCls = selected
             ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
-            : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50";
+            : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50";
           return (
             <div key={v.id} className="flex items-stretch gap-1.5">
               <button
@@ -776,12 +784,12 @@ export default function SettingsModal({
                 onClick={() => pickVoice(v.id)}
                 className={`min-h-[48px] flex-1 min-w-0 rounded-xl border px-3 py-1.5 text-left transition flex flex-col justify-center cursor-pointer ${pickCls}`}
               >
-                <span className="text-[13px] font-bold leading-tight truncate">
-                  {v.id} · {v.gender === "male" ? "Male" : "Female"}
+                <span className="text-[13.5px] font-bold leading-tight truncate">
+                  {v.id} · {v.gender === "male" ? "Mardana" : "Zanana"}
                 </span>
                 <span
-                  className={`text-[11px] leading-tight mt-0.5 truncate ${
-                    selected ? "text-zinc-300" : "text-zinc-400"
+                  className={`text-[12px] leading-tight mt-0.5 truncate ${
+                    selected ? "text-zinc-200" : "text-zinc-600"
                   }`}
                 >
                   {v.note}
@@ -795,8 +803,8 @@ export default function SettingsModal({
                     ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
                     : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
                 }`}
-                title="Preview voice"
-                aria-label={`Preview ${v.id}`}
+                title="Awaaz sun kar dekhein"
+                aria-label={`${v.id} ki awaaz sunein`}
               >
                 <PlayCircle className="w-5 h-5 shrink-0" />
               </button>
@@ -806,13 +814,13 @@ export default function SettingsModal({
       </div>
 
       <div className="pt-3 mt-3 border-t border-zinc-100">
-        <label className="flex items-center justify-between gap-3 min-h-[44px] cursor-pointer select-none">
+        <label className="flex items-center justify-between gap-3 min-h-[46px] cursor-pointer select-none">
           <span className="min-w-0">
-            <span className="block text-[13px] font-semibold text-zinc-800 leading-tight">
-              Auto-speak
+            <span className="block text-[13.5px] font-semibold text-zinc-900 leading-tight">
+              Khud parh kar sunayen (Auto-speak)
             </span>
-            <span className="block text-[11px] text-zinc-400 leading-tight mt-0.5">
-              Automatically read replies aloud
+            <span className="block text-[12px] text-zinc-600 leading-tight mt-0.5">
+              Jawab aane par AI khud awaaz mein parh kar sunaye
             </span>
           </span>
           <input
@@ -824,7 +832,7 @@ export default function SettingsModal({
               setAutoSpeakState(on);
               if (setAutoSpeak(on)) {
                 if (!on) stopSpeaking();
-                flashSaved(on ? "Auto-speak enabled" : "Auto-speak disabled");
+                flashSaved(on ? "Khud bolna chalu ho gaya" : "Khud bolna band ho gaya");
               } else {
                 flashSaveFail();
               }
@@ -851,17 +859,17 @@ export default function SettingsModal({
     <section aria-label="Backup" role="tabpanel">
       <div className="flex items-center gap-3 rounded-2xl px-3.5 py-3 mb-3 border border-zinc-200 bg-zinc-50">
         <span
-          className="w-11 h-11 rounded-full bg-zinc-200 text-zinc-600 flex items-center justify-center shrink-0"
+          className="w-11 h-11 rounded-full bg-zinc-200 text-zinc-700 flex items-center justify-center shrink-0"
           aria-hidden="true"
         >
           <FileJson className="w-5 h-5" />
         </span>
         <div className="min-w-0">
-          <p className="text-[13.5px] font-bold text-zinc-900 leading-tight">
-            {backupCount} local chat{backupCount === 1 ? "" : "s"}
+          <p className="text-[14px] font-bold text-zinc-900 leading-tight">
+            {backupCount} saved chats
           </p>
-          <p className="text-[11px] text-zinc-500 leading-tight mt-0.5">
-            Export or restore conversations as portable JSON
+          <p className="text-[12px] text-zinc-600 leading-tight mt-0.5">
+            Apne sabhi papers ki backup file save karein ya purani file se wapis layein
           </p>
         </div>
       </div>
@@ -871,18 +879,18 @@ export default function SettingsModal({
           type="button"
           onClick={() => void handleBackup()}
           disabled={backupBusy || backupCount === 0}
-          className="h-11 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13px] font-bold transition flex items-center gap-2 cursor-pointer"
+          className="min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13.5px] font-bold transition flex items-center gap-2 cursor-pointer"
         >
           {backupBusy ? (
             <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
           ) : (
             <Download className="w-4 h-4" aria-hidden="true" />
           )}
-          Export Backup
+          Backup File Save Karein
         </button>
 
         <label
-          className={`h-11 px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-[13px] font-bold transition flex items-center gap-2 cursor-pointer ${
+          className={`min-h-[46px] px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 text-[13.5px] font-bold transition flex items-center gap-2 cursor-pointer ${
             restoreBusy ? "opacity-60 pointer-events-none" : ""
           }`}
         >
@@ -891,7 +899,7 @@ export default function SettingsModal({
           ) : (
             <Upload className="w-4 h-4" aria-hidden="true" />
           )}
-          Import Backup
+          Backup File Wapis Layein
           <input
             type="file"
             accept="application/json,.json"
@@ -904,24 +912,24 @@ export default function SettingsModal({
   );
 
   const modelsPane = (
-    <section aria-label="Models" role="tabpanel">
-      <p className="text-[12px] leading-relaxed text-zinc-500 mb-3">
-        Choose engines for paper generation, chat responses, and reasoning depth.
+    <section aria-label="AI Model" role="tabpanel">
+      <p className="text-[13px] leading-relaxed text-zinc-600 mb-3">
+        Paper likhne, chat karne aur thinking depth ke liye apna AI model chunein.
       </p>
 
       <div className="rounded-xl border border-zinc-200 bg-white px-3.5 py-3">
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           <label className="block min-w-0">
-            <span className="block text-[10.5px] font-semibold text-zinc-500 pb-0.5">
-              Paper
+            <span className="block text-[12px] font-semibold text-zinc-700 pb-1">
+              Paper Model
             </span>
             <select
               value={paperModel ?? ""}
               onChange={(e) => {
                 onPaperModelChange?.(e.target.value);
-                flashSaved("Paper engine updated");
+                flashSaved("Paper model change ho gaya");
               }}
-              className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 cursor-pointer"
+              className="w-full h-11 rounded-lg border border-zinc-300 bg-white px-2.5 text-[13px] font-semibold text-zinc-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 cursor-pointer"
             >
               {PAPER_MODELS.map((m) => (
                 <option key={m.id} value={m.id} title={m.desc}>
@@ -931,16 +939,16 @@ export default function SettingsModal({
             </select>
           </label>
           <label className="block min-w-0">
-            <span className="block text-[10.5px] font-semibold text-zinc-500 pb-0.5">
-              Chat
+            <span className="block text-[12px] font-semibold text-zinc-700 pb-1">
+              Chat Model
             </span>
             <select
               value={chatModel ?? ""}
               onChange={(e) => {
                 onChatModelChange?.(e.target.value);
-                flashSaved("Chat engine updated");
+                flashSaved("Chat model change ho gaya");
               }}
-              className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 cursor-pointer"
+              className="w-full h-11 rounded-lg border border-zinc-300 bg-white px-2.5 text-[13px] font-semibold text-zinc-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 cursor-pointer"
             >
               {CHAT_MODELS.map((m) => (
                 <option key={m.id} value={m.id} title={m.desc}>
@@ -950,16 +958,16 @@ export default function SettingsModal({
             </select>
           </label>
           <label className="block min-w-0">
-            <span className="block text-[10.5px] font-semibold text-zinc-500 pb-0.5">
-              Depth
+            <span className="block text-[12px] font-semibold text-zinc-700 pb-1">
+              Thinking Level
             </span>
             <select
               value={thinkingLevel ?? "auto"}
               onChange={(e) => {
                 onThinkingLevelChange?.(e.target.value);
-                flashSaved("Depth updated");
+                flashSaved("Thinking level change ho gaya");
               }}
-              className="w-full h-10 rounded-lg border border-zinc-200 bg-white px-2 text-[12px] font-semibold text-zinc-700 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 cursor-pointer"
+              className="w-full h-11 rounded-lg border border-zinc-300 bg-white px-2.5 text-[13px] font-semibold text-zinc-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 cursor-pointer"
             >
               {THINKING_LEVELS.map((t) => (
                 <option key={t.id} value={t.id} title={t.desc}>
@@ -997,9 +1005,9 @@ export default function SettingsModal({
         setMemBoard("");
         setMemMedium("");
         setMemSubjects("");
-        flashSaved("Memory cleared");
+        flashSaved("Memory clear ho gayi");
       } else {
-        flashLine("Could not clear memory", true);
+        flashLine("Memory clear nahi ho saki", true);
       }
     } finally {
       setClearBusy(false);
@@ -1008,53 +1016,53 @@ export default function SettingsModal({
   };
 
   const memoryPane = (
-    <section className="space-y-3" aria-label="Memory">
+    <section className="space-y-3" aria-label="Saved Memory">
       <div>
-        <p className="text-[12px] text-zinc-500 leading-relaxed">
-          Stored defaults applied automatically across chats. Prompt instructions always override these values.
+        <p className="text-[13px] text-zinc-600 leading-relaxed">
+          Yeh details har naye paper mein khud lag jati hain. Aap jab chahein message mein bhi change kar sakte hain.
         </p>
       </div>
 
       {/* Inline editable defaults */}
       <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
         <div>
-          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">Class / Grade</label>
+          <label className="block text-[12px] font-semibold text-zinc-700 mb-1">Class</label>
           <input
             className={inputCls}
-            placeholder="e.g. Class 9"
+            placeholder="Jaise: Class 9"
             value={memClass}
             onChange={(e) => setMemClass(e.target.value)}
             maxLength={60}
           />
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">Board</label>
+          <label className="block text-[12px] font-semibold text-zinc-700 mb-1">Board</label>
           <input
             className={inputCls}
-            placeholder="e.g. BSEK"
+            placeholder="Jaise: BSEK / Lahore Board"
             value={memBoard}
             onChange={(e) => setMemBoard(e.target.value)}
             maxLength={80}
           />
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">Medium</label>
+          <label className="block text-[12px] font-semibold text-zinc-700 mb-1">Language (Medium)</label>
           <select
             className={inputCls}
             value={memMedium}
             onChange={(e) => setMemMedium(e.target.value)}
           >
             <option value="">Auto</option>
-            <option value="english">English</option>
-            <option value="urdu">Urdu</option>
-            <option value="sindhi">Sindhi</option>
+            <option value="english">English Medium</option>
+            <option value="urdu">Urdu Medium</option>
+            <option value="sindhi">Sindhi Medium</option>
           </select>
         </div>
         <div>
-          <label className="block text-[11px] font-semibold text-zinc-500 mb-1">Subjects</label>
+          <label className="block text-[12px] font-semibold text-zinc-700 mb-1">Subjects</label>
           <input
             className={inputCls}
-            placeholder="Math, Science"
+            placeholder="Jaise: Islamiat, Urdu, Science"
             value={memSubjects}
             onChange={(e) => setMemSubjects(e.target.value)}
             maxLength={140}
@@ -1067,19 +1075,19 @@ export default function SettingsModal({
           type="button"
           onClick={() => void handleSaveMemoryFields()}
           disabled={memSave === "saving"}
-          className="h-10 px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer"
+          className="min-h-[44px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13px] font-bold flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer"
         >
           {memSave === "saving" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-          Save Memory
+          Memory Save Karein
         </button>
 
         <Link
           href="/memory"
           onClick={close}
-          className="h-10 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition"
+          className="min-h-[44px] px-3.5 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-semibold flex items-center gap-1.5 transition"
         >
-          <Database className="w-3.5 h-3.5 text-zinc-500" />
-          Rules
+          <Database className="w-3.5 h-3.5 text-zinc-600" />
+          Saved Rules Dekhein
         </Link>
 
         {(memoryFactCount > 0 || activeContextRows.length > 0) && (
@@ -1087,21 +1095,21 @@ export default function SettingsModal({
             type="button"
             onClick={() => void handleClearMemory()}
             disabled={clearBusy}
-            className={`h-10 px-3.5 rounded-xl border text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer ${
+            className={`min-h-[44px] px-3.5 rounded-xl border text-[13px] font-bold flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer ${
               clearArm
                 ? "border-red-600 bg-red-600 text-white hover:bg-red-700"
                 : "border-red-200 bg-white text-red-700 hover:bg-red-50"
             }`}
           >
             {clearBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-            {clearArm ? "Confirm Clear" : "Clear"}
+            {clearArm ? "Haan, Clear Karein" : "Clear Karein"}
           </button>
         )}
       </div>
 
       {memoryProfile?.role && (
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 flex items-center gap-2 text-xs text-zinc-700">
-          <Layers className="w-3.5 h-3.5 text-zinc-400 shrink-0" />
+        <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 flex items-center gap-2 text-[13px] text-zinc-800">
+          <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
           <span className="font-semibold">Role:</span>
           <span>{onboardingLabel("role", memoryProfile.role)}</span>
         </div>
@@ -1109,14 +1117,14 @@ export default function SettingsModal({
 
       {activeContextRows.length > 0 && (
         <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-2.5">
-          <p className="text-[10.5px] font-bold uppercase tracking-wide text-emerald-700 mb-1.5">
-            Active Chat
+          <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-800 mb-1.5">
+            Current Chat
           </p>
           <div className="space-y-1">
             {activeContextRows.map(({ label, value, icon: Icon }) => (
-              <div key={label} className="flex items-center gap-2 text-xs text-zinc-800">
+              <div key={label} className="flex items-center gap-2 text-[13px] text-zinc-800">
                 <Icon className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                <span className="font-semibold text-zinc-500">{label}:</span>
+                <span className="font-semibold text-zinc-600">{label}:</span>
                 <span className="font-semibold truncate">{value}</span>
               </div>
             ))}
@@ -1201,11 +1209,11 @@ export default function SettingsModal({
     hint: () => string;
   }[] = [
     { id: "account", label: "Account", icon: ShieldCheck, hint: () => accountHint },
-    { id: "profile", label: "Profile", icon: UserRound, hint: () => profileHint },
-    { id: "memory", label: "Memory", icon: Brain, hint: () => memoryHint },
+    { id: "profile", label: "Profile & School", icon: UserRound, hint: () => profileHint },
+    { id: "memory", label: "Saved Memory", icon: Brain, hint: () => memoryHint },
     { id: "voice", label: "Voice", icon: Volume2, hint: () => voiceHint },
     { id: "backup", label: "Backup", icon: Download, hint: () => backupHint },
-    { id: "models", label: "Models", icon: BrainCircuit, hint: () => modelsHint },
+    { id: "models", label: "AI Model", icon: BrainCircuit, hint: () => modelsHint },
     { id: "about", label: "About", icon: School, hint: () => "Syed Shah Bajid" },
   ];
 
@@ -1221,11 +1229,11 @@ export default function SettingsModal({
 
   const PANE_LABEL: Record<Tab, string> = {
     account: "Account",
-    profile: "Profile",
-    memory: "Memory",
+    profile: "Profile & School",
+    memory: "Saved Memory",
     voice: "Voice",
     backup: "Backup",
-    models: "Models",
+    models: "AI Model",
     about: "About",
   };
 
@@ -1240,7 +1248,7 @@ export default function SettingsModal({
         type="button"
         className="absolute inset-0 bg-black/40 backdrop-blur-[2px] animate-fade-in cursor-default"
         onClick={close}
-        aria-label="Close settings"
+        aria-label="Settings band karein"
         tabIndex={-1}
       />
       <div
@@ -1248,25 +1256,25 @@ export default function SettingsModal({
         style={{ scrollbarWidth: "thin" }}
       >
         <nav
-          className="hidden sm:flex sm:flex-col w-[210px] shrink-0 border-r border-zinc-100 bg-zinc-50/60 py-3 px-2 overflow-y-auto"
+          className="hidden sm:flex sm:flex-col w-[224px] shrink-0 border-r border-zinc-100 bg-zinc-50/60 py-3 px-2 overflow-y-auto"
           aria-label="Settings sections"
         >
-          <p className="px-3 pt-1 pb-2 text-[15px] font-bold text-zinc-900">Settings</p>
+          <p className="px-3 pt-1 pb-2 text-[16px] font-bold text-zinc-900">Settings</p>
           {SECTION_DEFS.map(({ id, label, icon: Icon, hint }) => (
             <button
               key={id}
               type="button"
               onClick={() => setTab(id)}
               aria-current={tab === id ? "true" : undefined}
-              className={`w-full min-h-[44px] px-3 rounded-xl text-left flex items-center gap-2.5 transition cursor-pointer ${
-                tab === id ? "bg-zinc-200/80 text-zinc-900" : "text-zinc-600 hover:bg-zinc-100"
+              className={`w-full min-h-[46px] px-3 rounded-xl text-left flex items-center gap-2.5 transition cursor-pointer ${
+                tab === id ? "bg-zinc-200/80 text-zinc-900" : "text-zinc-700 hover:bg-zinc-100"
               }`}
               aria-label={`${label} settings`}
             >
               <Icon className="w-4 h-4 shrink-0" />
               <span className="min-w-0 flex-1">
-                <span className="block text-[13px] font-semibold leading-tight">{label}</span>
-                <span className="block text-[10.5px] text-zinc-400 leading-tight truncate mt-px">
+                <span className="block text-[13.5px] font-semibold leading-tight">{label}</span>
+                <span className="block text-[11.5px] text-zinc-600 leading-tight truncate mt-px">
                   {hint()}
                 </span>
               </span>
@@ -1280,40 +1288,40 @@ export default function SettingsModal({
               <button
                 type="button"
                 onClick={() => setTab(null)}
-                className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-                aria-label="Back to settings"
+                className="w-11 h-11 rounded-xl flex items-center justify-center text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+                aria-label="Wapas Settings par"
               >
                 <svg viewBox="0 0 24 24" className="w-5 h-5" fill="none" aria-hidden="true">
                   <path d="M15 5l-7 7 7 7" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
             ) : (
-              <span className="w-9" aria-hidden />
+              <span className="w-11" aria-hidden />
             )}
-            <h2 className="flex-1 text-[15px] font-bold text-zinc-900">
+            <h2 className="flex-1 text-[16px] font-bold text-zinc-900">
               {tab === null ? "Settings" : PANE_LABEL[tab]}
             </h2>
             <button
               type="button"
               onClick={close}
-              className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition"
-              aria-label="Close settings"
+              className="w-11 h-11 rounded-xl flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+              aria-label="Settings band karein"
             >
-              <X className="w-[18px] h-[18px]" />
+              <X className="w-5 h-5" />
             </button>
           </div>
 
           <div className="hidden sm:flex items-center justify-between px-5 pt-4 pb-1">
-            <h2 className="text-[15px] font-bold text-zinc-900">
+            <h2 className="text-[16px] font-bold text-zinc-900">
               {tab === null ? "Settings" : PANE_LABEL[tab]}
             </h2>
             <button
               type="button"
               onClick={close}
-              className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-700 hover:bg-zinc-100 transition cursor-pointer"
-              aria-label="Close settings"
+              className="w-11 h-11 rounded-xl flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+              aria-label="Settings band karein"
             >
-              <X className="w-[18px] h-[18px]" />
+              <X className="w-5 h-5" />
             </button>
           </div>
 
@@ -1331,20 +1339,20 @@ export default function SettingsModal({
                       role="tab"
                       aria-selected={false}
                       onClick={() => setTab(id)}
-                      className="w-full min-h-[56px] px-2.5 py-3 flex items-center gap-3 text-left hover:bg-zinc-50 rounded-xl transition"
+                      className="w-full min-h-[58px] px-2.5 py-3 flex items-center gap-3 text-left hover:bg-zinc-50 rounded-xl transition cursor-pointer"
                     >
-                      <span className="w-8 h-8 shrink-0 rounded-lg bg-zinc-100 text-zinc-500 flex items-center justify-center">
-                        <Icon className="w-[17px] h-[17px]" />
+                      <span className="w-9 h-9 shrink-0 rounded-lg bg-zinc-100 text-zinc-700 flex items-center justify-center">
+                        <Icon className="w-[18px] h-[18px]" />
                       </span>
                       <span className="flex-1 min-w-0">
-                        <span className="block text-[14px] font-semibold text-zinc-900 leading-tight">
+                        <span className="block text-[15px] font-semibold text-zinc-900 leading-tight">
                           {label}
                         </span>
-                        <span className="block text-[11.5px] text-zinc-400 leading-tight truncate mt-0.5">
+                        <span className="block text-[12.5px] text-zinc-600 leading-tight truncate mt-0.5">
                           {hint()}
                         </span>
                       </span>
-                      <ChevronRight className="w-4 h-4 text-zinc-300 shrink-0" />
+                      <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
                     </button>
                   </li>
                 ))}

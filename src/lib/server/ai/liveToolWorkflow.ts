@@ -236,6 +236,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       emit: () => {},
     });
 
+    const rawReply = String(updated.messages[updated.messages.length - 1]?.text || "");
     const doc = isDocumentArtifact(updated.document) ? updated.document : null;
     return {
       ok: true,
@@ -252,10 +253,14 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       result: {
         status: doc ? "landed" : "replied",
         session_id: updated.id,
+        doc_id: doc?.doc_id,
+        title: doc?.title,
+        version: doc?.current,
+        pages: doc?.pages,
         spoken_response_prompt: doc
-          ? `Document "${doc.title || "paper"}" (${doc.pages} page(s)) is ready on screen. Confirm aloud in 1-2 sentences matching the user's language.`
-          : "Update applied in chat. Confirm aloud briefly matching the user's language.",
-        reply: updated.messages[updated.messages.length - 1]?.text || "",
+          ? `Document "${doc.title || "paper"}" (${doc.pages} page(s)) is now visible on screen. Confirm briefly aloud in 1-2 warm sentences matching the user's language (no markdown or long summary).`
+          : "Update applied in chat. Confirm briefly aloud in 1 sentence matching the user's language.",
+        reply: rawReply.slice(0, 480),
       },
     };
   }

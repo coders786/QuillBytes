@@ -180,6 +180,15 @@ export default function SavedDocsPanel({
     return () => window.clearTimeout(t);
   }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") onClose();
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [open, onClose]);
+
   const list = useMemo(() => rows || [], [rows]);
 
   if (!open) return null;
@@ -189,43 +198,43 @@ export default function SavedDocsPanel({
       className="fixed inset-0 z-[70] flex items-end sm:items-center justify-center sm:p-4"
       role="dialog"
       aria-modal="true"
-      aria-label="My Saved Documents"
+      aria-label="Saved Documents"
     >
       <button
         className="absolute inset-0 bg-black/40 backdrop-blur-[2px] animate-fade-in"
         onClick={onClose}
-        aria-label="My Saved Documents band karein"
+        aria-label="Saved Documents band karein"
         tabIndex={-1}
       />
       <div className="relative w-full sm:max-w-lg h-[86vh] sm:h-[76vh] bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl overflow-hidden animate-slide-up-card flex flex-col">
         <div className="shrink-0 flex items-center gap-2.5 px-4 py-3.5 border-b border-zinc-100">
-          <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+          <span className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
             <FolderOpen className="w-4.5 h-4.5" />
           </span>
           <div className="min-w-0 flex-1">
-            <p className="text-[15px] font-bold text-zinc-900 leading-tight">My Saved Documents</p>
-            <p className="text-[11px] text-zinc-400 font-medium">
-              Aap ke banaye hue tamam documents — is app mein mehfooz
+            <p className="text-[16px] font-bold text-zinc-900 leading-tight">Saved Documents</p>
+            <p className="text-[12.5px] text-zinc-600 font-medium">
+              Aap ke banaye hue sabhi papers aur documents yahan save hain
             </p>
           </div>
           <button
             onClick={onClose}
-            className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="Close"
-            aria-label="My Saved Documents band karein"
+            className="w-11 h-11 rounded-xl flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition cursor-pointer"
+            title="Band karein"
+            aria-label="Saved Documents band karein"
           >
-            <X className="w-[18px] h-[18px]" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll px-3 py-3">
           {rows === null ? (
-            <div className="py-10 flex items-center justify-center text-zinc-400">
+            <div className="py-10 flex items-center justify-center text-zinc-500">
               <Loader2 className="w-5 h-5 animate-spin" />
             </div>
           ) : list.length === 0 ? (
-            <p className="px-4 py-10 text-center text-[13px] text-zinc-400 leading-relaxed">
-              Abhi koi document nahi — chat mein banaein, yahan hamesha ke liye mehfooz rahega.
+            <p className="px-4 py-10 text-center text-[14px] text-zinc-600 leading-relaxed">
+              Abhi koi document save nahi — chat mein banayen, yahan hamesha ke liye save rahega.
             </p>
           ) : (
             <ul className="space-y-2">
@@ -241,25 +250,25 @@ export default function SavedDocsPanel({
                       />
                       <button
                         onClick={() => onOpenDoc(row)}
-                        className="min-w-0 flex-1 text-left"
+                        className="min-w-0 flex-1 text-left cursor-pointer"
                       >
-                        <p className="text-[14.5px] font-bold text-zinc-900 truncate">
-                          {row.artifact.title || "Bina naam document"}
+                        <p className="text-[15px] font-bold text-zinc-900 truncate">
+                          {row.artifact.title || "Untitled Document"}
                         </p>
-                        <p suppressHydrationWarning className="text-[11px] text-zinc-400 font-medium truncate">
-                          Doc #{row.artifact.doc_id.replace(/^doc_/, "")} • v{v}
-                          {row.madeAt ? ` · banaya ${when(row.madeAt)}` : ""}
-                          {row.restored ? " · vault se wapis" : ""}
+                        <p suppressHydrationWarning className="text-[12px] text-zinc-600 font-medium truncate">
+                          v{v}
+                          {row.madeAt ? ` · ${when(row.madeAt)}` : ""}
+                          {row.restored ? " · backup se restore" : ""}
                         </p>
-                        <p className="text-[11px] text-zinc-500 font-medium truncate">
-                          chat: {row.chatTitle}
+                        <p className="text-[12px] text-zinc-600 font-medium truncate">
+                          Chat: {row.chatTitle}
                         </p>
                       </button>
                       <button
                         onClick={() => onShare(row)}
-                        className="shrink-0 w-11 h-11 rounded-xl bg-green-600 hover:bg-green-700 text-white flex items-center justify-center transition"
+                        className="shrink-0 w-11 h-11 rounded-xl bg-green-600 hover:bg-green-700 text-white flex items-center justify-center transition cursor-pointer"
                         title="WhatsApp par bhejein — asli PDF file"
-                        aria-label="WhatsApp par bhejein — share this PDF"
+                        aria-label="WhatsApp par bhejein — yeh PDF bhejein"
                       >
                         <MessageCircle className="w-5 h-5" />
                       </button>
@@ -272,8 +281,8 @@ export default function SavedDocsPanel({
         </div>
 
         <div className="shrink-0 px-4 py-3 border-t border-zinc-100">
-          <p className="text-[10.5px] text-zinc-400 text-center leading-relaxed">
-            Koi bhi document kholein — phir WhatsApp par bhejein, Photo save karein ya PDF save karein.
+          <p className="text-[12.5px] text-zinc-600 text-center leading-relaxed">
+            Koi bhi document kholein — phir WhatsApp par bhejein, Photo save karein ya PDF download karein.
           </p>
         </div>
       </div>

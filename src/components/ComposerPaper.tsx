@@ -244,7 +244,6 @@ export default function ComposerPaper({
       onPagesChange?.(p);
     }, 60);
     return () => window.clearTimeout(id);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [paper]);
 
   const header = paper?.header;

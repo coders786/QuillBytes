@@ -263,7 +263,7 @@ export default function BatchReviewPage() {
         }
       }
     } catch (e: any) {
-      console.error(e);
+      console.warn("Batch load failed:", e);
       setLoadError(
         `${e?.message || "This batch could not be loaded"} — it may no longer exist on the current server instance (server instances keep isolated storage, so batches do not survive a redeploy). Head back to the Batches list and create a new one.`
       );
@@ -373,7 +373,7 @@ export default function BatchReviewPage() {
           b.pages.find((p) => p.id === pageIdBefore) ?? b.pages[selectedPageIndex];
         if (page) await loadPageExtraction(page.id);
       } catch (e) {
-        console.error(e);
+        console.warn("Batch refresh after cancel failed:", e);
       }
     })();
   }
@@ -393,7 +393,7 @@ export default function BatchReviewPage() {
         await loadPageExtraction(page.id);
       }
     } catch (e) {
-      console.error(e);
+      console.warn("Batch refresh after extraction failed:", e);
     }
   }
 

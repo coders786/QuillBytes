@@ -3,8 +3,8 @@ import { store } from "./store";
 
 const WIZARD_ROLES: OnboardingOption[] = [
   { value: "school_teacher", label: "School Teacher" },
-  { value: "academy_ustad", label: "Tutor / Academy" },
-  { value: "home_tutor", label: "Parent / Home Tutor" },
+  { value: "academy_ustad", label: "Academy / Tuition Teacher" },
+  { value: "home_tutor", label: "Parents / Home Tutor" },
   { value: "student", label: "Student" },
 ];
 
@@ -27,16 +27,16 @@ const NODES: OnboardingNode[] = [
   {
     id: "who",
     field: "role",
-    prompt: "Select your role",
-    hint: "Used to tailor paper structure and defaults.",
+    prompt: "Aap ka role kya hai?",
+    hint: "Is se aap ke papers aur layouts aap ki zaroorat ke mutabiq ready honge.",
     kind: "single",
     options: WIZARD_ROLES,
   },
   {
     id: "setup",
     field: "medium",
-    prompt: "Default medium & institution",
-    hint: "Both are optional and can be changed anytime in Settings.",
+    prompt: "Language aur School ka Naam",
+    hint: "Dono optional hain — aap baad mein Settings se change kar sakte hain.",
     kind: "setup",
     options: MEDIUMS,
   },

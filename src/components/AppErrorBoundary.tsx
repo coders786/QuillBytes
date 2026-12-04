@@ -47,12 +47,12 @@ export class AppErrorBoundary extends Component<Props, State> {
       <div className="flex min-h-screen items-center justify-center bg-background p-4">
         <div className="w-full max-w-2xl rounded-xl border bg-card p-6 shadow-lg">
           <h1 className="mb-1 text-lg font-semibold">
-            {devOn ? "Render crash — raw error below" : "Something broke on the page"}
+            {devOn ? "Render crash — raw error below" : "Page mein ek error aa gaya"}
           </h1>
           <p className="mb-4 text-sm text-muted-foreground">
             {devOn
               ? "This is the dev view: the full stack and component tree are shown."
-              : "The page hit an unexpected error. Reload to recover."}
+              : "Screen par unexpected masla aa gaya hai. Neeche Reload button dabayein — aap ka data safe hai."}
           </p>
 
           {devOn && (
@@ -82,9 +82,9 @@ export class AppErrorBoundary extends Component<Props, State> {
             <button
               type="button"
               onClick={() => window.location.reload()}
-              className="rounded-lg bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90"
+              className="min-h-[44px] rounded-xl bg-zinc-900 px-5 py-2 text-sm font-bold text-white hover:bg-zinc-700"
             >
-              Reload the page
+              Page Reload karein
             </button>
             {!devOn && (
               <span className="self-center font-mono text-[10px] text-muted-foreground">

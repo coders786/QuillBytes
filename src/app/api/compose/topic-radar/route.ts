@@ -14,6 +14,10 @@ export async function GET(req: Request) {
     return NextResponse.json({ status: "empty", videos: [], pdfs: [], cached: false });
   }
 
+  if (!(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim()) {
+    return NextResponse.json({ status: "unconfigured", videos: [], pdfs: [], cached: false });
+  }
+
   try {
     const { ai } = getAiClient();
     const res = await runTopicRadarWorkflow(ai, { topic, classLevel, subject });

@@ -89,7 +89,6 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
     if (phase !== "done") return;
     const t = window.setTimeout(() => onDone(finalProfile), 2600);
     return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [phase, finalProfile]);
 
   const send = async (value: string | Record<string, string>) => {
@@ -97,7 +96,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
     setPhase("sending");
     const out = await answerOnboarding(question.id, value);
     if (!out) {
-      setErr("Could not save answer — try again.");
+      setErr("Jawab save nahi ho saka — dobara try karein.");
       setPhase("asking");
       return;
     }
@@ -116,7 +115,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
     setPhase("backing");
     const out = await backOnboarding();
     if (!out || !out.question) {
-      setErr("Could not go back — try again.");
+      setErr("Back nahi ja sake — dobara try karein.");
       setPhase("asking");
       return;
     }
@@ -130,7 +129,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
     setPhase("sending");
     const ok = await skipOnboarding();
     if (!ok) {
-      setErr("Could not skip — try again.");
+      setErr("Skip nahi ho saka — dobara try karein.");
       setPhase("asking");
       return;
     }
@@ -158,16 +157,16 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
           <span className="mx-auto mb-3 w-14 h-14 rounded-full bg-emerald-600 text-white flex items-center justify-center">
             <Check className="w-7 h-7" strokeWidth={3} />
           </span>
-          <p className="text-[17px] font-bold text-emerald-900">
-            Setup complete{p?.teacher_name ? `, ${p.teacher_name}` : ""}
+          <p className="text-[18px] font-bold text-emerald-950">
+            Settings save ho gayin ✓{p?.teacher_name ? ` — ${p.teacher_name}` : ""}
           </p>
           {bits.length > 0 && (
-            <p className="mt-1.5 text-[13px] text-emerald-800/80 font-medium leading-snug">
+            <p className="mt-1.5 text-[14px] text-emerald-900 font-medium leading-snug">
               {bits.join(" · ")}
             </p>
           )}
-          <p className="mt-2 text-[12.5px] text-emerald-700/70">
-            Preferences saved for upcoming documents.
+          <p className="mt-2 text-[13px] text-emerald-800">
+            Aane wale tamam papers ab isi hisab se banenge.
           </p>
         </div>
       </div>
@@ -204,8 +203,8 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
           <button
             onClick={() => void handleBack()}
             disabled={phase !== "asking"}
-            className="flex items-center gap-1 min-h-[44px] px-2.5 -ml-2.5 rounded-xl text-[13px] font-bold text-zinc-500 hover:text-zinc-800 hover:bg-zinc-100 transition disabled:opacity-40"
-            aria-label="Back"
+            className="flex items-center gap-1 min-h-[44px] px-3 -ml-2 rounded-xl text-[14px] font-bold text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40 cursor-pointer"
+            aria-label="Back jayein"
           >
             <ChevronLeft className="w-5 h-5" strokeWidth={2.5} />
             Back
@@ -213,8 +212,8 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
         ) : (
           <span className="min-h-[44px] px-2.5" aria-hidden="true" />
         )}
-        <span className="flex-1 text-center text-[12px] font-bold uppercase tracking-wide text-zinc-400">
-          Step {question.step}/{question.total}
+        <span className="flex-1 text-center text-[13px] font-bold uppercase tracking-wide text-zinc-600">
+          Step {question.step} / {question.total}
         </span>
         <span className="min-h-[44px] px-2.5 w-[74px]" aria-hidden="true" />
       </div>
@@ -233,7 +232,7 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
             {question.prompt}
           </h3>
           {question.hint && (
-            <p className="mt-1.5 text-[13px] text-zinc-500 leading-snug text-center">
+            <p className="mt-1.5 text-[14px] text-zinc-600 leading-snug text-center">
               {question.hint}
             </p>
           )}
@@ -303,32 +302,32 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
                 value={schoolDraft}
                 onChange={(e) => setSchoolDraft(e.target.value)}
                 maxLength={120}
-                className="mt-3 w-full min-h-[56px] rounded-2xl border border-zinc-200 bg-white px-4 text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
-                placeholder="Institution name (optional)"
-                aria-label="Institution name (optional)"
+                className="mt-3 w-full min-h-[56px] rounded-2xl border border-zinc-300 bg-white px-4 text-[16px] text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition"
+                placeholder="School ya academy ka naam (optional)"
+                aria-label="School ya academy ka naam (optional)"
               />
               <button
                 onClick={() => void send({ medium: mediumPick, school_name: schoolDraft.trim() })}
                 disabled={phase !== "asking"}
-                className="mt-4 min-h-[56px] w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-40 text-white text-[15.5px] font-bold transition flex items-center justify-center gap-2 cursor-pointer"
+                className="mt-4 min-h-[56px] w-full rounded-2xl bg-emerald-600 hover:bg-emerald-700 active:scale-[0.99] disabled:opacity-40 text-white text-[16px] font-bold transition flex items-center justify-center gap-2 cursor-pointer"
               >
                 {phase === "sending" ? (
                   <Loader2 className="w-4 h-4 animate-spin" />
                 ) : (
                   <>
                     <Check className="w-4 h-4" strokeWidth={3} />
-                    Continue
+                    Next karein
                   </>
                 )}
               </button>
-              <p className="mt-2 text-[12px] text-zinc-500 text-center leading-snug">
-                Optional — you can change these anytime in Settings.
+              <p className="mt-2 text-[13px] text-zinc-600 text-center leading-snug">
+                Optional hai — baad mein Settings se kabhi bhi change kar sakte hain.
               </p>
             </div>
           )}
 
           {err && (
-            <p className="mt-3 text-[12.5px] font-semibold text-red-700 text-center" role="alert">
+            <p className="mt-3 text-[13px] font-semibold text-red-700 text-center" role="alert">
               {err}
             </p>
           )}
@@ -339,10 +338,10 @@ export default function OnboardingFlow({ initialQuestion, onDone, onSkip, floati
         <button
           onClick={() => void handleSkip()}
           disabled={phase !== "asking"}
-          className="w-full min-h-[48px] rounded-2xl border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-700 text-[13.5px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
-          aria-label="Skip setup"
+          className="w-full min-h-[48px] rounded-2xl border border-zinc-300 bg-white hover:bg-zinc-100 text-zinc-800 text-[14px] font-bold transition flex items-center justify-center gap-1.5 cursor-pointer"
+          aria-label="Skip karein aur seedha shuru karein"
         >
-          Skip
+          Skip karein
         </button>
       </div>
     </div>

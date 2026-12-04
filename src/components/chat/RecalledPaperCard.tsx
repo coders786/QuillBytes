@@ -90,16 +90,16 @@ export default function RecalledPaperCard({
           >
             {[
               kindLabel,
-              when ? `made ${when}` : "",
+              when ? `banaya: ${when}` : "",
               metaBits.join(" · "),
-              event.period_missed ? "(date is older than you said)" : "",
+              event.period_missed ? "(yeh tarikh aap ke bataye waqt se purani hai)" : "",
             ]
               .filter(Boolean)
               .join(" · ")}
           </span>
           {event.chat_title && (
-            <span className="block text-[10px] text-zinc-400 font-medium truncate max-w-[240px] sm:max-w-xs">
-              from chat: {event.chat_title}
+            <span className="block text-[11px] text-zinc-600 font-medium truncate max-w-[240px] sm:max-w-xs">
+              guftagu: {event.chat_title}
             </span>
           )}
         </span>

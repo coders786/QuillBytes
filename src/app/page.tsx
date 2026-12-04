@@ -300,9 +300,9 @@ function friendlyError(e: unknown): string {
       "Engine thori dair ke liye aaram par hai — thori dair baad try karein."
     );
   }
-  if (/\b401\b|\b403\b|unauthorized|forbidden|permission|api.?key/.test(m)) {
+  if (/\b401\b|\b403\b|unauthorized|forbidden|permission|api.?key|not configured/.test(m)) {
     return (
-      "Access ka masla hai — thori dair baad koshish karein."
+      "AI service abhi ready nahi hai — thori dair baad dobara try karein." + devRaw
     );
   }
   if (/\b413\b|too.?large|payload|entity.?too.?big/.test(m)) {
@@ -400,18 +400,18 @@ function LandedThinkingChip({ text }: { text: string }) {
     <div className="w-full max-w-[92%] px-1">
       <button
         onClick={() => setOpen((o) => !o)}
-        className="flex items-center gap-1.5 text-[11px] font-semibold text-zinc-400 hover:text-zinc-600 transition"
+        className="min-h-[36px] flex items-center gap-1.5 text-[12px] font-semibold text-zinc-600 hover:text-zinc-900 transition"
         aria-expanded={open}
       >
-        <Brain className="w-3 h-3" aria-hidden />
-        Reasoning Details
+        <Brain className="w-3.5 h-3.5" aria-hidden />
+        Thinking details
         <ChevronDown
-          className={`w-3 h-3 transition-transform ${open ? "rotate-180" : ""}`}
+          className={`w-3.5 h-3.5 transition-transform ${open ? "rotate-180" : ""}`}
           aria-hidden
         />
       </button>
       {open && (
-        <div className="mt-1 max-h-44 overflow-y-auto sd-chat-scroll rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-[12px] leading-relaxed text-zinc-500 whitespace-pre-wrap">
+        <div className="mt-1 max-h-44 overflow-y-auto sd-chat-scroll rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-[12.5px] leading-relaxed text-zinc-700 whitespace-pre-wrap">
           {cleanThinking(text)}
         </div>
       )}
@@ -640,7 +640,6 @@ function AutoDismiss({ ms, k, children }: { ms: number; k?: string; children: Re
     setGone(false);
     const t = window.setTimeout(() => setGone(true), ms);
     return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ms, k]);
   if (gone) return null;
   return <>{children}</>;
@@ -863,6 +862,15 @@ export default function ChatPage() {
   // only door to a stronger engine.
   const [modelPickerOpen, setModelPickerOpen] = useState(false);
   const [savedViewer, setSavedViewer] = useState<SavedDocRow | null>(null);
+  const [zoomImg, setZoomImg] = useState<string | null>(null);
+  useEffect(() => {
+    if (!zoomImg) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setZoomImg(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [zoomImg]);
   const savedCaptureRef = useRef<A4CaptureHandle | null>(null);
   const savedPreviewRef = useRef<A4PreviewHandle | null>(null);
   // The share/save busy states (the card buttons and the inspector bar).
@@ -1151,15 +1159,15 @@ export default function ChatPage() {
       const eta = photo ? 120 : 30;
       const left = eta - elapsed;
       const tail = left > 0 ? ` · ~${left}s` : "";
-      const over = elapsed > eta + 60 ? " · taking a bit longer…" : "";
+      const over = elapsed > eta + 60 ? " · thora waqt aur lag raha hai…" : "";
       if (photo) {
-        if (elapsed < 12) return `Reading image…${tail}`;
-        if (elapsed < 35) return `Analyzing layout…${tail}`;
-        return `Writing document…${tail}${over}`;
+        if (elapsed < 12) return `Tasveer parh raha hoon…${tail}`;
+        if (elapsed < 35) return `Safhe ka naqsha dekh raha hoon…${tail}`;
+        return `Paper likh raha hoon…${tail}${over}`;
       }
-      if (elapsed < 10) return `Thinking…${tail}`;
-      if (elapsed < 30) return `Preparing paper…${tail}`;
-      return `Writing document…${tail}${over}`;
+      if (elapsed < 10) return `Soch raha hoon…${tail}`;
+      if (elapsed < 30) return `Paper tayyar ho raha hai…${tail}`;
+      return `Paper likh raha hoon…${tail}${over}`;
     },
     [elapsed]
   );
@@ -1262,7 +1270,6 @@ export default function ChatPage() {
         forgetSession(sid);
         void refreshSessions();
       });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // THE BACK-BUTTON FIX (#81, user report: "i went to home but the screen
@@ -2444,12 +2451,12 @@ export default function ChatPage() {
             [],
         },
       });
-      flashDeliveryPill("Saved! Check your Downloads folder.", 5000);
+      flashDeliveryPill("PDF mehfooz ho gayi! Downloads folder check karein.", 5000);
     } catch {
       try {
         previewRef.current?.print();
       } catch {
-        setError("The PDF didn't come through — try again in a moment.");
+        setError("PDF tayyar nahi ho saki — thori dair baad dobara koshish karein.");
       }
     } finally {
       setPdfBusy(false);
@@ -2477,13 +2484,13 @@ export default function ChatPage() {
         },
       });
       if (how === "downloaded") {
-        setToast("PDF saved — you can attach and share it anywhere.");
-        flashDeliveryPill("Saved! Check your Downloads folder.", 5000);
+        setToast("PDF mehfooz ho gayi — ab aap kahin bhi WhatsApp par bhej sakte hain.");
+        flashDeliveryPill("PDF mehfooz ho gayi! Downloads folder check karein.", 5000);
       } else if (how !== "cancelled") {
-        flashDeliveryPill("Shared!", 2500);
+        flashDeliveryPill("Bhej diya gaya ✓", 2500);
       }
     } catch {
-      setError("Sharing didn't go through — try again in a moment.");
+      setError("Share nahi ho saka — thori dair baad dobara koshish karein.");
     } finally {
       setShareBusy(false);
     }
@@ -2500,13 +2507,13 @@ export default function ChatPage() {
       if (!shots.length) shots = (await previewRef.current?.capturePages(HIGH_RES_SCALE)) || [];
       const how = await saveImageToGallery(shots, title);
       if (how === "downloaded") {
-        setToast("Picture saved — check your Downloads or Gallery.");
-        flashDeliveryPill("Photo saved! Check your Downloads or Gallery.", 5000);
+        setToast("Tasveer save ho gayi — apni Gallery ya Downloads check karein.");
+        flashDeliveryPill("Photo mehfooz ho gayi! Gallery ya Downloads check karein.", 5000);
       } else if (how !== "cancelled") {
-        flashDeliveryPill("Choose Photos to save to your gallery.", 4200);
+        flashDeliveryPill("Gallery mein save karne ke liye Photos chunein.", 4200);
       }
     } catch {
-      setError("The picture didn't come through — try again in a moment.");
+      setError("Tasveer save nahi ho saki — thori dair baad dobara koshish karein.");
     } finally {
       setSavePicBusy(false);
     }
@@ -2521,9 +2528,9 @@ export default function ChatPage() {
     try {
       const { downloadDocx } = await import("@/lib/docxBuild");
       await downloadDocx(target.html || "", title);
-      flashDeliveryPill("Word file saved! Check your Downloads folder.", 5000);
+      flashDeliveryPill("Word file mehfooz ho gayi! Downloads folder check karein.", 5000);
     } catch {
-      setError("Could not build the Word file — please try again.");
+      setError("Word file tayyar nahi ho saki — dobara koshish karein.");
     } finally {
       setDocxBusy(false);
     }
@@ -2548,12 +2555,12 @@ export default function ChatPage() {
         },
       });
       if (how === "downloaded") {
-        flashDeliveryPill("Saved! Check your Downloads folder.", 5000);
+        flashDeliveryPill("PDF mehfooz ho gayi! Downloads folder check karein.", 5000);
       } else if (how !== "cancelled") {
-        flashDeliveryPill("Shared!", 2500);
+        flashDeliveryPill("Bhej diya gaya ✓", 2500);
       }
     } catch {
-      setError("Sharing didn't go through — try again in a moment.");
+      setError("Share nahi ho saka — thori dair baad dobara koshish karein.");
     } finally {
       setSavedBusy(false);
     }
@@ -3108,15 +3115,24 @@ export default function ChatPage() {
     };
   }, [session?.updated_at]);
 
-  // THE FIRST MEETING (#72): one status check on mount decides whether the
-  // branching wizard rides the empty hero. A dead wire shows nothing — the
-  // teacher is never blocked by the onboarding.
+  // THE FIRST MEETING (#72): persist completion in localStorage too so returning
+  // users are not trapped by onboarding after an ephemeral server restart.
   useEffect(() => {
     let dead = false;
+    let seenLocally = false;
+    try {
+      seenLocally =
+        window.localStorage.getItem("qb_onboarding_done") === "1" ||
+        listLocalChats().length > 0;
+    } catch {
+      seenLocally = false;
+    }
     getOnboardingStatus().then((out) => {
       if (dead) return;
       setOnboardingChecked(true);
-      if (out && !out.done && out.question) setOnboardingQ(out.question);
+      if (!seenLocally && out && !out.done && out.question) {
+        setOnboardingQ(out.question);
+      }
     });
     return () => {
       dead = true;
@@ -3128,15 +3144,25 @@ export default function ChatPage() {
   // skip just clears the stage. The redo door re-opens the wizard floating.
   const handleOnboardingDone = useCallback(
     (profile: TeacherMemoryProfile | null) => {
+      try {
+        window.localStorage.setItem("qb_onboarding_done", "1");
+      } catch {
+        /* ignore */
+      }
       setOnboardingQ(null);
       setOnboardingRedo(false);
       if (profile && typeof profile === "object") setTeacherMemory(profile);
-      setToast("Defaults saved for upcoming documents.");
+      setToast("Settings aane wale papers ke liye save ho gayin ✓");
       window.setTimeout(() => setToast(null), 4000);
     },
     []
   );
   const handleOnboardingSkip = useCallback(() => {
+    try {
+      window.localStorage.setItem("qb_onboarding_done", "1");
+    } catch {
+      /* ignore */
+    }
     setOnboardingQ(null);
     setOnboardingRedo(false);
     getTeacherMemory().then((out) => {
@@ -3144,6 +3170,11 @@ export default function ChatPage() {
     });
   }, []);
   const handleRedoProfile = useCallback(() => {
+    try {
+      window.localStorage.removeItem("qb_onboarding_done");
+    } catch {
+      /* ignore */
+    }
     setSettingsOpen(false);
     setOnboardingRedo(true);
     restartOnboarding().then((out) => {
@@ -3405,6 +3436,29 @@ export default function ChatPage() {
   // shows only where mark key, card key and newest key all agree, in the
   // landing chat, inside the window — nothing to clear, nowhere to race.
   const hl = useDocHighlight(messages, session?.id ?? null);
+
+  // Track ONLY the newest message occurrence per doc_id across the entire transcript so
+  // historical versions collapse into calm 1-line strips and duplicate same-version events never repeat cards.
+  const newestKeyByDoc = useMemo(() => {
+    const map = new Map<string, { msgIndex: number; key: string; version: number | undefined }>();
+    for (let mi = 0; mi < messages.length; mi++) {
+      const m = messages[mi];
+      if (m.role !== "assistant") continue;
+      for (const ev of m.meta?.tool_events || []) {
+        if (
+          (ev.type === "document_created" ||
+            ev.type === "document_edited" ||
+            ev.type === "vision_fixed") &&
+          typeof ev.doc_id === "string"
+        ) {
+          const v = typeof ev.version === "number" ? ev.version : undefined;
+          map.set(ev.doc_id, { msgIndex: mi, key: docEventKey(ev.doc_id, v), version: v });
+        }
+      }
+    }
+    return map;
+  }, [messages]);
+  const lastVoiceDocKeyRef = useRef<string>("");
 
   // THE FLASH ROW — derived at render time from the CURRENT transcript
   // (never a captured index): the row holding the newest document event
@@ -3787,7 +3841,6 @@ export default function ChatPage() {
     } catch {
       return 0;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [savedOpen, libraryTick, sidebarCountReady]);
   // THE QUOTA TAP (2026-11-17, #46): when the device library is truly full
   // (localStorage evicted everything and STILL failed — the vault copy is
@@ -4047,21 +4100,21 @@ export default function ChatPage() {
         <header className="h-12 shrink-0 flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 bg-white border-b border-zinc-200">
           <button
             onClick={() => setSidebarOpen(true)}
-            className="lg:hidden w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="History"
-            aria-label="Open history"
+            className="lg:hidden w-11 h-11 rounded-xl flex items-center justify-center text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            title="Purane kaam"
+            aria-label="Purane kaam kholein"
           >
-            <Menu className="w-[18px] h-[18px]" />
+            <Menu className="w-5 h-5" />
           </button>
 
           <div className="flex items-center gap-2 min-w-0 flex-1">
             <QuillMark className="h-7 w-7 shrink-0" />
             <div className="min-w-0">
-              <h1 className="font-bold text-[14px] leading-tight text-zinc-900 truncate">
+              <h1 className="font-bold text-[15px] leading-tight text-zinc-900 truncate">
                 QuillBytes
               </h1>
-              <p className="hidden sm:block text-[10.5px] text-zinc-400 leading-tight truncate">
-                {session?.title ? session.title : "Document Studio"}
+              <p className="hidden sm:block text-[11.5px] text-zinc-600 leading-tight truncate">
+                {session?.title ? session.title : "Aap ka A4 Paper Studio"}
               </p>
             </div>
           </div>
@@ -4071,11 +4124,11 @@ export default function ChatPage() {
               setSettingsOpen(false);
               setModelPickerOpen(true);
             }}
-            className="h-9 px-2.5 sm:px-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
-            title="Select Models"
-            aria-label="Open model selector"
+            className="min-h-[42px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-800 text-[12.5px] font-semibold flex items-center gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
+            title="AI Model chunein"
+            aria-label="AI Model chunein"
           >
-            <Brain className="w-[15px] h-[15px] shrink-0" />
+            <Brain className="w-4 h-4 shrink-0" />
             <span suppressHydrationWarning className="hidden md:inline font-bold">
               {paperModelLabel(paperModel)}
             </span>
@@ -4083,21 +4136,21 @@ export default function ChatPage() {
 
           <button
             onClick={() => setSavedOpen(true)}
-            className="w-9 h-9 sm:w-auto sm:pl-2.5 sm:pr-3 rounded-lg border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-700 text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
-            title="Saved"
-            aria-label="Saved documents"
+            className="min-h-[42px] w-11 sm:w-auto sm:px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-800 text-[12.5px] font-semibold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
+            title="Saved papers"
+            aria-label="Saved papers kholein"
           >
-            <FolderOpen className="w-[17px] h-[17px]" />
+            <FolderOpen className="w-[18px] h-[18px]" />
             <span className="hidden sm:inline">Saved</span>
           </button>
 
           <button
             onClick={newPaper}
-            className="h-9 w-9 sm:w-auto sm:px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-semibold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
-            title="New"
-            aria-label="New paper"
+            className="min-h-[42px] w-11 sm:w-auto sm:px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[12.5px] font-bold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
+            title="New paper shuru karein"
+            aria-label="New paper shuru karein"
           >
-            <Plus className="w-[17px] h-[17px]" />
+            <Plus className="w-[18px] h-[18px]" />
             <span className="hidden sm:inline">New</span>
           </button>
         </header>
@@ -4106,23 +4159,23 @@ export default function ChatPage() {
         <main ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto sd-chat-scroll">
           {sessionLoading && (
             <div
-              className="sticky top-0 z-20 flex items-center justify-center gap-2 bg-white/85 backdrop-blur px-3 py-2 text-[12px] font-semibold text-zinc-500 border-b border-zinc-100"
+              className="sticky top-0 z-20 flex items-center justify-center gap-2 bg-white/85 backdrop-blur px-3 py-2 text-[12.5px] font-semibold text-zinc-600 border-b border-zinc-100"
               role="status"
               aria-live="polite"
             >
-              <Loader2 className="w-4 h-4 animate-spin text-zinc-400" />
-              Loading…
+              <Loader2 className="w-4 h-4 animate-spin text-zinc-500" />
+              Open ho raha hai…
             </div>
           )}
           {empty ? (
             <div className="min-h-full flex flex-col px-3 sm:px-4 py-5">
               <div className="my-auto flex flex-col items-center w-full">
                 <QuillPen className="w-16 h-16 sm:w-[72px] sm:h-[72px] mb-1.5" />
-                <h2 className="text-[18px] sm:text-xl font-bold text-zinc-900 text-center tracking-[-0.01em]">
-                  What should we create?
+                <h2 className="text-[20px] sm:text-[22px] font-bold text-zinc-900 text-center tracking-[-0.01em]">
+                  Aaj kya banana hai?
                 </h2>
-                <p className="mt-1 text-[13px] sm:text-sm text-zinc-500 text-center max-w-sm">
-                  Describe a paper, upload a draft, or use voice to build print-ready documents.
+                <p className="mt-1.5 text-[14px] sm:text-[15px] text-zinc-600 text-center max-w-md leading-relaxed">
+                  Exam paper banwayein, purane page ki photo upload karein, ya bol kar print ke liye ready A4 paper banayen.
                 </p>
 
                 {/* The essentials pop-ups (user mandate: asked in chat,
@@ -4240,17 +4293,23 @@ export default function ChatPage() {
                         }`}
                       >
                         {imgs.map((u, ui) => (
-                          <img
+                          <button
                             key={ui}
-                            src={u}
-                            alt={`Photo you sent (${ui + 1})`}
-                            className={
-                              imgs.length === 1
-                                ? "max-w-[60%] max-h-48 rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
-                                : "w-20 h-20 object-cover rounded-xl border border-zinc-200 shadow-sm cursor-zoom-in"
-                            }
-                            onClick={() => window.open(u, "_blank", "noopener")}
-                          />
+                            type="button"
+                            onClick={() => setZoomImg(u)}
+                            className="rounded-xl overflow-hidden focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900 cursor-zoom-in"
+                            aria-label={`Photo ${ui + 1} zoom karein`}
+                          >
+                            <img
+                              src={u}
+                              alt={`Aap ki bheji hui photo (${ui + 1})`}
+                              className={
+                                imgs.length === 1
+                                  ? "max-w-[60vw] sm:max-w-[280px] max-h-48 rounded-xl border border-zinc-200 shadow-sm block"
+                                  : "w-20 h-20 object-cover rounded-xl border border-zinc-200 shadow-sm block"
+                              }
+                            />
+                          </button>
                         ))}
                       </div>
                     )}
@@ -4424,140 +4483,135 @@ export default function ChatPage() {
                       </button>
                     )}
 
-                    {/* THE INLINE A4 DOCUMENT CARD (the de-skilled pivot,
-                        the spec's Section 3): the document the Architect
-                        just wrote — a live mini-A4 thumbnail of the REAL
-                        compiled page 1, the version + change badge, and the
-                        guided action bar. History events whose html has
-                        rotated away fall back to the compact chip. */}
-                    {m.role === "assistant" &&
-                      (m.meta?.tool_events || [])
-                        .filter(
-                          (e) =>
-                            (e.type === "document_created" || e.type === "document_edited" ||
-                              e.type === "vision_fixed") &&
-                            typeof e.doc_id === "string"
-                        )
-                        .map((ev, di) => {
-                          const live =
-                            htmlArtifact && ev.doc_id === htmlArtifact.doc_id ? htmlArtifact : null;
-                          const vHtml = live
-                            ? ev.version === live.current
-                              ? live.html
-                              : (live.versions || []).find((vv) => vv.v === ev.version)?.html || live.html
-                            : "";
-                          // #51: the version THIS card shows — the card's
-                          // buttons must act on it, never on the newest one.
-                          const cardV = typeof ev.version === "number" ? ev.version : undefined;
-                          // THE ONE KEY FORMAT — the mark, the newest law
-                          // and this card all speak it (a missing version
-                          // used to split the truth: the memo built
-                          // "doc:" while the card built "doc:undefined",
-                          // so the glow could never fire on such events).
-                          const evKey = docEventKey(String(ev.doc_id), cardV);
-                          // THE GLOW LAW (the rewrite): mark key = card key
-                          // = newest key, in the landing chat, inside the
-                          // fresh window — one predicate (hl.isFresh).
-                          const justArrived = hl.isFresh(evKey);
-                          if (vHtml) {
-                            return (
-                              <Fragment key={`doc-${di}`}>
-                                <DocumentCard
-                                  docId={String(ev.doc_id)}
-                                  version={typeof ev.version === "number" ? ev.version : live?.current || 1}
-                                  title={String(ev.title || live?.title || session?.title || "Your document")}
-                                  summary={docCardSummary(ev.summary)}
-                                  pages={typeof ev.pages === "number" ? ev.pages : undefined}
-                                  madeAt={typeof ev.ts === "string" ? ev.ts : undefined}
-                                  html={vHtml}
-                                  busy={sending}
-                                  justArrived={justArrived}
-                                  onOpen={() =>
-                                    void withCardVersion(cardV, () => setDocPaneOpen(true))
-                                  }
-                                  onEdit={() =>
-                                    // THE ONE EDIT DOOR (#95): the card's
-                                    // Edit karein rides the SAME law as the
-                                    // pane's edit — the card's version is
-                                    // pinned first, the pane (z-55) closes
-                                    // before the editor sheet (z-50) opens,
-                                    // or the editor would open INVISIBLE
-                                    // underneath.
-                                    void withCardVersion(cardV, () => {
-                                      setDocPaneOpen(false);
-                                      setPaperOpenInEdit(true);
-                                      setPaperOpen(true);
-                                    })
-                                  }
-                                  onDownload={() =>
-                                    void withCardVersion(cardV, () => void instantDownload())
-                                  }
-                                  onShare={() =>
-                                    void withCardVersion(cardV, () => void instantShare())
-                                  }
-                                  onSavePicture={() =>
-                                    void withCardVersion(cardV, () => void instantSavePicture())
-                                  }
-                                  shareBusy={shareBusy}
-                                  saveBusy={savePicBusy}
-                                  downloadBusy={pdfBusy}
-                                />
-                                {/* THE VISION STATUS BADGES (the spec's Section
-                                    5): the self-correction loop's live progress
-                                    rides the newest card — amber while it works,
-                                    emerald when verified. */}
-                                {evKey === hl.newestKey && vision.state !== "idle" && (
-                                  <AutoDismiss
-                                    ms={6000}
-                                    k={`${evKey}:${vision.state}:${vision.issues ?? ""}`}
-                                  >
-                                    <div
-                                      role="status"
-                                      aria-live="polite"
-                                      className={`mt-2 inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-[13px] font-bold shadow-sm animate-pop-in ${
-                                        vision.state === "fixed" || vision.state === "ready"
-                                          ? "bg-emerald-50 border-emerald-400 text-emerald-800"
-                                          : "bg-amber-50 border-amber-300 text-amber-800"
-                                      }`}
-                                    >
-                                      {vision.state === "failed" && (
-                                        <span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin shrink-0" />
-                                      )}
-                                      {vision.state === "checking"
-                                        ? "AI is checking the layout…"
-                                        : vision.state === "fixed"
-                                        ? `AI fixed ${vision.issues || 1} layout issue${(vision.issues || 1) === 1 ? "" : "s"} ✓`
-                                        : vision.state === "ready"
-                                        ? "Layout checked ✓"
-                                        : "Couldn't auto-fix — ask in the chat"}
-                                    </div>
-                                  </AutoDismiss>
-                                )}
-                              </Fragment>
-                            );
-                          }
+                    {/* THE INLINE A4 DOCUMENT CARD — deduplicated per doc_id within each message
+                        and across the transcript: ONLY the latest version of each document spawns
+                        the full interactive card; earlier superseded versions collapse into a tidy,
+                        one-tap history bar so the chat stays clean and uncluttered. */}
+                    {m.role === "assistant" && (() => {
+                      const rawDocEvents = (m.meta?.tool_events || []).filter(
+                        (e) =>
+                          (e.type === "document_created" ||
+                            e.type === "document_edited" ||
+                            e.type === "vision_fixed") &&
+                          typeof e.doc_id === "string"
+                      );
+                      if (!rawDocEvents.length) return null;
+                      // Keep only the LAST occurrence per doc_id within this single message
+                      const dedupedInMsgMap = new Map<string, ComposeToolEvent>();
+                      for (const ev of rawDocEvents) {
+                        dedupedInMsgMap.set(String(ev.doc_id), ev);
+                      }
+                      const dedupedInMsg = Array.from(dedupedInMsgMap.values());
+                      return dedupedInMsg.map((ev, di) => {
+                        const docId = String(ev.doc_id);
+                        const live =
+                          htmlArtifact && docId === htmlArtifact.doc_id ? htmlArtifact : null;
+                        const cardV = typeof ev.version === "number" ? ev.version : undefined;
+                        const evKey = docEventKey(docId, cardV);
+                        const newestInfo = newestKeyByDoc.get(docId);
+                        const isNewestForDoc =
+                          newestInfo?.msgIndex === i && newestInfo?.key === evKey;
+                        const vHtml = live
+                          ? ev.version === live.current
+                            ? live.html
+                            : (live.versions || []).find((vv) => vv.v === ev.version)?.html || live.html
+                          : "";
+                        if (!isNewestForDoc && vHtml && cardV !== undefined && newestInfo?.version === cardV) {
+                          return null;
+                        }
+                        const justArrived = hl.isFresh(evKey);
+                        const docTitle = String(
+                          ev.title || live?.title || session?.title || "Aap ka document"
+                        );
+
+                        if (vHtml && isNewestForDoc) {
                           return (
-                            <button
-                              key={`doc-${di}`}
-                              onClick={() => setDocPaneOpen(true)}
-                              className="mt-1.5 max-w-full w-full sm:w-auto flex items-center gap-3 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 px-3.5 py-2.5 text-left transition shadow-sm"
-                            >
-                              <span className="w-9 h-9 rounded-lg bg-zinc-900 text-white flex items-center justify-center shrink-0">
-                                <FileText className="w-5 h-5" />
-                              </span>
-                              <span className="min-w-0">
-                                <span className="block text-sm font-bold text-zinc-900 truncate max-w-[220px] sm:max-w-xs">
-                                  {(ev.title as string) || htmlArtifact?.title || session?.title || "Your document"}
-                                </span>
-                                <span className="block text-[11px] text-zinc-500 font-medium">
-                                  Doc {String(ev.doc_id).replace(/^doc_/, "") || "1"}
-                                  {typeof ev.pages === "number" ? ` · ${ev.pages} page${ev.pages === 1 ? "" : "s"}` : ""}
-                                  {" · purana document — tap par current khulega"}
-                                </span>
-                              </span>
-                            </button>
+                            <Fragment key={`doc-${docId}-${cardV ?? di}`}>
+                              <DocumentCard
+                                docId={docId}
+                                version={typeof ev.version === "number" ? ev.version : live?.current || 1}
+                                title={docTitle}
+                                summary={docCardSummary(ev.summary)}
+                                pages={
+                                  typeof ev.pages === "number"
+                                    ? ev.pages
+                                    : live?.pages
+                                }
+                                madeAt={typeof ev.ts === "string" ? ev.ts : undefined}
+                                html={vHtml}
+                                busy={sending}
+                                justArrived={justArrived}
+                                onOpen={() =>
+                                  void withCardVersion(cardV, () => setDocPaneOpen(true))
+                                }
+                                onEdit={() =>
+                                  void withCardVersion(cardV, () => {
+                                    setDocPaneOpen(false);
+                                    setPaperOpenInEdit(true);
+                                    setPaperOpen(true);
+                                  })
+                                }
+                                onDownload={() =>
+                                  void withCardVersion(cardV, () => void instantDownload())
+                                }
+                                onShare={() =>
+                                  void withCardVersion(cardV, () => void instantShare())
+                                }
+                                onSavePicture={() =>
+                                  void withCardVersion(cardV, () => void instantSavePicture())
+                                }
+                                shareBusy={shareBusy}
+                                saveBusy={savePicBusy}
+                                downloadBusy={pdfBusy}
+                              />
+                              {evKey === hl.newestKey && vision.state !== "idle" && (
+                                <AutoDismiss
+                                  ms={6000}
+                                  k={`${evKey}:${vision.state}:${vision.issues ?? ""}`}
+                                >
+                                  <div
+                                    role="status"
+                                    aria-live="polite"
+                                    className={`mt-2 inline-flex items-center gap-2 rounded-full border px-3.5 py-2 text-[13px] font-bold shadow-sm animate-pop-in ${
+                                      vision.state === "fixed" || vision.state === "ready"
+                                        ? "bg-emerald-50 border-emerald-400 text-emerald-800"
+                                        : "bg-amber-50 border-amber-300 text-amber-800"
+                                    }`}
+                                  >
+                                    {vision.state === "failed" && (
+                                      <span className="w-3.5 h-3.5 border-2 border-current/30 border-t-current rounded-full animate-spin shrink-0" />
+                                    )}
+                                    {vision.state === "checking"
+                                      ? "AI page layout check kar raha hai…"
+                                      : vision.state === "fixed"
+                                      ? `AI ne layout ke ${vision.issues || 1} issue${(vision.issues || 1) === 1 ? "" : "s"} khud fix kar diye ✓`
+                                      : vision.state === "ready"
+                                      ? "Page layout bilkul theek hai ✓"
+                                      : "Auto-fix nahi ho saka — chat mein batayein"}
+                                  </div>
+                                </AutoDismiss>
+                              )}
+                            </Fragment>
                           );
-                        })}
+                        }
+
+                        // Compact 1-line history bar for older superseded versions or rotated HTML
+                        return (
+                          <button
+                            key={`doc-hist-${docId}-${cardV ?? di}`}
+                            onClick={() =>
+                              void withCardVersion(cardV, () => setDocPaneOpen(true))
+                            }
+                            className="mt-1.5 min-h-[44px] max-w-full w-full flex items-center gap-2.5 rounded-xl border border-zinc-200 bg-zinc-50 hover:bg-zinc-100 hover:border-zinc-400 px-3.5 py-2 text-left transition"
+                          >
+                            <FileText className="w-4 h-4 text-zinc-600 shrink-0" />
+                            <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-zinc-700">
+                              {docTitle} · {cardV ? `Old version (v${cardV})` : "Purana document"} — dekhne ke liye tap karein
+                            </span>
+                          </button>
+                        );
+                      });
+                    })()}
 
                     {/* The model's own <status_pop> badges (the vision-loop
                         protocol) — small progress chips under the reply.
@@ -4717,61 +4771,50 @@ export default function ChatPage() {
                 <div className="flex px-1">
                   <button
                     onClick={regenerateLast}
-                    className="inline-flex items-center gap-1.5 h-8 px-3 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-zinc-500 hover:text-zinc-900 text-[12px] font-bold transition"
-                    title="Make a fresh alternative with the same details — the old version stays in the tabs"
+                    className="inline-flex items-center gap-1.5 min-h-[40px] px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-800 hover:border-zinc-500 hover:text-zinc-900 text-[13px] font-bold transition"
+                    title="Yahi tafseelat se dobara naya paper banayen — purana version mehfooz rahega"
                   >
-                    <RefreshCw className="w-3.5 h-3.5" />
-                    Regenerate
+                    <RefreshCw className="w-4 h-4" />
+                    Dobara banayen
                   </button>
                 </div>
               )}
 
-              {/* THE LIVE THINKING STRIP (#58, user mandate: "stream every
-                  thinking block"): the model's reasoning renders AS it
-                  thinks — a calm, collapsible, muted strip. Auto-folds the
-                  moment the reply's own words start (the answer outranks the
-                  process); tap to peek again. Capped height + tiny type: a
-                  guiding signal, never an overwhelming wall. */}
+              {/* THE LIVE THINKING STRIP (#58) */}
               {turnOwned && sending && liveThinking.trim() && (
                 <div className="w-full max-w-[92%] animate-fade-up" aria-live="polite">
                   <button
                     onClick={() => setThinkingOpen((o) => !o)}
-                    className="flex items-center gap-1.5 px-1 py-1 text-[11px] font-bold uppercase tracking-wide text-zinc-400 hover:text-zinc-600 transition"
+                    className="min-h-[36px] flex items-center gap-1.5 px-1 py-1 text-[12px] font-bold text-zinc-600 hover:text-zinc-900 transition"
                     aria-expanded={thinkingOpen}
                   >
-                    <Brain className={thinkingOpen ? "w-3.5 h-3.5" : "w-3.5 h-3.5 opacity-60"} aria-hidden />
-                    Thinking — Details
+                    <Brain className={thinkingOpen ? "w-4 h-4" : "w-4 h-4 opacity-70"} aria-hidden />
+                    Thinking details
                     <ChevronDown
-                      className={`w-3 h-3 transition-transform ${thinkingOpen ? "rotate-180" : ""}`}
+                      className={`w-3.5 h-3.5 transition-transform ${thinkingOpen ? "rotate-180" : ""}`}
                       aria-hidden
                     />
                   </button>
                   {thinkingOpen && (
-                    <div className="mt-0.5 max-h-44 overflow-y-auto sd-chat-scroll rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-[12px] leading-relaxed text-zinc-500 whitespace-pre-wrap">
+                    <div className="mt-0.5 max-h-44 overflow-y-auto sd-chat-scroll rounded-xl border border-zinc-200 bg-zinc-50/80 px-3 py-2 text-[12.5px] leading-relaxed text-zinc-700 whitespace-pre-wrap">
                       {cleanThinking(liveThinking.trim())}
-                      <span className="inline-block w-[2px] h-3 ml-0.5 align-middle bg-zinc-400 animate-pulse" aria-hidden />
+                      <span className="inline-block w-[2px] h-3 ml-0.5 align-middle bg-zinc-500 animate-pulse" aria-hidden />
                     </div>
                   )}
                 </div>
               )}
 
-              {/* THE LANDED THINKING CHIP (#58): the turn's final reasoning
-                  stays reachable as one quiet, collapsed line under the
-                  replies — honest process, zero pressure. */}
               {!sending && landedThinking && (
                 <LandedThinkingChip text={landedThinking} />
               )}
 
-              {/* Optimistic teacher bubble while the engine thinks — the
-                  LIVE skill rail (user mandate) rides under it when the
-                  stream reports skills; the plain phrase is the fallback. */}
               {turnOwned && (optimistic || optimisticImage || optimisticFiles) && (
                 <div className="flex flex-col items-end animate-fade-up">
                   {optimistic && (
                     <div className="max-w-[85%] bg-zinc-900 text-white rounded-2xl rounded-br-md px-4 py-3 text-[16px] leading-relaxed shadow-sm">
                       {optimistic}
                       {optimisticQueued && (
-                        <div className="mt-1.5 text-[11px] font-medium text-zinc-400">
+                        <div className="mt-1.5 text-[12px] font-medium text-zinc-300">
                           Queue mein hai — internet aane par khud bhej denge
                         </div>
                       )}
@@ -4782,9 +4825,9 @@ export default function ChatPage() {
                       {optimisticFiles.map((n, fi) => (
                         <span
                           key={fi}
-                          className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-500 max-w-[220px]"
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[11.5px] font-semibold bg-zinc-100 border border-zinc-200 text-zinc-700 max-w-[220px]"
                         >
-                          <FileText className="w-3 h-3 shrink-0" />
+                          <FileText className="w-3.5 h-3.5 shrink-0" />
                           <span className="truncate">{n}</span>
                         </span>
                       ))}
@@ -4793,12 +4836,10 @@ export default function ChatPage() {
                   {optimisticImage && (
                     <img
                       src={optimisticImage}
-                      alt="Photo you are sending"
+                      alt="Jo tasveer aap bhej rahe hain"
                       className="mt-1.5 max-w-[60%] max-h-56 rounded-xl border border-zinc-200 shadow-sm"
                     />
                   )}
-                  {/* The rail (or the plain phrase) and the CANCEL sit side
-                      by side — cancel must be reachable in every state. */}
                   <div className="w-full flex items-start justify-between gap-2">
                     <div className="min-w-0 flex-1">
                       {skillRows.length > 0 || skillPhase ? (
@@ -4809,8 +4850,8 @@ export default function ChatPage() {
                           etaText={heartbeatMsg || workingPhrase(Boolean(optimisticImage))}
                         />
                       ) : (
-                        <div className="mt-2 flex items-center gap-2 text-xs text-zinc-400 px-1">
-                          <span className="w-3 h-3 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
+                        <div className="mt-2 flex items-center gap-2 text-[13px] font-medium text-zinc-600 px-1">
+                          <span className="w-3.5 h-3.5 border-2 border-zinc-300 border-t-zinc-800 rounded-full animate-spin shrink-0" />
                           <span className="min-w-0 truncate">
                             {heartbeatMsg || workingPhrase(Boolean(optimisticImage))}
                             {!heartbeatMsg && elapsed > 0 ? ` · ${elapsed}s` : ""}
@@ -4820,33 +4861,30 @@ export default function ChatPage() {
                     </div>
                     <button
                       onClick={cancelSend}
-                      className="mt-2 shrink-0 h-9 px-3.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-red-400 hover:text-red-700 text-[12px] font-bold transition"
-                      title="Yeh turn cancel karein"
+                      className="mt-2 shrink-0 min-h-[42px] px-4 rounded-full border border-zinc-300 bg-white text-zinc-800 hover:border-red-500 hover:text-red-700 text-[13px] font-bold transition"
+                      title="Yeh kaam rokein"
                     >
-                      Cancel
+                      Rokein
                     </button>
                   </div>
                 </div>
               )}
 
-              {/* THE LIVE ANSWER (user mandate: the answering UX as fast as
-                  possible): Quill's words render HERE, growing token by token
-                  while the turn is still working — never after the verdict. */}
               {turnOwned && sending && liveDraft && (
                 <div className="flex flex-col items-start animate-fade-up">
                   <div className="flex items-center mb-0.5">
-                    <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-zinc-500">
                       Quill
                     </span>
                   </div>
                   <div className="max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[15px] shadow-sm">
                     <AssistantText text={draftDisplay(liveDraft)} />
                     <span
-                      className="inline-flex items-center gap-1 mt-1.5 text-[11px] font-medium text-emerald-700"
+                      className="inline-flex items-center gap-1 mt-1.5 text-[12px] font-medium text-emerald-700"
                       aria-hidden
                     >
                       <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
-                      Writing…
+                      Likh raha hoon…
                     </span>
                   </div>
                 </div>
@@ -4911,39 +4949,31 @@ export default function ChatPage() {
             {suggestCamera && (
               <button
                 onClick={() => setCameraOpen(true)}
-                className="w-full h-10 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13px] font-semibold flex items-center justify-center gap-2 transition"
+                className="w-full min-h-[44px] rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13.5px] font-bold flex items-center justify-center gap-2 transition"
               >
                 <Camera className="w-4 h-4" />
-                Open the camera — the AI asked for a photo
+                Camera kholein — AI ne safhe ki tasveer mangi hai
               </button>
             )}
 
             {error && !sessionGone && (
-              // The simple-language error banner (user mandate): WHAT went
-              // wrong in plain Roman Urdu + English, dismissible.
               <div
-                className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-[12.5px] font-medium"
+                className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-900 text-[13px] font-semibold"
                 role="alert"
               >
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span className="flex-1 min-w-0">{error}</span>
                 <button
                   onClick={() => setError(null)}
-                  className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-red-400 hover:text-red-700 hover:bg-red-100 transition"
+                  className="shrink-0 w-10 h-10 rounded-lg flex items-center justify-center text-red-600 hover:text-red-900 hover:bg-red-100 transition"
                   title="Band karein"
-                  aria-label="Dismiss the error"
+                  aria-label="Band karein"
                 >
                   <X className="w-4 h-4" />
                 </button>
               </div>
             )}
 
-            {/* THE VISIBLE RETRY dock — one curated card per announced code,
-                and (if every attempt died) the rose card with the
-                thumb-reach Try Again. Lives ABOVE the composer in EVERY
-                screen state (empty hero, transcript, mid-turn): a retry
-                story that ends must stay readable, never vanish when the
-                optimistic bubble or the transcript unmounts (found live). */}
             {turnOwned && (turnRetries.length > 0 || retryFailed) && (
               <div className="flex flex-col items-stretch gap-1.5">
                 {turnRetries.map((n) => (
@@ -4969,12 +4999,8 @@ export default function ChatPage() {
               </div>
             )}
 
-            {/* The generic retry row only when the curated rose card is NOT
-                showing — the same Try-Again action must never render twice
-                (a failure used to stack three banners; one honest card
-                beats a wall of alarms). */}
             {turnOwned && retryPayload && !retryFailed && !retryRowGone && (
-              <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-50 border border-red-200 text-red-800 text-xs font-medium">
+              <div className="flex items-center gap-2 px-3.5 py-2.5 rounded-xl bg-red-50 border border-red-200 text-red-900 text-[13px] font-semibold">
                 <ShieldAlert className="w-4 h-4 shrink-0" />
                 <span className="flex-1 min-w-0 truncate">
                   {engineError
@@ -4984,10 +5010,10 @@ export default function ChatPage() {
                 <button
                   onClick={() => void send(retryPayload.text, retryPayload.files)}
                   disabled={sending}
-                  className="shrink-0 h-8 px-3 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-xs font-bold flex items-center gap-1.5 transition disabled:opacity-60"
+                  className="shrink-0 min-h-[38px] px-3.5 rounded-lg bg-zinc-900 hover:bg-zinc-700 text-white text-[12.5px] font-bold flex items-center gap-1.5 transition disabled:opacity-60"
                 >
-                  <RefreshCw className="w-3 h-3" />
-                  Retry
+                  <RefreshCw className="w-3.5 h-3.5" />
+                  Dobara bhejein
                 </button>
               </div>
             )}
@@ -5080,11 +5106,11 @@ export default function ChatPage() {
                 (the #108 mandate), the browser-voice awaaz test runs first,
                 and the model can drive the app via onAppTool. */}
             <OfflinePill />
-            {voiceStatus && !/listening|muted/i.test(voiceStatus) && (
+            {voiceStatus && !/listening|muted|sun raha|mic band/i.test(voiceStatus) && (
               <div
                 role="status"
                 aria-live="polite"
-                className="flex items-center justify-center gap-2 px-3 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[12px] font-semibold animate-fade-in"
+                className="flex items-center justify-center gap-2 px-3 py-1 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-900 text-[12.5px] font-semibold animate-fade-in"
               >
                 <Loader2 className="w-3.5 h-3.5 animate-spin text-emerald-700 shrink-0" />
                 <span className="truncate">{voiceStatus}</span>
@@ -5098,9 +5124,11 @@ export default function ChatPage() {
               onStatusUpdate={(msg) => setVoiceStatus(msg)}
               onSessionRefresh={(sid) => {
                 if (!sid) return;
+                if (sessionIdRef.current && sessionIdRef.current !== sid) return;
                 if (!sessionIdRef.current) sessionIdRef.current = sid;
                 fetchComposeSession(sid)
                   .then((s) => {
+                    if (sessionIdRef.current && sessionIdRef.current !== s.id) return;
                     setSession(s);
                     saveLocalChat(s);
                     setSessions((prev) => mergeSessionLists([sessionSummaryOf(s)], prev));
@@ -5113,22 +5141,34 @@ export default function ChatPage() {
               onDocument={(doc) => {
                 const id = doc.session_id || sessionIdRef.current;
                 if (!id) return;
+                if (sessionIdRef.current && sessionIdRef.current !== id) return;
                 if (!sessionIdRef.current) sessionIdRef.current = id;
-                setToast("Document ready");
+                const dKey = docEventKey(
+                  String(doc.doc_id || "doc_1"),
+                  typeof doc.version === "number" ? doc.version : undefined
+                );
+                if (lastVoiceDocKeyRef.current === `${id}:${dKey}`) return;
+                lastVoiceDocKeyRef.current = `${id}:${dKey}`;
+                setToast("Aap ka document tayyar hai ✓");
                 window.setTimeout(() => setToast(null), 4000);
                 fetchComposeSession(id)
                   .then((s) => {
+                    if (sessionIdRef.current && sessionIdRef.current !== s.id) return;
                     setSession(s);
                     saveLocalChat(s);
                     setSessions((prev) => mergeSessionLists([sessionSummaryOf(s)], prev));
+                    const art = isHtmlArtifact(s.document) ? s.document : null;
+                    if (art) {
+                      hl.markArrival(docEventKey(art.doc_id, art.current), s.id);
+                    }
                     scrollBottom();
-                    if (googleAccount.user && isHtmlArtifact(s.document)) {
+                    if (googleAccount.user && art) {
                       void googleAccount.syncPaperToCloud({
-                        paperId: String(s.document.doc_id || doc.doc_id),
-                        title: s.document.title || doc.title || s.title || "Untitled",
+                        paperId: String(art.doc_id || doc.doc_id),
+                        title: art.title || doc.title || s.title || "Untitled",
                         subject: s.intake?.subject_name || undefined,
                         board: teacherMemory?.board || undefined,
-                        contentHtml: s.document.html || "",
+                        contentHtml: art.html || "",
                       });
                     }
                   })
@@ -5367,13 +5407,13 @@ export default function ChatPage() {
                     <div className="flex items-start gap-2.5">
                       <Bell className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
                       <p className="flex-1 min-w-0 text-[13.5px] font-bold text-emerald-900 leading-snug">
-                        Document opened — share or export using the bar above.
+                        Document khul gaya — upar diye gaye buttons se WhatsApp, Gallery ya PDF lein.
                       </p>
                       <button
                         onClick={dismissInspectorTip}
-                        className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-emerald-500 hover:text-emerald-800 hover:bg-emerald-100 transition"
-                        title="Got it"
-                        aria-label="Dismiss tip"
+                        className="shrink-0 w-10 h-10 rounded-lg flex items-center justify-center text-emerald-700 hover:text-emerald-900 hover:bg-emerald-100 transition"
+                        title="Samajh aa gaya"
+                        aria-label="Band karein"
                       >
                         <X className="w-4 h-4" />
                       </button>
@@ -5385,8 +5425,8 @@ export default function ChatPage() {
                     className="absolute inset-0 z-20 bg-white/60 animate-pulse flex items-center justify-center pointer-events-none"
                     aria-hidden="true"
                   >
-                    <span className="px-4 py-2 rounded-full bg-zinc-900/85 text-white text-[12px] font-bold">
-                      Redrawing the A4…
+                    <span className="px-4 py-2 rounded-full bg-zinc-900/85 text-white text-[13px] font-bold">
+                      A4 safha naye siray se tayyar ho raha hai…
                     </span>
                   </div>
                 )}
@@ -5500,18 +5540,18 @@ export default function ChatPage() {
         />
       )}
       {turnOwned && sending && !optimistic && !optimisticImage && !optimisticFiles && (
-        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2 px-3 py-1.5 rounded-full bg-zinc-900/85 text-white text-xs font-medium shadow-lg animate-pop-in max-w-[92vw]">
-          <Loader2 className="w-3.5 h-3.5 animate-spin shrink-0" />
+        <div className="fixed bottom-24 left-1/2 -translate-x-1/2 z-30 flex items-center gap-2.5 px-4 py-2 rounded-full bg-zinc-900/90 text-white text-[13px] font-medium shadow-lg animate-pop-in max-w-[92vw]">
+          <Loader2 className="w-4 h-4 animate-spin shrink-0" />
           <span className="min-w-0 truncate">
             {workingPhrase(false)}
             {elapsed > 0 ? ` · ${elapsed}s` : ""}
           </span>
           <button
             onClick={cancelSend}
-            className="shrink-0 h-8 px-3 rounded-full border border-white/30 text-white/90 hover:bg-white/10 text-[11px] font-bold transition"
-            title="Yeh turn cancel karein"
+            className="shrink-0 min-h-[36px] px-3.5 rounded-full border border-white/40 text-white hover:bg-white/15 text-[12px] font-bold transition"
+            title="Yeh kaam rokein"
           >
-            Cancel
+            Rokein
           </button>
         </div>
       )}
@@ -5690,16 +5730,16 @@ export default function ChatPage() {
             <div className="h-14 shrink-0 flex items-center gap-2 px-3 bg-white border-b border-zinc-200">
               <button
                 onClick={() => setSavedViewer(null)}
-                className="w-9 h-9 rounded-lg flex items-center justify-center text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-                title="Back to the list"
-                aria-label="Close the saved document viewer"
+                className="w-11 h-11 rounded-lg flex items-center justify-center text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 transition"
+                title="Wapas list par jayein"
+                aria-label="Saved document band karein"
               >
                 <X className="w-5 h-5" />
               </button>
               <span className="text-[15px] font-bold text-zinc-900 truncate min-w-0 flex-1">
                 {savedViewer.artifact.title || savedViewer.chatTitle || "Document"}
               </span>
-              <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
+              <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-600 text-[11.5px] font-bold px-2.5 py-1">
                 Doc {String(savedViewer.artifact.doc_id).replace(/^doc_/, "")} · v
                 {savedViewer.artifact.current}
               </span>
@@ -5716,7 +5756,7 @@ export default function ChatPage() {
                 onClick={() => void savedShare()}
                 disabled={savedBusy}
                 className="flex-1 min-w-0 h-11 rounded-xl bg-green-600 hover:bg-green-700 text-white text-[13.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-                title="Share this PDF on WhatsApp / send the file"
+                title="WhatsApp par bhejein — asli PDF file"
               >
                 {savedBusy ? (
                   <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
@@ -5728,7 +5768,7 @@ export default function ChatPage() {
               <button
                 onClick={() => void savedPicture()}
                 disabled={savedBusy}
-                className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
                 title="Photo save karein — gallery mein chali jayegi"
               >
                 {savedBusy ? (
@@ -5736,12 +5776,12 @@ export default function ChatPage() {
                 ) : (
                   <ImageDown className="w-4 h-4" />
                 )}
-                <span className="hidden sm:inline">Picture</span>
+                <span className="hidden sm:inline">Photo</span>
               </button>
               <button
                 onClick={() => void savedDocx()}
                 disabled={savedBusy}
-                className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
                 title="Word (.docx) file save karein"
               >
                 {savedBusy ? (
@@ -5754,14 +5794,41 @@ export default function ChatPage() {
               <button
                 onClick={() => void savedDownload()}
                 disabled={savedBusy}
-                className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-                title="Download the PDF again"
+                className="shrink-0 h-11 px-3.5 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+                title="PDF dobara download karein"
               >
                 <FileDown className="w-4 h-4" />
                 <span className="hidden sm:inline">PDF</span>
               </button>
             </div>
           </div>
+        </div>
+      )}
+      {zoomImg && (
+        <div
+          className="fixed inset-0 z-[95] bg-black/85 backdrop-blur-xs flex flex-col items-center justify-center p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Photo Preview"
+          onClick={() => setZoomImg(null)}
+        >
+          <div className="w-full max-w-3xl flex justify-end mb-3">
+            <button
+              type="button"
+              onClick={() => setZoomImg(null)}
+              className="min-h-[44px] px-4 rounded-xl bg-white text-zinc-900 font-bold text-[14px] flex items-center gap-1.5 shadow-lg hover:bg-zinc-100 transition cursor-pointer"
+              aria-label="Photo band karein"
+            >
+              <X className="w-4 h-4" />
+              Band karein
+            </button>
+          </div>
+          <img
+            src={zoomImg}
+            alt="Bari photo preview"
+            className="max-w-full max-h-[82vh] rounded-2xl object-contain shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          />
         </div>
       )}
     </div>

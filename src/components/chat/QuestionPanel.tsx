@@ -88,13 +88,13 @@ export default function QuestionPanel({
         </span>
         <p className="text-[13px] font-bold text-zinc-900 leading-tight">
           {variant === "interrogate"
-            ? "Banane se pehle ek quick check"
+            ? "Banane se pehle quick confirm"
             : "Chand details chahiye"}
         </p>
       </div>
 
       {panel.intro && (
-        <p className="px-3.5 pt-2.5 text-[13px] text-zinc-500 leading-relaxed">
+        <p className="px-3.5 pt-2.5 text-[13.5px] text-zinc-700 leading-relaxed">
           {panel.intro}
         </p>
       )}
@@ -105,7 +105,7 @@ export default function QuestionPanel({
           const selected = Array.isArray(val) ? val : val ? [String(val)] : [];
           return (
             <div key={q.id}>
-              <p className="text-[13px] font-semibold text-zinc-800 mb-1.5 leading-snug">
+              <p className="text-[14px] font-semibold text-zinc-900 mb-1.5 leading-snug">
                 {q.label}
               </p>
               {(q.type === "choice" || q.type === "multi") && q.options.length > 0 ? (
@@ -123,10 +123,10 @@ export default function QuestionPanel({
                         }
                         disabled={busy}
                         aria-pressed={on}
-                        className={`h-8 px-3 rounded-full text-[12px] font-semibold border transition disabled:opacity-50 ${
+                        className={`min-h-[42px] px-3.5 rounded-full text-[13px] font-semibold border transition disabled:opacity-50 cursor-pointer ${
                           on
                             ? "bg-zinc-900 text-white border-zinc-900"
-                            : "bg-white text-zinc-600 border-zinc-300 hover:border-zinc-500 hover:text-zinc-900"
+                            : "bg-white text-zinc-800 border-zinc-300 hover:border-zinc-500 hover:text-zinc-900"
                         }`}
                       >
                         {opt}
@@ -141,7 +141,7 @@ export default function QuestionPanel({
                   onChange={(e) => setSingle(q.id, e.target.value)}
                   disabled={busy}
                   maxLength={200}
-                  className="w-full h-10 px-3 rounded-xl border border-zinc-300 bg-white text-[14px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10 transition disabled:opacity-50"
+                  className="w-full h-11 px-3 rounded-xl border border-zinc-300 bg-white text-[15px] text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10 transition disabled:opacity-50"
                   placeholder="Yahan type karein…"
                   aria-label={q.label}
                 />
@@ -164,22 +164,22 @@ export default function QuestionPanel({
             }
           }}
           disabled={!canSubmit}
-          className="w-full h-11 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-sm font-bold flex items-center justify-center gap-2 transition disabled:opacity-40"
+          className="w-full h-12 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[14.5px] font-bold flex items-center justify-center gap-2 transition disabled:opacity-40 cursor-pointer"
         >
           {busy ? (
             <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />
           ) : (
             <SendHorizontal className="w-4 h-4" />
           )}
-          Jawab send karein
-          <span className="text-white/60 font-semibold">
+          Send karein
+          <span className="text-white/80 font-semibold">
             {answeredCount}/{questions.length}
           </span>
         </button>
-        <p className="mt-1.5 text-center text-[10px] text-zinc-400">
+        <p className="mt-1.5 text-center text-[11.5px] text-zinc-600">
           {variant === "interrogate"
-            ? "In ke jawab de dein — main foran bana dunga."
-            : "Aaram se chunein — button dabane tak kuch send nahi hoga."}
+            ? "In ke jawab de dein — main foran paper bana dunga."
+            : "Aaram se select karein — Send dabane tak kuch nahi jayega."}
         </p>
       </div>
     </div>

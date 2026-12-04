@@ -72,18 +72,18 @@ export default function ClarifyCard({
           <HelpCircle className="w-4 h-4" />
         </span>
         <div className="min-w-0">
-          <p className="text-[14.5px] font-bold text-zinc-900 leading-tight">
+          <p className="text-[15px] font-bold text-zinc-900 leading-tight">
             Quill ke sawalat
           </p>
-          <p className="text-[11px] text-zinc-400 font-medium">
-            Jawab dein — phir document ban jayega
+          <p className="text-[12.5px] text-zinc-600 font-medium">
+            Jawab dein — phir paper ready ho jayega
           </p>
         </div>
       </div>
       <div className="px-3.5 pb-1 space-y-2.5">
         {questions.map((q, i) => (
           <label key={`${i}-${q.label}`} className="block">
-            <span className="block text-[13.5px] font-semibold text-zinc-700 pb-1">
+            <span className="block text-[14px] font-semibold text-zinc-800 pb-1">
               {q.label}
             </span>
             {q.options && q.options.length > 0 && (
@@ -95,10 +95,10 @@ export default function ClarifyCard({
                       key={opt}
                       type="button"
                       onClick={() => onAnswer(i, picked ? "" : opt)}
-                      className={`h-8 px-2.5 rounded-full border text-[12px] font-semibold transition min-h-[32px] ${
+                      className={`min-h-[42px] px-3.5 rounded-full border text-[13px] font-semibold transition cursor-pointer ${
                         picked
                           ? "border-zinc-900 bg-zinc-900 text-white"
-                          : "border-zinc-200 bg-white text-zinc-600 hover:border-zinc-400 hover:text-zinc-900"
+                          : "border-zinc-300 bg-white text-zinc-800 hover:border-zinc-500 hover:text-zinc-900"
                       }`}
                       aria-pressed={picked}
                     >
@@ -112,7 +112,7 @@ export default function ClarifyCard({
               value={answers[i] || ""}
               onChange={(e) => onAnswer(i, e.target.value)}
               placeholder={q.placeholder || "Likhein…"}
-              className="w-full h-11 rounded-xl border border-zinc-200 bg-white px-3 text-[15px] text-zinc-900 placeholder:text-zinc-300 focus:outline-none focus:border-zinc-400 transition"
+              className="w-full h-11 rounded-xl border border-zinc-300 bg-white px-3 text-[15px] text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500 transition"
               aria-label={q.label}
             />
           </label>
@@ -123,7 +123,7 @@ export default function ClarifyCard({
           onClick={send}
           disabled={busy || pending || filled === 0}
           className="w-full h-12 rounded-xl bg-zinc-900 hover:bg-zinc-800 active:bg-zinc-950 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition disabled:opacity-40"
-          title="Jawab bhejein — Quill isi par kaam shuru karega"
+          title="Send karein — Quill isi par kaam shuru karega"
         >
           {pending ? (
             <span
@@ -133,7 +133,7 @@ export default function ClarifyCard({
           ) : (
             <Send className="w-4 h-4" />
           )}
-          <span>{pending ? "Jawab ja raha hai…" : "Jawab bhejein"}</span>
+          <span>{pending ? "Send ho raha hai…" : "Send karein"}</span>
         </button>
       </div>
     </div>

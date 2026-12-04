@@ -176,7 +176,6 @@ export default function CategoryTemplateFlow({
       }
     }, 300);
     return () => window.clearTimeout(t);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // Only the picked category's templates — the whole point of the fix.
@@ -252,11 +251,11 @@ export default function CategoryTemplateFlow({
               <button
                 onClick={() => uploadInputRef.current?.click()}
                 disabled={busy}
-                className="shrink-0 inline-flex items-center gap-1 h-8 px-2.5 rounded-full border border-zinc-300 bg-white text-zinc-600 hover:border-zinc-500 hover:text-zinc-900 text-[11.5px] font-bold transition disabled:opacity-50"
+                className="shrink-0 inline-flex items-center gap-1.5 min-h-[38px] px-3 rounded-full border border-zinc-300 bg-white text-zinc-700 hover:border-zinc-500 hover:text-zinc-900 text-[12px] font-bold transition disabled:opacity-50"
                 title="Handwritten/printed page ki photo upload karein — uska format hamesha ke liye template ban jayega"
               >
                 <Upload className="w-3.5 h-3.5" />
-                Upload page
+                Photo Upload
               </button>
             )}
           </div>
@@ -345,7 +344,7 @@ export default function CategoryTemplateFlow({
         <button
           onClick={() => setCollapsed(true)}
           disabled={busy}
-          className="shrink-0 w-8 h-8 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-50"
+          className="shrink-0 w-10 h-10 rounded-lg flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-50"
           title="Band karein — jab chahein dobara kholein"
           aria-label="Design picker band karein"
         >
@@ -405,7 +404,7 @@ export default function CategoryTemplateFlow({
             <button
               onClick={() => (categoryLocked ? setGridOpen((g) => !g) : setCat(null))}
               disabled={busy}
-              className="shrink-0 h-8 w-8 rounded-lg border border-zinc-200 bg-white text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 flex items-center justify-center transition disabled:opacity-50"
+              className="shrink-0 h-10 w-10 rounded-lg border border-zinc-200 bg-white text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 flex items-center justify-center transition disabled:opacity-50"
               title={categoryLocked ? "Yeh type nahi? Doosra chunein" : "Wapis sab document types pe"}
               aria-label={categoryLocked ? "Doosra document type chunein" : "Wapis sab document types pe"}
             >

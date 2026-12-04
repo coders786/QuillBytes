@@ -108,9 +108,9 @@ export default function Composer({
             }
           }}
           rows={1}
-          placeholder="Describe a paper, edit, or upload…"
-          className="flex-1 min-w-0 resize-none bg-transparent pl-4 pr-1 py-2.5 text-[15px] leading-snug placeholder:text-zinc-400 focus:outline-none max-h-[104px] overflow-y-auto"
-          aria-label="Message prompt"
+          placeholder="Paper banwayein, photo bhejein, ya edit kahein…"
+          className="flex-1 min-w-0 resize-none bg-transparent pl-4 pr-1 py-3 text-[15.5px] leading-snug placeholder:text-zinc-500 focus:outline-none max-h-[104px] overflow-y-auto"
+          aria-label="Paper ya message likhein"
         />
 
         <div className="flex items-center shrink-0 pr-1.5 gap-0.5">
@@ -127,25 +127,25 @@ export default function Composer({
             type="button"
             onClick={() => galleryRef.current?.click()}
             disabled={sending || disabled}
-            className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition cursor-pointer"
-            title="Attach files"
-            aria-label="Attach image, PDF, or document"
+            className="w-11 h-11 rounded-full flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 disabled:opacity-40 transition cursor-pointer"
+            title="Photo ya file upload karein"
+            aria-label="Photo, PDF, ya file upload karein"
           >
-            <ImagePlus className="w-[18px] h-[18px]" />
+            <ImagePlus className="w-5 h-5" />
           </button>
           <button
             type="button"
             onClick={onOpenCamera}
             disabled={sending || disabled}
-            className={`w-9 h-9 rounded-full flex items-center justify-center transition disabled:opacity-40 cursor-pointer ${
+            className={`w-11 h-11 rounded-full flex items-center justify-center transition disabled:opacity-40 cursor-pointer ${
               suggestCamera
                 ? "bg-zinc-900 text-white shadow-md animate-pulse-soft"
-                : "text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100"
+                : "text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100"
             }`}
-            title="Camera"
-            aria-label="Capture photo"
+            title="Camera se photo lein"
+            aria-label="Camera se photo lein"
           >
-            <Camera className="w-[18px] h-[18px]" />
+            <Camera className="w-5 h-5" />
           </button>
         </div>
       </div>
@@ -156,13 +156,13 @@ export default function Composer({
         type="button"
         onClick={onSend}
         disabled={!canSend}
-        className={`w-[46px] h-[46px] shrink-0 rounded-full flex items-center justify-center transition-all duration-200 ${
+        className={`w-12 h-12 shrink-0 rounded-full flex items-center justify-center transition-all duration-200 ${
           canSend
-            ? "bg-zinc-900 text-white hover:bg-zinc-700 active:scale-95 shadow-sm"
-            : "bg-white border border-zinc-300 text-zinc-300 shadow-sm"
+            ? "bg-zinc-900 text-white hover:bg-zinc-700 active:scale-95 shadow-sm cursor-pointer"
+            : "bg-white border border-zinc-300 text-zinc-400 shadow-sm"
         }`}
         title="Send"
-        aria-label="Send message"
+        aria-label="Message send karein"
       >
         {sending ? (
           <span className="w-4 h-4 border-2 border-white/40 border-t-white rounded-full animate-spin" />

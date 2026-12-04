@@ -141,7 +141,6 @@ export default function TemplateQuestionModal({
       }
       setValues(seeded);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, template?.id]);
 
   const q = questions[step] || null;
@@ -227,7 +226,6 @@ export default function TemplateQuestionModal({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, busy, step, q, val]);
 
   if (!open || !template) return null;
@@ -294,11 +292,11 @@ export default function TemplateQuestionModal({
           <button
             onClick={() => !generating && onClose()}
             disabled={generating}
-            className="shrink-0 w-9 h-9 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40"
+            className="shrink-0 w-11 h-11 rounded-xl flex items-center justify-center text-zinc-600 hover:text-zinc-900 hover:bg-zinc-100 transition disabled:opacity-40 cursor-pointer"
             title="Band karein — aap ke jawab yahan mehfooz hain"
             aria-label="Sawal band karein"
           >
-            <X className="w-[18px] h-[18px]" />
+            <X className="w-5 h-5" />
           </button>
         </div>
 
@@ -324,9 +322,9 @@ export default function TemplateQuestionModal({
               >
                 {q.label}
                 {q.required ? (
-                  <span className="text-red-500">*</span>
+                  <span className="text-red-600">*</span>
                 ) : (
-                  <span className="text-[10px] font-semibold text-zinc-400 uppercase">optional</span>
+                  <span className="text-[11px] font-semibold text-zinc-600 uppercase">ikhtiyari</span>
                 )}
               </label>
               <div className="flex items-center gap-2">
@@ -342,27 +340,27 @@ export default function TemplateQuestionModal({
                   }}
                   placeholder={q.placeholder}
                   autoComplete="off"
-                  className="flex-1 min-w-0 h-[52px] rounded-xl border border-zinc-300 bg-white px-3.5 text-[16px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
+                  className="flex-1 min-w-0 h-[52px] rounded-xl border border-zinc-300 bg-white px-3.5 text-[16px] text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-900 transition disabled:opacity-50"
                 />
                 {q.type === "date" && !val && (
                   <button
                     type="button"
                     onClick={() => setAnswer(q.id, todayISO())}
-                    className="shrink-0 h-[52px] px-3 rounded-xl border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-[13px] font-semibold text-zinc-700 flex items-center gap-1.5 transition"
+                    className="shrink-0 h-[52px] px-3.5 rounded-xl border border-zinc-300 bg-zinc-50 hover:bg-zinc-100 text-[13.5px] font-semibold text-zinc-800 flex items-center gap-1.5 transition cursor-pointer"
                   >
                     <CalendarDays className="w-4 h-4" />
-                    Today
+                    Aaj
                   </button>
                 )}
                 {!q.required && (
                   <button
                     type="button"
                     onClick={() => skipField(q.id)}
-                    className="shrink-0 h-[52px] px-3 rounded-xl border border-dashed border-zinc-300 bg-white hover:bg-zinc-50 text-[13px] font-semibold text-zinc-500 flex items-center gap-1 transition"
-                    title="Skip optional field"
+                    className="shrink-0 h-[52px] px-3.5 rounded-xl border border-dashed border-zinc-300 bg-white hover:bg-zinc-50 text-[13.5px] font-semibold text-zinc-700 flex items-center gap-1 transition cursor-pointer"
+                    title="Chhodein"
                   >
                     <SkipForward className="w-4 h-4" />
-                    Skip
+                    Chhodein
                   </button>
                 )}
               </div>
@@ -373,11 +371,11 @@ export default function TemplateQuestionModal({
         {generating && (
           <div className="px-4 py-7 flex flex-col items-center text-center">
             <span className="w-9 h-9 border-[3px] border-zinc-200 border-t-zinc-900 rounded-full animate-spin" />
-            <p className="mt-3 text-[15px] font-bold text-zinc-900">
-              {statusPhrase || "Creating document…"}
+            <p className="mt-3 text-[15.5px] font-bold text-zinc-900">
+              {statusPhrase || "Paper tayyar ho raha hai…"}
             </p>
-            <p className="mt-1 text-[12px] text-zinc-400 leading-snug max-w-[260px]">
-              Formatting layout and verifying A4 print bounds.
+            <p className="mt-1 text-[12.5px] text-zinc-600 leading-snug max-w-[280px]">
+              Saaf A4 tarteeb aur print ki hadbandi check ho rahi hai.
             </p>
           </div>
         )}
@@ -388,25 +386,25 @@ export default function TemplateQuestionModal({
               {step > 0 && (
                 <button
                   onClick={back}
-                  className="shrink-0 h-[52px] px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-[14px] font-semibold text-zinc-600 flex items-center gap-1 transition"
+                  className="shrink-0 h-[52px] px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-[14.5px] font-semibold text-zinc-700 flex items-center gap-1 transition cursor-pointer"
                 >
                   <ChevronLeft className="w-4 h-4" />
-                  Back
+                  Wapas
                 </button>
               )}
               <button
                 onClick={next}
-                className="flex-1 min-w-0 h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-semibold flex items-center justify-center gap-2 transition shadow-sm"
+                className="flex-1 min-w-0 h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-semibold flex items-center justify-center gap-2 transition shadow-sm cursor-pointer"
               >
                 {step < questions.length - 1 ? (
                   <>
-                    Next
+                    Aagay
                     <ChevronRight className="w-4.5 h-4.5" />
                   </>
                 ) : (
                   <>
                     <Sparkles className="w-5 h-5" />
-                    Create Document
+                    Paper Banayen
                   </>
                 )}
               </button>
@@ -415,25 +413,25 @@ export default function TemplateQuestionModal({
           {!generating && questions.length === 0 && prefilled.length > 0 && (
             <button
               onClick={generateNow}
-              className="w-full h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-semibold flex items-center justify-center gap-2 transition shadow-sm"
+              className="w-full h-[52px] rounded-xl bg-zinc-900 hover:bg-zinc-700 active:bg-zinc-800 text-white text-[16px] font-semibold flex items-center justify-center gap-2 transition shadow-sm cursor-pointer"
             >
               <Sparkles className="w-5 h-5" />
-              Create Document
+              Paper Banayen
             </button>
           )}
           {!generating && questions.length > 0 && (
             <button
               onClick={generateNow}
               disabled={answeredAll}
-              className={`w-full h-11 rounded-xl text-[13.5px] font-semibold flex items-center justify-center gap-1.5 transition ${
+              className={`w-full min-h-[46px] rounded-xl text-[14px] font-semibold flex items-center justify-center gap-1.5 transition cursor-pointer ${
                 answeredAll
-                  ? "bg-emerald-50 border border-emerald-300 text-emerald-700 cursor-default"
-                  : "border border-zinc-300 bg-white text-zinc-500 hover:bg-zinc-50 hover:border-zinc-400"
+                  ? "bg-emerald-50 border border-emerald-300 text-emerald-800 cursor-default"
+                  : "border border-zinc-300 bg-white text-zinc-700 hover:bg-zinc-50 hover:border-zinc-400"
               }`}
-              title="Generate immediately using filled fields"
+              title="Maujooda maloomat se abhi banayen"
             >
               <CheckCircle2 className="w-4 h-4" />
-              {answeredAll ? "Ready — Create Document" : "Generate Now"}
+              {answeredAll ? "Tayyar hai — Paper Banayen" : "Abhi Banayen"}
             </button>
           )}
         </div>

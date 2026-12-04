@@ -275,20 +275,20 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
 
   return (
     <div className="mt-2 animate-fade-up">
-      <div className="flex flex-wrap items-center gap-1.5" aria-label="Research and verification summary">
+      <div className="flex flex-wrap items-center gap-1.5" aria-label="Search aur quality check summary">
         {pipeline.length > 0 && (
           <button
             onClick={() => setOpen(open === "pipeline" ? "none" : "pipeline")}
             aria-expanded={open === "pipeline"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-150 active:scale-[0.98] ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold border transition-all duration-150 active:scale-[0.98] cursor-pointer ${
               open === "pipeline"
                 ? "bg-zinc-900 text-white border-zinc-900 shadow-xs"
-                : "bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300 hover:bg-zinc-50"
+                : "bg-white text-zinc-800 border-zinc-200 hover:border-zinc-400 hover:bg-zinc-50"
             }`}
-            title="See each step completed for this turn"
+            title="Is paper ke tamam steps dekhein"
           >
             <Layers className="w-3.5 h-3.5 shrink-0" />
-            Steps · {pipeline.length} {pipelineOk ? "done" : "checked"}
+            Steps · {pipeline.length} {pipelineOk ? "complete" : "checked"}
             <span className={pipelineOk ? "text-emerald-600" : "text-amber-600"}>
               {pipelineOk ? "✓" : "•"}
             </span>
@@ -301,21 +301,21 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           <button
             onClick={() => setOpen(open === "research" ? "none" : "research")}
             aria-expanded={open === "research"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-150 active:scale-[0.98] ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold border transition-all duration-150 active:scale-[0.98] cursor-pointer ${
               open === "research"
                 ? "bg-zinc-900 text-white border-zinc-900 shadow-xs"
                 : research.some((r) => r.sources_found > 0)
-                  ? "bg-emerald-50/70 text-emerald-900 border-emerald-200 hover:bg-emerald-50"
-                  : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50"
+                  ? "bg-emerald-50/80 text-emerald-900 border-emerald-200 hover:bg-emerald-100/70"
+                  : "bg-white text-zinc-800 border-zinc-200 hover:bg-zinc-50"
             }`}
-            title="See web research summary and search topics"
+            title="Web search aur syllabus details dekhein"
           >
             <Search className="w-3.5 h-3.5 shrink-0" />
-            Web search ·{" "}
+            Web Search ·{" "}
             {research.some((r) => r.sources_found > 0)
               ? `${research.reduce((a, r) => a + r.sources_found, 0)} sources`
-              : "syllabus checked"}
-            <span className={research.some((r) => r.sources_found > 0) ? "text-emerald-600" : "text-zinc-500"}>
+              : "syllabus check"}
+            <span className={research.some((r) => r.sources_found > 0) ? "text-emerald-600" : "text-zinc-600"}>
               ✓
             </span>
             <ChevronDown
@@ -327,15 +327,15 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           <button
             onClick={() => setOpen(open === "docs" ? "none" : "docs")}
             aria-expanded={open === "docs"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-150 active:scale-[0.98] ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold border transition-all duration-150 active:scale-[0.98] cursor-pointer ${
               open === "docs"
                 ? "bg-zinc-900 text-white border-zinc-900 shadow-xs"
-                : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50"
+                : "bg-white text-zinc-800 border-zinc-200 hover:bg-zinc-50"
             }`}
-            title="Attached files read for this paper"
+            title="Is paper ke liye parhi gayin files"
           >
             <Terminal className="w-3.5 h-3.5 shrink-0" />
-            Files read · {docsRead.reduce((a, d) => a + d.docs + d.pdfs, 0) || 1}
+            Files Read · {docsRead.reduce((a, d) => a + d.docs + d.pdfs, 0) || 1}
             <ChevronDown
               className={`w-3 h-3 shrink-0 transition-transform ${open === "docs" ? "rotate-180" : ""}`}
             />
@@ -345,15 +345,15 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           <button
             onClick={() => setOpen(open === "docs" ? "none" : "docs")}
             aria-expanded={open === "docs"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-150 active:scale-[0.98] ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold border transition-all duration-150 active:scale-[0.98] cursor-pointer ${
               open === "docs"
                 ? "bg-zinc-900 text-white border-zinc-900 shadow-xs"
-                : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50"
+                : "bg-white text-zinc-800 border-zinc-200 hover:bg-zinc-50"
             }`}
-            title="Layout and marks structure matched from your uploaded file"
+            title="Aap ki file ka layout aur marks pattern match kiya gaya"
           >
             <Terminal className="w-3.5 h-3.5 shrink-0" />
-            Layout matched · {fmtParsed.reduce((a, f) => a + f.sections, 0)} parts ·{" "}
+            Layout Matched · {fmtParsed.reduce((a, f) => a + f.sections, 0)} sections ·{" "}
             {fmtParsed.reduce((a, f) => a + f.total, 0)} marks
             <ChevronDown
               className={`w-3 h-3 shrink-0 transition-transform ${open === "docs" ? "rotate-180" : ""}`}
@@ -364,15 +364,15 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           <button
             onClick={() => setOpen(open === "questions" ? "none" : "questions")}
             aria-expanded={open === "questions"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-150 active:scale-[0.98] ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold border transition-all duration-150 active:scale-[0.98] cursor-pointer ${
               open === "questions"
                 ? "bg-zinc-900 text-white border-zinc-900 shadow-xs"
-                : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50"
+                : "bg-white text-zinc-800 border-zinc-200 hover:bg-zinc-50"
             }`}
-            title="View reviewed important topics and marks balance"
+            title="Important topics aur marks balance dekhein"
           >
             <ListChecks className="w-3.5 h-3.5 shrink-0" />
-            Key topics · {lottery.total_gathered} reviewed
+            Key Topics · {lottery.total_gathered}
             <span className="text-emerald-600">✓</span>
             <ChevronDown
               className={`w-3 h-3 shrink-0 transition-transform ${open === "questions" ? "rotate-180" : ""}`}
@@ -383,12 +383,12 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           <button
             onClick={() => setOpen(open === "sources" ? "none" : "sources")}
             aria-expanded={open === "sources"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-150 active:scale-[0.98] ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold border transition-all duration-150 active:scale-[0.98] cursor-pointer ${
               open === "sources"
                 ? "bg-zinc-900 text-white border-zinc-900 shadow-xs"
                 : "bg-emerald-50/80 text-emerald-900 border-emerald-200 hover:bg-emerald-100/70"
             }`}
-            title="Open helpful websites, videos, and study links"
+            title="Websites, videos, aur study links kholein"
           >
             <Search className="w-3.5 h-3.5 shrink-0" />
             Sources · {citations.length}
@@ -401,15 +401,15 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
           <button
             onClick={() => setOpen(open === "code" ? "none" : "code")}
             aria-expanded={open === "code"}
-            className={`inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold border transition-all duration-150 active:scale-[0.98] ${
+            className={`inline-flex items-center gap-1.5 min-h-[36px] px-3 py-1 rounded-full text-[12px] font-semibold border transition-all duration-150 active:scale-[0.98] cursor-pointer ${
               open === "code"
                 ? "bg-zinc-900 text-white border-zinc-900 shadow-xs"
-                : "bg-white text-zinc-700 border-zinc-200 hover:bg-zinc-50"
+                : "bg-white text-zinc-800 border-zinc-200 hover:bg-zinc-50"
             }`}
-            title="See marks and page layout checks"
+            title="Marks aur page quality check dekhein"
           >
             <Terminal className="w-3.5 h-3.5 shrink-0" />
-            Quality check · {runs.length}
+            Quality Check · {runs.length}
             <span className={runsOk ? "text-emerald-600" : "text-amber-600"}>
               {runsOk ? "✓" : "•"}
             </span>

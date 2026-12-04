@@ -1151,32 +1151,32 @@ export const CHAT_MODELS: ChatModelOption[] = [
   {
     id: "auto",
     label: "Smart Auto",
-    desc: "Routes chat, search, and vision automatically",
+    desc: "Khud-ba-khud best model select karta hai (Recommended)",
   },
   {
     id: "gemini-3.1-flash-lite",
     label: "Gemini 3.1 Lite",
-    desc: "Fast replies and light edits",
+    desc: "Fast reply aur chhoti edits ke liye",
   },
   {
     id: "gemini-3.6-flash",
     label: "Gemini 3.6",
-    desc: "Balanced chat and structured drafting",
+    desc: "Daily chat aur paper banane ke liye balanced",
   },
   {
     id: "gemini-3.8-flash",
     label: "Gemini 3.8",
-    desc: "Sharp multi-step reasoning",
+    desc: "Tez aur high-accuracy samajh ke liye",
   },
   {
     id: "gemini-2.5-flash-lite",
     label: "Gemini 2.5 Search",
-    desc: "Web research and syllabus lookup",
+    desc: "Web search aur syllabus check karne ke liye",
   },
   {
     id: "gemini-4-hydrogen",
     label: "Gemini 4",
-    desc: "Deep reasoning and dense OCR",
+    desc: "Complex paper aur handwriting parhne ke liye",
   },
 ];
 
@@ -1238,37 +1238,37 @@ export const PAPER_MODELS: ChatModelOption[] = [
   {
     id: "auto",
     label: "Smart Auto",
-    desc: "Picks optimal speed and depth per task",
+    desc: "Task ke hisab se speed aur quality khud choose karta hai",
   },
   {
     id: "gemini-3.1-flash-lite",
     label: "Gemini 3.1 Lite",
-    desc: "Instant drafts and quick fixes",
+    desc: "Quick draft aur fast changes ke liye",
   },
   {
     id: "gemini-3.5-flash",
     label: "Gemini 3.5",
-    desc: "Clean layouts at high throughput",
+    desc: "Fast speed mein clean aur simple layout",
   },
   {
     id: "gemini-3.6-flash",
     label: "Gemini 3.6",
-    desc: "Crisp multi-section exam papers",
+    desc: "Full sections ke sath clean exam papers",
   },
   {
     id: "gemini-3.7-flash",
     label: "Gemini 3.7",
-    desc: "Balanced precision and bilingual flow",
+    desc: "Urdu aur English dono mein balanced quality",
   },
   {
     id: "gemini-3.8-flash",
     label: "Gemini 3.8",
-    desc: "High-accuracy authoring and formatting",
+    desc: "High-quality paper aur clean formatting",
   },
   {
     id: "gemini-4-hydrogen",
     label: "Gemini 4",
-    desc: "Deepest check for OCR and tough exams",
+    desc: "Photo se writing parhne aur tough board papers ke liye",
   },
 ];
 
@@ -1311,32 +1311,32 @@ export const THINKING_LEVELS: ChatModelOption[] = [
   {
     id: "auto",
     label: "Auto",
-    desc: "Adapts reasoning depth per turn",
+    desc: "Task ke hisab se khud thinking level set karta hai",
   },
   {
     id: "minimal",
     label: "Instant",
-    desc: "Fastest turnaround",
+    desc: "Sab se fast response",
   },
   {
     id: "low",
     label: "Quick",
-    desc: "Light verification",
+    desc: "Halka check aur fast paper ready",
   },
   {
     id: "medium",
     label: "Balanced",
-    desc: "Structured planning",
+    desc: "Proper planning aur formatting",
   },
   {
     id: "high",
-    label: "Thorough",
-    desc: "Careful marks and language audit",
+    label: "Deep",
+    desc: "Marks aur language ki detail check",
   },
   {
     id: "xhigh",
     label: "Max",
-    desc: "Deepest verification",
+    desc: "Sab se detail aur complete check",
   },
 ];
 
@@ -1719,40 +1719,40 @@ export interface OnboardingAnswerOut {
 export const ONBOARDING_LABELS: Record<string, Record<string, string>> = {
   role: {
     school_teacher: "School Teacher",
-    academy_ustad: "Academy/Tuition Ustad",
-    principal: "Principal/Coordinator",
-    home_tutor: "Home Tutor",
+    academy_ustad: "Academy / Tuition Teacher",
+    principal: "Principal / Coordinator",
+    home_tutor: "Parents / Home Tutor",
     student: "Student",
-    typist: "Typist/Computer Operator",
-    lawyer: "Advocate/Lawyer",
-    other: "Other Work",
+    typist: "Typist / Computer Operator",
+    lawyer: "Advocate / Lawyer",
+    other: "Other",
   },
   school_type: {
-    government: "Government School",
+    government: "Govt. School",
     private: "Private School",
     community: "Community School",
   },
   class_level: {
-    primary: "Primary (1-5)",
-    middle: "Middle (6-8)",
-    matric: "Matric (9-10)",
-    inter: "Intermediate (11-12)",
-    mixed: "Mixed classes",
+    primary: "Primary (1–5)",
+    middle: "Middle (6–8)",
+    matric: "Matric (9–10)",
+    inter: "Intermediate (11–12)",
+    mixed: "Mixed Classes",
   },
   board: {
-    karachi: "Karachi Board",
-    sindh: "Sindh Board (Hyderabad)",
-    punjab: "Punjab Board",
-    federal: "Federal Board",
+    karachi: "Karachi Board (BSEK / BIEK)",
+    sindh: "Sindh Board (Hyderabad / Sukkur)",
+    punjab: "Punjab Board (BISE)",
+    federal: "Federal Board (FBISE)",
     aghakhan: "Aga Khan Board",
     other: "Other Board",
   },
-  medium: { english: "English", urdu: "Urdu", sindhi: "Sindhi" },
+  medium: { english: "English Medium", urdu: "Urdu Medium", sindhi: "Sindhi Medium" },
   work_focus: {
-    papers: "School/College Papers",
+    papers: "School / College Papers",
     applications: "Applications & Letters",
     notes: "Notes & Handouts",
-    mixed: "Mixed Typing Work",
+    mixed: "Har tarah ki typing",
   },
 };
 
@@ -2448,15 +2448,15 @@ export interface ComposeCategory {
 /** The client-side fallback (matches the server's canonical order) — used
  *  when an older backend hasn't learned categories yet. */
 const FALLBACK_CATEGORIES: ComposeCategory[] = [
-  { id: "application", label: "Application", blurb: "Leave, resign, request — to a principal or an HR office" },
-  { id: "exam", label: "Exam Paper", blurb: "Class tests and term exams with marks and sections" },
-  { id: "letter", label: "Letter", blurb: "Official school letters on a letterhead" },
-  { id: "worksheet", label: "Worksheet", blurb: "Practice sheets, fill-in-the-blanks, activities" },
-  { id: "notice", label: "Notice", blurb: "Announcements for parents, staff or the notice board" },
-  { id: "certificate", label: "Certificate", blurb: "Appreciation and participation awards" },
-  { id: "cover", label: "Cover Page", blurb: "Project and assignment cover sheets" },
-  { id: "invoice", label: "Invoice / Bill", blurb: "Fee bills, receipts and payment records" },
-  { id: "general", label: "Other / General", blurb: "Any other A4 document — clean starting points" },
+  { id: "application", label: "Application", blurb: "Leave, request ya resignation — principal ya office ke naam" },
+  { id: "exam", label: "Exam Paper", blurb: "Class test aur term exams, marks aur sections ke sath" },
+  { id: "letter", label: "Letter / Khat", blurb: "School ke letterhead par official letters" },
+  { id: "worksheet", label: "Practice Worksheet", blurb: "Practice questions, fill in the blanks aur activities" },
+  { id: "notice", label: "Notice / Announcement", blurb: "Parents, teachers ya notice board ke liye circular" },
+  { id: "certificate", label: "Certificate", blurb: "Appreciation aur participation certificates" },
+  { id: "cover", label: "Cover Page", blurb: "Project aur assignment ke title pages" },
+  { id: "invoice", label: "Fee Receipt / Bill", blurb: "Fee bills, receipts aur accounts" },
+  { id: "general", label: "General A4 Document", blurb: "Koi bhi doosra clean A4 page" },
 ];
 
 /** The categories catalog (GET /compose/templates) — the canonical, ordered

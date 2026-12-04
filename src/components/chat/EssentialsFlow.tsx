@@ -46,31 +46,31 @@ type TypeId =
 
 const TYPE_CHOICES: TypeChoice[] = [
   { id: "exam", label: "Exam Paper", icon: FileText },
-  { id: "test", label: "Quiz", icon: ClipboardList },
-  { id: "worksheet", label: "Worksheet", icon: NotebookPen },
-  { id: "rebuild", label: "Rebuild Paper", icon: ScanLine },
-  { id: "leave", label: "Application", icon: FileSignature },
-  { id: "letter", label: "Letter", icon: Mail },
-  { id: "notes", label: "Notes", icon: BookOpen },
-  { id: "merge", label: "Merge PDFs", icon: Files },
-  { id: "other", label: "Custom", icon: Sparkles },
+  { id: "test", label: "Class Test / Quiz", icon: ClipboardList },
+  { id: "worksheet", label: "Practice Worksheet", icon: NotebookPen },
+  { id: "rebuild", label: "Purana Paper Digitise", icon: ScanLine },
+  { id: "leave", label: "Leave Application", icon: FileSignature },
+  { id: "letter", label: "Letter / Khat", icon: Mail },
+  { id: "notes", label: "Study Notes", icon: BookOpen },
+  { id: "merge", label: "PDFs Merge Karein", icon: Files },
+  { id: "other", label: "Khud Likhein", icon: Sparkles },
 ];
 
 const ASK_TYPE: Omit<Ask, "answer"> = {
   key: "type",
-  title: "Quick Start",
+  title: "Quick Start — kya banana hai?",
   chips: TYPE_CHOICES,
 };
 
 const ASK_CLASS: Omit<Ask, "answer"> = {
   key: "class",
-  title: "Class / Grade",
-  chips: ["Class 1–5", "Class 6–8", "Class 9–10", "Class 11–12", "College", "Custom"],
+  title: "Kaun si Class?",
+  chips: ["Class 1–5", "Class 6–8", "Class 9–10", "Class 11–12", "College", "Khud likhein"],
 };
 
 const ASK_SUBJECT: Omit<Ask, "answer"> = {
   key: "subject",
-  title: "Subject",
+  title: "Kaun sa Subject?",
   chips: [
     "English",
     "Math",
@@ -80,16 +80,16 @@ const ASK_SUBJECT: Omit<Ask, "answer"> = {
     "Islamiat",
     "Social Studies",
     "Computer",
-    "Custom",
+    "Khud likhein",
   ],
 };
 
 const ASK_TOPIC: Omit<Ask, "answer"> = {
   key: "topic",
-  title: "Topic",
-  hint: "Enter a brief subject or topic",
+  title: "Topic kya hai?",
+  hint: "Short topic ya wajah likh dein",
   withInput: true,
-  inputPlaceholder: "Type topic…",
+  inputPlaceholder: "Yahan likhein…",
 };
 
 const TYPE_PATH: Record<TypeId, "class" | "topic" | "pdf" | "photo" | "free"> = {
@@ -107,23 +107,23 @@ const TYPE_PATH: Record<TypeId, "class" | "topic" | "pdf" | "photo" | "free"> = 
 function composeDocText(type: TypeId, klass: string, subject: string): string {
   const noun =
     type === "exam"
-      ? "an exam paper"
+      ? "exam paper"
       : type === "test"
-      ? "a quiz paper"
-      : "a practice worksheet";
-  return `Create ${noun} for ${klass}, ${subject}.`;
+      ? "class quiz test"
+      : "practice worksheet";
+  return `${klass} ke liye ${subject} ka ${noun} banayen.`;
 }
 
 function composeTopicText(type: TypeId, topic: string): string {
-  if (type === "letter") return `Write a formal letter about: ${topic}.`;
-  if (type === "notes") return `Create study notes about: ${topic}.`;
-  return `Write a leave application: ${topic}.`;
+  if (type === "letter") return `Letter / Khat likhein: ${topic}.`;
+  if (type === "notes") return `Study notes banayen: ${topic}.`;
+  return `Leave application likhein: ${topic}.`;
 }
 
-const DONE_FREE_TITLE = "Ready in composer";
-const DONE_FREE_HINT = "Type your request below and press Send.";
-const DONE_TITLE = "Prompt ready";
-const DONE_HINT = "Review below and press Send.";
+const DONE_FREE_TITLE = "Neeche likh kar Send karein";
+const DONE_FREE_HINT = "Jo banana hai neeche likhein aur Send button dabayein.";
+const DONE_TITLE = "Prompt ready hai";
+const DONE_HINT = "Neeche check kar ke Send button dabayein.";
 
 export default function EssentialsFlow({
   onCompose,
@@ -159,9 +159,9 @@ export default function EssentialsFlow({
       if (path === "class") next = [...marked, { ...ASK_CLASS }];
       else if (path === "topic") next = [...marked, { ...ASK_TOPIC }];
       else if (path === "pdf") {
-        finished = "Attach the PDF files to merge.";
+        finished = "Jin PDF files ko milana hai unhein neeche attach karein.";
       } else if (path === "photo") {
-        finished = "Attach or capture a photo of the paper to rebuild.";
+        finished = "Purane paper ki saaf photo khainchein ya gallery se lagayein.";
       } else {
         finished = null;
       }
@@ -212,9 +212,9 @@ export default function EssentialsFlow({
       key={c.id}
       type="button"
       onClick={() => answer(c.id)}
-      className="min-h-11 h-11 pl-2.5 pr-2 rounded-[14px] border border-zinc-200/90 bg-white flex items-center gap-1.5 text-[12px] min-[410px]:text-[12.5px] sm:text-[13px] sm:gap-2 sm:px-3 font-semibold text-zinc-700 hover:bg-zinc-50 hover:border-zinc-300 active:scale-[0.97] transition whitespace-nowrap text-left cursor-pointer"
+      className="min-h-[46px] pl-3 pr-2.5 rounded-[14px] border border-zinc-200/90 bg-white flex items-center gap-2 text-[13px] sm:text-[13.5px] font-semibold text-zinc-800 hover:bg-zinc-50 hover:border-zinc-400 active:scale-[0.97] transition whitespace-nowrap text-left cursor-pointer"
     >
-      <c.icon className="w-4 h-4 shrink-0 text-zinc-400" strokeWidth={1.75} />
+      <c.icon className="w-4 h-4 shrink-0 text-zinc-600" strokeWidth={1.75} />
       <span className="truncate">{c.label}</span>
     </button>
   );
@@ -223,8 +223,8 @@ export default function EssentialsFlow({
     <button
       key={label}
       type="button"
-      onClick={() => (label === "Custom" ? setCustomFor(askKey) : answer(label))}
-      className="min-h-9 h-9 px-2.5 rounded-xl text-[12.5px] font-semibold border transition whitespace-nowrap text-center leading-none active:scale-[0.97] bg-white text-zinc-700 border-zinc-200 hover:border-zinc-300 hover:bg-zinc-50 cursor-pointer"
+      onClick={() => (label === "Khud likhein" ? setCustomFor(askKey) : answer(label))}
+      className="min-h-[44px] px-3 rounded-xl text-[13px] font-semibold border transition whitespace-nowrap text-center leading-none active:scale-[0.97] bg-white text-zinc-800 border-zinc-200 hover:border-zinc-400 hover:bg-zinc-50 cursor-pointer"
     >
       {label}
     </button>
@@ -238,11 +238,11 @@ export default function EssentialsFlow({
         return (
           <div key={a.key} className="flex flex-col items-start animate-fade-up">
             <div className="max-w-full w-full sm:w-auto bg-white border border-zinc-200/80 rounded-[20px] px-4 py-3.5 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_10px_30px_-12px_rgba(0,0,0,0.1)]">
-              <p className="text-[15.5px] font-bold text-zinc-900 leading-snug tracking-[-0.01em]">
+              <p className="text-[16px] font-bold text-zinc-900 leading-snug tracking-[-0.01em]">
                 {a.title}
               </p>
               {a.hint && (
-                <p className="mt-0.5 text-[12px] text-zinc-400 leading-snug">{a.hint}</p>
+                <p className="mt-0.5 text-[13px] text-zinc-600 leading-snug">{a.hint}</p>
               )}
 
               {a.answer && (
@@ -278,16 +278,16 @@ export default function EssentialsFlow({
                     value={typed}
                     onChange={(e) => setTyped(e.target.value)}
                     maxLength={120}
-                    placeholder={a.inputPlaceholder || "Type here…"}
-                    className="flex-1 min-w-0 h-10 px-3 rounded-xl border border-zinc-300 bg-white text-[15px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10"
+                    placeholder={a.inputPlaceholder || "Yahan likhein…"}
+                    className="flex-1 min-w-0 h-11 px-3 rounded-xl border border-zinc-300 bg-white text-[15px] text-zinc-900 placeholder:text-zinc-500 focus:outline-none focus:border-zinc-500 focus:ring-2 focus:ring-zinc-900/10"
                     aria-label={a.hint || a.title}
                   />
                   <button
                     type="submit"
                     disabled={!typed.trim()}
-                    className="w-10 h-10 shrink-0 rounded-xl flex items-center justify-center bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-30 transition cursor-pointer"
-                    title="Next"
-                    aria-label="Next"
+                    className="w-11 h-11 shrink-0 rounded-xl flex items-center justify-center bg-zinc-900 text-white hover:bg-zinc-700 disabled:opacity-30 transition cursor-pointer"
+                    title="Aagay"
+                    aria-label="Aagay"
                   >
                     <CornerDownLeft className="w-4 h-4" />
                   </button>
@@ -302,9 +302,9 @@ export default function EssentialsFlow({
         <button
           type="button"
           onClick={goBack}
-          className="-mt-1 ml-1 inline-flex items-center gap-1 text-[11px] font-bold text-zinc-400 hover:text-zinc-900 transition cursor-pointer"
+          className="-mt-1 ml-1 inline-flex items-center gap-1.5 min-h-[40px] px-2 text-[13px] font-bold text-zinc-600 hover:text-zinc-900 transition cursor-pointer"
         >
-          <Undo2 className="w-3 h-3" />
+          <Undo2 className="w-3.5 h-3.5" />
           Back
         </button>
       )}
@@ -312,15 +312,15 @@ export default function EssentialsFlow({
       {done && (
         <div className="flex flex-col items-start animate-fade-up">
           <div className="max-w-full bg-white border border-zinc-200/80 rounded-[20px] px-4 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03),0_10px_30px_-12px_rgba(0,0,0,0.1)]">
-            <p className="text-[14.5px] font-bold text-zinc-900 leading-snug">{done.title}</p>
-            <p className="mt-0.5 text-[12px] text-zinc-400 leading-snug">{done.hint}</p>
+            <p className="text-[15px] font-bold text-zinc-900 leading-snug">{done.title}</p>
+            <p className="mt-0.5 text-[13px] text-zinc-600 leading-snug">{done.hint}</p>
             <button
               type="button"
               onClick={restart}
-              className="mt-2 inline-flex items-center gap-1 text-[11px] font-bold text-zinc-400 hover:text-zinc-900 transition cursor-pointer"
+              className="mt-2 inline-flex items-center gap-1.5 min-h-[40px] px-2 -ml-2 text-[13px] font-bold text-zinc-600 hover:text-zinc-900 transition cursor-pointer"
             >
-              <RotateCcw className="w-3 h-3" />
-              Restart
+              <RotateCcw className="w-3.5 h-3.5" />
+              Reset / New
             </button>
           </div>
         </div>

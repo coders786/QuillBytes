@@ -67,6 +67,7 @@ export default function DocumentCard({
   version,
   title,
   summary,
+  pages,
   madeAt,
   html,
   busy = false,
@@ -182,32 +183,29 @@ export default function DocumentCard({
           tiny calm chip that names the new arrival ("convincing signal",
           not a strobe) and leaves with the fresh window on its own. */}
       <div className="px-3.5 pt-3 pb-2">
-        <p suppressHydrationWarning className="text-[10.5px] font-semibold text-zinc-400 truncate">
-          Doc {docId.replace(/^doc_/, "") || "1"} · v{version}
-          {made ? ` · AI ne banaya · ${made}` : ""}
+        <p suppressHydrationWarning className="text-[12px] font-semibold text-zinc-600 truncate">
+          Document {docId.replace(/^doc_/, "") || "1"} · v{version}
+          {pages && pages > 0 ? ` · ${pages} ${pages === 1 ? "page" : "pages"}` : ""}
+          {made ? ` · ${made}` : ""}
           {justArrived && (
             <span
-              className="ml-1.5 inline-flex items-center rounded-full bg-emerald-50 border border-emerald-200 px-1.5 py-px text-[9px] font-bold text-emerald-700 align-middle"
+              className="ml-2 inline-flex items-center rounded-full bg-emerald-50 border border-emerald-300 px-2 py-0.5 text-[11px] font-bold text-emerald-800 align-middle"
               role="status"
             >
-              Naya
+              New
             </span>
           )}
         </p>
       </div>
 
-      {/* THE ACTION BAR AT THE VERY TOP (#59, user mandate: "the download
-          option is placed down at the bottom, people won't easily notice
-          it — move it to the very top"): the green WhatsApp share first,
-          then the quiet trio — visible the moment the card lands, no
-          scrolling past the preview to find their file. */}
+      {/* THE ACTION BAR AT THE VERY TOP — WhatsApp share first, then Open/Edit & Photo/PDF */}
       <div className="px-3.5 pb-1">
         <button
           id={`doccard-share-${docId}-v${version}`}
           ref={shareBtnRef}
           onClick={onShare}
           disabled={busy || shareBusy}
-          className="w-full h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
+          className="w-full h-12 rounded-xl bg-green-600 hover:bg-green-700 active:bg-green-800 text-white text-[14.5px] font-bold flex items-center justify-center gap-2 transition shadow-sm disabled:opacity-50"
           title="WhatsApp par bhejein — asli PDF file seedha aap ke phone se"
         >
           {shareBusy ? (
@@ -217,33 +215,26 @@ export default function DocumentCard({
           )}
           <span className="truncate">WhatsApp par bhejein</span>
         </button>
-        <p className="px-0.5 mt-1.5 text-[10.5px] font-semibold text-zinc-400 leading-tight">
-          PDF print ke liye · Photo gallery mein jayegi
+        <p className="px-0.5 mt-1.5 text-[12px] font-semibold text-zinc-600 leading-tight">
+          PDF print ke liye · Photo gallery mein save hogi
         </p>
-        {/* THE TWO DOORS THEN THE TWO EXPORTS (#95): row one opens the
-            document — Kholein (see it) beside Edit karein (change it), both
-            labeled at 44px, the editor reachable from the very place the
-            document landed; row two exports files — Photo save, PDF save.
-            The old single trio buried edit two surfaces deep (an icon-only
-            28×28px pencil, measured) and gave the card no way to change
-            anything it had just made. */}
-        <div className="mt-1.5 flex gap-2">
+        <div className="mt-2 flex gap-2">
           <button
             id={`doccard-primary-${docId}-v${version}`}
             onClick={onOpen}
             disabled={busy}
-            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Document kholein — poora A4 view"
+            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="Poora A4 paper dekhein"
           >
             <FileText className="w-[18px] h-[18px] shrink-0" />
-            <span className="truncate">Kholein</span>
+            <span className="truncate">Full Preview</span>
           </button>
           {onEdit && (
             <button
               onClick={onEdit}
               disabled={busy}
-              className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white text-[12.5px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-              title="Edit karein — line pe tap karein, chun kar badlein; Quill sirf chuni hui lines badalta hai"
+              className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-900 bg-white text-zinc-900 hover:bg-zinc-900 hover:text-white text-[13px] font-bold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+              title="Edit karein — kisi bhi sawal ya line ko asani se change karein"
               aria-label="Edit karein — document badalne ka editor kholein"
             >
               <PencilLine className="w-[18px] h-[18px] shrink-0" />
@@ -251,33 +242,33 @@ export default function DocumentCard({
             </button>
           )}
         </div>
-        <div className={`${onEdit ? "mt-2" : "mt-1.5"} flex gap-2`}>
+        <div className="mt-2 flex gap-2">
           <button
             id={`doccard-pic-${docId}-v${version}`}
             onClick={onSavePicture}
             disabled={busy || saveBusy}
-            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="Photo save karein — document ki saaf image"
+            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="Photo save karein — phone gallery ke liye saaf picture"
           >
             {saveBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
               <ImageDown className="w-[18px] h-[18px] shrink-0" />
             )}
-            <span className="truncate">Photo save</span>
+            <span className="truncate">Save Photo</span>
           </button>
           <button
             onClick={onDownload}
             disabled={busy || downloadBusy}
-            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 hover:border-zinc-400 text-zinc-600 text-[12.5px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
-            title="PDF save karein — bilkul yehi pages, print ke liye best"
+            className="flex-1 min-w-0 h-11 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 hover:border-zinc-500 text-zinc-800 text-[13px] font-semibold flex items-center justify-center gap-1.5 transition disabled:opacity-50"
+            title="PDF save karein — print ke liye ready file"
           >
             {downloadBusy ? (
               <span className="w-4 h-4 border-2 border-zinc-300 border-t-zinc-700 rounded-full animate-spin shrink-0" />
             ) : (
               <FileDown className="w-[18px] h-[18px] shrink-0" />
             )}
-            <span className="truncate">PDF save</span>
+            <span className="truncate">Save PDF</span>
           </button>
         </div>
         {/* THE HONEST DOWNLOAD STRIP (#59): "so the user can tell when
@@ -295,11 +286,11 @@ export default function DocumentCard({
         )}
       </div>
 
-      {/* Title + what changed */}
-      <div className="px-3.5 pt-2.5 pb-1">
+      {/* Title + summary */}
+      <div className="px-3.5 pt-2.5 pb-1.5">
         <p className="text-[16px] font-bold text-zinc-900 leading-snug truncate">{title}</p>
         {summary ? (
-          <p className="mt-0.5 text-[13px] text-zinc-500 font-medium leading-snug line-clamp-2">
+          <p className="mt-0.5 text-[13.5px] text-zinc-600 font-medium leading-snug line-clamp-2">
             {summary}
           </p>
         ) : null}
@@ -309,7 +300,7 @@ export default function DocumentCard({
       <div className="px-3.5 pb-3.5">
         <button
           onClick={onOpen}
-          className="block w-full rounded-xl overflow-hidden border border-zinc-200 bg-zinc-50 hover:border-zinc-300 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
+          className="block w-full rounded-xl overflow-hidden border border-zinc-200 bg-zinc-50 hover:border-zinc-400 transition focus:outline-none focus-visible:ring-2 focus-visible:ring-zinc-900/20"
           title={`${title} kholein — poora A4 view`}
           aria-label={`${title} ka poora A4 view kholein`}
         >
@@ -338,26 +329,12 @@ export default function DocumentCard({
               />
             ) : (
               <div className="w-full h-full flex items-end justify-start px-2 pb-1.5">
-                <span className="text-[9px] font-semibold text-zinc-300">A4</span>
+                <span className="text-[11px] font-semibold text-zinc-500">A4</span>
               </div>
             )}
           </div>
         </button>
       </div>
-
-      {/* Title + what changed */}
-      <div className="px-3.5 pt-2.5 pb-1">
-        <p className="text-[16px] font-bold text-zinc-900 leading-snug truncate">{title}</p>
-        {summary ? (
-          <p className="mt-0.5 text-[13px] text-zinc-500 font-medium leading-snug line-clamp-2">
-            {summary}
-          </p>
-        ) : null}
-      </div>
-
-      {/* Guided action bar — MOVED TO THE TOP (#59): the old home at the
-          bottom buried the downloads under the whole card. The hero and
-          the trio live above now; this space carries only the identity. */}
     </div>
   );
 }
