@@ -1,0 +1,567 @@
+@import url("https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&display=swap");
+
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  :root {
+    /* QuillBytes monochrome ramp (zinc) + the single permitted green. */
+    --sd-bg: #ffffff;
+    --sd-surface: #fafafa;
+    --sd-border: #e4e4e7;
+    --sd-text: #18181b;
+    --sd-muted: #71717a;
+    --sd-accent: #18181b;
+    --sd-ok: #059669;
+  }
+
+  /* THE MOBILE SCALE LOCK — Android Chrome "font boosting" (text
+     autosizing) inflates wide text blocks up to ~1.8x on phones when it
+     decides a block "needs" it, which blew the layout past its boxes
+     (text out of the box, truncated chips, clipped hero). 100% means
+     NEVER inflate: the sizes below are the sizes every device renders. */
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
+  body {
+    background: var(--sd-bg);
+    color: var(--sd-text);
+    font-family:
+      system-ui,
+      -apple-system,
+      "Segoe UI",
+      Roboto,
+      "Helvetica Neue",
+      Arial,
+      "Noto Sans",
+      sans-serif;
+    text-rendering: optimizeLegibility;
+    -webkit-font-smoothing: antialiased;
+  }
+}
+
+/* Sindhi / Urdu right-to-left text */
+.sindhi-text {
+  direction: rtl;
+  text-align: right;
+  font-family: "Lateef", "Amiri", "Tahoma", sans-serif;
+  line-height: 1.8;
+}
+
+/* Global scrollbar (zinc) */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: #fafafa;
+}
+::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+  border-radius: 3px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
+}
+
+/* Chat transcript scrollbar — slimmer and quieter than the global one */
+.sd-chat-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: #d4d4d8 transparent;
+}
+.sd-chat-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+.sd-chat-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+.sd-chat-scroll::-webkit-scrollbar-thumb {
+  background: #d4d4d8;
+  border-radius: 9999px;
+}
+.sd-chat-scroll::-webkit-scrollbar-thumb:hover {
+  background: #a1a1aa;
+}
+
+/* Motion — springy but subtle */
+@keyframes sd-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+@keyframes sd-pop-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.96);
+  }
+  60% {
+    opacity: 1;
+    transform: scale(1.012);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+@keyframes sd-pulse-soft {
+  0%,
+  100% {
+    opacity: 0.35;
+    transform: translateY(0);
+  }
+  50% {
+    opacity: 1;
+    transform: translateY(-2px);
+  }
+}
+@keyframes sd-slide-in-left {
+  from {
+    transform: translateX(-100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+@keyframes sd-slide-in-right {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(0);
+  }
+}
+@keyframes sd-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+@keyframes sd-slide-up-card {
+  from {
+    opacity: 0;
+    transform: translateY(26px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@keyframes sd-glow-soft {
+  0%,
+  100% {
+    box-shadow:
+      0 0 0 2px rgba(16, 185, 129, 0.55),
+      0 0 14px 2px rgba(16, 185, 129, 0.3);
+  }
+  50% {
+    box-shadow:
+      0 0 0 3px rgba(16, 185, 129, 0.75),
+      0 0 22px 4px rgba(16, 185, 129, 0.45);
+  }
+}
+/* THE DOC SHEET ARRIVAL (user mandate, 2026-11-16): the fullscreen A4
+   inspector slides up from below the screen. Transform-only — the whole
+   ride stays on the compositor, so it runs at the display's native rate
+   (60/90/120hz alike) without ever touching layout. */
+@keyframes sd-sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: sd-fade-in 180ms ease-out both;
+}
+.animate-slide-up-card {
+  animation: sd-slide-up-card 260ms cubic-bezier(0.21, 1.02, 0.33, 1) both;
+}
+/* The guided glow that rings the Share/Save buttons for a few seconds after
+   a document lands — "the teacher's eyes go exactly where the next tap is". */
+.sd-glow-soft {
+  animation: sd-glow-soft 1.6s ease-in-out 3;
+}
+
+.animate-fade-up {
+  animation: sd-fade-up 220ms cubic-bezier(0.21, 1.02, 0.33, 1) both;
+}
+.animate-sheet-up {
+  animation: sd-sheet-up 420ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform;
+}
+.animate-pop-in {
+  animation: sd-pop-in 250ms cubic-bezier(0.34, 1.3, 0.5, 1) both;
+}
+.animate-pulse-soft {
+  animation: sd-pulse-soft 1.1s ease-in-out infinite;
+}
+.animate-slide-in-left {
+  animation: sd-slide-in-left 220ms cubic-bezier(0.21, 1.02, 0.33, 1) both;
+}
+.animate-slide-in-right {
+  animation: sd-slide-in-right 220ms cubic-bezier(0.21, 1.02, 0.33, 1) both;
+}
+
+/* QuillPen floating & swaying animation */
+@keyframes sd-quill-float {
+  0%   { transform: translateY(0); }
+  50%  { transform: translateY(-6px); }
+  100% { transform: translateY(0); }
+}
+.sd-quill-float {
+  animation: sd-quill-float 4.6s ease-in-out infinite;
+  will-change: transform;
+}
+@keyframes sd-quill-sway {
+  0%   { transform: rotate(-2.4deg); }
+  50%  { transform: rotate(2.4deg); }
+  100% { transform: rotate(-2.4deg); }
+}
+.sd-quill-sway {
+  animation: sd-quill-sway 3.4s ease-in-out infinite;
+  will-change: transform;
+  transform-origin: 62% 42%;
+}
+
+/* MessageArrivalFx animations */
+@keyframes sd-arrival-ring {
+  0%   { opacity: 0; transform: scale(0.994); }
+  38%  { opacity: 0.7; }
+  100% { opacity: 0; transform: scale(1.004); }
+}
+@keyframes sd-arrival-tint {
+  0%   { opacity: 0; }
+  30%  { opacity: 0.55; }
+  100% { opacity: 0; }
+}
+.sd-arrival-ring {
+  animation: sd-arrival-ring 1400ms ease-in-out both;
+  will-change: opacity, transform;
+}
+.sd-arrival-tint {
+  animation: sd-arrival-tint 1400ms ease-out both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-fade-up,
+  .animate-pop-in,
+  .animate-pulse-soft,
+  .animate-slide-in-left,
+  .animate-slide-in-right,
+  .animate-fade-in,
+  .animate-slide-up-card,
+  .sd-glow-soft,
+  .sd-quill-float,
+  .sd-quill-sway,
+  .sd-arrival-ring,
+  .sd-arrival-tint {
+    animation: none;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   THE DELIVERY PILL (worklog #38) — the "where did my file go" answer.
+   One fixed bottom-center pill after a download/share resolves, Roman Urdu,
+   self-removing. transform/opacity only; safe-area aware.
+--------------------------------------------------------------------------- */
+@keyframes sd-pill-up {
+  from {
+    opacity: 0;
+    transform: translate(-50%, 10px);
+  }
+  to {
+    opacity: 1;
+    transform: translate(-50%, 0);
+  }
+}
+.sd-delivery-pill {
+  position: fixed;
+  left: 50%;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
+  z-index: 90;
+  max-width: min(92vw, 480px);
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.94);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 700;
+  line-height: 1.35;
+  text-align: center;
+  box-shadow: 0 10px 30px rgba(24, 24, 27, 0.28);
+  animation: sd-pill-up 240ms cubic-bezier(0.21, 1.02, 0.33, 1) both;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-delivery-pill {
+    animation: sd-fade-in 180ms ease-out both;
+  }
+}
+
+/* Prompt bar focus ring — 2px near-black at 10% */
+.sd-prompt {
+  transition:
+    box-shadow 200ms ease,
+    border-color 200ms ease;
+}
+.sd-prompt:focus-within {
+  box-shadow: 0 0 0 2px rgba(24, 24, 27, 0.1);
+}
+
+/* ---------------------------------------------------------------------------
+   THE HIGHLIGHT & POP GUIDANCE SYSTEM (the split-second visual guidance)
+   - sd-guidance-pop: the 250ms cubic-bezier scale pop (0.96 -> 1.03 -> 1.0)
+   - sd-guidance-flash: the 500ms border/background flash (the tint itself is
+     set inline by triggerGuidancePop: blue #EBF5FF / amber #FEF3C7 /
+     emerald #D1FAE5)
+   - sd-guidance-badge: the floating directional pill badge
+--------------------------------------------------------------------------- */
+@keyframes sd-guidance-pop-kf {
+  0% {
+    transform: scale(0.96);
+  }
+  55% {
+    transform: scale(1.03);
+  }
+  100% {
+    transform: scale(1);
+  }
+}
+.sd-guidance-pop {
+  animation: sd-guidance-pop-kf 250ms cubic-bezier(0.34, 1.3, 0.5, 1) both;
+  border-radius: 14px;
+}
+.sd-guidance-flash {
+  transition: none;
+}
+.sd-guidance-badge {
+  position: fixed;
+  z-index: 90;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 9999px;
+  border: 1.5px solid;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  animation: sd-badge-in 180ms cubic-bezier(0.34, 1.3, 0.5, 1) both;
+}
+@keyframes sd-badge-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.94);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sd-guidance-pop,
+  .sd-guidance-badge {
+    animation: none;
+  }
+}
+
+/* The A4 edit marker flash — [data-just-updated="true"] blocks inside the
+   preview iframe flash with a soft blue highlight box when the freshly
+   edited document opens (600ms, twice, then settles). Injected into the
+   iframe by A4Preview's frame CSS. */
+@keyframes sd-just-updated-kf {
+  0% {
+    background-color: #FEF3C7;
+    box-shadow: 0 0 0 2px #f59e0b;
+  }
+  100% {
+    background-color: transparent;
+    box-shadow: 0 0 0 2px transparent;
+  }
+}
+
+/* ==================================================================
+ * #98 THE SIGHT PASS — audience-tuned mobile type ladder
+ * ==================================================================
+ * Audience: Pakistani school teachers, many 45-70+, often with
+ * presbyopia / weak eyesight, on ~390px phones. The desktop-density
+ * census (104x text-[11px], 77x text-[10px], 51x text-[12px],
+ * 44x text-[13px], 8x text-[9px], 52x text-xs, 106x text-sm) puts
+ * body copy at 10-14px on mobile -> teachers pinch-zoom -> layout
+ * breaks -> friction. This ladder re-tunes the SAME utilities every
+ * screen already uses, phones only (<640px):
+ *
+ *   [9px]->11  [10px]->12  [11px]->13  [12px]->14  [13px]->15
+ *   [14px]->16 [15px]->17  text-xs 12->14  text-sm 14->16
+ *
+ * WYSIWYG GUARANTEE: the A4 document preview renders inside a fixed
+ * 210mm (~794px) iframe, so these viewport-scoped (<640px) rules can
+ * never apply inside it; PaperPreview uses scoped pt-based CSS, not
+ * Tailwind utilities. Print output is @media print — untouched. What
+ * the teacher reads on a phone gets bigger; what prints stays exactly
+ * the same.
+ *
+ * LINE-HEIGHT LAW: font-size rides normal-specificity rules (placed
+ * after @tailwind utilities -> wins); line-height fallbacks ride
+ * :where() (zero specificity) so any explicit leading-* class on the
+ * element keeps winning — dense chips keep their intended rhythm.
+ *
+ * CASCADE NOTE: deliberately UNLAYERED. Verified live: these rules
+ * must stay after the @tailwind utilities directive and outside any
+ * @layer to win on mobile without a single !important.
+ * ================================================================== */
+@media (max-width: 639.98px) {
+  .text-\[9px\]  { font-size: 11px; }
+  .text-\[10px\] { font-size: 12px; }
+  .text-\[11px\] { font-size: 13px; }
+  .text-\[12px\] { font-size: 14px; }
+  .text-\[13px\] { font-size: 15px; }
+  .text-\[14px\] { font-size: 16px; }
+  .text-\[15px\] { font-size: 17px; }
+  .text-xs { font-size: 14px; line-height: 20px; }
+  .text-sm { font-size: 16px; line-height: 24px; }
+  :where(.text-\[9px\])  { line-height: 1.3; }
+  :where(.text-\[10px\]) { line-height: 1.3; }
+  :where(.text-\[11px\]) { line-height: 1.35; }
+  :where(.text-\[12px\]) { line-height: 1.4; }
+  :where(.text-\[13px\]) { line-height: 1.4; }
+  :where(.text-\[14px\]) { line-height: 1.45; }
+  :where(.text-\[15px\]) { line-height: 1.5; }
+}
+
+/* Rich teacher-friendly Markdown rendering inside assistant bubbles */
+@layer components {
+  .markdown-body {
+    font-size: 0.9375rem;
+    line-height: 1.65;
+    color: #18181b;
+    word-break: break-word;
+  }
+  .markdown-body > *:first-child {
+    margin-top: 0;
+  }
+  .markdown-body > *:last-child {
+    margin-bottom: 0;
+  }
+  .markdown-body h1,
+  .markdown-body h2,
+  .markdown-body h3,
+  .markdown-body h4 {
+    font-weight: 700;
+    color: #09090b;
+    line-height: 1.35;
+    margin-top: 1.05em;
+    margin-bottom: 0.45em;
+    letter-spacing: -0.01em;
+  }
+  .markdown-body h1 {
+    font-size: 1.15rem;
+  }
+  .markdown-body h2 {
+    font-size: 1.05rem;
+    padding-bottom: 0.25rem;
+    border-bottom: 1px solid #f4f4f5;
+  }
+  .markdown-body h3 {
+    font-size: 0.98rem;
+    padding: 0.3rem 0.6rem;
+    border-inline-start: 3px solid #059669;
+    background: #f0fdf4;
+    border-radius: 0.35rem;
+  }
+  .markdown-body h4 {
+    font-size: 0.92rem;
+    color: #27272a;
+  }
+  .markdown-body p {
+    margin: 0.45em 0;
+  }
+  .markdown-body strong {
+    font-weight: 700;
+    color: #09090b;
+  }
+  .markdown-body ul,
+  .markdown-body ol {
+    margin: 0.45em 0;
+    padding-inline-start: 1.35rem;
+  }
+  .markdown-body ul {
+    list-style-type: disc;
+  }
+  .markdown-body ol {
+    list-style-type: decimal;
+  }
+  .markdown-body li {
+    margin: 0.22em 0;
+  }
+  .markdown-body blockquote {
+    margin: 0.6em 0;
+    padding: 0.45rem 0.75rem;
+    border-inline-start: 3px solid #059669;
+    background: #fafafa;
+    border-radius: 0.4rem;
+    color: #3f3f46;
+  }
+  .markdown-body hr {
+    border: 0;
+    border-top: 1px solid #e4e4e7;
+    margin: 0.9em 0;
+  }
+  .markdown-body table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+    background: #ffffff;
+  }
+  .markdown-body thead th {
+    background: #f4f4f5;
+    color: #18181b;
+    font-weight: 700;
+    text-align: start;
+    padding: 0.5rem 0.65rem;
+    border-bottom: 1px solid #e4e4e7;
+  }
+  .markdown-body tbody td {
+    padding: 0.45rem 0.65rem;
+    border-bottom: 1px solid #f4f4f5;
+    vertical-align: top;
+  }
+  .markdown-body tbody tr:last-child td {
+    border-bottom: 0;
+  }
+  .markdown-body code {
+    font-size: 0.85em;
+    background: #f4f4f5;
+    padding: 0.1rem 0.35rem;
+    border-radius: 0.3rem;
+    color: #27272a;
+  }
+  .markdown-body pre {
+    margin: 0.6em 0;
+    padding: 0.65rem 0.85rem;
+    border-radius: 0.6rem;
+    background: #fafafa;
+    border: 1px solid #e4e4e7;
+    overflow-x: auto;
+  }
+  .markdown-body pre code {
+    background: transparent;
+    padding: 0;
+  }
+}

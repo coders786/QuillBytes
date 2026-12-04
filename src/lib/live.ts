@@ -1,0 +1,995 @@
+/**
+ * live.ts — Quill Live Voice Engine.
+ *
+ * Streams 16kHz PCM mic audio and receives 24kHz PCM model audio, transcripts,
+ * interactionStatus, and non-blocking voice/app command tool calls over a
+ * same-origin server WebSocket bridge (/api/voice/live/ws).
+ *
+ * The server bridge manages `ai.live.connect(...)` with `process.env.GEMINI_API_KEY`
+ * using `gemini-3.1-flash-live-preview` (with `gemini-3.8-live` and
+ * `gemini-2.5-flash-native-audio-latest` fallbacks), keeping API credentials strictly server-side.
+ */
+
+import { getGuestId } from "@/lib/api";
+import { getVoiceId } from "@/lib/geminiVoice";
+
+export type LivePhase = "idle" | "checking" | "connecting" | "live" | "ended" | "error";
+
+export interface LiveLine {
+  who: "you" | "quill";
+  text: string;
+}
+
+export interface LiveDocumentLanded {
+  doc_id?: string;
+  title?: string;
+  version?: number;
+  pages?: number;
+  session_id?: string;
+  origin?: string;
+}
+
+export interface AppToolCall {
+  id: string;
+  name: string;
+  args: Record<string, unknown>;
+}
+
+export interface AppToolResult {
+  ok: boolean;
+  summary: string;
+}
+
+export interface SelfTestReport {
+  toneOk: boolean;
+  sampleRate: number;
+  ctxState: string;
+  voiceCount: number;
+  voiceSpoke: boolean;
+}
+
+export interface LiveCallbacks {
+  onPhase: (phase: LivePhase) => void;
+  onStatus: (text: string) => void;
+  onInterim: (who: "you" | "quill", text: string) => void;
+  onLine?: (line: LiveLine) => void;
+  onMicLevel: (level: number) => void;
+  onVoiceLevel: (level: number) => void;
+  onSpeaking?: (speaking: boolean) => void;
+  onError: (message: string, code: string) => void;
+  onTranscript?: (lines: LiveLine[]) => void;
+  onDocument?: (doc: LiveDocumentLanded) => void;
+  onToolStatus?: (tool: string) => void;
+  onAppTool?: (call: AppToolCall) => Promise<AppToolResult>;
+  onSelfTest?: (report: SelfTestReport) => void;
+  onInteractionStatus?: (status: "IDLE" | "IN_PROGRESS") => void;
+  onModelChange?: (model: string) => void;
+}
+
+const INPUT_RATE = 16000;
+const OUTPUT_RATE = 24000;
+const SLICE_MS = 100;
+const LIVE_CAP_MS = 10 * 60 * 1000;
+const SETUP_TIMEOUT_MS = 15000;
+const RECV_STALL_MS = 45000;
+
+const DOC_TOOL_NAMES = new Set([
+  "create_document",
+  "update_section",
+  "append_content",
+  "rewrite_block",
+  "read_document",
+  "save_call_notes",
+  "edit_document",
+  "search_curriculum",
+  "web_search",
+]);
+
+function liveBridgeSocketUrl(opts: {
+  voice: string;
+  sessionId: string;
+  resumeHandle: string | null;
+}): string {
+  const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
+  const params = new URLSearchParams();
+  if (opts.voice) params.set("voice", opts.voice);
+  if (opts.sessionId) params.set("sessionId", opts.sessionId);
+  if (opts.resumeHandle) params.set("resumeHandle", opts.resumeHandle);
+  return `${proto}//${window.location.host}/api/voice/live/ws?${params.toString()}`;
+}
+
+function floatToPcm16(input: Float32Array): Int16Array {
+  const out = new Int16Array(input.length);
+  for (let i = 0; i < input.length; i++) {
+    const s = Math.max(-1, Math.min(1, input[i]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7fff;
+  }
+  return out;
+}
+
+function resampleTo16k(input: Float32Array, fromRate: number): Float32Array {
+  if (fromRate === INPUT_RATE) return input;
+  const ratio = fromRate / INPUT_RATE;
+  const outLen = Math.max(1, Math.floor(input.length / ratio));
+  const out = new Float32Array(outLen);
+  for (let i = 0; i < outLen; i++) {
+    const pos = i * ratio;
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(input.length - 1, i0 + 1);
+    const frac = pos - i0;
+    out[i] = input[i0] * (1 - frac) + input[i1] * frac;
+  }
+  return out;
+}
+
+function pcm16ToBase64(pcm: Int16Array): string {
+  const bytes = new Uint8Array(pcm.buffer, pcm.byteOffset, pcm.byteLength);
+  let bin = "";
+  const CHUNK = 0x8000;
+  for (let i = 0; i < bytes.length; i += CHUNK) {
+    bin += String.fromCharCode.apply(
+      null,
+      Array.from(bytes.subarray(i, i + CHUNK)) as unknown as number[]
+    );
+  }
+  return btoa(bin);
+}
+
+function base64ToPcm16(b64: string): Int16Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  const usable = bytes.length - (bytes.length % 2);
+  return new Int16Array(bytes.buffer, 0, usable / 2);
+}
+
+function levelOf(analyser: AnalyserNode, buf: Uint8Array<ArrayBuffer>): number {
+  analyser.getByteTimeDomainData(buf);
+  let peak = 0;
+  for (let i = 0; i < buf.length; i++) {
+    const v = Math.abs(buf[i] - 128) / 128;
+    if (v > peak) peak = v;
+  }
+  return Math.min(1, peak * 1.6);
+}
+
+export class QuillLiveEngine {
+  private cb: LiveCallbacks;
+  private sessionId: string;
+  private micStream: MediaStream | null = null;
+  private micCtx: AudioContext | null = null;
+  private outCtx: AudioContext | null = null;
+  private processor: ScriptProcessorNode | null = null;
+  private micAnalyser: AnalyserNode | null = null;
+  private micBuf: Uint8Array<ArrayBuffer> | null = null;
+  private meterRaf = 0;
+  private playAnalyser: AnalyserNode | null = null;
+  private playBuf: Uint8Array<ArrayBuffer> | null = null;
+  private playRaf = 0;
+  private sliceTimer = 0;
+  private capTimer = 0;
+  private ws: WebSocket | null = null;
+  private stallTimer = 0;
+  private setupTimer = 0;
+  private silentLegs = 0;
+  private legHadContent = false;
+  private resumeHandle: string | null = null;
+  private pending: Float32Array[] = [];
+  private playQueue: AudioBufferSourceNode[] = [];
+  private playCursor = 0;
+  private muted = false;
+  private stopped = true;
+  private liveStart = 0;
+  private transcript: LiveLine[] = [];
+  private lastInput = "";
+  private lastOutput = "";
+  private pendingContext = true;
+  private setupSeen = false;
+
+  constructor(opts: { callbacks: LiveCallbacks; sessionId?: string | null }) {
+    this.cb = opts.callbacks;
+    this.sessionId = String(opts.sessionId || "");
+  }
+
+  get running(): boolean {
+    return !this.stopped;
+  }
+
+  private ensureOutputCtx(): AudioContext | null {
+    if (this.outCtx) {
+      try {
+        if (this.outCtx.state === "suspended") void this.outCtx.resume();
+      } catch {
+        /* ignore resume errors */
+      }
+      return this.outCtx;
+    }
+    try {
+      const Ctor: typeof AudioContext =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new Ctor({ sampleRate: OUTPUT_RATE });
+      this.outCtx = ctx;
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.connect(ctx.destination);
+      this.playAnalyser = analyser;
+      this.playBuf = new Uint8Array(analyser.frequencyBinCount);
+      this.playCursor = ctx.currentTime;
+      const tick = () => {
+        if (!this.playAnalyser || !this.playBuf) return;
+        this.cb.onVoiceLevel(levelOf(this.playAnalyser, this.playBuf));
+        this.playRaf = requestAnimationFrame(tick);
+      };
+      this.playRaf = requestAnimationFrame(tick);
+      if (ctx.state === "suspended") void ctx.resume();
+      return ctx;
+    } catch {
+      return null;
+    }
+  }
+
+  private playTestChime(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const ctx = this.ensureOutputCtx();
+      if (!ctx) {
+        resolve(false);
+        return;
+      }
+      try {
+        const pcm = new Int16Array(OUTPUT_RATE / 4);
+        for (let i = 0; i < pcm.length; i++) {
+          const t = i / OUTPUT_RATE;
+          const f = t < 0.125 ? 523.25 : 659.25;
+          const env = Math.min(1, i / 800) * Math.min(1, (pcm.length - i) / 1600);
+          pcm[i] = Math.round(Math.sin(2 * Math.PI * f * t) * 32767 * 0.35 * env);
+        }
+        const buf = ctx.createBuffer(1, pcm.length, OUTPUT_RATE);
+        const ch = buf.getChannelData(0);
+        for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+        const src = ctx.createBufferSource();
+        src.buffer = buf;
+        src.connect(this.playAnalyser!);
+        const now = ctx.currentTime;
+        if (this.playCursor < now) this.playCursor = now;
+        src.start(this.playCursor);
+        this.playCursor += buf.duration;
+        this.playQueue.push(src);
+        src.onended = () => {
+          this.playQueue = this.playQueue.filter((s) => s !== src);
+          resolve(true);
+        };
+        window.setTimeout(() => resolve(true), 400);
+      } catch {
+        resolve(false);
+      }
+    });
+  }
+
+  async runSpeakerTest(): Promise<SelfTestReport> {
+    const ctx = this.ensureOutputCtx();
+    const toneOk = await this.playTestChime();
+    const report: SelfTestReport = {
+      toneOk,
+      sampleRate: ctx?.sampleRate || OUTPUT_RATE,
+      ctxState: ctx?.state || "unavailable",
+      voiceCount: 0,
+      voiceSpoke: false,
+    };
+    try {
+      if (typeof speechSynthesis !== "undefined") {
+        const voices = speechSynthesis.getVoices();
+        report.voiceCount = voices.length;
+        const u = new SpeechSynthesisUtterance("Quill Live awaaz test — theek sun rahi hai?");
+        u.volume = 0.9;
+        u.rate = 1;
+        const spoke = await new Promise<boolean>((resolve) => {
+          let done = false;
+          u.onstart = () => {
+            report.voiceSpoke = true;
+          };
+          u.onend = () => {
+            if (!done) {
+              done = true;
+              resolve(true);
+            }
+          };
+          u.onerror = () => {
+            if (!done) {
+              done = true;
+              resolve(report.voiceSpoke);
+            }
+          };
+          window.setTimeout(() => {
+            if (!done) {
+              done = true;
+              resolve(report.voiceSpoke);
+            }
+          }, 2500);
+          speechSynthesis.speak(u);
+        });
+        report.voiceSpoke = spoke && report.voiceSpoke;
+      }
+    } catch {
+      /* optional browser TTS test */
+    }
+    this.cb.onSelfTest?.(report);
+    return report;
+  }
+
+  async start(): Promise<void> {
+    this.stopped = false;
+    this.transcript = [];
+    this.liveStart = Date.now();
+    this.cb.onPhase("checking");
+    this.cb.onStatus("Awaaz check chal rahi hai…");
+
+    const ctx = this.ensureOutputCtx();
+    if (!ctx) {
+      this.stopped = true;
+      this.cb.onPhase("error");
+      this.cb.onError(
+        "Speaker ka audio engine shuru nahi ho saka — browser check karein.",
+        "audio"
+      );
+      return;
+    }
+    await this.playTestChime();
+    this.cb.onSelfTest?.({
+      toneOk: true,
+      sampleRate: ctx.sampleRate,
+      ctxState: ctx.state,
+      voiceCount: 0,
+      voiceSpoke: false,
+    });
+
+    this.cb.onPhase("connecting");
+    this.cb.onStatus("Quill Live model check ho raha hai…");
+
+    try {
+      const capRes = await fetch("/api/voice/live/capabilities");
+      if (capRes.ok) {
+        const cap = (await capRes.json()) as {
+          supported?: boolean;
+          live_model?: string;
+          reason?: string;
+        };
+        if (cap.live_model) this.cb.onModelChange?.(cap.live_model);
+        if (cap.supported === false) {
+          this.stopped = true;
+          this.teardown();
+          this.cb.onPhase("error");
+          this.cb.onError(
+            cap.reason || "Server environment GEMINI_API_KEY configured nahi hai.",
+            "no-key"
+          );
+          return;
+        }
+      }
+    } catch {
+      /* proceed to WebSocket bridge */
+    }
+
+    this.cb.onStatus("Mic aur Live session jur raha hai…");
+    try {
+      this.micStream = await navigator.mediaDevices.getUserMedia({
+        audio: {
+          echoCancellation: true,
+          noiseSuppression: true,
+          autoGainControl: true,
+        },
+      });
+    } catch (e: unknown) {
+      const name = (e as { name?: string })?.name || "";
+      this.stopped = true;
+      this.teardown();
+      this.cb.onPhase("error");
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        this.cb.onError(
+          "Mic ki ijazat nahi hai — browser ke address bar ke mic icon se Allow karein, phir dobara koshish karein.",
+          "not-allowed"
+        );
+      } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+        this.cb.onError("Mic nahi mila — device ka mic check karein.", "no-device");
+      } else {
+        this.cb.onError("Mic shuru nahi ho saka — dobara koshish karein.", name || "mic");
+      }
+      return;
+    }
+
+    this.armCapTimer();
+    this.startMicWire();
+    await this.runLegs();
+  }
+
+  private async runLegs(): Promise<void> {
+    let legs = 0;
+    while (!this.stopped && Date.now() - this.liveStart < LIVE_CAP_MS) {
+      const verdict = await this.runLeg();
+      if (this.stopped) return;
+      if (verdict === "done") return;
+      legs += 1;
+      if (Date.now() - this.liveStart >= LIVE_CAP_MS) break;
+      this.pendingContext = true;
+      this.cb.onStatus(`Live dobara jur raha hai… (leg ${legs + 1})`);
+    }
+    if (!this.stopped) this.end("cap");
+  }
+
+  private runLeg(): Promise<"continue" | "done"> {
+    return new Promise((resolve) => {
+      let ws: WebSocket;
+      try {
+        ws = new WebSocket(
+          liveBridgeSocketUrl({
+            voice: getVoiceId(),
+            sessionId: this.sessionId,
+            resumeHandle: this.resumeHandle,
+          })
+        );
+      } catch (e) {
+        this.failLeg(`Live socket open nahi ho saka: ${String(e)}`, "socket");
+        resolve("done");
+        return;
+      }
+
+      this.ws = ws;
+      this.setupSeen = false;
+      let opened = false;
+      let settled = false;
+      let stallDeadline = 0;
+      let lastBridgeError: { code: string; message: string } | null = null;
+
+      const settle = (verdict: "continue" | "done", code = "", message = "") => {
+        if (settled) return;
+        settled = true;
+        window.clearInterval(this.stallTimer);
+        window.clearTimeout(this.setupTimer);
+        this.stallTimer = 0;
+        this.setupTimer = 0;
+        try {
+          if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+            ws.close();
+          }
+        } catch {
+          /* already closed */
+        }
+        if (this.ws === ws) this.ws = null;
+        if (this.stopped) {
+          resolve("done");
+          return;
+        }
+        if (code || message) {
+          this.failLeg(message || "Live session connect nahi ho saka.", code || "ws-error");
+          resolve("done");
+          return;
+        }
+        if (!opened) {
+          this.failLeg("Live WebSocket bridge connect nahi ho saka.", "ws-error");
+          resolve("done");
+          return;
+        }
+        if (this.legHadContent) {
+          this.silentLegs = 0;
+        } else {
+          this.silentLegs += 1;
+          if (this.silentLegs === 2) {
+            this.cb.onStatus("Live jur gaya hai magar model khamosh hai — dobara koshish karein.");
+          }
+        }
+        this.legHadContent = false;
+        resolve(verdict);
+      };
+
+      this.setupTimer = window.setTimeout(() => {
+        if (!opened || !this.setupSeen) {
+          settle("done", "timeout", "Live model setup timeout — thori dair baad dobara koshish karein.");
+        }
+      }, SETUP_TIMEOUT_MS);
+
+      const armStall = () => {
+        stallDeadline = Date.now() + RECV_STALL_MS;
+        if (this.stallTimer) window.clearInterval(this.stallTimer);
+        this.stallTimer = window.setInterval(() => {
+          if (Date.now() > stallDeadline) {
+            settle("continue");
+          }
+        }, 5000);
+      };
+      const petStall = () => {
+        stallDeadline = Date.now() + RECV_STALL_MS;
+      };
+      armStall();
+
+      ws.onopen = () => {
+        opened = true;
+      };
+
+      ws.onmessage = (event) => {
+        petStall();
+        let msg: Record<string, unknown>;
+        try {
+          msg = JSON.parse(String(event.data)) as Record<string, unknown>;
+        } catch {
+          return;
+        }
+
+        if (msg.type === "error") {
+          const code = String(msg.code || "ws-error");
+          const message = String(msg.message || "Live session error.");
+          lastBridgeError = { code, message };
+          settle("done", code, message);
+          return;
+        }
+
+        if (msg.type === "status" && msg.message) {
+          this.cb.onStatus(String(msg.message));
+          return;
+        }
+
+        if (msg.type === "setupComplete") {
+          this.legHadContent = true;
+          if (!this.setupSeen) {
+            this.setupSeen = true;
+            window.clearTimeout(this.setupTimer);
+            if (msg.model) this.cb.onModelChange?.(String(msg.model));
+            this.cb.onPhase("live");
+            this.cb.onStatus("Quill sun raha hai — boliye!");
+            if (this.pendingContext && this.transcript.length) {
+              this.sendContextFrame();
+              this.pendingContext = false;
+            }
+          }
+          return;
+        }
+
+        if (msg.type === "sessionResumptionUpdate") {
+          const upd = msg.sessionResumptionUpdate as {
+            resumable?: boolean;
+            newHandle?: string;
+          };
+          if (upd?.resumable && upd.newHandle) {
+            this.resumeHandle = String(upd.newHandle).slice(0, 512);
+          }
+          return;
+        }
+
+        if (msg.type === "goAway") {
+          this.legHadContent = true;
+          settle("continue");
+          return;
+        }
+
+        if (msg.type === "toolCall" && Array.isArray(msg.functionCalls)) {
+          this.legHadContent = true;
+          void this.runToolRound(msg.functionCalls);
+          return;
+        }
+
+        if (msg.type === "inputTranscript" && msg.text) {
+          this.legHadContent = true;
+          const t = String(msg.text).trim();
+          if (t) {
+            this.cb.onInterim("you", t);
+            this.lastInput = `${this.lastInput} ${t}`.trim();
+          }
+          return;
+        }
+
+        if (msg.type === "outputTranscript" && msg.text) {
+          this.legHadContent = true;
+          const t = String(msg.text).trim();
+          if (t) {
+            this.cb.onInterim("quill", t);
+            this.lastOutput = `${this.lastOutput} ${t}`.trim();
+          }
+          return;
+        }
+
+        if (msg.type === "audio" && msg.data) {
+          this.legHadContent = true;
+          this.enqueueAudio(String(msg.data));
+          return;
+        }
+
+        if (msg.type === "interrupted") {
+          this.legHadContent = true;
+          this.stopPlayback();
+          return;
+        }
+
+        if (msg.type === "turnComplete") {
+          this.legHadContent = true;
+          this.settleTurn();
+          return;
+        }
+
+        if (msg.type === "interactionStatus" && msg.status) {
+          this.legHadContent = true;
+          const ist = String(msg.status).toUpperCase();
+          if (ist === "IN_PROGRESS") {
+            this.settleTurn();
+            this.cb.onStatus("Quill soch raha hai…");
+            this.cb.onInteractionStatus?.("IN_PROGRESS");
+          } else if (ist === "IDLE") {
+            this.cb.onStatus("Quill sun raha hai — boliye!");
+            this.cb.onInteractionStatus?.("IDLE");
+          }
+        }
+      };
+
+      ws.onerror = () => {
+        /* onclose handles settlement cleanly */
+      };
+
+      ws.onclose = (ev) => {
+        if (this.stopped) {
+          settle("done");
+          return;
+        }
+        if (lastBridgeError) {
+          settle("done", lastBridgeError.code, lastBridgeError.message);
+          return;
+        }
+        if (ev.code === 4401 || ev.code === 1007 || ev.code === 1008 || ev.code === 1011) {
+          settle("done", String(ev.code), ev.reason || "Live session closed.");
+          return;
+        }
+        settle("continue");
+      };
+    });
+  }
+
+  private failLeg(msg: string, code: string): void {
+    if (this.stopped) return;
+    this.stopped = true;
+    this.teardown();
+    this.cb.onPhase("error");
+    this.cb.onError(msg, code);
+  }
+
+  private async runToolRound(
+    calls: Array<{ id?: string; name?: string; args?: Record<string, unknown> }>
+  ): Promise<void> {
+    const responses: Array<{ id: string; name: string; response: Record<string, unknown> }> = [];
+    for (const fc of calls) {
+      const name = String(fc?.name || "");
+      const id = String(fc?.id || "");
+      const args = (fc?.args && typeof fc.args === "object" ? fc.args : {}) as Record<
+        string,
+        unknown
+      >;
+      if (!name) continue;
+
+      if (this.cb.onAppTool && !DOC_TOOL_NAMES.has(name)) {
+        this.cb.onToolStatus?.(`app:${name}`);
+        try {
+          const r = await this.cb.onAppTool({ id, name, args });
+          responses.push({
+            id,
+            name,
+            response: { ok: !!r?.ok, summary: String(r?.summary || (r?.ok ? "done" : "failed")) },
+          });
+        } catch (e) {
+          responses.push({
+            id,
+            name,
+            response: {
+              ok: false,
+              error: `app error: ${(e as { message?: string })?.message || "unknown"}`,
+            },
+          });
+        }
+        continue;
+      }
+
+      if (!DOC_TOOL_NAMES.has(name)) {
+        responses.push({ id, name, response: { ok: false, error: `unknown tool '${name}'` } });
+        continue;
+      }
+      this.cb.onToolStatus?.(`tool:${name}`);
+      this.cb.onStatus(
+        name === "create_document"
+          ? "Quill is creating your document…"
+          : name === "read_document"
+          ? "Quill is reading your document…"
+          : name === "search_curriculum" || name === "web_search"
+          ? "Quill is searching the web…"
+          : "Quill is updating your document…"
+      );
+      const payload = await this.executeDocTool(name, args);
+      if (payload && typeof payload === "object") {
+        const landed = (payload as { landed?: LiveDocumentLanded }).landed;
+        const resultSessionId = (payload as { result?: { session_id?: string } }).result?.session_id;
+        if (landed && typeof landed === "object") {
+          const nextSessionId = landed.session_id || resultSessionId;
+          if (nextSessionId && !this.sessionId) {
+            this.sessionId = nextSessionId;
+          }
+          this.cb.onDocument?.({
+            doc_id: landed.doc_id,
+            title: landed.title,
+            version: landed.version,
+            pages: landed.pages,
+            session_id: nextSessionId,
+            origin: "live",
+          });
+        }
+      }
+      responses.push({ id, name, response: payload || { ok: false, error: "no response" } });
+    }
+    if (responses.length && this.ws && this.ws.readyState === WebSocket.OPEN) {
+      this.ws.send(
+        JSON.stringify({
+          type: "toolResponse",
+          functionResponses: responses,
+        })
+      );
+    }
+  }
+
+  private async executeDocTool(
+    name: string,
+    args: Record<string, unknown>
+  ): Promise<Record<string, unknown>> {
+    try {
+      const headers: Record<string, string> = {
+        "Content-Type": "application/json",
+        "X-Institution-Id": getGuestId(),
+      };
+      if (this.sessionId) headers["X-Call-Session"] = this.sessionId;
+      const res = await fetch("/api/voice/tools/execute", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ name, args, session_id: this.sessionId }),
+      });
+      const j = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (!res.ok) {
+        return { ok: false, error: String((j && j.detail) || `executor ${res.status}`) };
+      }
+      return j || { ok: true };
+    } catch (e) {
+      return {
+        ok: false,
+        error: `executor unreachable: ${(e as { message?: string })?.message || "network"}`,
+      };
+    }
+  }
+
+  private sendContextFrame(): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const clean = this.transcript
+      .slice(-12)
+      .map((l) => `${l.who === "you" ? "Teacher" : "Quill"}: ${l.text.slice(0, 400)}`)
+      .join("\n");
+    if (!clean) return;
+    const text =
+      "CONTEXT (the conversation so far on this live session — continue naturally from here, never re-greet):\n" +
+      clean;
+    this.ws.send(JSON.stringify({ type: "context", text }));
+  }
+
+  private settleTurn(): void {
+    if (this.lastInput) {
+      const line = { who: "you" as const, text: this.lastInput };
+      this.transcript.push(line);
+      this.cb.onLine?.(line);
+      this.cb.onInterim("you", "");
+      this.lastInput = "";
+    }
+    if (this.lastOutput) {
+      const line = { who: "quill" as const, text: this.lastOutput };
+      this.transcript.push(line);
+      this.cb.onLine?.(line);
+      this.cb.onInterim("quill", "");
+      this.lastOutput = "";
+    }
+  }
+
+  private startMicWire(): void {
+    if (this.micCtx) return;
+    try {
+      const Ctor: typeof AudioContext =
+        window.AudioContext ||
+        (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+      const ctx = new Ctor();
+      this.micCtx = ctx;
+      const src = ctx.createMediaStreamSource(this.micStream!);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      src.connect(analyser);
+      this.micAnalyser = analyser;
+      this.micBuf = new Uint8Array(analyser.frequencyBinCount);
+
+      const tick = () => {
+        if (!this.micAnalyser || !this.micBuf) return;
+        this.cb.onMicLevel(levelOf(this.micAnalyser, this.micBuf));
+        this.meterRaf = requestAnimationFrame(tick);
+      };
+      this.meterRaf = requestAnimationFrame(tick);
+
+      const proc = ctx.createScriptProcessor(4096, 1, 1);
+      this.processor = proc;
+      proc.onaudioprocess = (ev: AudioProcessingEvent) => {
+        if (this.muted) return;
+        const input = ev.inputBuffer.getChannelData(0);
+        const r16 = resampleTo16k(input, ctx.sampleRate);
+        this.pending.push(r16);
+      };
+      const silent = ctx.createGain();
+      silent.gain.value = 0;
+      src.connect(proc);
+      proc.connect(silent);
+      silent.connect(ctx.destination);
+
+      this.sliceTimer = window.setInterval(() => this.drainPending(), SLICE_MS);
+    } catch {
+      this.cb.onStatus("Mic wire nahi bandhi — baat phir bhi chal sakti hai.");
+    }
+  }
+
+  private drainPending(): void {
+    if (this.stopped) return;
+    if (this.muted) {
+      this.pending = [];
+      return;
+    }
+    if (!this.pending.length) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.setupSeen) return;
+    let total = 0;
+    for (const p of this.pending) total += p.length;
+    const merged = new Float32Array(total);
+    let at = 0;
+    for (const p of this.pending) {
+      merged.set(p, at);
+      at += p.length;
+    }
+    this.pending = [];
+    const pcm = floatToPcm16(merged);
+    try {
+      this.ws.send(
+        JSON.stringify({
+          type: "audio",
+          data: pcm16ToBase64(pcm),
+        })
+      );
+    } catch {
+      /* drop isolated frame cleanly */
+    }
+  }
+
+  private enqueueAudio(b64: string): void {
+    try {
+      if (!this.outCtx || !this.playAnalyser) {
+        const ctx = this.ensureOutputCtx();
+        if (!ctx || !this.playAnalyser) return;
+      }
+      const pcm = base64ToPcm16(b64);
+      if (!pcm.length) return;
+      const buf = this.outCtx!.createBuffer(1, pcm.length, OUTPUT_RATE);
+      const ch = buf.getChannelData(0);
+      for (let i = 0; i < pcm.length; i++) ch[i] = pcm[i] / 32768;
+      const src = this.outCtx!.createBufferSource();
+      src.buffer = buf;
+      src.connect(this.playAnalyser!);
+      const now = this.outCtx!.currentTime;
+      if (this.playCursor < now) this.playCursor = now;
+      src.start(this.playCursor);
+      this.playCursor += buf.duration;
+      this.playQueue.push(src);
+      this.cb.onSpeaking?.(true);
+      src.onended = () => {
+        this.playQueue = this.playQueue.filter((s) => s !== src);
+        if (this.playQueue.length === 0) this.cb.onSpeaking?.(false);
+      };
+    } catch {
+      /* drop malformed audio chunk cleanly */
+    }
+  }
+
+  private stopPlayback(): void {
+    for (const s of this.playQueue) {
+      try {
+        s.stop();
+      } catch {
+        /* already stopped */
+      }
+    }
+    this.playQueue = [];
+    if (this.outCtx) this.playCursor = this.outCtx.currentTime;
+    this.cb.onSpeaking?.(false);
+  }
+
+  setMuted(muted: boolean): void {
+    this.muted = muted;
+    if (muted) this.pending = [];
+  }
+
+  end(reason?: "user" | "cap"): void {
+    if (reason === "cap") {
+      this.transcript.push({
+        who: "quill",
+        text: "Live ki limit poori ho gayi — chat mein kaam continue karein!",
+      });
+    }
+    this.stop();
+    this.cb.onMicLevel(0);
+    this.cb.onVoiceLevel(0);
+    this.cb.onTranscript?.(this.getTranscript());
+  }
+
+  stop(): void {
+    this.stopped = true;
+    this.resumeHandle = null;
+    try {
+      this.ws?.close();
+    } catch {
+      /* ignore */
+    }
+    this.teardown();
+  }
+
+  private armCapTimer(): void {
+    if (this.capTimer) window.clearTimeout(this.capTimer);
+    this.capTimer = window.setTimeout(() => {
+      if (!this.stopped) this.end("cap");
+    }, LIVE_CAP_MS);
+  }
+
+  private teardown(): void {
+    if (this.sliceTimer) {
+      window.clearInterval(this.sliceTimer);
+      this.sliceTimer = 0;
+    }
+    if (this.capTimer) {
+      window.clearTimeout(this.capTimer);
+      this.capTimer = 0;
+    }
+    if (this.stallTimer) {
+      window.clearInterval(this.stallTimer);
+      this.stallTimer = 0;
+    }
+    if (this.setupTimer) {
+      window.clearTimeout(this.setupTimer);
+      this.setupTimer = 0;
+    }
+    if (this.meterRaf) {
+      cancelAnimationFrame(this.meterRaf);
+      this.meterRaf = 0;
+    }
+    if (this.playRaf) {
+      cancelAnimationFrame(this.playRaf);
+      this.playRaf = 0;
+    }
+    this.stopPlayback();
+    try {
+      this.processor?.disconnect?.();
+    } catch {
+      /* noop */
+    }
+    this.processor = null;
+    try {
+      this.micCtx?.close();
+    } catch {
+      /* noop */
+    }
+    this.micCtx = null;
+    try {
+      this.outCtx?.close();
+    } catch {
+      /* noop */
+    }
+    this.outCtx = null;
+    this.playAnalyser = null;
+    this.micAnalyser = null;
+    this.micStream?.getTracks().forEach((t) => t.stop());
+    this.micStream = null;
+    this.pending = [];
+    this.ws = null;
+    this.setupSeen = false;
+  }
+
+  getTranscript(): LiveLine[] {
+    return this.transcript.slice();
+  }
+}

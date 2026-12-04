@@ -1,0 +1,6 @@
+{
+  "name": "QuillBytes",
+  "description": "Chat-first AI studio for teachers to author, ground, digitize, edit, and export print-ready A4 school documents and exam papers.",
+  "requestFramePermissions": ["microphone", "camera"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

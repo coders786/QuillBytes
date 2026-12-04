@@ -1,0 +1,788 @@
+{
+  "version": 4,
+  "categories": [
+    {
+      "id": "application",
+      "label": "Application",
+      "blurb": "Leave, resign, request — principal ya HR office ke liye"
+    },
+    {
+      "id": "exam",
+      "label": "Exam Paper",
+      "blurb": "Class tests aur term exams — marks aur sections ke sath"
+    },
+    {
+      "id": "letter",
+      "label": "Letter",
+      "blurb": "School ki official letters, letterhead par"
+    },
+    {
+      "id": "worksheet",
+      "label": "Worksheet",
+      "blurb": "Practice sheets, fill-in-the-blanks aur activities"
+    },
+    {
+      "id": "notice",
+      "label": "Notice",
+      "blurb": "Parents, staff ya notice board ke liye announcements"
+    },
+    {
+      "id": "certificate",
+      "label": "Certificate",
+      "blurb": "Appreciation aur participation awards"
+    },
+    {
+      "id": "cover",
+      "label": "Cover Page",
+      "blurb": "Project aur assignment cover sheets"
+    },
+    {
+      "id": "invoice",
+      "label": "Invoice / Bill",
+      "blurb": "Fee bills, receipts aur payment records"
+    },
+    {
+      "id": "general",
+      "label": "Other / General",
+      "blurb": "Koi bhi aur A4 document — clean starting points"
+    }
+  ],
+  "templates": [
+    {
+      "id": "tpl_exam_standard",
+      "name": "Board Paper — p1.pdf Unsolved (English)",
+      "category": "exam",
+      "description": "Official BSEK p1.pdf unsolved board paper: clean centered masthead, Time/Marks bar, Section A MCQs (20%), Section B Short (40%), Section C Descriptive (40%).",
+      "accent": "#14532d",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\" dir=\"ltr\"><head><meta charset=\"utf-8\"><title>Board Examination Paper</title><style>\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #111; }\n    .page { width: 210mm; min-height: 297mm; page-break-after: always; position: relative; overflow: hidden; padding: 11mm 14mm 14mm; background: #fff; }\n    .page:last-child { page-break-after: auto; }\n    .board-head { text-align: center; }\n    .board-name { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 14.5pt; font-weight: 800; color: #14532d; letter-spacing: 0.2mm; text-transform: uppercase; }\n    .exam-name { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 11.5pt; font-weight: 700; text-decoration: underline; text-underline-offset: 1mm; margin-top: 1.2mm; }\n    .exam-session { font-size: 10.5pt; margin-top: 0.8mm; }\n    .subj-title { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 12pt; font-weight: 800; text-decoration: underline; text-underline-offset: 1.1mm; margin-top: 1.2mm; text-transform: uppercase; }\n    .class-line { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 10.5pt; font-weight: 700; margin-top: 0.7mm; }\n    .meta-bar { display: flex; justify-content: space-between; align-items: baseline; font-size: 10.5pt; font-weight: 700; margin-top: 2.2mm; padding-bottom: 1.6mm; border-bottom: 1.2pt solid #111; }\n    .sec-head { margin-top: 4mm; text-align: center; font-family: 'Helvetica Neue', Arial, sans-serif; }\n    .sec-title { font-size: 11pt; font-weight: 800; text-decoration: underline; text-underline-offset: 1mm; letter-spacing: 0.2mm; }\n    .sec-subrow { display: flex; justify-content: space-between; align-items: baseline; margin-top: 0.8mm; font-size: 10.5pt; font-weight: 700; }\n    .sec-subrow .spacer { min-width: 24mm; }\n    .sec-subrow .subname { text-decoration: underline; text-underline-offset: 1mm; text-align: center; flex: 1; }\n    .sec-subrow .sec-marks { min-width: 24mm; text-align: right; }\n    .sec-note { font-size: 10pt; margin: 1.8mm 0 2.2mm; line-height: 1.45; }\n    .sec-note b { text-decoration: underline; text-underline-offset: 0.7mm; }\n    .mcq-list { margin-top: 1.4mm; }\n    .mcq-item { font-size: 10.2pt; line-height: 1.45; margin-bottom: 2.1mm; break-inside: avoid; }\n    .mcq-opts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1mm 3mm; padding-left: 5.5mm; margin-top: 0.5mm; font-size: 9.9pt; }\n    .q-row { display: flex; gap: 2.4mm; align-items: flex-start; font-size: 10.5pt; line-height: 1.48; margin-bottom: 2.2mm; break-inside: avoid; }\n    .q-num { min-width: 8mm; font-weight: 700; }\n    .q-body { flex: 1; }\n    .q-marks { min-width: 12mm; text-align: right; font-weight: 700; font-size: 10pt; }\n    .sub-list { margin: 1mm 0 0 6mm; list-style: none; }\n    .sub-list li { margin-bottom: 0.7mm; }\n    .or-sep { text-align: center; font-weight: 700; font-size: 9.5pt; margin: 1.4mm 0; }\n    .end-rule { width: 52%; border-top: 1pt solid #111; margin: 7mm auto 0; }\n    .cont-foot { position: absolute; bottom: 9.5mm; right: 14mm; font-size: 9.5pt; letter-spacing: 0.6mm; color: #222; }\n    .page-num { position: absolute; bottom: 4.5mm; right: 14mm; font-size: 9pt; color: #333; }\n</style></head><body>\n<div class=\"page\">\n  <div class=\"board-head\">\n    <div class=\"board-name\">[BOARD OF SECONDARY EDUCATION KARACHI]</div>\n    <div class=\"exam-name\">[MODEL QUESTION PAPER]</div>\n    <div class=\"exam-session\">[S.S.C. (ANNUAL) EXAMINATIONS 2026]</div>\n    <div class=\"subj-title\">[SUBJECT (COMPULSORY) PAPER-I]</div>\n    <div class=\"class-line\">[CLASS IX (SCIENCE GROUP)]</div>\n  </div>\n  <div class=\"meta-bar\"><span>Time: [3 Hours]</span><span>(Marks: [75])</span></div>\n\n  <div class=\"sec-head\">\n    <div class=\"sec-title\">SECTION &ldquo;A&rdquo; &nbsp; (20%)</div>\n    <div class=\"sec-subrow\"><span class=\"spacer\"></span><span class=\"subname\">MULTIPLE CHOICE QUESTIONS (MCQs)</span><span class=\"sec-marks\">([15] Marks)</span></div>\n  </div>\n  <div class=\"sec-note\"><b>Note:</b> Q.1 Attempt all [15] Multiple Choice Questions. Each question carries 01 mark.</div>\n  <div class=\"mcq-list\">\n    <div class=\"mcq-item\"><b>1.</b> [First objective MCQ question stem from the syllabus?]\n      <div class=\"mcq-opts\"><span>(a) [Option A]</span><span>(b) [Option B]</span><span>(c) [Option C]</span><span>(d) [Option D]</span></div>\n    </div>\n    <div class=\"mcq-item\"><b>2.</b> [Second objective MCQ question stem from the syllabus?]\n      <div class=\"mcq-opts\"><span>(a) [Option A]</span><span>(b) [Option B]</span><span>(c) [Option C]</span><span>(d) [Option D]</span></div>\n    </div>\n  </div>\n\n  <div class=\"sec-head\">\n    <div class=\"sec-title\">SECTION &ldquo;B&rdquo; &nbsp; (40%)</div>\n    <div class=\"sec-subrow\"><span class=\"spacer\"></span><span class=\"subname\">(SHORT ANSWER QUESTIONS)</span><span class=\"sec-marks\">([30] Marks)</span></div>\n  </div>\n  <div class=\"sec-note\"><b>Note:</b> Attempt any [06] questions from this section. Each question carries [05] marks.</div>\n  <div class=\"q-row\"><span class=\"q-num\">Q2.</span><div class=\"q-body\">[Short-answer question from verified curriculum topics?]</div><span class=\"q-marks\">(05)</span></div>\n  <div class=\"q-row\"><span class=\"q-num\">Q3.</span><div class=\"q-body\">[Second short-answer question?]<ul class=\"sub-list\"><li>i. [Sub-question part one]</li><li>ii. [Sub-question part two]</li></ul></div><span class=\"q-marks\">(05)</span></div>\n\n  <div class=\"sec-head\">\n    <div class=\"sec-title\">SECTION &ldquo;C&rdquo; &nbsp; (40%)</div>\n    <div class=\"sec-subrow\"><span class=\"spacer\"></span><span class=\"subname\">(DESCRIPTIVE ANSWER QUESTIONS)</span><span class=\"sec-marks\">([30] Marks)</span></div>\n  </div>\n  <div class=\"sec-note\"><b>Note:</b> Attempt any [03] questions from this section. Each question carries [10] marks.</div>\n  <div class=\"q-row\"><span class=\"q-num\">Q4.</span><div class=\"q-body\">[Detailed essay / theorem / descriptive question?]<div class=\"or-sep\">OR</div>[Alternative descriptive prompt?]</div><span class=\"q-marks\">(10)</span></div>\n\n  <div class=\"end-rule\"></div>\n  <div class=\"page-num\">( Page 1 of 1 )</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_unsolved_ur",
+      "name": "Board Paper — p1.pdf Unsolved (Urdu)",
+      "category": "exam",
+      "description": "BSEK p1.pdf سرکاری غیر حل شدہ اردو پرچہ: حصہ الف (معروضی ۲۰٪)، حصہ ب (مختصر ۴۰٪)، حصہ ج (بیانیہ ۴۰٪)، خالص اردو اور اعراب شدہ عربی آیات/احادیث۔",
+      "accent": "#14532d",
+      "html": "<!DOCTYPE html>\n<html lang=\"ur\" dir=\"rtl\"><head><meta charset=\"utf-8\"><title>بورڈ ماڈل پیپر — غیر حل شدہ</title><link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n<link href=\"https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&display=swap\" rel=\"stylesheet\">\n<style>\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Noto Naskh Arabic', 'Amiri', 'Jameel Noori Nastaleeq', serif; color: #111; direction: rtl; }\n    .page { width: 210mm; min-height: 297mm; page-break-after: always; position: relative; overflow: hidden; padding: 11mm 14mm 15mm; background: #fff; direction: rtl; }\n    .page:last-child { page-break-after: auto; }\n    .board-head { text-align: center; }\n    .board-name { font-size: 16pt; font-weight: 700; color: #14532d; line-height: 1.45; }\n    .exam-session { font-size: 11pt; font-weight: 700; margin-top: 0.8mm; }\n    .exam-name { font-size: 13pt; font-weight: 700; margin-top: 0.8mm; }\n    .subj-title { font-size: 12.5pt; font-weight: 700; text-decoration: underline; text-underline-offset: 1.2mm; margin-top: 1mm; }\n    .class-line { font-size: 11pt; font-weight: 700; text-decoration: underline; text-underline-offset: 1mm; margin-top: 0.8mm; }\n    .meta-bar { display: flex; justify-content: space-between; align-items: baseline; font-size: 11pt; font-weight: 700; margin-top: 2mm; padding-bottom: 1.6mm; border-bottom: 1.2pt solid #111; }\n    .sec-row { display: flex; justify-content: space-between; align-items: baseline; margin: 4mm 0 1.6mm; }\n    .sec-row .spacer { min-width: 24mm; }\n    .sec-row .sec-title { font-size: 12.5pt; font-weight: 700; text-align: center; flex: 1; }\n    .sec-row .sec-marks { min-width: 24mm; text-align: left; font-size: 11pt; font-weight: 700; }\n    .sec-note { font-size: 10.6pt; margin: 1.2mm 0 2.2mm; line-height: 1.75; border-bottom: 0.7pt solid #333; padding-bottom: 1.2mm; display: flex; justify-content: space-between; gap: 3mm; }\n    .mcq-item { font-size: 11pt; line-height: 1.85; margin-bottom: 1.8mm; break-inside: avoid; }\n    .mcq-opts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1mm 3mm; padding-inline-start: 6mm; font-size: 10.6pt; }\n    .q-block { display: flex; gap: 3mm; align-items: flex-start; font-size: 11.4pt; line-height: 1.9; margin: 2.2mm 0; break-inside: avoid; }\n    .q-num { min-width: 22mm; font-weight: 700; }\n    .q-body { flex: 1; }\n    .q-marks { min-width: 14mm; text-align: left; font-weight: 700; font-size: 10.6pt; }\n    .arabic-verse { font-family: 'Amiri', 'Noto Naskh Arabic', serif; font-size: 13pt; line-height: 2.15; margin: 1.4mm 0; padding-inline-start: 5mm; }\n    .sub-grid { display: flex; flex-wrap: wrap; gap: 1mm 7mm; padding-inline-start: 6mm; margin-top: 1mm; }\n    .or-sep { text-align: center; font-weight: 700; margin: 1.4mm 0; }\n    .end-rule { width: 58%; border-top: 2pt double #111; margin: 7mm auto 0; }\n    .cont-foot { position: absolute; bottom: 9.5mm; left: 14mm; font-size: 10pt; font-weight: 700; }\n    .page-num { position: absolute; bottom: 4.5mm; left: 14mm; font-size: 9.5pt; color: #333; }\n</style></head><body>\n<div class=\"page\">\n  <div class=\"board-head\">\n    <div class=\"board-name\">[بورڈ آف سیکنڈری ایجوکیشن، کراچی]</div>\n    <div class=\"exam-session\">[سیکنڈری اسکول سرٹیفکیٹ ایگزامینیشن سالانہ ۲۰۲۶ء]</div>\n    <div class=\"exam-name\">ماڈل پیپر</div>\n    <div class=\"subj-title\">[اسلامیات (لازمی)]</div>\n    <div class=\"class-line\">[جماعت &quot;نہم&quot; سائنس گروپ]</div>\n  </div>\n  <div class=\"meta-bar\"><span>وقت: [۳ گھنٹے]</span><span>کل نشانات: [۷۵]</span></div>\n\n  <div class=\"sec-row\"><span class=\"spacer\"></span><span class=\"sec-title\">حصہ &quot;الف&quot; (لازمی) (کثیر الانتخابی سوالات) &nbsp; ۲۰ فیصد</span><span class=\"sec-marks\">نشانات: [۱۵]</span></div>\n  <div class=\"sec-note\"><span><b>سوال نمبر ۱:</b> ۱۵ کثیر الانتخابی سوالات پر مشتمل ہے جو تمام سلیبس سے دیے جائیں گے۔ ہر سوال کا ایک (۰۱) نمبر ہے۔</span><span>(۱۵)</span></div>\n  <div class=\"mcq-item\"><b>i.</b> [پہلا معروضی سوال مکمل متن کے ساتھ یہاں تحریر کریں۔]\n    <div class=\"mcq-opts\"><span>(الف) [پہلا جز]</span><span>(ب) [دوسرا جز]</span><span>(ج) [تیسرا جز]</span><span>(د) [چوتھا جز]</span></div>\n  </div>\n  <div class=\"mcq-item\"><b>ii.</b> [دوسرا معروضی سوال مکمل متن کے ساتھ یہاں تحریر کریں۔]\n    <div class=\"mcq-opts\"><span>(الف) [پہلا جز]</span><span>(ب) [دوسرا جز]</span><span>(ج) [تیسرا جز]</span><span>(د) [چوتھا جز]</span></div>\n  </div>\n\n  <div class=\"sec-row\"><span class=\"spacer\"></span><span class=\"sec-title\">حصہ &quot;ب&quot; (مختصر جواب کے سوالات) &nbsp; ۴۰ فیصد</span><span class=\"sec-marks\">نشانات: [۳۰]</span></div>\n  <div class=\"q-block\"><span class=\"q-num\">سوال نمبر ۲:</span><div class=\"q-body\"><b><u>مندرجہ ذیل میں سے کسی دو قرآنی آیات کا صرف ترجمہ تحریر کیجیے۔</u></b>\n    <div class=\"arabic-verse\">i. [یہاں مکمل اعراب شدہ قرآنی آیت درج کریں]</div>\n    <div class=\"arabic-verse\">ii. [یہاں دوسری مکمل اعراب شدہ قرآنی آیت درج کریں]</div>\n  </div><span class=\"q-marks\">(۰۶)</span></div>\n  <div class=\"q-block\"><span class=\"q-num\">سوال نمبر ۳:</span><div class=\"q-body\"><b><u>مندرجہ ذیل سوالات میں سے کسی چھ کے مختصر جوابات تحریر کیجیے۔</u></b>\n    <div class=\"sub-grid\"><span>i. [مختصر سوال ایک]</span><span>ii. [مختصر سوال دو]</span></div>\n  </div><span class=\"q-marks\">(۱۸)</span></div>\n\n  <div class=\"sec-row\"><span class=\"spacer\"></span><span class=\"sec-title\">حصہ &quot;ج&quot; (بیانیہ جوابات کے سوالات) &nbsp; ۴۰ فیصد</span><span class=\"sec-marks\">نشانات: [۳۰]</span></div>\n  <div class=\"q-block\"><span class=\"q-num\">سوال نمبر ۴:</span><div class=\"q-body\">[تفصیلی بیانیہ سوال یا نوٹ لکھنے کی ہدایت تحریر کیجیے۔]\n    <div class=\"sub-grid\"><span>i. [عنوان ۱]</span><span>ii. [عنوان ۲]</span><span>iii. [عنوان ۳]</span></div>\n  </div><span class=\"q-marks\">(۱۶)</span></div>\n\n  <div class=\"end-rule\"></div>\n  <div class=\"page-num\">( صفحہ ۱ از ۱ )</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_unsolved_sd",
+      "name": "Board Paper — p1.pdf Unsolved (Sindhi)",
+      "category": "exam",
+      "description": "BSEK p1.pdf سرڪاري غير حل ٿيل سنڌي پرچو: حصو الف (گھڻ چونڊائتا سوال ۲۰٪)، حصو ب (۴۰٪)، حصو ج (۴۰٪) — رڳو سوال ۽ آپشن.",
+      "accent": "#14532d",
+      "html": "<!DOCTYPE html>\n<html lang=\"sd\" dir=\"rtl\"><head><meta charset=\"utf-8\"><title>ماڊل پيپر — غير حل ٿيل</title><link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n<link href=\"https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&display=swap\" rel=\"stylesheet\">\n<style>\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Noto Naskh Arabic', 'Amiri', serif; color: #111; direction: rtl; }\n    .page { width: 210mm; min-height: 297mm; page-break-after: always; position: relative; overflow: hidden; padding: 11mm 14mm 15mm; background: #fff; direction: rtl; }\n    .page:last-child { page-break-after: auto; }\n    .board-head { text-align: center; }\n    .board-name { font-size: 16pt; font-weight: 700; color: #14532d; line-height: 1.45; }\n    .exam-session { font-size: 11pt; font-weight: 700; margin-top: 0.8mm; }\n    .exam-name { font-size: 12.5pt; font-weight: 700; text-decoration: underline; text-underline-offset: 1mm; margin-top: 0.8mm; }\n    .subj-title { font-size: 12.5pt; font-weight: 700; text-decoration: underline; text-underline-offset: 1.1mm; margin-top: 1mm; }\n    .class-line { font-size: 11pt; font-weight: 700; margin-top: 0.7mm; }\n    .meta-bar { display: flex; justify-content: space-between; font-size: 11pt; font-weight: 700; margin-top: 2mm; padding-bottom: 1.6mm; border-bottom: 1.2pt solid #111; }\n    .sec-row { display: flex; justify-content: space-between; align-items: baseline; margin: 4mm 0 1.6mm; }\n    .sec-row .spacer { min-width: 24mm; }\n    .sec-row .sec-title { font-size: 12.5pt; font-weight: 700; text-decoration: underline; text-underline-offset: 1mm; text-align: center; flex: 1; }\n    .sec-row .sec-marks { min-width: 24mm; text-align: left; font-size: 11pt; font-weight: 700; }\n    .sec-note { font-size: 10.6pt; margin: 1.2mm 0 2mm; line-height: 1.75; }\n    .mcq-item { font-size: 11pt; line-height: 1.85; margin-bottom: 1.8mm; break-inside: avoid; }\n    .mcq-opts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1mm 3mm; padding-inline-start: 6mm; font-size: 10.6pt; }\n    .q-block { display: flex; gap: 3mm; align-items: flex-start; font-size: 11.4pt; line-height: 1.9; margin: 2.2mm 0; break-inside: avoid; }\n    .q-num { min-width: 8mm; font-weight: 700; }\n    .q-body { flex: 1; }\n    .q-marks { min-width: 14mm; text-align: left; font-weight: 700; font-size: 10.6pt; }\n    .or-sep { text-align: center; font-weight: 700; margin: 1.4mm 0; }\n    .end-rule { width: 58%; border-top: 1.2pt solid #111; margin: 7mm auto 0; }\n    .page-num { position: absolute; bottom: 4.5mm; left: 14mm; font-size: 9.5pt; color: #333; }\n</style></head><body>\n<div class=\"page\">\n  <div class=\"board-head\">\n    <div class=\"board-name\">[بورڊ آف سيڪنڊري ايجوڪيشن ڪراچي]</div>\n    <div class=\"exam-session\">[سيڪنڊري اسڪول سرٽيفيڪيٽ امتحان ۲۰۲۶ع]</div>\n    <div class=\"exam-name\">ماڊل پيپر</div>\n    <div class=\"subj-title\">[سنڌي نارمل ڪورس (لازمي)]</div>\n    <div class=\"class-line\">[ڪلاس نائون - سائنس گروپ]</div>\n  </div>\n  <div class=\"meta-bar\"><span>وقت: [ٽي ڪلاڪ]</span><span>ڪل مارڪون: [۷۵]</span></div>\n\n  <div class=\"sec-row\"><span class=\"spacer\"></span><span class=\"sec-title\">حصو &rdquo;الف&ldquo; (گھڻ چونڊائتا سوال) ۲۰٪</span><span class=\"sec-marks\">مارڪون: [۱۵]</span></div>\n  <div class=\"sec-note\"><b>۱. نوٽ:</b> هن حصي جا سڀئي سوال لازمي آهن. هر هڪ سوال هڪ مارڪ جو آهي.</div>\n  <div class=\"mcq-item\"><b>۱.</b> [گھڻ چونڊائتو سوال هتي لکو.]\n    <div class=\"mcq-opts\"><span>(الف) [چونڊ ۱]</span><span>(ب) [چونڊ ۲]</span><span>(ج) [چونڊ ۳]</span><span>(د) [چونڊ ۴]</span></div>\n  </div>\n\n  <div class=\"sec-row\"><span class=\"spacer\"></span><span class=\"sec-title\">حصو &rdquo;ب&ldquo; (مختصر جواب جا سوال) ۴۰٪</span><span class=\"sec-marks\">مارڪون: [۳۰]</span></div>\n  <div class=\"q-block\"><span class=\"q-num\">۲.</span><div class=\"q-body\">هيٺين سوالن مان ڪن به پنجن جا جواب لکو:</div><span class=\"q-marks\">(۱۰)</span></div>\n\n  <div class=\"sec-row\"><span class=\"spacer\"></span><span class=\"sec-title\">حصو &rdquo;ج&ldquo; (بياني جواب جا سوال) ۴۰٪</span><span class=\"sec-marks\">مارڪون: [۳۰]</span></div>\n  <div class=\"q-block\"><span class=\"q-num\">۶.</span><div class=\"q-body\">هيٺين مان ڪنهن به هڪ عنوان تي مضمون لکو:<div class=\"or-sep\">يا</div>[متبادل سوال]</div><span class=\"q-marks\">(۱۰)</span></div>\n\n  <div class=\"end-rule\"></div>\n  <div class=\"page-num\">( صفحو ۱ از ۱ )</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_unsolved_en",
+      "name": "Board Paper — p1.pdf Monochrome (English)",
+      "category": "exam",
+      "description": "Clean monochrome p1.pdf board paper format: no colored bars, crisp serif typography, full MCQs + Short + Descriptive sections.",
+      "accent": "#18181b",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\" dir=\"ltr\"><head><meta charset=\"utf-8\"><title>Examination Paper — Unsolved</title><style>\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #111; }\n    .page { width: 210mm; min-height: 297mm; page-break-after: always; position: relative; overflow: hidden; padding: 11mm 14mm 14mm; background: #fff; }\n    .page:last-child { page-break-after: auto; }\n    .board-head { text-align: center; }\n    .board-name { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 14pt; font-weight: 800; letter-spacing: 0.2mm; text-transform: uppercase; }\n    .exam-name { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 11pt; font-weight: 700; text-decoration: underline; margin-top: 1mm; }\n    .subj-title { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 12pt; font-weight: 800; text-decoration: underline; margin-top: 1.2mm; }\n    .class-line { font-size: 10.5pt; font-weight: 700; margin-top: 0.6mm; }\n    .meta-bar { display: flex; justify-content: space-between; font-size: 10.5pt; font-weight: 700; margin-top: 2mm; padding-bottom: 1.5mm; border-bottom: 1.2pt solid #111; }\n    .sec-head { margin-top: 4mm; text-align: center; font-family: 'Helvetica Neue', Arial, sans-serif; }\n    .sec-title { font-size: 11pt; font-weight: 800; text-decoration: underline; }\n    .sec-subrow { display: flex; justify-content: space-between; align-items: baseline; margin-top: 0.7mm; font-size: 10.2pt; font-weight: 700; }\n    .sec-subrow .spacer { min-width: 24mm; }\n    .sec-subrow .subname { text-decoration: underline; flex: 1; text-align: center; }\n    .sec-subrow .sec-marks { min-width: 24mm; text-align: right; }\n    .sec-note { font-size: 10pt; margin: 1.6mm 0 2mm; }\n    .mcq-item { font-size: 10.2pt; line-height: 1.45; margin-bottom: 2mm; break-inside: avoid; }\n    .mcq-opts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1mm 3mm; padding-left: 5.5mm; margin-top: 0.4mm; font-size: 9.8pt; }\n    .q-row { display: flex; gap: 2.4mm; font-size: 10.5pt; line-height: 1.48; margin-bottom: 2.2mm; break-inside: avoid; }\n    .q-num { min-width: 8mm; font-weight: 700; }\n    .q-body { flex: 1; }\n    .q-marks { min-width: 12mm; text-align: right; font-weight: 700; }\n    .end-rule { width: 52%; border-top: 1pt solid #111; margin: 7mm auto 0; }\n    .page-num { position: absolute; bottom: 4.5mm; right: 14mm; font-size: 9pt; color: #333; }\n</style></head><body>\n<div class=\"page\">\n  <div class=\"board-head\">\n    <div class=\"board-name\">[INSTITUTION / BOARD NAME]</div>\n    <div class=\"exam-name\">[ANNUAL EXAMINATION 2026]</div>\n    <div class=\"subj-title\">[SUBJECT NAME &mdash; CLASS LEVEL]</div>\n    <div class=\"class-line\">[Section / Group]</div>\n  </div>\n  <div class=\"meta-bar\"><span>Time: [3 Hours]</span><span>(Marks: [75])</span></div>\n  <div class=\"sec-head\">\n    <div class=\"sec-title\">SECTION &ldquo;A&rdquo; &nbsp; (20%)</div>\n    <div class=\"sec-subrow\"><span class=\"spacer\"></span><span class=\"subname\">MULTIPLE CHOICE QUESTIONS (MCQs)</span><span class=\"sec-marks\">([15] Marks)</span></div>\n  </div>\n  <div class=\"sec-note\"><b><u>Note:</u></b> Attempt all questions. Each carries 1 mark.</div>\n  <div class=\"mcq-item\"><b>1.</b> [MCQ stem text?]\n    <div class=\"mcq-opts\"><span>(a) [opt]</span><span>(b) [opt]</span><span>(c) [opt]</span><span>(d) [opt]</span></div>\n  </div>\n  <div class=\"sec-head\">\n    <div class=\"sec-title\">SECTION &ldquo;B&rdquo; &nbsp; (40%)</div>\n    <div class=\"sec-subrow\"><span class=\"spacer\"></span><span class=\"subname\">(SHORT ANSWER QUESTIONS)</span><span class=\"sec-marks\">([30] Marks)</span></div>\n  </div>\n  <div class=\"sec-note\"><b><u>Note:</u></b> Attempt any [06] questions from this section.</div>\n  <div class=\"q-row\"><span class=\"q-num\">Q2.</span><div class=\"q-body\">[Short question text?]</div><span class=\"q-marks\">(05)</span></div>\n  <div class=\"sec-head\">\n    <div class=\"sec-title\">SECTION &ldquo;C&rdquo; &nbsp; (40%)</div>\n    <div class=\"sec-subrow\"><span class=\"spacer\"></span><span class=\"subname\">(DESCRIPTIVE ANSWER QUESTIONS)</span><span class=\"sec-marks\">([30] Marks)</span></div>\n  </div>\n  <div class=\"q-row\"><span class=\"q-num\">Q3.</span><div class=\"q-body\">[Detailed question text?]</div><span class=\"q-marks\">(10)</span></div>\n  <div class=\"end-rule\"></div>\n  <div class=\"page-num\">( Page 1 of 1 )</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_solved_ur",
+      "name": "Solved Paper — Urdu",
+      "category": "exam",
+      "description": "Sirf tab use karein jab teacher 'solved' / 'hal shuda' jawab maangein — answer boxes ke sath.",
+      "accent": "#3f3f46",
+      "html": "<!DOCTYPE html>\n<html lang=\"ur\" dir=\"rtl\"><head><meta charset=\"utf-8\"><title>حل شدہ پرچہ</title><link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n<link href=\"https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&display=swap\" rel=\"stylesheet\">\n<style>\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Noto Naskh Arabic', 'Amiri', serif; color: #111; direction: rtl; }\n    .page { width: 210mm; min-height: 297mm; page-break-after: always; position: relative; overflow: hidden; padding: 11mm 14mm 15mm; direction: rtl; }\n    .page:last-child { page-break-after: auto; }\n    .board-name { font-size: 15pt; font-weight: 700; text-align: center; color: #14532d; }\n    .exam-name { font-size: 11.5pt; font-weight: 700; text-align: center; margin-top: 1.2mm; }\n    .meta-bar { display: flex; justify-content: space-between; font-size: 10.8pt; font-weight: 700; margin-top: 2mm; padding-bottom: 1.5mm; border-bottom: 1.2pt solid #111; }\n    .sec-title { font-size: 12.5pt; font-weight: 700; text-align: center; margin: 4mm 0 2mm; text-decoration: underline; }\n    .mcq-item { font-size: 11.2pt; line-height: 1.85; margin: 2mm 0 1mm; }\n    .mcq-opts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1mm 3mm; padding-inline-start: 6mm; }\n    .p-ans { border: 1.2pt solid #141414; background: #f4f4f5; padding: 2.2mm 3.5mm; margin: 2mm 0; font-size: 11pt; line-height: 1.8; }\n    .page-num { position: absolute; bottom: 5mm; left: 14mm; font-size: 9.5pt; color: #333; }\n</style></head><body>\n<div class=\"page\">\n  <div class=\"board-name\">[بورڈ / اسکول کا نام]</div>\n  <div class=\"exam-name\">[امتحان ۲۰۲۶ء — حل شدہ پرچہ]</div>\n  <div class=\"meta-bar\"><span>جماعت: [دہم] &nbsp;&nbsp; مضمون: [اردو]</span><span>کل نشانات: [۷۵]</span></div>\n  <div class=\"sec-title\">حصہ &quot;الف&quot;: کثیر الانتخابی سوالات (حل شدہ)</div>\n  <div class=\"mcq-item\"><b>۱.</b> آپ صلی اللہ علیہ وسلم نے عرفات کے میدان میں ............ پر سوار ہو کر خطبہ دیا۔\n    <div class=\"mcq-opts\"><span>(الف) اونٹ</span><span>(ب) اونٹنی ✓</span><span>(ج) گھوڑا</span><span>(د) خچر</span></div>\n  </div>\n  <div class=\"p-ans\"><b>درست جواب:</b> اونٹنی۔</div>\n  <div class=\"sec-title\">حصہ &quot;ب&quot;: مختصر جوابی سوالات (حل شدہ)</div>\n  <div class=\"mcq-item\"><b>۲.</b> حضرت سلمان فارسی رضی اللہ عنہ کہاں کے رہنے والے تھے؟</div>\n  <div class=\"p-ans\"><b>جواب:</b> آپ ایران کے شہر اصفہان کے ایک گاؤں میں پیدا ہوئے۔</div>\n  <div class=\"page-num\">( صفحہ ۱ از ۱ )</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_solved_en",
+      "name": "Solved Paper — English",
+      "category": "exam",
+      "description": "Use only when the teacher explicitly asks for a solved paper with answer key boxes.",
+      "accent": "#3f3f46",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\" dir=\"ltr\"><head><meta charset=\"utf-8\"><title>Solved Examination Paper</title><style>\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #111; }\n    .page { width: 210mm; min-height: 297mm; page-break-after: always; position: relative; overflow: hidden; padding: 11mm 14mm 15mm; }\n    .page:last-child { page-break-after: auto; }\n    .board-name { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 14.5pt; font-weight: 800; text-align: center; color: #14532d; }\n    .exam-name { font-size: 11pt; font-weight: 700; text-align: center; margin-top: 1mm; }\n    .meta-bar { display: flex; justify-content: space-between; font-size: 10.5pt; font-weight: 700; margin-top: 2mm; padding-bottom: 1.5mm; border-bottom: 1.2pt solid #111; }\n    .sec-title { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 11pt; font-weight: 800; text-align: center; margin: 4mm 0 2mm; text-decoration: underline; }\n    .mcq-item { font-size: 10.5pt; line-height: 1.5; margin: 2mm 0 1mm; }\n    .mcq-opts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1mm 3mm; padding-left: 5.5mm; margin-top: 0.4mm; }\n    .p-ans { border: 1.1pt solid #111; background: #f4f4f5; padding: 2mm 3.5mm; margin: 2mm 0; font-size: 10.2pt; line-height: 1.6; }\n    .page-num { position: absolute; bottom: 5mm; right: 14mm; font-size: 9pt; color: #333; }\n</style></head><body>\n<div class=\"page\">\n  <div class=\"board-name\">[INSTITUTION / BOARD NAME]</div>\n  <div class=\"exam-name\">[Annual Examination 2026 &mdash; Solved Key]</div>\n  <div class=\"meta-bar\"><span>Class: [IX] &middot; Subject: [Subject]</span><span>(Marks: [75])</span></div>\n  <div class=\"sec-title\">SECTION &ldquo;A&rdquo; &mdash; MULTIPLE CHOICE QUESTIONS (SOLVED)</div>\n  <div class=\"mcq-item\"><b>1.</b> The Holy Prophet (PBUH) delivered the Farewell Sermon at ............ .\n    <div class=\"mcq-opts\"><span>(a) Makkah</span><span>(b) Arafat &#10003;</span><span>(c) Madinah</span><span>(d) Taif</span></div>\n  </div>\n  <div class=\"p-ans\"><b>Answer:</b> (b) Arafat</div>\n  <div class=\"sec-title\">SECTION &ldquo;B&rdquo; &mdash; SHORT ANSWER QUESTIONS (SOLVED)</div>\n  <div class=\"mcq-item\"><b>2.</b> Where was Salman al-Farsi from?</div>\n  <div class=\"p-ans\"><b>Answer:</b> He hailed from Isfahan in Persia and accepted Islam in Madinah.</div>\n  <div class=\"page-num\">( Page 1 of 1 )</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_solved_sd",
+      "name": "Solved Paper — Sindhi",
+      "category": "exam",
+      "description": "Sirf tab use karein jab teacher Sindhi mein SOLVED paper jawab boxes ke sath maangein.",
+      "accent": "#3f3f46",
+      "html": "<!DOCTYPE html>\n<html lang=\"sd\" dir=\"rtl\"><head><meta charset=\"utf-8\"><title>حل ٿيل پرچو</title><link rel=\"preconnect\" href=\"https://fonts.googleapis.com\">\n<link rel=\"preconnect\" href=\"https://fonts.gstatic.com\" crossorigin>\n<link href=\"https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Noto+Naskh+Arabic:wght@400;700&display=swap\" rel=\"stylesheet\">\n<style>\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Noto Naskh Arabic', 'Amiri', serif; color: #111; direction: rtl; }\n    .page { width: 210mm; min-height: 297mm; page-break-after: always; position: relative; overflow: hidden; padding: 11mm 14mm 15mm; direction: rtl; }\n    .page:last-child { page-break-after: auto; }\n    .board-name { font-size: 15pt; font-weight: 700; text-align: center; color: #14532d; }\n    .exam-name { font-size: 11.5pt; font-weight: 700; text-align: center; margin-top: 1.2mm; }\n    .meta-bar { display: flex; justify-content: space-between; font-size: 10.8pt; font-weight: 700; margin-top: 2mm; padding-bottom: 1.5mm; border-bottom: 1.2pt solid #111; }\n    .sec-title { font-size: 12.5pt; font-weight: 700; text-align: center; margin: 4mm 0 2mm; text-decoration: underline; }\n    .mcq-item { font-size: 11.2pt; line-height: 1.85; margin: 2mm 0 1mm; }\n    .p-ans { border: 1.2pt solid #141414; background: #f4f4f5; padding: 2.2mm 3.5mm; margin: 2mm 0; font-size: 11pt; line-height: 1.8; }\n    .page-num { position: absolute; bottom: 5mm; left: 14mm; font-size: 9.5pt; color: #333; }\n</style></head><body>\n<div class=\"page\">\n  <div class=\"board-name\">[بورڊ / اسڪول جو نالو]</div>\n  <div class=\"exam-name\">[امتحان ۲۰۲۶ع — حل ٿيل پرچو]</div>\n  <div class=\"meta-bar\"><span>ڪلاس: [نائون] &nbsp;&nbsp; مضمون: [سنڌي]</span><span>ڪل مارڪون: [۷۵]</span></div>\n  <div class=\"sec-title\">حصو &rdquo;الف&ldquo;: گھڻ چونڊائتا سوال (حل ٿيل)</div>\n  <div class=\"mcq-item\"><b>۱.</b> پاڻ سڳورن ﷺ عرفات جي ميدان ۾ ............ تي چڙهي خطبو ڏنو.</div>\n  <div class=\"p-ans\"><b>صحيح جواب:</b> ڏاچي.</div>\n  <div class=\"page-num\">( صفحو ۱ از ۱ )</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_unsolved_en",
+      "name": "Unsolved Paper — Clean Academic",
+      "category": "exam",
+      "description": "Clean monochrome p1.pdf board paper style for schools or class tests: zero borders/boxes, crisp serif typography, MCQs + Short + Descriptive.",
+      "accent": "#18181b",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\" dir=\"ltr\"><head><meta charset=\"utf-8\"><title>Examination Paper</title><style>\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #111; }\n    .page { width: 210mm; min-height: 297mm; page-break-after: always; position: relative; overflow: hidden; padding: 11mm 14mm 14mm; background: #fff; }\n    .page:last-child { page-break-after: auto; }\n    .board-head { text-align: center; }\n    .board-name { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 14pt; font-weight: 800; letter-spacing: 0.2mm; }\n    .exam-name { font-size: 11pt; font-weight: 700; text-decoration: underline; margin-top: 1mm; }\n    .subj-title { font-size: 12pt; font-weight: 800; text-decoration: underline; margin-top: 1mm; }\n    .meta-bar { display: flex; justify-content: space-between; font-size: 10.5pt; font-weight: 700; margin-top: 2mm; padding-bottom: 1.5mm; border-bottom: 1.2pt solid #111; }\n    .sec-head { margin-top: 4mm; text-align: center; font-family: 'Helvetica Neue', Arial, sans-serif; }\n    .sec-title { font-size: 11pt; font-weight: 800; text-decoration: underline; }\n    .sec-subrow { display: flex; justify-content: space-between; margin-top: 0.7mm; font-size: 10pt; font-weight: 700; }\n    .sec-subrow .spacer { min-width: 24mm; }\n    .sec-subrow .subname { text-decoration: underline; flex: 1; text-align: center; }\n    .sec-subrow .sec-marks { min-width: 24mm; text-align: right; }\n    .mcq-item { font-size: 10.2pt; line-height: 1.45; margin-top: 1.8mm; }\n    .mcq-opts { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1mm 3mm; padding-left: 5.5mm; margin-top: 0.4mm; font-size: 9.8pt; }\n    .q-row { display: flex; gap: 2.4mm; font-size: 10.5pt; line-height: 1.48; margin-top: 2mm; }\n    .q-num { min-width: 8mm; font-weight: 700; }\n    .q-body { flex: 1; }\n    .q-marks { min-width: 12mm; text-align: right; font-weight: 700; }\n    .page-num { position: absolute; bottom: 4.5mm; right: 14mm; font-size: 9pt; color: #333; }\n</style></head><body>\n<div class=\"page\">\n  <div class=\"board-head\">\n    <div class=\"board-name\">[School / Institution Name]</div>\n    <div class=\"exam-name\">[Term Examination 2026]</div>\n    <div class=\"subj-title\">[Subject &mdash; Class Level]</div>\n  </div>\n  <div class=\"meta-bar\"><span>Time: [2 Hours]</span><span>(Marks: [50])</span></div>\n  <div class=\"sec-head\">\n    <div class=\"sec-title\">SECTION &ldquo;A&rdquo; &nbsp; (20%)</div>\n    <div class=\"sec-subrow\"><span class=\"spacer\"></span><span class=\"subname\">MULTIPLE CHOICE QUESTIONS (MCQs)</span><span class=\"sec-marks\">([10] Marks)</span></div>\n  </div>\n  <div class=\"mcq-item\"><b>1.</b> [Question text?]<div class=\"mcq-opts\"><span>(a) [opt]</span><span>(b) [opt]</span><span>(c) [opt]</span><span>(d) [opt]</span></div></div>\n  <div class=\"sec-head\">\n    <div class=\"sec-title\">SECTION &ldquo;B&rdquo; &nbsp; (40%)</div>\n    <div class=\"sec-subrow\"><span class=\"spacer\"></span><span class=\"subname\">(SHORT ANSWER QUESTIONS)</span><span class=\"sec-marks\">([20] Marks)</span></div>\n  </div>\n  <div class=\"q-row\"><span class=\"q-num\">Q2.</span><div class=\"q-body\">[Short question text?]</div><span class=\"q-marks\">(04)</span></div>\n  <div class=\"sec-head\">\n    <div class=\"sec-title\">SECTION &ldquo;C&rdquo; &nbsp; (40%)</div>\n    <div class=\"sec-subrow\"><span class=\"spacer\"></span><span class=\"subname\">(DESCRIPTIVE ANSWER QUESTIONS)</span><span class=\"sec-marks\">([20] Marks)</span></div>\n  </div>\n  <div class=\"q-row\"><span class=\"q-num\">Q3.</span><div class=\"q-body\">[Detailed question text?]</div><span class=\"q-marks\">(10)</span></div>\n  <div class=\"page-num\">( Page 1 of 1 )</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_cover_classic",
+      "name": "Cover Page — Classic",
+      "category": "cover",
+      "description": "School project ka formal cover: frame wala, center mein, submitted-by / submitted-to blocks.",
+      "accent": "#0f766e",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>School Project Cover</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #0f766e; }\n    \n    .page { padding: 16mm; display: flex; }\n    .frame { border: 2.5pt solid #0f766e; outline: 1pt solid #0f766e; outline-offset: 2.5mm;\n             flex: 1; padding: 14mm 12mm; display: flex; flex-direction: column;\n             align-items: center; text-align: center; justify-content: space-between; }\n    .school { font-size: 15pt; letter-spacing: 0.6mm; text-transform: uppercase; color: #0f766e; font-weight: bold; }\n    .school-sub { font-size: 9.5pt; color: #555; margin-top: 1.5mm; }\n    .kicker { font-size: 10pt; letter-spacing: 1.4mm; text-transform: uppercase; color: #666; }\n    h1.title { font-size: 26pt; line-height: 1.25; margin: 4mm 0 2mm; }\n    .rule { width: 42mm; height: 0.8mm; background: #0f766e; margin: 3mm auto 0; }\n    .meta { width: 82%; font-size: 11.5pt; }\n    .meta-row { display: flex; justify-content: space-between; border-bottom: 0.4pt dotted #999;\n                padding: 2.6mm 1mm; }\n    .meta-row .k { color: #555; }\n    .meta-row .v { font-weight: bold; }\n    .foot { font-size: 9.5pt; color: #666; }\n\n\n</style></head><body>\n<div class=\"page\"><div class=\"frame\">\n  <div>\n    <div class=\"school\">[School Name]</div>\n    <div class=\"school-sub\">[Town / City] &middot; [Contact line]</div>\n  </div>\n  <div>\n    <div class=\"kicker\">A Project Report</div>\n    <h1 class=\"title\">[Project Title Goes Here]</h1>\n    <div class=\"rule\"></div>\n  </div>\n  <div class=\"meta\">\n    <div class=\"meta-row\"><span class=\"k\">Subject</span><span class=\"v\">[Subject]</span></div>\n    <div class=\"meta-row\"><span class=\"k\">Submitted by</span><span class=\"v\">[Student Name]</span></div>\n    <div class=\"meta-row\"><span class=\"k\">Class / Section</span><span class=\"v\">[Class]</span></div>\n    <div class=\"meta-row\"><span class=\"k\">Roll No.</span><span class=\"v\">[Roll No.]</span></div>\n    <div class=\"meta-row\"><span class=\"k\">Submitted to</span><span class=\"v\">[Teacher Name]</span></div>\n  </div>\n  <div class=\"foot\">[Session / Year]</div>\n</div></div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_answerlines",
+      "name": "Q Paper + Answer Lines",
+      "category": "exam",
+      "description": "Primary class design based on p1.pdf header with dotted writing lines underneath short questions.",
+      "accent": "#155e75",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Examination Paper</title><style>\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #111; }\n    .page { width: 210mm; min-height: 297mm; page-break-after: always; position: relative; overflow: hidden; padding: 12mm 14mm; }\n    .page:last-child { page-break-after: auto; }\n    .head { text-align: center; }\n    .school { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 14.5pt; font-weight: 800; }\n    .exam-title { font-size: 11.5pt; font-weight: 700; text-decoration: underline; margin-top: 1mm; }\n    .meta-bar { display: flex; justify-content: space-between; font-size: 10.5pt; font-weight: 700; margin-top: 2.2mm; padding-bottom: 1.5mm; border-bottom: 1.2pt solid #111; }\n    .sec-title { font-family: 'Helvetica Neue', Arial, sans-serif; font-size: 11pt; font-weight: 800; text-align: center; text-decoration: underline; margin: 4mm 0 1.5mm; }\n    .sec-note { font-size: 9.8pt; margin-bottom: 2mm; }\n    .q { margin-bottom: 3mm; font-size: 10.8pt; line-height: 1.5; break-inside: avoid; }\n    .q .top { display: flex; gap: 2.4mm; }\n    .q .no { min-width: 7.5mm; font-weight: 700; }\n    .q .body { flex: 1; }\n    .q .marks { min-width: 12mm; text-align: right; font-weight: 700; }\n    .opts { margin-top: 1mm; display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 1mm 3mm; }\n    .ansline { border-bottom: 0.5pt dotted #666; height: 8mm; }\n</style></head><body>\n<div class=\"page\">\n  <div class=\"head\">\n    <div class=\"school\">[School Name]</div>\n    <div class=\"exam-title\">[First Term Examination 2026 &mdash; Subject (Class)]</div>\n  </div>\n  <div class=\"meta-bar\"><span>Time: [1 Hour]</span><span>(Marks: [25])</span></div>\n  <div class=\"sec-title\">SECTION &ldquo;A&rdquo; &mdash; MULTIPLE CHOICE QUESTIONS</div>\n  <div class=\"sec-note\"><b><u>Note:</u></b> Attempt all questions. Each carries 1 mark.</div>\n  <div class=\"q\"><div class=\"top\"><span class=\"no\">1.</span><div class=\"body\">[Question text?]<div class=\"opts\"><span>(a) [opt]</span><span>(b) [opt]</span><span>(c) [opt]</span><span>(d) [opt]</span></div></div><span class=\"marks\">(01)</span></div></div>\n  <div class=\"sec-title\">SECTION &ldquo;B&rdquo; &mdash; SHORT ANSWER QUESTIONS</div>\n  <div class=\"sec-note\"><b><u>Note:</u></b> Write your answers on the dotted lines below.</div>\n  <div class=\"q\"><div class=\"top\"><span class=\"no\">2.</span><div class=\"body\">[Question text?]</div><span class=\"marks\">(03)</span></div><div class=\"ansline\"></div><div class=\"ansline\"></div></div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_worksheet_friendly",
+      "name": "Worksheet — Friendly",
+      "category": "worksheet",
+      "description": "Primary class ki pyari worksheet: rounded card, name/date line, dotted answers.",
+      "accent": "#b45309",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Class Worksheet</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Trebuchet MS', 'Segoe UI', Arial, sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #b45309; }\n    \n    .page { padding: 12mm 14mm; }\n    .card { border: 1.4pt solid #b45309; border-radius: 5mm; padding: 8mm 9mm; min-height: 268mm; }\n    .top { display: flex; justify-content: space-between; align-items: flex-end;\n           border-bottom: 1pt dashed #b45309; padding-bottom: 3mm; }\n    .title { font-size: 17pt; font-weight: bold; color: #b45309; }\n    .sub { font-size: 10pt; color: #666; margin-top: 1mm; }\n    .namebar { display: flex; gap: 8mm; margin-top: 4mm; font-size: 11pt; }\n    .namebar .fill { flex: 1; border-bottom: 0.6pt dotted #999; }\n    .sec { margin-top: 5.5mm; }\n    .sec-h { font-size: 12pt; font-weight: bold; color: #b45309;\n             background: #fdf3e3; border-radius: 2.5mm; padding: 1.8mm 3.5mm; }\n    .q { font-size: 11pt; margin: 3.4mm 0; line-height: 1.6; }\n    .q .no { display: inline-block; min-width: 6.5mm; color: #b45309; font-weight: bold; }\n    .dot { border-bottom: 0.7pt dotted #aaa; display: inline-block; min-width: 60mm; }\n    .box { border: 0.8pt solid #bbb; border-radius: 2mm; height: 16mm; margin-top: 1.5mm; }\n    .opts { display: flex; gap: 7mm; margin-top: 1.2mm; flex-wrap: wrap; }\n    .opts span::before { content: '\\25CB\\00a0'; color: #b45309; }\n    .foot { margin-top: 6mm; font-size: 9pt; color: #888; text-align: center; }\n\n\n</style></head><body>\n<div class=\"page\"><div class=\"card\">\n  <div class=\"top\">\n    <div><div class=\"title\">[Worksheet Title]</div><div class=\"sub\">[Subject] &middot; [Class]</div></div>\n    <div class=\"sub\">[School Name]</div>\n  </div>\n  <div class=\"namebar\"><span>Name: <span class=\"fill\">&nbsp;</span></span>\n    <span>Date: <span class=\"fill\">&nbsp;</span></span><span>Marks: [__]</span></div>\n  <div class=\"sec\">\n    <div class=\"sec-h\">Q1 &mdash; Fill in the blanks</div>\n    <div class=\"q\"><span class=\"no\">a.</span> [Sentence with <span class=\"dot\">&nbsp;</span> blank.]</div>\n    <div class=\"q\"><span class=\"no\">b.</span> [Sentence with <span class=\"dot\">&nbsp;</span> blank.]</div>\n  </div>\n  <div class=\"sec\">\n    <div class=\"sec-h\">Q2 &mdash; Circle the correct answer</div>\n    <div class=\"q\"><span class=\"no\">a.</span> [Question?]\n      <div class=\"opts\"><span>[opt 1]</span><span>[opt 2]</span><span>[opt 3]</span></div></div>\n  </div>\n  <div class=\"sec\">\n    <div class=\"sec-h\">Q3 &mdash; Draw and label</div>\n    <div class=\"box\"></div>\n  </div>\n  <div class=\"foot\">Great job! &middot; [Teacher's name]</div>\n</div></div>\n</body></html>"
+    },
+    {
+      "id": "tpl_letter_official",
+      "name": "Letter — Official",
+      "category": "letter",
+      "description": "School letterhead wala letter: ref/date row, subject, body, signature block.",
+      "accent": "#334155",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Official Letter</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #334155; }\n    \n    .page { padding: 14mm 17mm; }\n    .lh { text-align: center; border-bottom: 2.2pt double #334155; padding-bottom: 4mm; }\n    .lh .name { font-size: 16pt; font-weight: bold; letter-spacing: 0.4mm; }\n    .lh .addr { font-size: 9.5pt; color: #555; margin-top: 1.2mm; line-height: 1.5; }\n    .refrow { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 6mm; }\n    .subject { margin-top: 6.5mm; font-size: 11.5pt; font-weight: bold;\n               text-decoration: underline; text-underline-offset: 1.2mm; }\n    .salute { margin-top: 5.5mm; font-size: 11.5pt; }\n    .body p { font-size: 11.5pt; line-height: 1.85; margin-top: 3.2mm; text-align: justify; }\n    .close { margin-top: 9mm; display: flex; justify-content: space-between; font-size: 11.5pt; }\n    .sig { margin-top: 14mm; }\n    .sig .line { border-top: 0.7pt solid #333; width: 52mm; padding-top: 1.4mm; font-size: 10.5pt; }\n    .rtl { direction: rtl; text-align: right; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"lh\">\n    <div class=\"name\">[School Name]</div>\n    <div class=\"addr\">[Address line] &middot; Phone: [number] &middot; Email: [email]</div>\n  </div>\n  <div class=\"refrow\"><span>Ref No: [___]</span><span>Date: [DD-MM-YYYY]</span></div>\n  <div class=\"subject\">Subject: [Subject of the letter]</div>\n  <div class=\"salute\">[Dear Sir / Madam],</div>\n  <div class=\"body\">\n    <p>[First paragraph &mdash; purpose of the letter, stated plainly.]</p>\n    <p>[Second paragraph &mdash; the details, dates and names involved.]</p>\n    <p>[Closing paragraph &mdash; the request and thanks.]</p>\n  </div>\n  <div class=\"close\">\n    <div>Yours obediently,<div class=\"sig\"><div class=\"line\">[Name &mdash; Designation]</div></div></div>\n    <div class=\"sig\"><div class=\"line\">[Principal's stamp]</div></div>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_application_formal",
+      "name": "Application — Formal",
+      "category": "application",
+      "description": "School ki classic application: To-block, subject, shareefana darkhwast, applicant line.",
+      "accent": "#4d7c0f",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Application</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #4d7c0f; }\n    \n    .page { padding: 16mm 18mm; }\n    .to { font-size: 11.5pt; line-height: 1.65; }\n    .to .org { font-weight: bold; }\n    .meta { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 5mm; color: #333; }\n    .subject { margin-top: 6mm; font-size: 11.5pt; font-weight: bold;\n               text-decoration: underline; text-underline-offset: 1.2mm; }\n    .salute { margin-top: 5mm; font-size: 11.5pt; }\n    .body p { font-size: 11.5pt; line-height: 1.9; margin-top: 3mm; text-align: justify; }\n    .thanks { margin-top: 4mm; font-size: 11.5pt; }\n    .sign { margin-top: 10mm; font-size: 11.5pt; line-height: 1.8; }\n    .sign .nm { margin-top: 9mm; border-top: 0.6pt solid #444; display: inline-block;\n                padding-top: 1.2mm; min-width: 50mm; }\n    .rtl { direction: rtl; text-align: right; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"to\">\n    To,<br><span class=\"org\">[The Headmaster / Designation]</span><br>\n    [School Name]<br>[Town]\n  </div>\n  <div class=\"meta\"><span>Date: [DD-MM-YYYY]</span><span>Class: [Class &mdash; Section]</span></div>\n  <div class=\"subject\">Subject: [Request stated in one line]</div>\n  <div class=\"salute\">Respected Sir / Madam,</div>\n  <div class=\"body\">\n    <p>[Most respectfully, I (state your name and roll) wish to (state the request) because (state the reason).]</p>\n    <p>[One or two supporting lines &mdash; dates, circumstances, or a promise to cover the missed work.]</p>\n  </div>\n  <div class=\"thanks\">I shall be very thankful to you.</div>\n  <div class=\"sign\">\n    Your obedient student,<br>\n    Name: [Student Name]<br>\n    <span class=\"nm\">Signature</span>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_notice_bold",
+      "name": "Notice — Bold",
+      "category": "notice",
+      "description": "Bold notice/circular: NOTICE masthead, date box, headline, body aur authority line.",
+      "accent": "#b91c1c",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Notice</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Arial Black', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #b91c1c; }\n    \n    .page { padding: 13mm 15mm; font-family: Georgia, 'Times New Roman', serif; }\n    .mast { background: #b91c1c; color: #fff; text-align: center; padding: 3.2mm 0;\n            font-size: 20pt; letter-spacing: 3.5mm; font-weight: bold; font-family: 'Arial Black', Arial, sans-serif; }\n    .org { text-align: center; font-size: 13pt; font-weight: bold; margin-top: 3.5mm; }\n    .org-sub { text-align: center; font-size: 9.5pt; color: #555; margin-top: 1mm; }\n    .row { display: flex; justify-content: space-between; margin-top: 5mm; font-size: 10.5pt; }\n    .dbox { border: 1pt solid #b91c1c; color: #b91c1c; font-weight: bold; padding: 1.6mm 4mm; }\n    .headline { text-align: center; font-size: 15pt; font-weight: bold; margin-top: 7mm;\n                text-decoration: underline; text-underline-offset: 1.4mm; }\n    .body p { font-size: 11.5pt; line-height: 1.9; margin-top: 4.2mm; text-align: justify; }\n    .points { margin: 4mm 0 0 6mm; }\n    .points li { font-size: 11.5pt; line-height: 1.8; margin-top: 1.8mm; }\n    .auth { margin-top: 12mm; display: flex; justify-content: space-between; align-items: flex-end; font-size: 10.5pt; }\n    .auth .who { text-align: right; }\n    .auth .nm { border-top: 0.7pt solid #333; padding-top: 1.4mm; margin-top: 12mm; font-weight: bold; }\n    .rtl { direction: rtl; text-align: right; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"mast\">NOTICE</div>\n  <div class=\"org\">[School Name]</div>\n  <div class=\"org-sub\">[Address line]</div>\n  <div class=\"row\"><span>Ref No: [___]</span><span class=\"dbox\">Date: [DD-MM-YYYY]</span></div>\n  <div class=\"headline\">[Headline of the notice]</div>\n  <div class=\"body\"><p>[Opening line &mdash; this is to inform all (parents / students / staff) that (the announcement).]</p></div>\n  <ul class=\"points\">\n    <li>[Detail point one &mdash; date, time or place.]</li>\n    <li>[Detail point two &mdash; what the reader must do.]</li>\n    <li>[Detail point three &mdash; contact or consequence.]</li>\n  </ul>\n  <div class=\"auth\">\n    <div>Copy to: [Office file / Notice board]</div>\n    <div class=\"who\">[Designation]<div class=\"nm\">[Name &mdash; signature]</div></div>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_certificate_elegant",
+      "name": "Certificate — Elegant",
+      "category": "certificate",
+      "description": "Appreciation certificate: double ornate frame, script name, wajah, seal lines.",
+      "accent": "#a16207",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Certificate</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #a16207; }\n    \n    .page { padding: 12mm; display: flex; }\n    .frame { flex: 1; border: 2.2pt solid #a16207; padding: 4mm;\n             display: flex; flex-direction: column; }\n    .inner { flex: 1; border: 0.9pt solid #a16207; padding: 12mm 14mm; text-align: center;\n             display: flex; flex-direction: column; justify-content: space-between;\n             background: repeating-linear-gradient(45deg, transparent 0 14mm, #fdf8ec 14mm 14.6mm); }\n    .crest { font-size: 26pt; color: #a16207; line-height: 1; }\n    .brand { font-size: 13pt; letter-spacing: 1.6mm; text-transform: uppercase; color: #a16207; margin-top: 1.5mm; }\n    h1 { font-size: 30pt; letter-spacing: 2.6mm; margin-top: 6mm; font-weight: normal; }\n    .lead { font-size: 12pt; margin-top: 7mm; color: #444; }\n    .name { font-size: 30pt; font-style: italic; color: #713f12; margin-top: 6mm;\n            border-bottom: 0.8pt solid #a16207; display: inline-block; padding: 0 12mm 1.5mm; }\n    .reason { font-size: 11.5pt; line-height: 1.85; margin-top: 6.5mm; color: #333; }\n    .row { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 8mm; }\n    .row .sig { border-top: 0.7pt solid #555; padding-top: 1.6mm; width: 44mm; }\n    .rtl { direction: rtl; }\n\n\n</style></head><body>\n<div class=\"page\"><div class=\"frame\"><div class=\"inner\">\n  <div>\n    <div class=\"crest\">&#10047;</div>\n    <div class=\"brand\">[School Name]</div>\n    <h1>CERTIFICATE</h1>\n    <div class=\"lead\">This certificate is proudly presented to</div>\n    <div><span class=\"name\">[Student Name]</span></div>\n    <div class=\"reason\">in recognition of [the achievement &mdash; written as one graceful line],\n      on [day] of [month, year], at [place / event].</div>\n  </div>\n  <div class=\"row\">\n    <div class=\"sig\">[Teacher / Head]</div>\n    <div class=\"sig\">Date &amp; Seal</div>\n  </div>\n</div></div></div>\n</body></html>"
+    },
+    {
+      "id": "tpl_invoice_minimal",
+      "name": "Invoice — Minimal",
+      "category": "invoice",
+      "description": "Clean invoice: seller/buyer blocks, items table, totals aur note line.",
+      "accent": "#18181b",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Invoice</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #18181b; }\n    \n    .page { padding: 14mm 16mm; }\n    .top { display: flex; justify-content: space-between; align-items: flex-start; }\n    .seller .nm { font-size: 16pt; font-weight: bold; }\n    .seller .ln { font-size: 9.5pt; color: #555; line-height: 1.55; margin-top: 1mm; }\n    .inv { text-align: right; }\n    .inv .word { font-size: 22pt; font-weight: 200; letter-spacing: 2mm; }\n    .inv .no { font-size: 10.5pt; color: #555; margin-top: 1.4mm; }\n    .party { display: flex; gap: 10mm; margin-top: 9mm; }\n    .pbox { flex: 1; border: 0.8pt solid #d4d4d8; border-radius: 2mm; padding: 4mm 4.5mm; }\n    .pbox .h { font-size: 8.5pt; letter-spacing: 1mm; text-transform: uppercase; color: #71717a; }\n    .pbox .nm { font-size: 11.5pt; font-weight: bold; margin-top: 1.6mm; }\n    .pbox .ln { font-size: 10pt; color: #444; line-height: 1.6; margin-top: 1mm; }\n    table.items { width: 100%; border-collapse: collapse; margin-top: 8mm; }\n    .items th { font-size: 9pt; letter-spacing: 0.8mm; text-transform: uppercase; color: #555;\n                text-align: left; border-bottom: 1.2pt solid #18181b; padding: 2.4mm 2mm; }\n    .items td { font-size: 11pt; padding: 3.2mm 2mm; border-bottom: 0.4pt solid #e4e4e7; }\n    .items .r { text-align: right; }\n    .totals { margin-top: 5mm; margin-left: auto; width: 72mm; font-size: 11pt; }\n    .totals .t { display: flex; justify-content: space-between; padding: 1.9mm 2mm; }\n    .totals .grand { border-top: 1.2pt solid #18181b; font-weight: bold; font-size: 12.5pt; margin-top: 1.6mm; padding-top: 2.6mm; }\n    .note { margin-top: 9mm; font-size: 9.5pt; color: #666; border-top: 0.4pt solid #e4e4e7; padding-top: 3mm; line-height: 1.6; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"top\">\n    <div class=\"seller\">\n      <div class=\"nm\">[Business Name]</div>\n      <div class=\"ln\">[Address line]<br>Phone: [number]<br>Email: [email]</div>\n    </div>\n    <div class=\"inv\">\n      <div class=\"word\">INVOICE</div>\n      <div class=\"no\">Invoice No: [INV-001] &middot; Date: [DD-MM-YYYY]</div>\n      <div class=\"no\">Due Date: [DD-MM-YYYY]</div>\n    </div>\n  </div>\n  <div class=\"party\">\n    <div class=\"pbox\"><div class=\"h\">Bill To</div><div class=\"nm\">[Client Name]</div>\n      <div class=\"ln\">[Client address / contact]</div></div>\n    <div class=\"pbox\"><div class=\"h\">Ship / Serve</div><div class=\"nm\">[School / Branch]</div>\n      <div class=\"ln\">[Delivery details]</div></div>\n  </div>\n  <table class=\"items\">\n    <tr><th style=\"width:12mm\">#</th><th>Description</th><th class=\"r\" style=\"width:22mm\">Qty</th>\n        <th class=\"r\" style=\"width:26mm\">Rate</th><th class=\"r\" style=\"width:28mm\">Amount</th></tr>\n    <tr><td>1</td><td>[Item description]</td><td class=\"r\">[2]</td><td class=\"r\">[500]</td><td class=\"r\">[1,000]</td></tr>\n    <tr><td>2</td><td>[Item description]</td><td class=\"r\">[1]</td><td class=\"r\">[750]</td><td class=\"r\">[750]</td></tr>\n  </table>\n  <div class=\"totals\">\n    <div class=\"t\"><span>Subtotal</span><span>[1,750]</span></div>\n    <div class=\"t\"><span>Discount</span><span>[0]</span></div>\n    <div class=\"t grand\"><span>Total</span><span>[1,750]</span></div>\n  </div>\n  <div class=\"note\">Payment terms: [within 7 days]. Note: [thank-you line or bank details].</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_application_corporate",
+      "name": "Application — Employee · Corporate",
+      "category": "application",
+      "description": "HR / Boss ke liye professional layout: designation aur employee ID ke sath To-block, subject, formal body.",
+      "accent": "#134e4a",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Employee Application</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #134e4a; }\n    \n    .page { padding: 16mm 18mm; }\n    .to { font-size: 11.5pt; line-height: 1.65; font-family: Georgia, 'Times New Roman', serif; }\n    .to .org { font-weight: bold; }\n    .meta { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 5mm; color: #333; }\n    .subject { margin-top: 6mm; font-size: 11.5pt; font-weight: bold;\n               border-left: 2mm solid #134e4a; padding-left: 3.5mm; }\n    .salute { margin-top: 5.5mm; font-size: 11.5pt; }\n    .body p { font-size: 11.5pt; line-height: 1.85; margin-top: 3mm; text-align: justify;\n              font-family: Georgia, 'Times New Roman', serif; }\n    .sign { margin-top: 11mm; font-size: 11pt; line-height: 1.8; }\n    .sign .nm { margin-top: 8mm; border-top: 0.7pt solid #134e4a; display: inline-block;\n                padding-top: 1.4mm; min-width: 52mm; }\n    .rtl { direction: rtl; text-align: right; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"to\">\n    To,<br><span class=\"org\">[The HR Manager / Designation]</span><br>\n    [Company / Organization Name]<br>[Office address, City]\n  </div>\n  <div class=\"meta\"><span>Date: [DD-MM-YYYY]</span><span>Employee ID: [EMP-___]</span></div>\n  <div class=\"subject\">Subject: [Request stated in one line — e.g. Leave / Resignation]</div>\n  <div class=\"salute\">Dear Sir / Madam,</div>\n  <div class=\"body\">\n    <p>[I am writing to formally (state the request). Mention your department and role here.]</p>\n    <p>[Supporting paragraph — dates involved, handover plan or circumstances.]</p>\n  </div>\n  <div class=\"sign\">\n    Sincerely,<br>\n    [Employee Name]<br>[Designation — Department]<br>\n    <span class=\"nm\">Signature</span>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_application_casual",
+      "name": "Application — Casual · Semi-Formal",
+      "category": "application",
+      "description": "Chhota aur seedha: team lead ya supervisor ke liye foran request, bhaari rasam nahi.",
+      "accent": "#b45309",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Short Request</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Trebuchet MS', 'Segoe UI', Arial, sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #b45309; }\n    \n    .page { padding: 18mm 20mm; }\n    .chip { display: inline-block; background: #fdf3e3; color: #b45309; font-weight: bold;\n            font-size: 9.5pt; letter-spacing: 1mm; text-transform: uppercase;\n            padding: 1.6mm 4mm; border-radius: 3mm; }\n    .to { margin-top: 5mm; font-size: 11.5pt; }\n    .date { font-size: 10.5pt; color: #555; margin-top: 3mm; }\n    .body p { font-size: 12pt; line-height: 1.9; margin-top: 4.5mm; }\n    .body .ask { font-weight: bold; }\n    .thanks { margin-top: 5mm; font-size: 11.5pt; }\n    .sign { margin-top: 10mm; font-size: 11.5pt; line-height: 1.7; }\n    .rtl { direction: rtl; text-align: right; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"chip\">Request Note</div>\n  <div class=\"to\">To: [Team Lead / Supervisor's name]</div>\n  <div class=\"date\">Date: [DD-MM-YYYY]</div>\n  <div class=\"body\">\n    <p>Dear [Name],</p>\n    <p><span class=\"ask\">[State the ask in one line]</span> — [one or two short\n    lines with the reason and the exact date or day].</p>\n    <p>[Optional line — cover plan: who handles what while you are away.]</p>\n  </div>\n  <div class=\"thanks\">Thanks for understanding.</div>\n  <div class=\"sign\">[Your name]<br>[Your role]</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_application_detailed",
+      "name": "Application — Detailed · Structured",
+      "category": "application",
+      "description": "Structured application: bullet-point wajah aur attachments ka section.",
+      "accent": "#3f6212",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Detailed Application</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #3f6212; }\n    \n    .page { padding: 15mm 17mm; }\n    .to { font-size: 11.5pt; line-height: 1.6; }\n    .to .org { font-weight: bold; }\n    .meta { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 4.5mm; color: #333; }\n    .subject { margin-top: 5.5mm; font-size: 11.5pt; font-weight: bold;\n               text-decoration: underline; text-underline-offset: 1.2mm; }\n    .salute { margin-top: 4.5mm; font-size: 11.5pt; }\n    .body p { font-size: 11.5pt; line-height: 1.8; margin-top: 3mm; text-align: justify; }\n    .h { font-size: 11.5pt; font-weight: bold; margin-top: 5mm; color: #3f6212; }\n    .points { margin: 2mm 0 0 7mm; }\n    .points li { font-size: 11.5pt; line-height: 1.75; margin-top: 1.8mm; }\n    .encl { margin-top: 5mm; border: 0.8pt dashed #3f6212; border-radius: 2mm;\n            padding: 3.5mm 4.5mm; font-size: 10.5pt; line-height: 1.7; }\n    .encl .t { font-weight: bold; }\n    .sign { margin-top: 9mm; font-size: 11.5pt; line-height: 1.8; }\n    .sign .nm { margin-top: 8mm; border-top: 0.6pt solid #444; display: inline-block;\n                padding-top: 1.2mm; min-width: 50mm; }\n    .rtl { direction: rtl; text-align: right; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"to\">\n    To,<br><span class=\"org\">[The Principal / Designation]</span><br>\n    [Institution Name]<br>[Town]\n  </div>\n  <div class=\"meta\"><span>Date: [DD-MM-YYYY]</span><span>Ref: [Application for ___]</span></div>\n  <div class=\"subject\">Subject: [Formal request stated in one line]</div>\n  <div class=\"salute\">Respected Sir / Madam,</div>\n  <div class=\"body\">\n    <p>[Most respectfully, I (name, class / post) wish to (the request). One\n    opening paragraph in two sentences.]</p>\n  </div>\n  <div class=\"h\">My reasons:</div>\n  <ul class=\"points\">\n    <li>[Reason one — the strongest, with dates.]</li>\n    <li>[Reason two — supporting circumstance.]</li>\n    <li>[Reason three — any commitment or assurance.]</li>\n  </ul>\n  <div class=\"h\">What I attach:</div>\n  <div class=\"encl\"><span class=\"t\">Attachments:</span> [1. Document] &middot; [2. Document] &middot; [3. Document]</div>\n  <div class=\"sign\">\n    Your obedient student / sincerely,<br>\n    Name: [Full Name] &nbsp;&middot;&nbsp; Contact: [phone]<br>\n    <span class=\"nm\">Signature</span>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_twocolumn",
+      "name": "Exam Paper — Two-Column",
+      "category": "exam",
+      "description": "Compact two-column objective paper: ek page par zyada questions, sans-serif.",
+      "accent": "#713f12",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Exam — Two Columns</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #713f12; }\n    \n    .page { padding: 12mm 13mm; }\n    .head { text-align: center; border-bottom: 1.4pt solid #222; padding-bottom: 2.6mm; }\n    .school { font-size: 15pt; font-weight: bold; }\n    .exam-title { font-size: 10.5pt; margin-top: 1.2mm; }\n    .strip { display: flex; justify-content: space-between; font-size: 10pt; margin-top: 2.4mm; }\n    .cols { column-count: 2; column-gap: 7mm; column-rule: 0.4pt solid #ddd; margin-top: 4mm; }\n    .q { break-inside: avoid; font-size: 10.5pt; line-height: 1.55; margin-bottom: 3.4mm; }\n    .q .no { font-weight: bold; color: #713f12; }\n    .opts { margin-top: 0.8mm; display: flex; flex-wrap: wrap; gap: 0 4mm; }\n    .opts span { white-space: nowrap; font-size: 10pt; }\n    .fill { border-bottom: 0.5pt dotted #888; display: inline-block; min-width: 22mm; }\n    .sec-h { font-size: 10.5pt; font-weight: bold; background: #f5f0e6; padding: 1.4mm 2.4mm;\n             margin-bottom: 2.6mm; break-inside: avoid; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"head\">\n    <div class=\"school\">[School Name]</div>\n    <div class=\"exam-title\">[First Term Examination 2026 &mdash; Subject]</div>\n    <div class=\"strip\"><span>Class: [Class]</span><span>Marks: [25]</span><span>Time: [40 min]</span></div>\n  </div>\n  <div class=\"cols\">\n    <div class=\"sec-h\">Q1 &mdash; Fill in the blanks [5]</div>\n    <div class=\"q\"><span class=\"no\">1.</span> [Sentence with <span class=\"fill\">&nbsp;</span> blank.]</div>\n    <div class=\"q\"><span class=\"no\">2.</span> [Sentence with <span class=\"fill\">&nbsp;</span> blank.]</div>\n    <div class=\"sec-h\">Q2 &mdash; Choose the correct answer [5]</div>\n    <div class=\"q\"><span class=\"no\">3.</span> [Question?]\n      <div class=\"opts\"><span>a) [opt]</span><span>b) [opt]</span><span>c) [opt]</span></div></div>\n    <div class=\"q\"><span class=\"no\">4.</span> [Question?]\n      <div class=\"opts\"><span>a) [opt]</span><span>b) [opt]</span><span>c) [opt]</span></div></div>\n    <div class=\"sec-h\">Q3 &mdash; True / False [5]</div>\n    <div class=\"q\"><span class=\"no\">5.</span> [Statement.] ( <span class=\"fill\">&nbsp;</span> )</div>\n    <div class=\"q\"><span class=\"no\">6.</span> [Statement.] ( <span class=\"fill\">&nbsp;</span> )</div>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_mcq",
+      "name": "Exam Paper — MCQ / Objective",
+      "category": "exam",
+      "description": "MCQ sheet circled option letters ke sath — objective tests ke liye answer-grid style.",
+      "accent": "#166534",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Objective Exam</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #166534; }\n    \n    .page { padding: 13mm 15mm; }\n    .head { text-align: center; border-bottom: 1.4pt solid #166534; padding-bottom: 2.6mm; }\n    .school { font-size: 15pt; font-weight: bold; color: #166534; }\n    .exam-title { font-size: 10.5pt; margin-top: 1.2mm; }\n    .strip { display: flex; justify-content: space-between; font-size: 10pt; margin-top: 2.4mm; }\n    .q { font-size: 11pt; line-height: 1.6; margin-top: 4.4mm; break-inside: avoid; }\n    .q .no { font-weight: bold; color: #166534; margin-right: 1.6mm; }\n    .opts { display: flex; gap: 6mm; margin-top: 1.6mm; flex-wrap: wrap; }\n    .opt { display: inline-flex; align-items: center; gap: 1.8mm; font-size: 10.5pt; }\n    .bub { width: 5.2mm; height: 5.2mm; border: 0.9pt solid #166534; border-radius: 50%;\n           display: inline-flex; align-items: center; justify-content: center; font-size: 8.5pt; }\n    .note { margin-top: 6mm; font-size: 9.5pt; color: #555; border-top: 0.5pt solid #ddd; padding-top: 2.4mm; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"head\">\n    <div class=\"school\">[School Name]</div>\n    <div class=\"exam-title\">[Objective Test &mdash; Subject]</div>\n    <div class=\"strip\"><span>Class: [Class]</span><span>Marks: [10]</span><span>Time: [15 min]</span></div>\n  </div>\n  <div class=\"q\"><span class=\"no\">1.</span> [Question text goes here?]\n    <div class=\"opts\">\n      <span class=\"opt\"><span class=\"bub\">a</span> [opt]</span>\n      <span class=\"opt\"><span class=\"bub\">b</span> [opt]</span>\n      <span class=\"opt\"><span class=\"bub\">c</span> [opt]</span>\n      <span class=\"opt\"><span class=\"bub\">d</span> [opt]</span>\n    </div>\n  </div>\n  <div class=\"q\"><span class=\"no\">2.</span> [Question text goes here?]\n    <div class=\"opts\">\n      <span class=\"opt\"><span class=\"bub\">a</span> [opt]</span>\n      <span class=\"opt\"><span class=\"bub\">b</span> [opt]</span>\n      <span class=\"opt\"><span class=\"bub\">c</span> [opt]</span>\n      <span class=\"opt\"><span class=\"bub\">d</span> [opt]</span>\n    </div>\n  </div>\n  <div class=\"note\">Attempt all questions. Shade or circle ONE option for each. Over-cutting cancels the answer.</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_exam_notebook",
+      "name": "Exam Paper — Long Answer",
+      "category": "exam",
+      "description": "Long-answer format: kam questions, har ek ke neeche khula ruled answer space.",
+      "accent": "#9a3412",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Exam — Long Answers</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #9a3412; }\n    \n    .page { padding: 13mm 15mm; }\n    .head { text-align: center; border-bottom: 1.6pt solid #222; padding-bottom: 3mm; }\n    .school { font-size: 16pt; font-weight: bold; }\n    .exam-title { font-size: 11pt; margin-top: 1.4mm; }\n    .strip { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 2.6mm; }\n    .q { margin-top: 5.5mm; break-inside: avoid; }\n    .q .line { display: flex; gap: 3mm; font-size: 11.5pt; font-weight: bold; }\n    .q .marks { margin-left: auto; color: #9a3412; }\n    .ruled { margin-top: 2.6mm; }\n    .ruled .r { border-bottom: 0.5pt solid #bbb; height: 8.2mm; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"head\">\n    <div class=\"school\">[School Name]</div>\n    <div class=\"exam-title\">[Half-Yearly Examination &mdash; Subject]</div>\n    <div class=\"strip\"><span>Class: [Class]</span><span>Marks: [30]</span><span>Time: [2 Hours]</span></div>\n  </div>\n  <div class=\"q\">\n    <div class=\"line\"><span>Q1.</span> [Long question — describe / explain / compare.] <span class=\"marks\">[10]</span></div>\n    <div class=\"ruled\"><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div></div>\n  </div>\n  <div class=\"q\">\n    <div class=\"line\"><span>Q2.</span> [Long question — give reasons with examples.] <span class=\"marks\">[10]</span></div>\n    <div class=\"ruled\"><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div><div class=\"r\"></div></div>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_letter_business",
+      "name": "Letter — Business Block",
+      "category": "letter",
+      "description": "Modern block-format business letter: left-aligned, sender block upar, sans-serif.",
+      "accent": "#0f766e",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Business Letter</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #0f766e; }\n    \n    .page { padding: 15mm 17mm; }\n    .sender { font-size: 12pt; font-weight: bold; color: #0f766e; }\n    .sender .ln { font-size: 9.5pt; color: #555; font-weight: normal; margin-top: 1mm; line-height: 1.55; }\n    .rule { height: 1.2mm; background: #0f766e; margin-top: 3.5mm; }\n    .row { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 6mm; }\n    .recv { margin-top: 6mm; font-size: 11pt; line-height: 1.65; }\n    .recv .org { font-weight: bold; }\n    .subject { margin-top: 5.5mm; font-size: 11pt; font-weight: bold; }\n    .body p { font-size: 11pt; line-height: 1.8; margin-top: 3.4mm; }\n    .close { margin-top: 9mm; font-size: 11pt; line-height: 1.8; }\n    .close .sig { margin-top: 7mm; border-top: 0.7pt solid #0f766e; display: inline-block;\n                  padding-top: 1.4mm; min-width: 50mm; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"sender\">[School / Company Name]\n    <div class=\"ln\">[Street address] &middot; [City] &middot; Phone: [number] &middot; Email: [email]</div>\n  </div>\n  <div class=\"rule\"></div>\n  <div class=\"row\"><span>Ref: [___]</span><span>Date: [DD-MM-YYYY]</span></div>\n  <div class=\"recv\">\n    [Recipient name]<br><span class=\"org\">[Designation — Organization]</span><br>[Address line]\n  </div>\n  <div class=\"subject\">Subject: [Subject in one line]</div>\n  <div class=\"body\">\n    <p>Dear [Name],</p>\n    <p>[Opening paragraph — the purpose, stated in the first line.]</p>\n    <p>[Supporting paragraph — facts, dates, numbers.]</p>\n    <p>[Closing paragraph — the expected action and thanks.]</p>\n  </div>\n  <div class=\"close\">\n    Sincerely,<br>\n    <span class=\"sig\">[Name — Designation]</span>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_letter_personal",
+      "name": "Letter — Personal · Semi-Formal",
+      "category": "letter",
+      "description": "Semi-formal pyara letter: simple greeting, flowing body, halka signature.",
+      "accent": "#92400e",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Personal Letter</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #92400e; }\n    \n    .page { padding: 18mm 20mm; }\n    .date { font-size: 11pt; font-style: italic; color: #555; }\n    .salute { margin-top: 6mm; font-size: 12.5pt; }\n    .body p { font-size: 12pt; line-height: 1.95; margin-top: 4mm; text-align: justify; }\n    .close { margin-top: 10mm; font-size: 12pt; line-height: 1.8; font-style: italic; }\n    .close .nm { margin-top: 6mm; font-style: normal; font-weight: bold; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"date\">[Day], [DD Month YYYY]</div>\n  <div class=\"salute\">Dear [Name],</div>\n  <div class=\"body\">\n    <p>[Warm opening — I hope you are well. One line of context.]</p>\n    <p>[The main message — written the way you would say it, kindly and plainly.]</p>\n    <p>[A closing line — regards to the family, an invitation, or thanks.]</p>\n  </div>\n  <div class=\"close\">\n    With warm regards,<br>\n    <span class=\"nm\">[Your name]</span>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_letter_detailed",
+      "name": "Letter — Detailed + Enclosures",
+      "category": "letter",
+      "description": "Formal letter: numbered points, CC line aur Enclosures section ke sath.",
+      "accent": "#3f3f46",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Detailed Official Letter</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #3f3f46; }\n    \n    .page { padding: 14mm 16mm; }\n    .lh { text-align: center; border-bottom: 2.2pt double #3f3f46; padding-bottom: 3.6mm; }\n    .lh .name { font-size: 15pt; font-weight: bold; letter-spacing: 0.4mm; }\n    .lh .addr { font-size: 9.5pt; color: #555; margin-top: 1.2mm; }\n    .refrow { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 5mm; }\n    .subject { margin-top: 5.5mm; font-size: 11.5pt; font-weight: bold;\n               text-decoration: underline; text-underline-offset: 1.2mm; }\n    .salute { margin-top: 4.5mm; font-size: 11.5pt; }\n    .body p { font-size: 11.5pt; line-height: 1.8; margin-top: 3mm; text-align: justify; }\n    .points { margin: 2.5mm 0 0 8mm; }\n    .points li { font-size: 11.5pt; line-height: 1.75; margin-top: 1.8mm; }\n    .close { margin-top: 8mm; font-size: 11.5pt; }\n    .close .sig { margin-top: 11mm; border-top: 0.7pt solid #333; display: inline-block;\n                  padding-top: 1.4mm; font-size: 10.5pt; min-width: 52mm; }\n    .tail { margin-top: 7mm; font-size: 10.5pt; line-height: 1.75; border-top: 0.4pt solid #ccc; padding-top: 2.6mm; }\n    .tail .t { font-weight: bold; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"lh\">\n    <div class=\"name\">[School Name]</div>\n    <div class=\"addr\">[Address line] &middot; Phone: [number]</div>\n  </div>\n  <div class=\"refrow\"><span>Ref No: [___]</span><span>Date: [DD-MM-YYYY]</span></div>\n  <div class=\"subject\">Subject: [Subject of the letter]</div>\n  <div class=\"salute\">Dear Sir / Madam,</div>\n  <div class=\"body\">\n    <p>[Opening — the purpose and the background, in two sentences.]</p>\n    <p>[Before going further, these specific points are placed on record:]</p>\n  </div>\n  <ol class=\"points\">\n    <li>[Point one — the fact, with its date or number.]</li>\n    <li>[Point two — the request or the decision needed.]</li>\n    <li>[Point three — the timeline offered.]</li>\n  </ol>\n  <div class=\"close\">\n    Yours faithfully,\n    <div><span class=\"sig\">[Name — Designation]</span></div>\n  </div>\n  <div class=\"tail\">\n    <div><span class=\"t\">CC:</span> [Office / person]</div>\n    <div><span class=\"t\">Encl:</span> [1. Attachment] &middot; [2. Attachment]</div>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_worksheet_minimal",
+      "name": "Worksheet — Minimal Practice",
+      "category": "worksheet",
+      "description": "Clean, ink bachane wali practice sheet: strong headers, dotted answer lines.",
+      "accent": "#18181b",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Practice Worksheet</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #18181b; }\n    \n    .page { padding: 13mm 15mm; }\n    .top { display: flex; justify-content: space-between; align-items: baseline;\n           border-bottom: 1.6pt solid #18181b; padding-bottom: 3mm; }\n    .title { font-size: 16pt; font-weight: bold; }\n    .sub { font-size: 10pt; color: #555; }\n    .namebar { display: flex; gap: 8mm; margin-top: 3.5mm; font-size: 10.5pt; }\n    .namebar .fill { flex: 1; border-bottom: 0.6pt solid #999; }\n    .sec { margin-top: 5mm; }\n    .sec-h { font-size: 11.5pt; font-weight: bold; border-left: 2mm solid #18181b; padding-left: 3mm; }\n    .q { font-size: 11pt; margin: 3.2mm 0; line-height: 1.7; }\n    .dot { border-bottom: 0.6pt dotted #999; display: inline-block; min-width: 46mm; }\n    .ans { border-bottom: 0.6pt dotted #999; height: 8mm; margin-top: 1.5mm; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"top\"><div class=\"title\">[Worksheet Title]</div><div class=\"sub\">[Class] &middot; [Subject]</div></div>\n  <div class=\"namebar\"><span>Name: <span class=\"fill\">&nbsp;</span></span>\n    <span>Roll No: <span class=\"fill\">&nbsp;</span></span><span>Date: <span class=\"fill\">&nbsp;</span></span></div>\n  <div class=\"sec\">\n    <div class=\"sec-h\">A &mdash; Solve</div>\n    <div class=\"q\">a) [Question or sum.]</div>\n    <div class=\"q\">b) [Question or sum.]</div>\n  </div>\n  <div class=\"sec\">\n    <div class=\"sec-h\">B &mdash; Write</div>\n    <div class=\"q\">[Prompt asking for a written answer.]</div>\n    <div class=\"ans\"></div><div class=\"ans\"></div>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_worksheet_boxed",
+      "name": "Worksheet — Activity Boxes",
+      "category": "worksheet",
+      "description": "Activity cards soft rounded boxes mein — chhoti classes ke liye match, count aur draw tasks.",
+      "accent": "#9d174d",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Activity Worksheet</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Trebuchet MS', 'Segoe UI', Arial, sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #9d174d; }\n    \n    .page { padding: 12mm 13mm; }\n    .top { display: flex; justify-content: space-between; align-items: flex-end;\n           border-bottom: 1.2pt dashed #9d174d; padding-bottom: 2.6mm; }\n    .title { font-size: 16pt; font-weight: bold; color: #9d174d; }\n    .sub { font-size: 10pt; color: #666; }\n    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4.5mm; margin-top: 5mm; }\n    .card { border: 1pt solid #9d174d; border-radius: 4mm; padding: 4mm 4.5mm; break-inside: avoid; }\n    .card .h { font-size: 11pt; font-weight: bold; color: #9d174d; }\n    .card .q { font-size: 10.5pt; margin-top: 2mm; line-height: 1.65; }\n    .box { border: 0.8pt solid #ccc; border-radius: 2mm; height: 24mm; margin-top: 2mm; }\n    .dot { border-bottom: 0.6pt dotted #aaa; display: inline-block; min-width: 30mm; }\n    .namebar { margin-top: 3.5mm; font-size: 10.5pt; display: flex; gap: 8mm; }\n    .namebar .fill { flex: 1; border-bottom: 0.6pt dotted #999; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"top\"><div class=\"title\">[Activity Title]</div><div class=\"sub\">[Class] &middot; [School Name]</div></div>\n  <div class=\"namebar\"><span>Name: <span class=\"fill\">&nbsp;</span></span><span>Date: <span class=\"fill\">&nbsp;</span></span></div>\n  <div class=\"grid\">\n    <div class=\"card\"><div class=\"h\">1 &mdash; Count and write</div>\n      <div class=\"q\">[Counting prompt with <span class=\"dot\">&nbsp;</span> answer.]</div></div>\n    <div class=\"card\"><div class=\"h\">2 &mdash; Match the pairs</div>\n      <div class=\"q\">A) [item] &mdash; <span class=\"dot\">&nbsp;</span><br>B) [item] &mdash; <span class=\"dot\">&nbsp;</span></div></div>\n    <div class=\"card\"><div class=\"h\">3 &mdash; Draw it</div><div class=\"box\"></div></div>\n    <div class=\"card\"><div class=\"h\">4 &mdash; Circle the odd one</div>\n      <div class=\"q\">[item] &middot; [item] &middot; [item] &middot; [item]</div></div>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_worksheet_homework",
+      "name": "Worksheet — Homework Slip",
+      "category": "worksheet",
+      "description": "Compact homework diary slip: aaj ke tasks, kal due, parent sign line.",
+      "accent": "#065f46",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Homework Slip</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Trebuchet MS', 'Segoe UI', Arial, sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #065f46; }\n    \n    .page { padding: 14mm 16mm; }\n    .slip { border: 1.4pt solid #065f46; border-radius: 4mm; padding: 6mm 7mm; }\n    .head { display: flex; justify-content: space-between; align-items: center;\n            background: #065f46; color: #fff; border-radius: 2.5mm; padding: 2.6mm 4mm; }\n    .head .t { font-size: 13pt; font-weight: bold; }\n    .head .d { font-size: 10pt; }\n    .namebar { display: flex; gap: 8mm; margin-top: 4mm; font-size: 10.5pt; }\n    .namebar .fill { flex: 1; border-bottom: 0.6pt dotted #999; }\n    .task { margin-top: 4.4mm; border-bottom: 0.5pt dashed #ccc; padding-bottom: 3mm; break-inside: avoid; }\n    .task .sub { font-size: 11pt; font-weight: bold; color: #065f46; }\n    .task .what { font-size: 10.5pt; margin-top: 1.2mm; line-height: 1.65; }\n    .signrow { display: flex; justify-content: space-between; margin-top: 8mm; font-size: 10.5pt; }\n    .signrow .s { border-top: 0.6pt solid #555; padding-top: 1.2mm; width: 52mm; text-align: center; }\n\n\n</style></head><body>\n<div class=\"page\"><div class=\"slip\">\n  <div class=\"head\"><span class=\"t\">Homework Diary</span><span class=\"d\">Date: [DD-MM-YYYY]</span></div>\n  <div class=\"namebar\"><span>Student: <span class=\"fill\">&nbsp;</span></span>\n    <span>Class: <span class=\"fill\">&nbsp;</span></span></div>\n  <div class=\"task\"><div class=\"sub\">[Subject 1]</div>\n    <div class=\"what\">[The task — page, exercise numbers, what to learn.]</div></div>\n  <div class=\"task\"><div class=\"sub\">[Subject 2]</div>\n    <div class=\"what\">[The task — page, exercise numbers, what to learn.]</div></div>\n  <div class=\"task\"><div class=\"sub\">[Subject 3]</div>\n    <div class=\"what\">[The task — page, exercise numbers, what to learn.]</div></div>\n  <div class=\"signrow\"><span class=\"s\">Parent's signature</span><span class=\"s\">Teacher's signature</span></div>\n</div></div>\n</body></html>"
+    },
+    {
+      "id": "tpl_notice_board",
+      "name": "Notice — Notice Board",
+      "category": "notice",
+      "description": "Classic pinned notice: REF + date row, TO THE STUDENTS addressing aur serif body.",
+      "accent": "#7c2d12",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Notice Board</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #7c2d12; }\n    \n    .page { padding: 14mm 16mm; }\n    .head { text-align: center; }\n    .org { font-size: 14pt; font-weight: bold; }\n    .org-sub { font-size: 9.5pt; color: #555; margin-top: 1mm; }\n    .mast { text-align: center; font-size: 19pt; letter-spacing: 4mm; font-weight: bold;\n            color: #7c2d12; margin-top: 4mm; text-decoration: underline; text-underline-offset: 1.6mm; }\n    .row { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 5mm;\n           border-bottom: 0.7pt solid #222; padding-bottom: 2.4mm; }\n    .to { margin-top: 5mm; font-size: 11.5pt; font-weight: bold; }\n    .body p { font-size: 11.5pt; line-height: 1.9; margin-top: 3.6mm; text-align: justify; }\n    .points { margin: 3mm 0 0 7mm; }\n    .points li { font-size: 11.5pt; line-height: 1.8; margin-top: 1.8mm; }\n    .auth { margin-top: 11mm; text-align: right; font-size: 10.5pt; }\n    .auth .nm { border-top: 0.7pt solid #333; display: inline-block; padding-top: 1.4mm;\n                margin-top: 10mm; min-width: 50mm; font-weight: bold; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"head\">\n    <div class=\"org\">[School Name]</div>\n    <div class=\"org-sub\">[Address line]</div>\n    <div class=\"mast\">NOTICE</div>\n  </div>\n  <div class=\"row\"><span>Ref No: [___]</span><span>Date: [DD-MM-YYYY]</span></div>\n  <div class=\"to\">To: [All students / All parents / Staff]</div>\n  <div class=\"body\">\n    <p>[This is for the information of all concerned that (the announcement, plainly).]</p>\n  </div>\n  <ul class=\"points\">\n    <li>[Date, time and place — the exact details.]</li>\n    <li>[What the reader must do or bring.]</li>\n  </ul>\n  <div class=\"auth\">[Designation]<div class=\"nm\">[Name &amp; signature]</div></div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_notice_circular",
+      "name": "Notice — Circular / Memo",
+      "category": "notice",
+      "description": "Internal memo: TO / FROM / SUBJECT table, numbered paragraphs aur initials block.",
+      "accent": "#3f3f46",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Internal Circular</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #3f3f46; }\n    \n    .page { padding: 14mm 16mm; }\n    .head { display: flex; justify-content: space-between; align-items: center;\n            border-bottom: 1.6pt solid #3f3f46; padding-bottom: 3mm; }\n    .org { font-size: 13pt; font-weight: bold; color: #3f3f46; }\n    .tag { font-size: 11pt; font-weight: bold; letter-spacing: 2mm; color: #fff;\n           background: #3f3f46; padding: 1.6mm 5mm; border-radius: 1.5mm; }\n    table.meta { width: 100%; border-collapse: collapse; margin-top: 5mm; font-size: 10.5pt; }\n    .meta td { border: 0.6pt solid #ccc; padding: 2.4mm 3mm; }\n    .meta .k { width: 32mm; font-weight: bold; background: #f4f4f5; }\n    .para { margin-top: 5mm; font-size: 11pt; line-height: 1.8; text-align: justify; }\n    .para .no { font-weight: bold; margin-right: 1.6mm; }\n    .init { margin-top: 10mm; display: flex; justify-content: space-between; font-size: 10.5pt; }\n    .init .s { border-top: 0.6pt solid #555; padding-top: 1.2mm; width: 46mm; text-align: center; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"head\"><span class=\"org\">[School / Office Name]</span><span class=\"tag\">CIRCULAR</span></div>\n  <table class=\"meta\">\n    <tr><td class=\"k\">No.</td><td>[Circular number] &nbsp;&middot;&nbsp; Date: [DD-MM-YYYY]</td></tr>\n    <tr><td class=\"k\">To</td><td>[All teaching staff / Heads of departments]</td></tr>\n    <tr><td class=\"k\">From</td><td>[The Principal's office]</td></tr>\n    <tr><td class=\"k\">Subject</td><td>[Subject of the circular]</td></tr>\n  </table>\n  <div class=\"para\"><span class=\"no\">1.</span> [First paragraph — the decision or the information.]</div>\n  <div class=\"para\"><span class=\"no\">2.</span> [Second paragraph — what every recipient must do, with dates.]</div>\n  <div class=\"para\"><span class=\"no\">3.</span> [Third paragraph — who to contact for questions.]</div>\n  <div class=\"init\"><span class=\"s\">Copy: [Office file]</span><span class=\"s\">[Name — Designation]</span></div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_notice_event",
+      "name": "Notice — Event Announcement",
+      "category": "notice",
+      "description": "Poster-style announcement: bara centered headline, highlight chips, RSVP line.",
+      "accent": "#9f1239",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Event Notice</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Trebuchet MS', 'Segoe UI', Arial, sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #9f1239; }\n    \n    .page { padding: 12mm; display: flex; }\n    .wrap { flex: 1; border: 2pt solid #9f1239; border-radius: 5mm; padding: 9mm 10mm;\n            display: flex; flex-direction: column; text-align: center; }\n    .org { font-size: 12pt; font-weight: bold; color: #9f1239; letter-spacing: 0.8mm; text-transform: uppercase; }\n    .mega { font-size: 27pt; font-weight: bold; color: #9f1239; line-height: 1.2; margin-top: 7mm; }\n    .chips { display: flex; justify-content: center; gap: 4mm; margin-top: 7mm; flex-wrap: wrap; }\n    .chip { border: 1pt solid #9f1239; color: #9f1239; font-weight: bold; font-size: 11pt;\n            border-radius: 999px; padding: 2.2mm 6mm; }\n    .desc { margin-top: 8mm; font-size: 12pt; line-height: 1.85; color: #333;\n            font-family: Georgia, 'Times New Roman', serif; }\n    .foot { margin-top: auto; font-size: 10.5pt; color: #555; border-top: 0.6pt dashed #9f1239; padding-top: 4mm; }\n\n\n</style></head><body>\n<div class=\"page\"><div class=\"wrap\">\n  <div class=\"org\">[School Name] presents</div>\n  <div class=\"mega\">[THE EVENT NAME]</div>\n  <div class=\"chips\">\n    <span class=\"chip\">[DD Month YYYY]</span>\n    <span class=\"chip\">[10:00 AM]</span>\n    <span class=\"chip\">[Main Hall]</span>\n  </div>\n  <div class=\"desc\">[Two or three warm lines about the event — what it is, who it is\n  for, and why everyone should come.]</div>\n  <div class=\"foot\">[RSVP / contact line] &middot; [Organizer name &amp; designation]</div>\n</div></div>\n</body></html>"
+    },
+    {
+      "id": "tpl_certificate_modern",
+      "name": "Certificate — Modern Minimal",
+      "category": "certificate",
+      "description": "Clean modern award: bara type, patli rules, khuli white space.",
+      "accent": "#18181b",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Modern Certificate</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #18181b; }\n    \n    .page { padding: 16mm 18mm; display: flex; }\n    .wrap { flex: 1; border-top: 1.6mm solid #18181b; border-bottom: 1.6mm solid #18181b;\n            padding: 12mm 8mm; display: flex; flex-direction: column; text-align: center; }\n    .brand { font-size: 11pt; letter-spacing: 2.4mm; text-transform: uppercase; color: #555; }\n    h1 { font-size: 34pt; font-weight: 200; letter-spacing: 3mm; margin-top: 9mm; }\n    .lead { font-size: 11.5pt; color: #666; margin-top: 9mm; }\n    .name { font-size: 28pt; font-weight: bold; margin-top: 7mm; }\n    .rule { width: 30mm; height: 0.7mm; background: #18181b; margin: 5mm auto 0; }\n    .reason { font-size: 11.5pt; line-height: 1.8; margin-top: 6mm; color: #444; max-width: 130mm; align-self: center; }\n    .row { margin-top: auto; display: flex; justify-content: space-between; font-size: 10.5pt; }\n    .row .s { border-top: 0.6pt solid #999; padding-top: 1.4mm; width: 44mm; }\n\n\n</style></head><body>\n<div class=\"page\"><div class=\"wrap\">\n  <div class=\"brand\">[Organization Name]</div>\n  <h1>CERTIFICATE</h1>\n  <div class=\"lead\">presented to</div>\n  <div class=\"name\">[Full Name]</div>\n  <div class=\"rule\"></div>\n  <div class=\"reason\">for [the achievement in one clean sentence], on [date].</div>\n  <div class=\"row\"><span class=\"s\">[Signature — Head]</span><span class=\"s\">Date</span></div>\n</div></div>\n</body></html>"
+    },
+    {
+      "id": "tpl_certificate_academic",
+      "name": "Certificate — Academic Seal",
+      "category": "certificate",
+      "description": "Academic honor certificate: crest, formal wording, do signatures aur seal ring.",
+      "accent": "#78350f",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Academic Certificate</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #78350f; }\n    \n    .page { padding: 13mm 15mm; display: flex; }\n    .frame { flex: 1; border: 1.8pt solid #78350f; padding: 10mm 12mm; text-align: center;\n             display: flex; flex-direction: column; position: relative; }\n    .crest { font-size: 24pt; color: #78350f; }\n    .inst { font-size: 14pt; font-weight: bold; margin-top: 2mm; }\n    .inst-sub { font-size: 9.5pt; color: #666; margin-top: 1mm; }\n    h1 { font-size: 22pt; letter-spacing: 2mm; margin-top: 7mm; font-weight: bold; color: #78350f; }\n    .body { font-size: 11.5pt; line-height: 1.9; margin-top: 7mm; }\n    .name { font-size: 24pt; font-style: italic; margin-top: 5mm; color: #78350f; }\n    .seal { position: absolute; right: 12mm; bottom: 34mm; width: 26mm; height: 26mm;\n            border: 1.2pt solid #78350f; border-radius: 50%; display: flex; align-items: center;\n            justify-content: center; font-size: 8pt; color: #78350f; text-align: center; padding: 2mm; }\n    .row { margin-top: auto; display: flex; justify-content: space-between; font-size: 10.5pt; }\n    .row .s { border-top: 0.7pt solid #555; padding-top: 1.4mm; width: 46mm; }\n\n\n</style></head><body>\n<div class=\"page\"><div class=\"frame\">\n  <div class=\"crest\">&#10047;</div>\n  <div class=\"inst\">[Institution Name]</div>\n  <div class=\"inst-sub\">[Department / Faculty line]</div>\n  <h1>CERTIFICATE OF MERIT</h1>\n  <div class=\"body\">This is to certify that<br>\n    <span class=\"name\">[Student Name]</span><br>\n    of [Class / Program] has [earned the honor — one formal sentence],\n    and is awarded this certificate in recognition thereof.</div>\n  <div class=\"seal\">OFFICIAL<br>SEAL</div>\n  <div class=\"row\"><span class=\"s\">[Controller of Exams]</span><span class=\"s\">[Principal]</span></div>\n</div></div>\n</body></html>"
+    },
+    {
+      "id": "tpl_certificate_primary",
+      "name": "Certificate — Primary Kids",
+      "category": "certificate",
+      "description": "Chhote bachon ka bright participation award: friendly rounded frame, star chips.",
+      "accent": "#ea580c",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Kids Certificate</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Trebuchet MS', 'Segoe UI', Arial, sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #ea580c; }\n    \n    .page { padding: 12mm; display: flex; }\n    .wrap { flex: 1; border: 2.4pt dashed #ea580c; border-radius: 7mm; padding: 10mm 12mm;\n            text-align: center; display: flex; flex-direction: column; background: #fff7ed; }\n    .star { font-size: 26pt; color: #ea580c; letter-spacing: 4mm; }\n    .brand { font-size: 12pt; font-weight: bold; color: #ea580c; margin-top: 2mm; }\n    h1 { font-size: 26pt; margin-top: 5mm; color: #9a3412; }\n    .lead { font-size: 12pt; margin-top: 5mm; color: #555; }\n    .name { font-size: 26pt; font-weight: bold; color: #9a3412; margin-top: 5mm;\n            border-bottom: 0.9pt solid #ea580c; display: inline-block; padding: 0 10mm 1.5mm; }\n    .reason { font-size: 12pt; line-height: 1.8; margin-top: 6mm; }\n    .chips { display: flex; justify-content: center; gap: 4mm; margin-top: 6mm; }\n    .chip { background: #ffedd5; color: #9a3412; font-weight: bold; font-size: 10.5pt;\n            border-radius: 999px; padding: 1.8mm 5mm; }\n    .row { margin-top: auto; display: flex; justify-content: space-between; font-size: 10.5pt; }\n    .row .s { border-top: 0.7pt solid #ea580c; padding-top: 1.4mm; width: 42mm; }\n\n\n</style></head><body>\n<div class=\"page\"><div class=\"wrap\">\n  <div class=\"star\">&#9733; &#9733; &#9733;</div>\n  <div class=\"brand\">[School Name]</div>\n  <h1>STAR OF THE CLASS</h1>\n  <div class=\"lead\">proudly given to</div>\n  <div><span class=\"name\">[Child's Name]</span></div>\n  <div class=\"reason\">for [what they did — one happy sentence], on [date].</div>\n  <div class=\"chips\">\n    <span class=\"chip\">Well done!</span><span class=\"chip\">Keep it up!</span>\n  </div>\n  <div class=\"row\"><span class=\"s\">[Teacher's name]</span><span class=\"s\">[Class]</span></div>\n</div></div>\n</body></html>"
+    },
+    {
+      "id": "tpl_cover_modern",
+      "name": "Cover Page — Modern Minimal",
+      "category": "cover",
+      "description": "Modern cover: bara title, neeche chhota meta stack, ink-saving.",
+      "accent": "#18181b",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Modern Cover</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #18181b; }\n    \n    .page { padding: 18mm 20mm; display: flex; flex-direction: column; }\n    .kicker { font-size: 10pt; letter-spacing: 2.2mm; text-transform: uppercase; color: #666; }\n    h1 { font-size: 40pt; font-weight: 800; line-height: 1.15; margin-top: 8mm; }\n    .sub { font-size: 13pt; color: #444; margin-top: 4mm; }\n    .meta { margin-top: auto; border-top: 0.8mm solid #18181b; padding-top: 6mm;\n            display: grid; grid-template-columns: 1fr 1fr; gap: 3mm 10mm; font-size: 11.5pt; }\n    .meta .k { color: #777; font-size: 9.5pt; text-transform: uppercase; letter-spacing: 0.8mm; }\n    .meta .v { font-weight: bold; margin-top: 0.8mm; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"kicker\">[Subject] &middot; [Session]</div>\n  <h1>[Project Title<br>Goes Right Here]</h1>\n  <div class=\"sub\">[A one-line subtitle — what the report is about.]</div>\n  <div class=\"meta\">\n    <div><div class=\"k\">Student</div><div class=\"v\">[Name]</div></div>\n    <div><div class=\"k\">Class / Roll</div><div class=\"v\">[Class — Roll No]</div></div>\n    <div><div class=\"k\">School</div><div class=\"v\">[School Name]</div></div>\n    <div><div class=\"k\">Teacher</div><div class=\"v\">[Teacher Name]</div></div>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_cover_band",
+      "name": "Cover Page — Color Band",
+      "category": "cover",
+      "description": "Confident cover: solid color band par title, neeche meta rows.",
+      "accent": "#115e59",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Color Band Cover</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Trebuchet MS', 'Segoe UI', Arial, sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #115e59; }\n    \n    .page { padding: 0; display: flex; flex-direction: column; }\n    .band { background: #115e59; color: #fff; padding: 16mm 18mm 12mm; }\n    .band .kicker { font-size: 10pt; letter-spacing: 1.8mm; text-transform: uppercase; opacity: 0.8; }\n    .band h1 { font-size: 30pt; line-height: 1.25; margin-top: 5mm; }\n    .band .sub { font-size: 12pt; opacity: 0.85; margin-top: 3mm; }\n    .body-wrap { flex: 1; padding: 12mm 18mm; }\n    .meta { font-size: 12pt; }\n    .meta-row { display: flex; justify-content: space-between; border-bottom: 0.4pt solid #ccc;\n                padding: 3mm 1mm; }\n    .meta-row .k { color: #555; }\n    .meta-row .v { font-weight: bold; }\n    .foot { padding: 0 18mm 14mm; font-size: 10pt; color: #666; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"band\">\n    <div class=\"kicker\">[School Name]</div>\n    <h1>[Assignment / Project Title]</h1>\n    <div class=\"sub\">[Subject] &middot; [Session or year]</div>\n  </div>\n  <div class=\"body-wrap\">\n    <div class=\"meta\">\n      <div class=\"meta-row\"><span class=\"k\">Submitted by</span><span class=\"v\">[Student Name]</span></div>\n      <div class=\"meta-row\"><span class=\"k\">Class &amp; Section</span><span class=\"v\">[Class]</span></div>\n      <div class=\"meta-row\"><span class=\"k\">Roll No.</span><span class=\"v\">[Roll]</span></div>\n      <div class=\"meta-row\"><span class=\"k\">Submitted to</span><span class=\"v\">[Teacher Name]</span></div>\n    </div>\n  </div>\n  <div class=\"foot\">[City] &middot; [Contact line]</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_cover_academic",
+      "name": "Cover Page — Academic",
+      "category": "cover",
+      "description": "University-style cover: department block, supervisor row aur declaration line.",
+      "accent": "#3f3f46",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Academic Cover</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #3f3f46; }\n    \n    .page { padding: 16mm 19mm; display: flex; flex-direction: column; text-align: center; }\n    .inst { font-size: 15pt; font-weight: bold; letter-spacing: 0.4mm; }\n    .dept { font-size: 11pt; color: #555; margin-top: 1.6mm; }\n    .rule { width: 40mm; height: 0.7mm; background: #3f3f46; margin: 5mm auto 0; }\n    .kicker { margin-top: 12mm; font-size: 10.5pt; letter-spacing: 2mm; text-transform: uppercase; color: #666; }\n    h1 { font-size: 24pt; line-height: 1.3; margin-top: 4mm; }\n    .by { margin-top: 10mm; font-size: 12pt; }\n    .by b { font-size: 14pt; }\n    .sup { margin-top: 12mm; display: flex; justify-content: space-around; font-size: 11pt; text-align: center; }\n    .sup .who { line-height: 1.6; }\n    .sup .k { font-size: 9.5pt; color: #777; text-transform: uppercase; letter-spacing: 0.8mm; }\n    .foot { margin-top: auto; font-size: 10.5pt; color: #555; border-top: 0.5pt solid #999; padding-top: 3mm; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div>\n    <div class=\"inst\">[Institution Name]</div>\n    <div class=\"dept\">[Department of ___]</div>\n    <div class=\"rule\"></div>\n  </div>\n  <div>\n    <div class=\"kicker\">A Report Submitted in Partial Fulfilment</div>\n    <h1>[Title of the Academic Work]</h1>\n    <div class=\"by\">by<br><b>[Student Full Name]</b><br>Roll No: [___] &middot; Class: [___]</div>\n    <div class=\"sup\">\n      <div class=\"who\"><div class=\"k\">Supervised by</div>[Teacher Name]</div>\n      <div class=\"who\"><div class=\"k\">Session</div>[2025 &ndash; 2026]</div>\n    </div>\n  </div>\n  <div class=\"foot\">[Month Year] &middot; [City]</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_invoice_tax",
+      "name": "Invoice — Formal Tax Invoice",
+      "category": "invoice",
+      "description": "Tax invoice: invoice-meta grid, subtotal / tax / discount rows aur amount in words.",
+      "accent": "#166534",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Tax Invoice</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #166534; }\n    \n    .page { padding: 13mm 15mm; }\n    .top { display: flex; justify-content: space-between; align-items: flex-start;\n           border-bottom: 1.6mm solid #166534; padding-bottom: 4mm; }\n    .seller .nm { font-size: 16pt; font-weight: bold; color: #166534; }\n    .seller .ln { font-size: 9.5pt; color: #555; line-height: 1.55; margin-top: 1mm; }\n    .inv { text-align: right; }\n    .inv .word { font-size: 20pt; font-weight: bold; color: #166534; letter-spacing: 1mm; }\n    .inv .no { font-size: 10pt; color: #555; margin-top: 1.2mm; }\n    table.meta { width: 100%; border-collapse: collapse; margin-top: 5mm; font-size: 10pt; }\n    .meta td { border: 0.6pt solid #d1d5db; padding: 2.2mm 3mm; }\n    .meta .k { font-weight: bold; background: #f0fdf4; width: 34mm; }\n    table.items { width: 100%; border-collapse: collapse; margin-top: 6mm; }\n    .items th { font-size: 9pt; text-transform: uppercase; letter-spacing: 0.6mm; color: #444;\n                background: #f0fdf4; border: 0.6pt solid #d1d5db; padding: 2.4mm 2mm; text-align: left; }\n    .items td { font-size: 10.5pt; padding: 2.8mm 2mm; border: 0.5pt solid #e5e7eb; }\n    .items .r { text-align: right; }\n    .totals { margin-top: 5mm; margin-left: auto; width: 82mm; font-size: 10.5pt; }\n    .totals .t { display: flex; justify-content: space-between; padding: 1.8mm 2mm; }\n    .totals .grand { border-top: 1.2pt solid #166534; font-weight: bold; font-size: 12pt; margin-top: 1.4mm; padding-top: 2.4mm; color: #166534; }\n    .words { margin-top: 4mm; font-size: 9.5pt; color: #444; font-style: italic; }\n    .sign { margin-top: 12mm; text-align: right; font-size: 10.5pt; }\n    .sign .s { border-top: 0.7pt solid #333; display: inline-block; padding-top: 1.4mm; min-width: 50mm; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"top\">\n    <div class=\"seller\">\n      <div class=\"nm\">[Business / School Name]</div>\n      <div class=\"ln\">[Address] &middot; Phone: [number]<br>NTN / Reg: [number]</div>\n    </div>\n    <div class=\"inv\">\n      <div class=\"word\">TAX INVOICE</div>\n      <div class=\"no\">No: [INV-___] &middot; Date: [DD-MM-YYYY]</div>\n    </div>\n  </div>\n  <table class=\"meta\">\n    <tr><td class=\"k\">Bill To</td><td>[Client name &amp; address]</td></tr>\n    <tr><td class=\"k\">For</td><td>[Fee month / service period]</td></tr>\n  </table>\n  <table class=\"items\">\n    <tr><th>#</th><th>Description</th><th class=\"r\">Qty</th><th class=\"r\">Rate</th><th class=\"r\">Amount</th></tr>\n    <tr><td>1</td><td>[Item / fee description]</td><td class=\"r\">[1]</td><td class=\"r\">[2,000]</td><td class=\"r\">[2,000]</td></tr>\n  </table>\n  <div class=\"totals\">\n    <div class=\"t\"><span>Subtotal</span><span>[2,000]</span></div>\n    <div class=\"t\"><span>Tax ([0]%)</span><span>[0]</span></div>\n    <div class=\"t grand\"><span>Total Payable</span><span>[2,000]</span></div>\n  </div>\n  <div class=\"words\">Amount in words: [two thousand rupees only].</div>\n  <div class=\"sign\"><span class=\"s\">Authorised signature</span></div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_invoice_detailed",
+      "name": "Invoice — Detailed Items",
+      "category": "invoice",
+      "description": "Itemized billing: description column, per-item notes aur payment-terms block ke sath.",
+      "accent": "#854d0e",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Detailed Invoice</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #854d0e; }\n    \n    .page { padding: 13mm 15mm; }\n    .head { display: flex; justify-content: space-between; align-items: flex-start; }\n    .nm { font-size: 17pt; font-weight: bold; color: #854d0e; }\n    .ln { font-size: 9.5pt; color: #555; margin-top: 1mm; line-height: 1.6; }\n    .invno { text-align: right; font-size: 10.5pt; line-height: 1.7; }\n    .invno b { font-size: 13pt; color: #854d0e; }\n    .party { margin-top: 6mm; font-size: 10.5pt; }\n    .party b { font-size: 11.5pt; }\n    table.items { width: 100%; border-collapse: collapse; margin-top: 6mm; }\n    .items th { font-size: 9pt; text-transform: uppercase; letter-spacing: 0.6mm; color: #854d0e;\n                border-bottom: 1.2pt solid #854d0e; padding: 2.4mm 2mm; text-align: left; }\n    .items td { font-size: 10.5pt; padding: 3mm 2mm; border-bottom: 0.4pt solid #e7e5e4; vertical-align: top; }\n    .items .d { color: #555; font-size: 9.5pt; margin-top: 0.8mm; }\n    .items .r { text-align: right; }\n    .totals { margin-top: 5mm; margin-left: auto; width: 74mm; font-size: 11pt; }\n    .totals .t { display: flex; justify-content: space-between; padding: 1.8mm 2mm; }\n    .totals .grand { border-top: 1.2pt solid #854d0e; font-weight: bold; font-size: 12.5pt; padding-top: 2.4mm; }\n    .terms { margin-top: 8mm; border: 0.8pt dashed #854d0e; border-radius: 2mm;\n             padding: 3.5mm 4.5mm; font-size: 10pt; line-height: 1.7; }\n    .terms .t { font-weight: bold; color: #854d0e; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"head\">\n    <div>\n      <div class=\"nm\">[Business Name]</div>\n      <div class=\"ln\">[Address line]<br>Phone: [number] &middot; Email: [email]</div>\n    </div>\n    <div class=\"invno\"><b>INVOICE</b><br>No: [INV-___]<br>Date: [DD-MM-YYYY]<br>Due: [DD-MM-YYYY]</div>\n  </div>\n  <div class=\"party\">Billed to: <b>[Client Name]</b> &middot; [Class / account reference]</div>\n  <table class=\"items\">\n    <tr><th>#</th><th>Item &amp; description</th><th class=\"r\" style=\"width:16mm\">Qty</th>\n        <th class=\"r\" style=\"width:22mm\">Rate</th><th class=\"r\" style=\"width:26mm\">Amount</th></tr>\n    <tr><td>1</td><td>[Item name]<div class=\"d\">[One line describing what was provided.]</div></td>\n        <td class=\"r\">[1]</td><td class=\"r\">[1,500]</td><td class=\"r\">[1,500]</td></tr>\n    <tr><td>2</td><td>[Item name]<div class=\"d\">[One line describing what was provided.]</div></td>\n        <td class=\"r\">[2]</td><td class=\"r\">[400]</td><td class=\"r\">[800]</td></tr>\n  </table>\n  <div class=\"totals\">\n    <div class=\"t\"><span>Subtotal</span><span>[2,300]</span></div>\n    <div class=\"t grand\"><span>Total</span><span>[2,300]</span></div>\n  </div>\n  <div class=\"terms\"><span class=\"t\">Payment terms:</span> [due within 7 days &middot; bank\n    account or cash at the office]. Late payments may carry a [___] fee.</div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_invoice_receipt",
+      "name": "Invoice — Payment Receipt",
+      "category": "invoice",
+      "description": "Simple money-received receipt: received-from block, amount box, do signatures.",
+      "accent": "#065f46",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Payment Receipt</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #065f46; }\n    \n    .page { padding: 14mm 16mm; }\n    .mast { display: flex; justify-content: space-between; align-items: center;\n            border-bottom: 1.6mm solid #065f46; padding-bottom: 4mm; }\n    .org { font-size: 16pt; font-weight: bold; color: #065f46; }\n    .org-sub { font-size: 9.5pt; color: #555; margin-top: 1mm; }\n    .rword { font-size: 20pt; font-weight: bold; color: #065f46; letter-spacing: 2mm; }\n    .no { display: flex; justify-content: space-between; font-size: 10.5pt; margin-top: 4mm; }\n    .grid { display: grid; grid-template-columns: 26mm 1fr; row-gap: 0; margin-top: 6mm; font-size: 11.5pt; }\n    .grid .k { color: #555; padding: 2.8mm 0; border-bottom: 0.4pt dotted #bbb; }\n    .grid .v { font-weight: bold; padding: 2.8mm 0; border-bottom: 0.4pt dotted #bbb; }\n    .amtbox { margin-top: 7mm; border: 1.2pt solid #065f46; border-radius: 2.5mm;\n              padding: 4mm 6mm; display: flex; justify-content: space-between; align-items: center; }\n    .amtbox .k { font-size: 11pt; font-weight: bold; color: #065f46; }\n    .amtbox .v { font-size: 17pt; font-weight: bold; }\n    .words { margin-top: 3mm; font-size: 10.5pt; font-style: italic; color: #444; }\n    .sign { margin-top: 14mm; display: flex; justify-content: space-between; font-size: 10.5pt; }\n    .sign .s { border-top: 0.7pt solid #333; padding-top: 1.4mm; width: 50mm; text-align: center; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"mast\">\n    <div><div class=\"org\">[School / Business Name]</div><div class=\"org-sub\">[Address line]</div></div>\n    <div class=\"rword\">RECEIPT</div>\n  </div>\n  <div class=\"no\"><span>Receipt No: [RC-___]</span><span>Date: [DD-MM-YYYY]</span></div>\n  <div class=\"grid\">\n    <div class=\"k\">Received from</div><div class=\"v\">[Payer's full name]</div>\n    <div class=\"k\">Toward</div><div class=\"v\">[Fee / item the money is for]</div>\n    <div class=\"k\">Class / Account</div><div class=\"v\">[Class or account no.]</div>\n    <div class=\"k\">Payment mode</div><div class=\"v\">[Cash / Bank transfer / JazzCash]</div>\n  </div>\n  <div class=\"amtbox\"><span class=\"k\">Amount Received</span><span class=\"v\">Rs. [5,000]</span></div>\n  <div class=\"words\">Rupees [five thousand only].</div>\n  <div class=\"sign\"><span class=\"s\">Received by</span><span class=\"s\">Payer's signature</span></div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_general_clean",
+      "name": "Document — Clean Minimal",
+      "category": "general",
+      "description": "Clean minimal A4 sheet: strong title, khuli body — taqreeban har request ke liye theek.",
+      "accent": "#18181b",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Document</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #18181b; }\n    \n    .page { padding: 16mm 18mm; }\n    .kicker { font-size: 10pt; letter-spacing: 1.8mm; text-transform: uppercase; color: #777; }\n    h1 { font-size: 24pt; margin-top: 3mm; }\n    .rule { width: 34mm; height: 0.8mm; background: #18181b; margin-top: 3mm; }\n    .body p { font-size: 11.5pt; line-height: 1.9; margin-top: 4mm; text-align: justify; }\n    .meta { margin-top: 8mm; font-size: 10.5pt; color: #555; display: flex; justify-content: space-between; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"kicker\">[Document type]</div>\n  <h1>[Document Title]</h1>\n  <div class=\"rule\"></div>\n  <div class=\"body\">\n    <p>[First paragraph — the main content, written plainly.]</p>\n    <p>[Second paragraph — the details.]</p>\n  </div>\n  <div class=\"meta\"><span>[Name]</span><span>Date: [DD-MM-YYYY]</span></div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_general_serif",
+      "name": "Document — Formal Serif",
+      "category": "general",
+      "description": "Formal serif document, center wala masthead — har maqsad ke liye official tone.",
+      "accent": "#44403c",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Formal Document</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: Georgia, 'Times New Roman', serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #44403c; }\n    \n    .page { padding: 16mm 19mm; }\n    .mast { text-align: center; border-bottom: 1.8pt double #44403c; padding-bottom: 4mm; }\n    .org { font-size: 14pt; font-weight: bold; letter-spacing: 0.4mm; }\n    .doc-type { font-size: 10.5pt; letter-spacing: 2mm; text-transform: uppercase; color: #666; margin-top: 1.6mm; }\n    h1 { text-align: center; font-size: 17pt; margin-top: 7mm; text-decoration: underline; text-underline-offset: 1.4mm; }\n    .body p { font-size: 11.5pt; line-height: 1.95; margin-top: 4.4mm; text-align: justify; }\n    .meta { margin-top: 10mm; display: flex; justify-content: space-between; font-size: 10.5pt; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"mast\">\n    <div class=\"org\">[School / Organization Name]</div>\n    <div class=\"doc-type\">[Record / Certificate / Statement]</div>\n  </div>\n  <h1>[Document Title]</h1>\n  <div class=\"body\">\n    <p>[The formal body — the facts, written respectfully and in order.]</p>\n    <p>[Second paragraph — supporting details, names and dates.]</p>\n  </div>\n  <div class=\"meta\"><span>Ref: [___]</span><span>Date: [DD-MM-YYYY]</span></div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_general_accent",
+      "name": "Document — Modern Accent",
+      "category": "general",
+      "description": "Modern sheet: colored header band aur tidy content blocks ke sath.",
+      "accent": "#0f766e",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Accent Document</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Trebuchet MS', 'Segoe UI', Arial, sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #0f766e; }\n    \n    .page { padding: 0; }\n    .band { background: #0f766e; color: #fff; padding: 9mm 16mm; }\n    .band .t { font-size: 20pt; font-weight: bold; }\n    .band .s { font-size: 10.5pt; opacity: 0.85; margin-top: 1.4mm; }\n    .content { padding: 8mm 16mm; }\n    .block { margin-top: 5mm; }\n    .block .h { font-size: 12pt; font-weight: bold; color: #0f766e;\n                border-left: 1.6mm solid #0f766e; padding-left: 3mm; }\n    .block p { font-size: 11pt; line-height: 1.8; margin-top: 2.2mm; text-align: justify; }\n    .meta { margin-top: 9mm; border-top: 0.4pt solid #ccc; padding-top: 3mm;\n            display: flex; justify-content: space-between; font-size: 10pt; color: #555; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"band\">\n    <div class=\"t\">[Document Title]</div>\n    <div class=\"s\">[Organization] &middot; [Date]</div>\n  </div>\n  <div class=\"content\">\n    <div class=\"block\"><div class=\"h\">[Section one]</div>\n      <p>[The content of the first section.]</p></div>\n    <div class=\"block\"><div class=\"h\">[Section two]</div>\n      <p>[The content of the second section.]</p></div>\n    <div class=\"meta\"><span>[Name / Designation]</span><span>Page 1 of 1</span></div>\n  </div>\n</div>\n</body></html>"
+    },
+    {
+      "id": "tpl_general_twocol",
+      "name": "Document — Two-Column",
+      "category": "general",
+      "description": "Two-column A4 layout — lists, comparisons ya dense notes side by side.",
+      "accent": "#92400e",
+      "html": "<!DOCTYPE html>\n<html lang=\"en\"><head><meta charset=\"utf-8\"><title>Two-Column Document</title><style>\n\n    * { box-sizing: border-box; margin: 0; padding: 0; }\n    @page { size: A4; margin: 0; }\n    body { background: #fff; font-family: 'Helvetica Neue', Arial, 'Segoe UI', sans-serif; color: #1a1a1a; }\n    .page {\n      width: 210mm; min-height: 297mm; page-break-after: always;\n      position: relative; overflow: hidden;\n    }\n    .page:last-child { page-break-after: auto; }\n    .accent { color: #92400e; }\n    \n    .page { padding: 13mm 15mm; }\n    .head { border-bottom: 1.6pt solid #92400e; padding-bottom: 3mm; }\n    h1 { font-size: 18pt; color: #92400e; }\n    .sub { font-size: 10.5pt; color: #555; margin-top: 1mm; }\n    .cols { column-count: 2; column-gap: 8mm; column-rule: 0.4pt solid #ddd; margin-top: 5mm; }\n    .item { break-inside: avoid; margin-bottom: 4.5mm; }\n    .item .h { font-size: 11pt; font-weight: bold; color: #92400e; }\n    .item p { font-size: 10pt; line-height: 1.7; margin-top: 1.2mm; }\n\n\n</style></head><body>\n<div class=\"page\">\n  <div class=\"head\">\n    <h1>[Document Title]</h1>\n    <div class=\"sub\">[Subtitle or date line]</div>\n  </div>\n  <div class=\"cols\">\n    <div class=\"item\"><div class=\"h\">[Point one]</div><p>[Its text.]</p></div>\n    <div class=\"item\"><div class=\"h\">[Point two]</div><p>[Its text.]</p></div>\n    <div class=\"item\"><div class=\"h\">[Point three]</div><p>[Its text.]</p></div>\n    <div class=\"item\"><div class=\"h\">[Point four]</div><p>[Its text.]</p></div>\n    <div class=\"item\"><div class=\"h\">[Point five]</div><p>[Its text.]</p></div>\n    <div class=\"item\"><div class=\"h\">[Point six]</div><p>[Its text.]</p></div>\n  </div>\n</div>\n</body></html>"
+    }
+  ],
+  "question_sets": {
+    "application": [
+      {
+        "id": "recipient",
+        "label": "Kis ke naam",
+        "placeholder": "jaise: The Principal",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "subject",
+        "label": "Subject (request kya hai)",
+        "placeholder": "jaise: Mere bete ki sick leave",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "sender_name",
+        "label": "Aap ka naam",
+        "placeholder": "Poora naam",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "reason",
+        "label": "Wajah / details",
+        "placeholder": "Ek ya do lines",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "date",
+        "label": "Date",
+        "placeholder": "Aaj ki date",
+        "type": "date",
+        "required": true
+      },
+      {
+        "id": "organization",
+        "label": "School / Company",
+        "placeholder": "jaise: City School",
+        "type": "text",
+        "required": false
+      }
+    ],
+    "exam": [
+      {
+        "id": "title",
+        "label": "Paper ka title",
+        "placeholder": "jaise: First Term Examination 2026",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "class_or_grade",
+        "label": "Class",
+        "placeholder": "jaise: Class 8",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "subject_name",
+        "label": "Subject",
+        "placeholder": "jaise: Sindhi",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "total_marks",
+        "label": "Total marks",
+        "placeholder": "jaise: 50",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "topics",
+        "label": "Topics / chapters",
+        "placeholder": "Questions kya cover karein?",
+        "type": "text",
+        "required": false
+      },
+      {
+        "id": "date",
+        "label": "Exam date",
+        "placeholder": "Aaj ki date",
+        "type": "date",
+        "required": false
+      }
+    ],
+    "letter": [
+      {
+        "id": "recipient",
+        "label": "Kis ke naam",
+        "placeholder": "jaise: The Headmaster",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "subject",
+        "label": "Subject line",
+        "placeholder": "jaise: Teen din ki leave ki request",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "sender_name",
+        "label": "Aap ka naam",
+        "placeholder": "Aap ka poora naam",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "organization",
+        "label": "School / Company",
+        "placeholder": "jaise: Rainbow Public School",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "date",
+        "label": "Date",
+        "placeholder": "Aaj ki date",
+        "type": "date",
+        "required": true
+      },
+      {
+        "id": "notes",
+        "label": "Kaunse points include karne hain?",
+        "placeholder": "Ek line kafi hai",
+        "type": "text",
+        "required": false
+      }
+    ],
+    "worksheet": [
+      {
+        "id": "topic",
+        "label": "Worksheet topic",
+        "placeholder": "jaise: Addition ki practice",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "class_or_grade",
+        "label": "Class",
+        "placeholder": "jaise: Class 3",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "subject_name",
+        "label": "Subject",
+        "placeholder": "jaise: Math",
+        "type": "text",
+        "required": false
+      },
+      {
+        "id": "student_name",
+        "label": "Sheet par naam ki line",
+        "placeholder": "Student ka naam",
+        "type": "text",
+        "required": false
+      },
+      {
+        "id": "date",
+        "label": "Date",
+        "placeholder": "Aaj ki date",
+        "type": "date",
+        "required": false
+      },
+      {
+        "id": "notes",
+        "label": "Extra details",
+        "placeholder": "Exercises ki tadaad, difficulty…",
+        "type": "text",
+        "required": false
+      }
+    ],
+    "notice": [
+      {
+        "id": "title",
+        "label": "Notice ka title",
+        "placeholder": "jaise: Parent–Teacher Meeting",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "body",
+        "label": "Announcement kya hai?",
+        "placeholder": "Is mein kya likhna hai?",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "organization",
+        "label": "School / Organization",
+        "placeholder": "Kaun issue karega?",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "date",
+        "label": "Date",
+        "placeholder": "Aaj ki date",
+        "type": "date",
+        "required": true
+      },
+      {
+        "id": "notes",
+        "label": "Extra details",
+        "placeholder": "Time, venue, contact…",
+        "type": "text",
+        "required": false
+      }
+    ],
+    "certificate": [
+      {
+        "id": "recipient_name",
+        "label": "Kis ke liye hai",
+        "placeholder": "Certificate par poora naam",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "achievement",
+        "label": "Kis wajah se",
+        "placeholder": "jaise: recitation contest jeetna",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "organization",
+        "label": "School / Organization",
+        "placeholder": "Kaun award karega?",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "date",
+        "label": "Date",
+        "placeholder": "Aaj ki date",
+        "type": "date",
+        "required": true
+      },
+      {
+        "id": "notes",
+        "label": "Extra details",
+        "placeholder": "Session, signatures…",
+        "type": "text",
+        "required": false
+      }
+    ],
+    "cover": [
+      {
+        "id": "topic",
+        "label": "Topic / Title",
+        "placeholder": "jaise: Photosynthesis — ek project report",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "subject",
+        "label": "Subject",
+        "placeholder": "jaise: Biology",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "student_name",
+        "label": "Student ka naam",
+        "placeholder": "Poora naam",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "school_name",
+        "label": "School ka naam",
+        "placeholder": "jaise: Government High School",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "submitted_to",
+        "label": "Kis ko submit karna hai (teacher)",
+        "placeholder": "Teacher ka naam",
+        "type": "text",
+        "required": false
+      },
+      {
+        "id": "date",
+        "label": "Date",
+        "placeholder": "Aaj ki date",
+        "type": "date",
+        "required": true
+      },
+      {
+        "id": "notes",
+        "label": "Extra details",
+        "placeholder": "Roll no, section, session…",
+        "type": "text",
+        "required": false
+      }
+    ],
+    "invoice": [
+      {
+        "id": "business_name",
+        "label": "Business ka naam",
+        "placeholder": "Kaun bill kar raha hai",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "client",
+        "label": "Bill kis ke naam",
+        "placeholder": "Client ka naam",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "items",
+        "label": "Items / services",
+        "placeholder": "Har line par ek, rate ke sath",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "amount",
+        "label": "Total amount",
+        "placeholder": "jaise: Rs. 5,000",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "date",
+        "label": "Invoice date",
+        "placeholder": "Aaj ki date",
+        "type": "date",
+        "required": true
+      },
+      {
+        "id": "notes",
+        "label": "Payment terms",
+        "placeholder": "jaise: 7 din ke andar due",
+        "type": "text",
+        "required": false
+      }
+    ],
+    "general": [
+      {
+        "id": "topic",
+        "label": "Document kis baare mein hai?",
+        "placeholder": "Title ya maqsad",
+        "type": "text",
+        "required": true
+      },
+      {
+        "id": "name",
+        "label": "Document par naam",
+        "placeholder": "Student ya person ka naam",
+        "type": "text",
+        "required": false
+      },
+      {
+        "id": "organization",
+        "label": "School / Company",
+        "placeholder": "Header ki line",
+        "type": "text",
+        "required": false
+      },
+      {
+        "id": "date",
+        "label": "Date",
+        "placeholder": "Aaj ki date",
+        "type": "date",
+        "required": false
+      },
+      {
+        "id": "notes",
+        "label": "Kuch aur?",
+        "placeholder": "Details jo AI ko include karni hain",
+        "type": "text",
+        "required": false
+      }
+    ]
+  }
+}

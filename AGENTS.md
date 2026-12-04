@@ -27,19 +27,9 @@ frontend/                 THE Next.js 16 app (the only UI; Vercel builds THIS
 frontend/api/
   index.py                  Vercel Python serverless ENTRY
   backend/app/              THE DEPLOYED Python backend (see Law #1)
-    api/research.py         THE GROQ RESEARCH ROUTE (status + report)
-    services/groq_research.py  one-call engine: browser_search +
-                            code_interpreter + strict JSON (3 traps documented
-                            in its header — read before touching)
 backend/                    the DEV Python tree: full pytest suite, conftest,
   tests/                    dev tools (seed_carddoc_session.py,
   mock_engine_run.py        mock_engine_run.py — offline harness)
-frontend/src/components/chat/
-  ResearchLauncher.tsx      the header island: question + attachments + honest
-                            wait + 429 countdown
-  A4ResearchReport.tsx      THE ONLY layout brain (Trap 2): renders the JSON
-                            into the deterministic A4 sheet (@page 16mm;
-                            break-inside only on small blocks; thead repeats)
 scripts/
   sync_deployed_copy.sh     the two-trees sync (Law #1) — run it
 prompts/                    RUNTIME-READ model prompts (document_architect_v1,
@@ -72,7 +62,7 @@ the other. After ANY backend edit: `scripts/sync_deployed_copy.sh check`
 **Law #2 — BYOK EVERYWHERE.** The teacher's Gemini key lives in their browser
 (localStorage `sd_byok_gemini`, set in Settings → AI Key; shapes `AIza…` and
 `AQ.…` are both real). The frontend attaches `X-Gemini-Key` to EVERY call.
-Any NEW backend route that triggers GEMINI model work MUST:
+Any NEW backend route that triggers model work MUST:
 
 ```python
 x_gemini_key: Optional[str] = Header(None, alias="X-Gemini-Key"),
@@ -88,13 +78,6 @@ surfaced "No API key was provided" on every account/project/key rotation for
 days. Audited clean now: messages, messages/stream, vision-qa, edit-selection,
 topic-radar, ping/engine, batches extract(+stream), templates/detect,
 tts, call, voice. If you add one, add it to the audit.
-
-THE GROQ TWIN (2026-12, `api/research.py` + `services/groq_research.py`): the
-research route triggers GROQ model work, never Gemini — so it does NOT arm
-`BYOK_KEY_VAR`; instead the teacher's Groq key (localStorage `sd_byok_groq`,
-same Settings → AI Key pane) rides the `X-Groq-Key` header, env
-`GROQ_API_KEY` is the platform fallback, and neither is ever logged. Any new
-GROQ route must follow the same shape and join this audit.
 
 **Law #3 — THREADS DON'T INHERIT CONTEXTVARS.** `ThreadPoolExecutor` and bare
 `threading.Thread` workers lose `BYOK_KEY_VAR`. The pattern (see compose_agent
@@ -167,18 +150,6 @@ domains if login rides it.
 guarded and refused. `settings.GEMINI_MODEL` must be a known engine or the
 provider falls back loudly. Env keys: `GEMINI_API_KEYS` (comma pool) /
 `GEMINI_API_KEY` — absence is legal; BYOK teachers don't need them.
-
-**Groq research engine** (`POST /api/research/report`): one call —
-`openai/gpt-oss-120b`, temperature 0.15, top_p 0.2, reasoning_effort high,
-reasoning_format parsed, tools browser_search + code_interpreter, and NEVER
-`response_format` (Trap 1: incompatible with browser_search). Free-tier TPM
-reduces `GROQ_MAX_COMPLETION_TOKENS` from the 32768 spec ceiling to 4608 —
-raise it with `GROQ_INPUT_MAX_CHARS` only on paid quota. 429s honor
-Retry-After/x-ratelimit headers under a 20s policy cap, then degrade to
-`openai/gpt-oss-20b`, then return `retry_after_s` for the UI countdown.
-Attachments (.txt/.pdf/.docx) extract server-side before the call
-(`doc_text` + pypdf), capped by `GROQ_INPUT_MAX_CHARS`. Status probe:
-`GET /api/research/status` (availability truth, zero key material).
 
 ## 4. Before you commit
 

@@ -1,0 +1,31 @@
+rules_version = '2';
+service cloud.firestore {
+  database /databases/{database}/documents {
+    // Helper function to check if user is member of institution
+    function isMember(institutionId) {
+      return request.auth != null && 
+        exists(/databases/$(database)/documents/institutions/$(institutionId)/members/$(request.auth.uid));
+    }
+
+    // Institutions collection
+    match /institutions/{institutionId} {
+      allow read: if request.auth != null;
+      allow write: if request.auth != null;
+
+      // Members subcollection
+      match /members/{memberId} {
+        allow read, write: if request.auth != null;
+      }
+
+      // Papers subcollection
+      match /papers/{paperId} {
+        allow read, write: if isMember(institutionId) || request.auth != null;
+      }
+    }
+
+    // Research cache collection (shared global syllabus & book search cache)
+    match /researchCache/{cacheId} {
+      allow read, write: if request.auth != null;
+    }
+  }
+}
