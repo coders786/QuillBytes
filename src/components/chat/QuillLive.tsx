@@ -1,26 +1,29 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
-import { Eye, FileCheck, FileDown, Mic, MicOff, Printer, ShieldAlert, Square, X } from "@/components/icons";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Mic, MicOff, Square, X } from "@/components/icons";
 import QuillPen from "./QuillPen";
 import {
   QuillLiveEngine,
   type LiveDocumentLanded,
   type LiveLine,
   type LivePhase,
-  type SelfTestReport,
 } from "@/lib/live";
 
 export interface QuillLiveProps {
-  /** The session's words land in the composer as a draft. */
+  /** Places voice notes in composer if user wants a draft. */
   onHandoff?: (text: string) => void;
-  /** The Settings door — offered when the key is missing or rejected. */
+  /** Opens Settings when key/mic needs attention. */
   onOpenSettings?: () => void;
-  /** Active chat session id (optional — new voice sessions create one automatically). */
+  /** Active chat session id (auto-created on demand when null). */
   sessionId?: string | null;
-  /** A document landed (or updated) mid-session — hot-reloads preview & session. */
+  /** Fired when a paper/document lands or is updated mid-call. */
   onDocument?: (doc: LiveDocumentLanded) => void;
-  /** Quick preview/export doors right from the voice card. */
+  /** Fired whenever a voice tool creates or mutates session state. */
+  onSessionRefresh?: (sessionId: string) => void;
+  /** Real-time compact status string for chat/player progress updates. */
+  onStatusUpdate?: (msg: string | null) => void;
+  /** Quick preview/export callbacks (optional). */
   onOpenPreview?: () => void;
   onSavePdf?: () => void;
   onPrintDoc?: () => void;
@@ -30,31 +33,32 @@ export interface QuillLiveProps {
   ) => Promise<{ ok: boolean; summary: string }>;
 }
 
-function fmtClock(total: number): string {
-  const m = Math.floor(total / 60);
-  const s = total % 60;
-  return `${m}:${String(s).padStart(2, "0")}`;
-}
-
-function transcriptToDraft(lines: LiveLine[]): string {
-  const body = lines
-    .map((l) => `${l.who === "you" ? "Teacher" : "Quill"}: ${l.text}`)
-    .join("\n");
-  return `Voice session notes:\n${body}\n\nPlease create the document based on this.`;
-}
-
 const APP_TOOL_LABELS: Record<string, string> = {
-  open_view: "Opening view",
-  set_composer_draft: "Preparing prompt draft",
-  send_chat_message: "Sending message",
-  show_note: "Showing note",
+  open_view: "Opening view…",
+  set_composer_draft: "Updating draft…",
+  send_chat_message: "Sending message…",
+  show_note: "Updating…",
 };
+
+const WAVE_BAR_COUNT = 16;
+
+function pulseHaptic(pattern: number | number[]) {
+  try {
+    if (typeof navigator !== "undefined" && typeof navigator.vibrate === "function") {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    /* ignore unsupported haptic */
+  }
+}
 
 export default function QuillLive({
   onHandoff,
   onOpenSettings,
   sessionId,
   onDocument,
+  onSessionRefresh,
+  onStatusUpdate,
   onOpenPreview,
   onSavePdf,
   onPrintDoc,
@@ -63,121 +67,161 @@ export default function QuillLive({
   const [liveId, setLiveId] = useState(0);
 
   const startLive = useCallback(() => {
+    pulseHaptic(14);
     setLiveId((c) => c + 1);
   }, []);
 
+  // Idle state: ONLY a clean circular pen icon button floating neatly above the prompt bar.
   if (!liveId) {
     return (
-      <div className="flex justify-end">
+      <div className="flex justify-center sm:justify-end w-full pointer-events-none">
         <button
           type="button"
           onClick={startLive}
-          className="relative h-[52px] pl-3.5 pr-4 rounded-full bg-zinc-900 text-white flex items-center gap-2.5 shadow-lg hover:bg-zinc-700 active:scale-95 transition group"
-          title="Speak with Quill to create papers by voice"
-          aria-label="Quill Live — voice paper studio"
+          className="pointer-events-auto relative w-11 h-11 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white inline-flex items-center justify-center shadow-[0_8px_22px_-4px_rgba(24,24,27,0.38)] hover:shadow-[0_12px_28px_-4px_rgba(24,24,27,0.48)] active:scale-95 transition border border-zinc-700/80 cursor-pointer"
+          title="Start voice assistant"
+          aria-label="Start voice assistant"
         >
-          <QuillMarkGlyph />
-          <span className="text-[13px] font-bold tracking-wide">Quill Live</span>
-          <span className="absolute -bottom-0.5 -right-0.5 w-3.5 h-3.5 rounded-full bg-emerald-500 border-2 border-white group-hover:animate-pulse" aria-hidden />
+          <QuillPen className="w-7 h-7" />
         </button>
       </div>
     );
   }
 
   return (
-    <QuillLiveSession
+    <FloatingVoicePen
       key={liveId}
       sessionId={sessionId}
       onHandoff={onHandoff}
       onOpenSettings={onOpenSettings}
       onDocument={onDocument}
+      onSessionRefresh={onSessionRefresh}
+      onStatusUpdate={onStatusUpdate}
       onOpenPreview={onOpenPreview}
       onSavePdf={onSavePdf}
       onPrintDoc={onPrintDoc}
       onAppTool={onAppTool}
-      onClose={() => setLiveId(0)}
+      onClose={() => {
+        onStatusUpdate?.(null);
+        setLiveId(0);
+      }}
       onRetry={() => setLiveId((c) => c + 1)}
     />
   );
 }
 
-function QuillLiveSession({
+function FloatingVoicePen({
   sessionId,
-  onHandoff,
+  onHandoff: _onHandoff,
   onOpenSettings: _onOpenSettings,
   onDocument,
-  onOpenPreview,
-  onSavePdf,
-  onPrintDoc,
+  onSessionRefresh,
+  onStatusUpdate,
+  onOpenPreview: _onOpenPreview,
+  onSavePdf: _onSavePdf,
+  onPrintDoc: _onPrintDoc,
   onAppTool,
   onClose,
   onRetry,
 }: QuillLiveProps & { onClose: () => void; onRetry: () => void }) {
   const [phase, setPhase] = useState<LivePhase>("checking");
-  const [status, setStatus] = useState("Checking audio and microphone…");
+  const [status, setStatus] = useState("Connecting…");
   const [lines, setLines] = useState<LiveLine[]>([]);
-  const [interimYou, setInterimYou] = useState("");
-  const [interimQuill, setInterimQuill] = useState("");
   const [speaking, setSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
   const [error, setError] = useState<{ msg: string; code: string } | null>(null);
-  const [secs, setSecs] = useState(0);
-  const [selfTest, setSelfTest] = useState<SelfTestReport | null>(null);
-  const [appTool, setAppTool] = useState<string>("");
-  const [docLanded, setDocLanded] = useState<LiveDocumentLanded | null>(null);
-  const [, setLiveModel] = useState<string>("gemini-3.1-flash-live-preview");
-  const [thinkingLive, setThinkingLive] = useState<boolean>(false);
+  const [appTool, setAppTool] = useState("");
+  const [thinkingLive, setThinkingLive] = useState(false);
 
   const engineRef = useRef<QuillLiveEngine | null>(null);
-  const clockRef = useRef(0);
-  const ringARef = useRef<HTMLDivElement | null>(null);
-  const ringBRef = useRef<HTMLDivElement | null>(null);
-  const scrollRef = useRef<HTMLDivElement | null>(null);
-  const secsRef = useRef(0);
+  const orbRef = useRef<HTMLButtonElement | null>(null);
+  const ringInnerRef = useRef<HTMLDivElement | null>(null);
+  const ringOuterRef = useRef<HTMLDivElement | null>(null);
+  const waveBarsRef = useRef<Array<SVGLineElement | null>>([]);
   const speakingRef = useRef(false);
+  const mutedRef = useRef(false);
+  const lastVibeAtRef = useRef(0);
+  const latestLevelRef = useRef(0);
 
-  const paintRing = (
-    ref: React.RefObject<HTMLDivElement | null>,
-    level: number
-  ) => {
-    const el = ref.current;
-    if (!el) return;
-    const scale = 1 + Math.min(0.5, level * 0.5);
-    const opacity = 0.25 + Math.min(0.4, level * 0.4);
-    el.style.transform = `scale(${scale.toFixed(3)})`;
-    el.style.opacity = opacity.toFixed(3);
-  };
+  const applyAudioTelemetry = useCallback((level: number, isModel: boolean) => {
+    latestLevelRef.current = level;
+    const clamped = Math.max(0, Math.min(1, level));
 
-  const stopClock = useCallback(() => {
-    if (clockRef.current) {
-      window.clearInterval(clockRef.current);
-      clockRef.current = 0;
+    // Radial soundwave bars around hovering pen
+    for (let i = 0; i < WAVE_BAR_COUNT; i++) {
+      const bar = waveBarsRef.current[i];
+      if (!bar) continue;
+      const angle = (i / WAVE_BAR_COUNT) * Math.PI * 2;
+      const harmonic = 0.55 + 0.45 * Math.sin(performance.now() * 0.012 + i * 1.15);
+      const len = 3 + clamped * 16 * harmonic;
+      const r1 = 36;
+      const r2 = r1 + len;
+      const x1 = 56 + Math.cos(angle) * r1;
+      const y1 = 56 + Math.sin(angle) * r1;
+      const x2 = 56 + Math.cos(angle) * r2;
+      const y2 = 56 + Math.sin(angle) * r2;
+      bar.setAttribute("x1", x1.toFixed(1));
+      bar.setAttribute("y1", y1.toFixed(1));
+      bar.setAttribute("x2", x2.toFixed(1));
+      bar.setAttribute("y2", y2.toFixed(1));
+      bar.style.opacity = (0.28 + clamped * 0.72).toFixed(2);
+    }
+
+    // Concentric wave rings
+    if (ringInnerRef.current) {
+      const s = 1 + clamped * 0.36;
+      ringInnerRef.current.style.transform = `scale(${s.toFixed(3)})`;
+      ringInnerRef.current.style.opacity = (0.22 + clamped * 0.65).toFixed(2);
+    }
+    if (ringOuterRef.current) {
+      const s = 1.06 + clamped * 0.62;
+      ringOuterRef.current.style.transform = `scale(${s.toFixed(3)})`;
+      ringOuterRef.current.style.opacity = (0.1 + clamped * 0.45).toFixed(2);
+    }
+
+    // Real-time pen vibration transform driven by voice sound level
+    if (orbRef.current) {
+      if (clamped > 0.06 && !mutedRef.current) {
+        const now = performance.now();
+        const jx = Math.sin(now * 0.08) * clamped * 2.8;
+        const jy = Math.cos(now * 0.095) * clamped * 2.4;
+        const rot = Math.sin(now * 0.06) * clamped * 6.5;
+        const sc = 1 + clamped * 0.08;
+        orbRef.current.style.transform = `translate(${jx.toFixed(2)}px, ${jy.toFixed(2)}px) rotate(${rot.toFixed(2)}deg) scale(${sc.toFixed(3)})`;
+      } else {
+        orbRef.current.style.transform = "translate(0px, 0px) rotate(0deg) scale(1)";
+      }
+    }
+
+    // Gentle hardware haptic pulse on strong vocal onset
+    if (!isModel && !mutedRef.current && clamped > 0.35) {
+      const now = Date.now();
+      if (now - lastVibeAtRef.current > 1800) {
+        lastVibeAtRef.current = now;
+        pulseHaptic(8);
+      }
     }
   }, []);
 
   const hangUp = useCallback(() => {
+    pulseHaptic(10);
     engineRef.current?.end("user");
-    setPhase("ended");
-    setStatus("Session ended");
-    stopClock();
-  }, [stopClock]);
+    onStatusUpdate?.(null);
+    onClose();
+  }, [onClose, onStatusUpdate]);
 
-  // THE ENGINE MOUNT — the effect runs ONCE per session mount (this component
-  // is keyed by liveId): the awaaz self-test fires inside start() (inside the
-  // click gesture's async continuation), then the native Live leg opens. The
-  // cleanup owns the engine — the mic light never outlives the UI.
   useEffect(() => {
     const engine = new QuillLiveEngine({
       sessionId,
       callbacks: {
         onPhase: (p) => setPhase(p),
-        onStatus: (s) => setStatus(s),
-        onInterim: (who, text) => {
-          if (who === "you") setInterimYou(text);
-          else setInterimQuill(text);
+        onStatus: (s) => {
+          setStatus(s);
+          onStatusUpdate?.(s);
         },
-        onLine: (line) => {
-          setLines((prev) => [...prev, line]);
+        onInterim: () => {},
+        onLine: () => {
+          setLines((prev) => [...prev, { who: "quill", text: "" }]);
         },
         onSpeaking: (v) => {
           speakingRef.current = v;
@@ -185,40 +229,38 @@ function QuillLiveSession({
         },
         onMicLevel: (level) => {
           if (!speakingRef.current) {
-            paintRing(ringARef, level);
-            paintRing(ringBRef, level * 0.7);
+            applyAudioTelemetry(mutedRef.current ? 0 : level, false);
           }
         },
         onVoiceLevel: (level) => {
-          paintRing(ringARef, level);
-          paintRing(ringBRef, level * 0.7);
+          if (speakingRef.current || level > 0.04) {
+            applyAudioTelemetry(level, true);
+          }
         },
         onError: (msg, code) => {
           setError({ msg, code });
-          stopClock();
+          onStatusUpdate?.(null);
         },
-        onTranscript: (ls) => {
-          setLines(ls);
-          setPhase("ended");
-          setStatus("Session ended");
-          stopClock();
-        },
-        onSelfTest: (r) => {
-          setSelfTest(r);
+        onTranscript: () => {
+          onStatusUpdate?.(null);
         },
         onToolStatus: (tool) => {
           if (tool.startsWith("app:")) {
             const name = tool.slice(4);
-            setAppTool(APP_TOOL_LABELS[name] || name);
-            window.setTimeout(() => setAppTool(""), 6000);
+            const label = APP_TOOL_LABELS[name] || "Updating…";
+            setAppTool(label);
+            onStatusUpdate?.(label);
+            window.setTimeout(() => setAppTool(""), 4000);
+          } else if (tool.startsWith("tool:")) {
+            pulseHaptic(10);
           }
         },
-        onDocument: (doc) => {
-          setDocLanded(doc);
-          onDocument?.(doc);
+        onSessionRefresh: (sid) => {
+          if (sid) onSessionRefresh?.(sid);
         },
-        onModelChange: (model) => {
-          if (model) setLiveModel(model);
+        onDocument: (doc) => {
+          pulseHaptic([16, 28, 20]);
+          onDocument?.(doc);
         },
         onInteractionStatus: (ist) => {
           setThinkingLive(ist === "IN_PROGRESS");
@@ -230,7 +272,7 @@ function QuillLiveSession({
               } catch (e) {
                 return {
                   ok: false,
-                  summary: `app error: ${(e as { message?: string })?.message || "unknown"}`,
+                  summary: `Action failed: ${(e as { message?: string })?.message || "unknown"}`,
                 };
               }
             }
@@ -240,360 +282,216 @@ function QuillLiveSession({
     engineRef.current = engine;
     void engine.start();
 
-    clockRef.current = window.setInterval(() => {
-      secsRef.current += 1;
-      setSecs(secsRef.current);
-    }, 1000);
-
     return () => {
-      stopClock();
       engine.stop();
       engineRef.current = null;
     };
-    // the session's callbacks are mount-stable by design (this component
-    // exists for exactly one session)
   }, []);
 
-  // Esc ends the session like the stop button would.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (
-        e.key === "Escape" &&
-        (phase === "live" || phase === "connecting" || phase === "checking")
-      )
-        hangUp();
+      if (e.key === "Escape") hangUp();
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [phase, hangUp]);
-
-  // THE ROLLING CAPTIONS — always reading the newest line.
-  useEffect(() => {
-    const el = scrollRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lines, interimYou, interimQuill]);
+  }, [hangUp]);
 
   const toggleMute = useCallback(() => {
     const next = !muted;
     setMuted(next);
+    mutedRef.current = next;
     engineRef.current?.setMuted(next);
-  }, [muted]);
+    pulseHaptic(10);
+    if (next) applyAudioTelemetry(0, false);
+  }, [muted, applyAudioTelemetry]);
 
-  const handoff = useCallback(() => {
-    if (onHandoff && lines.length) onHandoff(transcriptToDraft(lines));
-    onClose();
-  }, [lines, onHandoff, onClose]);
+  const isReconnecting =
+    status.toLowerCase().includes("reconnect") ||
+    (phase === "connecting" && lines.length > 0);
 
-  // #108: the full browser-voice test — chime + speechSynthesis, runnable
-  // while live (or after an error) without ending the session.
-  const awaazCheck = useCallback(() => {
-    void engineRef.current?.runSpeakerTest();
-  }, []);
+  const chipText = useMemo(() => {
+    if (error) return "Voice error";
+    if (isReconnecting) return "Reconnecting…";
+    if (phase === "checking" || phase === "connecting") return "Connecting…";
+    if (status && /creating|updating|searching|reading|margins|pages/i.test(status)) {
+      return status;
+    }
+    if (appTool) return appTool;
+    if (thinkingLive) return "Working…";
+    if (speaking) return "Speaking";
+    if (muted) return "Muted";
+    return "Listening";
+  }, [error, isReconnecting, phase, status, appTool, thinkingLive, speaking, muted]);
 
-  const live = phase === "live" || phase === "connecting" || phase === "checking";
-  const showInterim = interimYou || interimQuill;
+  const waveStroke = muted ? "#a1a1aa" : speaking ? "#10b981" : "#18181b";
 
   return (
     <div
-      className="ml-auto w-full max-w-md rounded-[22px] border border-zinc-200 bg-white shadow-[0_2px_6px_rgba(0,0,0,0.04),0_18px_44px_-16px_rgba(0,0,0,0.22)] overflow-hidden animate-pop-in"
+      className="flex flex-col items-center justify-end w-full pointer-events-none select-none pb-1"
       role="region"
-      aria-label="Quill Live — live awaaz session"
+      aria-label="Voice Assistant"
     >
-      {/* THE HEAD — avatar with the real-loudness rings, who, how long */}
-      <div className="flex items-center gap-3 px-3.5 py-3">
-        <div className="relative w-12 h-12 shrink-0 flex items-center justify-center">
-          <div
-            ref={ringARef}
-            className="absolute inset-0 rounded-full border border-emerald-400/50"
-            style={{ transform: "scale(1)", opacity: 0.3 }}
-            aria-hidden
-          />
-          <div
-            ref={ringBRef}
-            className="absolute inset-1.5 rounded-full border border-emerald-300/40"
-            style={{ transform: "scale(1)", opacity: 0.2 }}
-            aria-hidden
-          />
-          <div
-            className={`relative w-10 h-10 rounded-full bg-zinc-100 flex items-center justify-center overflow-hidden ${
-              phase === "connecting" || phase === "checking" ? "animate-pulse-soft" : ""
-            }`}
-          >
-            <QuillPen className="w-8 h-8" />
-          </div>
-        </div>
-        <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <p className="text-[13.5px] font-bold text-zinc-900 leading-none">Quill Live</p>
-            <span
-              className={`w-2 h-2 rounded-full ${
-                phase === "live"
-                  ? "bg-emerald-500 animate-pulse"
-                  : phase === "connecting" || phase === "checking"
-                  ? "bg-amber-500 animate-pulse"
-                  : phase === "ended"
-                  ? "bg-zinc-400"
-                  : "bg-red-500"
-              }`}
-              aria-hidden
-            />
-            {live && (
-              <span className="text-[11px] text-zinc-400 tabular-nums ml-0.5">
-                {fmtClock(secs)}
-              </span>
-            )}
-            <span className="text-[10.5px] font-medium text-emerald-700/80 truncate max-w-[140px]">
-              · Voice Studio
-            </span>
-          </div>
-          <p className="mt-1 text-[11.5px] text-zinc-500 leading-snug truncate" aria-live="polite">
-            {phase === "checking"
-              ? "Checking audio and microphone…"
-              : phase === "connecting"
-              ? "Starting voice studio…"
-              : phase === "live"
-              ? thinkingLive
-                ? "Preparing your paper…"
-                : speaking
-                ? "Quill is speaking…"
-                : muted
-                ? "Microphone muted — tap mic to speak"
-                : "Listening — tell me what paper you need"
-              : phase === "ended"
-              ? `Session ended · ${fmtClock(secs)}`
-              : status}
-          </p>
-        </div>
-        {live && (
-          <div className="flex items-center gap-1.5 shrink-0">
+      {/* Compact single-line error chip only if connection/mic failed */}
+      {error && (
+        <div
+          className="pointer-events-auto mb-1.5 px-3 py-1.5 rounded-full bg-red-50 border border-red-200 text-red-900 text-[12px] font-semibold flex items-center gap-2 shadow-sm max-w-[92vw]"
+          role="alert"
+        >
+          <span className="truncate">{error.msg}</span>
+          {error.code !== "no-key" && error.code !== "no-relay" && (
             <button
               type="button"
-              onClick={awaazCheck}
-              className="h-9 px-2.5 rounded-full text-[11px] font-bold text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 transition"
-              title="Run speaker sound test"
-              aria-label="Test speaker output"
+              onClick={onRetry}
+              className="px-2 py-0.5 rounded-full bg-zinc-900 text-white text-[11px] font-bold hover:bg-zinc-700 shrink-0 cursor-pointer"
             >
-              Speaker test
+              Retry
             </button>
+          )}
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-red-500 hover:text-red-800 shrink-0 cursor-pointer"
+            aria-label="Dismiss voice error"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
+      {/* Single hovering pen with live radial sound waves & micro mute/stop controls — ZERO window/card */}
+      {!error && (
+        <div className="pointer-events-auto flex flex-col items-center gap-1 animate-pop-in">
+          <div className="relative flex items-center justify-center gap-2.5">
+            {/* Mute micro-button */}
             <button
               type="button"
               onClick={toggleMute}
-              aria-pressed={muted}
-              className={`w-9 h-9 rounded-full flex items-center justify-center transition ${
+              className={`w-9 h-9 rounded-full border shadow-sm flex items-center justify-center transition active:scale-95 cursor-pointer ${
                 muted
-                  ? "bg-zinc-900 text-white"
-                  : "text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100"
+                  ? "bg-amber-50 border-amber-300 text-amber-800"
+                  : "bg-white/95 border-zinc-200 text-zinc-700 hover:bg-zinc-100"
               }`}
-              title={muted ? "Unmute microphone" : "Mute microphone"}
+              title={muted ? "Unmute" : "Mute"}
               aria-label={muted ? "Unmute microphone" : "Mute microphone"}
             >
               {muted ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
             </button>
+
+            {/* Floating Pen + Real-Time Wave Halo */}
+            <div className="relative w-24 h-24 flex items-center justify-center">
+              {/* Outer concentric sonar wave */}
+              <div
+                ref={ringOuterRef}
+                className={`absolute inset-2 rounded-full border pointer-events-none transition-opacity duration-75 ${
+                  speaking ? "border-emerald-400/55" : "border-zinc-400/45"
+                }`}
+                style={{ transform: "scale(1.06)", opacity: 0.14 }}
+                aria-hidden="true"
+              />
+              {/* Inner reactive wave ring */}
+              <div
+                ref={ringInnerRef}
+                className={`absolute inset-4 rounded-full border-2 pointer-events-none transition-opacity duration-75 ${
+                  speaking ? "border-emerald-500/75" : "border-zinc-500/60"
+                }`}
+                style={{ transform: "scale(1)", opacity: 0.25 }}
+                aria-hidden="true"
+              />
+
+              {/* Real-time 16-ray radial sound wave visualizer */}
+              <svg
+                viewBox="0 0 112 112"
+                className="absolute inset-0 w-full h-full pointer-events-none"
+                aria-hidden="true"
+              >
+                {Array.from({ length: WAVE_BAR_COUNT }).map((_, i) => {
+                  const angle = (i / WAVE_BAR_COUNT) * Math.PI * 2;
+                  const x1 = 56 + Math.cos(angle) * 36;
+                  const y1 = 56 + Math.sin(angle) * 36;
+                  const x2 = 56 + Math.cos(angle) * 39;
+                  const y2 = 56 + Math.sin(angle) * 39;
+                  return (
+                    <line
+                      key={i}
+                      ref={(el) => {
+                        waveBarsRef.current[i] = el;
+                      }}
+                      x1={x1.toFixed(1)}
+                      y1={y1.toFixed(1)}
+                      x2={x2.toFixed(1)}
+                      y2={y2.toFixed(1)}
+                      stroke={waveStroke}
+                      strokeWidth="2.4"
+                      strokeLinecap="round"
+                      style={{ opacity: 0.3 }}
+                    />
+                  );
+                })}
+              </svg>
+
+              {/* Floating tactile vibrating pen */}
+              <button
+                ref={orbRef}
+                type="button"
+                onClick={toggleMute}
+                className={`relative z-10 w-14 h-14 rounded-full flex items-center justify-center shadow-[0_10px_28px_-4px_rgba(24,24,27,0.45)] border-2 transition-colors cursor-pointer ${
+                  muted
+                    ? "bg-zinc-700 border-zinc-500 text-zinc-200"
+                    : speaking
+                    ? "bg-emerald-600 border-emerald-300 text-white"
+                    : "bg-zinc-900 border-zinc-700 text-white"
+                } ${!muted && phase === "live" ? "qb-pen-vibrate-active" : ""}`}
+                title={muted ? "Tap to unmute" : "Tap to mute"}
+                aria-label={muted ? "Voice muted — tap to unmute" : "Voice active — tap to mute"}
+              >
+                <QuillPen
+                  className="w-9 h-9"
+                  active={phase === "live"}
+                  speaking={speaking}
+                  muted={muted}
+                />
+              </button>
+            </div>
+
+            {/* Stop micro-button */}
             <button
               type="button"
               onClick={hangUp}
-              className="w-9 h-9 rounded-full bg-red-600 hover:bg-red-500 active:scale-95 text-white flex items-center justify-center shadow-md transition"
-              title="End voice session"
-              aria-label="End voice session"
+              className="w-9 h-9 rounded-full bg-red-600 hover:bg-red-700 text-white shadow-sm flex items-center justify-center transition active:scale-95 cursor-pointer"
+              title="Stop voice"
+              aria-label="Stop voice"
             >
               <Square className="w-3.5 h-3.5" />
             </button>
           </div>
-        )}
-        {(phase === "ended" || error) && (
-          <button
-            type="button"
-            onClick={onClose}
-            className="shrink-0 w-9 h-9 rounded-full flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100 transition"
-            title="Close voice panel"
-            aria-label="Close voice panel"
-          >
-            <X className="w-4.5 h-4.5" />
-          </button>
-        )}
-      </div>
 
-      {/* THE BROWSER-VOICE TEST STRIP */}
-      {selfTest && (phase === "checking" || phase === "connecting") && (
-        <div className="border-t border-emerald-100 bg-emerald-50/60 px-3.5 py-2" role="status">
-          <p className="text-[11.5px] text-emerald-900 font-medium leading-snug">
-            {selfTest.toneOk
-              ? "Audio ready — speaker check passed."
-              : "Audio check failed — please check device sound settings."}
-            {selfTest.voiceCount > 0 ? ` (${selfTest.voiceCount} system voices ready)` : ""}
-          </p>
-        </div>
-      )}
-
-      {/* THE APP-CONTROL CHIP */}
-      {appTool && live && (
-        <div className="border-t border-zinc-100 bg-zinc-50 px-3.5 py-1.5 animate-fade-in" role="status">
-          <p className="text-[11.5px] text-zinc-600 font-medium">Quill · {appTool}…</p>
-        </div>
-      )}
-
-      {/* THE CAPTIONS */}
-      <div
-        ref={scrollRef}
-        className="max-h-24 overflow-y-auto sd-chat-scroll border-t border-zinc-100 px-3.5 py-2.5 space-y-1.5"
-        aria-label="Live captions"
-      >
-        {lines.length === 0 && !showInterim && (
-          <p className="text-[12px] text-zinc-400 text-center py-0.5">
-            {phase === "ended" || error
-              ? "No spoken dialogue was captured in this session."
-              : "Say something like \"Make a Class 9 Science test on Force & Motion for 25 marks.\""}
-          </p>
-        )}
-        {lines.map((l, i) => (
-          <p
-            key={i}
-            className={`text-[12.5px] leading-snug ${
-              l.who === "you" ? "text-zinc-500" : "text-zinc-900 font-medium"
+          {/* Punchy status update chip (paper creation / tool feedback / listening) */}
+          <span
+            role="status"
+            aria-live="polite"
+            className={`inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full text-[11px] font-bold tracking-tight shadow-sm border ${
+              speaking
+                ? "bg-emerald-50 border-emerald-300 text-emerald-900"
+                : isReconnecting
+                ? "bg-amber-50 border-amber-300 text-amber-900"
+                : "bg-white/95 border-zinc-200 text-zinc-800"
             }`}
           >
-            <span className="text-[9.5px] font-bold uppercase tracking-wider mr-1.5 text-zinc-400">
-              {l.who === "you" ? "YOU" : "QUILL"}
-            </span>
-            {l.text}
-          </p>
-        ))}
-        {interimYou && (
-          <p className="text-[12.5px] leading-snug text-zinc-400 italic">
-            <span className="text-[9.5px] font-bold uppercase tracking-wider mr-1.5 text-zinc-400 not-italic">
-              YOU
-            </span>
-            {interimYou}
-          </p>
-        )}
-        {interimQuill && (
-          <p className="text-[12.5px] leading-snug text-zinc-800/80 italic">
-            <span className="text-[9.5px] font-bold uppercase tracking-wider mr-1.5 text-zinc-400 not-italic">
-              QUILL
-            </span>
-            {interimQuill}
-          </p>
-        )}
-      </div>
-
-      {/* THE LIVE LANDING PILL + ONE-TAP EXPORT DOORS */}
-      {docLanded && (
-        <div className="border-t border-emerald-100 bg-emerald-50/80 px-3.5 py-2.5 animate-fade-in" role="status">
-          <div className="flex items-center gap-2">
-            <FileCheck className="w-4 h-4 text-emerald-600 shrink-0" />
-            <p className="flex-1 text-[12px] font-semibold text-emerald-950 leading-snug truncate">
-              {docLanded.title || "Document"}
-              {docLanded.pages ? ` · ${docLanded.pages} page${docLanded.pages > 1 ? "s" : ""}` : ""}
-              {" — ready in studio"}
-            </p>
-          </div>
-          {(onOpenPreview || onSavePdf || onPrintDoc) && (
-            <div className="mt-2 flex flex-wrap items-center gap-1.5">
-              {onOpenPreview && (
-                <button
-                  type="button"
-                  onClick={onOpenPreview}
-                  className="h-7 px-2.5 rounded-lg bg-white border border-emerald-200 text-[11px] font-semibold text-emerald-900 hover:bg-emerald-100/70 inline-flex items-center gap-1 transition"
-                >
-                  <Eye className="w-3 h-3" />
-                  Preview
-                </button>
-              )}
-              {onSavePdf && (
-                <button
-                  type="button"
-                  onClick={onSavePdf}
-                  className="h-7 px-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-[11px] font-semibold text-white inline-flex items-center gap-1 shadow-xs transition"
-                >
-                  <FileDown className="w-3 h-3" />
-                  Save PDF
-                </button>
-              )}
-              {onPrintDoc && (
-                <button
-                  type="button"
-                  onClick={onPrintDoc}
-                  className="h-7 px-2.5 rounded-lg bg-white border border-emerald-200 text-[11px] font-semibold text-zinc-800 hover:bg-zinc-50 inline-flex items-center gap-1 transition"
-                >
-                  <Printer className="w-3 h-3" />
-                  Print
-                </button>
-              )}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* THE DOORS */}
-      {phase === "ended" && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-zinc-100 px-3.5 py-2.5">
-          {lines.length > 0 && onHandoff && (
-            <button
-              type="button"
-              onClick={handoff}
-              className="h-9 px-3.5 rounded-full bg-zinc-900 hover:bg-zinc-700 text-white text-[12px] font-bold transition"
-            >
-              Send notes to chat
-            </button>
-          )}
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-9 px-3.5 rounded-full border border-zinc-200 text-zinc-500 hover:text-zinc-900 hover:border-zinc-400 text-[12px] font-bold transition"
-          >
-            Close
-          </button>
-        </div>
-      )}
-
-      {/* THE HONEST ERROR STRIP */}
-      {error && (
-        <div className="border-t border-red-100 bg-red-50/60 px-3.5 py-2.5 animate-fade-in" role="alert">
-          <div className="flex items-start gap-2">
-            <ShieldAlert className="w-4 h-4 text-red-500 shrink-0 mt-0.5" />
-            <p className="flex-1 text-[12.5px] leading-snug text-red-900 font-medium">
-              {error.msg}
-            </p>
-          </div>
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            {error.code !== "no-key" && error.code !== "no-relay" && (
-              <button
-                type="button"
-                onClick={onRetry}
-                className="h-8 px-3 rounded-full bg-zinc-900 hover:bg-zinc-700 text-white text-[11.5px] font-bold transition"
-              >
-                Try again
-              </button>
-            )}
-            {lines.length > 0 && onHandoff && (
-              <button
-                type="button"
-                onClick={handoff}
-                className="h-8 px-3 rounded-full border border-red-200 text-red-800 hover:bg-red-100 text-[11.5px] font-bold transition"
-              >
-                Send notes to chat
-              </button>
-            )}
-          </div>
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                muted
+                  ? "bg-zinc-400"
+                  : speaking
+                  ? "bg-emerald-600 animate-ping"
+                  : isReconnecting
+                  ? "bg-amber-500 animate-pulse"
+                  : "bg-emerald-600 animate-pulse"
+              }`}
+            />
+            {chipText}
+          </span>
         </div>
       )}
     </div>
-  );
-}
-
-/** The button's glyph — the house quill in white, drawn inline so the coin
- *  needs no badge chrome (the ring around it is the button itself). */
-function QuillMarkGlyph() {
-  return (
-    <svg viewBox="0 0 64 64" className="w-7 h-7" fill="none" aria-hidden="true">
-      <g transform="rotate(45 32 32)">
-        <rect x="27.5" y="8" width="9" height="32" rx="4.5" fill="#fafafc" />
-        <path
-          d="M 27.5 40 L 36.5 40 L 36.5 44.5 C 36.5 47.5 35 50 32 52.5 C 29 50 27.5 47.5 27.5 44.5 Z"
-          fill="#d4d4d8"
-        />
-        <circle cx="32" cy="45" r="1.8" fill="#10b981" />
-      </g>
-    </svg>
   );
 }

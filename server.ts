@@ -275,13 +275,11 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
           turnComplete: true,
         });
       } else if (msg.type === "toolResponse" && Array.isArray(msg.functionResponses)) {
-        const extended = isExtendedThinkingLiveModel(model);
         session.sendToolResponse({
           functionResponses: msg.functionResponses.map((fr) => ({
             id: fr.id,
             name: fr.name,
             response: fr.response || {},
-            ...(extended ? { scheduling: FunctionResponseScheduling.WHEN_IDLE } : {}),
           })),
         });
       }

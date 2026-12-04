@@ -39,9 +39,11 @@ test("buildLiveConnectConfig attaches web_search function tools on 3.1/3.8 Live 
   assert.equal(primaryTools.some((t) => "googleSearch" in t), false);
 
   const decls = buildLiveFunctionDeclarations(LIVE_PRIMARY_MODEL);
-  assert.equal(decls.length, 12);
+  assert.equal(decls.length, 15);
   assert.equal(decls.some((d) => d.name === "web_search"), true);
   assert.equal(decls.some((d) => d.name === "search_curriculum"), true);
+  assert.equal(decls.some((d) => d.name === "set_paper_margins"), true);
+  assert.equal(decls.some((d) => d.name === "get_page_count"), true);
   for (const d of decls) {
     assert.equal(d.behavior, undefined);
   }
@@ -57,7 +59,7 @@ test("extended-thinking Live model sets Behavior.NON_BLOCKING and ThinkingLevel.
   const extendedCfg = buildLiveConnectConfig({ model: extendedModel });
   assert.equal(extendedCfg.thinkingConfig?.thinkingLevel, ThinkingLevel.LOW);
   const decls = buildLiveFunctionDeclarations(extendedModel);
-  assert.equal(decls.length, 12);
+  assert.equal(decls.length, 15);
   for (const d of decls) {
     assert.equal(d.behavior, Behavior.NON_BLOCKING);
   }

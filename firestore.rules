@@ -1,31 +1,147 @@
 rules_version = '2';
 service cloud.firestore {
-  database /databases/{database}/documents {
-    // Helper function to check if user is member of institution
+  match /databases/{database}/documents {
+    function isSignedIn() {
+      return request.auth != null
+        && request.auth.uid != null
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 80 && id.matches('^[a-zA-Z0-9_-]+$');
+    }
+
+    function isOwnerWorkspace(institutionId) {
+      return isSignedIn() && institutionId == ('inst_' + request.auth.uid);
+    }
+
+    function parentInstitutionExists(institutionId) {
+      return exists(/databases/$(database)/documents/institutions/$(institutionId));
+    }
+
     function isMember(institutionId) {
-      return request.auth != null && 
-        exists(/databases/$(database)/documents/institutions/$(institutionId)/members/$(request.auth.uid));
+      return isSignedIn() && (
+        isOwnerWorkspace(institutionId) ||
+        (parentInstitutionExists(institutionId) &&
+         exists(/databases/$(database)/documents/institutions/$(institutionId)/members/$(request.auth.uid)))
+      );
     }
 
-    // Institutions collection
+    function isValidUserProfile(data) {
+      return data.keys().hasAll(['email', 'updatedAt'])
+        && data.keys().hasOnly([
+          'displayName', 'email', 'schoolName', 'classLevel',
+          'board', 'medium', 'subjects', 'defaultChatModel',
+          'defaultPaperModel', 'updatedAt'
+        ])
+        && data.email is string && data.email.size() <= 160
+        && data.updatedAt is string && data.updatedAt.size() <= 40
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 100))
+        && (!('schoolName' in data) || (data.schoolName is string && data.schoolName.size() <= 120))
+        && (!('classLevel' in data) || (data.classLevel is string && data.classLevel.size() <= 60))
+        && (!('board' in data) || (data.board is string && data.board.size() <= 80))
+        && (!('medium' in data) || (data.medium is string && data.medium.size() <= 40))
+        && (!('defaultChatModel' in data) || (data.defaultChatModel is string && data.defaultChatModel.size() <= 60))
+        && (!('defaultPaperModel' in data) || (data.defaultPaperModel is string && data.defaultPaperModel.size() <= 60))
+        && (!('subjects' in data) || (data.subjects is list && data.subjects.size() <= 15));
+    }
+
+    function isValidInstitution(data) {
+      return data.keys().hasAll(['name'])
+        && data.keys().hasOnly(['name', 'settings', 'defaultMargins', 'defaultMaxPages', 'teamModeEnabled'])
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
+        && (!('defaultMargins' in data) || (data.defaultMargins is string && data.defaultMargins.size() <= 24))
+        && (!('defaultMaxPages' in data) || (data.defaultMaxPages is number && data.defaultMaxPages >= 1 && data.defaultMaxPages <= 30))
+        && (!('teamModeEnabled' in data) || data.teamModeEnabled is bool);
+    }
+
+    function isValidMember(data) {
+      return data.keys().hasAll(['email', 'role'])
+        && data.keys().hasOnly(['name', 'email', 'role'])
+        && data.email is string && data.email.size() <= 160
+        && (!('name' in data) || (data.name is string && data.name.size() <= 100))
+        && data.role in ['teacher', 'hod', 'principal'];
+    }
+
+    function isValidPaper(data) {
+      return data.keys().hasAll(['title', 'status', 'createdBy'])
+        && data.keys().hasOnly([
+          'title', 'subject', 'board', 'margins', 'maxPages',
+          'contentHtml', 'structuredExamJson', 'sources', 'status',
+          'reviewNotes', 'createdBy', 'approvedBy', 'updatedAt'
+        ])
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.status in ['draft', 'submitted', 'changes_requested', 'approved']
+        && data.createdBy is string && data.createdBy == request.auth.uid
+        && (!('subject' in data) || (data.subject is string && data.subject.size() <= 80))
+        && (!('board' in data) || (data.board is string && data.board.size() <= 80))
+        && (!('margins' in data) || (data.margins is string && data.margins.size() <= 24))
+        && (!('maxPages' in data) || (data.maxPages is number && data.maxPages >= 1 && data.maxPages <= 30))
+        && (!('contentHtml' in data) || (data.contentHtml is string && data.contentHtml.size() <= 500000))
+        && (!('structuredExamJson' in data) || data.structuredExamJson is map)
+        && (!('sources' in data) || (data.sources is list && data.sources.size() <= 40))
+        && (!('reviewNotes' in data) || (data.reviewNotes is string && data.reviewNotes.size() <= 500))
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 40));
+    }
+
+    match /users/{userId} {
+      allow get: if isValidId(userId) && isSignedIn() && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isValidId(userId) && isSignedIn() && request.auth.uid == userId
+        && isValidUserProfile(request.resource.data);
+      allow update: if isValidId(userId) && isSignedIn() && request.auth.uid == userId
+        && isValidUserProfile(request.resource.data);
+      allow delete: if false;
+    }
+
     match /institutions/{institutionId} {
-      allow read: if request.auth != null;
-      allow write: if request.auth != null;
+      allow get: if isValidId(institutionId) && isMember(institutionId);
+      allow list: if false;
+      allow create, update: if isValidId(institutionId) && isOwnerWorkspace(institutionId) && isValidInstitution(request.resource.data);
+      allow delete: if false;
 
-      // Members subcollection
       match /members/{memberId} {
-        allow read, write: if request.auth != null;
+        allow get, list: if isValidId(institutionId) && isMember(institutionId);
+        allow create, update: if isValidId(institutionId) && isValidId(memberId)
+          && parentInstitutionExists(institutionId)
+          && isOwnerWorkspace(institutionId)
+          && memberId == request.auth.uid
+          && isValidMember(request.resource.data);
+        allow delete: if false;
       }
 
-      // Papers subcollection
       match /papers/{paperId} {
-        allow read, write: if isMember(institutionId) || request.auth != null;
+        allow list: if isValidId(institutionId) && isMember(institutionId);
+        allow get: if isValidId(institutionId) && isValidId(paperId) && isMember(institutionId);
+        allow create: if isValidId(institutionId) && isValidId(paperId) && isMember(institutionId) && isValidPaper(request.resource.data);
+        allow update: if isValidId(institutionId) && isValidId(paperId) && isMember(institutionId)
+          && isValidPaper(request.resource.data)
+          && resource.data.createdBy == request.auth.uid
+          && request.resource.data.createdBy == resource.data.createdBy;
+        allow delete: if isValidId(institutionId) && isValidId(paperId) && isMember(institutionId)
+          && resource.data.createdBy == request.auth.uid;
       }
     }
 
-    // Research cache collection (shared global syllabus & book search cache)
     match /researchCache/{cacheId} {
-      allow read, write: if request.auth != null;
+      allow get: if isValidId(cacheId) && isSignedIn();
+      allow list: if false;
+      allow create, update: if isValidId(cacheId) && isSignedIn()
+        && request.resource.data.keys().hasAll(['cacheHash', 'synthesis'])
+        && request.resource.data.keys().hasOnly(['cacheHash', 'topicOrBook', 'gradeAndBoard', 'synthesis', 'sources', 'createdAt'])
+        && request.resource.data.cacheHash is string && request.resource.data.cacheHash.size() <= 120
+        && request.resource.data.synthesis is string && request.resource.data.synthesis.size() <= 60000
+        && (!('sources' in request.resource.data) || (request.resource.data.sources is list && request.resource.data.sources.size() <= 30));
+      allow delete: if false;
+    }
+
+    match /test/{docId} {
+      allow get: if docId == 'connection';
+      allow list, write: if false;
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
     }
   }
 }

@@ -411,7 +411,8 @@ export class QuillLiveEngine {
       legs += 1;
       if (Date.now() - this.liveStart >= LIVE_CAP_MS) break;
       this.pendingContext = true;
-      this.cb.onStatus(`Live dobara jur raha hai… (leg ${legs + 1})`);
+      this.cb.onPhase("connecting");
+      this.cb.onStatus(`Reconnecting... دوبارہ رابطہ ہو رہا ہے (${legs + 1})`);
     }
     if (!this.stopped) this.end("cap");
   }
@@ -570,6 +571,8 @@ export class QuillLiveEngine {
           this.legHadContent = true;
           const t = String(msg.text).trim();
           if (t) {
+            // Immediate barge-in: halt playing speech without closing session or audio context
+            this.stopPlayback();
             this.cb.onInterim("you", t);
             this.lastInput = `${this.lastInput} ${t}`.trim();
           }

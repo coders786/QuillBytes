@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft-07/schema#",
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Authenticated user account preferences and workspace defaults",
+      "type": "object",
+      "properties": {
+        "displayName": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "schoolName": { "type": "string", "maxLength": 120 },
+        "classLevel": { "type": "string", "maxLength": 60 },
+        "board": { "type": "string", "maxLength": 80 },
+        "medium": { "type": "string", "maxLength": 40 },
+        "subjects": { "type": "array" },
+        "defaultChatModel": { "type": "string", "maxLength": 60 },
+        "defaultPaperModel": { "type": "string", "maxLength": 60 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["email", "updatedAt"]
+    },
+    "Institution": {
+      "title": "Institution",
+      "description": "Personal or school workspace configuration",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 120 },
+        "settings": { "type": "object" },
+        "defaultMargins": { "type": "string", "maxLength": 24 },
+        "defaultMaxPages": { "type": "number" },
+        "teamModeEnabled": { "type": "boolean" }
+      },
+      "required": ["name"]
+    },
+    "InstitutionMember": {
+      "title": "InstitutionMember",
+      "description": "Workspace member role and email",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string", "maxLength": 100 },
+        "email": { "type": "string", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["teacher", "hod", "principal"] }
+      },
+      "required": ["email", "role"]
+    },
+    "Paper": {
+      "title": "Paper",
+      "description": "Exam paper or document synced to cloud workspace",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string", "maxLength": 160 },
+        "subject": { "type": "string", "maxLength": 80 },
+        "board": { "type": "string", "maxLength": 80 },
+        "margins": { "type": "string", "maxLength": 24 },
+        "maxPages": { "type": "number" },
+        "contentHtml": { "type": "string", "maxLength": 500000 },
+        "structuredExamJson": { "type": "object" },
+        "sources": { "type": "array" },
+        "status": { "type": "string", "enum": ["draft", "submitted", "changes_requested", "approved"] },
+        "reviewNotes": { "type": "string", "maxLength": 500 },
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "updatedAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["title", "status", "createdBy"]
+    },
+    "ResearchCache": {
+      "title": "ResearchCache",
+      "description": "Cached syllabus and grounding synthesis",
+      "type": "object",
+      "properties": {
+        "cacheHash": { "type": "string", "maxLength": 120 },
+        "topicOrBook": { "type": "string", "maxLength": 200 },
+        "gradeAndBoard": { "type": "string", "maxLength": 120 },
+        "synthesis": { "type": "string", "maxLength": 60000 },
+        "sources": { "type": "array" },
+        "createdAt": { "type": "string", "maxLength": 40 }
+      },
+      "required": ["cacheHash", "synthesis"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "entity": "UserProfile",
+      "description": "Private user account profile & preferences"
+    },
+    "/institutions/{institutionId}": {
+      "entity": "Institution",
+      "description": "User workspace collection"
+    },
+    "/institutions/{institutionId}/members/{memberId}": {
+      "entity": "InstitutionMember",
+      "description": "Workspace members"
+    },
+    "/institutions/{institutionId}/papers/{paperId}": {
+      "entity": "Paper",
+      "description": "Cloud-synced documents and papers"
+    },
+    "/researchCache/{cacheId}": {
+      "entity": "ResearchCache",
+      "description": "Shared research grounding cache"
+    }
+  }
+}

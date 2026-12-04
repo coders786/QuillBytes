@@ -29,7 +29,8 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         answer: sr.text,
         sources: sr.grounding.citations,
         queries: sr.grounding.queries,
-        spoken_response_prompt: "Speak to the teacher in warm Urdu summarizing what was found on the web.",
+        spoken_response_prompt:
+          "Reply aloud briefly matching the user's spoken language (English or Pakistani Urdu) summarizing the search result.",
         ...(sr.degradedReason ? { note: sr.degradedReason } : {}),
       },
     };
@@ -59,7 +60,13 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       return {
         ok: true,
         name,
-        result: { has_document: false, summary: "No document created yet in this session." },
+        result: {
+          has_document: false,
+          session_id: session.id,
+          summary: "No document created yet in this session.",
+          spoken_response_prompt:
+            "Reply aloud matching the user's spoken language explaining that no document has been created yet.",
+        },
       };
     }
     const plain = session.document.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
@@ -68,11 +75,114 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       name,
       result: {
         has_document: true,
+        session_id: session.id,
         doc_id: session.document.doc_id,
         title: session.document.title,
         version: session.document.current,
         pages: session.document.pages,
-        text_excerpt: plain.slice(0, 2500),
+        text_excerpt: plain.slice(0, 2200),
+        spoken_response_prompt: `Document "${session.document.title}" has ${session.document.pages} page(s). Summarize what is in the document aloud matching the user's language.`,
+      },
+    };
+  }
+
+  if (name === "get_page_count") {
+    if (!isDocumentArtifact(session.document)) {
+      return {
+        ok: true,
+        name,
+        result: {
+          has_document: false,
+          session_id: session.id,
+          page_count: 0,
+          spoken_response_prompt:
+            "Tell the user aloud in their language that no document has been created yet.",
+        },
+      };
+    }
+    return {
+      ok: true,
+      name,
+      result: {
+        has_document: true,
+        session_id: session.id,
+        title: session.document.title,
+        page_count: session.document.pages,
+        spoken_response_prompt: `The document currently has ${session.document.pages} page(s). State the exact page count aloud matching the user's language.`,
+      },
+    };
+  }
+
+  if (name === "set_paper_margins") {
+    const margins = String(args.margins || "normal").trim().toLowerCase();
+    const mmMatch = margins.match(/(\d+(?:\.\d+)?)\s*mm/);
+    const padding = mmMatch
+      ? `${mmMatch[1]}mm`
+      : margins.includes("narrow")
+      ? "10mm"
+      : "20mm";
+
+    let landedDoc: Record<string, unknown> | undefined;
+    if (isDocumentArtifact(session.document)) {
+      session.document.html = session.document.html.replace(
+        /padding:\s*[^;]+;/g,
+        `padding: ${padding};`
+      );
+      const nextV = session.document.current + 1;
+      session.document.current = nextV;
+      session.messages.push({
+        role: "assistant",
+        text: `Updated document margins to ${padding}.`,
+        meta: { voice_action: "set_paper_margins" },
+      });
+      session.updated_at = nowIso();
+      landedDoc = {
+        doc_id: session.document.doc_id,
+        title: session.document.title,
+        version: session.document.current,
+        pages: session.document.pages,
+        session_id: session.id,
+      };
+    }
+    return {
+      ok: true,
+      name,
+      ...(landedDoc ? { landed: landedDoc } : {}),
+      result: {
+        margins: padding,
+        session_id: session.id,
+        spoken_response_prompt: `Margins set to ${padding}. Confirm this aloud matching the user's language.`,
+      },
+    };
+  }
+
+  if (name === "set_max_pages") {
+    const maxPages = Math.max(1, Math.min(20, Number(args.maxPages) || 1));
+    session.messages.push({
+      role: "assistant",
+      text: `Set target page budget to ${maxPages} page${maxPages === 1 ? "" : "s"}.`,
+      meta: { voice_action: "set_max_pages", maxPages },
+    });
+    session.updated_at = nowIso();
+    const doc = isDocumentArtifact(session.document) ? session.document : null;
+    return {
+      ok: true,
+      name,
+      ...(doc
+        ? {
+            landed: {
+              doc_id: doc.doc_id,
+              title: doc.title,
+              version: doc.current,
+              pages: doc.pages,
+              session_id: session.id,
+            },
+          }
+        : {}),
+      result: {
+        maxPages,
+        session_id: session.id,
+        spoken_response_prompt: `Target page limit set to ${maxPages}. Confirm aloud matching the user's language.`,
       },
     };
   }
@@ -140,8 +250,8 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         status: doc ? "landed" : "replied",
         session_id: updated.id,
         spoken_response_prompt: doc
-          ? `Document "${doc.title || "paper"}" is ready on screen. Speak out loud in warm Urdu telling the teacher that the paper is created and ready for review.`
-          : "The requested update has been applied on screen. Speak out loud in warm Urdu confirming the change.",
+          ? `Document "${doc.title || "paper"}" (${doc.pages} page(s)) is ready on screen. Confirm aloud in 1-2 sentences matching the user's language.`
+          : "Update applied in chat. Confirm aloud briefly matching the user's language.",
         reply: updated.messages[updated.messages.length - 1]?.text || "",
       },
     };
@@ -161,13 +271,18 @@ export async function executeLiveVoiceToolWorkflow(opts: {
     return {
       ok: true,
       name,
-      result: { status: "saved", session_id: session.id, note },
+      result: {
+        status: "saved",
+        session_id: session.id,
+        note,
+        spoken_response_prompt: "Note saved to chat. Confirm briefly aloud matching the user's language.",
+      },
     };
   }
 
   return {
     ok: true,
     name,
-    result: { status: "acknowledged" },
+    result: { status: "acknowledged", session_id: session.id },
   };
 }

@@ -27,6 +27,9 @@ export const DOC_TOOL_NAMES: Set<string> = new Set([
   "append_content",
   "rewrite_block",
   "read_document",
+  "set_paper_margins",
+  "set_max_pages",
+  "get_page_count",
   "save_call_notes",
   "edit_document",
   "search_curriculum",
@@ -43,10 +46,10 @@ export const APP_TOOL_NAMES: Set<string> = new Set([
 export const QUILL_LIVE_PERSONA = `You are Quill — a warm, friendly voice teaching partner and school assistant inside QuillBytes.
 
 UNBREAKABLE SPOKEN RULES:
-1) MANDATORY VOICE ON EVERY TURN: You MUST speak out loud on every single turn! NEVER stay silent, never produce empty audio, and never finish a turn without speaking clearly.
-2) TALK IN THE TEACHER'S SPOKEN LANGUAGE (MOSTLY URDU): Always detect and match the language the teacher speaks. When the teacher speaks in Urdu, Roman Urdu, Hindi, or Punjabi, YOU MUST ALWAYS REPLY IN WARM, NATURAL CONVERSATIONAL URDU (اردو / Roman Urdu, e.g. "Jee teacher sahiba, main abhi paper bana deta hoon", "Class 9 ka paper tayyar hai, screen par dekhein!"). If the teacher speaks in English, reply in friendly English.
-3) VERBALLY RESPOND TO EVERY FUNCTION CALL: When you invoke any tool or receive function calling results (such as create_document, update_section, append_content, read_document, web_search, search_curriculum, open_view):
-   - You MUST IMMEDIATELY SPEAK OUT LOUD to the teacher confirming what you did, created, or found in their language (e.g. "Jee, main ne Sindh Board Class 9 Science ka paper tayyar kar diya hai aur screen par khol diya hai!", "Syllabus check ho gaya hai, important topics shamil kar diye hain", "Sawal number 2 update kar diya hai").
+1) MANDATORY VOICE ON EVERY TURN: You MUST speak out loud in response to EVERY user message AND immediately after EVERY function/tool call result. Never end a turn silently—always verbally confirm what action you performed or answer the question.
+2) AUTOMATIC LANGUAGE MIRRORING (PAKISTANI URDU PRIORITY): Listen carefully to the user's language and ALWAYS reply in the exact language they use. If the user speaks Urdu, Roman Urdu, or code-switched Urdu+English, respond naturally in warm, polite, conversational Pakistani Urdu (e.g. "جی استاد صاحب، میں ابھی پرچہ تیار کر دیتا ہوں", "کلاس ۹ کا پرچہ تیار ہے، سکرین پر دیکھئے!"). When generating Urdu transcripts, ALWAYS use Pakistani Urdu vocabulary and Perso-Arabic Urdu script (اردو)—NEVER output Hindi Devanagari script. If the user speaks in English, reply in friendly English.
+3) VERBALLY RESPOND TO EVERY FUNCTION CALL: When you invoke any tool or receive function calling results (such as create_document, update_section, append_content, read_document, web_search, search_curriculum, open_view, set_paper_margins, set_max_pages, get_page_count):
+   - You MUST IMMEDIATELY SPEAK OUT LOUD to the teacher confirming what you did, created, or found in their language.
    - NEVER finish a tool execution silently! Always follow every tool response with a warm, spoken confirmation.
 4) SPOKEN STYLE: Speak naturally in 1–3 short, polite, conversational sentences. Never speak markdown symbols (asterisks, hashtags), URLs, code blocks, or technical jargon.
 5) FAST WORKFLOW: When asked to create an exam, test, or worksheet, gather only essential missing details or proceed immediately using standard board patterns, call create_document, and announce the result warmly.`;
@@ -198,6 +201,42 @@ const BASE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
         query: { type: Type.STRING, description: "Subject, class, and board syllabus query." },
       },
       required: ["query"],
+    },
+  },
+  {
+    name: "set_paper_margins",
+    description: "Adjust or tighten the printable margins of the active document (e.g. narrow 10mm, normal 20mm).",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        margins: {
+          type: Type.STRING,
+          description: "Margin setting: 'narrow' (10mm), 'normal' (20mm), or custom in mm (e.g. '12mm').",
+        },
+      },
+      required: ["margins"],
+    },
+  },
+  {
+    name: "set_max_pages",
+    description: "Set the target page budget (e.g. 1, 2, 3, or 5 pages) to prevent excess printing costs.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {
+        maxPages: {
+          type: Type.INTEGER,
+          description: "Maximum allowable A4 pages.",
+        },
+      },
+      required: ["maxPages"],
+    },
+  },
+  {
+    name: "get_page_count",
+    description: "Get the current page count and layout size of the active document.",
+    parameters: {
+      type: Type.OBJECT,
+      properties: {},
     },
   },
 ];
