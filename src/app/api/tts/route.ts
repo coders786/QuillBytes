@@ -19,7 +19,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const { ai } = getAiClient();
+    const { ai } = getAiClient(req);
     const { wav, voice, model } = await synthesizeSpeechWorkflow(ai, {
       text,
       voice: body.voice,

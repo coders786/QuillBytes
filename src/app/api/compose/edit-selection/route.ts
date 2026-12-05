@@ -18,7 +18,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const { ai } = getAiClient();
+    const { ai } = getAiClient(req);
     const replacement = await rewriteSelectionWorkflow(
       ai,
       body.text || "",

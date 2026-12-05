@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server";
 import { runTopicRadarWorkflow } from "@/lib/server/ai/groundingWorkflow";
-import { formatAiError, getAiClient } from "@/lib/server/ai/models";
+import {
+  extractApiKeyFromRequest,
+  formatAiError,
+  getAiClient,
+  resolveServerApiKey,
+} from "@/lib/server/ai/models";
 
 export const dynamic = "force-dynamic";
 
@@ -14,12 +19,13 @@ export async function GET(req: Request) {
     return NextResponse.json({ status: "empty", videos: [], pdfs: [], cached: false });
   }
 
-  if (!(process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || "").trim()) {
+  const clientKey = extractApiKeyFromRequest(req);
+  if (!resolveServerApiKey(clientKey)) {
     return NextResponse.json({ status: "unconfigured", videos: [], pdfs: [], cached: false });
   }
 
   try {
-    const { ai } = getAiClient();
+    const { ai } = getAiClient(clientKey);
     const res = await runTopicRadarWorkflow(ai, { topic, classLevel, subject });
     return NextResponse.json(res);
   } catch (err) {

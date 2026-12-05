@@ -21,7 +21,7 @@ export async function GET(req: Request) {
   const t0 = Date.now();
 
   try {
-    const { ai } = getAiClient();
+    const { ai } = getAiClient(req);
     const resp = await ai.models.generateContent({
       model: smartPing.model,
       contents: "Reply with exactly: ENGINE_OK",

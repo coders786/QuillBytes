@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { executeLiveVoiceToolWorkflow } from "@/lib/server/ai/liveToolWorkflow";
-import { formatAiError } from "@/lib/server/ai/models";
+import { extractApiKeyFromRequest, formatAiError } from "@/lib/server/ai/models";
 import { getInstitutionId } from "@/lib/server/store";
 
 export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   const institutionId = getInstitutionId(req);
+  const clientKey = extractApiKeyFromRequest(req);
   const callSessionId = (req.headers.get("x-call-session") || "").trim();
   const body = (await req.json().catch(() => ({}))) as {
     name?: string;
@@ -33,6 +34,7 @@ export async function POST(req: Request) {
       model: body.model,
       paperModel: body.paper_model,
       thinkingLevel: body.thinking_level,
+      apiKey: clientKey,
     });
     if (res.ok === false && res.error) {
       return NextResponse.json(res, { status: 400 });

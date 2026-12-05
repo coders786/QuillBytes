@@ -18,7 +18,7 @@ export async function POST(req: Request) {
   }
 
   try {
-    const { ai } = getAiClient();
+    const { ai } = getAiClient(req);
     const suggestion = await detectFormatWorkflow(ai, {
       image_data_url: body.image_data_url,
       text: body.text,

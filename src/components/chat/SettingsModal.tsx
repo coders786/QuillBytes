@@ -21,6 +21,7 @@ import {
   PlayCircle,
   RefreshCw,
   School,
+  ShieldAlert,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -28,14 +29,18 @@ import {
   UserRound,
   Volume2,
   X,
+  EyeOff,
+  KeyRound,
 } from "@/components/icons";
 import {
   CHAT_MODELS,
   PAPER_MODELS,
   THINKING_LEVELS,
+  getByokKey,
   getProfile,
   onboardingLabel,
   saveProfile,
+  setByokKey,
   updateTeacherMemory,
   type TeacherMemoryProfile,
   type TeacherProfile,
@@ -59,9 +64,12 @@ import {
 } from "@/lib/geminiVoice";
 import type { GoogleAccountUser } from "@/hooks/useGoogleAccount";
 
+export type Tab = "profile" | "aikey" | "models" | "voice" | "memory" | "account" | "backup" | "about";
+
 interface Props {
   open: boolean;
   onClose: () => void;
+  initialTab?: Tab;
   onRedoProfile?: () => void;
   memoryProfile?: TeacherMemoryProfile | null;
   memoryCurrent?: Record<string, unknown> | null;
@@ -94,11 +102,10 @@ interface Props {
 const inputCls =
   "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition";
 
-type Tab = "account" | "profile" | "memory" | "voice" | "backup" | "models" | "about";
-
 export default function SettingsModal({
   open,
   onClose,
+  initialTab,
   onRedoProfile,
   memoryProfile,
   memoryCurrent,
@@ -143,23 +150,79 @@ export default function SettingsModal({
 
   const [clearArm, setClearArm] = useState(false);
   const [clearBusy, setClearBusy] = useState(false);
-  const [copiedDomain, setCopiedDomain] = useState<string | null>(null);
+  const [byokInput, setByokInput] = useState("");
+  const [byokSavedKey, setByokSavedKey] = useState("");
+  const [showKeyText, setShowKeyText] = useState(false);
+  const [keyTesting, setKeyTesting] = useState(false);
+  const [keyTestResult, setKeyTestResult] = useState<{ ok: boolean; message: string } | null>(null);
   const paneScrollRef = useRef<HTMLDivElement | null>(null);
 
-  const handleCopyDomain = (val: string) => {
-    if (typeof navigator !== "undefined" && navigator.clipboard) {
-      void navigator.clipboard.writeText(val);
-      setCopiedDomain(val);
-      setTimeout(() => setCopiedDomain(null), 2500);
+  const handleSaveByokKey = () => {
+    const trimmed = byokInput.trim();
+    if (trimmed && trimmed.length < 20) {
+      flashLine("API key kam az kam 20 huroof ki honi chahiye", true);
+      return;
     }
+    setByokKey(trimmed);
+    setByokSavedKey(trimmed);
+    setByokInput(trimmed);
+    setKeyTestResult(null);
+    flashLine(trimmed ? "Gemini key mehfooz ho gayi!" : "Key hata di gayi", false);
+  };
+
+  const handleTestByokKey = async () => {
+    const candidate = byokInput.trim() || byokSavedKey;
+    if (!candidate) {
+      setKeyTestResult({ ok: false, message: "Pehle apni Gemini API key darj karein." });
+      return;
+    }
+    setKeyTesting(true);
+    setKeyTestResult(null);
+    try {
+      const res = await fetch("/api/compose/ping/engine", {
+        headers: { "x-gemini-key": candidate },
+      });
+      const data = await res.json();
+      if (data.ok) {
+        setKeyTestResult({
+          ok: true,
+          message: `Key bilkul theek kaam kar rahi hai! Engine: ${data.model} (${data.elapsed_ms}ms)`,
+        });
+      } else {
+        setKeyTestResult({
+          ok: false,
+          message: `Test na-kaam: ${data.error || "Model se jawab nahi mila"}`,
+        });
+      }
+    } catch (e) {
+      setKeyTestResult({
+        ok: false,
+        message: `Network error: ${e instanceof Error ? e.message : "Server se rabta nahi ho saka"}`,
+      });
+    } finally {
+      setKeyTesting(false);
+    }
+  };
+
+  const handleClearByokKey = () => {
+    setByokKey("");
+    setByokSavedKey("");
+    setByokInput("");
+    setKeyTestResult(null);
+    flashLine("Gemini key hata di gayi", false);
   };
 
   useEffect(() => {
     if (!open) return;
+    const currentKey = getByokKey();
+    setByokSavedKey(currentKey);
+    setByokInput(currentKey);
+    setKeyTestResult(null);
     setTab(
-      typeof window !== "undefined" && window.matchMedia("(min-width: 640px)").matches
-        ? "account"
-        : null
+      initialTab ||
+      (typeof window !== "undefined" && window.matchMedia("(min-width: 640px)").matches
+        ? "profile"
+        : null)
     );
     setProfSave("idle");
     setMemSave("idle");
@@ -169,7 +232,7 @@ export default function SettingsModal({
     setVoiceIdState(getVoiceId());
     setSampleVoice(null);
     setBackupCount(localChatCount());
-  }, [open]);
+  }, [open, initialTab]);
 
   useEffect(() => {
     if (!open) return;
@@ -389,22 +452,144 @@ export default function SettingsModal({
   const memoryHint = memoryFactCount > 0 ? `${memoryFactCount} details saved` : "Abhi khali hai";
   const voiceGender: VoiceGender = genderOfVoiceId(voiceId);
   const voiceHint = `${voiceId} · ${autoSpeak ? "Auto-speak On" : "Button dabane par"}`;
+  const aikeyHint = byokSavedKey ? "Personal Key Active" : "Server Default";
 
-  const fallbackDevHost = "ais-dev-cneahx32ykjiy2gajjsvgd-486013250841.asia-east1.run.app";
-  const detectedHost = typeof window !== "undefined" ? window.location.hostname : fallbackDevHost;
-  const firebaseSettingsUrl = "https://console.firebase.google.com/project/gdp-event-whl7fr/authentication/settings";
-  const cloudRunDomains = (() => {
-    if (detectedHost.startsWith("ais-dev-")) {
-      return [detectedHost, detectedHost.replace(/^ais-dev-/, "ais-pre-")];
-    }
-    if (detectedHost.startsWith("ais-pre-")) {
-      return [detectedHost.replace(/^ais-pre-/, "ais-dev-"), detectedHost];
-    }
-    return [
-      fallbackDevHost,
-      "ais-pre-cneahx32ykjiy2gajjsvgd-486013250841.asia-east1.run.app",
-    ];
-  })();
+  const aikeyPane = (
+    <section aria-label="AI Key (BYOK)" role="tabpanel" className="space-y-4">
+      <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4">
+        <div className="flex items-start gap-3">
+          <span className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 mt-0.5">
+            <KeyRound className="w-5 h-5" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <h3 className="text-[15px] font-bold text-zinc-900">
+              Personal Gemini API Key (BYOK)
+            </h3>
+            <p className="text-[12.5px] text-zinc-600 mt-1 leading-relaxed">
+              Apni zati Gemini API key lagayein. Agar server par quota khatam ho jaye ya 1008 leaked key ka masla aaye, to aap ki apni key se tamam papers aur voice foran chal parenge.
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3">
+        <label htmlFor="byok-key-input" className="block text-[12px] font-bold text-zinc-800">
+          Google Gemini API Key
+        </label>
+        <div className="relative">
+          <input
+            id="byok-key-input"
+            type={showKeyText ? "text" : "password"}
+            value={byokInput}
+            onChange={(e) => setByokInput(e.target.value)}
+            placeholder="AIzaSy... ya AQ...."
+            className="w-full min-h-[46px] rounded-xl border border-zinc-300 bg-white pl-3.5 pr-11 py-2 text-[13px] font-mono text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900 focus:border-transparent transition"
+            autoComplete="off"
+            spellCheck="false"
+          />
+          <button
+            type="button"
+            onClick={() => setShowKeyText((v) => !v)}
+            className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-zinc-400 hover:text-zinc-700 transition cursor-pointer"
+            aria-label={showKeyText ? "Key chupayein" : "Key dikhayein"}
+          >
+            {showKeyText ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 pt-1">
+          <button
+            type="button"
+            onClick={handleSaveByokKey}
+            className="min-h-[44px] px-5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-bold transition flex items-center gap-2 cursor-pointer shadow-xs"
+          >
+            <Check className="w-4 h-4" />
+            Key Save Karein
+          </button>
+
+          <button
+            type="button"
+            onClick={handleTestByokKey}
+            disabled={keyTesting}
+            className="min-h-[44px] px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-bold transition flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+          >
+            {keyTesting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4 text-emerald-600" />}
+            {keyTesting ? "Testing…" : "Key Test Karein"}
+          </button>
+
+          {byokSavedKey && (
+            <button
+              type="button"
+              onClick={handleClearByokKey}
+              className="min-h-[44px] px-3.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[13px] font-bold transition cursor-pointer ml-auto"
+            >
+              Key Mitayein
+            </button>
+          )}
+        </div>
+
+        {keyTestResult && (
+          <div
+            className={`rounded-xl p-3 text-[12px] leading-relaxed border ${
+              keyTestResult.ok
+                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
+                : "bg-red-50 border-red-200 text-red-900"
+            }`}
+          >
+            <div className="flex items-center gap-1.5 font-bold mb-0.5">
+              {keyTestResult.ok ? (
+                <>
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
+                  <span>Key Kamyab Rahi</span>
+                </>
+              ) : (
+                <>
+                  <ShieldAlert className="w-4 h-4 text-red-600" />
+                  <span>Key Test Mein Masla Aaya</span>
+                </>
+              )}
+            </div>
+            <p>{keyTestResult.message}</p>
+          </div>
+        )}
+
+        <div className="pt-2 border-t border-zinc-100 flex items-center justify-between text-[11.5px] text-zinc-500">
+          <span>
+            {byokSavedKey ? (
+              <span className="text-emerald-700 font-bold flex items-center gap-1">
+                <Check className="w-3.5 h-3.5" /> Aap ki zati key active hai
+              </span>
+            ) : (
+              <span>Filhal server ki default key istemal ho rahi hai</span>
+            )}
+          </span>
+          <span className="font-mono text-[11px] text-zinc-400">Browser Safe (Private)</span>
+        </div>
+      </div>
+
+      <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 p-4 space-y-2">
+        <h4 className="text-[13px] font-bold text-zinc-900 flex items-center gap-1.5">
+          <Sparkles className="w-4 h-4 text-emerald-600" />
+          Free Google Gemini API Key lene ka aasan tareeqa:
+        </h4>
+        <ol className="text-[12px] text-zinc-600 space-y-1 list-decimal list-inside leading-relaxed">
+          <li>
+            Google AI Studio kholiye:{" "}
+            <a
+              href="https://aistudio.google.com/app/apikey"
+              target="_blank"
+              rel="noreferrer"
+              className="text-emerald-700 font-bold hover:underline inline-flex items-center gap-0.5"
+            >
+              aistudio.google.com/app/apikey <ExternalLink className="w-3 h-3" />
+            </a>
+          </li>
+          <li>Apne Google account se sign-in kar ke <strong>&quot;Create API key&quot;</strong> dabayein.</li>
+          <li>Key copy kar ke upar wale box mein paste karein aur <strong>&quot;Key Save Karein&quot;</strong> dabayein.</li>
+        </ol>
+      </div>
+    </section>
+  );
 
   const accountPane = (
     <section aria-label="Account" role="tabpanel" className="space-y-4">
@@ -512,113 +697,18 @@ export default function SettingsModal({
         )}
       </div>
 
-      {/* Firebase Domain Authorization Assistance Box */}
-      <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3">
-        <div className="flex items-center justify-between gap-2">
-          <h4 className="text-[13.5px] font-bold text-zinc-900 flex items-center gap-2">
-            <ShieldCheck className="w-4 h-4 text-emerald-600" />
-            Firebase Domain Authorization
-          </h4>
-          <a
-            href={firebaseSettingsUrl}
-            target="_blank"
-            rel="noreferrer"
-            className="inline-flex items-center gap-1 text-[11.5px] font-bold text-emerald-700 hover:text-emerald-800 hover:underline"
-          >
-            Open Firebase Console <ExternalLink className="w-3.5 h-3.5" />
-          </a>
-        </div>
-
-        <p className="text-[12px] text-zinc-600 leading-relaxed">
-          Google OAuth requires the app&apos;s active web domain to be registered in your Firebase project&apos;s <strong>Authorized domains</strong> list.
+      {/* Cloud Vault & Privacy Protection Card */}
+      <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-2.5 shadow-xs">
+        <h4 className="text-[13.5px] font-bold text-zinc-900 flex items-center gap-2">
+          <ShieldCheck className="w-4 h-4 text-emerald-600" />
+          Mehfooz Cloud &amp; Local Storage
+        </h4>
+        <p className="text-[12.5px] text-zinc-600 leading-relaxed">
+          QuillBytes aap ke imtehani papers ko aap ke browser ke Local Vault mein bilkul mehfooz rakhta hai. Google sign-in karne se aap ke papers dusre devices par bhi auto-sync ho jate hain.
         </p>
-
-        {/* Current Active Domain badge with 1-click copy */}
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 p-2.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-500">
-              Active Hostname
-            </span>
-            <button
-              type="button"
-              onClick={() => handleCopyDomain(detectedHost)}
-              className="px-2.5 py-1 rounded-lg border border-zinc-300 bg-white hover:bg-zinc-100 text-[11px] font-bold text-zinc-800 flex items-center gap-1.5 transition cursor-pointer"
-            >
-              {copiedDomain === detectedHost ? (
-                <>
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                  <span>Copied!</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3.5 h-3.5 text-zinc-500" />
-                  <span>Copy Active Domain</span>
-                </>
-              )}
-            </button>
-          </div>
-          <div className="font-mono text-[12px] text-zinc-800 break-all select-all bg-white px-2.5 py-1.5 rounded-lg border border-zinc-200">
-            {detectedHost}
-          </div>
-        </div>
-
-        {/* Deployment Domains */}
-        <div className="space-y-1.5 pt-1">
-          <div className="flex items-center justify-between gap-2">
-            <p className="text-[11px] font-bold text-zinc-700">Applet Cloud Run Domains:</p>
-            <button
-              type="button"
-              onClick={() => handleCopyDomain(cloudRunDomains.join("\n"))}
-              className="px-2.5 py-0.5 rounded-lg bg-zinc-100 hover:bg-zinc-200 text-[10.5px] font-bold text-zinc-700 flex items-center gap-1 cursor-pointer transition border border-zinc-200"
-            >
-              {copiedDomain === cloudRunDomains.join("\n") ? (
-                <>
-                  <Check className="w-3 h-3 text-emerald-600" />
-                  <span>Both Copied!</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="w-3 h-3 text-zinc-500" />
-                  <span>Copy Both</span>
-                </>
-              )}
-            </button>
-          </div>
-          <div className="space-y-1">
-            {cloudRunDomains.map((dom) => (
-              <div
-                key={dom}
-                className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-zinc-50 border border-zinc-200 text-[11.5px] font-mono text-zinc-700"
-              >
-                <span className="truncate">{dom}</span>
-                <button
-                  type="button"
-                  onClick={() => handleCopyDomain(dom)}
-                  className="px-2 py-0.5 rounded bg-white border border-zinc-200 hover:bg-zinc-100 text-[10.5px] font-sans font-semibold text-zinc-700 flex items-center gap-1 shrink-0 cursor-pointer"
-                >
-                  {copiedDomain === dom ? (
-                    <>
-                      <Check className="w-3 h-3 text-emerald-600" />
-                      <span>Copied</span>
-                    </>
-                  ) : (
-                    <>
-                      <Copy className="w-3 h-3 text-zinc-500" />
-                      <span>Copy</span>
-                    </>
-                  )}
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 3-Step Setup Instructions */}
-        <div className="rounded-xl bg-amber-50/70 border border-amber-200/80 p-3 text-[11.5px] text-amber-900 space-y-1">
-          <p className="font-bold text-amber-950">How to authorize in 30 seconds:</p>
-          <p>1. Click <strong>Open Firebase Console</strong> above.</p>
-          <p>2. In the <strong>Authorized domains</strong> section, click <strong>Add domain</strong>.</p>
-          <p>3. Paste the domain copied above and click <strong>Done</strong>.</p>
+        <div className="pt-2 border-t border-zinc-100 flex items-center justify-between text-[11.5px] text-zinc-500">
+          <span>Local Vault: <strong className="text-zinc-700">quillbytes-vault</strong></span>
+          <span className="text-emerald-700 font-medium">✓ Offline Ready</span>
         </div>
       </div>
     </section>
@@ -715,23 +805,22 @@ export default function SettingsModal({
           <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
         </button>
 
-        <a
-          href="/thinking-remodel.md"
-          target="_blank"
-          rel="noreferrer"
-          className="min-h-[48px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition"
+        <button
+          type="button"
+          onClick={() => setTab("aikey")}
+          className="min-h-[48px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition cursor-pointer"
         >
-          <Eye className="w-4 h-4 text-zinc-600 shrink-0" />
+          <KeyRound className="w-4 h-4 text-zinc-600 shrink-0" />
           <span className="min-w-0 flex-1">
             <span className="block text-[13.5px] font-semibold text-zinc-800 leading-tight">
-              Takneeki Tafseel (Notes)
+              AI Key — {byokSavedKey ? "Personal Key Active" : "Server Default"}
             </span>
             <span className="block text-[12px] text-zinc-600 leading-tight mt-px">
-              System aur paper tayyari ka tareeqa
+              Apni Google Gemini API key set ya tabdeel karein
             </span>
           </span>
-          <ExternalLink className="w-4 h-4 text-zinc-500 shrink-0" />
-        </a>
+          <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+        </button>
       </div>
     </section>
   );
@@ -1209,16 +1298,18 @@ export default function SettingsModal({
     hint: () => string;
   }[] = [
     { id: "account", label: "Account", icon: ShieldCheck, hint: () => accountHint },
-    { id: "profile", label: "Profile & School", icon: UserRound, hint: () => profileHint },
-    { id: "memory", label: "Saved Memory", icon: Brain, hint: () => memoryHint },
-    { id: "voice", label: "Voice", icon: Volume2, hint: () => voiceHint },
-    { id: "backup", label: "Backup", icon: Download, hint: () => backupHint },
+    { id: "aikey", label: "AI Key (BYOK)", icon: KeyRound, hint: () => aikeyHint },
     { id: "models", label: "AI Model", icon: BrainCircuit, hint: () => modelsHint },
+    { id: "profile", label: "Profile & School", icon: UserRound, hint: () => profileHint },
+    { id: "voice", label: "Voice", icon: Volume2, hint: () => voiceHint },
+    { id: "memory", label: "Saved Memory", icon: Brain, hint: () => memoryHint },
+    { id: "backup", label: "Backup", icon: Download, hint: () => backupHint },
     { id: "about", label: "About", icon: School, hint: () => "Syed Shah Bajid" },
   ];
 
   const PANE: Record<Tab, React.ReactNode> = {
     account: accountPane,
+    aikey: aikeyPane,
     profile: profilePane,
     memory: memoryPane,
     voice: voicePane,
@@ -1229,6 +1320,7 @@ export default function SettingsModal({
 
   const PANE_LABEL: Record<Tab, string> = {
     account: "Account",
+    aikey: "AI Key (BYOK)",
     profile: "Profile & School",
     memory: "Saved Memory",
     voice: "Voice",

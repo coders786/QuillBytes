@@ -857,6 +857,7 @@ export default function ChatPage() {
   const [savedOpen, setSavedOpen] = useState(false);
   // SETTINGS (profile + Bring your Own Key) — one calm home, in the header.
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [settingsInitialTab, setSettingsInitialTab] = useState<"profile" | "aikey" | "models" | "voice" | "memory" | "account" | "backup" | "about" | undefined>(undefined);
   // THE VISIBLE MODEL SELECTOR (#96): one tap from the header opens the
   // brains sheet — the buried Settings ▸ Advanced fold is no longer the
   // only door to a stronger engine.
@@ -5175,6 +5176,10 @@ export default function ChatPage() {
               chatModel={chatModel}
               paperModel={paperModel}
               thinkingLevel={thinkingLevel}
+              onOpenSettings={() => {
+                setSettingsInitialTab("aikey");
+                setSettingsOpen(true);
+              }}
               onStatusUpdate={(msg) => setVoiceStatus(msg)}
               onSessionRefresh={(sid) => {
                 if (!sid) return;
@@ -5248,7 +5253,6 @@ export default function ChatPage() {
               onHandoff={(text) => {
                 setInput((prev) => (prev.trim() ? `${prev.replace(/\s+$/, "")}\n\n${text}` : text));
               }}
-              onOpenSettings={() => setSettingsOpen(true)}
               onAppTool={executeAppTool}
             />
 
@@ -5708,7 +5712,11 @@ export default function ChatPage() {
 
       <SettingsModal
         open={settingsOpen}
-        onClose={() => setSettingsOpen(false)}
+        initialTab={settingsInitialTab}
+        onClose={() => {
+          setSettingsOpen(false);
+          setSettingsInitialTab(undefined);
+        }}
         onRedoProfile={handleRedoProfile}
         chatModel={chatModel}
         paperModel={paperModel}

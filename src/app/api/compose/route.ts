@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import type { ComposeFilePayload, ComposeRestorePayload } from "@/lib/api";
-import { extractStatusCode } from "@/lib/server/ai/models";
+import { extractApiKeyFromRequest, extractStatusCode } from "@/lib/server/ai/models";
 import {
   emptyIntake,
   runOrchestratedTurnWorkflow,
@@ -94,6 +94,7 @@ export async function POST(req: Request) {
         model: body.model,
         paperModel: body.paper_model,
         thinkingLevel: body.thinking_level,
+        apiKey: extractApiKeyFromRequest(req),
         memoryIndex: body.memory_index,
         template: body.template,
         templateBaseHtml: body.template_base_html,

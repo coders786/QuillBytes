@@ -10,7 +10,7 @@
  * `gemini-2.5-flash-native-audio-latest` fallbacks), keeping API credentials strictly server-side.
  */
 
-import { getGuestId } from "@/lib/api";
+import { getByokKey, getGuestId } from "@/lib/api";
 import { getVoiceId } from "@/lib/geminiVoice";
 
 export type LivePhase = "idle" | "checking" | "connecting" | "live" | "ended" | "error";
@@ -106,6 +106,8 @@ function liveBridgeSocketUrl(opts: {
   if (opts.thinkingLevel && opts.thinkingLevel !== "auto") {
     params.set("thinkingLevel", opts.thinkingLevel);
   }
+  const byok = getByokKey();
+  if (byok) params.set("key", byok);
   return `${proto}//${window.location.host}/api/voice/live/ws?${params.toString()}`;
 }
 
@@ -423,14 +425,14 @@ export class QuillLiveEngine {
     this.transcript = [];
     this.liveStart = Date.now();
     this.cb.onPhase("checking");
-    this.cb.onStatus("Awaaz check ho rahi hai…");
+    this.cb.onStatus("Checking audio…");
 
     const ctx = this.ensureOutputCtx();
     if (!ctx) {
       this.stopped = true;
       this.cb.onPhase("error");
       this.cb.onError(
-        "Browser ka audio system shuru nahi ho saka.",
+        "Browser audio could not be initialized.",
         "audio"
       );
       return;
@@ -445,10 +447,13 @@ export class QuillLiveEngine {
     });
 
     this.cb.onPhase("connecting");
-    this.cb.onStatus("Awaaz jor raha hoon…");
+    this.cb.onStatus("Connecting…");
 
     try {
-      const capRes = await fetch("/api/voice/live/capabilities");
+      const capHeaders: Record<string, string> = {};
+      const byok = getByokKey();
+      if (byok) capHeaders["x-gemini-key"] = byok;
+      const capRes = await fetch("/api/voice/live/capabilities", { headers: capHeaders });
       if (capRes.ok) {
         const cap = (await capRes.json()) as {
           supported?: boolean;
@@ -461,7 +466,7 @@ export class QuillLiveEngine {
           this.teardown();
           this.cb.onPhase("error");
           this.cb.onError(
-            cap.reason || "Live awaaz is waqt band hai — chat se kaam chalaein.",
+            cap.reason || "Live voice is unavailable right now — please use chat.",
             "no-key"
           );
           return;
@@ -471,7 +476,7 @@ export class QuillLiveEngine {
       /* proceed to WebSocket bridge */
     }
 
-    this.cb.onStatus("Mic khol raha hoon…");
+    this.cb.onStatus("Opening microphone…");
     try {
       this.micStream = await navigator.mediaDevices.getUserMedia({
         audio: {
@@ -487,13 +492,13 @@ export class QuillLiveEngine {
       this.cb.onPhase("error");
       if (name === "NotAllowedError" || name === "SecurityError") {
         this.cb.onError(
-          "Mic ki ijazat nahi mili — browser settings mein Microphone allow karein.",
+          "Microphone permission denied — allow microphone access in browser settings.",
           "not-allowed"
         );
       } else if (name === "NotFoundError" || name === "OverconstrainedError") {
-        this.cb.onError("Is device par mic nahi mila.", "no-device");
+        this.cb.onError("No microphone detected on this device.", "no-device");
       } else {
-        this.cb.onError("Mic chalu nahi ho saka.", name || "mic");
+        this.cb.onError("Could not start microphone.", name || "mic");
       }
       return;
     }
@@ -513,7 +518,7 @@ export class QuillLiveEngine {
       if (Date.now() - this.liveStart >= LIVE_CAP_MS) break;
       this.pendingContext = true;
       this.cb.onPhase("connecting");
-      this.cb.onStatus(`Dobara jor raha hoon (${legs + 1})…`);
+      this.cb.onStatus(`Reconnecting (${legs + 1})…`);
     }
     if (!this.stopped) this.end("cap");
   }
@@ -563,12 +568,12 @@ export class QuillLiveEngine {
           return;
         }
         if (code || message) {
-          this.failLeg(message || "Awaaz ka rabta toot gaya.", code || "ws-error");
+          this.failLeg(message || "Voice connection lost.", code || "ws-error");
           resolve("done");
           return;
         }
         if (!opened) {
-          this.failLeg("Awaaz ka rabta khul nahi saka.", "ws-error");
+          this.failLeg("Could not open voice connection.", "ws-error");
           resolve("done");
           return;
         }
@@ -577,7 +582,7 @@ export class QuillLiveEngine {
         } else {
           this.silentLegs += 1;
           if (this.silentLegs === 2) {
-            this.cb.onStatus("Jura hua hai — aap ke bolne ka intezar…");
+            this.cb.onStatus("Connected — waiting for speech…");
           }
         }
         this.legHadContent = false;
@@ -586,7 +591,7 @@ export class QuillLiveEngine {
 
       this.setupTimer = window.setTimeout(() => {
         if (!opened || !this.setupSeen) {
-          settle("done", "timeout", "Awaaz shuru hone mein zyada waqt lag gaya — dobara koshish karein.");
+          settle("done", "timeout", "Voice connection timed out — please retry.");
         }
       }, SETUP_TIMEOUT_MS);
 
@@ -637,7 +642,7 @@ export class QuillLiveEngine {
             window.clearTimeout(this.setupTimer);
             if (msg.model) this.cb.onModelChange?.(String(msg.model));
             this.cb.onPhase("live");
-            this.cb.onStatus("Sun raha hoon — boliye…");
+            this.cb.onStatus("Listening…");
             if (this.sessionContext) {
               this.sendWorkspaceContextFrame(this.sessionContext);
             }
@@ -681,7 +686,7 @@ export class QuillLiveEngine {
               this.inFlightTools.delete(cid);
             }
           }
-          this.cb.onStatus("Sun raha hoon — boliye…");
+          this.cb.onStatus("Listening…");
           return;
         }
 
@@ -728,7 +733,7 @@ export class QuillLiveEngine {
           this.legHadContent = true;
           this.bargeDropUntil = 0;
           this.stopPlayback(false);
-          this.cb.onStatus("Sun raha hoon — boliye…");
+          this.cb.onStatus("Listening…");
           return;
         }
 
@@ -737,7 +742,7 @@ export class QuillLiveEngine {
           this.bargeDropUntil = 0;
           this.settleTurn();
           if (this.playQueue.length === 0) {
-            this.cb.onStatus("Sun raha hoon — boliye…");
+            this.cb.onStatus("Listening…");
           }
           return;
         }
@@ -748,10 +753,10 @@ export class QuillLiveEngine {
           if (ist === "IN_PROGRESS") {
             this.bargeDropUntil = 0;
             this.settleTurn();
-            this.cb.onStatus("Soch raha hoon…");
+            this.cb.onStatus("Thinking…");
             this.cb.onInteractionStatus?.("IN_PROGRESS");
           } else if (ist === "IDLE") {
-            this.cb.onStatus("Sun raha hoon — boliye…");
+            this.cb.onStatus("Listening…");
             this.cb.onInteractionStatus?.("IDLE");
           }
         }
@@ -803,12 +808,12 @@ export class QuillLiveEngine {
   }
 
   private statusForDocTool(name: string): string {
-    if (name === "create_document") return "Paper ban raha hai…";
-    if (name === "read_document" || name === "get_page_count") return "Paper parh raha hoon…";
-    if (name === "get_session_context") return "Context dekh raha hoon…";
-    if (name === "search_curriculum" || name === "web_search") return "Maloomat dhoondh raha hoon…";
-    if (name === "set_paper_margins" || name === "set_max_pages") return "Safha set ho raha hai…";
-    return "Paper badal raha hoon…";
+    if (name === "create_document") return "Generating document…";
+    if (name === "read_document" || name === "get_page_count") return "Reading document…";
+    if (name === "get_session_context") return "Checking workspace…";
+    if (name === "search_curriculum" || name === "web_search") return "Searching information…";
+    if (name === "set_paper_margins" || name === "set_max_pages") return "Updating layout…";
+    return "Updating document…";
   }
 
   private async runSingleTool(
@@ -899,13 +904,13 @@ export class QuillLiveEngine {
           session_id: nextSessionId,
           origin: "live",
         });
-        this.cb.onStatus("Paper tayyar hai");
+        this.cb.onStatus("Document ready");
       } else if (resultSessionId) {
         if (!this.sessionId) {
           this.sessionId = resultSessionId;
         }
         this.cb.onSessionRefresh?.(resultSessionId);
-        this.cb.onStatus("Chat update ho gayi");
+        this.cb.onStatus("Workspace updated");
       }
     }
 
@@ -983,6 +988,8 @@ export class QuillLiveEngine {
         "Content-Type": "application/json",
         "X-Institution-Id": getGuestId(),
       };
+      const byok = getByokKey();
+      if (byok) headers["x-gemini-key"] = byok;
       if (this.sessionId) headers["X-Call-Session"] = this.sessionId;
       const res = await fetch("/api/voice/tools/execute", {
         method: "POST",
@@ -1111,7 +1118,7 @@ export class QuillLiveEngine {
             if (this.bargeSpeechFrames >= 2) {
               this.bargeSpeechFrames = 0;
               this.stopPlayback(true);
-              this.cb.onStatus("Sun raha hoon — boliye…");
+              this.cb.onStatus("Listening…");
             }
           } else {
             this.bargeSpeechFrames = Math.max(0, this.bargeSpeechFrames - 1);
@@ -1126,7 +1133,7 @@ export class QuillLiveEngine {
 
       this.sliceTimer = window.setInterval(() => this.drainPending(), SLICE_MS);
     } catch {
-      this.cb.onStatus("Mic stream mehdood hai");
+      this.cb.onStatus("Mic stream limited");
     }
   }
 
@@ -1234,7 +1241,7 @@ export class QuillLiveEngine {
     if (reason === "cap") {
       this.transcript.push({
         who: "quill",
-        text: "Awaaz ka waqt poora ho gaya — ab aap chat mein likh kar jari rakh sakte hain.",
+        text: "Voice session limit reached — continue anytime in chat.",
       });
     }
     this.stop();

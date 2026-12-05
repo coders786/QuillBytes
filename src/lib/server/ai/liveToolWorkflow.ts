@@ -26,15 +26,16 @@ export async function executeLiveVoiceToolWorkflow(opts: {
   model?: string;
   paperModel?: string;
   thinkingLevel?: string;
+  apiKey?: string | null;
 }): Promise<Record<string, unknown>> {
-  const { institutionId, targetSessionId, name, args, model, paperModel, thinkingLevel } = opts;
+  const { institutionId, targetSessionId, name, args, model, paperModel, thinkingLevel, apiKey } = opts;
 
   if (name === "search_curriculum" || name === "web_search") {
     const query = String(args.query || args.topic || args.prompt || "").trim();
     if (!query) {
       return { ok: false, error: "query required" };
     }
-    const { ai } = getAiClient();
+    const { ai } = getAiClient(apiKey);
     const sr = await runSearchGroundingWorkflow(ai, {
       query,
       allowDegrade: true,
@@ -304,6 +305,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       model: model || "auto",
       paperModel: paperModel || "auto",
       thinkingLevel: thinkingLevel || "auto",
+      apiKey,
       images: [],
       files: [],
       emit: () => {},

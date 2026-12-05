@@ -54,6 +54,7 @@ export interface TurnRequestInput {
   model?: string;
   paperModel?: string;
   thinkingLevel?: string;
+  apiKey?: string | null;
   template?: string;
   templateBaseHtml?: string;
   memoryIndex?: Array<Record<string, unknown>>;
@@ -423,6 +424,7 @@ export async function runOrchestratedTurnWorkflow(
     model,
     paperModel,
     thinkingLevel,
+    apiKey,
     template,
     templateBaseHtml,
     memoryIndex,
@@ -430,7 +432,7 @@ export async function runOrchestratedTurnWorkflow(
     emit,
   } = params;
 
-  const { ai } = getAiClient();
+  const { ai } = getAiClient(apiKey);
   const existingDoc = isDocumentArtifact(session.document) ? session.document : null;
   const priorMessagesCount = session.messages.length;
 

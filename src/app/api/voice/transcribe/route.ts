@@ -6,7 +6,7 @@ export const dynamic = "force-dynamic";
 
 export async function POST(req: Request) {
   try {
-    const { ai } = getAiClient();
+    const { ai } = getAiClient(req);
     const fd = await req.formData();
     const audio = fd.get("audio");
     const mimeRaw = String(fd.get("mime") || "").trim().toLowerCase();

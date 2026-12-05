@@ -104,11 +104,13 @@ test("extended-thinking 3.8 Live model sets Behavior.NON_BLOCKING, ThinkingLevel
 test("isLiveModelFallbackWorthy and formatLiveBridgeError classify bridge failures", () => {
   assert.equal(isLiveModelFallbackWorthy("404 model not found"), true);
   assert.equal(isLiveModelFallbackWorthy("1008 policy violation"), true);
+  assert.equal(isLiveModelFallbackWorthy("1008 Your API key was reported as leaked"), false);
   assert.equal(isLiveModelFallbackWorthy("1007 Thinking level must be specified"), true);
   assert.equal(isLiveModelFallbackWorthy("1011 You exceeded your current quota"), true);
   assert.equal(isLiveModelFallbackWorthy("normal socket close"), false);
 
   assert.equal(formatLiveBridgeError("429", "quota exceeded").code, "429");
+  assert.equal(formatLiveBridgeError("1008", "Your API key was reported as leaked").code, "key-leaked");
   const noKey = formatLiveBridgeError("no-key");
   assert.equal(noKey.code, "no-key");
   assert.doesNotMatch(noKey.message, /Settings\s*>/i);

@@ -1,98 +1,106 @@
 # QuillBytes
 
-**Low-Cost School Document Studio & Exam Digitization AI**
-*Built by **Syed Shah Bajid** for the **Gulberg Town Science Fair 2026** as an affordable solution to the high cost of school paper digitizing, OCR, and bilingual exam preparation.*
+> **Low-Cost Bilingual School Document Studio & Exam Digitization AI**  
+> *Built and engineered by **Syed Shah Bajid** for the **Gulberg Town Science Fair 2026** (Educational Technology & Low-Cost Inclusion category).*
 
-Turn prompts, photos, and handwritten PDFs into print-ready A4 documents by chat or voice.
-
----
-
-## What It Does
-
-- **Chat & Paper Builder**: Generate exam papers, worksheets, notes, and letters formatted to exact A4 bounds.
-- **Voice Pen (`QuillLive`)**: Real-time WebSocket voice assistant with acoustic wave visualization, live status updates, and direct document commands.
-- **Model Selector**: Pick between **Smart Auto**, **Gemini 3.1 Lite**, **Gemini 3.5**, **Gemini 3.6**, **Gemini 3.7**, **Gemini 3.8**, and **Gemini 4**, plus thinking depth.
-- **Photo & PDF Rebuilds**: Upload scans or paste files directly into the prompt bar to extract questions, match layouts, or merge PDFs.
-- **Google Login & Cloud Sync**: Optional Google Sign-In via Firebase Auth to sync profile defaults and generated documents in Firestore (`Settings → Account`), alongside offline JSON backup export/import.
-- **Memory & Rules**: Persistent class/board/subject defaults (`Settings → Memory`) and extraction rules (`/memory`).
-- **One-Click Exports**: Print-exact PDF, editable Word (`.docx`), PNG snapshots, and browser share sheet support.
+Turn voice prompts, handwritten drafts, and mobile photos into print-ready A4 examination papers and bilingual school documents in seconds.
 
 ---
 
-## Stack
+## ⚡ Key Highlights
+
+- **🎙️ Real-Time Voice Pen (`QuillLive`)**  
+  Speak naturally in authentic **Pakistani Urdu**, Roman Urdu, or English. Backed by Google Gemini Live WebSocket streaming with acoustic wave visualization, proactive clarification, and live action feedback (e.g. *📄 Paper tayyar ho raha hai…*, *✅ Paper screen par aa gaya!*). Specially calibrated to reject Hindi idioms and strictly use authentic Pakistani academic terms (BSEK, FBISE, Punjab, Cambridge).
+
+- **🔑 Bring Your Own Key (BYOK) & Zero-Leak Security**  
+  Teachers can plug in their own free Google AI Studio Gemini API key directly in **Settings → AI Key**. Keys remain encrypted in your browser's private local vault and are never hardcoded or shared. Built-in instant key test ping and automatic fast-fail handling for revoked or leaked `1008` keys.
+
+- **📄 Print-Perfect A4 Typography**  
+  True bilingual layout with native Nastaliq/Arabic fonts (*Amiri*, *Lateef*) and crisp Latin typography. Designed specifically to avoid awkward page breaks, keep headers with first questions, and align marking schemes precisely.
+
+- **📷 Zero-Cost Visual OCR Digitizer**  
+  Upload smartphone camera snaps or scanned PDFs of handwritten tests. The vision pipeline digitizes questions, options, and diagrams into structured, editable question blocks.
+
+- **✂️ Surgical Word & Marks Editor**  
+  Change individual question marks, swap MCQ choices, or tweak phrasing with instant localized updates—no slow, expensive whole-document regenerations.
+
+- **🛡️ Local-First & Offline Resilience**  
+  PWA caching and browser local storage (`quillbytes-vault`) keep exams safe even when school internet drops. Optional Google sign-in enables multi-device cloud synchronization.
+
+---
+
+## 🛠️ Tech Stack
 
 | Layer | Technology |
 | --- | --- |
-| App & API | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4 |
-| Realtime Voice | Node HTTP + WebSocket bridge (`server.ts`) |
-| AI SDK | `@google/genai` (server-side `GEMINI_API_KEY`) |
-| Auth & Sync | Firebase Auth (Google Sign-In) + Cloud Firestore |
-| Document Export | Playwright / Chromium PDF, `jspdf`, `html2canvas`, Word `.docx` |
+| **Frontend** | Next.js 16 (App Router), React 19, TypeScript, Tailwind CSS v4, Motion |
+| **Realtime Voice Bridge** | Node.js HTTP + WebSocket bi-directional relay (`server.ts`) |
+| **AI Models** | `@google/genai` (Gemini 3.5 Flash, 3.6 Flash, 3.1 Lite, 2.5 Flash Lite) |
+| **Persistence** | Browser Local Vault (`quillbytes-vault`) + Firebase Auth & Firestore |
+| **Document Export** | Chromium PDF, Word (`.docx`), PNG rasterization, Web Share API |
 
 ---
 
-## Project Routes
-
-| Route | Purpose |
-| --- | --- |
-| `/` | Main chat workspace, voice pen, A4 preview & model selector |
-| `/dashboard` | Multi-page batch scan upload & processing queue |
-| `/templates` | Saved template formats gallery |
-| `/memory` | Extraction & institutional rule manager |
-| `/api/health` | Runtime health check & configured model status |
-
----
-
-## Setup
+## 🚀 Quick Start
 
 ### 1. Install dependencies
-
 ```bash
 npm install
 ```
 
 ### 2. Configure environment
-
-Copy [`.env.example`](./.env.example) to `.env` and add your Gemini key:
-
 ```bash
 cp .env.example .env
 ```
-
-Minimal `.env`:
-
+Add your Gemini API key to `.env` (kept strictly server-side):
 ```env
 GEMINI_API_KEY=your_gemini_api_key
 GEMINI_MODEL=gemini-3.5-flash
 ```
 
-All Gemini API keys remain strictly server-side (`process.env.GEMINI_API_KEY`).
+*(Note: Teachers can also provide their personal key in the web app under **Settings → AI Key** without modifying `.env`)*
 
-### 3. Run locally
-
+### 3. Run development server
 ```bash
 npm run dev
 ```
-
-Runs the app and WebSocket voice bridge on `http://localhost:3000`.
+Open [http://localhost:3000](http://localhost:3000) to start creating papers.
 
 ---
 
-## Scripts
+## 🧪 Testing & Validation
 
 ```bash
-npm test        # Run AI routing & model unit tests
-npm run lint    # ESLint checks
-npm run build   # Production Next.js build
+npm test            # Run model resolution, BYOK, and Live config unit tests
+npm run lint        # Codebase syntax & ESLint verification
+npm run build       # Next.js production build verification
 ```
 
 ---
 
-## Documentation
+## 📂 Project Architecture
 
-- [Project Architecture & Laws](./AGENTS.md)
-- [Roadmap](./ROADMAP.md)
-- [Testing Guide](./TESTING.md)
-- [Thinking & Pipeline Spec](./public/thinking-remodel.md)
-- [Gemini API Reference Notes](./docs/research/gemini-api.md)
-- [Firebase Schema Blueprint](./firebase-blueprint.json) · [Security Rules](./firestore.rules)
+```
+src/
+├── app/
+│   ├── page.tsx               # Main chat workspace, voice pen, and live preview
+│   ├── dashboard/             # Multi-page batch scan and OCR queue
+│   ├── templates/             # Board & exam template presets
+│   └── api/                   # Server-side Next.js proxy routes
+├── components/
+│   ├── chat/
+│   │   ├── QuillLive.tsx      # Hovering Voice Pen with acoustic visualizer & tool feedback
+│   │   ├── SettingsModal.tsx  # Decluttered settings & BYOK personal key management
+│   │   ├── ComposerPaper.tsx  # High-fidelity A4 document renderer
+│   │   └── SheetEditor.tsx    # Question-level surgical editor
+├── lib/
+│   ├── live.ts                # Client WebSocket audio recorder & playback engine
+│   └── server/ai/             # Gemini API client, BYOK resolver, and model chains
+server.ts                      # Combined HTTP + Gemini Live WebSocket bridge
+```
+
+---
+
+## 🏆 Science Fair Attribution
+
+**QuillBytes** was conceptualized, designed, and developed by **Syed Shah Bajid** as an entry for the **Gulberg Town Science Fair 2026** under the **Educational Technology & Low-Cost Inclusion** category. Dedicated to empowering teachers with affordable, high-speed document tools.

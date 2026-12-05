@@ -7,12 +7,13 @@ import {
   LIVE_VOICES,
   LIVE_WS_PATH,
 } from "@/lib/server/ai/liveConfig";
-import { resolveServerApiKey } from "@/lib/server/ai/models";
+import { extractApiKeyFromRequest, resolveServerApiKey } from "@/lib/server/ai/models";
 
 export const dynamic = "force-dynamic";
 
-export async function GET() {
-  const key = resolveServerApiKey();
+export async function GET(req: Request) {
+  const clientKey = extractApiKeyFromRequest(req);
+  const key = resolveServerApiKey(clientKey);
   return NextResponse.json({
     supported: Boolean(key),
     direct_ws: false,

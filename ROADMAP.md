@@ -1,15 +1,8 @@
-# QuillBytes — Product Roadmap: the Seven Asks
+# QuillBytes — Product Roadmap
 
-Planned: 2026-11-21 (Asia/Karachi) · in response to the seven-feature brief:
-(1) persistent template builder & saved presets, (2) visual point-and-click
-question editing, (3) batch multi-variant engine Set A/B/C + keys, (4)
-question bank memory & duplicate prevention, (5) print-ready typography &
-page-break control, (6) multi-teacher team accounts & approval flow, plus
-the format copier and local board & curriculum presets.
-
-This file is the contract. Every phase ships through the standing gates
-(tsc --noEmit, pytest, deploy_vercel_v2.py, production curl verification)
-and lands its own numbered worklog entry.
+**Project Lead & Architect:** Syed Shah Bajid  
+**Event:** Gulberg Town Science Fair 2026 (Educational Technology)  
+**Status:** Production Ready (v2.4) — Real-time Voice Studio, BYOK Key Security, Nastaliq A4 Typography, Zero-Cost OCR.
 
 ---
 

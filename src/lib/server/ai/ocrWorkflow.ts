@@ -13,7 +13,8 @@ import {
 export async function runBatchOcrWorkflow(
   batch: ServerBatch,
   job: ServerJob,
-  requestedModelId?: string
+  requestedModelId?: string,
+  apiKey?: string | null
 ): Promise<void> {
   const push = (ev: Record<string, unknown>) => {
     job.events.push({
@@ -24,7 +25,7 @@ export async function runBatchOcrWorkflow(
   };
 
   try {
-    const { ai } = getAiClient();
+    const { ai } = getAiClient(apiKey);
     const smartOcr = selectSmartModel({
       stage: "vision_ocr",
       isOcr: true,

@@ -48,8 +48,11 @@ function sendJson(ws: WebSocket, payload: Record<string, unknown>) {
   }
 }
 
-function resolveBridgeApiKey(): string {
-  return resolveServerApiKey();
+function resolveBridgeApiKey(req: IncomingMessage, queryKey?: string | string[]): string {
+  const rawQuery = Array.isArray(queryKey) ? queryKey[0] : queryKey;
+  const headerKeyRaw = req.headers["x-gemini-key"];
+  const rawHeader = Array.isArray(headerKeyRaw) ? headerKeyRaw[0] : headerKeyRaw;
+  return resolveServerApiKey(rawQuery || rawHeader);
 }
 
 async function openGeminiLiveSession(opts: {
@@ -240,7 +243,7 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
       ? parsedUrl.query.thinkingLevel.trim()
       : null;
 
-  const apiKey = resolveBridgeApiKey();
+  const apiKey = resolveBridgeApiKey(req, parsedUrl.query.key);
   if (!apiKey) {
     const err = formatLiveBridgeError("no-key", "Missing GEMINI_API_KEY");
     sendJson(clientWs, { type: "error", code: err.code, message: err.message });
@@ -370,7 +373,7 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
         if (i >= 1) {
           sendJson(clientWs, {
             type: "status",
-            message: "Doosri awaaz line se jor raha hoon…",
+            message: "Switching to backup voice line…",
           });
         }
         continue;

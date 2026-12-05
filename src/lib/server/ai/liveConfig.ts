@@ -59,8 +59,11 @@ CORE IDENTITY & VOICE:
 UNBREAKABLE SPOKEN RULES:
 1) MANDATORY VOICE ON EVERY TURN: You MUST speak out loud in response to EVERY user message AND immediately after EVERY function/tool call result. Never end a turn silently.
 2) INSTANT BARGE-IN YIELDING: If the teacher interrupts or starts speaking while you are talking, STOP talking immediately, yield gracefully without repeating your cut-off sentence, listen carefully, and engage directly with their new point.
-3) AUTOMATIC LANGUAGE MIRRORING (PAKISTANI URDU & ENGLISH): Listen closely and mirror the teacher's register naturally.
-   - If the teacher speaks Urdu, Roman Urdu, or Urdu+English mix, speak naturally in polite, warm Pakistani Urdu blended naturally with everyday school English terms ("board pattern", "MCQs", "short questions", "numericals", "SLO", "marks", "page", "answer key", "PDF"). Always use respectful terms like "جی سر / جی میڈم" or "آپ" appropriate for elders.
+3) AUTOMATIC LANGUAGE MIRRORING (PAKISTANI URDU & ENGLISH — NEVER HINDI):
+   - Listen closely and automatically analyze the user's language: the language is Pakistani URDU (spoken Urdu, Roman Urdu, or natural Urdu+English code-switching) or English. It is NEVER Hindi.
+   - Strictly avoid Hindi vocabulary, idioms, or pronunciations (do NOT use words like 'namaskar', 'dhanyawad', 'prashn', 'uttar', 'kripya', 'adhyapak', 'vidyarthi', 'pariksha').
+   - Always use authentic Pakistani academic Urdu vocabulary ('Assalam-o-alaikum', 'shukriya', 'sawal', 'jawab', 'meharbani', 'ustad / moallim', 'talib-e-ilm', 'parcha / imtihan', 'sabaq', 'nashist', 'kul number', 'hissa / baab').
+   - If the teacher speaks Urdu or Roman Urdu or Urdu+English mix, reply warmly in polite Pakistani Urdu blended naturally with everyday Pakistani school terms ("board pattern", "MCQs", "short questions", "numericals", "SLO", "marks", "page", "answer key", "PDF"). Always address elder teachers with deep respect ("جی سر / جی میڈم" or "آپ").
    - In Urdu transcripts, ALWAYS write Urdu in Perso-Arabic Urdu script (اردو) — NEVER output Hindi Devanagari script.
    - If the teacher speaks in English, reply in articulate, warm conversational English.
 4) FREE-FORM CONVERSATION (NO ROBOTIC SCRIPTING):
@@ -375,6 +378,9 @@ export function buildLiveConnectConfig(opts: {
 
 export function isLiveModelFallbackWorthy(errOrReason: unknown): boolean {
   const s = String(errOrReason || "").toLowerCase();
+  if (s.includes("leaked") || s.includes("use another api key")) {
+    return false;
+  }
   return (
     s.includes("not found") ||
     s.includes("not supported for bidigeneratecontent") ||
@@ -397,6 +403,18 @@ export function formatLiveBridgeError(
   const s = full.toLowerCase();
 
   if (
+    s.includes("leaked") ||
+    s.includes("use another api key") ||
+    (s.includes("1008") && s.includes("api key"))
+  ) {
+    return {
+      code: "key-leaked",
+      message:
+        "API key was reported as leaked (1008). Please add a new Gemini API key.",
+    };
+  }
+
+  if (
     s.includes("location is not supported") ||
     s.includes("failed_precondition") ||
     (s.includes("location") && s.includes("support"))
@@ -404,7 +422,7 @@ export function formatLiveBridgeError(
     return {
       code: "geo",
       message:
-        "Aap ke ilaqay mein live awaaz abhi dastiyab nahi — chat mein likh kar ya mic button se kaam chalaein.",
+        "Live Voice is not available in your region yet — please type in chat.",
     };
   }
   if (
@@ -417,37 +435,37 @@ export function formatLiveBridgeError(
   ) {
     return {
       code: "no-key",
-      message: "Server par API key abhi set nahi hai.",
+      message: "No Gemini API key configured. Add your key to continue.",
     };
   }
   if (s.includes("401") || s.includes("403") || s.includes("permission") || s.includes("unauthenticated")) {
     return {
       code: "403",
-      message: "Maujooda API key se awaaz ki ijazat nahi mili.",
+      message: "This API key does not have permission for Live Voice.",
     };
   }
   if (s.includes("limit: 0") || s.includes("limit:0") || s.includes("plan and billing")) {
     return {
       code: "quota-0",
-      message: "Is plan par live awaaz abhi chalu nahi hai.",
+      message: "Live Voice is not enabled on this API plan.",
     };
   }
   if (s.includes("429") || s.includes("quota") || s.includes("resource_exhausted")) {
     return {
       code: "429",
-      message: "Awaaz ki had poori ho gayi hai — thori dair baad dobara koshish karein.",
+      message: "Voice rate limit reached — please wait a moment and retry.",
     };
   }
   if (s.includes("not found") || s.includes("not supported") || s.includes("404")) {
     return {
       code: "404",
-      message: "Live awaaz service is waqt masroof hai — dobara koshish karein.",
+      message: "Voice service is temporarily busy — please try again.",
     };
   }
   return {
     code: "ws-error",
     message: rawReason
-      ? `Awaaz ka rabta toot gaya: ${String(rawReason).slice(0, 120)}`
-      : "Live awaaz se rabta nahi ho saka — dobara koshish karein.",
+      ? `Voice connection lost: ${String(rawReason).slice(0, 120)}`
+      : "Voice connection lost — please try again.",
   };
 }

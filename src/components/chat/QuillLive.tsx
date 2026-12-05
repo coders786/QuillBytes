@@ -1,7 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { X } from "@/components/icons";
+import { KeyRound, X } from "@/components/icons";
 import QuillPen from "./QuillPen";
 import {
   QuillLiveEngine,
@@ -40,10 +40,20 @@ export interface QuillLiveProps {
 }
 
 const APP_TOOL_LABELS: Record<string, string> = {
-  open_view: "Safha khol raha hoon…",
-  set_composer_draft: "Likhai tayyar ho rahi hai…",
-  send_chat_message: "Message bhej raha hoon…",
-  show_note: "Maloomat updates…",
+  open_view: "Opening view…",
+  set_composer_draft: "Drafting prompt…",
+  send_chat_message: "Sending message…",
+  show_note: "Updating note…",
+};
+
+const VOICE_TOOL_LABELS: Record<string, string> = {
+  create_document: "📄 Generating document…",
+  update_section: "✏️ Updating section…",
+  read_document: "📖 Reading document…",
+  search_curriculum: "🔍 Searching curriculum…",
+  web_search: "🌐 Searching web…",
+  save_pdf: "💾 Preparing PDF…",
+  recall_papers: "🗂️ Searching saved documents…",
 };
 
 const WAVE_BAR_COUNT = 20;
@@ -89,12 +99,12 @@ export default function QuillLive({
           type="button"
           onClick={startLive}
           className="pointer-events-auto relative min-h-[46px] px-4 rounded-full bg-zinc-900 hover:bg-zinc-800 text-white inline-flex items-center gap-2 shadow-[0_8px_22px_-4px_rgba(24,24,27,0.38)] hover:shadow-[0_12px_28px_-4px_rgba(24,24,27,0.48)] active:scale-95 transition border border-zinc-700/80 cursor-pointer"
-          title="Bol kar paper banayen"
-          aria-label="Bol kar paper banayen"
+          title="Start Voice Mode"
+          aria-label="Start Voice Mode"
         >
           <QuillPen className="w-6 h-6 shrink-0" />
           <span className="text-[13.5px] font-bold tracking-tight whitespace-nowrap">
-            Bol kar banayen
+            Voice Mode
           </span>
         </button>
       </div>
@@ -131,7 +141,7 @@ function FloatingVoicePen({
   sessionId,
   sessionContext,
   onHandoff: _onHandoff,
-  onOpenSettings: _onOpenSettings,
+  onOpenSettings,
   onDocument,
   onSessionRefresh,
   onStatusUpdate,
@@ -146,7 +156,7 @@ function FloatingVoicePen({
   onRetry,
 }: QuillLiveProps & { onClose: () => void; onRetry: () => void }) {
   const [phase, setPhase] = useState<LivePhase>("checking");
-  const [status, setStatus] = useState("Jor raha hoon…");
+  const [status, setStatus] = useState("Connecting…");
   const [lines, setLines] = useState<LiveLine[]>([]);
   const [speaking, setSpeaking] = useState(false);
   const [muted, setMuted] = useState(false);
@@ -286,12 +296,17 @@ function FloatingVoicePen({
         onToolStatus: (tool) => {
           if (tool.startsWith("app:")) {
             const name = tool.slice(4);
-            const label = APP_TOOL_LABELS[name] || "Update ho raha hai…";
+            const label = APP_TOOL_LABELS[name] || "Updating…";
             setAppTool(label);
             onStatusUpdate?.(label);
-            window.setTimeout(() => setAppTool(""), 3200);
+            window.setTimeout(() => setAppTool(""), 3500);
           } else if (tool.startsWith("tool:")) {
-            pulseHaptic(12);
+            const name = tool.slice(5);
+            const label = VOICE_TOOL_LABELS[name] || `Running ${name}…`;
+            setAppTool(label);
+            onStatusUpdate?.(label);
+            pulseHaptic([12, 20]);
+            window.setTimeout(() => setAppTool(""), 4000);
           }
         },
         onSessionRefresh: (sid) => {
@@ -299,6 +314,10 @@ function FloatingVoicePen({
         },
         onDocument: (doc) => {
           pulseHaptic([16, 28, 20]);
+          const doneMsg = "✅ Document ready!";
+          setAppTool(doneMsg);
+          onStatusUpdate?.(doneMsg);
+          window.setTimeout(() => setAppTool(""), 4500);
           onDocument?.(doc);
         },
         onInteractionStatus: (ist) => {
@@ -360,26 +379,26 @@ function FloatingVoicePen({
   }, [muted, renderWaveAndVibration]);
 
   const isReconnecting =
-    /reconnect|dobara jor/i.test(status) ||
+    /reconnect/i.test(status) ||
     (phase === "connecting" && lines.length > 0);
 
   const statusWhisper = useMemo(() => {
-    if (error) return "Awaaz mein masla";
-    if (isReconnecting) return "Dobara jor raha hoon…";
-    if (phase === "checking" || phase === "connecting") return "Jor raha hoon…";
+    if (error) return "Voice error";
+    if (isReconnecting) return "Reconnecting…";
+    if (phase === "checking" || phase === "connecting") return "Connecting…";
+    if (appTool) return appTool;
     if (
       status &&
-      /creating|updating|searching|reading|ready|updated|margins|pages|working|ban raha|dhoondh|parh|tayyar|sun raha|soch|badal|dekh|line/i.test(
+      /generating|updating|searching|reading|checking|ready|working|connecting|opening|switching|document|workspace/i.test(
         status
       )
     ) {
       return status;
     }
-    if (appTool) return appTool;
-    if (thinkingLive) return "Soch raha hoon…";
-    if (speaking) return "Quill bol raha hai (rokne ke liye bolein)";
-    if (muted) return "Mic band hai";
-    return "Sun raha hoon — boliye…";
+    if (thinkingLive) return "Thinking…";
+    if (speaking) return "Speaking (speak to interrupt)";
+    if (muted) return "Mic muted";
+    return "Listening…";
   }, [error, isReconnecting, phase, status, appTool, thinkingLive, speaking, muted]);
 
   const waveStroke = muted ? "#a1a1aa" : speaking ? "#10b981" : "#18181b";
@@ -388,7 +407,7 @@ function FloatingVoicePen({
     <div
       className="flex flex-col items-center justify-end w-full pointer-events-none select-none pb-0.5"
       role="region"
-      aria-label="Bol kar paper banayen"
+      aria-label="Voice Mode"
     >
       {/* Compact dismiss/retry line only when mic/connection failed */}
       {error && (
@@ -397,20 +416,36 @@ function FloatingVoicePen({
           role="alert"
         >
           <span className="truncate">{error.msg}</span>
-          {error.code !== "no-key" && error.code !== "no-relay" && (
+          {error.code === "key-leaked" ||
+          error.code === "no-key" ||
+          /leaked|1008|another api key|quota/i.test(error.msg) ? (
             <button
               type="button"
-              onClick={onRetry}
-              className="px-3.5 min-h-[40px] rounded-xl bg-zinc-900 text-white text-[12.5px] font-bold hover:bg-zinc-700 shrink-0 cursor-pointer"
+              onClick={() => {
+                onClose();
+                onOpenSettings?.();
+              }}
+              className="px-3.5 min-h-[40px] rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[12.5px] font-bold shrink-0 cursor-pointer flex items-center gap-1.5 shadow-xs transition"
             >
-              Dobara koshish
+              <KeyRound className="w-3.5 h-3.5" />
+              Add API Key
             </button>
+          ) : (
+            error.code !== "no-relay" && (
+              <button
+                type="button"
+                onClick={onRetry}
+                className="px-3.5 min-h-[40px] rounded-xl bg-zinc-900 text-white text-[12.5px] font-bold hover:bg-zinc-700 shrink-0 cursor-pointer"
+              >
+                Retry
+              </button>
+            )
           )}
           <button
             type="button"
             onClick={onClose}
             className="w-10 h-10 rounded-xl flex items-center justify-center text-red-700 hover:text-red-900 hover:bg-red-100 shrink-0 cursor-pointer"
-            aria-label="Awaaz band karein"
+            aria-label="Close voice mode"
           >
             <X className="w-4 h-4" />
           </button>
@@ -483,8 +518,8 @@ function FloatingVoicePen({
                   ? "bg-emerald-600 border-emerald-300 text-white"
                   : "bg-zinc-900 border-zinc-700 text-white"
               } ${!muted && phase === "live" ? "qb-pen-vibrate-active" : ""}`}
-              title={muted ? "Tap karein — mic chalu karein" : "Tap karein — mic band karein"}
-              aria-label={muted ? "Mic band hai — chalu karne ke liye tap karein" : "Awaaz chalu hai — band karne ke liye tap karein"}
+              title={muted ? "Tap to unmute mic" : "Tap to mute mic"}
+              aria-label={muted ? "Mic muted — tap to unmute" : "Mic live — tap to mute"}
             >
               <QuillPen
                 className="w-9 h-9"
@@ -499,8 +534,8 @@ function FloatingVoicePen({
               type="button"
               onClick={hangUp}
               className="absolute -top-2 -right-2 z-20 w-11 h-11 rounded-full flex items-center justify-center cursor-pointer"
-              title="Awaaz band karein"
-              aria-label="Awaaz band karein"
+              title="End voice session"
+              aria-label="End voice session"
             >
               <span className="w-7 h-7 rounded-full bg-zinc-900/95 hover:bg-red-600 text-white shadow-md flex items-center justify-center transition border border-white/85">
                 <X className="w-3.5 h-3.5" strokeWidth={2.5} />

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { extractApiKeyFromRequest } from "@/lib/server/ai/models";
 import { runBatchOcrWorkflow } from "@/lib/server/ai/ocrWorkflow";
 import { getInstitutionId, newId, store, type ServerJob } from "@/lib/server/store";
 
@@ -10,6 +11,7 @@ export async function POST(
 ) {
   const { batchId } = await context.params;
   const institutionId = getInstitutionId(req);
+  const clientKey = extractApiKeyFromRequest(req);
   const batch = store.batches.get(batchId);
   if (!batch || batch.institution_id !== institutionId) {
     return NextResponse.json({ detail: "Batch not found" }, { status: 404 });
@@ -26,7 +28,7 @@ export async function POST(
   };
   store.jobs.set(jobId, job);
 
-  void runBatchOcrWorkflow(batch, job, model);
+  void runBatchOcrWorkflow(batch, job, model, clientKey);
 
   return NextResponse.json({
     job_id: jobId,

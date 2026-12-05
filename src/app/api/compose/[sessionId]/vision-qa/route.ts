@@ -39,7 +39,7 @@ export async function POST(
   }
 
   try {
-    const { ai } = getAiClient();
+    const { ai } = getAiClient(req);
     const teacherAsk = s.messages
       .filter((m) => m.role === "teacher")
       .map((m) => m.text)
