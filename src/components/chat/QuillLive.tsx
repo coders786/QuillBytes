@@ -6,9 +6,12 @@ import QuillPen from "./QuillPen";
 import {
   QuillLiveEngine,
   type LiveDocumentLanded,
+  type LiveDocumentSnapshot,
   type LiveLine,
   type LivePhase,
 } from "@/lib/live";
+
+import type { TeacherMemoryProfile } from "@/lib/api";
 
 export interface QuillLiveProps {
   /** Places voice notes in composer if user wants a draft. */
@@ -17,22 +20,31 @@ export interface QuillLiveProps {
   onOpenSettings?: () => void;
   /** Active chat session id (auto-created on demand when null). */
   sessionId?: string | null;
+  /** Active chat session title. */
+  sessionTitle?: string | null;
   /** Live context summary (teacher profile, intake, active document, recent chat). */
   sessionContext?: string;
+  /** Active HTML document snapshot for stateless serverless recovery. */
+  documentSnapshot?: LiveDocumentSnapshot | null;
   /** Fired when a paper/document lands or is updated mid-call. */
   onDocument?: (doc: LiveDocumentLanded) => void;
   /** Fired whenever a voice tool creates or mutates session state. */
   onSessionRefresh?: (sessionId: string) => void;
+  /** Fired when voice learns and saves teacher profile/context facts. */
+  onProfileSaved?: (profile: TeacherMemoryProfile) => void;
   /** Real-time compact status string for chat/player progress updates. */
   onStatusUpdate?: (msg: string | null) => void;
   /** Quick preview/export callbacks (optional). */
   onOpenPreview?: () => void;
   onSavePdf?: () => void;
   onPrintDoc?: () => void;
-  /** Active chat/paper/thinking preferences for voice-triggered papers. */
+  /** Active chat/paper/voice/thinking preferences for voice sessions. */
   chatModel?: string;
   paperModel?: string;
+  voiceModel?: string;
   thinkingLevel?: string;
+  includeThoughts?: boolean;
+  smartArgue?: boolean;
   /** Execute UI navigation / composer actions triggered by voice. */
   onAppTool?: (
     call: { id: string; name: string; args: Record<string, unknown> }
@@ -53,6 +65,7 @@ const VOICE_TOOL_LABELS: Record<string, string> = {
   search_curriculum: "🔍 Searching curriculum…",
   web_search: "🌐 Searching web…",
   save_pdf: "💾 Preparing PDF…",
+  save_teacher_context: "🧠 Saving teaching context…",
   recall_papers: "🗂️ Searching saved documents…",
 };
 
@@ -72,16 +85,22 @@ export default function QuillLive({
   onHandoff,
   onOpenSettings,
   sessionId,
+  sessionTitle,
   sessionContext,
+  documentSnapshot,
   onDocument,
   onSessionRefresh,
+  onProfileSaved,
   onStatusUpdate,
   onOpenPreview,
   onSavePdf,
   onPrintDoc,
   chatModel,
   paperModel,
+  voiceModel,
   thinkingLevel,
+  includeThoughts,
+  smartArgue,
   onAppTool,
 }: QuillLiveProps) {
   const [liveId, setLiveId] = useState(0);
@@ -115,18 +134,24 @@ export default function QuillLive({
     <FloatingVoicePen
       key={liveId}
       sessionId={sessionId}
+      sessionTitle={sessionTitle}
       sessionContext={sessionContext}
+      documentSnapshot={documentSnapshot}
       onHandoff={onHandoff}
       onOpenSettings={onOpenSettings}
       onDocument={onDocument}
       onSessionRefresh={onSessionRefresh}
+      onProfileSaved={onProfileSaved}
       onStatusUpdate={onStatusUpdate}
       onOpenPreview={onOpenPreview}
       onSavePdf={onSavePdf}
       onPrintDoc={onPrintDoc}
       chatModel={chatModel}
       paperModel={paperModel}
+      voiceModel={voiceModel}
       thinkingLevel={thinkingLevel}
+      includeThoughts={includeThoughts}
+      smartArgue={smartArgue}
       onAppTool={onAppTool}
       onClose={() => {
         onStatusUpdate?.(null);
@@ -139,18 +164,24 @@ export default function QuillLive({
 
 function FloatingVoicePen({
   sessionId,
+  sessionTitle,
   sessionContext,
+  documentSnapshot,
   onHandoff: _onHandoff,
   onOpenSettings,
   onDocument,
   onSessionRefresh,
+  onProfileSaved,
   onStatusUpdate,
   onOpenPreview: _onOpenPreview,
   onSavePdf: _onSavePdf,
   onPrintDoc: _onPrintDoc,
   chatModel,
   paperModel,
+  voiceModel,
   thinkingLevel,
+  includeThoughts,
+  smartArgue,
   onAppTool,
   onClose,
   onRetry,
@@ -163,6 +194,8 @@ function FloatingVoicePen({
   const [error, setError] = useState<{ msg: string; code: string } | null>(null);
   const [appTool, setAppTool] = useState("");
   const [thinkingLive, setThinkingLive] = useState(false);
+  const [thoughtText, setThoughtText] = useState("");
+  const thoughtTimerRef = useRef<number | null>(null);
 
   const engineRef = useRef<QuillLiveEngine | null>(null);
   const orbRef = useRef<HTMLButtonElement | null>(null);
@@ -245,10 +278,15 @@ function FloatingVoicePen({
   useEffect(() => {
     const engine = new QuillLiveEngine({
       sessionId,
+      sessionTitle,
       sessionContext,
+      documentSnapshot,
       chatModel,
       paperModel,
+      voiceModel,
       thinkingLevel,
+      includeThoughts,
+      smartArgue,
       callbacks: {
         onPhase: (p) => setPhase(p),
         onStatus: (s) => {
@@ -256,6 +294,11 @@ function FloatingVoicePen({
           onStatusUpdate?.(s);
         },
         onInterim: () => {},
+        onThought: (text) => {
+          setThoughtText(text.slice(-260));
+          if (thoughtTimerRef.current) window.clearTimeout(thoughtTimerRef.current);
+          thoughtTimerRef.current = window.setTimeout(() => setThoughtText(""), 9000);
+        },
         onLine: (line) => {
           setLines((prev) => [...prev, line]);
         },
@@ -309,6 +352,9 @@ function FloatingVoicePen({
             window.setTimeout(() => setAppTool(""), 4000);
           }
         },
+        onProfileSaved: (profile) => {
+          onProfileSaved?.(profile);
+        },
         onSessionRefresh: (sid) => {
           if (sid) onSessionRefresh?.(sid);
         },
@@ -322,6 +368,10 @@ function FloatingVoicePen({
         },
         onInteractionStatus: (ist) => {
           setThinkingLive(ist === "IN_PROGRESS");
+          if (ist === "IDLE") {
+            if (thoughtTimerRef.current) window.clearTimeout(thoughtTimerRef.current);
+            thoughtTimerRef.current = window.setTimeout(() => setThoughtText(""), 3200);
+          }
         },
         onAppTool: onAppTool
           ? async (call) => {
@@ -341,6 +391,7 @@ function FloatingVoicePen({
     void engine.start();
 
     return () => {
+      if (thoughtTimerRef.current) window.clearTimeout(thoughtTimerRef.current);
       engine.stop();
       engineRef.current = null;
     };
@@ -355,8 +406,19 @@ function FloatingVoicePen({
   }, [sessionContext]);
 
   useEffect(() => {
-    engineRef.current?.setModelPrefs({ chatModel, paperModel, thinkingLevel });
-  }, [chatModel, paperModel, thinkingLevel]);
+    engineRef.current?.setDocumentSnapshot(documentSnapshot, sessionTitle);
+  }, [documentSnapshot, sessionTitle]);
+
+  useEffect(() => {
+    engineRef.current?.setModelPrefs({
+      chatModel,
+      paperModel,
+      voiceModel,
+      thinkingLevel,
+      includeThoughts,
+      smartArgue,
+    });
+  }, [chatModel, paperModel, voiceModel, thinkingLevel, includeThoughts, smartArgue]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -452,7 +514,20 @@ function FloatingVoicePen({
         </div>
       )}
 
-      {/* Single hovering pen with live acoustic soundwave field & readable Roman Urdu status */}
+      {/* Compact live response thinking preview (shown only when Gemini Live streams thought parts) */}
+      {!error && includeThoughts !== false && thoughtText && (
+        <div
+          className="pointer-events-auto mb-2 max-w-[min(90vw,360px)] rounded-xl border border-zinc-200/90 bg-white/95 px-3 py-2 text-[11.5px] leading-snug text-zinc-700 shadow-sm backdrop-blur-sm"
+          aria-live="polite"
+        >
+          <span className="block text-[10px] font-semibold uppercase tracking-wider text-emerald-700 mb-0.5">
+            Live Reasoning
+          </span>
+          <p className="line-clamp-3">{thoughtText}</p>
+        </div>
+      )}
+
+      {/* Single hovering pen with live acoustic soundwave field & readable status */}
       {!error && (
         <div className="pointer-events-auto flex flex-col items-center animate-pop-in">
           <div className="relative w-24 h-24 flex items-center justify-center">

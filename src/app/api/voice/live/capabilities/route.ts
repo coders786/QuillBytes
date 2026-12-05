@@ -14,17 +14,29 @@ export const dynamic = "force-dynamic";
 export async function GET(req: Request) {
   const clientKey = extractApiKeyFromRequest(req);
   const key = resolveServerApiKey(clientKey);
+  const g = globalThis as unknown as { __QUILL_LIVE_RELAY_ACTIVE__?: boolean };
+  const isServerless = Boolean(
+    process.env.VERCEL ||
+      process.env.VERCEL_ENV ||
+      process.env.AWS_LAMBDA_FUNCTION_NAME ||
+      process.env.NETLIFY
+  );
+  const relayActive = !isServerless && Boolean(g.__QUILL_LIVE_RELAY_ACTIVE__);
+
   return NextResponse.json({
     supported: Boolean(key),
-    direct_ws: false,
-    relay: true,
+    direct_ws: true,
+    relay: relayActive,
     ws_path: LIVE_WS_PATH,
-    live_model: LIVE_MODELS[0],
-    fallback_model: LIVE_PRIMARY_MODEL || LIVE_FALLBACK_MODEL,
+    token_path: "/api/voice/live/token",
+    live_model: LIVE_PRIMARY_MODEL || LIVE_MODELS[0],
+    fallback_model: LIVE_FALLBACK_MODEL,
     audio_models: LIVE_MODELS,
     reason: key
-      ? `Quill Live ready on ${LIVE_MODELS[0]} via server WebSocket bridge.`
-      : "Server environment GEMINI_API_KEY is missing.",
+      ? relayActive
+        ? `Quill Live ready on ${LIVE_PRIMARY_MODEL} via Node WebSocket bridge.`
+        : `Quill Live ready on ${LIVE_PRIMARY_MODEL} via direct secure Live WebSocket.`
+      : "No Gemini API key configured. Add your key in Settings -> AI Key.",
     voices: LIVE_VOICES,
     default_voice: DEFAULT_LIVE_VOICE,
   });

@@ -96,6 +96,7 @@ import {
   DEFAULT_CHAT_MODEL,
   DEFAULT_PAPER_MODEL,
   DEFAULT_THINKING_LEVEL,
+  DEFAULT_VOICE_MODEL,
   composeQuestionSet,
   composeTurnBody,
   createComposeSession,
@@ -110,6 +111,9 @@ import {
   getChatModel,
   getPaperModel,
   getThinkingLevel,
+  getVoiceModel,
+  getVoiceShowThoughts,
+  getVoiceSmartArgue,
   paperModelLabel,
   getTeacherMemory,
   getOnboardingStatus,
@@ -131,6 +135,9 @@ import {
   setChatModel,
   setPaperModel,
   setThinkingLevel,
+  setVoiceModel,
+  setVoiceShowThoughts,
+  setVoiceSmartArgue,
   sniffPaperLanguage,
   streamComposeTurn,
   StreamTurnError,
@@ -749,6 +756,10 @@ export default function ChatPage() {
   const [paperModel, setPaperModelState] = useState<string>(DEFAULT_PAPER_MODEL);
   // Smart thinking depth preference (auto by default).
   const [thinkingLevel, setThinkingLevelState] = useState<string>(DEFAULT_THINKING_LEVEL);
+  // Voice Live model + live response thoughts + Smart Argue toggles.
+  const [voiceModel, setVoiceModelState] = useState<string>(DEFAULT_VOICE_MODEL);
+  const [voiceShowThoughts, setVoiceShowThoughtsState] = useState<boolean>(true);
+  const [voiceSmartArgue, setVoiceSmartArgueState] = useState<boolean>(true);
   // The LIVE skill rail (user mandate: show what skills are being used,
   // their progress and current status) — fed by the streaming turn.
   const [skillRows, setSkillRows] = useState<SkillRow[]>([]);
@@ -1014,6 +1025,9 @@ export default function ChatPage() {
     setChatModelState(getChatModel());
     setPaperModelState(getPaperModel());
     setThinkingLevelState(getThinkingLevel());
+    setVoiceModelState(getVoiceModel());
+    setVoiceShowThoughtsState(getVoiceShowThoughts());
+    setVoiceSmartArgueState(getVoiceSmartArgue());
   }, []);
 
   // THE TEMPLATE LIBRARY + CATEGORY GRID fetch (once per app open; cached
@@ -5172,15 +5186,32 @@ export default function ChatPage() {
             )}
             <QuillLive
               sessionId={session?.id ?? null}
+              sessionTitle={session?.title ?? null}
               sessionContext={liveSessionContext}
+              documentSnapshot={
+                htmlArtifact
+                  ? {
+                      doc_id: htmlArtifact.doc_id,
+                      title: htmlArtifact.title,
+                      html: htmlArtifact.html,
+                      current: htmlArtifact.current,
+                      pages: htmlArtifact.pages,
+                      language: htmlArtifact.language,
+                    }
+                  : null
+              }
               chatModel={chatModel}
               paperModel={paperModel}
+              voiceModel={voiceModel}
               thinkingLevel={thinkingLevel}
+              includeThoughts={voiceShowThoughts}
+              smartArgue={voiceSmartArgue}
               onOpenSettings={() => {
                 setSettingsInitialTab("aikey");
                 setSettingsOpen(true);
               }}
               onStatusUpdate={(msg) => setVoiceStatus(msg)}
+              onProfileSaved={(p) => setTeacherMemory(p)}
               onSessionRefresh={(sid) => {
                 if (!sid) return;
                 if (sessionIdRef.current && sessionIdRef.current !== sid) return;
@@ -5208,8 +5239,47 @@ export default function ChatPage() {
                 );
                 if (lastVoiceDocKeyRef.current === `${id}:${dKey}`) return;
                 lastVoiceDocKeyRef.current = `${id}:${dKey}`;
-                setToast("Aap ka document tayyar hai ✓");
+                setToast("Document ready ✓");
                 window.setTimeout(() => setToast(null), 4000);
+
+                // Hydrate directly from landed payload first so stateless serverless instances never drop documents
+                if (doc.document) {
+                  const directDoc = doc.document;
+                  setSession((prev) => {
+                    const base: ComposeSessionState = prev
+                      ? { ...prev, id }
+                      : {
+                          id,
+                          title: directDoc.title || doc.title || "Voice document",
+                          language: directDoc.language || "english",
+                          mode: "chat",
+                          paper: null,
+                          document: directDoc,
+                          messages: [],
+                          created_at: new Date().toISOString(),
+                          updated_at: new Date().toISOString(),
+                        };
+                    const mergedMsgs = [...(base.messages || [])];
+                    for (const tm of doc.messages_tail || []) {
+                      if (!mergedMsgs.some((m) => m.role === tm.role && m.text === tm.text)) {
+                        mergedMsgs.push(tm);
+                      }
+                    }
+                    const nextState: ComposeSessionState = {
+                      ...base,
+                      title: base.title || directDoc.title || doc.title || "Voice document",
+                      document: directDoc,
+                      messages: mergedMsgs,
+                      updated_at: new Date().toISOString(),
+                    };
+                    saveLocalChat(nextState);
+                    setSessions((p) => mergeSessionLists([sessionSummaryOf(nextState)], p));
+                    return nextState;
+                  });
+                  hl.markArrival(docEventKey(directDoc.doc_id, directDoc.current), id);
+                  scrollBottom();
+                }
+
                 fetchComposeSession(id)
                   .then((s) => {
                     if (sessionIdRef.current && sessionIdRef.current !== s.id) return;
@@ -5232,7 +5302,7 @@ export default function ChatPage() {
                     }
                   })
                   .catch(() => {
-                    /* next turn or reopen refreshes */
+                    /* landed payload already hydrated above */
                   });
               }}
               onOpenPreview={() => {
@@ -5694,6 +5764,7 @@ export default function ChatPage() {
         open={modelPickerOpen}
         chatModel={chatModel}
         paperModel={paperModel}
+        voiceModel={voiceModel}
         thinkingLevel={thinkingLevel}
         onPickChat={(id) => {
           setChatModelState(id);
@@ -5702,6 +5773,10 @@ export default function ChatPage() {
         onPickPaper={(id) => {
           setPaperModelState(id);
           setPaperModel(id);
+        }}
+        onPickVoice={(id) => {
+          setVoiceModelState(id);
+          setVoiceModel(id);
         }}
         onPickThinking={(id) => {
           setThinkingLevelState(id);
@@ -5720,7 +5795,10 @@ export default function ChatPage() {
         onRedoProfile={handleRedoProfile}
         chatModel={chatModel}
         paperModel={paperModel}
+        voiceModel={voiceModel}
         thinkingLevel={thinkingLevel}
+        voiceShowThoughts={voiceShowThoughts}
+        voiceSmartArgue={voiceSmartArgue}
         onChatModelChange={(id) => {
           setChatModelState(id);
           setChatModel(id);
@@ -5729,9 +5807,21 @@ export default function ChatPage() {
           setPaperModelState(id);
           setPaperModel(id);
         }}
+        onVoiceModelChange={(id) => {
+          setVoiceModelState(id);
+          setVoiceModel(id);
+        }}
         onThinkingLevelChange={(id) => {
           setThinkingLevelState(id);
           setThinkingLevel(id);
+        }}
+        onVoiceShowThoughtsChange={(on) => {
+          setVoiceShowThoughtsState(on);
+          setVoiceShowThoughts(on);
+        }}
+        onVoiceSmartArgueChange={(on) => {
+          setVoiceSmartArgueState(on);
+          setVoiceSmartArgue(on);
         }}
         memoryProfile={teacherMemory}
         memoryCurrent={currentIntake}

@@ -17,6 +17,7 @@ import {
   formatLiveBridgeError,
   isGemini4LiveModel,
   isLiveModelFallbackWorthy,
+  resolveLiveModelCandidates,
   resolveLiveVoice,
   supportsToolResponseScheduling,
 } from "./src/lib/server/ai/liveConfig.ts";
@@ -61,10 +62,24 @@ async function openGeminiLiveSession(opts: {
   voiceName: string;
   resumeHandle: string | null;
   thinkingLevel: string | null;
+  includeThoughts: boolean;
+  smartArgue: boolean;
+  systemContext: string | null;
   clientWs: WebSocket;
   isClientClosed: () => boolean;
 }): Promise<{ session: Session; model: string }> {
-  const { ai, model, voiceName, resumeHandle, thinkingLevel, clientWs, isClientClosed } = opts;
+  const {
+    ai,
+    model,
+    voiceName,
+    resumeHandle,
+    thinkingLevel,
+    includeThoughts,
+    smartArgue,
+    systemContext,
+    clientWs,
+    isClientClosed,
+  } = opts;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -87,6 +102,9 @@ async function openGeminiLiveSession(opts: {
       voiceName,
       resumeHandle,
       thinkingLevel,
+      includeThoughts,
+      smartArgue,
+      systemContext,
     });
 
     ai.live
@@ -149,6 +167,12 @@ async function openGeminiLiveSession(opts: {
                 });
               }
               for (const part of sc.modelTurn?.parts ?? []) {
+                if (part.thought && part.text) {
+                  sendJson(clientWs, {
+                    type: "thought",
+                    text: part.text,
+                  });
+                }
                 if (part.inlineData?.data) {
                   sendJson(clientWs, {
                     type: "audio",
@@ -234,6 +258,10 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
   const voiceName = resolveLiveVoice(
     typeof parsedUrl.query.voice === "string" ? parsedUrl.query.voice : undefined
   );
+  const voiceModel =
+    typeof parsedUrl.query.voiceModel === "string" && parsedUrl.query.voiceModel.trim()
+      ? parsedUrl.query.voiceModel.trim()
+      : null;
   const resumeHandle =
     typeof parsedUrl.query.resumeHandle === "string" && parsedUrl.query.resumeHandle.trim()
       ? parsedUrl.query.resumeHandle.trim()
@@ -242,6 +270,13 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
     typeof parsedUrl.query.thinkingLevel === "string" && parsedUrl.query.thinkingLevel.trim()
       ? parsedUrl.query.thinkingLevel.trim()
       : null;
+  const includeThoughts = parsedUrl.query.includeThoughts !== "0";
+  const smartArgue = parsedUrl.query.smartArgue !== "0";
+  const initialContext =
+    typeof parsedUrl.query.ctx === "string" && parsedUrl.query.ctx.trim()
+      ? parsedUrl.query.ctx.trim().slice(0, 1600)
+      : null;
+  const candidateModels = resolveLiveModelCandidates(voiceModel, { thinkingLevel });
 
   const apiKey = resolveBridgeApiKey(req, parsedUrl.query.key);
   if (!apiKey) {
@@ -285,7 +320,7 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
       } else if (msg.type === "context") {
         if (msg.systemContext && isGemini4LiveModel(model)) {
           session.sendContextUpdate({
-            systemInstruction: buildLiveSystemInstruction(msg.systemContext),
+            systemInstruction: buildLiveSystemInstruction(msg.systemContext, { smartArgue }),
           });
         }
         const ctxText = String(msg.text || (!isGemini4LiveModel(model) ? msg.systemContext || "" : "")).trim();
@@ -344,8 +379,8 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
   });
 
   let lastErrMsg = "";
-  for (let i = 0; i < LIVE_MODELS.length; i++) {
-    const candidate = LIVE_MODELS[i];
+  for (let i = 0; i < candidateModels.length; i++) {
+    const candidate = candidateModels[i];
     if (clientClosed) return;
     try {
       const opened = await openGeminiLiveSession({
@@ -354,6 +389,9 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
         voiceName,
         resumeHandle,
         thinkingLevel,
+        includeThoughts,
+        smartArgue,
+        systemContext: initialContext,
         clientWs,
         isClientClosed: () => clientClosed,
       });
@@ -369,7 +407,7 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
       return;
     } catch (err: unknown) {
       lastErrMsg = err instanceof Error ? err.message : String(err);
-      if (i < LIVE_MODELS.length - 1 && isLiveModelFallbackWorthy(lastErrMsg)) {
+      if (i < candidateModels.length - 1 && isLiveModelFallbackWorthy(lastErrMsg)) {
         if (i >= 1) {
           sendJson(clientWs, {
             type: "status",
@@ -401,6 +439,7 @@ app.prepare().then(() => {
   customApp.didWebSocketSetup = true;
   const upgradeHandler = customApp.upgradeHandler ?? app.getUpgradeHandler();
   const wss = new WebSocketServer({ noServer: true });
+  (globalThis as unknown as { __QUILL_LIVE_RELAY_ACTIVE__?: boolean }).__QUILL_LIVE_RELAY_ACTIVE__ = true;
 
   wss.on("connection", (clientWs: WebSocket, req: IncomingMessage) => {
     void attachLiveBridge(clientWs, req);

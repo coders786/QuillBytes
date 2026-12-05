@@ -21,6 +21,15 @@ function extractHtmlHeadings(html: string): string[] {
 export async function executeLiveVoiceToolWorkflow(opts: {
   institutionId: string;
   targetSessionId: string;
+  sessionTitle?: string;
+  documentSnapshot?: {
+    doc_id?: string;
+    title?: string;
+    html?: string;
+    current?: number;
+    pages?: number;
+    language?: string;
+  } | null;
   name: string;
   args: Record<string, unknown>;
   model?: string;
@@ -28,7 +37,18 @@ export async function executeLiveVoiceToolWorkflow(opts: {
   thinkingLevel?: string;
   apiKey?: string | null;
 }): Promise<Record<string, unknown>> {
-  const { institutionId, targetSessionId, name, args, model, paperModel, thinkingLevel, apiKey } = opts;
+  const {
+    institutionId,
+    targetSessionId,
+    sessionTitle,
+    documentSnapshot,
+    name,
+    args,
+    model,
+    paperModel,
+    thinkingLevel,
+    apiKey,
+  } = opts;
 
   if (name === "search_curriculum" || name === "web_search") {
     const query = String(args.query || args.topic || args.prompt || "").trim();
@@ -106,15 +126,35 @@ export async function executeLiveVoiceToolWorkflow(opts: {
     };
   }
 
+  const snapshotDoc =
+    documentSnapshot && typeof documentSnapshot.html === "string" && documentSnapshot.html.trim()
+      ? {
+          kind: "html" as const,
+          doc_id: String(documentSnapshot.doc_id || "doc_1"),
+          title: String(documentSnapshot.title || sessionTitle || "Untitled"),
+          language: documentSnapshot.language || teacherProfile.medium || "english",
+          html: documentSnapshot.html,
+          versions: [
+            {
+              v: Number(documentSnapshot.current) || 1,
+              html: documentSnapshot.html,
+              origin: "restore",
+            },
+          ],
+          current: Number(documentSnapshot.current) || 1,
+          pages: Number(documentSnapshot.pages) || 1,
+        }
+      : null;
+
   if (!session || session.institution_id !== institutionId) {
     session = {
       id: targetSessionId || newId("cmp-"),
       institution_id: institutionId,
-      title: String(args.title || "Voice document").slice(0, 120),
-      language: "english",
+      title: String(args.title || sessionTitle || snapshotDoc?.title || "Voice document").slice(0, 120),
+      language: snapshotDoc?.language || "english",
       mode: "chat",
       paper: null,
-      document: null,
+      document: snapshotDoc,
       intake: emptyIntake(),
       messages: [],
       template_picked: null,
@@ -122,6 +162,8 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       updated_at: nowIso(),
     };
     store.sessions.set(session.id, session);
+  } else if (!session.document && snapshotDoc) {
+    session.document = snapshotDoc;
   }
 
   if (name === "read_document") {
@@ -219,6 +261,8 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         version: session.document.current,
         pages: session.document.pages,
         session_id: session.id,
+        document: session.document,
+        messages_tail: session.messages.slice(-4),
       };
     }
     return {
@@ -253,6 +297,8 @@ export async function executeLiveVoiceToolWorkflow(opts: {
               version: doc.current,
               pages: doc.pages,
               session_id: session.id,
+              document: doc,
+              messages_tail: session.messages.slice(-4),
             },
           }
         : {}),
@@ -323,6 +369,8 @@ export async function executeLiveVoiceToolWorkflow(opts: {
             version: doc.current,
             pages: doc.pages,
             session_id: updated.id,
+            document: doc,
+            messages_tail: updated.messages.slice(-4),
           }
         : undefined,
       result: {
@@ -360,6 +408,100 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         note,
         spoken_response_prompt:
           "Note saved to chat. Confirm naturally matching the teacher's language and ask what they would like to refine or build next.",
+      },
+    };
+  }
+
+  if (name === "save_teacher_context") {
+    const intake = session.intake || (session.intake = emptyIntake());
+    const updatedFields: string[] = [];
+    const teacherName = String(args.teacher_name || "").trim().slice(0, 80);
+    const schoolName = String(args.school_name || "").trim().slice(0, 120);
+    const board = String(args.board || "").trim().slice(0, 80);
+    const classLevel = String(args.class_level || "").trim().slice(0, 60);
+    const medium = String(args.medium || "").trim().toLowerCase().slice(0, 40);
+    const subjectsRaw = Array.isArray(args.subjects)
+      ? args.subjects.map((s) => String(s).trim().slice(0, 60)).filter(Boolean)
+      : [];
+
+    if (teacherName) {
+      teacherProfile.teacher_name = teacherName;
+      updatedFields.push("teacher_name");
+    }
+    if (schoolName) {
+      teacherProfile.school_name = schoolName;
+      intake.school_name = schoolName;
+      updatedFields.push("school_name");
+    }
+    if (board) {
+      teacherProfile.board = board;
+      updatedFields.push("board");
+    }
+    if (classLevel) {
+      teacherProfile.class_level = classLevel;
+      intake.class_or_grade = classLevel;
+      updatedFields.push("class_level");
+    }
+    if (medium === "english" || medium === "urdu" || medium === "sindhi") {
+      teacherProfile.medium = medium;
+      updatedFields.push("medium");
+    }
+    if (subjectsRaw.length) {
+      const merged = Array.from(
+        new Set([...(teacherProfile.subjects || []), ...subjectsRaw])
+      ).slice(0, 15);
+      teacherProfile.subjects = merged;
+      if (!intake.subject_name) {
+        intake.subject_name = subjectsRaw[0];
+      }
+      updatedFields.push("subjects");
+    }
+    const examType = String(args.exam_type || "").trim().slice(0, 60);
+    if (examType) {
+      intake.exam_type = examType;
+      updatedFields.push("exam_type");
+    }
+    if (args.total_marks !== undefined && Number(args.total_marks) > 0) {
+      intake.total_marks = String(Math.round(Number(args.total_marks)));
+      updatedFields.push("total_marks");
+    }
+    const duration = String(args.duration || "").trim().slice(0, 40);
+    if (duration) {
+      intake.duration = duration;
+      updatedFields.push("duration");
+    }
+    const questionStyle = String(args.question_style || "").trim().slice(0, 80);
+    if (questionStyle) {
+      intake.question_style = questionStyle;
+      updatedFields.push("question_style");
+    }
+    const topics = String(args.topics || "").trim().slice(0, 200);
+    if (topics) {
+      intake.topics = topics;
+      updatedFields.push("topics");
+    }
+
+    teacherProfile.updated_at = nowIso();
+    session.updated_at = nowIso();
+
+    return {
+      ok: true,
+      name,
+      profile_updated: teacherProfile,
+      result: {
+        status: "saved",
+        session_id: session.id,
+        saved_fields: updatedFields,
+        teacher_profile: {
+          teacher_name: teacherProfile.teacher_name || null,
+          school_name: teacherProfile.school_name || null,
+          board: teacherProfile.board || null,
+          class_level: teacherProfile.class_level || null,
+          medium: teacherProfile.medium || null,
+          subjects: teacherProfile.subjects || [],
+        },
+        spoken_response_prompt:
+          "Briefly acknowledge the saved teaching context naturally in the teacher's language and continue seamlessly.",
       },
     };
   }

@@ -33,6 +33,7 @@ import {
   KeyRound,
 } from "@/components/icons";
 import {
+  VOICE_MODELS,
   CHAT_MODELS,
   PAPER_MODELS,
   THINKING_LEVELS,
@@ -76,10 +77,16 @@ interface Props {
   onMemoryChanged?: (p: TeacherMemoryProfile | null) => void;
   chatModel?: string;
   paperModel?: string;
+  voiceModel?: string;
   thinkingLevel?: string;
+  voiceShowThoughts?: boolean;
+  voiceSmartArgue?: boolean;
   onChatModelChange?: (id: string) => void;
   onPaperModelChange?: (id: string) => void;
+  onVoiceModelChange?: (id: string) => void;
   onThinkingLevelChange?: (id: string) => void;
+  onVoiceShowThoughtsChange?: (on: boolean) => void;
+  onVoiceSmartArgueChange?: (on: boolean) => void;
   authUser?: GoogleAccountUser | null;
   authBusy?: boolean;
   authError?: string | null;
@@ -100,7 +107,37 @@ interface Props {
 }
 
 const inputCls =
-  "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2.5 text-sm text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/40 focus:border-emerald-500 transition";
+  "w-full rounded-xl border border-zinc-200 bg-white px-3 py-2 text-[13.5px] text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/35 focus:border-emerald-500 transition";
+
+const selectCls =
+  "w-full h-10 rounded-xl border border-zinc-200 bg-white px-3 text-[13px] font-medium text-zinc-900 focus:outline-none focus:ring-2 focus:ring-emerald-500/35 focus:border-emerald-500 transition cursor-pointer";
+
+const subHeadingCls = "text-[11px] font-semibold uppercase tracking-wider text-zinc-500";
+
+function ToggleSwitch({ checked, onChange }: { checked: boolean; onChange: (next: boolean) => void }) {
+  return (
+    <>
+      <input
+        type="checkbox"
+        className="sr-only"
+        checked={checked}
+        onChange={(e) => onChange(e.target.checked)}
+      />
+      <span
+        aria-hidden="true"
+        className={`w-10 h-6 rounded-full transition relative shrink-0 ${
+          checked ? "bg-emerald-600" : "bg-zinc-300"
+        }`}
+      >
+        <span
+          className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow-xs transition-all ${
+            checked ? "left-[18px]" : "left-0.5"
+          }`}
+        />
+      </span>
+    </>
+  );
+}
 
 export default function SettingsModal({
   open,
@@ -112,10 +149,16 @@ export default function SettingsModal({
   onMemoryChanged,
   chatModel,
   paperModel,
+  voiceModel,
   thinkingLevel,
+  voiceShowThoughts = true,
+  voiceSmartArgue = true,
   onChatModelChange,
   onPaperModelChange,
+  onVoiceModelChange,
   onThinkingLevelChange,
+  onVoiceShowThoughtsChange,
+  onVoiceSmartArgueChange,
   authUser,
   authBusy,
   authError,
@@ -160,20 +203,20 @@ export default function SettingsModal({
   const handleSaveByokKey = () => {
     const trimmed = byokInput.trim();
     if (trimmed && trimmed.length < 20) {
-      flashLine("API key kam az kam 20 huroof ki honi chahiye", true);
+      flashLine("Key must be at least 20 characters.", true);
       return;
     }
     setByokKey(trimmed);
     setByokSavedKey(trimmed);
     setByokInput(trimmed);
     setKeyTestResult(null);
-    flashLine(trimmed ? "Gemini key mehfooz ho gayi!" : "Key hata di gayi", false);
+    flashLine(trimmed ? "API key saved" : "API key removed", false);
   };
 
   const handleTestByokKey = async () => {
     const candidate = byokInput.trim() || byokSavedKey;
     if (!candidate) {
-      setKeyTestResult({ ok: false, message: "Pehle apni Gemini API key darj karein." });
+      setKeyTestResult({ ok: false, message: "Enter a Gemini API key first." });
       return;
     }
     setKeyTesting(true);
@@ -186,18 +229,18 @@ export default function SettingsModal({
       if (data.ok) {
         setKeyTestResult({
           ok: true,
-          message: `Key bilkul theek kaam kar rahi hai! Engine: ${data.model} (${data.elapsed_ms}ms)`,
+          message: `Connected via ${data.model} (${data.elapsed_ms}ms)`,
         });
       } else {
         setKeyTestResult({
           ok: false,
-          message: `Test na-kaam: ${data.error || "Model se jawab nahi mila"}`,
+          message: data.error || "No response from Gemini",
         });
       }
     } catch (e) {
       setKeyTestResult({
         ok: false,
-        message: `Network error: ${e instanceof Error ? e.message : "Server se rabta nahi ho saka"}`,
+        message: e instanceof Error ? e.message : "Network error",
       });
     } finally {
       setKeyTesting(false);
@@ -209,7 +252,7 @@ export default function SettingsModal({
     setByokSavedKey("");
     setByokInput("");
     setKeyTestResult(null);
-    flashLine("Gemini key hata di gayi", false);
+    flashLine("API key removed", false);
   };
 
   useEffect(() => {
@@ -220,9 +263,9 @@ export default function SettingsModal({
     setKeyTestResult(null);
     setTab(
       initialTab ||
-      (typeof window !== "undefined" && window.matchMedia("(min-width: 640px)").matches
-        ? "profile"
-        : null)
+        (typeof window !== "undefined" && window.matchMedia("(min-width: 640px)").matches
+          ? "profile"
+          : null)
     );
     setProfSave("idle");
     setMemSave("idle");
@@ -266,14 +309,14 @@ export default function SettingsModal({
     if (paneScrollRef.current) paneScrollRef.current.scrollTop = 0;
   }, [tab, open]);
 
-  const flashSaved = (msg = "Mehfooz ho gaya") => {
+  const flashSaved = (msg = "Saved") => {
     setFlashMsg(msg);
     setFlashBad(false);
     setSavedFlash(true);
     window.setTimeout(() => setSavedFlash(false), 1800);
   };
 
-  const flashLine = (msg: string, bad: boolean, ms = 3200) => {
+  const flashLine = (msg: string, bad: boolean, ms = 3000) => {
     setFlashMsg(msg);
     setFlashBad(bad);
     setSavedFlash(true);
@@ -281,7 +324,7 @@ export default function SettingsModal({
   };
 
   const flashSaveFail = () => {
-    flashLine("Is browser mein mehfooz karne ki sahulat band hai", true);
+    flashLine("Browser storage is unavailable.", true);
   };
 
   const persistProfile = (silent: boolean): boolean => {
@@ -305,11 +348,11 @@ export default function SettingsModal({
       .then((p) => {
         if (p) onMemoryChanged?.(p);
         setProfSave("saved");
-        flashSaved("Profile save ho gayi ✓");
+        flashSaved("Profile saved");
       })
       .catch(() => {
         setProfSave("error");
-        flashLine("Profile save nahi ho saki", true);
+        flashLine("Could not save profile", true);
       });
     return true;
   };
@@ -335,10 +378,10 @@ export default function SettingsModal({
         subjects: subjectsList,
       });
       setMemSave("saved");
-      flashSaved("Memory update ho gayi ✓");
+      flashSaved("Defaults updated");
     } else {
       setMemSave("error");
-      flashLine("Memory update nahi ho saki", true);
+      flashLine("Could not update defaults", true);
     }
   };
 
@@ -364,8 +407,8 @@ export default function SettingsModal({
       onEnd: () => setSampleVoice(null),
       onError: () => {
         setSampleVoice(null);
-        flashLine("Device ki awaaz par sunaya ja raha hai", true);
-        speakBilingual("Assalam-o-Alaikum, awaaz ka namuna chal raha hai.", {
+        flashLine("Playing browser fallback voice", true);
+        speakBilingual("Assalam-o-Alaikum, voice preview ready.", {
           gender: genderOfVoiceId(id),
         });
       },
@@ -378,14 +421,14 @@ export default function SettingsModal({
       flashSaveFail();
       return;
     }
-    flashSaved(`Awaaz chuni gayi: ${id}`);
+    flashSaved(`Voice: ${id}`);
   };
 
   const handleBackup = async () => {
     setBackupBusy(true);
     try {
       const n = await downloadBackup();
-      flashLine(`${n} guftagu backup ho gayi`, false, 3400);
+      flashLine(`Exported ${n} chats`, false, 3000);
     } catch {
       flashSaveFail();
     } finally {
@@ -401,17 +444,13 @@ export default function SettingsModal({
     try {
       const r = await restoreFromBackupFile(file);
       if (r.error === "bad-file") {
-        flashLine("Yeh backup file durust nahi lagti", true);
+        flashLine("Invalid backup file format", true);
       } else if (r.error === "unreadable") {
-        flashLine("Yeh file parhi nahi ja saki", true);
+        flashLine("Could not read file", true);
       } else if (r.imported === 0) {
-        flashLine("Backup mein koi nayi guftagu nahi mili", false);
+        flashLine("No new chats found in backup", false);
       } else {
-        flashLine(
-          `${r.imported} guftagu wapis aa gayi`,
-          false,
-          3400
-        );
+        flashLine(`Restored ${r.imported} chats`, false, 3000);
       }
       setBackupCount(localChatCount());
     } catch {
@@ -432,9 +471,9 @@ export default function SettingsModal({
 
   if (!open) return null;
 
-  const accountHint = authUser?.email || "Account link nahi hai";
+  const accountHint = authUser?.email || "Not connected";
   const profileHint = profile.name.trim() || "Optional";
-  const backupHint = `${backupCount} saved chats`;
+  const backupHint = `${backupCount} saved`;
   const modelsHint = PAPER_MODELS.find((m) => m.id === paperModel)?.label || "Smart Auto";
 
   const memoryFactCount = (() => {
@@ -449,152 +488,141 @@ export default function SettingsModal({
       memoryProfile.subjects?.length ? "1" : "",
     ].filter(Boolean).length;
   })();
-  const memoryHint = memoryFactCount > 0 ? `${memoryFactCount} details saved` : "Abhi khali hai";
+  const memoryHint = memoryFactCount > 0 ? `${memoryFactCount} saved` : "Empty";
   const voiceGender: VoiceGender = genderOfVoiceId(voiceId);
-  const voiceHint = `${voiceId} · ${autoSpeak ? "Auto-speak On" : "Button dabane par"}`;
-  const aikeyHint = byokSavedKey ? "Personal Key Active" : "Server Default";
+  const selectedVoiceModelOpt =
+    VOICE_MODELS.find((m) => m.id === (voiceModel || "auto")) || VOICE_MODELS[0];
+  const selectedPaperModelOpt =
+    PAPER_MODELS.find((m) => m.id === (paperModel || "auto")) || PAPER_MODELS[0];
+  const selectedChatModelOpt =
+    CHAT_MODELS.find((m) => m.id === (chatModel || "auto")) || CHAT_MODELS[0];
+  const selectedThinkingOpt =
+    THINKING_LEVELS.find((t) => t.id === (thinkingLevel || "auto")) || THINKING_LEVELS[0];
+
+  const voiceHint = `${voiceId} · ${selectedVoiceModelOpt.label}`;
+  const aikeyHint = byokSavedKey ? "Custom key active" : "Server default";
 
   const aikeyPane = (
-    <section aria-label="AI Key (BYOK)" role="tabpanel" className="space-y-4">
-      <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4">
-        <div className="flex items-start gap-3">
-          <span className="w-10 h-10 rounded-xl bg-emerald-100 text-emerald-800 flex items-center justify-center shrink-0 mt-0.5">
-            <KeyRound className="w-5 h-5" />
-          </span>
-          <div className="min-w-0 flex-1">
-            <h3 className="text-[15px] font-bold text-zinc-900">
-              Personal Gemini API Key (BYOK)
-            </h3>
-            <p className="text-[12.5px] text-zinc-600 mt-1 leading-relaxed">
-              Apni zati Gemini API key lagayein. Agar server par quota khatam ho jaye ya 1008 leaked key ka masla aaye, to aap ki apni key se tamam papers aur voice foran chal parenge.
-            </p>
-          </div>
+    <section aria-label="AI Key (BYOK)" role="tabpanel" className="space-y-6">
+      <div className="space-y-3">
+        <div>
+          <h3 className={subHeadingCls}>Personal Gemini Key</h3>
+          <p className="text-[12.5px] text-zinc-600 mt-1">
+            Stored only in this browser. Overrides the shared server key for chat, papers, and voice.
+          </p>
         </div>
-      </div>
 
-      <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-3">
-        <label htmlFor="byok-key-input" className="block text-[12px] font-bold text-zinc-800">
-          Google Gemini API Key
-        </label>
         <div className="relative">
           <input
             id="byok-key-input"
             type={showKeyText ? "text" : "password"}
             value={byokInput}
             onChange={(e) => setByokInput(e.target.value)}
-            placeholder="AIzaSy... ya AQ...."
-            className="w-full min-h-[46px] rounded-xl border border-zinc-300 bg-white pl-3.5 pr-11 py-2 text-[13px] font-mono text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-zinc-900 focus:border-transparent transition"
+            placeholder="AIzaSy... or AQ...."
+            className="w-full min-h-[42px] rounded-xl border border-zinc-200 bg-white pl-3.5 pr-10 py-2 text-[13px] font-mono text-zinc-900 placeholder:text-zinc-400 focus:outline-none focus:ring-2 focus:ring-emerald-500/35 focus:border-emerald-500 transition"
             autoComplete="off"
             spellCheck="false"
+            aria-label="Google Gemini API Key"
           />
           <button
             type="button"
             onClick={() => setShowKeyText((v) => !v)}
             className="absolute right-2.5 top-1/2 -translate-y-1/2 p-1.5 text-zinc-400 hover:text-zinc-700 transition cursor-pointer"
-            aria-label={showKeyText ? "Key chupayein" : "Key dikhayein"}
+            aria-label={showKeyText ? "Hide key" : "Show key"}
           >
             {showKeyText ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
           </button>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2 pt-1">
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
             onClick={handleSaveByokKey}
-            className="min-h-[44px] px-5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-bold transition flex items-center gap-2 cursor-pointer shadow-xs"
+            className="min-h-[40px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-semibold transition flex items-center gap-1.5 cursor-pointer"
           >
             <Check className="w-4 h-4" />
-            Key Save Karein
+            Save Key
           </button>
 
           <button
             type="button"
             onClick={handleTestByokKey}
             disabled={keyTesting}
-            className="min-h-[44px] px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-bold transition flex items-center gap-2 disabled:opacity-60 cursor-pointer"
+            className="min-h-[40px] px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-semibold transition flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
           >
-            {keyTesting ? <Loader2 className="w-4 h-4 animate-spin" /> : <Sparkles className="w-4 h-4 text-emerald-600" />}
-            {keyTesting ? "Testing…" : "Key Test Karein"}
+            {keyTesting ? (
+              <Loader2 className="w-4 h-4 animate-spin" />
+            ) : (
+              <Sparkles className="w-4 h-4 text-emerald-600" />
+            )}
+            {keyTesting ? "Testing…" : "Test"}
           </button>
 
           {byokSavedKey && (
             <button
               type="button"
               onClick={handleClearByokKey}
-              className="min-h-[44px] px-3.5 rounded-xl border border-red-200 bg-red-50 hover:bg-red-100 text-red-700 text-[13px] font-bold transition cursor-pointer ml-auto"
+              className="min-h-[40px] px-3 rounded-xl text-red-600 hover:bg-red-50 text-[13px] font-semibold transition cursor-pointer ml-auto"
             >
-              Key Mitayein
+              Remove
             </button>
           )}
         </div>
 
+        <p className="text-[12px] text-zinc-500">
+          {byokSavedKey ? (
+            <span className="text-emerald-700 font-medium">Custom key active</span>
+          ) : (
+            <span>Using server default key</span>
+          )}
+        </p>
+
         {keyTestResult && (
           <div
-            className={`rounded-xl p-3 text-[12px] leading-relaxed border ${
+            className={`rounded-xl px-3.5 py-2.5 text-[12.5px] border ${
               keyTestResult.ok
-                ? "bg-emerald-50 border-emerald-200 text-emerald-900"
-                : "bg-red-50 border-red-200 text-red-900"
+                ? "bg-emerald-50/70 border-emerald-200 text-emerald-900"
+                : "bg-red-50/70 border-red-200 text-red-900"
             }`}
           >
-            <div className="flex items-center gap-1.5 font-bold mb-0.5">
+            <div className="flex items-center gap-1.5 font-semibold">
               {keyTestResult.ok ? (
-                <>
-                  <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-                  <span>Key Kamyab Rahi</span>
-                </>
+                <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
               ) : (
-                <>
-                  <ShieldAlert className="w-4 h-4 text-red-600" />
-                  <span>Key Test Mein Masla Aaya</span>
-                </>
+                <ShieldAlert className="w-4 h-4 text-red-600 shrink-0" />
               )}
+              <span>{keyTestResult.message}</span>
             </div>
-            <p>{keyTestResult.message}</p>
           </div>
         )}
-
-        <div className="pt-2 border-t border-zinc-100 flex items-center justify-between text-[11.5px] text-zinc-500">
-          <span>
-            {byokSavedKey ? (
-              <span className="text-emerald-700 font-bold flex items-center gap-1">
-                <Check className="w-3.5 h-3.5" /> Aap ki zati key active hai
-              </span>
-            ) : (
-              <span>Filhal server ki default key istemal ho rahi hai</span>
-            )}
-          </span>
-          <span className="font-mono text-[11px] text-zinc-400">Browser Safe (Private)</span>
-        </div>
       </div>
 
-      <div className="rounded-2xl border border-zinc-200 bg-zinc-50/80 p-4 space-y-2">
-        <h4 className="text-[13px] font-bold text-zinc-900 flex items-center gap-1.5">
-          <Sparkles className="w-4 h-4 text-emerald-600" />
-          Free Google Gemini API Key lene ka aasan tareeqa:
-        </h4>
-        <ol className="text-[12px] text-zinc-600 space-y-1 list-decimal list-inside leading-relaxed">
+      <div className="border-t border-zinc-200/80 pt-5 space-y-2">
+        <h3 className={subHeadingCls}>Create a Key</h3>
+        <ol className="text-[12.5px] text-zinc-600 space-y-1.5 list-decimal list-inside">
           <li>
-            Google AI Studio kholiye:{" "}
+            Open{" "}
             <a
               href="https://aistudio.google.com/app/apikey"
               target="_blank"
               rel="noreferrer"
-              className="text-emerald-700 font-bold hover:underline inline-flex items-center gap-0.5"
+              className="text-emerald-700 font-semibold hover:underline inline-flex items-center gap-0.5"
             >
-              aistudio.google.com/app/apikey <ExternalLink className="w-3 h-3" />
-            </a>
+              Google AI Studio <ExternalLink className="w-3 h-3" />
+            </a>{" "}
+            and sign in.
           </li>
-          <li>Apne Google account se sign-in kar ke <strong>&quot;Create API key&quot;</strong> dabayein.</li>
-          <li>Key copy kar ke upar wale box mein paste karein aur <strong>&quot;Key Save Karein&quot;</strong> dabayein.</li>
+          <li>Select Create API key and copy it.</li>
+          <li>Paste above and save.</li>
         </ol>
       </div>
     </section>
   );
 
   const accountPane = (
-    <section aria-label="Account" role="tabpanel" className="space-y-4">
-      {/* Account overview card */}
-      <div className="rounded-2xl border border-zinc-200 bg-zinc-50/70 p-4">
+    <section aria-label="Account" role="tabpanel" className="space-y-6">
+      <div className="space-y-4">
+        <h3 className={subHeadingCls}>Google Sync</h3>
         {authUser ? (
           <div className="flex items-center gap-3">
             {authUser.photoURL ? (
@@ -602,470 +630,535 @@ export default function SettingsModal({
                 src={authUser.photoURL}
                 alt={authUser.displayName || "Account"}
                 referrerPolicy="no-referrer"
-                className="w-12 h-12 rounded-full object-cover border border-zinc-200 shrink-0"
+                className="w-11 h-11 rounded-full object-cover border border-zinc-200 shrink-0"
               />
             ) : (
-              <span className="w-12 h-12 rounded-full bg-zinc-900 text-white text-base font-bold flex items-center justify-center shrink-0">
+              <span className="w-11 h-11 rounded-full bg-zinc-900 text-white text-sm font-bold flex items-center justify-center shrink-0">
                 {(authUser.displayName || authUser.email || "U").charAt(0).toUpperCase()}
               </span>
             )}
             <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2">
-                <p className="text-[15px] font-bold text-zinc-900 truncate">
-                  {authUser.displayName || "Google Account"}
-                </p>
-                <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[11px] font-bold bg-emerald-100 text-emerald-800">
-                  <Check className="w-3 h-3" /> Jora hua
-                </span>
-              </div>
-              <p className="text-[12.5px] text-zinc-600 truncate">{authUser.email}</p>
-              <p className="text-[12px] font-medium text-emerald-700 mt-1">
-                {cloudPapersCount} papers cloud par save hain
-                {lastSyncedAt ? " · Synced" : ""}
+              <p className="text-[14.5px] font-semibold text-zinc-900 truncate">
+                {authUser.displayName || "Google Account"}
+              </p>
+              <p className="text-[12.5px] text-zinc-500 truncate">{authUser.email}</p>
+              <p className="text-[12px] text-emerald-700 mt-0.5">
+                {cloudPapersCount} cloud papers{lastSyncedAt ? " · Synced" : ""}
               </p>
             </div>
           </div>
         ) : (
-          <div className="flex items-center gap-3">
-            <span className="w-11 h-11 rounded-full bg-zinc-200 text-zinc-700 flex items-center justify-center shrink-0">
-              <ShieldCheck className="w-5 h-5" />
-            </span>
-            <div className="min-w-0 flex-1">
-              <p className="text-[15px] font-bold text-zinc-900">Google Account se Save Karein</p>
-              <p className="text-[13px] text-zinc-600 mt-0.5 leading-snug">
-                Apna Google account link karein taake papers, school ka naam aur settings har phone ya computer par safe rahein.
-              </p>
-            </div>
+          <p className="text-[13px] text-zinc-600">
+            Link a Google account to sync papers, school headers, and saved defaults across devices.
+          </p>
+        )}
+
+        {authError && (
+          <div
+            className="rounded-xl border border-red-200 bg-red-50/80 px-3.5 py-2.5 text-[12.5px] text-red-900"
+            role="alert"
+          >
+            {authError}
           </div>
         )}
-      </div>
 
-      {authError && (
-        <div
-          className="rounded-2xl border border-red-200 bg-red-50 p-3.5 text-[12.5px] text-red-900 space-y-1.5"
-          role="alert"
-        >
-          <div className="flex items-center gap-2 font-bold text-red-800">
-            <span>Sign-in ki Ittila</span>
-          </div>
-          <p className="leading-relaxed">{authError}</p>
-        </div>
-      )}
-
-      {/* Action buttons */}
-      <div className="flex flex-wrap items-center gap-2.5">
-        {authUser ? (
-          <>
-            {onSyncCloud && (
-              <button
-                type="button"
-                onClick={onSyncCloud}
-                disabled={cloudSyncing || authBusy}
-                className="min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13px] font-bold flex items-center gap-2 transition disabled:opacity-60 cursor-pointer shadow-sm"
-              >
-                <RefreshCw className={`w-4 h-4 ${cloudSyncing ? "animate-spin" : ""}`} />
-                {cloudSyncing ? "Sync ho raha hai…" : "Papers Sync Karein"}
-              </button>
-            )}
-            {onGoogleSignOut && (
-              <button
-                type="button"
-                onClick={onGoogleSignOut}
-                disabled={authBusy}
-                className="min-h-[46px] px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-bold transition disabled:opacity-60 cursor-pointer"
-              >
-                Sign out (Bahar niklein)
-              </button>
-            )}
-          </>
-        ) : (
-          onGoogleSignIn && (
-            <button
-              type="button"
-              onClick={onGoogleSignIn}
-              disabled={authBusy}
-              className="min-h-[46px] px-5 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13.5px] font-bold flex items-center gap-2.5 transition disabled:opacity-60 cursor-pointer shadow-sm"
-            >
-              {authBusy ? (
-                <Loader2 className="w-4 h-4 animate-spin" />
-              ) : (
-                <ShieldCheck className="w-4 h-4 text-emerald-400" />
+        <div className="flex flex-wrap items-center gap-2">
+          {authUser ? (
+            <>
+              {onSyncCloud && (
+                <button
+                  type="button"
+                  onClick={onSyncCloud}
+                  disabled={cloudSyncing || authBusy}
+                  className="min-h-[40px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-semibold flex items-center gap-2 transition disabled:opacity-60 cursor-pointer"
+                >
+                  <RefreshCw className={`w-4 h-4 ${cloudSyncing ? "animate-spin" : ""}`} />
+                  {cloudSyncing ? "Syncing…" : "Sync Now"}
+                </button>
               )}
-              {authBusy ? "Google khul raha hai…" : "Google se Sign in karein"}
-            </button>
-          )
-        )}
+              {onGoogleSignOut && (
+                <button
+                  type="button"
+                  onClick={onGoogleSignOut}
+                  disabled={authBusy}
+                  className="min-h-[40px] px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-semibold transition disabled:opacity-60 cursor-pointer"
+                >
+                  Sign Out
+                </button>
+              )}
+            </>
+          ) : (
+            onGoogleSignIn && (
+              <button
+                type="button"
+                onClick={onGoogleSignIn}
+                disabled={authBusy}
+                className="min-h-[40px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-semibold flex items-center gap-2 transition disabled:opacity-60 cursor-pointer"
+              >
+                {authBusy ? (
+                  <Loader2 className="w-4 h-4 animate-spin" />
+                ) : (
+                  <ShieldCheck className="w-4 h-4 text-emerald-400" />
+                )}
+                {authBusy ? "Connecting…" : "Sign in with Google"}
+              </button>
+            )
+          )}
+        </div>
       </div>
 
-      {/* Cloud Vault & Privacy Protection Card */}
-      <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-2.5 shadow-xs">
-        <h4 className="text-[13.5px] font-bold text-zinc-900 flex items-center gap-2">
-          <ShieldCheck className="w-4 h-4 text-emerald-600" />
-          Mehfooz Cloud &amp; Local Storage
-        </h4>
-        <p className="text-[12.5px] text-zinc-600 leading-relaxed">
-          QuillBytes aap ke imtehani papers ko aap ke browser ke Local Vault mein bilkul mehfooz rakhta hai. Google sign-in karne se aap ke papers dusre devices par bhi auto-sync ho jate hain.
+      <div className="border-t border-zinc-200/80 pt-5 space-y-1.5">
+        <h3 className={subHeadingCls}>Storage</h3>
+        <p className="text-[12.5px] text-zinc-600">
+          Papers stay saved locally in <span className="font-mono text-zinc-800">quillbytes-vault</span> for offline access and sync to your account when online.
         </p>
-        <div className="pt-2 border-t border-zinc-100 flex items-center justify-between text-[11.5px] text-zinc-500">
-          <span>Local Vault: <strong className="text-zinc-700">quillbytes-vault</strong></span>
-          <span className="text-emerald-700 font-medium">✓ Offline Ready</span>
-        </div>
       </div>
     </section>
   );
 
   const profilePane = (
-    <section aria-label="Profile" role="tabpanel">
-      <p className="text-[13px] leading-relaxed text-zinc-600 mb-3">
-        Aap ka naam aur school ka naam har naye paper ke header mein khud lag jata hai.
-      </p>
-      <div className="space-y-3">
+    <section aria-label="Profile" role="tabpanel" className="space-y-6">
+      <div className="space-y-3.5">
         <div>
-          <label htmlFor="sd-prof-name" className="block text-[12px] font-bold text-zinc-700 mb-1">
-            Aap ka Naam
-          </label>
-          <input
-            id="sd-prof-name"
-            className={inputCls}
-            placeholder="Masalan: Ustad Ahmad Ali"
-            value={profile.name}
-            onChange={(e) => {
-              setProfile((p) => ({ ...p, name: e.target.value }));
-              setDirty(true);
-            }}
-            maxLength={80}
-            autoComplete="name"
-          />
+          <h3 className={subHeadingCls}>Paper Header</h3>
+          <p className="text-[12.5px] text-zinc-600 mt-1">
+            Automatically placed on every generated exam or worksheet.
+          </p>
         </div>
-        <div>
-          <label htmlFor="sd-prof-school" className="block text-[12px] font-bold text-zinc-700 mb-1">
-            School ya Academy ka Naam
-          </label>
-          <input
-            id="sd-prof-school"
-            className={inputCls}
-            placeholder="Masalan: Govt. High School Gulberg"
-            value={profile.school}
-            onChange={(e) => {
-              setProfile((p) => ({ ...p, school: e.target.value }));
-              setDirty(true);
-            }}
-            maxLength={120}
-            autoComplete="organization"
-          />
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label htmlFor="sd-prof-name" className="block text-[12px] font-medium text-zinc-700 mb-1">
+              Teacher Name
+            </label>
+            <input
+              id="sd-prof-name"
+              className={inputCls}
+              placeholder="e.g. Ahmad Ali"
+              value={profile.name}
+              onChange={(e) => {
+                setProfile((p) => ({ ...p, name: e.target.value }));
+                setDirty(true);
+              }}
+              maxLength={80}
+              autoComplete="name"
+            />
+          </div>
+          <div>
+            <label htmlFor="sd-prof-school" className="block text-[12px] font-medium text-zinc-700 mb-1">
+              School or Academy
+            </label>
+            <input
+              id="sd-prof-school"
+              className={inputCls}
+              placeholder="e.g. Govt. High School Gulberg"
+              value={profile.school}
+              onChange={(e) => {
+                setProfile((p) => ({ ...p, school: e.target.value }));
+                setDirty(true);
+              }}
+              maxLength={120}
+              autoComplete="organization"
+            />
+          </div>
         </div>
-        <div className="flex items-center gap-2.5 pt-1">
+
+        <div className="flex items-center gap-3">
           <button
             type="button"
             onClick={handleSaveProfile}
             disabled={profSave === "saving"}
-            className="min-h-[46px] px-5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13.5px] font-bold transition flex items-center gap-2 disabled:opacity-60 cursor-pointer"
-            aria-label="Changes save karein"
+            className="min-h-[40px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-semibold transition flex items-center gap-1.5 disabled:opacity-60 cursor-pointer"
+            aria-label="Save profile"
           >
             {profSave === "saving" ? <Loader2 className="w-4 h-4 animate-spin" /> : null}
-            Save karein
+            Save
           </button>
           {profSave === "saved" && (
-            <span className="text-[13px] font-bold text-emerald-700 flex items-center gap-1" role="status">
+            <span className="text-[12.5px] font-medium text-emerald-700 flex items-center gap-1" role="status">
               <CheckCircle2 className="w-4 h-4" />
-              Save ho gaya
+              Saved
             </span>
           )}
           {profSave === "error" && (
-            <span className="text-[13px] font-bold text-red-700" role="alert">
-              Save nahi ho saka
+            <span className="text-[12.5px] font-medium text-red-700" role="alert">
+              Could not save
             </span>
           )}
         </div>
-        {onRedoProfile && (
+      </div>
+
+      {onRedoProfile && (
+        <div className="border-t border-zinc-200/80 pt-5 space-y-2.5">
+          <h3 className={subHeadingCls}>Onboarding</h3>
+          <p className="text-[12.5px] text-zinc-600">
+            Re-run the short setup flow to reset role, default language, and institution name.
+          </p>
           <button
             type="button"
             onClick={onRedoProfile}
-            className="min-h-[46px] w-full rounded-xl text-zinc-800 hover:text-zinc-900 hover:bg-zinc-50 text-[13px] font-semibold transition flex items-center justify-center gap-2 border border-zinc-200 mt-1 cursor-pointer"
+            className="min-h-[40px] px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-semibold transition inline-flex items-center gap-2 cursor-pointer"
           >
             <UserRound className="w-4 h-4 text-zinc-600" />
-            Quick Setup Dobara Karein
+            Restart Quick Setup
           </button>
-        )}
-
-        <button
-          type="button"
-          onClick={() => setTab("voice")}
-          className="min-h-[48px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition cursor-pointer"
-        >
-          <Volume2 className="w-4 h-4 text-zinc-600 shrink-0" />
-          <span className="min-w-0 flex-1">
-            <span className="block text-[13.5px] font-semibold text-zinc-800 leading-tight">
-              Awaaz — {voiceId} ({voiceGender === "male" ? "Mardana" : "Zanana"})
-            </span>
-            <span className="block text-[12px] text-zinc-600 leading-tight mt-px">
-              Bol kar sunane wali awaaz chunein
-            </span>
-          </span>
-          <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
-        </button>
-
-        <button
-          type="button"
-          onClick={() => setTab("aikey")}
-          className="min-h-[48px] w-full rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-left px-3.5 flex items-center gap-2.5 transition cursor-pointer"
-        >
-          <KeyRound className="w-4 h-4 text-zinc-600 shrink-0" />
-          <span className="min-w-0 flex-1">
-            <span className="block text-[13.5px] font-semibold text-zinc-800 leading-tight">
-              AI Key — {byokSavedKey ? "Personal Key Active" : "Server Default"}
-            </span>
-            <span className="block text-[12px] text-zinc-600 leading-tight mt-px">
-              Apni Google Gemini API key set ya tabdeel karein
-            </span>
-          </span>
-          <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
-        </button>
-      </div>
+        </div>
+      )}
     </section>
   );
 
   const voicePane = (
-    <section aria-label="Awaaz (Voice)" role="tabpanel">
-      <p className="text-[13px] leading-relaxed text-zinc-600 mb-3">
-        Baat-cheet aur paper parh kar sunane ke liye pasandeeda awaaz chunein.
-      </p>
+    <section aria-label="Voice" role="tabpanel" className="space-y-6">
+      {/* Sub-section 1: Live Voice Model & Intelligence */}
+      <div className="space-y-3.5">
+        <div>
+          <h3 className={subHeadingCls}>Live Engine &amp; Reasoning</h3>
+          <p className="text-[12.5px] text-zinc-600 mt-1">
+            Configure the real-time Gemini Live model, reasoning stream, and Smart Argue checks.
+          </p>
+        </div>
 
-      <div className="grid grid-cols-2 gap-2" role="radiogroup" aria-label="Awaaz ki qisam">
-        {(["male", "female"] as VoiceGender[]).map((g) => {
-          const selected = voiceGender === g;
-          return (
-            <button
-              key={g}
-              type="button"
-              role="radio"
-              aria-checked={selected}
-              onClick={() => {
-                const first = GEMINI_VOICES.find((v) => v.gender === g);
-                if (first) pickVoice(first.id);
+        <label className="block">
+          <span className="block text-[12px] font-medium text-zinc-700 mb-1">
+            Voice Gemini Model
+          </span>
+          <select
+            value={voiceModel ?? "auto"}
+            onChange={(e) => {
+              onVoiceModelChange?.(e.target.value);
+              flashSaved("Voice model updated");
+            }}
+            className={selectCls}
+            aria-label="Voice Gemini Model"
+          >
+            {VOICE_MODELS.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <span className="block text-[11.5px] text-zinc-500 mt-1">
+            {selectedVoiceModelOpt.desc}
+          </span>
+        </label>
+
+        <div className="space-y-2 pt-1">
+          <label className="flex items-center justify-between gap-3 py-1.5 cursor-pointer select-none">
+            <span className="min-w-0">
+              <span className="block text-[13px] font-semibold text-zinc-900 leading-tight">
+                Live Response Thinking
+              </span>
+              <span className="block text-[12px] text-zinc-500 mt-0.5">
+                Use dynamic reasoning depth and display live thought notes during voice calls
+              </span>
+            </span>
+            <ToggleSwitch
+              checked={voiceShowThoughts}
+              onChange={(on) => {
+                onVoiceShowThoughtsChange?.(on);
+                flashSaved(on ? "Response thinking enabled" : "Response thinking hidden");
               }}
-              className={`min-h-[48px] rounded-xl border text-[13.5px] font-bold transition flex items-center justify-center gap-2 cursor-pointer ${
-                selected
-                  ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
-                  : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
-              }`}
-            >
-              <UserRound className="w-4 h-4 shrink-0" />
-              {g === "male" ? "Mardana Awaaz" : "Zanana Awaaz"}
-            </button>
-          );
-        })}
+            />
+          </label>
+
+          <label className="flex items-center justify-between gap-3 py-1.5 cursor-pointer select-none">
+            <span className="min-w-0">
+              <span className="block text-[13px] font-semibold text-zinc-900 leading-tight">
+                Smart Argue &amp; Context Discovery
+              </span>
+              <span className="block text-[12px] text-zinc-500 mt-0.5">
+                Challenge subtle marks, timing, or syllabus flaws and ask targeted questions to save your setup
+              </span>
+            </span>
+            <ToggleSwitch
+              checked={voiceSmartArgue}
+              onChange={(on) => {
+                onVoiceSmartArgueChange?.(on);
+                flashSaved(on ? "Smart Argue enabled" : "Smart Argue disabled");
+              }}
+            />
+          </label>
+        </div>
       </div>
 
-      <div className="mt-2.5 space-y-1.5" role="radiogroup" aria-label="Awaaz ke options">
-        {GEMINI_VOICES.map((v) => {
-          const selected = voiceId === v.id;
-          const busy = sampleVoice === v.id;
-          const pickCls = selected
-            ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
-            : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50";
-          return (
-            <div key={v.id} className="flex items-stretch gap-1.5">
-              <button
-                type="button"
-                role="radio"
-                aria-checked={selected}
-                onClick={() => pickVoice(v.id)}
-                className={`min-h-[48px] flex-1 min-w-0 rounded-xl border px-3 py-1.5 text-left transition flex flex-col justify-center cursor-pointer ${pickCls}`}
-              >
-                <span className="text-[13.5px] font-bold leading-tight truncate">
-                  {v.id} · {v.gender === "male" ? "Mardana" : "Zanana"}
-                </span>
-                <span
-                  className={`text-[12px] leading-tight mt-0.5 truncate ${
-                    selected ? "text-zinc-200" : "text-zinc-600"
+      {/* Sub-section 2: Speaker Voice */}
+      <div className="border-t border-zinc-200/80 pt-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <h3 className={subHeadingCls}>Speaker Voice</h3>
+          <div className="inline-flex rounded-lg border border-zinc-200 p-0.5 bg-zinc-50" role="radiogroup" aria-label="Voice gender">
+            {(["male", "female"] as VoiceGender[]).map((g) => {
+              const selected = voiceGender === g;
+              return (
+                <button
+                  key={g}
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => {
+                    const first = GEMINI_VOICES.find((v) => v.gender === g);
+                    if (first) pickVoice(first.id);
+                  }}
+                  className={`px-2.5 py-1 rounded-md text-[12px] font-semibold transition cursor-pointer ${
+                    selected
+                      ? "bg-white text-zinc-900 shadow-xs"
+                      : "text-zinc-600 hover:text-zinc-900"
                   }`}
                 >
-                  {v.note}
-                </span>
-              </button>
-              <button
-                type="button"
-                onClick={() => handleSample(v.id)}
-                className={`w-12 shrink-0 rounded-xl border text-[13px] font-bold transition flex items-center justify-center cursor-pointer ${
-                  busy
-                    ? "border-zinc-900 bg-zinc-900 text-white hover:bg-zinc-700"
-                    : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
-                }`}
-                title="Awaaz sun kar dekhein"
-                aria-label={`${v.id} ki awaaz sunein`}
-              >
-                <PlayCircle className="w-5 h-5 shrink-0" />
-              </button>
-            </div>
-          );
-        })}
+                  {g === "male" ? "Male" : "Female"}
+                </button>
+              );
+            })}
+          </div>
+        </div>
+
+        <div className="space-y-1.5" role="radiogroup" aria-label="Voice options">
+          {GEMINI_VOICES.map((v) => {
+            const selected = voiceId === v.id;
+            const busy = sampleVoice === v.id;
+            return (
+              <div key={v.id} className="flex items-stretch gap-1.5">
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={selected}
+                  onClick={() => pickVoice(v.id)}
+                  className={`min-h-[44px] flex-1 min-w-0 rounded-xl border px-3 py-1.5 text-left transition flex flex-col justify-center cursor-pointer ${
+                    selected
+                      ? "border-zinc-900 bg-zinc-900 text-white"
+                      : "border-zinc-200 bg-white text-zinc-800 hover:bg-zinc-50"
+                  }`}
+                >
+                  <span className="text-[13px] font-semibold leading-tight truncate">
+                    {v.id} · {v.gender === "male" ? "Male" : "Female"}
+                  </span>
+                  <span
+                    className={`text-[11.5px] leading-tight mt-0.5 truncate ${
+                      selected ? "text-zinc-300" : "text-zinc-500"
+                    }`}
+                  >
+                    {v.note}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => handleSample(v.id)}
+                  className={`w-11 shrink-0 rounded-xl border transition flex items-center justify-center cursor-pointer ${
+                    busy
+                      ? "border-zinc-900 bg-zinc-900 text-white"
+                      : "border-zinc-200 bg-white text-zinc-700 hover:bg-zinc-50"
+                  }`}
+                  title="Preview voice"
+                  aria-label={`Preview ${v.id}`}
+                >
+                  <PlayCircle className="w-4 h-4 shrink-0" />
+                </button>
+              </div>
+            );
+          })}
+        </div>
       </div>
 
-      <div className="pt-3 mt-3 border-t border-zinc-100">
-        <label className="flex items-center justify-between gap-3 min-h-[46px] cursor-pointer select-none">
+      {/* Sub-section 3: Read Aloud */}
+      <div className="border-t border-zinc-200/80 pt-5">
+        <h3 className={`${subHeadingCls} mb-2`}>Playback</h3>
+        <label className="flex items-center justify-between gap-3 py-1 cursor-pointer select-none">
           <span className="min-w-0">
-            <span className="block text-[13.5px] font-semibold text-zinc-900 leading-tight">
-              Khud parh kar sunayen (Auto-speak)
+            <span className="block text-[13px] font-semibold text-zinc-900 leading-tight">
+              Auto-speak chat replies
             </span>
-            <span className="block text-[12px] text-zinc-600 leading-tight mt-0.5">
-              Jawab aane par AI khud awaaz mein parh kar sunaye
+            <span className="block text-[12px] text-zinc-500 mt-0.5">
+              Read assistant messages aloud automatically after each reply
             </span>
           </span>
-          <input
-            type="checkbox"
-            className="sr-only"
+          <ToggleSwitch
             checked={autoSpeak}
-            onChange={(e) => {
-              const on = e.target.checked;
+            onChange={(on) => {
               setAutoSpeakState(on);
               if (setAutoSpeak(on)) {
                 if (!on) stopSpeaking();
-                flashSaved(on ? "Khud bolna chalu ho gaya" : "Khud bolna band ho gaya");
+                flashSaved(on ? "Auto-speak enabled" : "Auto-speak off");
               } else {
                 flashSaveFail();
               }
             }}
           />
-          <span
-            aria-hidden="true"
-            className={`w-11 h-6 rounded-full transition relative shrink-0 ${
-              autoSpeak ? "bg-emerald-600" : "bg-zinc-300"
-            }`}
-          >
-            <span
-              className={`absolute top-0.5 w-5 h-5 rounded-full bg-white shadow transition-all ${
-                autoSpeak ? "left-[22px]" : "left-0.5"
-              }`}
-            />
-          </span>
         </label>
       </div>
     </section>
   );
 
   const backupPane = (
-    <section aria-label="Backup" role="tabpanel">
-      <div className="flex items-center gap-3 rounded-2xl px-3.5 py-3 mb-3 border border-zinc-200 bg-zinc-50">
-        <span
-          className="w-11 h-11 rounded-full bg-zinc-200 text-zinc-700 flex items-center justify-center shrink-0"
-          aria-hidden="true"
-        >
-          <FileJson className="w-5 h-5" />
-        </span>
-        <div className="min-w-0">
-          <p className="text-[14px] font-bold text-zinc-900 leading-tight">
-            {backupCount} saved chats
+    <section aria-label="Backup" role="tabpanel" className="space-y-6">
+      <div className="space-y-3">
+        <div>
+          <h3 className={subHeadingCls}>Local Archive</h3>
+          <p className="text-[13px] text-zinc-700 mt-1 font-medium tabular-nums">
+            {backupCount} saved chats on this device
           </p>
-          <p className="text-[12px] text-zinc-600 leading-tight mt-0.5">
-            Apne sabhi papers ki backup file save karein ya purani file se wapis layein
+          <p className="text-[12px] text-zinc-500 mt-0.5">
+            Export all conversations and papers as JSON, or restore an existing backup.
           </p>
         </div>
-      </div>
 
-      <div className="space-y-2">
-        <button
-          type="button"
-          onClick={() => void handleBackup()}
-          disabled={backupBusy || backupCount === 0}
-          className="min-h-[46px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 active:scale-[0.98] disabled:opacity-50 text-white text-[13.5px] font-bold transition flex items-center gap-2 cursor-pointer"
-        >
-          {backupBusy ? (
-            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-          ) : (
-            <Download className="w-4 h-4" aria-hidden="true" />
-          )}
-          Backup File Save Karein
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => void handleBackup()}
+            disabled={backupBusy || backupCount === 0}
+            className="min-h-[40px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 disabled:opacity-50 text-white text-[13px] font-semibold transition flex items-center gap-2 cursor-pointer"
+          >
+            {backupBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Download className="w-4 h-4" aria-hidden="true" />
+            )}
+            Export Backup
+          </button>
 
-        <label
-          className={`min-h-[46px] px-4 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 text-[13.5px] font-bold transition flex items-center gap-2 cursor-pointer ${
-            restoreBusy ? "opacity-60 pointer-events-none" : ""
-          }`}
-        >
-          {restoreBusy ? (
-            <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-          ) : (
-            <Upload className="w-4 h-4" aria-hidden="true" />
-          )}
-          Backup File Wapis Layein
-          <input
-            type="file"
-            accept="application/json,.json"
-            className="sr-only"
-            onChange={(e) => void handleRestore(e)}
-          />
-        </label>
+          <label
+            className={`min-h-[40px] px-4 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-semibold transition flex items-center gap-2 cursor-pointer ${
+              restoreBusy ? "opacity-60 pointer-events-none" : ""
+            }`}
+          >
+            {restoreBusy ? (
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <Upload className="w-4 h-4" aria-hidden="true" />
+            )}
+            Restore Backup
+            <input
+              type="file"
+              accept="application/json,.json"
+              className="sr-only"
+              onChange={(e) => void handleRestore(e)}
+            />
+          </label>
+        </div>
       </div>
     </section>
   );
 
   const modelsPane = (
-    <section aria-label="AI Model" role="tabpanel">
-      <p className="text-[13px] leading-relaxed text-zinc-600 mb-3">
-        Paper likhne, chat karne aur thinking depth ke liye apna AI model chunein.
-      </p>
+    <section aria-label="AI Model" role="tabpanel" className="space-y-6">
+      <div className="space-y-3">
+        <div>
+          <h3 className={subHeadingCls}>Text &amp; Document Engines</h3>
+          <p className="text-[12.5px] text-zinc-600 mt-1">
+            Select models for paper authoring, OCR digitization, and chat orchestration.
+          </p>
+        </div>
 
-      <div className="rounded-xl border border-zinc-200 bg-white px-3.5 py-3">
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           <label className="block min-w-0">
-            <span className="block text-[12px] font-semibold text-zinc-700 pb-1">
+            <span className="block text-[12px] font-medium text-zinc-700 mb-1">
               Paper Model
             </span>
             <select
-              value={paperModel ?? ""}
+              value={paperModel ?? "auto"}
               onChange={(e) => {
                 onPaperModelChange?.(e.target.value);
-                flashSaved("Paper model change ho gaya");
+                flashSaved("Paper model updated");
               }}
-              className="w-full h-11 rounded-lg border border-zinc-300 bg-white px-2.5 text-[13px] font-semibold text-zinc-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 cursor-pointer"
+              className={selectCls}
             >
               {PAPER_MODELS.map((m) => (
-                <option key={m.id} value={m.id} title={m.desc}>
+                <option key={m.id} value={m.id}>
                   {m.label}
                 </option>
               ))}
             </select>
+            <span className="block text-[11.5px] text-zinc-500 mt-1 truncate">
+              {selectedPaperModelOpt.desc}
+            </span>
           </label>
+
           <label className="block min-w-0">
-            <span className="block text-[12px] font-semibold text-zinc-700 pb-1">
+            <span className="block text-[12px] font-medium text-zinc-700 mb-1">
               Chat Model
             </span>
             <select
-              value={chatModel ?? ""}
+              value={chatModel ?? "auto"}
               onChange={(e) => {
                 onChatModelChange?.(e.target.value);
-                flashSaved("Chat model change ho gaya");
+                flashSaved("Chat model updated");
               }}
-              className="w-full h-11 rounded-lg border border-zinc-300 bg-white px-2.5 text-[13px] font-semibold text-zinc-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 cursor-pointer"
+              className={selectCls}
             >
               {CHAT_MODELS.map((m) => (
-                <option key={m.id} value={m.id} title={m.desc}>
+                <option key={m.id} value={m.id}>
                   {m.label}
                 </option>
               ))}
             </select>
-          </label>
-          <label className="block min-w-0">
-            <span className="block text-[12px] font-semibold text-zinc-700 pb-1">
-              Thinking Level
+            <span className="block text-[11.5px] text-zinc-500 mt-1 truncate">
+              {selectedChatModelOpt.desc}
             </span>
-            <select
-              value={thinkingLevel ?? "auto"}
-              onChange={(e) => {
-                onThinkingLevelChange?.(e.target.value);
-                flashSaved("Thinking level change ho gaya");
-              }}
-              className="w-full h-11 rounded-lg border border-zinc-300 bg-white px-2.5 text-[13px] font-semibold text-zinc-800 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 cursor-pointer"
-            >
-              {THINKING_LEVELS.map((t) => (
-                <option key={t.id} value={t.id} title={t.desc}>
-                  {t.label}
-                </option>
-              ))}
-            </select>
           </label>
         </div>
+      </div>
+
+      <div className="border-t border-zinc-200/80 pt-5 space-y-3">
+        <div>
+          <h3 className={subHeadingCls}>Voice Live Engine</h3>
+          <p className="text-[12.5px] text-zinc-600 mt-1">
+            Choose the Gemini Live model used for real-time voice sessions and tool calling.
+          </p>
+        </div>
+
+        <label className="block min-w-0">
+          <span className="block text-[12px] font-medium text-zinc-700 mb-1">
+            Voice Gemini Model
+          </span>
+          <select
+            value={voiceModel ?? "auto"}
+            onChange={(e) => {
+              onVoiceModelChange?.(e.target.value);
+              flashSaved("Voice model updated");
+            }}
+            className={selectCls}
+          >
+            {VOICE_MODELS.map((m) => (
+              <option key={m.id} value={m.id}>
+                {m.label}
+              </option>
+            ))}
+          </select>
+          <span className="block text-[11.5px] text-zinc-500 mt-1">
+            {selectedVoiceModelOpt.desc}
+          </span>
+        </label>
+      </div>
+
+      <div className="border-t border-zinc-200/80 pt-5 space-y-3">
+        <div>
+          <h3 className={subHeadingCls}>Reasoning Depth</h3>
+          <p className="text-[12.5px] text-zinc-600 mt-1">
+            Shared thinking calibration across papers, chat, and thinking-capable Voice models.
+          </p>
+        </div>
+
+        <label className="block min-w-0">
+          <span className="block text-[12px] font-medium text-zinc-700 mb-1">
+            Thinking Level
+          </span>
+          <select
+            value={thinkingLevel ?? "auto"}
+            onChange={(e) => {
+              onThinkingLevelChange?.(e.target.value);
+              flashSaved("Thinking level updated");
+            }}
+            className={selectCls}
+          >
+            {THINKING_LEVELS.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.label}
+              </option>
+            ))}
+          </select>
+          <span className="block text-[11.5px] text-zinc-500 mt-1">
+            {selectedThinkingOpt.desc}
+          </span>
+        </label>
       </div>
     </section>
   );
@@ -1094,9 +1187,9 @@ export default function SettingsModal({
         setMemBoard("");
         setMemMedium("");
         setMemSubjects("");
-        flashSaved("Memory clear ho gayi");
+        flashSaved("Memory cleared");
       } else {
-        flashLine("Memory clear nahi ho saki", true);
+        flashLine("Could not clear memory", true);
       }
     } finally {
       setClearBusy(false);
@@ -1105,116 +1198,115 @@ export default function SettingsModal({
   };
 
   const memoryPane = (
-    <section className="space-y-3" aria-label="Saved Memory">
-      <div>
-        <p className="text-[13px] text-zinc-600 leading-relaxed">
-          Yeh details har naye paper mein khud lag jati hain. Aap jab chahein message mein bhi change kar sakte hain.
-        </p>
-      </div>
-
-      {/* Inline editable defaults */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+    <section className="space-y-6" aria-label="Saved Memory">
+      <div className="space-y-3.5">
         <div>
-          <label className="block text-[12px] font-semibold text-zinc-700 mb-1">Class</label>
-          <input
-            className={inputCls}
-            placeholder="Jaise: Class 9"
-            value={memClass}
-            onChange={(e) => setMemClass(e.target.value)}
-            maxLength={60}
-          />
+          <h3 className={subHeadingCls}>Teaching Defaults</h3>
+          <p className="text-[12.5px] text-zinc-600 mt-1">
+            Pre-filled on new papers and updated automatically when Quill learns from your chat or voice calls.
+          </p>
         </div>
-        <div>
-          <label className="block text-[12px] font-semibold text-zinc-700 mb-1">Board</label>
-          <input
-            className={inputCls}
-            placeholder="Jaise: BSEK / Lahore Board"
-            value={memBoard}
-            onChange={(e) => setMemBoard(e.target.value)}
-            maxLength={80}
-          />
-        </div>
-        <div>
-          <label className="block text-[12px] font-semibold text-zinc-700 mb-1">Language (Medium)</label>
-          <select
-            className={inputCls}
-            value={memMedium}
-            onChange={(e) => setMemMedium(e.target.value)}
-          >
-            <option value="">Auto</option>
-            <option value="english">English Medium</option>
-            <option value="urdu">Urdu Medium</option>
-            <option value="sindhi">Sindhi Medium</option>
-          </select>
-        </div>
-        <div>
-          <label className="block text-[12px] font-semibold text-zinc-700 mb-1">Subjects</label>
-          <input
-            className={inputCls}
-            placeholder="Jaise: Islamiat, Urdu, Science"
-            value={memSubjects}
-            onChange={(e) => setMemSubjects(e.target.value)}
-            maxLength={140}
-          />
-        </div>
-      </div>
 
-      <div className="flex flex-wrap items-center gap-2">
-        <button
-          type="button"
-          onClick={() => void handleSaveMemoryFields()}
-          disabled={memSave === "saving"}
-          className="min-h-[44px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[13px] font-bold flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer"
-        >
-          {memSave === "saving" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
-          Memory Save Karein
-        </button>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+          <div>
+            <label className="block text-[12px] font-medium text-zinc-700 mb-1">Class</label>
+            <input
+              className={inputCls}
+              placeholder="e.g. Class 9"
+              value={memClass}
+              onChange={(e) => setMemClass(e.target.value)}
+              maxLength={60}
+            />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-zinc-700 mb-1">Board</label>
+            <input
+              className={inputCls}
+              placeholder="e.g. BSEK / FBISE"
+              value={memBoard}
+              onChange={(e) => setMemBoard(e.target.value)}
+              maxLength={80}
+            />
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-zinc-700 mb-1">Medium</label>
+            <select
+              className={selectCls}
+              value={memMedium}
+              onChange={(e) => setMemMedium(e.target.value)}
+            >
+              <option value="">Auto</option>
+              <option value="english">English Medium</option>
+              <option value="urdu">Urdu Medium</option>
+              <option value="sindhi">Sindhi Medium</option>
+            </select>
+          </div>
+          <div>
+            <label className="block text-[12px] font-medium text-zinc-700 mb-1">Subjects</label>
+            <input
+              className={inputCls}
+              placeholder="e.g. Islamiat, Physics"
+              value={memSubjects}
+              onChange={(e) => setMemSubjects(e.target.value)}
+              maxLength={140}
+            />
+          </div>
+        </div>
 
-        <Link
-          href="/memory"
-          onClick={close}
-          className="min-h-[44px] px-3.5 rounded-xl border border-zinc-300 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-semibold flex items-center gap-1.5 transition"
-        >
-          <Database className="w-3.5 h-3.5 text-zinc-600" />
-          Saved Rules Dekhein
-        </Link>
-
-        {(memoryFactCount > 0 || activeContextRows.length > 0) && (
+        <div className="flex flex-wrap items-center gap-2 pt-0.5">
           <button
             type="button"
-            onClick={() => void handleClearMemory()}
-            disabled={clearBusy}
-            className={`min-h-[44px] px-3.5 rounded-xl border text-[13px] font-bold flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer ${
-              clearArm
-                ? "border-red-600 bg-red-600 text-white hover:bg-red-700"
-                : "border-red-200 bg-white text-red-700 hover:bg-red-50"
-            }`}
+            onClick={() => void handleSaveMemoryFields()}
+            disabled={memSave === "saving"}
+            className="min-h-[40px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 text-white text-[13px] font-semibold flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer"
           >
-            {clearBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
-            {clearArm ? "Haan, Clear Karein" : "Clear Karein"}
+            {memSave === "saving" ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : null}
+            Save Defaults
           </button>
-        )}
+
+          <Link
+            href="/memory"
+            onClick={close}
+            className="min-h-[40px] px-3.5 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-50 text-zinc-800 text-[13px] font-semibold flex items-center gap-1.5 transition"
+          >
+            <Database className="w-3.5 h-3.5 text-zinc-600" />
+            Saved Rules
+          </Link>
+
+          {(memoryFactCount > 0 || activeContextRows.length > 0) && (
+            <button
+              type="button"
+              onClick={() => void handleClearMemory()}
+              disabled={clearBusy}
+              className={`min-h-[40px] px-3.5 rounded-xl text-[13px] font-semibold flex items-center gap-1.5 transition disabled:opacity-60 cursor-pointer ml-auto ${
+                clearArm
+                  ? "bg-red-600 text-white hover:bg-red-700"
+                  : "text-red-600 hover:bg-red-50"
+              }`}
+            >
+              {clearBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
+              {clearArm ? "Confirm Clear" : "Clear"}
+            </button>
+          )}
+        </div>
       </div>
 
-      {memoryProfile?.role && (
-        <div className="rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 flex items-center gap-2 text-[13px] text-zinc-800">
-          <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-          <span className="font-semibold">Role:</span>
-          <span>{onboardingLabel("role", memoryProfile.role)}</span>
-        </div>
-      )}
-
-      {activeContextRows.length > 0 && (
-        <div className="rounded-xl border border-emerald-200 bg-emerald-50/50 px-3 py-2.5">
-          <p className="text-[11px] font-bold uppercase tracking-wide text-emerald-800 mb-1.5">
-            Current Chat
-          </p>
-          <div className="space-y-1">
+      {(memoryProfile?.role || activeContextRows.length > 0) && (
+        <div className="border-t border-zinc-200/80 pt-5 space-y-2">
+          <h3 className={subHeadingCls}>Active Session Context</h3>
+          <div className="space-y-1.5 text-[13px] text-zinc-800">
+            {memoryProfile?.role && (
+              <div className="flex items-center gap-2">
+                <Layers className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
+                <span className="text-zinc-500">Role:</span>
+                <span className="font-medium">{onboardingLabel("role", memoryProfile.role)}</span>
+              </div>
+            )}
             {activeContextRows.map(({ label, value, icon: Icon }) => (
-              <div key={label} className="flex items-center gap-2 text-[13px] text-zinc-800">
+              <div key={label} className="flex items-center gap-2">
                 <Icon className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
-                <span className="font-semibold text-zinc-600">{label}:</span>
-                <span className="font-semibold truncate">{value}</span>
+                <span className="text-zinc-500">{label}:</span>
+                <span className="font-medium truncate">{value}</span>
               </div>
             ))}
           </div>
@@ -1224,69 +1316,36 @@ export default function SettingsModal({
   );
 
   const aboutPane = (
-    <section aria-label="About" role="tabpanel" className="space-y-4">
-      {/* Hero card */}
-      <div className="rounded-2xl border border-zinc-200 bg-gradient-to-br from-zinc-900 via-zinc-850 to-zinc-800 text-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-center gap-2 mb-2">
-          <span className="px-2.5 py-0.5 rounded-full text-[11px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-            Gulberg Town Science Fair 2026
-          </span>
-          <span className="text-[11px] text-zinc-400 font-mono">v2.4 Production</span>
+    <section aria-label="About" role="tabpanel" className="space-y-6">
+      <div className="space-y-2">
+        <div className="flex items-baseline justify-between gap-2">
+          <h3 className="text-[16px] font-bold text-zinc-900">QuillBytes</h3>
+          <span className="text-[12px] font-mono text-zinc-500">v2.4</span>
         </div>
-        <h3 className="text-[18px] font-extrabold tracking-tight">QuillBytes</h3>
-        <p className="text-[13px] text-zinc-300 mt-1 leading-relaxed">
-          Low-Cost Document Studio &amp; School Paper Digitization AI
+        <p className="text-[13px] text-zinc-600 leading-relaxed">
+          Print-ready A4 exam studio and handwritten paper digitizer for bilingual Pakistani classrooms.
         </p>
-        <div className="mt-3.5 pt-3 border-t border-zinc-700/60 flex items-center justify-between text-[12px]">
-          <span className="text-zinc-400">Created &amp; Engineered by</span>
-          <span className="font-bold text-white bg-zinc-700/60 px-2.5 py-1 rounded-lg">
-            Syed Shah Bajid
-          </span>
-        </div>
-      </div>
-
-      {/* The Mission & Purpose */}
-      <div className="rounded-2xl border border-zinc-200 bg-white p-4 space-y-2.5">
-        <h4 className="text-[13.5px] font-bold text-zinc-900 flex items-center gap-2">
-          <Sparkles className="w-4 h-4 text-emerald-600" />
-          The Science Fair Mission: Solving Paper Digitization Costs
-        </h4>
-        <p className="text-[12.5px] text-zinc-600 leading-relaxed">
-          Built by <strong>Syed Shah Bajid</strong> specifically for the <strong>Gulberg Town Science Fair 2026</strong> as a practical, high-impact technological solution to eliminate the staggering costs and delays of paper digitizing in schools, colleges, and tuition academies.
-        </p>
-        <p className="text-[12.5px] text-zinc-600 leading-relaxed">
-          Every examination cycle, schools across Pakistan spend thousands of rupees on manual DTP typesetting, photocopying, and re-drafting past papers. When physical handwritten test drafts or teacher notes are lost or damaged, digitizing them typically requires expensive scanning suites or commercial OCR that fails miserably on Urdu Nastaliq and bilingual math/science exams.
+        <p className="text-[12.5px] text-zinc-500">
+          Created by <span className="font-semibold text-zinc-800">Syed Shah Bajid</span> · Gulberg Town Science Fair 2026
         </p>
       </div>
 
-      {/* Solution Highlights */}
-      <div className="rounded-2xl border border-zinc-200 bg-zinc-50 p-4 space-y-2 text-[12px] text-zinc-700">
-        <h4 className="text-[13px] font-bold text-zinc-900">Key Engineering Innovations</h4>
-        <div className="space-y-1.5 leading-relaxed">
-          <p>
-            • <strong>Zero-Cost Visual OCR:</strong> Turns handwritten examination drafts, question banks, and smartphone photos directly into structured, printable A4 master documents.
-          </p>
-          <p>
-            • <strong>Bilingual Nastaliq &amp; Board Standards:</strong> Native Arabic/Urdu typography (Lateef &amp; Amiri) alongside English, calibrated for BSEK, FBISE, Punjab, and Cambridge boards.
-          </p>
-          <p>
-            • <strong>Interactive Voice Pen:</strong> Real-time audio dictation and conversational editing allowing teachers to adjust question marks, rubrics, and sections hands-free.
-          </p>
-          <p>
-            • <strong>Offline-First Resilience:</strong> Works smoothly even with intermittent school internet via PWA local caching, with Firebase cloud backup when online.
-          </p>
-        </div>
-      </div>
-
-      {/* Recognition Footer */}
-      <div className="rounded-xl border border-emerald-200 bg-emerald-50/80 px-4 py-3 text-[12px] text-emerald-950 flex items-start gap-2.5">
-        <School className="w-5 h-5 text-emerald-700 shrink-0 mt-0.5" />
-        <div>
-          <p className="font-bold">Gulberg Town Science Fair 2026 Entry</p>
-          <p className="text-[11.5px] text-emerald-800 mt-0.5">
-            Presented by <strong>Syed Shah Bajid</strong> under the Educational Technology &amp; Low-Cost Digital Inclusion category.
-          </p>
-        </div>
+      <div className="border-t border-zinc-200/80 pt-5 space-y-2.5">
+        <h3 className={subHeadingCls}>Core Capabilities</h3>
+        <ul className="space-y-2 text-[12.5px] text-zinc-600">
+          <li>
+            <strong className="text-zinc-800 font-semibold">Handwritten OCR:</strong> Converts smartphone photos and rough drafts into structured A4 layouts.
+          </li>
+          <li>
+            <strong className="text-zinc-800 font-semibold">Bilingual Nastaliq &amp; English:</strong> Calibrated Lateef/Amiri Urdu typography and board patterns (BSEK, FBISE, Punjab, Cambridge).
+          </li>
+          <li>
+            <strong className="text-zinc-800 font-semibold">Voice Studio:</strong> Real-time Gemini Live voice editing with Smart Argue review and reasoning visibility.
+          </li>
+          <li>
+            <strong className="text-zinc-800 font-semibold">Local-First Vault:</strong> Works offline in browser storage with optional Google account cloud sync.
+          </li>
+        </ul>
       </div>
     </section>
   );
@@ -1304,7 +1363,7 @@ export default function SettingsModal({
     { id: "voice", label: "Voice", icon: Volume2, hint: () => voiceHint },
     { id: "memory", label: "Saved Memory", icon: Brain, hint: () => memoryHint },
     { id: "backup", label: "Backup", icon: Download, hint: () => backupHint },
-    { id: "about", label: "About", icon: School, hint: () => "Syed Shah Bajid" },
+    { id: "about", label: "About", icon: School, hint: () => "v2.4" },
   ];
 
   const PANE: Record<Tab, React.ReactNode> = {
@@ -1338,7 +1397,7 @@ export default function SettingsModal({
     >
       <button
         type="button"
-        className="absolute inset-0 bg-black/40 backdrop-blur-[2px] animate-fade-in cursor-default"
+        className="absolute inset-0 bg-black/45 cursor-default"
         onClick={close}
         aria-label="Settings band karein"
         tabIndex={-1}
@@ -1375,7 +1434,7 @@ export default function SettingsModal({
         </nav>
 
         <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-          <div className="sm:hidden sticky top-0 z-10 bg-white/95 backdrop-blur border-b border-zinc-100 px-3 py-2.5 flex items-center gap-2">
+          <div className="sm:hidden sticky top-0 z-10 bg-white border-b border-zinc-100 px-3 py-2.5 flex items-center gap-2">
             {tab !== null ? (
               <button
                 type="button"
@@ -1458,8 +1517,8 @@ export default function SettingsModal({
         {savedFlash && (
           <div className="absolute bottom-3 right-4 sm:bottom-4 sm:right-5 z-10 max-w-[85%] pointer-events-none animate-fade-in">
             <div
-              className={`w-fit max-w-full rounded-full text-[11px] font-semibold px-3 py-1.5 shadow-lg text-left ${
-                flashBad ? "bg-red-600/90 text-white" : "bg-zinc-900/90 text-white"
+              className={`w-fit max-w-full rounded-lg text-[11px] font-semibold px-3 py-1.5 shadow-lg text-left ${
+                flashBad ? "bg-red-600 text-white" : "bg-zinc-900 text-white"
               }`}
               role="status"
             >

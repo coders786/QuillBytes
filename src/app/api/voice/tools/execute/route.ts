@@ -13,6 +13,15 @@ export async function POST(req: Request) {
     name?: string;
     args?: Record<string, unknown>;
     session_id?: string;
+    session_title?: string;
+    document_snapshot?: {
+      doc_id?: string;
+      title?: string;
+      html?: string;
+      current?: number;
+      pages?: number;
+      language?: string;
+    } | null;
     model?: string;
     paper_model?: string;
     thinking_level?: string;
@@ -29,6 +38,8 @@ export async function POST(req: Request) {
     const res = await executeLiveVoiceToolWorkflow({
       institutionId,
       targetSessionId,
+      sessionTitle: body.session_title,
+      documentSnapshot: body.document_snapshot,
       name,
       args,
       model: body.model,

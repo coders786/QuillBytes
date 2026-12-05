@@ -1340,33 +1340,33 @@ export function paperModelLabel(id: string): string {
 export const THINKING_LEVELS: ChatModelOption[] = [
   {
     id: "auto",
-    label: "Auto",
-    desc: "Task ke hisab se khud thinking level set karta hai",
+    label: "Dynamic (Auto)",
+    desc: "Adapts thinking depth automatically based on task complexity",
   },
   {
     id: "minimal",
     label: "Instant",
-    desc: "Sab se fast response",
+    desc: "Fastest response without extra thinking overhead",
   },
   {
     id: "low",
     label: "Quick",
-    desc: "Halka check aur fast paper ready",
+    desc: "Light reasoning check with low latency",
   },
   {
     id: "medium",
     label: "Balanced",
-    desc: "Proper planning aur formatting",
+    desc: "Structured planning and verification",
   },
   {
     id: "high",
     label: "Deep",
-    desc: "Marks aur language ki detail check",
+    desc: "Thorough marks, curriculum, and mistake auditing",
   },
   {
     id: "xhigh",
     label: "Max",
-    desc: "Sab se detail aur complete check",
+    desc: "Deepest verification for complex exams and OCR",
   },
 ];
 
@@ -1396,6 +1396,108 @@ export function setThinkingLevel(id: string): void {
 
 export function thinkingLevelLabel(id: string): string {
   return THINKING_LEVELS.find((t) => t.id === id)?.label ?? id;
+}
+
+// ---------------------------------------------------------------------------
+// VOICE Live model & intelligence preferences (selectable in Settings).
+// ---------------------------------------------------------------------------
+
+export const VOICE_MODELS: ChatModelOption[] = [
+  {
+    id: "auto",
+    label: "Smart Auto",
+    desc: "Ultra-fast Gemini 3.1 Live default; upgrades on Deep/Max",
+  },
+  {
+    id: "gemini-3.1-flash-live-preview",
+    label: "Gemini 3.1 Flash Live",
+    desc: "Fastest response and lowest latency for live calls",
+  },
+  {
+    id: "gemini-4-live",
+    label: "Gemini 4 Live",
+    desc: "Dynamic thinking with live response thoughts & deep reasoning",
+  },
+  {
+    id: "gemini-3.8-live-extended-thinking",
+    label: "Gemini 3.8 Thinking Live",
+    desc: "Extended reasoning for syllabus & paper critiques",
+  },
+  {
+    id: "gemini-3.8-live",
+    label: "Gemini 3.8 Live",
+    desc: "Balanced conversational voice engine",
+  },
+  {
+    id: "gemini-2.5-flash-native-audio-latest",
+    label: "Gemini 2.5 Native Audio",
+    desc: "Dynamic thinking budget + built-in Google Search",
+  },
+];
+
+export const DEFAULT_VOICE_MODEL = VOICE_MODELS[0].id;
+const VOICE_MODEL_KEY = "sd_voice_model";
+const VOICE_SHOW_THOUGHTS_KEY = "sd_voice_thoughts";
+const VOICE_SMART_ARGUE_KEY = "sd_voice_smart_argue";
+
+export function getVoiceModel(): string {
+  if (typeof window === "undefined") return DEFAULT_VOICE_MODEL;
+  try {
+    const v = window.localStorage.getItem(VOICE_MODEL_KEY);
+    return VOICE_MODELS.some((m) => m.id === v) ? (v as string) : DEFAULT_VOICE_MODEL;
+  } catch {
+    return DEFAULT_VOICE_MODEL;
+  }
+}
+
+export function setVoiceModel(id: string): void {
+  try {
+    if (VOICE_MODELS.some((m) => m.id === id)) {
+      window.localStorage.setItem(VOICE_MODEL_KEY, id);
+    }
+  } catch {
+    /* best-effort */
+  }
+}
+
+export function voiceModelLabel(id: string): string {
+  return VOICE_MODELS.find((m) => m.id === id)?.label ?? id;
+}
+
+export function getVoiceShowThoughts(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const v = window.localStorage.getItem(VOICE_SHOW_THOUGHTS_KEY);
+    return v === null ? true : v === "1";
+  } catch {
+    return true;
+  }
+}
+
+export function setVoiceShowThoughts(on: boolean): void {
+  try {
+    window.localStorage.setItem(VOICE_SHOW_THOUGHTS_KEY, on ? "1" : "0");
+  } catch {
+    /* best-effort */
+  }
+}
+
+export function getVoiceSmartArgue(): boolean {
+  if (typeof window === "undefined") return true;
+  try {
+    const v = window.localStorage.getItem(VOICE_SMART_ARGUE_KEY);
+    return v === null ? true : v === "1";
+  } catch {
+    return true;
+  }
+}
+
+export function setVoiceSmartArgue(on: boolean): void {
+  try {
+    window.localStorage.setItem(VOICE_SMART_ARGUE_KEY, on ? "1" : "0");
+  } catch {
+    /* best-effort */
+  }
 }
 
 export function composeTurnBody(
