@@ -99,9 +99,39 @@ export function queuedFetch(
 // response surfaces exactly as the server returned it — the HUMAN retries.
 const queuedFetchRetry = queuedFetch;
 
+export const BYOK_STORAGE_KEY = "sd_byok_gemini";
+
+export function getByokKey(): string {
+  if (typeof window === "undefined") return "";
+  try {
+    const raw = window.localStorage.getItem(BYOK_STORAGE_KEY) || "";
+    const clean = raw.trim().replace(/[\r\n\t]/g, "");
+    return clean.length >= 20 ? clean : "";
+  } catch {
+    return "";
+  }
+}
+
+export function setByokKey(key: string): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    const clean = (key || "").trim().replace(/[\r\n\t]/g, "");
+    if (clean) {
+      window.localStorage.setItem(BYOK_STORAGE_KEY, clean);
+    } else {
+      window.localStorage.removeItem(BYOK_STORAGE_KEY);
+    }
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function getHeaders(customHeaders: Record<string, string> = {}) {
+  const byok = getByokKey();
   return {
     "x-institution-id": getGuestId(),
+    ...(byok ? { "x-gemini-key": byok } : {}),
     ...customHeaders,
   };
 }

@@ -72,7 +72,7 @@ const INPUT_RATE = 16000;
 const OUTPUT_RATE = 24000;
 const SLICE_MS = 50;
 const LIVE_CAP_MS = 10 * 60 * 1000;
-const SETUP_TIMEOUT_MS = 15000;
+const SETUP_TIMEOUT_MS = 18000;
 const RECV_STALL_MS = 45000;
 const TOOL_DEDUPE_MS = 8000;
 
@@ -82,6 +82,7 @@ const DOC_TOOL_NAMES = new Set([
   "append_content",
   "rewrite_block",
   "read_document",
+  "get_session_context",
   "get_page_count",
   "set_paper_margins",
   "set_max_pages",
@@ -95,12 +96,16 @@ function liveBridgeSocketUrl(opts: {
   voice: string;
   sessionId: string;
   resumeHandle: string | null;
+  thinkingLevel?: string;
 }): string {
   const proto = window.location.protocol === "https:" ? "wss:" : "ws:";
   const params = new URLSearchParams();
   if (opts.voice) params.set("voice", opts.voice);
   if (opts.sessionId) params.set("sessionId", opts.sessionId);
   if (opts.resumeHandle) params.set("resumeHandle", opts.resumeHandle);
+  if (opts.thinkingLevel && opts.thinkingLevel !== "auto") {
+    params.set("thinkingLevel", opts.thinkingLevel);
+  }
   return `${proto}//${window.location.host}/api/voice/live/ws?${params.toString()}`;
 }
 
@@ -219,6 +224,8 @@ export class QuillLiveEngine {
   private transcript: LiveLine[] = [];
   private lastInput = "";
   private lastOutput = "";
+  private sessionContext = "";
+  private lastSentSystemContext = "";
   private pendingContext = true;
   private setupSeen = false;
   private inFlightTools = new Map<string, AbortController>();
@@ -229,12 +236,14 @@ export class QuillLiveEngine {
   constructor(opts: {
     callbacks: LiveCallbacks;
     sessionId?: string | null;
+    sessionContext?: string | null;
     chatModel?: string;
     paperModel?: string;
     thinkingLevel?: string;
   }) {
     this.cb = opts.callbacks;
     this.sessionId = String(opts.sessionId || "");
+    this.sessionContext = String(opts.sessionContext || "").trim();
     this.chatModel = String(opts.chatModel || "auto");
     this.paperModel = String(opts.paperModel || "auto");
     this.thinkingLevel = String(opts.thinkingLevel || "auto");
@@ -244,6 +253,22 @@ export class QuillLiveEngine {
     const next = String(sessionId || "");
     if (next && next !== this.sessionId) {
       this.sessionId = next;
+    }
+  }
+
+  setSessionContext(sessionContext?: string | null): void {
+    const next = String(sessionContext || "").trim();
+    if (next === this.sessionContext) return;
+    this.sessionContext = next;
+    if (
+      !this.stopped &&
+      this.setupSeen &&
+      this.ws &&
+      this.ws.readyState === WebSocket.OPEN &&
+      next &&
+      next !== this.lastSentSystemContext
+    ) {
+      this.sendWorkspaceContextFrame(next);
     }
   }
 
@@ -502,6 +527,7 @@ export class QuillLiveEngine {
             voice: getVoiceId(),
             sessionId: this.sessionId,
             resumeHandle: this.resumeHandle,
+            thinkingLevel: this.thinkingLevel,
           })
         );
       } catch (e) {
@@ -612,6 +638,9 @@ export class QuillLiveEngine {
             if (msg.model) this.cb.onModelChange?.(String(msg.model));
             this.cb.onPhase("live");
             this.cb.onStatus("Sun raha hoon — boliye…");
+            if (this.sessionContext) {
+              this.sendWorkspaceContextFrame(this.sessionContext);
+            }
             if (this.pendingContext && this.transcript.length) {
               this.sendContextFrame();
               this.pendingContext = false;
@@ -776,6 +805,7 @@ export class QuillLiveEngine {
   private statusForDocTool(name: string): string {
     if (name === "create_document") return "Paper ban raha hai…";
     if (name === "read_document" || name === "get_page_count") return "Paper parh raha hoon…";
+    if (name === "get_session_context") return "Context dekh raha hoon…";
     if (name === "search_curriculum" || name === "web_search") return "Maloomat dhoondh raha hoon…";
     if (name === "set_paper_margins" || name === "set_max_pages") return "Safha set ho raha hai…";
     return "Paper badal raha hoon…";
@@ -983,6 +1013,20 @@ export class QuillLiveEngine {
     }
   }
 
+  private sendWorkspaceContextFrame(ctx: string): void {
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
+    const trimmed = ctx.trim().slice(0, 2600);
+    if (!trimmed) return;
+    this.lastSentSystemContext = trimmed;
+    this.ws.send(
+      JSON.stringify({
+        type: "context",
+        systemContext: trimmed,
+        silent: true,
+      })
+    );
+  }
+
   private sendContextFrame(): void {
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     const clean = this.transcript
@@ -993,7 +1037,7 @@ export class QuillLiveEngine {
     const text =
       "CONTEXT (the conversation so far on this live session — continue naturally from here, never re-greet):\n" +
       clean;
-    this.ws.send(JSON.stringify({ type: "context", text }));
+    this.ws.send(JSON.stringify({ type: "context", text, silent: true }));
   }
 
   private settleTurn(): void {

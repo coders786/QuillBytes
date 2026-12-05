@@ -13,16 +13,18 @@ import {
   LIVE_MODELS,
   LIVE_WS_PATH,
   buildLiveConnectConfig,
+  buildLiveSystemInstruction,
   formatLiveBridgeError,
-  isExtendedThinkingLiveModel,
+  isGemini4LiveModel,
   isLiveModelFallbackWorthy,
   resolveLiveVoice,
+  supportsToolResponseScheduling,
 } from "./src/lib/server/ai/liveConfig.ts";
 import { resolveServerApiKey } from "./src/lib/server/ai/models.ts";
 
 type ClientControlMessage =
   | { type: "audio"; data?: string }
-  | { type: "context"; text?: string }
+  | { type: "context"; text?: string; systemContext?: string; silent?: boolean }
   | {
       type: "toolResponse";
       functionResponses?: Array<{
@@ -55,10 +57,11 @@ async function openGeminiLiveSession(opts: {
   model: string;
   voiceName: string;
   resumeHandle: string | null;
+  thinkingLevel: string | null;
   clientWs: WebSocket;
   isClientClosed: () => boolean;
 }): Promise<{ session: Session; model: string }> {
-  const { ai, model, voiceName, resumeHandle, clientWs, isClientClosed } = opts;
+  const { ai, model, voiceName, resumeHandle, thinkingLevel, clientWs, isClientClosed } = opts;
 
   return new Promise((resolve, reject) => {
     let settled = false;
@@ -80,6 +83,7 @@ async function openGeminiLiveSession(opts: {
       model,
       voiceName,
       resumeHandle,
+      thinkingLevel,
     });
 
     ai.live
@@ -231,6 +235,10 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
     typeof parsedUrl.query.resumeHandle === "string" && parsedUrl.query.resumeHandle.trim()
       ? parsedUrl.query.resumeHandle.trim()
       : null;
+  const thinkingLevel =
+    typeof parsedUrl.query.thinkingLevel === "string" && parsedUrl.query.thinkingLevel.trim()
+      ? parsedUrl.query.thinkingLevel.trim()
+      : null;
 
   const apiKey = resolveBridgeApiKey();
   if (!apiKey) {
@@ -271,13 +279,21 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
             mimeType: "audio/pcm;rate=16000",
           },
         });
-      } else if (msg.type === "context" && msg.text) {
-        session.sendClientContent({
-          turns: [{ role: "user", parts: [{ text: msg.text }] }],
-          turnComplete: true,
-        });
+      } else if (msg.type === "context") {
+        if (msg.systemContext && isGemini4LiveModel(model)) {
+          session.sendContextUpdate({
+            systemInstruction: buildLiveSystemInstruction(msg.systemContext),
+          });
+        }
+        const ctxText = String(msg.text || (!isGemini4LiveModel(model) ? msg.systemContext || "" : "")).trim();
+        if (ctxText) {
+          session.sendClientContent({
+            turns: [{ role: "user", parts: [{ text: ctxText }] }],
+            turnComplete: msg.silent ? false : true,
+          });
+        }
       } else if (msg.type === "toolResponse" && Array.isArray(msg.functionResponses)) {
-        const supportsScheduling = isExtendedThinkingLiveModel(model);
+        const supportsScheduling = supportsToolResponseScheduling(model);
         session.sendToolResponse({
           functionResponses: msg.functionResponses.map((fr) => {
             const sched =
@@ -334,6 +350,7 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
         model: candidate,
         voiceName,
         resumeHandle,
+        thinkingLevel,
         clientWs,
         isClientClosed: () => clientClosed,
       });
@@ -350,10 +367,12 @@ async function attachLiveBridge(clientWs: WebSocket, req: IncomingMessage) {
     } catch (err: unknown) {
       lastErrMsg = err instanceof Error ? err.message : String(err);
       if (i < LIVE_MODELS.length - 1 && isLiveModelFallbackWorthy(lastErrMsg)) {
-        sendJson(clientWs, {
-          type: "status",
-          message: "Doosri awaaz line se jor raha hoon…",
-        });
+        if (i >= 1) {
+          sendJson(clientWs, {
+            type: "status",
+            message: "Doosri awaaz line se jor raha hoon…",
+          });
+        }
         continue;
       }
       break;

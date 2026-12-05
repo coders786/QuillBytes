@@ -6,6 +6,7 @@ import {
   buildSmartConfig,
   classifyTurnComplexity,
   detectTurnCapabilitiesNeeded,
+  extractApiKeyFromRequest,
   extractStatusCode,
   formatAiError,
   generateWithModelFallback,
@@ -16,6 +17,7 @@ import {
   resolveModelId,
   resolveServerApiKey,
   resolveThinkingLevel,
+  sanitizeApiKey,
   sanitizeConfigForModel,
   selectSmartModel,
   selectSmartThinking,
@@ -397,6 +399,12 @@ test("resolveServerApiKey prefers GEMINI_API_KEY and falls back to GEMINI_API_KE
 
     delete process.env.GEMINI_API_KEYS;
     assert.equal(resolveServerApiKey(), "google-key");
+
+    // Client-provided BYOK key takes precedence over server environment keys
+    assert.equal(
+      resolveServerApiKey("AIzaSyCustomTeacherKey1234567890"),
+      "AIzaSyCustomTeacherKey1234567890"
+    );
   } finally {
     if (prevDirect === undefined) delete process.env.GEMINI_API_KEY;
     else process.env.GEMINI_API_KEY = prevDirect;
@@ -405,4 +413,19 @@ test("resolveServerApiKey prefers GEMINI_API_KEY and falls back to GEMINI_API_KE
     if (prevGoogle === undefined) delete process.env.GOOGLE_API_KEY;
     else process.env.GOOGLE_API_KEY = prevGoogle;
   }
+});
+
+test("sanitizeApiKey and extractApiKeyFromRequest validate and extract BYOK keys securely", () => {
+  assert.equal(sanitizeApiKey(""), "");
+  assert.equal(sanitizeApiKey("short-key"), "");
+  assert.equal(sanitizeApiKey("AIzaSyKeyWithNewlines\n\r"), "AIzaSyKeyWithNewlines");
+  assert.equal(sanitizeApiKey("   AIzaSyValidLengthKey1234567890   "), "AIzaSyValidLengthKey1234567890");
+
+  const headers = new Headers();
+  headers.set("x-gemini-key", "AIzaSyHeaderKey1234567890123");
+  assert.equal(extractApiKeyFromRequest(headers), "AIzaSyHeaderKey1234567890123");
+
+  const bearerHeaders = new Headers();
+  bearerHeaders.set("authorization", "Bearer AIzaSyBearerKey123456789012");
+  assert.equal(extractApiKeyFromRequest(bearerHeaders), "AIzaSyBearerKey123456789012");
 });

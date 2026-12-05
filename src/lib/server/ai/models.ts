@@ -77,10 +77,40 @@ const VALID_THINKING_MODES = new Set<string>([
   "xhigh",
 ]);
 
+export function sanitizeApiKey(raw?: string | null): string {
+  if (!raw) return "";
+  const clean = String(raw).trim().replace(/[\r\n\t]/g, "");
+  if (clean.length >= 20 && !/\s/.test(clean)) {
+    return clean;
+  }
+  return "";
+}
+
+export function extractApiKeyFromRequest(req?: Request | Headers | null): string {
+  if (!req) return "";
+  try {
+    const headers =
+      "headers" in req && req.headers instanceof Headers
+        ? req.headers
+        : (req as Headers);
+    const key =
+      headers.get("x-gemini-key") ||
+      headers.get("authorization")?.replace(/^Bearer\s+/i, "");
+    return sanitizeApiKey(key);
+  } catch {
+    return "";
+  }
+}
+
 /**
- * Resolves the Gemini API key strictly from the server-side environment secret.
+ * Resolves the Gemini API key:
+ * 1. Sanitized client BYOK key (passed via X-Gemini-Key / query) if present.
+ * 2. Server-side environment secrets (GEMINI_API_KEY / GEMINI_API_KEYS / GOOGLE_API_KEY).
  */
-export function resolveServerApiKey(): string {
+export function resolveServerApiKey(clientKey?: string | null): string {
+  const custom = sanitizeApiKey(clientKey);
+  if (custom) return custom;
+
   const direct = (process.env.GEMINI_API_KEY || "").trim();
   if (direct) return direct;
 
@@ -99,11 +129,17 @@ export function resolveServerApiKey(): string {
   );
 }
 
-export function getAiClient(): { ai: GoogleGenAI; key: string } {
-  const key = resolveServerApiKey();
+export function getAiClient(
+  clientKeyOrReq?: string | Request | Headers | null
+): { ai: GoogleGenAI; key: string } {
+  const clientKey =
+    typeof clientKeyOrReq === "string"
+      ? clientKeyOrReq
+      : extractApiKeyFromRequest(clientKeyOrReq);
+  const key = resolveServerApiKey(clientKey);
   if (!key) {
     throw new Error(
-      "Server environment GEMINI_API_KEY is missing. Please configure the secret environment variable."
+      "No Gemini API key available. Please add your Gemini API key in Settings → AI Key."
     );
   }
   return {

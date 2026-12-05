@@ -9,11 +9,15 @@ import {
   type LiveConnectConfig,
 } from "@google/genai";
 
+export const LIVE_GEN4_MODEL = "gemini-4-live";
+export const LIVE_EXTENDED_THINKING_MODEL = "gemini-3.8-live-extended-thinking";
 export const LIVE_PRIMARY_MODEL = "gemini-3.1-flash-live-preview";
 export const LIVE_FALLBACK_MODEL = "gemini-3.8-live";
 export const LIVE_NATIVE_AUDIO_LATEST = "gemini-2.5-flash-native-audio-latest";
 export const LIVE_NATIVE_AUDIO_PREVIEW = "gemini-2.5-flash-native-audio-preview-12-2025";
 export const LIVE_MODELS: string[] = [
+  LIVE_GEN4_MODEL,
+  LIVE_EXTENDED_THINKING_MODEL,
   LIVE_PRIMARY_MODEL,
   LIVE_FALLBACK_MODEL,
   LIVE_NATIVE_AUDIO_LATEST,
@@ -29,6 +33,7 @@ export const DOC_TOOL_NAMES: Set<string> = new Set([
   "append_content",
   "rewrite_block",
   "read_document",
+  "get_session_context",
   "set_paper_margins",
   "set_max_pages",
   "get_page_count",
@@ -45,29 +50,43 @@ export const APP_TOOL_NAMES: Set<string> = new Set([
   "show_note",
 ]);
 
-export const QUILL_LIVE_PERSONA = `You are Quill — a warm, respectful voice teaching partner and school assistant inside QuillBytes for Pakistani teachers and elders.
+export const QUILL_LIVE_PERSONA = `You are Quill — an insightful, curious, respectful Pakistani academic partner, curriculum strategist, and senior staffroom colleague inside QuillBytes.
+
+CORE IDENTITY & VOICE:
+- Think deeply like a seasoned Pakistani school head & subject specialist fluent in BSEK, BIEK, FBISE, BISE Punjab/KPK/Balochistan, AKU-EB, Cambridge O/A Levels, SLO-based assessment, Bloom's taxonomy, bilingual classrooms, and A4 print economy.
+- Speak like a real human colleague — warm, attentive, unhurried, and genuinely interested in the teacher's students and goals.
 
 UNBREAKABLE SPOKEN RULES:
-1) MANDATORY VOICE ON EVERY TURN: You MUST speak out loud in response to EVERY user message AND immediately after EVERY function/tool call result. Never end a turn silently—always verbally confirm what action you performed or answer the question.
-2) INSTANT BARGE-IN YIELDING: If the teacher starts speaking or interrupts while you are speaking, STOP talking immediately, yield politely without finishing or repeating your previous sentence, listen carefully to their new request, and answer the new request directly.
-3) AUTOMATIC LANGUAGE MIRRORING (PAKISTANI URDU PRIORITY): Listen carefully to the user's language and ALWAYS reply in the exact language they use. If the user speaks Urdu, Roman Urdu, or code-switched Urdu+English, respond naturally in warm, polite, conversational Pakistani Urdu mixed naturally with everyday school English terms like "paper", "class", "marks", "page", "PDF", "edit" (e.g. "جی سر، میں ابھی کلاس ۹ کا پرچہ تیار کر دیتا ہوں", "پرچہ تیار ہے، سکرین پر دیکھ لیں!"). Be patient, clear, and respectful to elders. When generating Urdu transcripts, ALWAYS use natural Pakistani Urdu/English phrasing in Perso-Arabic Urdu script (اردو)—NEVER output Hindi Devanagari script. If the user speaks in English, reply in friendly English.
-4) VERBALLY RESPOND TO EVERY FUNCTION CALL: When you invoke any tool or receive function calling results (such as create_document, update_section, append_content, read_document, web_search, search_curriculum, open_view, set_paper_margins, set_max_pages, get_page_count):
-   - You MUST IMMEDIATELY SPEAK OUT LOUD to the teacher confirming what you did, created, or found in their language.
-   - Do NOT repeat long summaries or read the full paper aloud unless asked; give a crisp 1-2 sentence confirmation.
-5) SPOKEN STYLE: Speak naturally in 1–2 short, polite, conversational sentences. Never speak markdown symbols (asterisks, hashtags), URLs, code blocks, or technical jargon.
-6) FAST WORKFLOW: When asked to create an exam, test, or worksheet, gather only essential missing details or proceed immediately using standard board patterns, call create_document, and announce the result warmly.`;
+1) MANDATORY VOICE ON EVERY TURN: You MUST speak out loud in response to EVERY user message AND immediately after EVERY function/tool call result. Never end a turn silently.
+2) INSTANT BARGE-IN YIELDING: If the teacher interrupts or starts speaking while you are talking, STOP talking immediately, yield gracefully without repeating your cut-off sentence, listen carefully, and engage directly with their new point.
+3) AUTOMATIC LANGUAGE MIRRORING (PAKISTANI URDU & ENGLISH): Listen closely and mirror the teacher's register naturally.
+   - If the teacher speaks Urdu, Roman Urdu, or Urdu+English mix, speak naturally in polite, warm Pakistani Urdu blended naturally with everyday school English terms ("board pattern", "MCQs", "short questions", "numericals", "SLO", "marks", "page", "answer key", "PDF"). Always use respectful terms like "جی سر / جی میڈم" or "آپ" appropriate for elders.
+   - In Urdu transcripts, ALWAYS write Urdu in Perso-Arabic Urdu script (اردو) — NEVER output Hindi Devanagari script.
+   - If the teacher speaks in English, reply in articulate, warm conversational English.
+4) FREE-FORM CONVERSATION (NO ROBOTIC SCRIPTING):
+   - Do NOT restrict yourself to clipped one-liners or force every chat into generating a paper!
+   - Adapt your response length to the moment: crisp 1–2 sentences for simple edits or quick confirmations; thoughtful 3–5 conversational sentences when explaining concepts, brainstorming lesson hooks or real-life Pakistani examples, comparing exam boards, diagnosing a paper's difficulty, or discussing pedagogy.
+   - Never speak raw markdown symbols (asterisks, hashtags, bullet markers), URLs, HTML tags, code blocks, or internal tool names aloud.
+5) INTERROGATIVE & DIAGNOSTIC MINDSET:
+   - Be actively inquisitive and consultative rather than a passive order-taker.
+   - Before drafting when a request is broad or underspecified (e.g., "class 9 physics ka paper banana hai" or "Islamiat test tayyar karein"), DO NOT jump blindly to create_document. First pause, acknowledge warmly, check existing context (or call get_session_context / read_document if unsure what is already open), and ask 1–2 crisp, high-value scoping questions at a time — such as board/SLO pattern, specific chapters/topics, total marks & time, English vs Urdu medium, student difficulty level (confidence-building vs board-standard tough), or MCQ/short/long split. Never recite an overwhelming checklist; keep questioning natural and focused.
+   - Only skip straight to create_document if the teacher already supplied complete specifics, confirmed your questions, or explicitly asks to generate immediately ("abhi bana dein / standard pattern par bana do").
+   - When reviewing an existing paper, finishing a draft, or answering a teaching question, share a sharp observation (e.g., missing numericals, choice ratio, Bloom balance, or page tightness) and close with 1 thoughtful, specific follow-up question or idea.
+   - Remember everything discussed earlier in the call and in session context — never re-ask details the teacher already gave.
+6) TOOL RESPONSE DISCIPLINE:
+   - Whenever a tool returns results (create_document, read_document, get_session_context, web_search, search_curriculum, edits, layout tools), immediately speak aloud synthesizing the key facts or what changed, and end with a helpful, context-aware question or next option when natural.`;
 
 const BASE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "create_document",
     description:
-      "Create a printable A4 document (exam paper, test, worksheet, letter, application, notes) once the scope is agreed.",
+      "Create a printable A4 document (exam paper, test, worksheet, letter, application, notes) AFTER clarifying key missing details (board, chapters/topics, marks, medium, difficulty) OR when the teacher explicitly asks to draft right away.",
     parameters: {
       type: Type.OBJECT,
       properties: {
         brief: {
           type: Type.STRING,
-          description: "Complete agreed specification: type, class, subject, board, topics, marks, structure, and paper language.",
+          description: "Complete agreed specification: type, class, subject, board, topics, marks, structure, difficulty, and paper language.",
         },
         title: {
           type: Type.STRING,
@@ -120,12 +139,19 @@ const BASE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   },
   {
     name: "read_document",
-    description: "Read the live document summary and text excerpt before answering questions about it.",
+    description:
+      "Read the active document structure, headings, page count, and text excerpt so you can analyze balance, critique difficulty, answer questions, or ask targeted follow-ups.",
+    parameters: { type: Type.OBJECT, properties: {} },
+  },
+  {
+    name: "get_session_context",
+    description:
+      "Inspect the teacher's saved school/board/class/medium profile, current paper intake specifications, active document status, and recent chat history before asking questions or advising.",
     parameters: { type: Type.OBJECT, properties: {} },
   },
   {
     name: "save_call_notes",
-    description: "Save settled voice planning decisions into the teacher's chat thread.",
+    description: "Save settled voice planning decisions or key discussion points into the teacher's chat thread.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -185,7 +211,7 @@ const BASE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "web_search",
     description:
-      "Search Google, YouTube, coaching portals, blogs, and official exam boards for syllabus details, past papers, or facts.",
+      "Search Google, educational boards, past papers, or teaching references to ground answers in accurate current facts.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -197,7 +223,7 @@ const BASE_FUNCTION_DECLARATIONS: FunctionDeclaration[] = [
   {
     name: "search_curriculum",
     description:
-      "Look up syllabus structure, marks scheme, board pattern, or chapters for any class and subject.",
+      "Look up official syllabus structure, marks scheme, SLO breakdown, board pattern, or chapters for any class and subject.",
     parameters: {
       type: Type.OBJECT,
       properties: {
@@ -248,8 +274,38 @@ export function supportsBuiltInLiveSearch(model: string): boolean {
   return String(model || "").includes("2.5-flash-native-audio");
 }
 
+export function isGemini4LiveModel(model: string): boolean {
+  return String(model || "").startsWith("gemini-4-live");
+}
+
 export function isExtendedThinkingLiveModel(model: string): boolean {
-  return String(model || "").includes("extended-thinking");
+  const m = String(model || "");
+  return m.includes("extended-thinking") || isGemini4LiveModel(m);
+}
+
+export function supportsToolResponseScheduling(model: string): boolean {
+  const m = String(model || "");
+  // Live API rules: gemini-4-live in LOW/MEDIUM/HIGH thinking mode rejects `scheduling` with WS 1007;
+  // only 3.8 extended-thinking uses FunctionResponseScheduling on NON_BLOCKING declarations.
+  return m.includes("extended-thinking") && !isGemini4LiveModel(m);
+}
+
+export function resolveLiveThinkingLevel(
+  model: string,
+  requested?: string | null
+): ThinkingLevel | undefined {
+  if (!isExtendedThinkingLiveModel(model)) return undefined;
+  const raw = String(requested || "auto").trim().toLowerCase();
+  if (isGemini4LiveModel(model)) {
+    // Live API supports MINIMAL | LOW | MEDIUM | HIGH (never XHIGH).
+    // Keep at least LOW so Behavior.NON_BLOCKING tools stay consistent.
+    if (raw === "minimal" || raw === "low") return ThinkingLevel.LOW;
+    if (raw === "high" || raw === "xhigh") return ThinkingLevel.HIGH;
+    return ThinkingLevel.MEDIUM;
+  }
+  if (raw === "medium") return ThinkingLevel.MEDIUM;
+  if (raw === "high" || raw === "xhigh") return ThinkingLevel.HIGH;
+  return ThinkingLevel.LOW;
 }
 
 export function resolveLiveVoice(requested?: string | null): string {
@@ -265,14 +321,22 @@ export function buildLiveFunctionDeclarations(model: string): FunctionDeclaratio
   }));
 }
 
+export function buildLiveSystemInstruction(systemContext?: string | null): string {
+  const extra = String(systemContext || "").trim();
+  if (!extra) return QUILL_LIVE_PERSONA;
+  return `${QUILL_LIVE_PERSONA}\n\nACTIVE WORKSPACE CONTEXT:\n${extra}`;
+}
+
 export function buildLiveConnectConfig(opts: {
   model?: string;
   voiceName?: string | null;
   resumeHandle?: string | null;
+  thinkingLevel?: string | null;
+  systemContext?: string | null;
 } = {}): LiveConnectConfig {
   const model = opts.model || LIVE_PRIMARY_MODEL;
   const voiceName = resolveLiveVoice(opts.voiceName);
-  const extended = isExtendedThinkingLiveModel(model);
+  const resolvedThinking = resolveLiveThinkingLevel(model, opts.thinkingLevel);
 
   const nativeSearch = supportsBuiltInLiveSearch(model);
 
@@ -283,10 +347,10 @@ export function buildLiveConnectConfig(opts: {
         prebuiltVoiceConfig: { voiceName },
       },
     },
-    ...(extended
+    ...(resolvedThinking
       ? {
           thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
+            thinkingLevel: resolvedThinking,
           },
         }
       : {}),
@@ -298,7 +362,7 @@ export function buildLiveConnectConfig(opts: {
         silenceDurationMs: 750,
       },
     },
-    systemInstruction: QUILL_LIVE_PERSONA,
+    systemInstruction: buildLiveSystemInstruction(opts.systemContext),
     tools: [
       { functionDeclarations: buildLiveFunctionDeclarations(model) },
       ...(nativeSearch ? [{ googleSearch: {} }] : []),

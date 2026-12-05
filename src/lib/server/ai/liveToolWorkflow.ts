@@ -1,7 +1,22 @@
+import { getOrCreateTeacherProfile } from "../onboarding";
 import { isDocumentArtifact, newId, nowIso, store } from "../store";
 import { runSearchGroundingWorkflow } from "./groundingWorkflow";
 import { MODELS, getAiClient } from "./models";
 import { emptyIntake, runOrchestratedTurnWorkflow } from "./orchestratorWorkflow";
+
+function extractHtmlHeadings(html: string): string[] {
+  const out: string[] = [];
+  const matches = html.matchAll(/<h[1-4][^>]*>([\s\S]*?)<\/h[1-4]>/gi);
+  for (const m of matches) {
+    const clean = String(m[1] || "")
+      .replace(/<[^>]+>/g, " ")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (clean) out.push(clean.slice(0, 120));
+    if (out.length >= 12) break;
+  }
+  return out;
+}
 
 export async function executeLiveVoiceToolWorkflow(opts: {
   institutionId: string;
@@ -33,13 +48,63 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         sources: sr.grounding.citations,
         queries: sr.grounding.queries,
         spoken_response_prompt:
-          "Reply aloud briefly matching the user's spoken language (English or Pakistani Urdu) summarizing the search result.",
+          "Reply aloud naturally matching the teacher's spoken language (Pakistani Urdu+English mix or English). Synthesize the key syllabus/board insights clearly without reading raw URLs or markdown, and close with 1 smart follow-up question tailored to their class or paper plan.",
         ...(sr.degradedReason ? { note: sr.degradedReason } : {}),
       },
     };
   }
 
   let session = targetSessionId ? store.sessions.get(targetSessionId) : undefined;
+  const teacherProfile = getOrCreateTeacherProfile(institutionId);
+
+  if (name === "get_session_context") {
+    const hasDoc = !!(session && isDocumentArtifact(session.document));
+    const doc = hasDoc && isDocumentArtifact(session?.document) ? session.document : null;
+    const plain = doc
+      ? doc.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim()
+      : "";
+    const recentMessages = (session?.messages || [])
+      .slice(-6)
+      .map((m) => ({
+        role: m.role,
+        text: String(m.text || "").replace(/\s+/g, " ").trim().slice(0, 220),
+      }))
+      .filter((m) => m.text);
+
+    return {
+      ok: true,
+      name,
+      result: {
+        session_id: session?.id || targetSessionId || null,
+        session_title: session?.title || null,
+        language: session?.language || teacherProfile.medium || "english",
+        teacher_profile: {
+          teacher_name: teacherProfile.teacher_name || null,
+          school_name: teacherProfile.school_name || null,
+          board: teacherProfile.board || null,
+          class_level: teacherProfile.class_level || null,
+          medium: teacherProfile.medium || null,
+          subjects: teacherProfile.subjects || [],
+        },
+        intake: session?.intake || null,
+        has_document: hasDoc,
+        document: doc
+          ? {
+              doc_id: doc.doc_id,
+              title: doc.title,
+              version: doc.current,
+              pages: doc.pages,
+              headings: extractHtmlHeadings(doc.html),
+              excerpt: plain.slice(0, 1400),
+            }
+          : null,
+        recent_messages: recentMessages,
+        spoken_response_prompt:
+          "Use these exact teacher profile, active paper, and chat context facts silently to give a sharp, tailored spoken response. Do not recite raw JSON; connect naturally to what the teacher already has open and ask 1 relevant clarifying or next-step question if helpful.",
+      },
+    };
+  }
+
   if (!session || session.institution_id !== institutionId) {
     session = {
       id: targetSessionId || newId("cmp-"),
@@ -66,13 +131,20 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         result: {
           has_document: false,
           session_id: session.id,
+          teacher_profile: {
+            board: teacherProfile.board || null,
+            class_level: teacherProfile.class_level || null,
+            medium: teacherProfile.medium || null,
+            subjects: teacherProfile.subjects || [],
+          },
           summary: "No document created yet in this session.",
           spoken_response_prompt:
-            "Reply aloud matching the user's spoken language explaining that no document has been created yet.",
+            "Tell the teacher naturally in their spoken language that no paper is open on screen yet, and ask 1–2 smart questions to help plan what they want to create or discuss.",
         },
       };
     }
     const plain = session.document.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
+    const headings = extractHtmlHeadings(session.document.html);
     return {
       ok: true,
       name,
@@ -83,8 +155,9 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         title: session.document.title,
         version: session.document.current,
         pages: session.document.pages,
-        text_excerpt: plain.slice(0, 2200),
-        spoken_response_prompt: `Document "${session.document.title}" has ${session.document.pages} page(s). Summarize what is in the document aloud matching the user's language.`,
+        headings,
+        text_excerpt: plain.slice(0, 3600),
+        spoken_response_prompt: `Document "${session.document.title}" has ${session.document.pages} page(s). Give an insightful spoken summary matching the teacher's language, point out one useful strength or potential gap (difficulty, marks split, choice, or page balance), and ask 1 targeted follow-up question.`,
       },
     };
   }
@@ -99,7 +172,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
           session_id: session.id,
           page_count: 0,
           spoken_response_prompt:
-            "Tell the user aloud in their language that no document has been created yet.",
+            "Tell the teacher aloud in their language that no document is open yet, and ask what paper or topic they would like to work on.",
         },
       };
     }
@@ -111,7 +184,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         session_id: session.id,
         title: session.document.title,
         page_count: session.document.pages,
-        spoken_response_prompt: `The document currently has ${session.document.pages} page(s). State the exact page count aloud matching the user's language.`,
+        spoken_response_prompt: `The document currently has ${session.document.pages} page(s). State the exact page count naturally matching the teacher's language, and ask if they want to tighten margins or adjust content to fit fewer pages.`,
       },
     };
   }
@@ -154,7 +227,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       result: {
         margins: padding,
         session_id: session.id,
-        spoken_response_prompt: `Margins set to ${padding}. Confirm this aloud matching the user's language.`,
+        spoken_response_prompt: `Margins set to ${padding}. Confirm aloud matching the teacher's language and ask if the spacing looks right on screen.`,
       },
     };
   }
@@ -185,7 +258,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       result: {
         maxPages,
         session_id: session.id,
-        spoken_response_prompt: `Target page limit set to ${maxPages}. Confirm aloud matching the user's language.`,
+        spoken_response_prompt: `Target page limit set to ${maxPages}. Confirm aloud matching the teacher's language and ask whether to trim questions or tighten margins if needed.`,
       },
     };
   }
@@ -258,8 +331,8 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         version: doc?.current,
         pages: doc?.pages,
         spoken_response_prompt: doc
-          ? `Document "${doc.title || "paper"}" (${doc.pages} page(s)) is now visible on screen. Confirm briefly aloud in 1-2 warm sentences matching the user's language (no markdown or long summary).`
-          : "Update applied in chat. Confirm briefly aloud in 1 sentence matching the user's language.",
+          ? `Document "${doc.title || "paper"}" (${doc.pages} page(s)) is now visible on screen. Briefly confirm what landed in warm natural speech matching the teacher's language (no markdown or reading the whole paper), highlight 1 thoughtful detail (like marks/sections or page fit), and ask 1 helpful follow-up question (e.g., whether to tweak difficulty, swap a question, adjust margins, or add an answer key).`
+          : "Update applied in chat. Respond naturally matching the teacher's language and ask 1 crisp clarifying or next-step question.",
         reply: rawReply.slice(0, 480),
       },
     };
@@ -283,7 +356,8 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         status: "saved",
         session_id: session.id,
         note,
-        spoken_response_prompt: "Note saved to chat. Confirm briefly aloud matching the user's language.",
+        spoken_response_prompt:
+          "Note saved to chat. Confirm naturally matching the teacher's language and ask what they would like to refine or build next.",
       },
     };
   }

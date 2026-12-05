@@ -17,6 +17,8 @@ export interface QuillLiveProps {
   onOpenSettings?: () => void;
   /** Active chat session id (auto-created on demand when null). */
   sessionId?: string | null;
+  /** Live context summary (teacher profile, intake, active document, recent chat). */
+  sessionContext?: string;
   /** Fired when a paper/document lands or is updated mid-call. */
   onDocument?: (doc: LiveDocumentLanded) => void;
   /** Fired whenever a voice tool creates or mutates session state. */
@@ -60,6 +62,7 @@ export default function QuillLive({
   onHandoff,
   onOpenSettings,
   sessionId,
+  sessionContext,
   onDocument,
   onSessionRefresh,
   onStatusUpdate,
@@ -102,6 +105,7 @@ export default function QuillLive({
     <FloatingVoicePen
       key={liveId}
       sessionId={sessionId}
+      sessionContext={sessionContext}
       onHandoff={onHandoff}
       onOpenSettings={onOpenSettings}
       onDocument={onDocument}
@@ -125,6 +129,7 @@ export default function QuillLive({
 
 function FloatingVoicePen({
   sessionId,
+  sessionContext,
   onHandoff: _onHandoff,
   onOpenSettings: _onOpenSettings,
   onDocument,
@@ -230,6 +235,7 @@ function FloatingVoicePen({
   useEffect(() => {
     const engine = new QuillLiveEngine({
       sessionId,
+      sessionContext,
       chatModel,
       paperModel,
       thinkingLevel,
@@ -326,6 +332,10 @@ function FloatingVoicePen({
   }, [sessionId]);
 
   useEffect(() => {
+    engineRef.current?.setSessionContext(sessionContext);
+  }, [sessionContext]);
+
+  useEffect(() => {
     engineRef.current?.setModelPrefs({ chatModel, paperModel, thinkingLevel });
   }, [chatModel, paperModel, thinkingLevel]);
 
@@ -359,14 +369,14 @@ function FloatingVoicePen({
     if (phase === "checking" || phase === "connecting") return "Jor raha hoon…";
     if (
       status &&
-      /creating|updating|searching|reading|ready|updated|margins|pages|working|ban raha|dhoondh|parh|tayyar|sun raha|soch|badal|line/i.test(
+      /creating|updating|searching|reading|ready|updated|margins|pages|working|ban raha|dhoondh|parh|tayyar|sun raha|soch|badal|dekh|line/i.test(
         status
       )
     ) {
       return status;
     }
     if (appTool) return appTool;
-    if (thinkingLive) return "Paper ban raha hai…";
+    if (thinkingLive) return "Soch raha hoon…";
     if (speaking) return "Quill bol raha hai (rokne ke liye bolein)";
     if (muted) return "Mic band hai";
     return "Sun raha hoon — boliye…";

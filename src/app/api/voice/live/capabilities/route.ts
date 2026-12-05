@@ -18,11 +18,11 @@ export async function GET() {
     direct_ws: false,
     relay: true,
     ws_path: LIVE_WS_PATH,
-    live_model: LIVE_PRIMARY_MODEL,
-    fallback_model: LIVE_FALLBACK_MODEL,
+    live_model: LIVE_MODELS[0],
+    fallback_model: LIVE_PRIMARY_MODEL || LIVE_FALLBACK_MODEL,
     audio_models: LIVE_MODELS,
     reason: key
-      ? `Quill Live ready on ${LIVE_PRIMARY_MODEL} via server WebSocket bridge.`
+      ? `Quill Live ready on ${LIVE_MODELS[0]} via server WebSocket bridge.`
       : "Server environment GEMINI_API_KEY is missing.",
     voices: LIVE_VOICES,
     default_voice: DEFAULT_LIVE_VOICE,

@@ -4020,6 +4020,59 @@ export default function ChatPage() {
   // arms the console/window/fetch capture the moment the flag is on
   // (?dev=1 once, or localStorage qb_dev_debug=1). Idempotent and inert
   // for teachers — production stays silent without the flag.
+  const liveSessionContext = useMemo(() => {
+    const parts: string[] = [];
+    if (teacherMemory) {
+      const profileBits = [
+        teacherMemory.teacher_name ? `Teacher: ${teacherMemory.teacher_name}` : "",
+        teacherMemory.school_name ? `School: ${teacherMemory.school_name}` : "",
+        teacherMemory.board ? `Board: ${teacherMemory.board}` : "",
+        teacherMemory.class_level ? `Class: ${teacherMemory.class_level}` : "",
+        teacherMemory.medium ? `Medium: ${teacherMemory.medium}` : "",
+        teacherMemory.subjects?.length
+          ? `Subjects: ${teacherMemory.subjects.slice(0, 6).join(", ")}`
+          : "",
+      ].filter(Boolean);
+      if (profileBits.length) parts.push(`Profile — ${profileBits.join(" | ")}`);
+    }
+    const intake = session?.intake;
+    if (intake) {
+      const intakeBits = [
+        intake.class_or_grade ? `Class: ${intake.class_or_grade}` : "",
+        intake.subject_name ? `Subject: ${intake.subject_name}` : "",
+        intake.exam_type ? `Type: ${intake.exam_type}` : "",
+        intake.total_marks ? `Marks: ${intake.total_marks}` : "",
+        intake.duration ? `Time: ${intake.duration}` : "",
+        intake.topics ? `Topics: ${intake.topics}` : "",
+        intake.question_style ? `Style: ${intake.question_style}` : "",
+      ].filter(Boolean);
+      if (intakeBits.length) parts.push(`Current Plan — ${intakeBits.join(" | ")}`);
+    }
+    if (htmlArtifact) {
+      const plain = htmlArtifact.html
+        .replace(/<style[\s\S]*?<\/style>/gi, " ")
+        .replace(/<[^>]+>/g, " ")
+        .replace(/\s+/g, " ")
+        .trim();
+      parts.push(
+        `Active Paper on Screen — "${htmlArtifact.title || "Untitled"}" (v${htmlArtifact.current}, ${htmlArtifact.pages || 1} page(s)):\n${plain.slice(0, 750)}`
+      );
+    } else {
+      parts.push("Active Paper on Screen — None yet.");
+    }
+    const recentMsgs = (session?.messages ?? [])
+      .slice(-4)
+      .map((m) => {
+        const clean = String(m.text || "").replace(/\s+/g, " ").trim().slice(0, 160);
+        return clean ? `${m.role === "teacher" ? "Teacher" : "Quill"}: ${clean}` : "";
+      })
+      .filter(Boolean);
+    if (recentMsgs.length) {
+      parts.push(`Recent Chat:\n${recentMsgs.join("\n")}`);
+    }
+    return parts.join("\n\n");
+  }, [teacherMemory, session, htmlArtifact]);
+
   useEffect(() => {
     installDevCapture();
   }, []);
@@ -5106,7 +5159,7 @@ export default function ChatPage() {
                 (the #108 mandate), the browser-voice awaaz test runs first,
                 and the model can drive the app via onAppTool. */}
             <OfflinePill />
-            {voiceStatus && !/listening|muted|sun raha|mic band/i.test(voiceStatus) && (
+            {voiceStatus && !/listening|muted|sun raha|mic band|soch raha/i.test(voiceStatus) && (
               <div
                 role="status"
                 aria-live="polite"
@@ -5118,6 +5171,7 @@ export default function ChatPage() {
             )}
             <QuillLive
               sessionId={session?.id ?? null}
+              sessionContext={liveSessionContext}
               chatModel={chatModel}
               paperModel={paperModel}
               thinkingLevel={thinkingLevel}
