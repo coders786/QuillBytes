@@ -1091,6 +1091,8 @@ export interface DocumentArtifact {
   versions: DocumentVersion[];
   current: number;
   pages?: number;
+  citations?: Array<{ title: string; url: string; domain?: string; via?: string; kind?: string }>;
+  search_queries?: string[];
 }
 
 export type LiveDocument = SchoolDocument | DocumentArtifact;

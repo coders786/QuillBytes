@@ -204,7 +204,7 @@ const COMPLEX_SIGNALS_RE =
   /\b(exam|paper|board|bsek|fbise|biek|bise|akueb|cambridge|syllabus|curriculum|stem|physics|chemistry|mathematics|calculus|probability|rubric|full\s*length|multi[- ]?page|rebuild|digitize|redesign|importants?|guess\s*paper|target\s*paper|islamiat|urdu|sindhi)\b/i;
 
 const SEARCH_SIGNALS_RE =
-  /\b(search|google|web|latest|current|recent|today|2024|2025|2026|update|verify|fact|source|citation|syllabus|curriculum|board|bsek|fbise|bise|biek|akueb|cambridge|past\s*paper|model\s*paper|guess\s*paper|target\s*paper|importants?|important\s*questions?|drive\.google\.com|https?:\/\/)\b/i;
+  /\b(search|google|web|latest|current|recent|today|2024|2025|2026|2027|update|verify|fact|source|citation|syllabus|curriculum|board|bsek|fbise|bise|biek|akueb|cambridge|past\s*paper|model\s*paper|guess\s*paper|target\s*paper|importants?|important\s*questions?|potential\s*papers?|coaching|centre|center|adamjee|practical\s*centre|taleem360|sindhstudy|zahid\s*notes|ilmkidunya|taleem\s*city|youtube|video|blogspot|pdf|drive\.google\.com|https?:\/\/)\b/i;
 
 const CODE_SIGNALS_RE =
   /\b(calculate|compute|sum|total\s*marks|marks?\s*breakdown|percentage|equation|formula|math|arithmetic|verify\s*marks|statistics|algebra|python|plot|graph)\b/i;
@@ -676,32 +676,129 @@ export function parseDataUrl(
   return { mimeType, base64, buffer: Buffer.from(base64, "base64") };
 }
 
+function unwrapErrorPayload(err: unknown): {
+  status?: number;
+  statusText?: string;
+  message: string;
+} {
+  if (!err) return { message: "" };
+  let status: number | undefined;
+  let statusText = "";
+  let message = "";
+
+  if (typeof err === "object") {
+    const anyErr = err as {
+      status?: unknown;
+      code?: unknown;
+      statusCode?: unknown;
+      message?: unknown;
+      error?: unknown;
+    };
+    if (typeof anyErr.status === "number") status = anyErr.status;
+    else if (typeof anyErr.statusCode === "number") status = anyErr.statusCode;
+    else if (typeof anyErr.code === "number") status = anyErr.code;
+    if (typeof anyErr.status === "string") statusText = anyErr.status;
+
+    if (anyErr.error && typeof anyErr.error === "object") {
+      const inner = unwrapErrorPayload(anyErr.error);
+      if (!status && inner.status) status = inner.status;
+      if (!statusText && inner.statusText) statusText = inner.statusText;
+      if (inner.message) message = inner.message;
+    }
+    if (!message && anyErr.message !== undefined) {
+      message = String(anyErr.message);
+    }
+  } else {
+    message = String(err);
+  }
+
+  const trimmed = (message || String(err)).trim();
+  const jsonStart = trimmed.indexOf("{");
+  if (jsonStart >= 0) {
+    const candidate = trimmed.slice(jsonStart);
+    try {
+      const parsed = JSON.parse(candidate) as {
+        error?: { code?: unknown; status?: unknown; message?: unknown };
+        code?: unknown;
+        status?: unknown;
+        message?: unknown;
+      };
+      const inner = parsed.error ?? parsed;
+      if (!status && typeof inner.code === "number") status = inner.code;
+      if (!status && typeof inner.status === "number") status = inner.status;
+      if (!statusText && typeof inner.status === "string") statusText = inner.status;
+      if (typeof inner.message === "string" && inner.message.trim()) {
+        message = inner.message.trim();
+      }
+    } catch {
+      /* fall through to regex heuristics */
+    }
+  }
+
+  return { status, statusText, message: message || trimmed };
+}
+
 export function extractStatusCode(err: unknown): number | undefined {
-  if (!err || typeof err !== "object") return undefined;
-  const anyErr = err as { status?: number; code?: number; message?: string };
-  if (typeof anyErr.status === "number") return anyErr.status;
-  if (typeof anyErr.code === "number") return anyErr.code;
-  const msg = String(anyErr.message || err);
-  const m = /\b(400|401|403|404|408|429|500|502|503|504)\b/.exec(msg);
+  const { status, message } = unwrapErrorPayload(err);
+  if (typeof status === "number" && status >= 100 && status <= 599) return status;
+  const m = /\b(400|401|403|404|408|413|429|500|502|503|504)\b/.exec(message);
   return m ? Number(m[1]) : undefined;
 }
 
 export function formatAiError(err: unknown): string {
+  const unwrapped = unwrapErrorPayload(err);
   const status = extractStatusCode(err);
-  const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes("GEMINI_API_KEY is missing")) {
-    return msg;
+  const combined = `${unwrapped.statusText} ${unwrapped.message}`.trim();
+  const low = combined.toLowerCase();
+
+  if (low.includes("gemini_api_key is missing") || low.includes("no gemini api key")) {
+    return "No Gemini API key is configured yet. Add your Gemini API key in Settings to continue.";
   }
-  if (status === 401 || status === 403 || /PERMISSION_DENIED|API_KEY_INVALID/i.test(msg)) {
+  if (
+    low.includes("reported as leaked") ||
+    low.includes("use another api key") ||
+    low.includes("1008")
+  ) {
+    return "This Gemini API key was blocked or reported as leaked. Please replace it with a fresh key in Settings.";
+  }
+  if (
+    status === 401 ||
+    status === 403 ||
+    /permission_denied|api_key_invalid|unauthenticated|forbidden/i.test(combined)
+  ) {
     return "Server Gemini API key was rejected (401/403). Please verify the server secret key.";
   }
-  if (status === 429 || /RESOURCE_EXHAUSTED|quota/i.test(msg)) {
+  if (status === 429 || /resource_exhausted|quota|rate.?limit/i.test(combined)) {
     return "Gemini quota limit reached (429). Please wait a moment and try again.";
   }
-  if (status === 404 || /NOT_FOUND/i.test(msg)) {
+  if (status === 503 || /unavailable|high demand|overloaded|spikes in demand/i.test(combined)) {
+    return "The AI model is experiencing temporary high demand right now. Please try again in a few moments.";
+  }
+  if (status === 408 || status === 504 || /timeout|timed.?out|deadline_exceeded/i.test(combined)) {
+    return "The AI request took longer than expected and timed out. Please try again.";
+  }
+  if (status === 500 || status === 502 || /\binternal\b|bad gateway/i.test(combined)) {
+    return "The AI service had a temporary hiccup. Please try your request again.";
+  }
+  if (status === 404 || /not_found/i.test(combined)) {
     return "Requested Gemini model was unavailable (404). Please try again.";
   }
-  return msg.slice(0, 300) || "AI request failed";
+  if (status === 400 || /failed_precondition|invalid_argument/i.test(combined)) {
+    if (low.includes("location")) {
+      return "This AI feature is not available in the current server region.";
+    }
+    return "The request format could not be processed by the AI model. Please rephrase slightly and try again.";
+  }
+  if (/failed to fetch|fetch failed|network|econnreset|socket/i.test(low)) {
+    return "Network connection to the AI service dropped. Please check your connection and try again.";
+  }
+
+  // Strip any leftover raw JSON wrapper before surfacing
+  const cleaned = unwrapped.message
+    .replace(/^\{[\s\S]*\}$/, "")
+    .replace(/\[(?:ClientError|ServerError|APIError|GoogleAPIError)[\s\S]*$/i, "")
+    .trim();
+  return cleaned ? cleaned.slice(0, 220) : "The AI service could not complete this request right now. Please try again.";
 }
 
 export async function withTimeout<T>(

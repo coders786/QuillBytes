@@ -1,8 +1,13 @@
+import type { ComposeIntake, SkillEvent } from "@/lib/api";
 import { getOrCreateTeacherProfile } from "../onboarding";
 import { isDocumentArtifact, newId, nowIso, store } from "../store";
 import { runSearchGroundingWorkflow } from "./groundingWorkflow";
 import { MODELS, getAiClient } from "./models";
-import { emptyIntake, runOrchestratedTurnWorkflow } from "./orchestratorWorkflow";
+import {
+  emptyIntake,
+  runOrchestratedTurnWorkflow,
+  searchDeviceLibrary,
+} from "./orchestratorWorkflow";
 
 function extractHtmlHeadings(html: string): string[] {
   const out: string[] = [];
@@ -30,6 +35,12 @@ export async function executeLiveVoiceToolWorkflow(opts: {
     pages?: number;
     language?: string;
   } | null;
+  sessionHistory?: Array<{ role: "teacher" | "assistant"; text: string }>;
+  intakeSnapshot?: Partial<ComposeIntake> | null;
+  memoryIndex?: Array<Record<string, unknown>>;
+  templateId?: string | null;
+  templateBaseHtml?: string | null;
+  emit?: (ev: SkillEvent) => void;
   name: string;
   args: Record<string, unknown>;
   model?: string;
@@ -42,6 +53,12 @@ export async function executeLiveVoiceToolWorkflow(opts: {
     targetSessionId,
     sessionTitle,
     documentSnapshot,
+    sessionHistory,
+    intakeSnapshot,
+    memoryIndex,
+    templateId,
+    templateBaseHtml,
+    emit: rawEmit,
     name,
     args,
     model,
@@ -49,17 +66,32 @@ export async function executeLiveVoiceToolWorkflow(opts: {
     thinkingLevel,
     apiKey,
   } = opts;
+  const emit = rawEmit || (() => {});
 
   if (name === "search_curriculum" || name === "web_search") {
     const query = String(args.query || args.topic || args.prompt || "").trim();
     if (!query) {
       return { ok: false, error: "query required" };
     }
+    const skillKey = name === "search_curriculum" ? "research_data" : "web_search";
+    emit({
+      type: "skill",
+      skill: skillKey,
+      status: "running",
+      detail: query.slice(0, 72),
+    });
     const { ai } = getAiClient(apiKey);
     const sr = await runSearchGroundingWorkflow(ai, {
       query,
       allowDegrade: true,
       requestedChatModel: MODELS.SEARCH_LITE,
+    });
+    emit({
+      type: "skill",
+      skill: skillKey,
+      status: sr.ok ? "done" : "failed",
+      summary: sr.ok ? `${sr.grounding.citations.length} source(s) checked` : sr.degradedReason,
+      ms: sr.elapsedMs,
     });
     return {
       ok: sr.ok,
@@ -69,7 +101,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         sources: sr.grounding.citations,
         queries: sr.grounding.queries,
         spoken_response_prompt:
-          "Reply aloud naturally matching the teacher's spoken language (Pakistani Urdu+English mix or English). Synthesize the key syllabus/board insights clearly without reading raw URLs or markdown, and close with 1 smart follow-up question tailored to their class or paper plan.",
+          "Reply aloud naturally matching the teacher's spoken language (Pakistani Urdu+English mix, Sindhi, or English). Synthesize key syllabus/board insights clearly without reading raw URLs or markdown, and close with 1 smart follow-up question.",
         ...(sr.degradedReason ? { note: sr.degradedReason } : {}),
       },
     };
@@ -157,7 +189,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       document: snapshotDoc,
       intake: emptyIntake(),
       messages: [],
-      template_picked: null,
+      template_picked: templateId || null,
       created_at: nowIso(),
       updated_at: nowIso(),
     };
@@ -166,7 +198,63 @@ export async function executeLiveVoiceToolWorkflow(opts: {
     session.document = snapshotDoc;
   }
 
+  // Hydrate history, intake, and picked template on cold/rotated serverless instances
+  if (session.messages.length === 0 && Array.isArray(sessionHistory) && sessionHistory.length > 0) {
+    session.messages = sessionHistory
+      .slice(-24)
+      .map((m) => ({
+        role: m.role === "teacher" ? ("teacher" as const) : ("assistant" as const),
+        text: String(m.text || "").trim().slice(0, 3000),
+      }))
+      .filter((m) => m.text);
+  }
+  if (intakeSnapshot && typeof intakeSnapshot === "object") {
+    const targetIntake = session.intake || (session.intake = emptyIntake());
+    const targetRec = targetIntake as unknown as Record<string, unknown>;
+    for (const [k, v] of Object.entries(intakeSnapshot)) {
+      if (v !== undefined && v !== null && v !== "" && !targetRec[k]) {
+        targetRec[k] = v;
+      }
+    }
+  }
+  if (templateId && !session.template_picked) {
+    session.template_picked = templateId;
+  }
+
+  if (name === "recall_papers") {
+    const query = String(args.query || "").trim();
+    if (!query) {
+      return { ok: false, error: "query required" };
+    }
+    emit({ type: "skill", skill: "recall_paper", status: "running", detail: query.slice(0, 64) });
+    const recalled = searchDeviceLibrary(memoryIndex || [], query);
+    emit({
+      type: "skill",
+      skill: "recall_paper",
+      status: "done",
+      summary: recalled.found ? String(recalled.artifact?.title || recalled.chat_title || "Found") : "No saved match",
+    });
+    return {
+      ok: true,
+      name,
+      recalled_chat_id: recalled.found ? recalled.chat_id : undefined,
+      recalled_title: recalled.found ? recalled.artifact?.title || recalled.chat_title : undefined,
+      open_top: Boolean(args.open_top !== false && recalled.found),
+      result: {
+        found: recalled.found,
+        empty_library: recalled.empty_library,
+        chat_id: recalled.chat_id,
+        title: recalled.artifact?.title || recalled.chat_title || null,
+        alternates: recalled.alternates || [],
+        spoken_response_prompt: recalled.found
+          ? `Found saved paper "${recalled.artifact?.title || recalled.chat_title}". Confirm naturally and ask if they want edits or a new version.`
+          : "Tell the teacher clearly that no matching saved paper was found in their library yet, and offer to draft a fresh one.",
+      },
+    };
+  }
+
   if (name === "read_document") {
+    emit({ type: "skill", skill: "check_paper", status: "running", detail: "Reading active A4 paper" });
     if (!isDocumentArtifact(session.document)) {
       return {
         ok: true,
@@ -188,6 +276,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
     }
     const plain = session.document.html.replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim();
     const headings = extractHtmlHeadings(session.document.html);
+    emit({ type: "skill", skill: "check_paper", status: "done", summary: `${session.document.pages} page(s)` });
     return {
       ok: true,
       name,
@@ -233,6 +322,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
   }
 
   if (name === "set_paper_margins") {
+    emit({ type: "skill", skill: "set_layout", status: "running", detail: "Adjusting A4 margins" });
     const margins = String(args.margins || "normal").trim().toLowerCase();
     const mmMatch = margins.match(/(\d+(?:\.\d+)?)\s*mm/);
     const padding = mmMatch
@@ -265,6 +355,7 @@ export async function executeLiveVoiceToolWorkflow(opts: {
         messages_tail: session.messages.slice(-4),
       };
     }
+    emit({ type: "skill", skill: "set_layout", status: "done", summary: padding });
     return {
       ok: true,
       name,
@@ -354,7 +445,10 @@ export async function executeLiveVoiceToolWorkflow(opts: {
       apiKey,
       images: [],
       files: [],
-      emit: () => {},
+      memoryIndex: memoryIndex || [],
+      template: templateId || undefined,
+      templateBaseHtml: templateBaseHtml || undefined,
+      emit,
     });
 
     const rawReply = String(updated.messages[updated.messages.length - 1]?.text || "");
@@ -483,6 +577,12 @@ export async function executeLiveVoiceToolWorkflow(opts: {
 
     teacherProfile.updated_at = nowIso();
     session.updated_at = nowIso();
+    emit({
+      type: "skill",
+      skill: "remember_correction",
+      status: "done",
+      summary: updatedFields.length ? updatedFields.join(", ") : "Context noted",
+    });
 
     return {
       ok: true,

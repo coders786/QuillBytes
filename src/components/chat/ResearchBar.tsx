@@ -26,7 +26,13 @@ import type { ComposeMessageMeta } from "@/lib/api";
  * that carries research events, not only the last one.
  */
 
-type Citation = { title: string; url?: string; via?: string };
+type Citation = {
+  title: string;
+  url?: string;
+  via?: string;
+  kind?: string;
+  domain?: string;
+};
 
 function formatCount(n: number): string {
   return String(Math.floor(n)).replace(/\B(?=(\d{3})+(?!\d))/g, ",");
@@ -169,11 +175,17 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
     const out: Citation[] = [];
     for (const ev of events) {
       if (ev.type === "web_searched" && Array.isArray(ev.results)) {
-        for (const r of ev.results) {
+        for (const r of ev.results as Array<{ title?: string; url?: string; kind?: string; domain?: string }>) {
           const key = (r?.url || r?.title || "").trim();
           if (!key || seen.has(key)) continue;
           seen.add(key);
-          out.push({ title: (r?.title || key).slice(0, 90), url: r?.url, via: ev.query });
+          out.push({
+            title: (r?.title || key).slice(0, 90),
+            url: r?.url,
+            via: ev.query,
+            kind: r?.kind,
+            domain: r?.domain,
+          });
         }
       }
       if (ev.type === "source_found" && ev.found !== false && (ev.url || ev.title)) {
@@ -184,6 +196,8 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
             title: String(ev.title || key).slice(0, 90),
             url: ev.url,
             via: ev.kind ? String(ev.kind) : undefined,
+            kind: ev.kind ? String(ev.kind) : undefined,
+            domain: ev.domain ? String(ev.domain) : undefined,
           });
         }
       }
@@ -585,11 +599,32 @@ export default function ResearchBar({ meta }: { meta: ComposeMessageMeta }) {
             >
               <Search className="w-3.5 h-3.5 mt-0.5 shrink-0 text-emerald-600" />
               <span className="min-w-0 flex-1">
-                <span className="block text-[12px] font-semibold text-zinc-800 truncate">
-                  {c.title}
+                <span className="flex items-center gap-1.5">
+                  <span className="block text-[12px] font-semibold text-zinc-800 truncate">
+                    {c.title}
+                  </span>
+                  {c.kind && (
+                    <span
+                      className={`text-[9.5px] font-bold px-1.5 py-0.2 rounded-full uppercase tracking-wider shrink-0 ${
+                        c.kind.toLowerCase() === "youtube"
+                          ? "bg-red-50 text-red-700 border border-red-200"
+                          : c.kind.toLowerCase() === "coaching"
+                          ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                          : c.kind.toLowerCase() === "blogspot"
+                          ? "bg-amber-50 text-amber-700 border border-amber-200"
+                          : c.kind.toLowerCase() === "pdf"
+                          ? "bg-rose-50 text-rose-700 border border-rose-200"
+                          : c.kind.toLowerCase() === "board"
+                          ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                          : "bg-zinc-100 text-zinc-600 border border-zinc-200"
+                      }`}
+                    >
+                      {c.kind}
+                    </span>
+                  )}
                 </span>
                 {c.via && (
-                  <span className="block text-[10.5px] text-zinc-500 truncate">
+                  <span className="block text-[10.5px] text-zinc-500 truncate mt-0.5">
                     Found for: {c.via.slice(0, 60)}
                   </span>
                 )}

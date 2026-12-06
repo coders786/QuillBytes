@@ -68,13 +68,16 @@ test("buildLiveConnectConfig attaches web_search function tools on 3.1/3.8 Live 
   assert.equal(primaryTools.some((t) => "googleSearch" in t), false);
 
   const decls = buildLiveFunctionDeclarations(LIVE_PRIMARY_MODEL);
-  assert.equal(decls.length, 17);
+  assert.equal(decls.length, 20);
   assert.equal(decls.some((d) => d.name === "web_search"), true);
   assert.equal(decls.some((d) => d.name === "search_curriculum"), true);
   assert.equal(decls.some((d) => d.name === "get_session_context"), true);
   assert.equal(decls.some((d) => d.name === "save_teacher_context"), true);
   assert.equal(decls.some((d) => d.name === "set_paper_margins"), true);
   assert.equal(decls.some((d) => d.name === "get_page_count"), true);
+  assert.equal(decls.some((d) => d.name === "recall_papers"), true);
+  assert.equal(decls.some((d) => d.name === "export_document"), true);
+  assert.equal(decls.some((d) => d.name === "select_template"), true);
   for (const d of decls) {
     assert.equal(d.behavior, undefined);
   }
@@ -139,7 +142,7 @@ test("gemini-4-live uses dynamic thinking + response thoughts, Behavior.NON_BLOC
   assert.equal(lowCfg.thinkingConfig?.includeThoughts, undefined);
 
   const decls = buildLiveFunctionDeclarations(LIVE_GEN4_MODEL);
-  assert.equal(decls.length, 17);
+  assert.equal(decls.length, 20);
   for (const d of decls) {
     assert.equal(d.behavior, Behavior.NON_BLOCKING);
   }
@@ -154,7 +157,7 @@ test("extended-thinking 3.8 Live model sets Behavior.NON_BLOCKING, ThinkingLevel
     includeThoughts: true,
   });
   const decls = buildLiveFunctionDeclarations(extendedModel);
-  assert.equal(decls.length, 17);
+  assert.equal(decls.length, 20);
   for (const d of decls) {
     assert.equal(d.behavior, Behavior.NON_BLOCKING);
   }

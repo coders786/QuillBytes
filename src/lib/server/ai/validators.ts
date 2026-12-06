@@ -9,11 +9,21 @@ export function sniffLanguage(text: string): "sindhi" | "urdu" | "english" {
   return "english";
 }
 
+export type CitationKind =
+  | "coaching"
+  | "youtube"
+  | "blogspot"
+  | "pdf"
+  | "board"
+  | "article"
+  | "web";
+
 export interface GroundingCitation {
   title: string;
   url: string;
   via?: string;
   domain?: string;
+  kind?: CitationKind;
 }
 
 export interface GroundingSummary {
@@ -51,12 +61,118 @@ export interface A4AuditResult {
   log: string;
 }
 
-function safeDomain(url: string): string {
+export function safeDomain(url: string): string {
   try {
     return new URL(url).hostname.replace(/^www\./, "");
   } catch {
     return "";
   }
+}
+
+export function classifyCitationKind(
+  url: string,
+  domain?: string,
+  title?: string
+): CitationKind {
+  const lowUrl = (url || "").toLowerCase();
+  const lowDom = (domain || safeDomain(url) || "").toLowerCase();
+  const lowTitle = (title || "").toLowerCase();
+
+  if (lowUrl.includes("youtube.com") || lowUrl.includes("youtu.be")) {
+    return "youtube";
+  }
+  if (lowUrl.endsWith(".pdf") || lowUrl.includes(".pdf?") || lowUrl.includes("/pdf/")) {
+    return "pdf";
+  }
+  if (
+    lowDom.includes("adamjee") ||
+    lowDom.includes("practicalcentre") ||
+    lowDom.includes("taleem360") ||
+    lowDom.includes("sindhstudy") ||
+    lowDom.includes("zahidnotes") ||
+    lowDom.includes("ilmkidunya") ||
+    lowDom.includes("taleemcity") ||
+    lowDom.includes("topstudyworld") ||
+    lowDom.includes("campus.pk") ||
+    lowDom.includes("studyguide") ||
+    lowTitle.includes("coaching") ||
+    lowTitle.includes("centre") ||
+    lowTitle.includes("center") ||
+    lowTitle.includes("notes")
+  ) {
+    return "coaching";
+  }
+  if (lowDom.includes("blogspot.com")) {
+    return "blogspot";
+  }
+  if (
+    lowDom.includes("bsek") ||
+    lowDom.includes("biek") ||
+    lowDom.includes("fbise") ||
+    lowDom.includes("bise") ||
+    lowDom.includes("stbb") ||
+    lowDom.includes("pctb") ||
+    lowDom.includes(".edu.pk")
+  ) {
+    return "board";
+  }
+  return "web";
+}
+
+export function refineCitationTitle(
+  url: string,
+  rawTitle?: string,
+  domain?: string
+): string {
+  const cleanTitle = (rawTitle || "").trim();
+  const dom = (domain || safeDomain(url) || "").toLowerCase();
+  const isGeneric =
+    !cleanTitle ||
+    cleanTitle.toLowerCase() === dom ||
+    cleanTitle.toLowerCase() === "web source" ||
+    cleanTitle.toLowerCase() === "url source";
+
+  if (!isGeneric) {
+    return cleanTitle;
+  }
+
+  if (dom.includes("adamjee")) {
+    return "Adamjee Coaching Centre — Notes & Papers";
+  }
+  if (dom.includes("practicalcentre")) {
+    return "Practical Centre — Model Papers & Solutions";
+  }
+  if (dom.includes("taleem360")) {
+    return "Taleem360 — Educational Portal & Textbooks";
+  }
+  if (dom.includes("sindhstudy")) {
+    return "SindhStudy — Board Past Papers & Question Bank";
+  }
+  if (dom.includes("zahidnotes")) {
+    return "Zahid Notes — Guess Papers & Guides";
+  }
+  if (dom.includes("ilmkidunya")) {
+    return "IlmKiDunya — Past Papers & Syllabus Archive";
+  }
+  if (dom.includes("taleemcity")) {
+    return "Taleem City — Model Papers & Notes";
+  }
+  if (dom.includes("youtube.com") || dom.includes("youtu.be")) {
+    return "YouTube — Video Lecture & Paper Solution";
+  }
+  if (url.toLowerCase().endsWith(".pdf") || url.toLowerCase().includes(".pdf?")) {
+    return "Official Model Paper PDF Document";
+  }
+  if (dom.includes("bsek.edu.pk")) {
+    return "BSEK Karachi Official Board Archive";
+  }
+  if (dom.includes("fbise.edu.pk")) {
+    return "FBISE Islamabad Curriculum & Papers";
+  }
+  if (dom.includes("blogspot.com")) {
+    return `${dom.replace(/\.blogspot\.com$/i, "").replace(/[-_]/g, " ")} — Educational Blog`;
+  }
+  return cleanTitle || dom || "Educational Resource";
 }
 
 export function extractGroundingDetails(
@@ -94,16 +210,20 @@ export function extractGroundingDetails(
         const web = chunk?.web;
         if (!web) continue;
         const url = String(web.uri || web.url || "").trim();
-        const title = String(web.title || web.domain || safeDomain(url) || "Web source").trim();
         if (!url) continue;
         const normKey = url.toLowerCase();
         if (urlSeen.has(normKey)) continue;
         urlSeen.add(normKey);
+        const domain = safeDomain(url) || undefined;
+        const rawTitle = String(web.title || web.domain || domain || "Web source").trim();
+        const refinedTitle = refineCitationTitle(url, rawTitle, domain);
+        const kind = classifyCitationKind(url, domain, refinedTitle);
         citations.push({
-          title: title.slice(0, 140),
+          title: refinedTitle.slice(0, 140),
           url,
-          domain: safeDomain(url) || undefined,
+          domain,
           via: queries[0] || fallbackQuery,
+          kind,
         });
       }
     }
@@ -123,11 +243,14 @@ export function extractGroundingDetails(
       if (urlSeen.has(normKey)) continue;
       urlSeen.add(normKey);
       const domain = safeDomain(url);
+      const refinedTitle = refineCitationTitle(url, domain || "URL Source", domain);
+      const kind = classifyCitationKind(url, domain, refinedTitle);
       citations.push({
-        title: domain || "URL Source",
+        title: refinedTitle.slice(0, 140),
         url,
         domain: domain || undefined,
         via: "url_context",
+        kind,
       });
     }
   }
@@ -444,6 +567,8 @@ export function buildResearchToolEvents(params: {
         results: params.grounding.citations.map((c) => ({
           title: c.title,
           url: c.url,
+          kind: c.kind,
+          domain: c.domain,
         })),
         source_origin: "grounding",
       });

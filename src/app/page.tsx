@@ -4,7 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type React
 import dynamic from "next/dynamic";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
-import { Bell, Brain, Camera, ChevronDown, ChevronLeft, ChevronRight, FileDown, FileText, FolderOpen, ImageDown, LayoutTemplate, Loader2, Menu, MessageCircle, PanelLeftOpen, Plus, RefreshCw, Send, Settings, ShieldAlert, X } from "@/components/icons";
+import { Bell, BookOpen, Brain, Camera, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, FileDown, FileText, FolderOpen, ImageDown, LayoutTemplate, Loader2, Menu, MessageCircle, PanelLeftOpen, Plus, RefreshCw, Send, Settings, ShieldAlert, X } from "@/components/icons";
 import { QuillMark } from "@/components/brand";
 import QuillPen from "@/components/chat/QuillPen";
 // THE FIRST-LOAD SLIMMING (#89, S3): the camera is a behind-a-button
@@ -262,24 +262,41 @@ interface PendingAttachment {
  * one short Roman-Urdu + English line a non-techy teacher understands.
  * Anything already human passes through untouched.
  */
+function unwrapClientJsonError(raw: string): { code?: number; status?: string; message?: string } | null {
+  const idx = raw.indexOf("{");
+  if (idx < 0) return null;
+  try {
+    const parsed = JSON.parse(raw.slice(idx)) as {
+      error?: { code?: unknown; status?: unknown; message?: unknown };
+      code?: unknown;
+      status?: unknown;
+      message?: unknown;
+    };
+    const inner = parsed.error ?? parsed;
+    return {
+      code: typeof inner.code === "number" ? inner.code : undefined,
+      status: typeof inner.status === "string" ? inner.status : undefined,
+      message: typeof inner.message === "string" ? inner.message : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
 function friendlyError(e: unknown): string {
   const raw = e instanceof Error ? e.message : String(e ?? "");
-  const msg = raw.trim();
+  const unwrapped = unwrapClientJsonError(raw);
+  const msg = (unwrapped?.message || raw).trim();
   if (!msg) {
-    return "Kuch ghalat ho gaya — dobara bhejein.";
+    return "Something went wrong — please try sending your message again.";
   }
-  // THE DEV DEBUG WIRE (2026-12 mandate: "first show me real errors"): the
-  // raw text lands in the dev buffer BEFORE the words are curated, and —
-  // when the dev flag is on — the RAW line rides under the curated words on
-  // the page itself. Teachers never see it; the developer always can.
   try {
-    recordRawError(msg, "ui");
+    recordRawError(raw, "ui");
   } catch {
     /* capture must never break the error path */
   }
   const devRaw = devErrorsVisible() ? `\n──────\n[DEV RAW] ${raw.slice(0, 900)}` : "";
-  const m = msg.toLowerCase();
-  // The session-rotated 404 has its own dedicated UI — pass it untouched.
+  const m = `${unwrapped?.status || ""} ${unwrapped?.code || ""} ${msg}`.toLowerCase();
   if (m.includes("not found on this server instance")) return msg;
   if (
     m.includes("failed to fetch") ||
@@ -288,50 +305,32 @@ function friendlyError(e: unknown): string {
     m.includes("networkerror") ||
     m.includes("network error")
   ) {
-    return (
-      "Internet nahi pahunch raha — connection check karein aur dobara bhejein."
-    );
+    return "Internet connection seems unavailable — please check your connection and try again.";
+  }
+  if (/\b1008\b|reported as leaked|use another api key/.test(m)) {
+    return "This Gemini API key is blocked or reported as leaked. Please add a new key in Settings." + devRaw;
   }
   if (/\b429\b|busy|rate.?limit|quota|resource.?exhaust/.test(m)) {
-    return (
-      "Engine busy hai — thori dair baad dobara bhejein."
-    );
+    return "The AI service is briefly busy due to rate limits. Please wait a moment and try again." + devRaw;
   }
   if (/\b408\b|\b504\b|timeout|timed.?out|deadline/.test(m)) {
-    return (
-      "Is dafa waqt zyada lag gaya — dobara bhejein, agli dafa aa jayega."
-    );
+    return "The request took longer than expected and timed out — please try again." + devRaw;
   }
-  if (/\b503\b|unavailable|overloaded/.test(m)) {
-    return (
-      "Engine thori dair ke liye aaram par hai — thori dair baad try karein."
-    );
+  if (/\b503\b|unavailable|overloaded|high demand|spikes in demand/.test(m)) {
+    return "The AI model is experiencing temporary high demand right now. Please try again in a few moments." + devRaw;
   }
   if (/\b401\b|\b403\b|unauthorized|forbidden|permission|api.?key|not configured/.test(m)) {
-    return (
-      "AI service abhi ready nahi hai — thori dair baad dobara try karein." + devRaw
-    );
+    return "Your API key could not be verified — please check Settings and try again." + devRaw;
   }
   if (/\b413\b|too.?large|payload|entity.?too.?big/.test(m)) {
-    return (
-      "Message bohat bara hai — kam ya chhoti files bhejein."
-    );
+    return "The uploaded files are too large — please send fewer or smaller files.";
   }
   if (/request.?failed|composer.?request/.test(m)) {
-    return (
-      "Message pohanch nahi saka — dobara bhejein."
-    );
+    return "Could not reach the server right now — please try again." + devRaw;
   }
-  if (/\b500\b|internal.?server|hiccup|engine.?error/.test(m)) {
-    return (
-      "Aik masla ho gaya — dobara bhejein."
-    );
+  if (/\b500\b|\b502\b|internal.?server|hiccup|engine.?error/.test(m)) {
+    return "The server had a temporary hiccup — please try again." + devRaw;
   }
-  // THE MACHINE-JUNK NET (found live on a teacher's phone): a bilingual
-  // apology that trails a raw engine exception ("... dobara bhej dein.)
-  // [ClientError: 400 FAILED_PRECONDITION. {'error': ...}]") must show ONLY
-  // the words — the bracketed technical tail is the curated retry card's
-  // job (it badges the code), never the sentence's.
   const cut = msg.search(/\s*\[(?:ClientError|ServerError|APIError|GoogleAPIError|DeadlineExceeded|GoogleAPICallError)[\s\S]*$/);
   const wordsOnly = (cut >= 0 ? msg.slice(0, cut) : msg)
     .replace(/\s*\{["'a-zA-Z_]*error[\s\S]*$/g, "")
@@ -339,11 +338,11 @@ function friendlyError(e: unknown): string {
     .trim();
   if (wordsOnly && wordsOnly !== msg) return wordsOnly + devRaw;
   if (/\b400\b|failed.?precondition|invalid|bad.?request|location.?not.?supported/.test(m)) {
-    return (
-      "Yeh message engine samajh nahi saka — thora badal kar bhejein." + devRaw
-    );
+    return "The AI could not process that request format — please rephrase slightly and try again." + devRaw;
   }
-  // Already human (backend bilingual copy etc.) — keep it.
+  if (msg.startsWith("{") && msg.endsWith("}")) {
+    return "The AI service returned a temporary error — please try again." + devRaw;
+  }
   return msg + devRaw;
 }
 
@@ -447,9 +446,12 @@ function displayAssistantText(t: string): string {
   let out = t;
   if (out.includes("<call:")) {
     out = out.replace(/<call:[\s\S]*?>|<\/call>/g, " ");
-    // Unterminated fragment (truncated storage) — cut from <call: to the end.
     const i = out.indexOf("<call:");
     if (i >= 0) out = out.slice(0, i);
+  }
+  const trimmed = out.trim();
+  if (trimmed.startsWith("{") && /"error"\s*:/.test(trimmed)) {
+    return friendlyError(trimmed);
   }
   return out.replace(/[ \t]{2,}/g, " ").trim();
 }
@@ -746,6 +748,12 @@ export default function ChatPage() {
   // by four guards, read without a re-render) is gone.
   const [pages, setPages] = useState(1);
   const [voiceStatus, setVoiceStatus] = useState<string | null>(null);
+  const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceInterim, setVoiceInterim] = useState<{ who: "you" | "quill"; text: string } | null>(null);
+  const [voiceThought, setVoiceThought] = useState("");
+  const [voiceToolActive, setVoiceToolActive] = useState(false);
+  const [voiceElapsed, setVoiceElapsed] = useState(0);
+  const [headerCitationsOpen, setHeaderCitationsOpen] = useState<"none" | "header" | "viewer">("none");
   const googleAccount = useGoogleAccount();
   const [elapsed, setElapsed] = useState(0);
   // Model select (user mandate): the chat ORCHESTRATOR's brain, persisted
@@ -1157,6 +1165,15 @@ export default function ChatPage() {
     const t = setInterval(() => setElapsed((s) => s + 1), 1000);
     return () => clearInterval(t);
   }, [sending]);
+
+  useEffect(() => {
+    if (!voiceToolActive) {
+      setVoiceElapsed(0);
+      return;
+    }
+    const t = setInterval(() => setVoiceElapsed((s) => s + 1), 1000);
+    return () => clearInterval(t);
+  }, [voiceToolActive]);
 
   // The in-chat essentials flow (user mandate): AI-message pop-ups that ask
   // the essentials right in the empty chat — the draft lands in the composer,
@@ -2863,6 +2880,10 @@ export default function ChatPage() {
     pendingClarifyRef.current = null;
     setClarifySending(false);
     setTurnIntake(null);
+    setVoiceInterim(null);
+    setVoiceThought("");
+    setVoiceToolActive(false);
+    setHeaderCitationsOpen("none");
     // THE STALE ARRIVAL LAW (the rewrite): a new chat is not a landing —
     // the arrival mark (chat-scoped), the flash and the pending return
     // choreography all die here (doc ids restart per chat; a carried mark
@@ -2920,6 +2941,10 @@ export default function ChatPage() {
       pendingClarifyRef.current = null;
       setClarifySending(false);
       setTurnIntake(null); // the intake facts belong to the chat they were earned in
+      setVoiceInterim(null);
+      setVoiceThought("");
+      setVoiceToolActive(false);
+      setHeaderCitationsOpen("none");
       setError(null);
       setFailedSend(null);
       setPaperOpen(false);
@@ -3760,7 +3785,13 @@ export default function ChatPage() {
   }, [canRegenerate, send, lastTeacherText]);
 
   const sessionGone = !!error && error.toLowerCase().includes("not found on this server instance");
-  const empty = messages.length === 0 && !sending && !optimistic;
+  const empty =
+    messages.length === 0 &&
+    !sending &&
+    !optimistic &&
+    !voiceInterim &&
+    !voiceToolActive &&
+    !voiceThought.trim();
   // THE TURN-OWNERSHIP RENDER GATE (#51): while a turn runs for another chat
   // (the teacher switched mid-turn), the optimistic bubble, the skill rail,
   // the live draft and the retry dock belong to THAT other chat — none of
@@ -3773,7 +3804,7 @@ export default function ChatPage() {
     // above the fold on load. Empty chat = top, always.
     if (empty) return;
     scrollBottom();
-  }, [empty, session, optimistic, optimisticImage, sending, scrollBottom]);
+  }, [empty, session, optimistic, optimisticImage, sending, voiceInterim, voiceToolActive, voiceThought, scrollBottom]);
 
   const [fileDlBusy, setFileDlBusy] = useState(false);
   const handleDownloadFile = useCallback((fileId: string, filename?: string) => {
@@ -3884,6 +3915,7 @@ export default function ChatPage() {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") {
         // TOP-MOST FIRST — deterministic winner even if two ever stack.
+        if (headerCitationsOpen !== "none") return setHeaderCitationsOpen("none");
         if (savedViewer) return setSavedViewer(null);
         if (docPaneOpen) return setDocPaneOpen(false);
         if (savedDoorOpen) return setSavedDoorOpen(false);
@@ -3901,7 +3933,18 @@ export default function ChatPage() {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [savedViewer, docPaneOpen, savedDoorOpen, questionModal, settingsOpen, sidebarOpen]);
+  }, [headerCitationsOpen, savedViewer, docPaneOpen, savedDoorOpen, questionModal, settingsOpen, sidebarOpen]);
+
+  useEffect(() => {
+    if (headerCitationsOpen === "none") return;
+    const onPointerDown = (e: MouseEvent) => {
+      const target = e.target as HTMLElement | null;
+      if (target && target.closest("[data-citations-root]")) return;
+      setHeaderCitationsOpen("none");
+    };
+    window.addEventListener("mousedown", onPointerDown);
+    return () => window.removeEventListener("mousedown", onPointerDown);
+  }, [headerCitationsOpen]);
 
   // THE BRAINS MOVE OUT (the jargon-sweep chunk): the raw model pickers left
   // the sidebar — they live in Settings ▸ Advanced now. The chat brain and
@@ -4021,9 +4064,86 @@ export default function ChatPage() {
         window.setTimeout(() => setToast(null), 4800);
         return { ok: true, summary: "Note displayed" };
       }
+      if (call.name === "export_document") {
+        const format = String(args.format || "pdf").toLowerCase();
+        const art = htmlArtifactRef.current;
+        if (!art) {
+          return { ok: false, summary: "No document is generated yet to export." };
+        }
+        if (format === "pdf") {
+          setVoiceStatus("Preparing PDF…");
+          void instantDownload(art);
+          return { ok: true, summary: "Started PDF download." };
+        }
+        if (format === "word" || format === "docx") {
+          setVoiceStatus("Preparing Word file…");
+          void instantDocx(art);
+          return { ok: true, summary: "Started Word (.docx) download." };
+        }
+        if (format === "image" || format === "png") {
+          setVoiceStatus("Saving A4 images…");
+          void instantSavePicture(art);
+          return { ok: true, summary: "Saving high-resolution A4 page image." };
+        }
+        if (format === "whatsapp" || format === "share") {
+          setVoiceStatus("Preparing WhatsApp share…");
+          void instantShare(art);
+          return { ok: true, summary: "Opened share sheet for PDF." };
+        }
+        if (format === "print") {
+          setDocPaneOpen(true);
+          window.setTimeout(() => {
+            try {
+              previewRef.current?.print();
+            } catch {
+              void instantDownload(art);
+            }
+          }, 250);
+          return { ok: true, summary: "Opened print dialog." };
+        }
+        if (format === "open_preview") {
+          setDocPaneOpen(true);
+          return { ok: true, summary: "Opened full document preview." };
+        }
+        return { ok: false, summary: `Unknown export format '${format}'` };
+      }
+      if (call.name === "select_template") {
+        const action = String(args.action || "open_picker").toLowerCase();
+        const query = String(args.query || "").trim().toLowerCase();
+        if (action === "open_picker" || !query) {
+          setSavedDoorOpen(true);
+          setVoiceStatus("Templates opened");
+          return { ok: true, summary: "Opened Saved Templates picker." };
+        }
+        const savedMatch = shelfUserTemplates.find(
+          (t) => t.title.toLowerCase().includes(query) || t.id.toLowerCase() === query
+        );
+        if (savedMatch) {
+          setPickedTemplateId(`user:saved-${savedMatch.id}`);
+          setSavedTemplateHtml(savedMatch.html || null);
+          setToast(`Template selected: ${savedMatch.title}`);
+          window.setTimeout(() => setToast(null), 4500);
+          return { ok: true, summary: `Applied saved template "${savedMatch.title}".` };
+        }
+        const builtinMatch = templates.find(
+          (t) =>
+            t.name.toLowerCase().includes(query) ||
+            t.category.toLowerCase().includes(query) ||
+            t.id.toLowerCase() === query
+        );
+        if (builtinMatch) {
+          setPickedTemplateId(builtinMatch.id);
+          setSavedTemplateHtml(null);
+          setToast(`Template selected: ${builtinMatch.name}`);
+          window.setTimeout(() => setToast(null), 4500);
+          return { ok: true, summary: `Applied template "${builtinMatch.name}".` };
+        }
+        setSavedDoorOpen(true);
+        return { ok: true, summary: `Opened templates gallery so you can pick matching "${query}".` };
+      }
       return { ok: false, summary: `Unknown app tool '${call.name}'` };
     },
-    [send]
+    [send, templates, shelfUserTemplates, instantDownload, instantDocx, instantSavePicture, instantShare]
   );
 
   /* THE VIEWER, NOT AN ADJUSTER (user mandate): the old pinned edit bar
@@ -4087,6 +4207,178 @@ export default function ChatPage() {
     }
     return parts.join("\n\n");
   }, [teacherMemory, session, htmlArtifact]);
+
+  const voiceSessionHistory = useMemo(
+    () =>
+      (session?.messages ?? [])
+        .slice(-16)
+        .map((m) => ({
+          role: m.role,
+          text: m.role === "assistant" ? displayAssistantText(m.text) : m.text,
+        }))
+        .filter((m) => m.text.trim().length > 0),
+    [session?.messages]
+  );
+
+  const voiceMemoryIndex = useMemo(
+    () => buildMemoryIndex(session?.id ?? null),
+    [session?.id, libraryTick, savedOpen]
+  );
+
+  const activeCitations = useMemo(() => {
+    const map = new Map<string, { title: string; url: string; domain: string; kind?: string }>();
+    const pushCite = (
+      rawUrl?: string,
+      rawTitle?: string,
+      rawDomain?: string,
+      rawKind?: string
+    ) => {
+      const url = String(rawUrl || "").trim();
+      if (!/^https?:\/\//i.test(url)) return;
+      const key = url.replace(/\/+$/, "").toLowerCase();
+      if (map.has(key)) return;
+      let domain = String(rawDomain || "").trim();
+      if (!domain) {
+        try {
+          domain = new URL(url).hostname.replace(/^www\./i, "");
+        } catch {
+          domain = url;
+        }
+      }
+      const title = String(rawTitle || domain || url).trim().slice(0, 120);
+
+      const detectKind = (u: string, d: string, t: string): string => {
+        const lowU = u.toLowerCase();
+        const lowD = d.toLowerCase();
+        const lowT = t.toLowerCase();
+        if (lowU.includes("youtube.com") || lowU.includes("youtu.be")) return "YouTube";
+        if (lowU.endsWith(".pdf") || lowU.includes(".pdf?") || lowU.includes("/pdf/")) return "PDF";
+        if (
+          lowD.includes("adamjee") ||
+          lowD.includes("practicalcentre") ||
+          lowD.includes("taleem360") ||
+          lowD.includes("sindhstudy") ||
+          lowD.includes("zahidnotes") ||
+          lowD.includes("ilmkidunya") ||
+          lowD.includes("taleemcity") ||
+          lowD.includes("topstudyworld") ||
+          lowT.includes("coaching") ||
+          lowT.includes("notes")
+        ) {
+          return "Coaching";
+        }
+        if (lowD.includes("blogspot.com")) return "Blogspot";
+        if (
+          lowD.includes("bsek") ||
+          lowD.includes("biek") ||
+          lowD.includes("fbise") ||
+          lowD.includes("bise") ||
+          lowD.includes(".edu.pk")
+        ) {
+          return "Board";
+        }
+        return "Web";
+      };
+
+      const kind = rawKind
+        ? rawKind.charAt(0).toUpperCase() + rawKind.slice(1).toLowerCase()
+        : detectKind(url, domain, title);
+
+      map.set(key, { title, url, domain, kind });
+    };
+
+    for (const c of htmlArtifact?.citations || []) {
+      pushCite(c?.url, c?.title, c?.domain, c?.kind);
+    }
+    for (const m of messages) {
+      if (m.role !== "assistant") continue;
+      for (const ev of m.meta?.tool_events || []) {
+        if (ev.type === "web_searched" && Array.isArray(ev.results)) {
+          for (const r of ev.results as Array<{ url?: string; title?: string; kind?: string; domain?: string }>) {
+            pushCite(r?.url, r?.title, r?.domain, r?.kind);
+          }
+        }
+        if (ev.type === "source_found") {
+          const r = ev as { url?: string; title?: string; domain?: string; kind?: string };
+          pushCite(r.url, r.title, r.domain, r.kind);
+        }
+      }
+    }
+    return Array.from(map.values()).slice(0, 15);
+  }, [htmlArtifact?.citations, messages]);
+
+  const handleVoiceCommittedLine = useCallback(
+    (line: { id: string; who: "you" | "quill"; text: string }) => {
+      const cleanText = line.text.trim();
+      if (!cleanText) return;
+      setVoiceInterim((cur) => (cur && cur.who === line.who ? null : cur));
+      const role: "teacher" | "assistant" = line.who === "you" ? "teacher" : "assistant";
+      const existingId = sessionIdRef.current;
+      const sid = existingId || `cmp-v-${Date.now().toString(36)}`;
+      if (!existingId) {
+        sessionIdRef.current = sid;
+        setUrlSession(sid, "replace");
+      }
+      setSession((prev) => {
+        const base: ComposeSessionState = prev
+          ? { ...prev, id: prev.id || sid }
+          : {
+              id: sid,
+              title: cleanText.slice(0, 60) || "Voice chat",
+              language: sniffPaperLanguage(cleanText),
+              mode: "chat",
+              paper: null,
+              document: null,
+              messages: [],
+              created_at: new Date().toISOString(),
+              updated_at: new Date().toISOString(),
+            };
+        const prevMsgs = base.messages || [];
+        if (prevMsgs.some((m) => m.meta?.voice_turn_id === line.id)) return base;
+        const tail = prevMsgs[prevMsgs.length - 1];
+        if (tail && tail.role === role && tail.text.trim() === cleanText) return base;
+        const nextState: ComposeSessionState = {
+          ...base,
+          messages: [
+            ...prevMsgs,
+            {
+              role,
+              text: cleanText,
+              meta: { voice_turn_id: line.id },
+            },
+          ],
+          updated_at: new Date().toISOString(),
+        };
+        saveLocalChat(nextState);
+        rememberSession(sessionSummaryOf(nextState));
+        setSessions((p) => mergeSessionLists([sessionSummaryOf(nextState)], p));
+        return nextState;
+      });
+    },
+    [setUrlSession]
+  );
+
+  const handleVoiceToolProgress = useCallback(
+    (ev: SkillEvent) => {
+      if (ev.type === "status" && ev.phase === "idle") {
+        setVoiceToolActive(false);
+        setSkillRows([]);
+        setSkillPhase(null);
+        return;
+      }
+      if (ev.type === "final") {
+        setVoiceToolActive(false);
+        setSkillRows([]);
+        setSkillPhase(null);
+        return;
+      }
+      if (ev.type === "skill" || ev.type === "status" || ev.type === "paper") {
+        setVoiceToolActive(true);
+      }
+      applySkillEvent(ev);
+    },
+    [applySkillEvent]
+  );
 
   useEffect(() => {
     installDevCapture();
@@ -4165,20 +4457,20 @@ export default function ChatPage() {
 
       {/* The conversation column */}
       <div className="flex-1 flex flex-col min-w-0 relative">
-        <header className="h-12 shrink-0 flex items-center gap-1.5 sm:gap-2 px-2 sm:px-4 bg-white border-b border-zinc-200">
+        <header className="relative z-30 h-12 shrink-0 flex items-center gap-1 sm:gap-2 px-1.5 sm:px-4 bg-white border-b border-zinc-200">
           <button
             onClick={() => setSidebarOpen(true)}
-            className="lg:hidden w-11 h-11 rounded-xl flex items-center justify-center text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 transition"
+            className="lg:hidden w-9 h-9 sm:w-11 sm:h-11 rounded-xl flex items-center justify-center text-zinc-700 hover:text-zinc-900 hover:bg-zinc-100 transition shrink-0"
             title="Purane kaam"
             aria-label="Purane kaam kholein"
           >
             <Menu className="w-5 h-5" />
           </button>
 
-          <div className="flex items-center gap-2 min-w-0 flex-1">
-            <QuillMark className="h-7 w-7 shrink-0" />
+          <div className="flex items-center gap-1.5 sm:gap-2 min-w-0 flex-1">
+            <QuillMark className="h-6 w-6 sm:h-7 sm:w-7 shrink-0" />
             <div className="min-w-0">
-              <h1 className="font-bold text-[15px] leading-tight text-zinc-900 truncate">
+              <h1 className="font-bold text-[14.5px] sm:text-[15px] leading-tight text-zinc-900 truncate">
                 QuillBytes
               </h1>
               <p className="hidden sm:block text-[11.5px] text-zinc-600 leading-tight truncate">
@@ -4187,12 +4479,98 @@ export default function ChatPage() {
             </div>
           </div>
 
+          {activeCitations.length > 0 && (
+            <div className="relative shrink-0" data-citations-root>
+              <button
+                type="button"
+                onClick={() =>
+                  setHeaderCitationsOpen((cur) => (cur === "header" ? "none" : "header"))
+                }
+                aria-expanded={headerCitationsOpen === "header"}
+                aria-label={`Research sources (${activeCitations.length})`}
+                className="min-h-[36px] sm:min-h-[42px] px-2 sm:px-3 rounded-xl border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 text-emerald-900 text-[12px] sm:text-[12.5px] font-semibold flex items-center gap-1 sm:gap-1.5 transition whitespace-nowrap cursor-pointer"
+              >
+                <BookOpen className="w-4 h-4 text-emerald-700 shrink-0" />
+                <span className="hidden sm:inline">Sources</span>
+                <span className="tabular-nums font-bold">{activeCitations.length}</span>
+                <ChevronDown
+                  className={`hidden sm:block w-3.5 h-3.5 text-emerald-700 transition-transform ${
+                    headerCitationsOpen === "header" ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+              {headerCitationsOpen === "header" && (
+                <div
+                  role="region"
+                  aria-label="Grounded citations"
+                  className="absolute right-0 top-full mt-1.5 z-50 w-80 max-w-[90vw] rounded-2xl border border-zinc-200 bg-white shadow-xl p-2 space-y-1 animate-fade-in"
+                >
+                  <div className="flex items-center justify-between px-2 py-1 border-b border-zinc-100">
+                    <span className="text-[11px] font-bold uppercase tracking-wide text-zinc-500">
+                      Grounded Sources ({activeCitations.length})
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setHeaderCitationsOpen("none")}
+                      className="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100"
+                      aria-label="Close sources"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                  <div className="max-h-72 overflow-y-auto sd-chat-scroll divide-y divide-zinc-100">
+                    {activeCitations.map((c) => (
+                      <a
+                        key={c.url}
+                        href={c.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex items-start gap-2 px-2 py-2 rounded-xl hover:bg-zinc-50 transition text-left"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                        <div className="min-w-0 flex-1">
+                          <div className="text-[12.5px] font-semibold text-zinc-900 line-clamp-2 leading-snug">
+                            {c.title}
+                          </div>
+                          <div className="flex items-center gap-1.5 mt-0.5">
+                            <span className="text-[11px] text-zinc-500 truncate">
+                              {c.domain}
+                            </span>
+                            {c.kind && (
+                              <span
+                                className={`text-[9.5px] font-bold px-1.5 py-0.2 rounded-full uppercase tracking-wider shrink-0 ${
+                                  c.kind.toLowerCase() === "youtube"
+                                    ? "bg-red-50 text-red-700 border border-red-200"
+                                    : c.kind.toLowerCase() === "coaching"
+                                    ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                                    : c.kind.toLowerCase() === "blogspot"
+                                    ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                    : c.kind.toLowerCase() === "pdf"
+                                    ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                    : c.kind.toLowerCase() === "board"
+                                    ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                    : "bg-zinc-100 text-zinc-600 border border-zinc-200"
+                                }`}
+                              >
+                                {c.kind}
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </a>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
+
           <button
             onClick={() => {
               setSettingsOpen(false);
               setModelPickerOpen(true);
             }}
-            className="min-h-[42px] px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-800 text-[12.5px] font-semibold flex items-center gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
+            className="min-h-[36px] w-9 sm:w-auto sm:min-h-[42px] sm:px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-800 text-[12.5px] font-semibold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
             title="AI Model chunein"
             aria-label="AI Model chunein"
           >
@@ -4204,7 +4582,7 @@ export default function ChatPage() {
 
           <button
             onClick={() => setSavedOpen(true)}
-            className="min-h-[42px] w-11 sm:w-auto sm:px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-800 text-[12.5px] font-semibold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
+            className="min-h-[36px] w-9 sm:w-auto sm:min-h-[42px] sm:px-3 rounded-xl border border-zinc-200 bg-white hover:bg-zinc-100 text-zinc-800 text-[12.5px] font-semibold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
             title="Saved papers"
             aria-label="Saved papers kholein"
           >
@@ -4214,7 +4592,7 @@ export default function ChatPage() {
 
           <button
             onClick={newPaper}
-            className="min-h-[42px] w-11 sm:w-auto sm:px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[12.5px] font-bold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
+            className="min-h-[36px] w-9 sm:w-auto sm:min-h-[42px] sm:px-3.5 rounded-xl bg-zinc-900 hover:bg-zinc-700 text-white text-[12.5px] font-bold flex items-center justify-center sm:gap-1.5 transition shrink-0 whitespace-nowrap cursor-pointer"
             title="New paper shuru karein"
             aria-label="New paper shuru karein"
           >
@@ -4957,6 +5335,61 @@ export default function ChatPage() {
                   </div>
                 </div>
               )}
+
+              {voiceActive && voiceThought.trim() && (
+                <div className="flex flex-col items-start animate-fade-up">
+                  <div className="w-full max-w-[92%] rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-2 text-[12.5px] text-zinc-700">
+                    <div className="flex items-center gap-1.5 font-semibold text-zinc-600 mb-1">
+                      <Brain className="w-3.5 h-3.5 shrink-0" />
+                      <span>Voice Reasoning</span>
+                    </div>
+                    <p className="whitespace-pre-wrap leading-relaxed line-clamp-4">
+                      {cleanThinking(voiceThought)}
+                    </p>
+                  </div>
+                </div>
+              )}
+
+              {voiceActive && voiceToolActive && (skillRows.length > 0 || skillPhase) && (
+                <div className="flex flex-col items-start gap-2 animate-fade-up">
+                  <SkillRail
+                    rows={skillRows}
+                    phase={skillPhase}
+                    elapsed={voiceElapsed}
+                    etaText={voiceStatus || "Voice action running…"}
+                  />
+                </div>
+              )}
+
+              {voiceActive && voiceInterim && voiceInterim.text.trim() && (
+                <div
+                  className={`flex flex-col ${
+                    voiceInterim.who === "you" ? "items-end" : "items-start"
+                  } animate-fade-up`}
+                >
+                  {voiceInterim.who === "quill" && (
+                    <div className="flex items-center gap-1.5 mb-0.5">
+                      <span className="text-[10px] font-bold uppercase tracking-wide text-zinc-400">
+                        Quill
+                      </span>
+                      <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-emerald-700">
+                        <span className="w-1.5 h-1.5 rounded-full bg-emerald-600 animate-pulse" />
+                        Speaking…
+                      </span>
+                    </div>
+                  )}
+                  <div
+                    dir="auto"
+                    className={
+                      voiceInterim.who === "you"
+                        ? "max-w-[88%] bg-zinc-900/90 text-white rounded-2xl rounded-br-md px-3.5 py-2.5 text-[14px] sm:text-[15px] leading-relaxed shadow-sm"
+                        : "max-w-full bg-white border border-zinc-200 rounded-2xl rounded-tl-md px-3.5 py-2.5 text-[14px] sm:text-[15px] leading-relaxed shadow-sm text-zinc-900"
+                    }
+                  >
+                    {voiceInterim.text}
+                  </div>
+                </div>
+              )}
             </div>
           )}
         </main>
@@ -5188,6 +5621,11 @@ export default function ChatPage() {
               sessionId={session?.id ?? null}
               sessionTitle={session?.title ?? null}
               sessionContext={liveSessionContext}
+              sessionHistory={voiceSessionHistory}
+              intake={session?.intake ?? null}
+              memoryIndex={voiceMemoryIndex}
+              templateId={pickedTemplateId}
+              templateBaseHtml={savedTemplateHtml}
               documentSnapshot={
                 htmlArtifact
                   ? {
@@ -5206,6 +5644,21 @@ export default function ChatPage() {
               thinkingLevel={thinkingLevel}
               includeThoughts={voiceShowThoughts}
               smartArgue={voiceSmartArgue}
+              onLiveInterim={(who, text) =>
+                setVoiceInterim(who && text.trim() ? { who, text } : null)
+              }
+              onCommittedLine={handleVoiceCommittedLine}
+              onLiveThought={setVoiceThought}
+              onToolProgress={handleVoiceToolProgress}
+              onRecallSession={(id) => void selectSession(id)}
+              onActiveChange={(active) => {
+                setVoiceActive(active);
+                if (!active) {
+                  setVoiceInterim(null);
+                  setVoiceThought("");
+                  setVoiceToolActive(false);
+                }
+              }}
               onOpenSettings={() => {
                 setSettingsInitialTab("aikey");
                 setSettingsOpen(true);
@@ -5219,9 +5672,21 @@ export default function ChatPage() {
                 fetchComposeSession(sid)
                   .then((s) => {
                     if (sessionIdRef.current && sessionIdRef.current !== s.id) return;
-                    setSession(s);
-                    saveLocalChat(s);
-                    setSessions((prev) => mergeSessionLists([sessionSummaryOf(s)], prev));
+                    setSession((cur) => {
+                      const voiceOnly = (cur?.messages || []).filter(
+                        (m) =>
+                          typeof m.meta?.voice_turn_id === "string" &&
+                          !(s.messages || []).some(
+                            (sm) => sm.role === m.role && sm.text.trim() === m.text.trim()
+                          )
+                      );
+                      const merged = voiceOnly.length
+                        ? { ...s, messages: [...(s.messages || []), ...voiceOnly] }
+                        : s;
+                      saveLocalChat(merged);
+                      setSessions((prev) => mergeSessionLists([sessionSummaryOf(merged)], prev));
+                      return merged;
+                    });
                     scrollBottom();
                   })
                   .catch(() => {
@@ -5283,19 +5748,36 @@ export default function ChatPage() {
                 fetchComposeSession(id)
                   .then((s) => {
                     if (sessionIdRef.current && sessionIdRef.current !== s.id) return;
-                    setSession(s);
-                    saveLocalChat(s);
-                    setSessions((prev) => mergeSessionLists([sessionSummaryOf(s)], prev));
-                    const art = isHtmlArtifact(s.document) ? s.document : null;
+                    let finalSession = s;
+                    setSession((cur) => {
+                      const voiceOnly = (cur?.messages || []).filter(
+                        (m) =>
+                          typeof m.meta?.voice_turn_id === "string" &&
+                          !(s.messages || []).some(
+                            (sm) => sm.role === m.role && sm.text.trim() === m.text.trim()
+                          )
+                      );
+                      finalSession = voiceOnly.length
+                        ? { ...s, messages: [...(s.messages || []), ...voiceOnly] }
+                        : s;
+                      saveLocalChat(finalSession);
+                      setSessions((prev) =>
+                        mergeSessionLists([sessionSummaryOf(finalSession)], prev)
+                      );
+                      return finalSession;
+                    });
+                    const art = isHtmlArtifact(finalSession.document)
+                      ? finalSession.document
+                      : null;
                     if (art) {
-                      hl.markArrival(docEventKey(art.doc_id, art.current), s.id);
+                      hl.markArrival(docEventKey(art.doc_id, art.current), finalSession.id);
                     }
                     scrollBottom();
                     if (googleAccount.user && art) {
                       void googleAccount.syncPaperToCloud({
                         paperId: String(art.doc_id || doc.doc_id),
-                        title: art.title || doc.title || s.title || "Untitled",
-                        subject: s.intake?.subject_name || undefined,
+                        title: art.title || doc.title || finalSession.title || "Untitled",
+                        subject: finalSession.intake?.subject_name || undefined,
                         board: teacherMemory?.board || undefined,
                         contentHtml: art.html || "",
                       });
@@ -5421,7 +5903,7 @@ export default function ChatPage() {
               {/* The header wraps into two calm rows — identity up top,
                   the share trio below at full tap width (elder-friendly:
                   big labeled buttons, no bare glyphs). */}
-              <div className="shrink-0 bg-white border-b border-zinc-200">
+              <div className="shrink-0 relative z-[60] bg-white border-b border-zinc-200">
                 <div className="flex items-center gap-2 px-3 h-12">
                   <button
                     onClick={() => setDocPaneOpen(false)}
@@ -5434,6 +5916,94 @@ export default function ChatPage() {
                   <span className="text-[15px] font-bold text-zinc-900 truncate min-w-0 flex-1">
                     {htmlArtifact.title || "Document"}
                   </span>
+                  {activeCitations.length > 0 && (
+                    <div className="relative shrink-0" data-citations-root>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setHeaderCitationsOpen((cur) => {
+                            const next = cur === "viewer" ? "none" : "viewer";
+                            if (next === "viewer") dismissInspectorTip();
+                            return next;
+                          });
+                        }}
+                        aria-expanded={headerCitationsOpen === "viewer"}
+                        aria-label={`Research sources (${activeCitations.length})`}
+                        className="h-8 px-2.5 rounded-lg border border-emerald-200 bg-emerald-50 hover:bg-emerald-100 text-emerald-900 text-[11.5px] font-semibold flex items-center gap-1 transition cursor-pointer"
+                      >
+                        <BookOpen className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        <span>Sources · {activeCitations.length}</span>
+                        <ChevronDown
+                          className={`w-3 h-3 text-emerald-700 transition-transform ${
+                            headerCitationsOpen === "viewer" ? "rotate-180" : ""
+                          }`}
+                        />
+                      </button>
+                      {headerCitationsOpen === "viewer" && (
+                        <div
+                          role="region"
+                          aria-label="Document citations"
+                          className="absolute right-0 top-full mt-1.5 z-[80] w-80 max-w-[85vw] rounded-2xl border border-zinc-200 bg-white shadow-xl p-2 space-y-1 animate-fade-in"
+                        >
+                          <div className="flex items-center justify-between px-2 py-1 border-b border-zinc-100">
+                            <span className="text-[11px] font-bold uppercase tracking-wide text-zinc-500">
+                              Document Sources ({activeCitations.length})
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() => setHeaderCitationsOpen("none")}
+                              className="w-6 h-6 rounded-lg flex items-center justify-center text-zinc-400 hover:text-zinc-900 hover:bg-zinc-100"
+                              aria-label="Close document sources"
+                            >
+                              <X className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                          <div className="max-h-72 overflow-y-auto sd-chat-scroll divide-y divide-zinc-100">
+                            {activeCitations.map((c) => (
+                              <a
+                                key={c.url}
+                                href={c.url}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="flex items-start gap-2 px-2 py-2 rounded-xl hover:bg-zinc-50 transition text-left"
+                              >
+                                <ExternalLink className="w-3.5 h-3.5 text-emerald-700 shrink-0 mt-0.5" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="text-[12.5px] font-semibold text-zinc-900 line-clamp-2 leading-snug">
+                                    {c.title}
+                                  </div>
+                                  <div className="flex items-center gap-1.5 mt-0.5">
+                                    <span className="text-[11px] text-zinc-500 truncate">
+                                      {c.domain}
+                                    </span>
+                                    {c.kind && (
+                                      <span
+                                        className={`text-[9.5px] font-bold px-1.5 py-0.2 rounded-full uppercase tracking-wider shrink-0 ${
+                                          c.kind.toLowerCase() === "youtube"
+                                            ? "bg-red-50 text-red-700 border border-red-200"
+                                            : c.kind.toLowerCase() === "coaching"
+                                            ? "bg-indigo-50 text-indigo-700 border border-indigo-200"
+                                            : c.kind.toLowerCase() === "blogspot"
+                                            ? "bg-amber-50 text-amber-700 border border-amber-200"
+                                            : c.kind.toLowerCase() === "pdf"
+                                            ? "bg-rose-50 text-rose-700 border border-rose-200"
+                                            : c.kind.toLowerCase() === "board"
+                                            ? "bg-emerald-50 text-emerald-700 border border-emerald-200"
+                                            : "bg-zinc-100 text-zinc-600 border border-zinc-200"
+                                        }`}
+                                      >
+                                        {c.kind}
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                              </a>
+                            ))}
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <span className="shrink-0 rounded-full bg-zinc-100 border border-zinc-200 text-zinc-500 text-[10.5px] font-bold px-2 py-1">
                     Doc {String(htmlArtifact.doc_id).replace(/^doc_/, "")} · v{htmlArtifact.current}
                   </span>
@@ -5527,7 +6097,7 @@ export default function ChatPage() {
                     seconds. Positioned without any transform (a transform
                     here fought the pop-in animation and slid the banner
                     half off the phone screen). */}
-                {inspectorTip && (
+                {inspectorTip && headerCitationsOpen !== "viewer" && (
                   <div
                     role="status"
                     className="absolute z-30 inset-x-2 mx-auto top-2 max-w-md rounded-2xl border-2 border-emerald-300 bg-emerald-50 shadow-lg px-4 py-3 animate-pop-in"

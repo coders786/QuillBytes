@@ -11,7 +11,7 @@ import {
   type LivePhase,
 } from "@/lib/live";
 
-import type { TeacherMemoryProfile } from "@/lib/api";
+import type { ComposeIntake, SkillEvent, TeacherMemoryProfile } from "@/lib/api";
 
 export interface QuillLiveProps {
   /** Places voice notes in composer if user wants a draft. */
@@ -26,6 +26,22 @@ export interface QuillLiveProps {
   sessionContext?: string;
   /** Active HTML document snapshot for stateless serverless recovery. */
   documentSnapshot?: LiveDocumentSnapshot | null;
+  /** Recent chat turns hydrated on cold serverless instances. */
+  sessionHistory?: Array<{ role: "teacher" | "assistant"; text: string }>;
+  /** Current paper intake fields. */
+  intake?: Partial<ComposeIntake> | null;
+  /** Local saved papers index for recall_papers. */
+  memoryIndex?: Array<Record<string, unknown>>;
+  /** Selected template id & HTML if chosen. */
+  templateId?: string | null;
+  templateBaseHtml?: string | null;
+  /** Live in-chat sync callbacks. */
+  onLiveInterim?: (who: "you" | "quill" | null, text: string) => void;
+  onCommittedLine?: (line: LiveLine & { id: string }) => void;
+  onLiveThought?: (text: string) => void;
+  onToolProgress?: (ev: SkillEvent) => void;
+  onRecallSession?: (chatId: string, title?: string) => void;
+  onActiveChange?: (active: boolean) => void;
   /** Fired when a paper/document lands or is updated mid-call. */
   onDocument?: (doc: LiveDocumentLanded) => void;
   /** Fired whenever a voice tool creates or mutates session state. */
@@ -53,20 +69,24 @@ export interface QuillLiveProps {
 
 const APP_TOOL_LABELS: Record<string, string> = {
   open_view: "Opening view…",
+  export_document: "Exporting document…",
+  select_template: "Selecting template…",
   set_composer_draft: "Drafting prompt…",
   send_chat_message: "Sending message…",
   show_note: "Updating note…",
 };
 
 const VOICE_TOOL_LABELS: Record<string, string> = {
-  create_document: "📄 Generating document…",
-  update_section: "✏️ Updating section…",
-  read_document: "📖 Reading document…",
-  search_curriculum: "🔍 Searching curriculum…",
-  web_search: "🌐 Searching web…",
-  save_pdf: "💾 Preparing PDF…",
-  save_teacher_context: "🧠 Saving teaching context…",
-  recall_papers: "🗂️ Searching saved documents…",
+  create_document: "Generating document…",
+  update_section: "Updating section…",
+  append_content: "Adding content…",
+  rewrite_block: "Rewriting section…",
+  read_document: "Reading document…",
+  get_session_context: "Checking workspace…",
+  search_curriculum: "Searching curriculum…",
+  web_search: "Researching sources…",
+  save_teacher_context: "Saving teaching context…",
+  recall_papers: "Searching saved papers…",
 };
 
 const WAVE_BAR_COUNT = 20;
@@ -81,34 +101,47 @@ function pulseHaptic(pattern: number | number[]) {
   }
 }
 
-export default function QuillLive({
-  onHandoff,
-  onOpenSettings,
-  sessionId,
-  sessionTitle,
-  sessionContext,
-  documentSnapshot,
-  onDocument,
-  onSessionRefresh,
-  onProfileSaved,
-  onStatusUpdate,
-  onOpenPreview,
-  onSavePdf,
-  onPrintDoc,
-  chatModel,
-  paperModel,
-  voiceModel,
-  thinkingLevel,
-  includeThoughts,
-  smartArgue,
-  onAppTool,
-}: QuillLiveProps) {
+export default function QuillLive(props: QuillLiveProps) {
+  const {
+    onHandoff,
+    onOpenSettings,
+    sessionId,
+    sessionTitle,
+    sessionContext,
+    documentSnapshot,
+    sessionHistory,
+    intake,
+    memoryIndex,
+    templateId,
+    templateBaseHtml,
+    onLiveInterim,
+    onCommittedLine,
+    onLiveThought,
+    onToolProgress,
+    onRecallSession,
+    onActiveChange,
+    onDocument,
+    onSessionRefresh,
+    onProfileSaved,
+    onStatusUpdate,
+    onOpenPreview,
+    onSavePdf,
+    onPrintDoc,
+    chatModel,
+    paperModel,
+    voiceModel,
+    thinkingLevel,
+    includeThoughts,
+    smartArgue,
+    onAppTool,
+  } = props;
   const [liveId, setLiveId] = useState(0);
 
   const startLive = useCallback(() => {
     pulseHaptic(14);
+    onActiveChange?.(true);
     setLiveId((c) => c + 1);
-  }, []);
+  }, [onActiveChange]);
 
   // Idle state: high-contrast, elder-friendly voice button hovering above the prompt bar.
   if (!liveId) {
@@ -137,6 +170,16 @@ export default function QuillLive({
       sessionTitle={sessionTitle}
       sessionContext={sessionContext}
       documentSnapshot={documentSnapshot}
+      sessionHistory={sessionHistory}
+      intake={intake}
+      memoryIndex={memoryIndex}
+      templateId={templateId}
+      templateBaseHtml={templateBaseHtml}
+      onLiveInterim={onLiveInterim}
+      onCommittedLine={onCommittedLine}
+      onLiveThought={onLiveThought}
+      onToolProgress={onToolProgress}
+      onRecallSession={onRecallSession}
       onHandoff={onHandoff}
       onOpenSettings={onOpenSettings}
       onDocument={onDocument}
@@ -155,6 +198,9 @@ export default function QuillLive({
       onAppTool={onAppTool}
       onClose={() => {
         onStatusUpdate?.(null);
+        onLiveInterim?.(null, "");
+        onLiveThought?.("");
+        onActiveChange?.(false);
         setLiveId(0);
       }}
       onRetry={() => setLiveId((c) => c + 1)}
@@ -167,6 +213,16 @@ function FloatingVoicePen({
   sessionTitle,
   sessionContext,
   documentSnapshot,
+  sessionHistory,
+  intake,
+  memoryIndex,
+  templateId,
+  templateBaseHtml,
+  onLiveInterim,
+  onCommittedLine,
+  onLiveThought,
+  onToolProgress,
+  onRecallSession,
   onHandoff: _onHandoff,
   onOpenSettings,
   onDocument,
@@ -194,7 +250,6 @@ function FloatingVoicePen({
   const [error, setError] = useState<{ msg: string; code: string } | null>(null);
   const [appTool, setAppTool] = useState("");
   const [thinkingLive, setThinkingLive] = useState(false);
-  const [thoughtText, setThoughtText] = useState("");
   const thoughtTimerRef = useRef<number | null>(null);
 
   const engineRef = useRef<QuillLiveEngine | null>(null);
@@ -281,6 +336,11 @@ function FloatingVoicePen({
       sessionTitle,
       sessionContext,
       documentSnapshot,
+      sessionHistory,
+      intake,
+      memoryIndex,
+      templateId,
+      templateBaseHtml,
       chatModel,
       paperModel,
       voiceModel,
@@ -293,14 +353,25 @@ function FloatingVoicePen({
           setStatus(s);
           onStatusUpdate?.(s);
         },
-        onInterim: () => {},
+        onInterim: (who, text) => {
+          onLiveInterim?.(text ? who : null, text);
+        },
         onThought: (text) => {
-          setThoughtText(text.slice(-260));
+          onLiveThought?.(text.slice(-320));
           if (thoughtTimerRef.current) window.clearTimeout(thoughtTimerRef.current);
-          thoughtTimerRef.current = window.setTimeout(() => setThoughtText(""), 9000);
+          thoughtTimerRef.current = window.setTimeout(() => onLiveThought?.(""), 9000);
         },
         onLine: (line) => {
           setLines((prev) => [...prev, line]);
+        },
+        onCommittedLine: (line) => {
+          onCommittedLine?.(line);
+        },
+        onToolProgress: (ev) => {
+          onToolProgress?.(ev);
+        },
+        onRecallSession: (chatId, title) => {
+          onRecallSession?.(chatId, title);
         },
         onSpeaking: (v) => {
           speakingRef.current = v;
@@ -331,9 +402,13 @@ function FloatingVoicePen({
         },
         onError: (msg, code) => {
           setError({ msg, code });
+          onLiveInterim?.(null, "");
+          onLiveThought?.("");
           onStatusUpdate?.(null);
         },
         onTranscript: () => {
+          onLiveInterim?.(null, "");
+          onLiveThought?.("");
           onStatusUpdate?.(null);
         },
         onToolStatus: (tool) => {
@@ -360,7 +435,7 @@ function FloatingVoicePen({
         },
         onDocument: (doc) => {
           pulseHaptic([16, 28, 20]);
-          const doneMsg = "✅ Document ready!";
+          const doneMsg = "Document ready";
           setAppTool(doneMsg);
           onStatusUpdate?.(doneMsg);
           window.setTimeout(() => setAppTool(""), 4500);
@@ -370,7 +445,7 @@ function FloatingVoicePen({
           setThinkingLive(ist === "IN_PROGRESS");
           if (ist === "IDLE") {
             if (thoughtTimerRef.current) window.clearTimeout(thoughtTimerRef.current);
-            thoughtTimerRef.current = window.setTimeout(() => setThoughtText(""), 3200);
+            thoughtTimerRef.current = window.setTimeout(() => onLiveThought?.(""), 3200);
           }
         },
         onAppTool: onAppTool
@@ -408,6 +483,16 @@ function FloatingVoicePen({
   useEffect(() => {
     engineRef.current?.setDocumentSnapshot(documentSnapshot, sessionTitle);
   }, [documentSnapshot, sessionTitle]);
+
+  useEffect(() => {
+    engineRef.current?.setWorkspaceState({
+      sessionHistory,
+      intake,
+      memoryIndex,
+      templateId,
+      templateBaseHtml,
+    });
+  }, [sessionHistory, intake, memoryIndex, templateId, templateBaseHtml]);
 
   useEffect(() => {
     engineRef.current?.setModelPrefs({
@@ -514,18 +599,7 @@ function FloatingVoicePen({
         </div>
       )}
 
-      {/* Compact live response thinking preview (shown only when Gemini Live streams thought parts) */}
-      {!error && includeThoughts !== false && thoughtText && (
-        <div
-          className="pointer-events-auto mb-2 max-w-[min(90vw,360px)] rounded-xl border border-zinc-200/90 bg-white/95 px-3 py-2 text-[11.5px] leading-snug text-zinc-700 shadow-sm backdrop-blur-sm"
-          aria-live="polite"
-        >
-          <span className="block text-[10px] font-semibold uppercase tracking-wider text-emerald-700 mb-0.5">
-            Live Reasoning
-          </span>
-          <p className="line-clamp-3">{thoughtText}</p>
-        </div>
-      )}
+      {/* Live thoughts, transcripts & skills sync directly to the main chat window */}
 
       {/* Single hovering pen with live acoustic soundwave field & readable status */}
       {!error && (

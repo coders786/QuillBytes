@@ -429,3 +429,19 @@ test("sanitizeApiKey and extractApiKeyFromRequest validate and extract BYOK keys
   bearerHeaders.set("authorization", "Bearer AIzaSyBearerKey123456789012");
   assert.equal(extractApiKeyFromRequest(bearerHeaders), "AIzaSyBearerKey123456789012");
 });
+
+test("formatAiError unwraps nested SDK 503 UNAVAILABLE JSON and 1008 leaked key payloads cleanly", () => {
+  const raw503Json =
+    '{"error":{"code":503,"message":"This model is currently experiencing high demand. Spikes in demand are usually temporary. Please try again later.","status":"UNAVAILABLE"}}';
+  assert.equal(extractStatusCode(new Error(raw503Json)), 503);
+  const formatted503 = formatAiError(new Error(raw503Json));
+  assert.match(formatted503, /high demand/i);
+  assert.doesNotMatch(formatted503, /\{|"status"|"UNAVAILABLE"/);
+
+  const leakedErr = formatAiError(
+    new Error("1008 Your API key was reported as leaked. Please use another API key.")
+  );
+  assert.match(leakedErr, /leaked|blocked/i);
+  assert.doesNotMatch(leakedErr, /1008/);
+});
+

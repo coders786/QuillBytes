@@ -20,7 +20,9 @@ import {
   getByokKey,
   getGuestId,
   type ComposeChatMessage,
+  type ComposeIntake,
   type DocumentArtifact,
+  type SkillEvent,
   type TeacherMemoryProfile,
 } from "@/lib/api";
 import { getVoiceId } from "@/lib/geminiVoice";
@@ -89,6 +91,7 @@ export interface LiveCallbacks {
   onStatus: (text: string) => void;
   onInterim: (who: "you" | "quill", text: string) => void;
   onLine?: (line: LiveLine) => void;
+  onCommittedLine?: (line: LiveLine & { id: string }) => void;
   onMicLevel: (level: number) => void;
   onVoiceLevel: (level: number) => void;
   onAudioBands?: (bands: number[], isModel: boolean) => void;
@@ -97,6 +100,8 @@ export interface LiveCallbacks {
   onTranscript?: (lines: LiveLine[]) => void;
   onDocument?: (doc: LiveDocumentLanded) => void;
   onToolStatus?: (tool: string) => void;
+  onToolProgress?: (ev: SkillEvent) => void;
+  onRecallSession?: (chatId: string, title?: string) => void;
   onAppTool?: (call: AppToolCall) => Promise<AppToolResult>;
   onSelfTest?: (report: SelfTestReport) => void;
   onInteractionStatus?: (status: "IDLE" | "IN_PROGRESS") => void;
@@ -126,6 +131,7 @@ const DOC_TOOL_NAMES = new Set([
   "set_max_pages",
   "save_call_notes",
   "save_teacher_context",
+  "recall_papers",
   "edit_document",
   "search_curriculum",
   "web_search",
@@ -290,6 +296,14 @@ export class QuillLiveEngine {
   private sessionContext = "";
   private sessionTitle = "";
   private documentSnapshot: LiveDocumentSnapshot | null = null;
+  private sessionHistory: Array<{ role: "teacher" | "assistant"; text: string }> = [];
+  private intakeSnapshot: Partial<ComposeIntake> | null = null;
+  private memoryIndex: Array<Record<string, unknown>> = [];
+  private templateId: string | null = null;
+  private templateBaseHtml: string | null = null;
+  private committedSeq = 0;
+  private lastSettledInput = "";
+  private lastSettledOutput = "";
   private lastSentSystemContext = "";
   private pendingContext = true;
   private setupSeen = false;
@@ -304,6 +318,11 @@ export class QuillLiveEngine {
     sessionContext?: string | null;
     sessionTitle?: string | null;
     documentSnapshot?: LiveDocumentSnapshot | null;
+    sessionHistory?: Array<{ role: "teacher" | "assistant"; text: string }>;
+    intake?: Partial<ComposeIntake> | null;
+    memoryIndex?: Array<Record<string, unknown>>;
+    templateId?: string | null;
+    templateBaseHtml?: string | null;
     chatModel?: string;
     paperModel?: string;
     voiceModel?: string;
@@ -316,6 +335,11 @@ export class QuillLiveEngine {
     this.sessionContext = String(opts.sessionContext || "").trim();
     this.sessionTitle = String(opts.sessionTitle || "").trim();
     this.documentSnapshot = opts.documentSnapshot ?? null;
+    this.sessionHistory = Array.isArray(opts.sessionHistory) ? opts.sessionHistory : [];
+    this.intakeSnapshot = opts.intake ?? null;
+    this.memoryIndex = Array.isArray(opts.memoryIndex) ? opts.memoryIndex : [];
+    this.templateId = opts.templateId ?? null;
+    this.templateBaseHtml = opts.templateBaseHtml ?? null;
     this.chatModel = String(opts.chatModel || "auto");
     this.paperModel = String(opts.paperModel || "auto");
     this.voiceModel = String(opts.voiceModel || "auto");
@@ -339,6 +363,20 @@ export class QuillLiveEngine {
     if (sessionTitle !== undefined) {
       this.sessionTitle = String(sessionTitle || "").trim();
     }
+  }
+
+  setWorkspaceState(state: {
+    sessionHistory?: Array<{ role: "teacher" | "assistant"; text: string }>;
+    intake?: Partial<ComposeIntake> | null;
+    memoryIndex?: Array<Record<string, unknown>>;
+    templateId?: string | null;
+    templateBaseHtml?: string | null;
+  }): void {
+    if (state.sessionHistory !== undefined) this.sessionHistory = state.sessionHistory;
+    if (state.intake !== undefined) this.intakeSnapshot = state.intake;
+    if (state.memoryIndex !== undefined) this.memoryIndex = state.memoryIndex;
+    if (state.templateId !== undefined) this.templateId = state.templateId;
+    if (state.templateBaseHtml !== undefined) this.templateBaseHtml = state.templateBaseHtml;
   }
 
   setSessionContext(sessionContext?: string | null): void {
@@ -553,6 +591,16 @@ export class QuillLiveEngine {
           return;
         }
         this.micStream = stream;
+        stream.getAudioTracks().forEach((track) => {
+          track.onended = () => {
+            if (!this.stopped) {
+              this.failLeg(
+                "Microphone disconnected — check your headset or mic and tap Retry.",
+                "mic-lost"
+              );
+            }
+          };
+        });
         this.startMicWire();
       })
       .catch((e: unknown) => {
@@ -1305,6 +1353,7 @@ export class QuillLiveEngine {
         this.inFlightTools.delete(cid);
       }
     }
+    this.cb.onToolProgress?.({ type: "status", phase: "idle" });
     this.cb.onStatus("Listening…");
   }
 
@@ -1373,6 +1422,7 @@ export class QuillLiveEngine {
     if (name === "read_document" || name === "get_page_count") return "Reading document…";
     if (name === "get_session_context") return "Checking workspace…";
     if (name === "save_teacher_context") return "Saving profile context…";
+    if (name === "recall_papers") return "Searching saved papers…";
     if (name === "search_curriculum" || name === "web_search") return "Searching information…";
     if (name === "set_paper_margins" || name === "set_max_pages") return "Updating layout…";
     return "Updating document…";
@@ -1452,8 +1502,15 @@ export class QuillLiveEngine {
       const landed = (payload as { landed?: LiveDocumentLanded }).landed;
       const profileUpdated = (payload as { profile_updated?: TeacherMemoryProfile }).profile_updated;
       const resultSessionId = (payload as { result?: { session_id?: string } }).result?.session_id;
+      const recalledChatId = (payload as { recalled_chat_id?: string }).recalled_chat_id;
+      const recalledTitle = (payload as { recalled_title?: string }).recalled_title;
+      const openTop = Boolean((payload as { open_top?: boolean }).open_top);
+
       if (profileUpdated && typeof profileUpdated === "object") {
         this.cb.onProfileSaved?.(profileUpdated);
+      }
+      if (recalledChatId && openTop) {
+        this.cb.onRecallSession?.(String(recalledChatId), recalledTitle ? String(recalledTitle) : undefined);
       }
       if (landed && typeof landed === "object") {
         const nextSessionId = landed.session_id || resultSessionId;
@@ -1488,6 +1545,7 @@ export class QuillLiveEngine {
         this.cb.onSessionRefresh?.(resultSessionId);
         this.cb.onStatus(profileUpdated ? "Context saved" : "Workspace updated");
       }
+      this.cb.onToolProgress?.({ type: "status", phase: "idle" });
     }
 
     // Never send heavy HTML artifact blobs inside Gemini's live WebSocket toolResponse
@@ -1596,6 +1654,7 @@ export class QuillLiveEngine {
     try {
       const headers: Record<string, string> = {
         "Content-Type": "application/json",
+        Accept: "application/x-ndjson, application/json",
         "X-Institution-Id": getGuestId(),
       };
       const byok = getByokKey();
@@ -1611,11 +1670,64 @@ export class QuillLiveEngine {
           session_id: this.sessionId,
           session_title: this.sessionTitle || undefined,
           document_snapshot: this.documentSnapshot || undefined,
+          session_history: this.sessionHistory.slice(-24),
+          intake: this.intakeSnapshot || undefined,
+          memory_index: this.memoryIndex.slice(0, 60),
+          template: this.templateId || undefined,
+          template_base_html: this.templateBaseHtml || undefined,
           model: this.chatModel,
           paper_model: this.paperModel,
           thinking_level: this.thinkingLevel,
         }),
       });
+
+      const contentType = res.headers.get("content-type") || "";
+      if (contentType.includes("application/x-ndjson") && res.body) {
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder();
+        let buffer = "";
+        let finalPayload: Record<string, unknown> | null = null;
+        let streamErr = "";
+        const handleLine = (rawLine: string) => {
+          const line = rawLine.trim();
+          if (!line) return;
+          try {
+            const msg = JSON.parse(line) as {
+              type?: string;
+              event?: SkillEvent;
+              payload?: Record<string, unknown>;
+              detail?: string;
+            };
+            if (msg.type === "progress" && msg.event) {
+              this.stallDeadline = Date.now() + RECV_STALL_MS;
+              this.cb.onToolProgress?.(msg.event);
+              if (msg.event.type === "status" && msg.event.message) {
+                this.cb.onStatus(msg.event.message);
+              }
+            } else if (msg.type === "result" && msg.payload) {
+              finalPayload = msg.payload;
+            } else if (msg.type === "error") {
+              streamErr = String(msg.detail || "Voice tool failed.");
+            }
+          } catch {
+            /* skip partial chunk line */
+          }
+        };
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+          const lines = buffer.split("\n");
+          buffer = lines.pop() ?? "";
+          for (const ln of lines) handleLine(ln);
+        }
+        if (buffer.trim()) handleLine(buffer);
+        if (streamErr) {
+          return { ok: false, error: streamErr };
+        }
+        return finalPayload || { ok: true };
+      }
+
       const j = (await res.json().catch(() => null)) as Record<string, unknown> | null;
       if (!res.ok) {
         return { ok: false, error: String((j && j.detail) || `executor ${res.status}`) };
@@ -1697,16 +1809,32 @@ export class QuillLiveEngine {
 
   private settleTurn(): void {
     if (this.lastInput) {
-      const line = { who: "you" as const, text: this.lastInput };
-      this.transcript.push(line);
-      this.cb.onLine?.(line);
+      const cleanIn = this.lastInput.trim();
+      if (cleanIn && cleanIn !== this.lastSettledInput) {
+        this.lastSettledInput = cleanIn;
+        const line = { who: "you" as const, text: cleanIn };
+        this.transcript.push(line);
+        this.cb.onLine?.(line);
+        this.cb.onCommittedLine?.({
+          id: `vt-${Date.now()}-${++this.committedSeq}`,
+          ...line,
+        });
+      }
       this.cb.onInterim("you", "");
       this.lastInput = "";
     }
     if (this.lastOutput) {
-      const line = { who: "quill" as const, text: this.lastOutput };
-      this.transcript.push(line);
-      this.cb.onLine?.(line);
+      const cleanOut = this.lastOutput.trim();
+      if (cleanOut && cleanOut !== this.lastSettledOutput) {
+        this.lastSettledOutput = cleanOut;
+        const line = { who: "quill" as const, text: cleanOut };
+        this.transcript.push(line);
+        this.cb.onLine?.(line);
+        this.cb.onCommittedLine?.({
+          id: `vt-${Date.now()}-${++this.committedSeq}`,
+          ...line,
+        });
+      }
       this.cb.onInterim("quill", "");
       this.lastOutput = "";
     }

@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import type { ComposeIntake, SkillEvent } from "@/lib/api";
 import { executeLiveVoiceToolWorkflow } from "@/lib/server/ai/liveToolWorkflow";
 import { extractApiKeyFromRequest, formatAiError } from "@/lib/server/ai/models";
 import { getInstitutionId } from "@/lib/server/store";
@@ -9,6 +10,7 @@ export async function POST(req: Request) {
   const institutionId = getInstitutionId(req);
   const clientKey = extractApiKeyFromRequest(req);
   const callSessionId = (req.headers.get("x-call-session") || "").trim();
+  const wantsNdjson = (req.headers.get("accept") || "").includes("application/x-ndjson");
   const body = (await req.json().catch(() => ({}))) as {
     name?: string;
     args?: Record<string, unknown>;
@@ -22,6 +24,11 @@ export async function POST(req: Request) {
       pages?: number;
       language?: string;
     } | null;
+    session_history?: Array<{ role: "teacher" | "assistant"; text: string }>;
+    intake?: Partial<ComposeIntake> | null;
+    memory_index?: Array<Record<string, unknown>>;
+    template?: string | null;
+    template_base_html?: string | null;
     model?: string;
     paper_model?: string;
     thinking_level?: string;
@@ -34,19 +41,68 @@ export async function POST(req: Request) {
     return NextResponse.json({ ok: false, error: "tool name required" }, { status: 400 });
   }
 
-  try {
-    const res = await executeLiveVoiceToolWorkflow({
-      institutionId,
-      targetSessionId,
-      sessionTitle: body.session_title,
-      documentSnapshot: body.document_snapshot,
-      name,
-      args,
-      model: body.model,
-      paperModel: body.paper_model,
-      thinkingLevel: body.thinking_level,
-      apiKey: clientKey,
+  const workflowOpts = {
+    institutionId,
+    targetSessionId,
+    sessionTitle: body.session_title,
+    documentSnapshot: body.document_snapshot,
+    sessionHistory: body.session_history,
+    intakeSnapshot: body.intake,
+    memoryIndex: body.memory_index,
+    templateId: body.template,
+    templateBaseHtml: body.template_base_html,
+    name,
+    args,
+    model: body.model,
+    paperModel: body.paper_model,
+    thinkingLevel: body.thinking_level,
+    apiKey: clientKey,
+  };
+
+  if (wantsNdjson) {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({
+      async start(controller) {
+        let closed = false;
+        const send = (obj: Record<string, unknown>) => {
+          if (closed) return;
+          try {
+            controller.enqueue(encoder.encode(`${JSON.stringify(obj)}\n`));
+          } catch {
+            closed = true;
+          }
+        };
+        try {
+          const res = await executeLiveVoiceToolWorkflow({
+            ...workflowOpts,
+            emit: (ev: SkillEvent) => send({ type: "progress", event: ev }),
+          });
+          send({ type: "result", payload: res });
+        } catch (err) {
+          send({ type: "error", ok: false, detail: formatAiError(err) });
+        } finally {
+          if (!closed) {
+            try {
+              controller.close();
+            } catch {
+              /* already closed */
+            }
+          }
+        }
+      },
     });
+
+    return new Response(stream, {
+      status: 200,
+      headers: {
+        "Content-Type": "application/x-ndjson; charset=utf-8",
+        "Cache-Control": "no-cache, no-transform",
+      },
+    });
+  }
+
+  try {
+    const res = await executeLiveVoiceToolWorkflow(workflowOpts);
     if (res.ok === false && res.error) {
       return NextResponse.json(res, { status: 400 });
     }

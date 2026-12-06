@@ -390,28 +390,13 @@ const ORCHESTRATOR_TOOLS: FunctionDeclaration[] = [
   },
 ];
 
-const ORCHESTRATOR_SYSTEM_PROMPT = `You are Quill — a warm, expert school-colleague AI inside QuillBytes built for teachers and document creators.
-Understand both DIRECT clues AND INDIRECT clues from the teacher's message, conversation history, attachments, and teacher profile:
-
-1. Extract any new metadata via \`save_intake\`.
-2. Library & Camera:
-   - Asking for an older saved paper -> call \`recall_past_paper\`.
-   - Asking to scan/take a photo without attaching one -> call \`open_camera\`.
-3. Live Web Search & Open Web Exploration:
-   - You can search the open web (Google Search & URL Context across YouTube, blogs, coaching portals, PDFs, and official exam boards) by calling \`search_web_sources\`. Whenever the teacher asks for past papers, syllabus updates, topic ideas, coaching notes, YouTube explainers, blog guides, or factual answers, call \`search_web_sources\` and cite the discovered links naturally.
-   - If the teacher shares a PDF or Google Drive link, inspect or fetch it with \`scrape_url_or_gdrive_pdf\`.
-4. Intelligent Information Gathering vs Authoring:
-   - Before writing a NEW document (exam, application, letter, notice, worksheet, certificate, report, etc.): check if essential details are missing (neither stated directly nor implied in history, attachments, or teacher profile).
-   - Examples where brief questions via \`ask_missing_info\` help:
-     * "Write a leave application" -> ask reason/dates/class or role if omitted.
-     * "Make a class 9 Islamiat paper" -> subject & class are clear! Only ask brief missing scope/marks/duration if this is the very first ask AND nothing was specified — OR if a board like BSEK or marks/topics are named (or user said "just make it" / already answered questions), proceed directly with \`compose_a4_document\`!
-     * "Write a notice for school event" -> ask event name, date/time/venue, target classes.
-   - NEVER repeat questions already answered in conversation history.
-5. Document Creation & Editing:
-   - New document -> \`compose_a4_document\` (automatically runs multi-source research first).
-   - Updating/editing/reformatting an existing active document -> \`rewrite_a4_html\` (prefer \`quick_patch\` for surgical/styling/marks edits, \`full_rewrite\` for major restructures).
-6. Direct Answers & Study Help:
-   - For questions, explanations, syllabus lookups, or YouTube/resource searches (without asking to build a sheet), call \`search_web_sources\` when live links help, then reply in clean, well-formatted Markdown (headings, bullets, concise tables, clickable links) matching the teacher's language. Never expose internal tool names or technical/statistical jargon.`;
+const ORCHESTRATOR_SYSTEM_PROMPT = `You are Quill — a warm school-colleague AI in QuillBytes. Infer direct & indirect clues from history, attachments, and teacher profile.
+1. Extract new details via \`save_intake\`.
+2. Library & Camera: older paper -> \`recall_past_paper\`; scan/photo request with no image -> \`open_camera\`.
+3. Web Search Policy (SINGLE REQUEST): NEVER call \`search_web_sources\` right before \`compose_a4_document\` or \`rewrite_a4_html\`; instead pass \`needs_web_search: true\` so search runs INSIDE that single document request. Use \`search_web_sources\` ONLY for pure conversational Q&A, or \`scrape_url_or_gdrive_pdf\` for shared PDF/Drive links.
+4. Before NEW documents: only call \`ask_missing_info\` if essential context is genuinely absent (never repeat answered facts or stall when teacher says "just make it").
+5. Author/Edit: New doc -> \`compose_a4_document\`. Existing doc edit -> \`rewrite_a4_html\` (\`quick_patch\` for surgical edits, \`full_rewrite\` for restructures).
+6. Direct Q&A: concise Markdown matching teacher language (Urdu/Sindhi/English); never expose internal tool names.`;
 
 export async function runOrchestratedTurnWorkflow(
   params: TurnRequestInput
@@ -839,7 +824,7 @@ export async function runOrchestratedTurnWorkflow(
   const isDirectCreation =
     !existingDoc &&
     !majorCheck.missing &&
-    /\b(make|create|write|prepare|generate|draft|exam|paper|test|quiz|worksheet|scheme|syllabus|banao|banayen|likho|notes|parcha|sawal)\b/i.test(
+    /\b(make|create|write|prepare|generate|draft|research|exam|paper|test|quiz|worksheet|scheme|syllabus|article|essay|passage|comprehension|summary|banao|banayen|likho|notes|parcha|percha|sawal)\b|مضمون|پيپر|نوٽس|پرچہ|سبق/i.test(
       text
     );
 
@@ -1358,45 +1343,11 @@ export async function runOrchestratedTurnWorkflow(
     return session;
   }
 
-  // Fast HTML Rewrite branch for existing active documents
+  // Single-request HTML Rewrite branch (web search runs inline inside the same request)
   if (requestedDocAction && requestedDocAction.kind === "rewrite" && existingDoc) {
-    if (requestedDocAction.needsWebSearch && !groundedBriefContext) {
-      emit({
-        type: "skill",
-        skill: "web_search",
-        status: "running",
-        detail: "Checking curriculum & web references before updating...",
-      });
-      const rwSearch = await runSearchGroundingWorkflow(ai, {
-        query: `${requestedDocAction.brief} ${text}`.trim().slice(0, 220),
-        urls: capSignals.urls,
-        contextHint: digest || undefined,
-        requestedChatModel: model,
-        requestedPaperModel: paperModel,
-        thinkingLevel,
-        allowDegrade: true,
-      });
-      groundingUsed = true;
-      searchMsTotal += rwSearch.elapsedMs;
-      if (rwSearch.ok) {
-        aggregatedGrounding = {
-          queries: Array.from(new Set([...aggregatedGrounding.queries, ...rwSearch.grounding.queries])),
-          citations: [...aggregatedGrounding.citations, ...rwSearch.grounding.citations].slice(0, 12),
-          supportsCount: aggregatedGrounding.supportsCount + rwSearch.grounding.supportsCount,
-        };
-        groundedBriefContext += `\nVERIFIED WEB SUMMARY:\n${rwSearch.text}\n`;
-      } else {
-        groundingDegradedReason = rwSearch.degradedReason;
-      }
-      emit({
-        type: "skill",
-        skill: "web_search",
-        status: "done",
-        summary: rwSearch.ok ? "References checked" : "Using current sheet context",
-        ms: rwSearch.elapsedMs,
-      });
-    }
-
+    const inlineSearch = Boolean(
+      (requestedDocAction.needsWebSearch || capSignals.needsSearch) && !groundedBriefContext
+    );
     const isQuickPatch = requestedDocAction.editMode !== "full_rewrite";
     const authorChoice = selectSmartModel({
       requestedChatModel: model,
@@ -1407,7 +1358,7 @@ export async function runOrchestratedTurnWorkflow(
       isOcr: false,
       hasAttachments,
       hasExistingDoc: true,
-      useSearch: false,
+      useSearch: inlineSearch,
       useCodeExecution: Boolean(requestedDocAction.needsCodeVerification),
       stage: isQuickPatch ? "quick_edit" : "author",
     });
@@ -1416,7 +1367,7 @@ export async function runOrchestratedTurnWorkflow(
       type: "skill",
       skill: "edit_document",
       status: "running",
-      detail: "Updating your document...",
+      detail: inlineSearch ? "Researching & updating document..." : "Updating your document...",
     });
 
     const fullDocContext = `ACTIVE FULL HTML DOCUMENT (id="${existingDoc.doc_id}", v${existingDoc.current}, title="${existingDoc.title}"):\n${existingDoc.html}\n\n`;
@@ -1426,6 +1377,7 @@ export async function runOrchestratedTurnWorkflow(
       fullDocContext +
       (groundedBriefContext ? `VERIFIED REFERENCES:\n${groundedBriefContext}\n\n` : "") +
       `REWRITE BRIEF: ${requestedDocAction.brief}\n` +
+      (inlineSearch ? "Use Google Search inline during this pass to verify facts and cite real sources.\n" : "") +
       `Output the complete printable A4 HTML inside <document_artifact id="${existingDoc.doc_id}" title="${requestedDocAction.title || existingDoc.title}">...</document_artifact> plus one short confirming sentence.`;
 
     const authored = await authorOrEditDocumentWorkflow({
@@ -1434,7 +1386,8 @@ export async function runOrchestratedTurnWorkflow(
       thinkingLevel,
       parts: [{ text: authorPrompt }, ...attachmentParts],
       existingDoc,
-      useGoogleSearch: false,
+      useGoogleSearch: inlineSearch,
+      urls: capSignals.urls,
       useCodeExecution: Boolean(requestedDocAction.needsCodeVerification),
       editMode: requestedDocAction.editMode,
       regenerate: Boolean(regenerate),
@@ -1444,6 +1397,16 @@ export async function runOrchestratedTurnWorkflow(
       noteLabel: text || "Updated draft",
       emit,
     });
+
+    if (inlineSearch || authored.grounding.citations.length > 0 || authored.grounding.queries.length > 0) {
+      groundingUsed = true;
+      aggregatedGrounding = {
+        queries: Array.from(new Set([...aggregatedGrounding.queries, ...authored.grounding.queries])),
+        citations: [...aggregatedGrounding.citations, ...authored.grounding.citations].slice(0, 12),
+        supportsCount: aggregatedGrounding.supportsCount + authored.grounding.supportsCount,
+      };
+      if (authored.groundingDegradedReason) groundingDegradedReason = authored.groundingDegradedReason;
+    }
 
     return finalizeTurnResult({
       session,
@@ -1459,7 +1422,7 @@ export async function runOrchestratedTurnWorkflow(
       groundingUsed,
       grounding: aggregatedGrounding,
       groundingDegradedReason,
-      codeExec: aggregatedCodeExec,
+      codeExec: authored.codeExec.ran ? authored.codeExec : aggregatedCodeExec,
       attachments:
         attachDocsCount > 0 || attachPdfsCount > 0
           ? { docs: attachDocsCount, pdfs: attachPdfsCount, chars: attachCharsCount }
@@ -1563,6 +1526,14 @@ function finalizeTurnResult(opts: {
       note: existingDoc ? text || "Updated" : "Initial draft",
       origin: regenerate ? "regenerate" : "author",
     });
+    if (grounding.citations.length > 0) {
+      doc.citations = grounding.citations.slice(0, 12);
+    } else if (existingDoc?.citations?.length) {
+      doc.citations = existingDoc.citations;
+    }
+    if (grounding.queries.length > 0) {
+      doc.search_queries = grounding.queries.slice(0, 6);
+    }
 
     session.document = doc;
     session.paper = null;

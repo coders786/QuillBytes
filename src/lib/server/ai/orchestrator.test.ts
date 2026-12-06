@@ -456,5 +456,164 @@ Summary table here.
   assert.ok(check.reasons.some((r) => /numbered items|dropped substantial/i.test(r)));
 });
 
+test("buildArchitectSystemPrompt isolates Sindhi script fidelity and rejects Urdu labels", async () => {
+  const { buildArchitectSystemPrompt } = await import("./documentWorkflow");
+  const sindhiPrompt = buildArchitectSystemPrompt("quick_patch", "sindhi");
+  assert.match(sindhiPrompt, /Pure Sindhi/i);
+  assert.match(sindhiPrompt, /ڪ ڏ ٽ ٿ/);
+  assert.match(sindhiPrompt, /حصو الف/);
+  assert.match(sindhiPrompt, /عنوان، تعارف، پيراگراف، نتيجو/);
+  assert.doesNotMatch(sindhiPrompt, /حصہ الف/);
+});
+
+test("extractSubjectResearchSpec optimizes unified web research prompt for board, coaching sites, YouTube, blogspots & PDFs", async () => {
+  const { extractSubjectResearchSpec } = await import("./documentWorkflow");
+
+  // Case 1: Sindhi Class 10 for 2026-27 BSEK Karachi
+  const sindhiSpec = extractSubjectResearchSpec(
+    "sindhi ka paper bana do class 10 ka 2026-27 75 marks using this exact exam paper format and content in the given image",
+    null,
+    "sindhi"
+  );
+  assert.equal(sindhiSpec.subject, "Sindhi");
+  assert.equal(sindhiSpec.classLevel, "Class 10 (SSC-II)");
+  assert.match(sindhiSpec.board, /BSEK|Sindh/i);
+  assert.equal(sindhiSpec.examYear, "2026-27");
+  assert.equal(sindhiSpec.language, "sindhi");
+  // Must target coaching sites
+  assert.ok(sindhiSpec.coachingSites.some((c) => c.includes("Adamjee Coaching")));
+  assert.ok(sindhiSpec.coachingSites.some((c) => c.includes("Practical Centre")));
+  assert.ok(sindhiSpec.coachingSites.some((c) => c.includes("Taleem360")));
+  assert.ok(sindhiSpec.coachingSites.some((c) => c.includes("SindhStudy")));
+  // Must target YouTube videos for current year
+  assert.match(sindhiSpec.youtubeFocus, /youtube\.com/);
+  assert.match(sindhiSpec.youtubeFocus, /2026-27/);
+  assert.match(sindhiSpec.youtubeFocus, /Sindhi/);
+  // Must target educational blogspots & PDFs
+  assert.match(sindhiSpec.blogspotFocus, /blogspot\.com/);
+  assert.match(sindhiSpec.pdfAndBoardFocus, /filetype:pdf/);
+  // Must include potential paper topics
+  assert.ok(sindhiSpec.potentialPaperTopics.some((t) => t.includes("حصو الف")));
+  assert.ok(sindhiSpec.potentialPaperTopics.some((t) => t.includes("مضمون")));
+  assert.ok(sindhiSpec.potentialPaperTopics.some((t) => t.includes("گرامر")));
+  // Must generate recommended search seeds
+  assert.ok(sindhiSpec.recommendedQueries.length >= 4);
+  assert.ok(sindhiSpec.recommendedQueries.some((q) => /Adamjee/i.test(q)));
+  assert.ok(sindhiSpec.recommendedQueries.some((q) => /youtube/i.test(q)));
+
+  // Case 2: Physics Class 9 Federal Board
+  const physicsSpec = extractSubjectResearchSpec(
+    "prepare physics exam for class 9 fbise 2026",
+    null,
+    "english"
+  );
+  assert.equal(physicsSpec.subject, "Physics");
+  assert.equal(physicsSpec.classLevel, "Class 9 (SSC-I)");
+  assert.match(physicsSpec.board, /FBISE/i);
+  assert.equal(physicsSpec.examYear, "2026");
+  assert.ok(physicsSpec.coachingSites.some((c) => c.includes("Taleem City")));
+  assert.ok(physicsSpec.recommendedQueries.some((q) => /FBISE/i.test(q)));
+});
+
+test("classifyCitationKind and refineCitationTitle tag coaching, YouTube, blogspot, and PDF sources with descriptive titles", async () => {
+  const { classifyCitationKind, refineCitationTitle, extractGroundingDetails } = await import("./validators");
+
+  // 1. YouTube classification & title refinement
+  assert.equal(
+    classifyCitationKind("https://www.youtube.com/watch?v=abcd1234ef", "youtube.com"),
+    "youtube"
+  );
+  assert.equal(
+    refineCitationTitle("https://www.youtube.com/watch?v=abcd1234ef", "youtube.com", "youtube.com"),
+    "YouTube — Video Lecture & Paper Solution"
+  );
+
+  // 2. Coaching sites classification & title refinement
+  assert.equal(
+    classifyCitationKind("https://adamjeecoaching.blogspot.com/2026/01/sindhi-class-10.html", "adamjeecoaching.blogspot.com"),
+    "coaching"
+  );
+  assert.equal(
+    refineCitationTitle("https://adamjeecoaching.blogspot.com/2026/01/sindhi-class-10.html", "adamjeecoaching.blogspot.com", "adamjeecoaching.blogspot.com"),
+    "Adamjee Coaching Centre — Notes & Papers"
+  );
+
+  assert.equal(
+    classifyCitationKind("https://practicalcentre.blogspot.com/2026/model-papers.html", "practicalcentre.blogspot.com"),
+    "coaching"
+  );
+  assert.equal(
+    refineCitationTitle("https://practicalcentre.blogspot.com/2026/model-papers.html", "practicalcentre.blogspot.com", "practicalcentre.blogspot.com"),
+    "Practical Centre — Model Papers & Solutions"
+  );
+
+  assert.equal(
+    classifyCitationKind("https://www.taleem360.com/notes/sindhi-10th", "taleem360.com"),
+    "coaching"
+  );
+  assert.equal(
+    classifyCitationKind("https://sindhstudy.com/papers/bsek-matric", "sindhstudy.com"),
+    "coaching"
+  );
+
+  // 3. Blogspot classification
+  assert.equal(
+    classifyCitationKind("https://matric-notes-pakistan.blogspot.com/chapter-1.html", "matric-notes-pakistan.blogspot.com"),
+    "blogspot"
+  );
+
+  // 4. PDF classification
+  assert.equal(
+    classifyCitationKind("https://bsek.edu.pk/downloads/model_paper_2026.pdf", "bsek.edu.pk"),
+    "pdf"
+  );
+
+  // 5. Board classification
+  assert.equal(
+    classifyCitationKind("https://fbise.edu.pk/curriculum.html", "fbise.edu.pk"),
+    "board"
+  );
+
+  // 6. extractGroundingDetails attaches kind and refined title
+  const grounding = extractGroundingDetails(
+    [
+      {
+        webSearchQueries: ["bsek class 10 sindhi 2026-27 model paper"],
+        groundingChunks: [
+          {
+            web: {
+              uri: "https://adamjeecoaching.blogspot.com/2026/sindhi.html",
+              title: "adamjeecoaching.blogspot.com",
+            },
+          },
+          {
+            web: {
+              uri: "https://www.youtube.com/watch?v=sindhi_solved",
+              title: "Sindhi Class 10 Solved Paper 2026 BSEK",
+            },
+          },
+          {
+            web: {
+              uri: "https://bsek.edu.pk/files/sindhi_model_2026.pdf",
+              title: "Web source",
+            },
+          },
+        ],
+      },
+    ],
+    "sindhi class 10"
+  );
+
+  assert.equal(grounding.citations.length, 3);
+  assert.equal(grounding.citations[0].kind, "coaching");
+  assert.equal(grounding.citations[0].title, "Adamjee Coaching Centre — Notes & Papers");
+  assert.equal(grounding.citations[1].kind, "youtube");
+  assert.equal(grounding.citations[1].title, "Sindhi Class 10 Solved Paper 2026 BSEK");
+  assert.equal(grounding.citations[2].kind, "pdf");
+  assert.equal(grounding.citations[2].title, "Official Model Paper PDF Document");
+});
+
+
+
 
 

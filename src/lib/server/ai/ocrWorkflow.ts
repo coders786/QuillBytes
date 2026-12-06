@@ -92,14 +92,13 @@ export async function runBatchOcrWorkflow(
               parts: [
                 { inlineData: { mimeType: blob.mime, data: blob.bytes.toString("base64") } },
                 {
-                  text: `Transcribe this handwritten or printed exam page verbatim in its original script (${batch.language}, subject: ${batch.subject}).
-For each question, include per-word surity scores (0.0-1.0) in word_confidence matching whitespace word order, and list any uncertain handwritten words in uncertainties.`,
+                  text: `Transcribe this handwritten/printed page verbatim in original script (language hint: ${batch.language}, subject: ${batch.subject}). If Sindhi (سنڌي), preserve exact Sindhi glyphs (ڪ ڏ ٽ ٿ ڄ ڻ ڱ ڙ ٻ ڀ ڃ ڦ ڳ ڍ ڌ ٺ), diacritics, and article/comprehension paragraphs verbatim without Urdu/Hindi substitution. Output word_confidence (0.0-1.0) matching whitespace words and list unclear spans in uncertainties.`,
                 },
               ],
             },
             config: buildSmartConfig(smartOcr, {
               systemInstruction:
-                "Extract handwritten or printed school exam pages accurately without translating scripts. Flag unclear ink honestly.",
+                "Exact verbatim school-page OCR (exams, articles, comprehensions). Preserve original Urdu/Sindhi/English script fidelity and punctuation strictly; never translate; flag illegible handwriting honestly.",
               responseMimeType: "application/json",
               responseSchema: {
                 type: Type.OBJECT,
